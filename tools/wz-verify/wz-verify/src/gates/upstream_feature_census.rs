@@ -69,7 +69,7 @@ pub const UPSTREAM_URL: &str = "https://github.com/eclipse-zenoh/zenoh";
 pub const UPSTREAM_PACKAGE: &str = "zenoh";
 /// The pinned upstream; the pin arm holds it to the tree's pin.
 pub const UPSTREAM_VERSION: &str = "1.10.2";
-const WORKSPACE_MANIFEST: &str = "crates/Cargo.toml";
+const WORKSPACE_MANIFEST: &str = "Cargo.toml";
 
 /// Features that are upstream capability toggles by shape but not by meaning, with the reason.
 pub const PINNED_NON_CAPABILITY: [(&str, &str); 3] = [

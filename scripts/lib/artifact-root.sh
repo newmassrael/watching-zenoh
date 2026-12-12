@@ -19,7 +19,7 @@
 #                           written into the checkout.
 #
 # The layout under the root MIRRORS the tree, so a path a lane, a test or a
-# comment names (`target/zenohd/zenohd`, `crates/target/debug/wz-ap-demo`,
+# comment names (`target/zenohd/zenohd`, `target/debug/wz-ap-demo`,
 # `deploy/mcu-freertos-demo/target-two-session`) names the same product in both
 # modes; only the prefix moves. The other readings of this rule are
 # `scripts/lib/artifact_root.py` (Python) and `wz_codegen_build::artifact_dir`
@@ -65,7 +65,7 @@ _wz_ar_within() {
 }
 
 # Absolute and normalized WITHOUT resolving symlinks: a checkout may hold a
-# directory such as `crates/target` as a link to a machine cache, and that path
+# directory such as `target` as a link to a machine cache, and that path
 # is still the checkout's own product path, to be mirrored and not followed.
 _wz_ar_abs() {
     realpath -m -s -- "$1"

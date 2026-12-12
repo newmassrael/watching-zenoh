@@ -274,7 +274,7 @@ jobs:
           # would make every diagnostic run pay the cold build again.
           cache-on-failure: true
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Set up Python (the platform-surface matrix gate is python)
@@ -528,7 +528,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
           cache-on-failure: true
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: router interop on this host, observed (one verdict line per question)
@@ -732,7 +732,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       # scripts/pico-c-program.sh reads cargo's build report and renders the header of the
@@ -1101,7 +1101,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Set up Python (the pico C programs' header is rendered in python)
@@ -1439,7 +1439,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       # The vendored pico library's bindings are generated through libclang. The Linux

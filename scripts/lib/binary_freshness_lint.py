@@ -12,7 +12,7 @@ in the agent-memory register, which has no store id for
 
 ## The defect this counts
 
-`wz_ap_demo_binary()` returns whatever file exists at `crates/target/<profile>/`.
+`wz_ap_demo_binary()` returns whatever file exists at `target/<profile>/`.
 A fixture that spawns it is making a claim about the CURRENT tree; a binary built
 before the change under test turns that into a claim about some past one, and the
 failure mode is the worst kind -- it reads as "the feature does not work", so the

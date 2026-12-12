@@ -157,12 +157,12 @@ preset's peer as the twin. No receive moves.
 
 This lane built and ran nothing. For W1 and W2:
 
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features listen,query,queryable,liveliness,local-subscriber,local-queryable`
+- `cargo test --manifest-path Cargo.toml -p wz-capi-coop --lib --features listen,query,queryable,liveliness,local-subscriber,local-queryable`
   (the default features carry `threads`: both readers, and the release waited for on other
   threads); the tests named in section 6 among them;
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --no-default-features --features std`
+- `cargo test --manifest-path Cargo.toml -p wz-capi-coop --lib --no-default-features --features std`
   (one reader, the release one delivery);
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable --all-targets -- -D warnings`,
+- `cargo clippy --manifest-path Cargo.toml -p wz-capi-coop --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable --all-targets -- -D warnings`,
   and the same with `--no-default-features --features std` (`task` is read only under
   `threads`, passed on to `held_elsewhere` in every build);
 - the explain report of `pico-api-coop-nostd`: `zext_session_step` and the read task's
@@ -172,14 +172,14 @@ This lane built and ran nothing. For W1 and W2:
 
 For W5 and W3:
 
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features listen,group,app-transport,query,queryable,liveliness,local-subscriber,local-queryable`
+- `cargo test --manifest-path Cargo.toml -p wz-capi-coop --lib --features listen,group,app-transport,query,queryable,liveliness,local-subscriber,local-queryable`
   (the defaults carry `threads` and `face-send-places`: `wz_face_places`, one
   decision body, both arms of the wait); `tests::plain_put`, `tests::group` and `tests::tx_pool`
   among them;
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --no-default-features --features std,listen`
+- `cargo test --manifest-path Cargo.toml -p wz-capi-coop --lib --no-default-features --features std,listen`
   (no `threads`: the decision inlined, the `Fan` arm alone reached, `tx_pool`'s one-thread test),
   with the open question above of whether a set without the defaults builds the crate;
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable --all-targets -- -D warnings`,
+- `cargo clippy --manifest-path Cargo.toml -p wz-capi-coop --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable --all-targets -- -D warnings`,
   and the same with `--no-default-features --features std,listen` and with
   `--no-default-features --features std` (no `listen`: no `Again` and no loop);
 - the explain report of `pico-api-coop-nostd`: `decide_put` one body, gone from
@@ -189,52 +189,52 @@ For W5 and W3:
 
 For R3b-1 and R3b-2:
 
-- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib row_pool`
+- `cargo test --manifest-path Cargo.toml -p wz-session-core --lib row_pool`
   (`an_empty_pooled_head_is_zero_bytes` among them);
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable registry::tests`
+- `cargo test --manifest-path Cargo.toml -p wz-capi-coop --lib --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable registry::tests`
   (`a_registry_let_go_gives_back_every_row_its_faces_held`,
   `a_dropped_registry_gives_back_the_keys_of_its_faces`), and the crate's whole `--lib` run
   with the same features, whose sessions drop their registries at each close;
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --all-targets -- -D warnings`;
-  `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable --all-targets -- -D warnings`,
+- `cargo clippy --manifest-path Cargo.toml -p wz-session-core --all-targets -- -D warnings`;
+  `cargo clippy --manifest-path Cargo.toml -p wz-capi-coop --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable --all-targets -- -D warnings`,
   and the crate's on-use set (`tables-on-use`), where `let_go` drops the sets;
 - the explain report: `registry::let_go` without `drop_from` in the twin and the peer preset,
   and the client's case.
 
 For S1 and W4a:
 
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features listen,group,app-transport,query,queryable,liveliness,local-subscriber,local-queryable`
+- `cargo test --manifest-path Cargo.toml -p wz-capi-coop --lib --features listen,group,app-transport,query,queryable,liveliness,local-subscriber,local-queryable`
   (the defaults carry `threads`, `tx-held-wait` and `face-send-places`:
   `wz_face_places`, `put_on_faces`); `tests::listen`, `tests::plain_put`, `tests::group`,
   `tests::direct_receive`, `tests::congestion` and `tests::tx_pool` among them;
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features listen,connectivity engine::told`
+- `cargo test --manifest-path Cargo.toml -p wz-capi-coop --lib --features listen,connectivity engine::told`
   (W4a's two tests; `told` is a module of `connectivity`, its rule of `listen`);
-- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib a_plain_way_is_planned_at_one_epoch_for_its_heads_key_alone`;
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --no-default-features --features std,listen`
+- `cargo test --manifest-path Cargo.toml -p wz-session-core --lib a_plain_way_is_planned_at_one_epoch_for_its_heads_key_alone`;
+- `cargo test --manifest-path Cargo.toml -p wz-capi-coop --lib --no-default-features --features std,listen`
   (the faces share one send place: `put_leg` and the `Fan` arm), with the open question above;
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable --all-targets -- -D warnings`;
+- `cargo clippy --manifest-path Cargo.toml -p wz-capi-coop --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable --all-targets -- -D warnings`;
   the same with `--features listen,query,queryable` (no `group`: `Asked::stops` not built), with
   `--features group` (no `listen`: no `Then`, no probe), with `--no-default-features --features std,listen,face-send-places`
   (each face's place, one thread), with `--no-default-features --features std,listen` and with
   `--no-default-features --features std` (the dial role's face alone);
-  `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --all-targets -- -D warnings`;
+  `cargo clippy --manifest-path Cargo.toml -p wz-session-core --all-targets -- -D warnings`;
 - the explain report of `pico-api-coop-nostd`: `put_on_links::{closure#1}`, `publish_alone`,
   `send_on_links` and `fan_out_in` gone, `put_on_faces` one body; `pico-client-coop-nostd`
   unchanged.
 
 For R3b-2n and S1r:
 
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable registry::tests`
+- `cargo test --manifest-path Cargo.toml -p wz-capi-coop --lib --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable registry::tests`
   (the give-back arm: `a_registry_let_go_gives_back_every_row_its_faces_held`,
   `a_dropped_registry_gives_back_the_keys_of_its_faces`);
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features runtime-plan registry::tests`
+- `cargo test --manifest-path Cargo.toml -p wz-capi-coop --lib --features runtime-plan registry::tests`
   (the lent form of the dial role's face alone: the drop arm, `a_dropped_registry_gives_back_the_keys_of_its_faces`;
   the non-default tests gate's `engine::decl_watch::` leg builds a superset of these features);
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --no-default-features --features std,key-matching-listener,face-send-places,listen,query,queryable asked_tests`
+- `cargo test --manifest-path Cargo.toml -p wz-capi-coop --lib --no-default-features --features std,key-matching-listener,face-send-places,listen,query,queryable asked_tests`
   (where E0599 was: `the_first_leg_answers_the_put` alone) and
-  `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib asked_tests` (the defaults
+  `cargo test --manifest-path Cargo.toml -p wz-capi-coop --lib asked_tests` (the defaults
   build no `wz_face_places`, taking no face past the dial role's: both tests);
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable --all-targets -- -D warnings`
+- `cargo clippy --manifest-path Cargo.toml -p wz-capi-coop --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable --all-targets -- -D warnings`
   (`next_put`), the same with `--no-default-features --features std,listen,face-send-places`,
   with `--features runtime-plan` and with `--no-default-features --features std`;
 - the explain report of `pico-client-coop-nostd`: no `give_back` or `forget_peer` in
@@ -242,16 +242,16 @@ For R3b-2n and S1r:
 
 For R3b-1z:
 
-- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib peer_tables::lent_tests`
+- `cargo test --manifest-path Cargo.toml -p wz-session-core --lib peer_tables::lent_tests`
   and the same with `--features peer-row-pools,codec-declare,declare-subscriber` (the shared
   pools and the declaration: `lent_peer_tables_of_zero_bytes_are_the_tables_init_in_writes`
-  whole); `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib row_pool`;
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable registry::tests`
+  whole); `cargo test --manifest-path Cargo.toml -p wz-session-core --lib row_pool`;
+- `cargo test --manifest-path Cargo.toml -p wz-capi-coop --lib --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable registry::tests`
   (`a_lent_set_over_zero_bytes_holds_its_empty_peer_to_the_sessions_limits` among them), the same
   with `--features runtime-plan` (the dial role's face alone, lent), and the crate's whole `--lib`
   run with the first features (every lent open makes its sets this way);
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --all-targets -- -D warnings`
-  and with `--features peer-row-pools`; `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable --all-targets -- -D warnings`,
+- `cargo clippy --manifest-path Cargo.toml -p wz-session-core --all-targets -- -D warnings`
+  and with `--features peer-row-pools`; `cargo clippy --manifest-path Cargo.toml -p wz-capi-coop --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable --all-targets -- -D warnings`,
   with `--features runtime-plan`, with `--features tables-on-use` (`rowless_in` alone) and with
   `--no-default-features --features std` (the region form: `rowless_over_zero` as before);
 - the explain report of `pico-api-coop-nostd` and `pico-client-coop-nostd`: no
@@ -259,8 +259,8 @@ For R3b-1z:
 
 For W4g:
 
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-coop --lib faces::tests` (the two
-  tests in section 6 among them), and `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-coop --all-targets -- -D warnings`
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-coop --lib faces::tests` (the two
+  tests in section 6 among them), and `cargo clippy --manifest-path Cargo.toml -p wz-runtime-coop --all-targets -- -D warnings`
   with the crate's default features and with `--features listen`;
 - the explain report of `pico-api-coop-nostd`: no `resize_with` or `extend_trusted` over
   `TablePlace` in `accept_links`.

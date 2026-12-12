@@ -13,7 +13,7 @@ Readings:
 
 | what | source | how read |
 |---|---|---|
-| bytes by owner and by body, the three cases | the size ledger's explain reports (`size_ledger_gate.py --explain`, the JSON under a build tree's `crates/target/size-ledger/`) of `pico-client-coop-nostd`, `pico-peer-coop` and `pico-api-coop-nostd`, the run `docs/size/steps/peer-proportion.md` section 1 reads (its step +124,333 is this run's peer case less its client case) | each case's `owners` and `symbols`, bodies keyed by name with the generic arguments of inner types removed, client against peer against api |
+| bytes by owner and by body, the three cases | the size ledger's explain reports (`size_ledger_gate.py --explain`, the JSON under a build tree's `target/size-ledger/`) of `pico-client-coop-nostd`, `pico-peer-coop` and `pico-api-coop-nostd`, the run `docs/size/steps/peer-proportion.md` section 1 reads (its step +124,333 is this run's peer case less its client case) | each case's `owners` and `symbols`, bodies keyed by name with the generic arguments of inner types removed, client against peer against api |
 | the case totals | the same run | client 199,515 against zenoh-pico 170,500 (1.170); peer 323,848 against 179,142 (1.808); api 851,677 against 280,287 (3.039); api sessions 298,866 against 55,128, driver 142,872 against 26,087 |
 | the steps one feature at a time | the per-feature report of `pico-api-coop-nostd` from an earlier tree of the same day (`--per-feature`), whose peer step read +100,584 where the run above reads +90,861 (scout apart) | each step's `wz_added` and `pico_added` summed over areas; used for proportion, never subtracted from the run above |
 

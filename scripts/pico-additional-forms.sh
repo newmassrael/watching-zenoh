@@ -10,7 +10,7 @@
 # The features are those of the library beyond its default build (a comma list), the additional
 # features among them; by default the ones the differential scenario runs
 # (crates/wz-capi-pico/tests/c/additional_split_scenario.c). Under the artifact root
-# (scripts/lib/artifact-root.sh), in crates/target/pico-forms:
+# (scripts/lib/artifact-root.sh), in target/pico-forms:
 #
 #   single/libwz_capi_pico.so       the one library: the core and the doors
 #   split/libwz_capi_pico.so        the core alone (`--cfg wz_additional_apart`)
@@ -36,7 +36,7 @@ features="${1:-e2e-sender,e2e-receiver,replay-cache}"
 # shellcheck source=scripts/lib/artifact-root.sh
 source "$(dirname "$0")/lib/artifact-root.sh"
 wz_artifact_root_init "$PWD" || exit 2
-out="$WZ_ARTIFACTS/crates/target/pico-forms"
+out="$WZ_ARTIFACTS/target/pico-forms"
 build="$out/build"
 py="$(command -v python3 || command -v python || true)"
 if [ -z "$py" ]; then

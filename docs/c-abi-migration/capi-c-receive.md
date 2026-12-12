@@ -141,16 +141,16 @@ preset cases do not change.
 
 Each a single command from the tree's root:
 
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib the_write_half_of_a_tcp_link_is_registered_for_writability_alone`
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib a_rebound_reader_reads_on_after_the_runtime_that_made_the_link_is_gone`
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib a_plain_executor_polls_the_drives_on_the_loops_own_reactor`
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib a_frame_gathered_in_the_lists_of_the_frame_before_delivers_its_own_keys`
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --test deferred_fire_allocations` (one test)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-core --lib only_a_per_face_node_moves_an_accepted_faces_socket_to_the_faces_thread`
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --test it deferred_fire` (the queue's existing order and settle tests)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --test it link_pipeline`
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-c`
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-tokio --all-targets -- -D warnings`
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --features deferred-fire --all-targets -- -D warnings`
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-core --all-targets -- -D warnings`
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --lib the_write_half_of_a_tcp_link_is_registered_for_writability_alone`
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --lib a_rebound_reader_reads_on_after_the_runtime_that_made_the_link_is_gone`
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --lib a_plain_executor_polls_the_drives_on_the_loops_own_reactor`
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --lib a_frame_gathered_in_the_lists_of_the_frame_before_delivers_its_own_keys`
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --test deferred_fire_allocations` (one test)
+- `cargo test --manifest-path Cargo.toml -p wz-capi-core --lib only_a_per_face_node_moves_an_accepted_faces_socket_to_the_faces_thread`
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --test it deferred_fire` (the queue's existing order and settle tests)
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --test it link_pipeline`
+- `cargo test --manifest-path Cargo.toml -p wz-capi-c`
+- `cargo clippy --manifest-path Cargo.toml -p wz-runtime-tokio --all-targets -- -D warnings`
+- `cargo clippy --manifest-path Cargo.toml -p wz-session-core --features deferred-fire --all-targets -- -D warnings`
+- `cargo clippy --manifest-path Cargo.toml -p wz-capi-core --all-targets -- -D warnings`
 - `scripts/pico-compare.sh subprofile-c` and `scripts/pico-compare.sh subprofile` (the pico receive must not rise)

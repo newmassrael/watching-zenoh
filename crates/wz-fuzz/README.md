@@ -126,5 +126,5 @@ bash scripts/fuzz.sh regress ingress_frames      # every seed and reproducer onc
 bash scripts/fuzz.sh run slot_session 600 2      # fuzz for ten minutes, two workers
 ```
 
-A crash is written to `crates/target/fuzz/artifacts/<target>/`; the commit
+A crash is written to `target/fuzz/artifacts/<target>/`; the commit
 that fixes it copies the input to `regressions/<target>/` (`regressions/README.md`).

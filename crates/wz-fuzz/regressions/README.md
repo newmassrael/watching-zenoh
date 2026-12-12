@@ -7,7 +7,7 @@ those `scripts/fuzz.sh targets` prints). A file here is an input that once made 
 them through its target on every run, beside the seeds.
 
 A crash found by `scripts/fuzz.sh run` is written to
-`crates/target/fuzz/artifacts/<target>/`. The commit that fixes it copies that
+`target/fuzz/artifacts/<target>/`. The commit that fixes it copies that
 file here, named for what it exercises, so the defect cannot come back
 unseen. Two kinds are not copied here but written in
 `scripts/lib/fuzz_seeds.py`, where every replay reads them as seeds: an input

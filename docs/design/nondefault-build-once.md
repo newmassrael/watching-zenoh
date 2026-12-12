@@ -99,7 +99,7 @@ So the unit of isolation is the WRITER: one target directory per cargo that may 
 time as another on one checkout. A gate process takes a slot by a non-blocking `flock` on
 `<dir>/.wz-ndt-slot`, trying in order:
 
-- slot 0, the gate's target today (`${CARGO_TARGET_DIR:-$WZ_ARTIFACTS/crates/target}`): a hosted
+- slot 0, the gate's target today (`${CARGO_TARGET_DIR:-$WZ_ARTIFACTS/target}`): a hosted
   runner, which holds one shard, keeps the `rust-cache` restore it reads there;
 - slot n >= 1, `$WZ_ARTIFACTS/target/nondefault-legs/slot-<n>`: outside the crates' target, so
   `sweep-target.sh`'s reap, which walks every profile directory under that target, does not reach

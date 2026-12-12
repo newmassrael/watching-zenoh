@@ -25,10 +25,7 @@ use wz_corpus::{CargoMetadata, Corpus};
 use super::cargo_activation;
 
 /// name -> manifest, relative to the root. The one place the list is written.
-pub const MANIFESTS: [(&str, &str); 2] = [
-    ("crates", "crates/Cargo.toml"),
-    ("xtask", "xtask/Cargo.toml"),
-];
+pub const MANIFESTS: [(&str, &str); 2] = [("crates", "Cargo.toml"), ("xtask", "xtask/Cargo.toml")];
 
 /// `metadata(name)`: `cargo metadata --all-features` of one workspace.
 pub fn metadata(corpus: &Corpus, name: &str) -> Result<Arc<CargoMetadata>, String> {

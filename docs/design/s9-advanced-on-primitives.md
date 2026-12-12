@@ -9,7 +9,7 @@ names the steps left. Nothing here was built by this note; every figure is read 
 ## 0. Reading
 
 The explain report of the twin at `556f86d798` (2026-12-04,
-`.claude/worktrees/size-main-1202/crates/target/size-ledger/explain-pico-api-coop-nostd.json`),
+`.claude/worktrees/size-main-1202/target/size-ledger/explain-pico-api-coop-nostd.json`),
 zenoh-pico at its pin `6a881c21dad1`. A wz figure is a whole body, summed over every area its line
 tables split it into, with the lines of every owner inlined into it; "lines of X" is the part of a
 body the report gives owner X. The client (`pico-client-coop-nostd`) links no advanced body, so

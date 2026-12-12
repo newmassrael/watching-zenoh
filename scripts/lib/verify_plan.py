@@ -429,7 +429,7 @@ class Resolver:
     def declared(self) -> dict[str, set[str]]:
         if self._declared is None:
             meta = json.loads(self._run(["cargo", "metadata", "--format-version", "1", "--no-deps",
-                                         "--manifest-path", "crates/Cargo.toml"]))
+                                         "--manifest-path", "Cargo.toml"]))
             self._declared = {p["name"]: set(p.get("features", {})) for p in meta["packages"]}
         return self._declared
 
@@ -437,7 +437,7 @@ class Resolver:
         if key not in self._trees:
             fmt = ["-e", "normal", "--prefix", "none", "--format", "{p}|{f}", "--locked"]
             if key == "library":
-                cmd = ["cargo", "tree", "--manifest-path", "crates/Cargo.toml", "-p", LIBRARY_CRATE,
+                cmd = ["cargo", "tree", "--manifest-path", "Cargo.toml", "-p", LIBRARY_CRATE,
                        *self.profile(), *fmt]
             else:
                 manifest, args, target = KITS[key]

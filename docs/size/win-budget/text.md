@@ -72,7 +72,7 @@ A generic instantiated once still matters, but not through a size level. Cell M1
 2026-11-26 (the lane t-open, `a11a6dc9a`, before sh2): the endpoint reader moved into a crate
 built at `opt-level = "s"` read -1,899 bytes where it left and +1,875 where it arrived, so in
 `capi-nostd` (fat LTO, one codegen unit) a crate's own level does not reach the linked library,
-whatever `crates/Cargo.toml` says of a generic and the crate that instantiates it (the comment
+whatever `Cargo.toml` says of a generic and the crate that instantiates it (the comment
 above `[profile.release.package.wz-app-schema]`); the `&dyn` adapter the move added to hand the
 runtime's sockets to the reader cost +880 on top. What decides a cold body's size in this build is
 its form: whether it is generic over the engine's link and clock types (then each caller may
@@ -354,7 +354,7 @@ per-sample callgrind of the path it touches.
   that form: S3 and S10 (a plan computed by one body, planes over plain references), R2 (the
   generic links only a socket constructor, the made socket R1's `LinkDriver`), D7 (hot doors by
   form, the rest shells) and X3 (no runtime level; the walker). Residue: the `capi-nostd` rows
-  of `wz-app-schema`, `wz-auth` and `wz-tls-pem` in `crates/Cargo.toml` buy nothing in that
+  of `wz-app-schema`, `wz-auth` and `wz-tls-pem` in `Cargo.toml` buy nothing in that
   profile by the same reading (cell M1b reads them before a change removes them).
 - **O5** (decided 2026-11-26 under the owner's delegation). A get's ResponseFinal is written into
   its face's `TxBatch` and the batch is flushed once when the read stage ends; no send window is

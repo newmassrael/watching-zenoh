@@ -14,7 +14,7 @@
 //! `cargo test` cannot fail on a crate it was told to skip. The population is every `--exclude
 //! <pkg>` in the body of `layer_c1_cargo_test`, read as bash splits the script
 //! (`wz_corpus::shell::parse_shell`: a brace in a heredoc or a string ends no function, and a
-//! comment is no code), and zero is a failure. Each excluded package must be a workspace member (`crates/Cargo.toml`'s `members`) and
+//! comment is no code), and zero is a failure. Each excluded package must be a workspace member (`Cargo.toml`'s `members`) and
 //! must be named by a `cargo test -p` invocation elsewhere in `scripts/run-ci.sh` (its other functions
 //! and the code outside them), so the exclusion cannot satisfy itself. Feature-only-reachable tests are
 //! the non-default test census's, not this gate's.
@@ -41,13 +41,13 @@ use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
     graph: false,
-    paths: &["crates/Cargo.toml", "scripts/run-ci.sh"],
+    paths: &["Cargo.toml", "scripts/run-ci.sh"],
     env: &[],
     outside: &[],
 };
 
 const RUN_CI: &str = "scripts/run-ci.sh";
-const MANIFEST: &str = "crates/Cargo.toml";
+const MANIFEST: &str = "Cargo.toml";
 const C1_FN: &str = "layer_c1_cargo_test";
 
 static EXCLUDE_RE: LazyLock<Re> =
@@ -63,8 +63,9 @@ pub struct WorkspaceExcludeLane;
 /// The gate, as the registry finds it.
 pub const GATE: &dyn Gate = &WorkspaceExcludeLane;
 
-/// The `members` list of the workspace manifest, comment-stripped; the error is the script's
-/// `SystemExit` message.
+/// The `members` list of the workspace manifest, comment-stripped, each member by the last
+/// component of its directory (`crates/wz-x` is `wz-x`), which is its package's name in this
+/// workspace; the error is the script's `SystemExit` message.
 fn workspace_members(manifest: Option<&str>) -> Result<Vec<String>, String> {
     let Some(text) = manifest else {
         return Err(format!(
@@ -78,7 +79,16 @@ fn workspace_members(manifest: Option<&str>) -> Result<Vec<String>, String> {
         ));
     };
     let body = COMMENT.sub_str(m.g(1), "");
-    Ok(QUOTED.findall(&body))
+    Ok(QUOTED
+        .findall(&body)
+        .into_iter()
+        .map(
+            |member| match member.trim_end_matches('/').rsplit_once('/') {
+                Some((_, last)) => last.to_string(),
+                None => member,
+            },
+        )
+        .collect())
 }
 
 /// The two files the gate reads, as the script reads them (`None`: not a file).
@@ -474,6 +484,25 @@ mod tests {
         ));
     }
 
+    /// Red if a member named by its directory under the workspace root (`crates/a`) is not
+    /// read as the package `a` an `--exclude` names.
+    #[test]
+    fn workspace_exclude_lane_gate_reads_a_member_by_its_directory_name() {
+        let mut report = Report::default();
+        let code = super::drive(
+            super::COVERED,
+            "\"crates/a\"\n    \"crates/b/\"\n    \"crates/c\"\n",
+            &mut report,
+        );
+        assert_eq!(code, 0, "{}", report.stdout);
+        let mut report = Report::default();
+        assert_eq!(
+            super::drive(super::COVERED, "\"crates/c\"\n", &mut report),
+            1
+        );
+        assert!(report.stdout.contains("NOT-A-MEMBER  a"));
+    }
+
     #[test]
     fn workspace_exclude_lane_gate_reports_a_missing_input_on_stderr() {
         let report = check_over(Ok(Inputs {
@@ -491,8 +520,6 @@ mod tests {
             run_ci: Some(super::COVERED.to_string()),
             manifest: Some("[workspace]\n".to_string()),
         }));
-        assert!(report
-            .stderr
-            .contains("no `members = [...]` in crates/Cargo.toml"));
+        assert!(report.stderr.contains("no `members = [...]` in Cargo.toml"));
     }
 }

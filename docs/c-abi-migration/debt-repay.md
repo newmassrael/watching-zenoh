@@ -278,37 +278,37 @@ The default build runs both, one test more than before D12; the slot builds run 
 
 Per commit, each a single command from the workspace root:
 
-- D1: `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features session-slot,session-unicast,liveliness-token --lib -- -D warnings`;
-  `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features session-slot,session-unicast,liveliness-token --lib lent_declaration_tests` (1 test);
-  `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --all-features --lib lent_declaration_tests` (1 test, the lend-only form with the heap).
-- D2: `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features session-slot,liveliness-token --lib -- -D warnings`;
-  `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib ext_admit::`;
-  `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib network_message`.
-- D3: `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features session-slot,liveliness-token --all-targets -- -D warnings`.
+- D1: `cargo clippy --manifest-path Cargo.toml -p wz-session-core --no-default-features --features session-slot,session-unicast,liveliness-token --lib -- -D warnings`;
+  `cargo test --manifest-path Cargo.toml -p wz-session-core --no-default-features --features session-slot,session-unicast,liveliness-token --lib lent_declaration_tests` (1 test);
+  `cargo test --manifest-path Cargo.toml -p wz-session-core --all-features --lib lent_declaration_tests` (1 test, the lend-only form with the heap).
+- D2: `cargo clippy --manifest-path Cargo.toml -p wz-session-core --no-default-features --features session-slot,liveliness-token --lib -- -D warnings`;
+  `cargo test --manifest-path Cargo.toml -p wz-session-core --lib ext_admit::`;
+  `cargo test --manifest-path Cargo.toml -p wz-session-core --lib network_message`.
+- D3: `cargo clippy --manifest-path Cargo.toml -p wz-session-core --no-default-features --features session-slot,liveliness-token --all-targets -- -D warnings`.
 - D4: `bash scripts/run-ci.sh --layer C1h` (24 arms).
-- D5: `cargo rustdoc --manifest-path crates/Cargo.toml -p wz-runtime-coop --lib -- -D warnings`
+- D5: `cargo rustdoc --manifest-path Cargo.toml -p wz-runtime-coop --lib -- -D warnings`
   (one command: an environment assignment in front of `cargo` is not a program `bx` runs);
   Layer C1bzr for the ledger.
 - D6: none (comments).
-- D7: `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features session-slot,liveliness-token --all-targets -- -D warnings`;
-  `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features session-slot,liveliness-token --lib local_token::`;
-  `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib local_token::` (the heap build keeps every test).
-- D8: `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features session-slot,liveliness-token --all-targets -- -D warnings`;
-  `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features session-slot,liveliness-token --lib local_token::`;
-  `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib` (the count before D8);
-  `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --all-features --all-targets -- -D warnings`.
-- D9: `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features session-slot,session-unicast,liveliness-token,codec-push,rx-push,codec-response,codec-response-final,rx-response,codec-request --all-targets -- -D warnings`;
-  `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib mandatory_extension_rule_tests`;
-  `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib lent_control::`.
-- D10: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features session-slot,liveliness-token --lib local_token::`;
-  `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib local_token::` (the heap build, same count as before D10);
-  `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features session-slot,liveliness-token --all-targets -- -D warnings`.
-- D11: `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features session-slot,session-unicast,liveliness-token,codec-push,rx-push,codec-response,codec-response-final,rx-response,codec-request --all-targets -- -D warnings`;
-  `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --all-features --test lent_control_alloc` (1 test; the default features leave out the codecs it counts, so there it is 0).
+- D7: `cargo clippy --manifest-path Cargo.toml -p wz-session-core --no-default-features --features session-slot,liveliness-token --all-targets -- -D warnings`;
+  `cargo test --manifest-path Cargo.toml -p wz-session-core --no-default-features --features session-slot,liveliness-token --lib local_token::`;
+  `cargo test --manifest-path Cargo.toml -p wz-session-core --lib local_token::` (the heap build keeps every test).
+- D8: `cargo clippy --manifest-path Cargo.toml -p wz-session-core --no-default-features --features session-slot,liveliness-token --all-targets -- -D warnings`;
+  `cargo test --manifest-path Cargo.toml -p wz-session-core --no-default-features --features session-slot,liveliness-token --lib local_token::`;
+  `cargo test --manifest-path Cargo.toml -p wz-session-core --lib` (the count before D8);
+  `cargo clippy --manifest-path Cargo.toml -p wz-session-core --all-features --all-targets -- -D warnings`.
+- D9: `cargo clippy --manifest-path Cargo.toml -p wz-session-core --no-default-features --features session-slot,session-unicast,liveliness-token,codec-push,rx-push,codec-response,codec-response-final,rx-response,codec-request --all-targets -- -D warnings`;
+  `cargo test --manifest-path Cargo.toml -p wz-session-core --lib mandatory_extension_rule_tests`;
+  `cargo test --manifest-path Cargo.toml -p wz-session-core --lib lent_control::`.
+- D10: `cargo test --manifest-path Cargo.toml -p wz-session-core --no-default-features --features session-slot,liveliness-token --lib local_token::`;
+  `cargo test --manifest-path Cargo.toml -p wz-session-core --lib local_token::` (the heap build, same count as before D10);
+  `cargo clippy --manifest-path Cargo.toml -p wz-session-core --no-default-features --features session-slot,liveliness-token --all-targets -- -D warnings`.
+- D11: `cargo clippy --manifest-path Cargo.toml -p wz-session-core --no-default-features --features session-slot,session-unicast,liveliness-token,codec-push,rx-push,codec-response,codec-response-final,rx-response,codec-request --all-targets -- -D warnings`;
+  `cargo test --manifest-path Cargo.toml -p wz-session-core --all-features --test lent_control_alloc` (1 test; the default features leave out the codecs it counts, so there it is 0).
 - D12: the two runs of site 9 again, each with no failure and the same count as there (1209 and
   1288: the new test is not compiled without the wildcard), the first being
-  `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features session-slot,liveliness-token --lib`;
-  `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib reply_acceptance::` (the default build, one test more than before D12).
+  `cargo test --manifest-path Cargo.toml -p wz-session-core --no-default-features --features session-slot,liveliness-token --lib`;
+  `cargo test --manifest-path Cargo.toml -p wz-session-core --lib reply_acceptance::` (the default build, one test more than before D12).
 
 ## 6. Left open
 

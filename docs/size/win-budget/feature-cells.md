@@ -706,7 +706,7 @@ The build `--size-features` makes, on Linux: the C library's crate with host-pee
 `capi-nostd` profile and its configuration, with line tables for the attribution:
 
 ```
-bx --local -- cargo build --manifest-path crates/Cargo.toml -p wz-capi-pico-lib \
+bx --local -- cargo build --manifest-path Cargo.toml -p wz-capi-pico-lib \
     --profile capi-nostd --config crates/.cargo/capi-nostd.toml \
     --config 'profile.capi-nostd.debug="line-tables-only"' \
     --target x86_64-unknown-linux-gnu --no-default-features \

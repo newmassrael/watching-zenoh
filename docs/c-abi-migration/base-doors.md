@@ -181,9 +181,9 @@ profile keep the gate: 0. Outputs the main session regenerates (this lane runs n
 `statement_vectors.json`) and `sce_feature_model.py` in its write mode
 (`sources/features/wz-session-core.scxml`, the new feature of the session core).
 
-Verification for the main session: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-pico
+Verification for the main session: `cargo test --manifest-path Cargo.toml -p wz-capi-pico
 --lib pubsub`, the same with `string_array` and `config`; `cargo clippy --manifest-path
-crates/Cargo.toml -p wz-capi-pico --all-targets -- -D warnings`, the same with
+Cargo.toml -p wz-capi-pico --all-targets -- -D warnings`, the same with
 `--no-default-features --features os-host,link-udp` and with `--features query`;
 `capability_cost_gate.py --check`; `size_ledger_gate.py --measure pico-client-coop-nostd
 pico-api-coop-nostd`.

@@ -80,7 +80,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-WORKSPACE = ROOT / "crates"
+# The cargo workspace is rooted at the checkout; its member crates lie under `crates/`.
+WORKSPACE = ROOT
+CRATES = ROOT / "crates"
 
 # The packages this axis covers, each with the library name a consumer spells
 # in a path. R2193 made this a TABLE rather than a single constant: the
@@ -1554,7 +1556,7 @@ def submodule_probes(
     member BUT itself. Reading such a group as four requirements is what made
     three of this package's features look unprobeable.
     """
-    src = WORKSPACE / package / "src"
+    src = CRATES / package / "src"
     if not (src / "lib.rs").is_file():
         return {}
     found: dict[str, list[tuple[str, str, frozenset[str]]]] = {}
@@ -1629,7 +1631,7 @@ def derived_probes(package: str, crate_path: str) -> dict[str, list[tuple[str, s
     hand-written pair still carries both shapes, so the axis keeps a witness
     that the two rustc code paths behave alike.
     """
-    root = WORKSPACE / package / "src" / "lib.rs"
+    root = CRATES / package / "src" / "lib.rs"
     if not root.is_file():
         return {}
     names: dict[str, set[str]] = {}
@@ -1775,7 +1777,7 @@ def build_probe(
             'edition = "2021"\n'
             "publish = false\n\n"
             "[dependencies]\n"
-            f'{package} = {{ path = "{WORKSPACE / package}", '
+            f'{package} = {{ path = "{CRATES / package}", '
             f"default-features = false, features = [{wanted}] }}\n\n"
             f"{patch_section()}"
             "[workspace]\n"
@@ -1952,7 +1954,7 @@ def main() -> int:
     # The workspace's own target directory as the artifact root rule places it:
     # the probe crate shares its dependency builds, and under WZ_ARTIFACT_ROOT
     # a directory inside the checkout may not be written.
-    target_dir = str(artifact("crates/target"))
+    target_dir = str(artifact("target"))
     probed = 0
     for pkg in sorted(AXIS):
         optional, enabled = optional_by_pkg[pkg], default_by_pkg[pkg]

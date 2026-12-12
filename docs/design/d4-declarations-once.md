@@ -29,7 +29,7 @@ and names three wz designs it collides with: the per-entity link sets of 12-01
 ### 1.2 What the report's row gets wrong, and what is left
 
 Read again at the same build (the explain report
-`.claude/worktrees/sz-b/crates/target/size-ledger/explain-pico-api-coop-nostd.json`, pin
+`.claude/worktrees/sz-b/target/size-ledger/explain-pico-api-coop-nostd.json`, pin
 `6a881c21dad1`, and its client twin), three corrections:
 
 1. **The protocol is already zenoh-pico's.** The twin tells a declaration to each face that is up

@@ -161,7 +161,7 @@ check_arm() {
     (cd "$ROOT/crates" && cargo build -p wz-capi-c "$@" --quiet) || return 1
     python3 "$ROOT/scripts/lib/capi_c_opaque_arms.py" \
         --generator-stderr "$OUT/$table.stderr" \
-        --cdylib "$WZ_ARTIFACTS/crates/target/debug/libwz_capi_c.so" \
+        --cdylib "$WZ_ARTIFACTS/target/debug/libwz_capi_c.so" \
         --arm "$label"
 }
 

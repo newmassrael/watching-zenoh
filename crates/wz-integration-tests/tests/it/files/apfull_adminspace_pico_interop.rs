@@ -33,7 +33,7 @@
 //!
 //! ## THE BUILD DISCRIMINATOR (read this before diagnosing a failure here)
 //!
-//! `crates/target/debug/wz-ap-demo` is ONE path that many feature sets are written
+//! `target/debug/wz-ap-demo` is ONE path that many feature sets are written
 //! over, and mistaking which one is present has already cost three misdiagnoses in
 //! this tree (R311y482). Every leg below therefore asserts the demo's own
 //! `BUILD FEATURES = [...]` line BEFORE it waits on any wire marker, so a wrong

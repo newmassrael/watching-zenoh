@@ -66,7 +66,7 @@ member, whose cdylib target is not the library, or that does not depend on `wz-c
 toolchain other than wz's pin (`rust-toolchain.toml`); a crate whose `wz-lock` does not name the
 ABI crate's `pinning-lock` (`LOCK_AGGREGATE`), or a `pinning-lock` that misses a feature of the ABI
 crate, since its lock would miss what that feature brings; a package of the library's graph whose
-version is not the one `crates/Cargo.lock` resolves, since the library is wz's only when its graph
+version is not the one `Cargo.lock` resolves, since the library is wz's only when its graph
 is; and a package wz patches (`[patch.crates-io]`) in the graph, which a dependency's patches do not
 reach. Exit 0 on success, 1 on a finding of `--check` or `--form-of`, 2 on a refusal.
 """
@@ -319,7 +319,7 @@ EXTRA_CONFIGS = RELEASE_FORM
 #: the C compiler's like of the profile's `-C force-unwind-tables=no`.
 GNU_LD = "-fuse-ld=bfd"
 PACKED_RELOCS_LINK = "-Wl,-z,pack-relative-relocs"
-DISCARD_UNWIND_SCRIPT = "wz-capi-pico/link/discard-unwind-tables.ld"
+DISCARD_UNWIND_SCRIPT = "crates/wz-capi-pico/link/discard-unwind-tables.ld"
 NO_UNWIND_CFLAGS = ("-fno-asynchronous-unwind-tables", "-fno-unwind-tables")
 #: What a linked library holds that says a configuration reached it.
 PACKED_RELOCS_SECTION = ".relr.dyn"
@@ -327,7 +327,7 @@ UNWIND_SECTION = ".eh_frame"
 RUN_TEXT_SECTION = ".text.run"
 #: How a configuration names a linker script: by a path from the directory cargo runs the linker
 #: in, which is wz's `crates/` for a member of wz's workspace.
-SCRIPT_PATH_RE = re.compile(r"(-T,)(wz-capi-pico/link/[A-Za-z0-9_.-]+)")
+SCRIPT_PATH_RE = re.compile(r"(-T,)(crates/wz-capi-pico/link/[A-Za-z0-9_.-]+)")
 TOOLCHAIN_FILE = ROOT / "rust-toolchain.toml"
 #: Where the build's rendered files go, under the repository's target directory.
 RENDERED_DIR = "wz-capi-build"
@@ -549,7 +549,7 @@ def lock_findings(graph: list[tuple[str, str, bool]], wz_lock: set[tuple[str, st
     """A registry package of the library's graph (`tree_packages`) at a version wz's lock does not
     resolve: the library would be built from another graph than wz's. wz's own packages, from its
     checkout, are not read."""
-    return [f"{name} {version} is not the version crates/Cargo.lock resolves"
+    return [f"{name} {version} is not the version Cargo.lock resolves"
             for name, version, registry in graph if registry and (name, version) not in wz_lock]
 
 
@@ -568,10 +568,10 @@ def patched_names(manifest: str) -> set[str]:
     return out
 
 
-def rendered_config(text: str, crates: pathlib.Path) -> str:
-    """A configuration's text with each linker script it names by a path from wz's `crates/` named
-    by its absolute path."""
-    return SCRIPT_PATH_RE.sub(lambda m: m.group(1) + (crates / m.group(2)).as_posix(), text)
+def rendered_config(text: str, root: pathlib.Path) -> str:
+    """A configuration's text with each linker script it names by a path from wz's workspace root
+    (`root`, the checkout, where the linker of wz's own build runs) named by its absolute path."""
+    return SCRIPT_PATH_RE.sub(lambda m: m.group(1) + (root / m.group(2)).as_posix(), text)
 
 
 def form_items(target: str, without: Iterable[str] = ()) -> tuple[str, ...]:
@@ -603,7 +603,7 @@ def reference_form(target: str, without: Iterable[str] = ()) -> tuple[tuple[str,
     link: list[str] = []
     cflags: tuple[str, ...] = ()
     if DISCARD_UNWIND in items:
-        link += [GNU_LD, f"-Wl,-T,{(CRATES / DISCARD_UNWIND_SCRIPT).as_posix()}"]
+        link += [GNU_LD, f"-Wl,-T,{(ROOT / DISCARD_UNWIND_SCRIPT).as_posix()}"]
         cflags = NO_UNWIND_CFLAGS
     if PACKED_RELOCS in items:
         link.append(PACKED_RELOCS_LINK)
@@ -804,7 +804,7 @@ def library_crate(manifest: pathlib.Path, crate: str, target: str, library: str 
     if finding:
         raise Refusal(finding)
     # wz's own workspace has the ABI crate as a member, whose every feature its lock resolves.
-    if workspace.resolve() != CRATES.resolve():
+    if workspace.resolve() != ROOT.resolve():
         findings = lock_feature_findings(pkg, key, abi_feature_table(metadata))
         if findings:
             raise Refusal("; ".join(findings))
@@ -836,8 +836,8 @@ def graph_refusal(lib: LibraryCrate, target: str, feature_args: list[str]) -> No
     """Refuse the build of `lib` with `feature_args` when its graph, as that build asks it, is not
     wz's: a registry package at a version wz's lock does not hold, or a package wz patches."""
     graph = tree_packages(run(tree_command(lib.manifest, lib.crate, target, feature_args), lib.manifest.parent))
-    findings = lock_findings(graph, lock_packages((CRATES / "Cargo.lock").read_text("utf-8")))
-    patched = patched_names((CRATES / "Cargo.toml").read_text("utf-8"))
+    findings = lock_findings(graph, lock_packages((ROOT / "Cargo.lock").read_text("utf-8")))
+    patched = patched_names((ROOT / "Cargo.toml").read_text("utf-8"))
     findings += [f"{name} is a package wz patches ([patch.crates-io]), which reaches no dependent"
                  for name, _, _ in graph if name in patched]
     if findings:
@@ -852,7 +852,7 @@ def extra_configs(extra: list[str], out_dir: pathlib.Path) -> list[pathlib.Path]
         if name not in EXTRA_CONFIGS:
             raise Refusal(f"{name} is not a configuration a build adds ({', '.join(EXTRA_CONFIGS)})")
         text = (CRATES / ".cargo" / f"{name}.toml").read_text("utf-8")
-        rendered = rendered_config(text, CRATES)
+        rendered = rendered_config(text, ROOT)
         if rendered == text:
             configs.append(CRATES / ".cargo" / f"{name}.toml")
         else:
@@ -956,15 +956,15 @@ def selftest() -> int:
                      ("heapless", "0.8.0", True), ("sha2", "0.10.9", True), ("macros", "1.0.0", True)])
     expect("a registry package at another version than wz's lock is a finding, wz's own packages are not",
            lock_findings(graph, lock | {("macros", "1.0.0")})
-           == ["sha2 0.10.9 is not the version crates/Cargo.lock resolves"])
+           == ["sha2 0.10.9 is not the version Cargo.lock resolves"])
     expect("the packages wz patches are read from its manifest's table alone",
            patched_names('[dependencies]\nx = "1"\n[patch.crates-io]\nring = { path = "a" }\n'
                          'socket2 = { path = "b" }\n[profile.release]\nlto = "thin"\n') == {"ring", "socket2"})
-    crates = pathlib.Path("/w/crates")
-    script = '"-C", "link-arg=-Wl,-T,wz-capi-pico/link/run-text.ld"'
+    checkout = pathlib.Path("/w")
+    script = '"-C", "link-arg=-Wl,-T,crates/wz-capi-pico/link/run-text.ld"'
     expect("a configuration's linker script is named by its absolute path, nothing else moves",
-           rendered_config(script, crates) == '"-C", "link-arg=-Wl,-T,/w/crates/wz-capi-pico/link/run-text.ld"'
-           and rendered_config('rustflags = ["-C", "x"]', crates) == 'rustflags = ["-C", "x"]')
+           rendered_config(script, checkout) == '"-C", "link-arg=-Wl,-T,/w/crates/wz-capi-pico/link/run-text.ld"'
+           and rendered_config('rustflags = ["-C", "x"]', checkout) == 'rustflags = ["-C", "x"]')
     linux, windows = "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"
     expect("the release form is every configuration on GNU/Linux but those left out, and none elsewhere",
            form_items(linux) == RELEASE_FORM
@@ -984,7 +984,7 @@ def selftest() -> int:
                and release_configs(windows, pathlib.Path(tmp)) == [NOSTD_CONFIG])
     expect("a C reference is built in the same form, each part left out where the library leaves it out",
            reference_form(linux)
-           == ((GNU_LD, f"-Wl,-T,{(CRATES / DISCARD_UNWIND_SCRIPT).as_posix()}", PACKED_RELOCS_LINK),
+           == ((GNU_LD, f"-Wl,-T,{(ROOT / DISCARD_UNWIND_SCRIPT).as_posix()}", PACKED_RELOCS_LINK),
                NO_UNWIND_CFLAGS)
            and reference_form(linux, [DISCARD_UNWIND]) == ((PACKED_RELOCS_LINK,), ())
            and PACKED_RELOCS_LINK not in reference_form(linux, [PACKED_RELOCS])[0]
@@ -1208,12 +1208,12 @@ def selftest() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp) / "out"
         tree = pathlib.Path(tmp) / "tree"
-        workspace_target = tree / "crates" / "target"
+        workspace_target = tree / "target"
         own = {"target_directory": str(workspace_target)}
         expect("under an artifact root wz's own library builds, and its files are rendered, at the target "
                "directory's place under the root, which its command names",
                placed_target_dir(own, {ARTIFACT_ROOT_ENV: str(root)}, tree)
-               == (root / "crates" / "target", root / "crates" / "target"))
+               == (root / "target", root / "target"))
         expect("without an artifact root the build is in the workspace's own target directory, unnamed",
                placed_target_dir(own, {}, tree) == (workspace_target, None))
         theirs = {"target_directory": str(pathlib.Path(tmp) / "pinning" / "target")}

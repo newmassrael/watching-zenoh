@@ -3,7 +3,7 @@
 # list of layers; one inside a layer is a peer row. A library states what it needs of its program
 # and the program's last crate fills it, once.
 schema = "wz-crate-layers/1"
-manifest = "crates/Cargo.toml"
+manifest = "Cargo.toml"
 root = ".."
 runtimes = [
   "tokio",

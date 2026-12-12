@@ -98,7 +98,7 @@ pub use zenohd_oracle::{
 pub const ARTIFACT_ROOT_ENV: &str = "WZ_ARTIFACT_ROOT";
 
 /// `path` with `.` and `..` folded away lexically. Symlinks are NOT resolved:
-/// a checkout may hold `crates/target` as a link to a machine cache, and that
+/// a checkout may hold `target` as a link to a machine cache, and that
 /// path is still a product path of the checkout, to be mirrored.
 fn lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();

@@ -464,7 +464,7 @@ sce_codegen_ensure() {
 
     # A log is a product: under the artifact root (scripts/lib/artifact-root.sh).
     local log
-    log="${RUNCI_LOG_DIR:-$(wz_artifact_dir crates/target/run-ci-logs)}/sce-codegen-oracle-rebuild.log"
+    log="${RUNCI_LOG_DIR:-$(wz_artifact_dir target/run-ci-logs)}/sce-codegen-oracle-rebuild.log"
     mkdir -p "$(dirname "$log")" 2>/dev/null || true
     # The build's lines reach the caller as cargo prints them, and the log keeps
     # them for the failure path: a remote run that prints nothing for an hour is

@@ -88,7 +88,7 @@ pub mod common {
         fn acquire() -> Option<Self> {
             use std::os::unix::io::AsRawFd;
 
-            let path = artifact("crates/target/.wz-port-reservation.lock");
+            let path = artifact("target/.wz-port-reservation.lock");
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
@@ -317,7 +317,7 @@ pub mod common {
     }
 
     /// A workspace binary a test spawns: the build a lane made at the path every lane build of it
-    /// writes (`crates/target/{debug,release}`), else the `<package>` test fixture
+    /// writes (`target/{debug,release}`), else the `<package>` test fixture
     /// (`scripts/lib/fixtures.toml`) with its default features, so a test run by itself has the
     /// binary it would otherwise ask someone to build. One that can be had neither way fails the
     /// test with the reason. A test whose binary needs features states them with
@@ -326,7 +326,7 @@ pub mod common {
     pub fn workspace_binary(package: &str) -> PathBuf {
         let name = format!("{package}{}", std::env::consts::EXE_SUFFIX);
         for profile in ["debug", "release"] {
-            let built = artifact(format!("crates/target/{profile}")).join(&name);
+            let built = artifact(format!("target/{profile}")).join(&name);
             if built.is_file() {
                 return built;
             }
@@ -358,7 +358,7 @@ pub mod common {
     pub const PACKAGE_FEATURES_VAR: &str = "WZ_FIXTURE_FEATURES";
 
     /// Locate the freshly-built `wz-ap-demo` binary. Cargo emits it at
-    /// `crates/target/<profile>/wz-ap-demo`; the test profile is
+    /// `target/<profile>/wz-ap-demo`; the test profile is
     /// usually debug, but release is checked as a fallback so a
     /// developer can run `cargo test --release` without surprises.
     ///
@@ -1559,7 +1559,7 @@ pub mod common {
     ///
     /// `-rpath` alone records `DT_RUNPATH` on a current toolchain, and the loader
     /// searches `LD_LIBRARY_PATH` BEFORE `DT_RUNPATH`. `cargo test` puts
-    /// `crates/target/debug` on its children's `LD_LIBRARY_PATH`, so a program
+    /// `target/debug` on its children's `LD_LIBRARY_PATH`, so a program
     /// linked against a library of the same name in another directory loaded the
     /// one in `target/debug` instead: measured, when the single-threaded pico
     /// drop-in (its own target directory, `libwz_capi_pico.so` like the default
@@ -10239,7 +10239,7 @@ mod tests {
     #[test]
     fn the_stale_message_names_a_fix_that_clears_it() {
         let path = std::path::Path::new("crates/wz-capi-pico/src/write_filter.rs");
-        let demo = std::path::Path::new("crates/target/debug/wz-ap-demo");
+        let demo = std::path::Path::new("target/debug/wz-ap-demo");
         let linked = stale_demo_message(
             path,
             demo,

@@ -76,7 +76,7 @@ def identity() -> dict:
     # oracles/Cargo.lock cannot follow the workspace, and Layer E16 builds that oracle with
     # ROCKSDB_LIB_DIR unset so it links its own. wz and upstream therefore run DIFFERENT engines
     # over one directory, which is what makes E16 a cross-engine witness and not a self-check.
-    version, checksum = locked_engine(ROOT / "crates/Cargo.lock")
+    version, checksum = locked_engine(ROOT / "Cargo.lock")
     if platform.system() != "Linux":
         raise ValueError("the shared engine is only provisioned for native Linux")
     return dict(version=version, checksum=checksum, arch=platform.machine(),

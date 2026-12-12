@@ -212,13 +212,13 @@ so does the walk: what changed is which reader says where they end.
   `a_member_that_leaves_takes_its_keyexprs_and_the_other_keeps_its_own`). In
   `pico-api-coop-nostd`'s library no `BTreeSet<u64>` body and no
   `Vec<Retraction>::extend_trusted`.
-- F4: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features
+- F4: `cargo test --manifest-path Cargo.toml -p wz-capi-coop --lib --features
   std,group,app-transport place_tests`: 3 tests, all new
   (`a_session_in_its_place_beacons_at_its_first_step_and_an_asked_join_and_is_built_again_there`,
   `a_session_let_go_of_lets_its_transport_go_and_its_empty_place_steps_nothing`,
   `a_stopped_session_sends_its_close_and_a_link_not_opened_or_gone_ends_it`); the engine's group
   tests unchanged (`tests::group`, and `tests::one_thread`'s count of the places a group's joins
-  made, `group_places_made`); `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu
+  made, `group_places_made`); `cargo test --manifest-path Cargo.toml -p wz-session-mcu
   --lib --features transport-multicast,codec-push group_drive`, two tests fewer than before (they
   moved to `place_tests` with the place). Build and clippy of `wz-capi-coop` with `group`; with
   `group,transport-stats,resource-snapshot`; with `group,query,queryable,liveliness,connectivity`;
@@ -228,11 +228,11 @@ so does the walk: what changed is which reader says where they end.
   `MulticastSessionPlace`, `HeldSession`, `MulticastPump` or `GatedEvents` body, one
   `GroupRun::step`; `pico-client-coop-nostd` unchanged to the byte.
 
-- F3, F5, F6, F9: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features
+- F3, F5, F6, F9: `cargo test --manifest-path Cargo.toml -p wz-capi-coop --lib --features
   std,group,app-transport place_tests`: 4 tests (1 new,
   `each_session_built_in_its_place_writes_its_router_there_with_the_groups_bound`); the same
   features with `tests::group`, and with `query,queryable,liveliness,connectivity` added;
-  `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-coop --lib --features reassembly,alloc
+  `cargo test --manifest-path Cargo.toml -p wz-runtime-coop --lib --features reassembly,alloc
   a_router_built_in_its_place_is_the_one_built_as_a_value`: 1 test, new. Build and clippy of
   `wz-capi-coop` with `group`; with `group,threads` (the hand that lets the session's lock go);
   with `group,query,queryable,liveliness,connectivity`; and the round's form

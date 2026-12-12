@@ -14,7 +14,7 @@ grammar for the text job, as one design.
 ## 1. Reading
 
 The explain report of `pico-api-coop-nostd` at the lane base `1a462b7ffa`
-(`.claude/worktrees/chk-f-1129/crates/target/size-ledger/explain-pico-api-coop-nostd.json`, twin
+(`.claude/worktrees/chk-f-1129/target/size-ledger/explain-pico-api-coop-nostd.json`, twin
 612,644 B, driver 83,743 against zenoh-pico's 26,087). Bytes are whole bodies summed over every
 area.
 
@@ -855,7 +855,7 @@ seam (a link made from an endpoint). Nothing of it is written before the main se
 ### 8.1 Reading
 
 `pico-api-coop-nostd` (the twin) at main `7e1cd6bf3e`: the size ledger's explain JSON
-(`crates/target/size-ledger/explain-pico-api-coop-nostd.json`, schema 6, zenoh-pico
+(`target/size-ledger/explain-pico-api-coop-nostd.json`, schema 6, zenoh-pico
 `6a881c21dad1` built the same way), each byte given to a job by the `jobs` rules of
 `deploy/size_ledger.json` at that commit. Owner bytes are line-table bytes: a line inlined into
 another body counts for the module that wrote it. The JSON names at most 20 bodies an owner; what

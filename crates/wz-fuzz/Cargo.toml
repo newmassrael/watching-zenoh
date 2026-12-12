@@ -36,7 +36,7 @@
 #
 # libFuzzer's instrumentation needs a nightly compiler (`rust-toolchain.toml`
 # here pins one) and the sanitizer flags `cargo fuzz` passes, neither of which
-# the product workspace (`crates/Cargo.toml`, pinned stable) may take. The
+# the product workspace (`Cargo.toml`, pinned stable) may take. The
 # `[workspace]` table below makes this directory its own root, so no lane of
 # the product workspace builds it and its lock file pins only what it adds.
 #

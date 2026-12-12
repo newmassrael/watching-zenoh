@@ -24,7 +24,7 @@
 //! goes out on a timer, and the handshake's cookie is the listener's own.
 //!
 //! The forms are the `pico-forms` test fixture (`scripts/lib/fixtures.toml`), which
-//! `scripts/pico-additional-forms.sh` builds under the artifact root (`crates/target/pico-forms`).
+//! `scripts/pico-additional-forms.sh` builds under the artifact root (`target/pico-forms`).
 //! The test asks for it, and fails with the reason when it cannot be made.
 
 use std::collections::BTreeMap;

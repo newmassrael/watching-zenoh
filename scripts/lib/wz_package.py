@@ -152,7 +152,7 @@ from artifact_root import artifact_dir  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MANIFEST_NAME = "wz-target-manifest.json"
-# The profile of the crates workspace a package's release build is made with (crates/Cargo.toml: fat
+# The profile of the crates workspace a package's release build is made with (Cargo.toml: fat
 # LTO, one codegen unit), and not `release`, that workspace's thin-LTO build of daily work. A node
 # is a package of a workspace of its own, whose `release` is already its shipping build.
 SHIP_PROFILE = "ship"
@@ -1585,8 +1585,8 @@ def laid_out_refusal(same: int, check: int) -> str:
 
 def build_cwd(row: dict) -> pathlib.Path:
     """The directory the build of the artifact `row` runs in: its own package's for one built from a
-    node declaration (a workspace of its own), else the crates workspace's."""
-    return (ROOT / row["manifest"]).parent if row.get("input") == "node" else ROOT / "crates"
+    node declaration (a workspace of its own), else the workspace's, rooted at the checkout."""
+    return (ROOT / row["manifest"]).parent if row.get("input") == "node" else ROOT
 
 
 def workspace_target_dir(cwd: pathlib.Path, env: Mapping[str, str] | None = None) -> pathlib.Path:
@@ -1996,7 +1996,7 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
             build = builds[row["id"]]
             # A C library's release build is made by the ship rule and its file held to the check
             # of what it may hold (docs/design/capi-library-shipping.md section 3).
-            ship = (build_normalization.ship_remap(ROOT / "crates" / "Cargo.toml", build_package(row),
+            ship = (build_normalization.ship_remap(ROOT / "Cargo.toml", build_package(row),
                                                    platform["triple"],
                                                    target_dir=build_target_dir(row, platform))
                     if row.get("cargo_profile") is not None and cargo_profile == "release" else None)
@@ -3204,9 +3204,9 @@ def _selftest_cases() -> int:
     node_release = cargo_argv(platform, False, node_row, "release", None, {"features": ["declared"]})
     expect("a node's release build is its own workspace's release",
            "--release" in node_release and "--profile" not in node_release)
-    expect("the shipping profile is one crates/Cargo.toml defines",
+    expect("the shipping profile is one Cargo.toml defines",
            re.search(rf"^\[profile\.{re.escape(SHIP_PROFILE)}\]$",
-                     (ROOT / "crates" / "Cargo.toml").read_text(encoding="utf-8"), re.M) is not None)
+                     (ROOT / "Cargo.toml").read_text(encoding="utf-8"), re.M) is not None)
     expect("a release build is given its line tables by the variable of the profile it is built with",
            ship_debug_env(SHIP_PROFILE) == {"CARGO_PROFILE_SHIP_DEBUG": SHIP_DEBUG}
            and ship_debug_env("capi-nostd") == {"CARGO_PROFILE_CAPI_NOSTD_DEBUG": "line-tables-only"})
@@ -3384,13 +3384,13 @@ def _selftest_artifact_root(decl: dict, expect, refuses) -> None:
                 expect(f"under an artifact root the build of {who} names its target directory there",
                        target_dirs(rooted) == [str(mirror / FORM_TARGET if formed else mirror)])
                 expect(f"without an artifact root the build of {who} names its own form's directory alone",
-                       target_dirs(plain) == ([str(ROOT / "crates" / "target" / FORM_TARGET)] if formed else []))
+                       target_dirs(plain) == ([str(ROOT / "target" / FORM_TARGET)] if formed else []))
                 expect(f"the artifact root moves nothing of the build of {who} but its target directory",
                        without_target_dir(rooted) == without_target_dir(plain))
                 expect(f"the build of {who} is held to its lock, so a stale lock fails it and is not written",
                        "--locked" in rooted and "--locked" in plain)
         crates = ROOT / "crates"
-        expect("a target directory named relative to the workspace is mirrored under the root",
+        expect("a target directory named relative to the directory cargo runs in is mirrored under the root",
                workspace_target_dir(crates, {**on, "CARGO_TARGET_DIR": "t2"}) == root / "crates" / "t2"
                and workspace_target_dir(crates, {**on, "CARGO_BUILD_TARGET_DIR": "t3"}) == root / "crates" / "t3")
         expect("CARGO_TARGET_DIR is read before CARGO_BUILD_TARGET_DIR, as cargo reads them",

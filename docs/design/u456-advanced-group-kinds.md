@@ -12,7 +12,7 @@ Nothing here was built or measured by this note.
 ## 0. Reading
 
 The explain report of the twin at `def2719abe`
-(`.claude/worktrees/chk-c-1129/crates/target/size-ledger/explain-pico-api-coop-nostd.json`, 582,686 B,
+(`.claude/worktrees/chk-c-1129/target/size-ledger/explain-pico-api-coop-nostd.json`, 582,686 B,
 zenoh-pico at its pin `6a881c21dad1` 280,287 B). Every wz figure is a whole body summed over every area
 the line tables split it into, named as the explain names it with its module paths and generic
 arguments dropped; every zenoh-pico figure is a body or a file (the explain's owner, summed over the

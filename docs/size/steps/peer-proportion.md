@@ -494,11 +494,11 @@ Ir: none, the open only.
 
 Verification (the main session's):
 
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features listen the_plans_parts_of_the_registry`: 1 test.
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features runtime-plan the_plans_parts_of_the_registry`: 1 test (one face, no index).
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features listen,liveliness,local-queryable registry::tests`: the registry's tests over the new count.
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features listen tests::arena`: the plan's tests, rows unchanged.
-- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib bounded`.
+- `cargo test --manifest-path Cargo.toml -p wz-capi-coop --lib --features listen the_plans_parts_of_the_registry`: 1 test.
+- `cargo test --manifest-path Cargo.toml -p wz-capi-coop --lib --features runtime-plan the_plans_parts_of_the_registry`: 1 test (one face, no index).
+- `cargo test --manifest-path Cargo.toml -p wz-capi-coop --lib --features listen,liveliness,local-queryable registry::tests`: the registry's tests over the new count.
+- `cargo test --manifest-path Cargo.toml -p wz-capi-coop --lib --features listen tests::arena`: the plan's tests, rows unchanged.
+- `cargo test --manifest-path Cargo.toml -p wz-session-core --lib bounded`.
 - Clippy of `wz-capi-coop` with its defaults, with `--features runtime-plan`, with `--features listen`,
   with `--features group`, with `--no-default-features --features std,key-matching-listener,listen,query,queryable`;
   of `wz-session-core` with its defaults.

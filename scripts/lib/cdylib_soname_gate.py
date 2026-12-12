@@ -17,9 +17,9 @@ the library. Link by PATH -- which is exactly what CMake's
 consume a prebuilt `.so` -- and the string is that absolute build-tree path.
 Measured on this tree before the fix:
 
-    $ cc probe.c .../crates/target/release/libwz_capi_dissect.so -o probe
+    $ cc probe.c .../target/release/libwz_capi_dissect.so -o probe
     $ readelf -d probe | grep NEEDED
-      (NEEDED)  Shared library: [/home/.../crates/target/release/libwz_capi_dissect.so]
+      (NEEDED)  Shared library: [/home/.../target/release/libwz_capi_dissect.so]
 
 That consumer cannot ship what it built. An absolute `DT_NEEDED` is not a
 search key: the dynamic linker OPENS it, so `RPATH`, `$ORIGIN` and
@@ -84,7 +84,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-MANIFEST = Path("crates/Cargo.toml")
+MANIFEST = Path("Cargo.toml")
 
 # The gate reads ELF. Everywhere else it has nothing to say -- and nothing in
 # this workspace builds a cdylib for a non-ELF platform, so a run there is a
@@ -180,7 +180,7 @@ def build_one(pkg: str, profile: str) -> dict[str, list[str]]:
 
     `--message-format=json` rather than a constructed path: cargo knows where it
     put the artifact, and a gate that reconstructed
-    `crates/target/<profile>/lib<name>.so` would be reimplementing the target
+    `target/<profile>/lib<name>.so` would be reimplementing the target
     directory layout -- including the `debug`-for-`dev` special case that has
     caught out every script that has ever guessed it.
     """

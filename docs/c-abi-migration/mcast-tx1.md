@@ -1797,11 +1797,11 @@ that queues owned items building them itself, closes that; it moves the tokio an
 
 **Verification (main's).**
 
-- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features
+- `cargo test --manifest-path Cargo.toml -p wz-session-core --lib --features
   session-multicast,codec-frame,alloc,codec-push,codec-declare,declare-final,declare-subscriber,declare-queryable,declare-undeclare,liveliness-token,codec-response,codec-response-final,transport-stats
   multicast_tx`, and again with `liveliness-token` alone of the declaration planes, with
   `declare-subscriber` alone, and with `tx-lend-only` added.
-- `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features
+- `cargo test --manifest-path Cargo.toml -p wz-session-mcu --lib --features
   transport-multicast,codec-push,codec-response,codec-response-final,liveliness-token
   group_drive`; and with `client-subscriber` in place of `liveliness-token`.
 - Clippy of both crates with those sets, and `wz-capi-coop`'s group tests with
@@ -1861,10 +1861,10 @@ writes one JOIN inside the read instead of at the next step.
 
 **Verification (main's).**
 
-- `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features
+- `cargo test --manifest-path Cargo.toml -p wz-session-mcu --lib --features
   transport-multicast,codec-push,codec-response,codec-response-final,liveliness-token
   group_drive::stage`, and with `multicast-send-hold`, and with `transport-batching,transport-stats`.
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features
+- `cargo test --manifest-path Cargo.toml -p wz-capi-coop --features
   tables-on-use,group,app-transport,threads tests::group::mapped`, and without `tables-on-use`.
 - Clippy of both crates with those sets.
 
@@ -1925,13 +1925,13 @@ read per reply it answers.
 
 **Verification (main's).**
 
-- `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features
+- `cargo test --manifest-path Cargo.toml -p wz-session-mcu --lib --features
   transport-multicast,codec-push,codec-response,codec-response-final,liveliness-token
   group_drive::stage`, and with `multicast-send-hold`, and with `transport-batching,transport-stats`.
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features
+- `cargo test --manifest-path Cargo.toml -p wz-capi-coop --features
   tables-on-use,group,app-transport,threads tests::group::mapped`, without `tables-on-use`, and
   without `threads` (the read that steps the group's session itself without a quiet run).
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features
+- `cargo test --manifest-path Cargo.toml -p wz-capi-coop --features
   group,app-transport,threads tests::group` (the beacon counts and the cut-lane JOIN numbers).
 - Clippy of both crates with those sets.
 

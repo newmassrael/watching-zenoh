@@ -231,7 +231,7 @@ fn required_dirs(
     root: &str,
     lane_dirs: &[String],
 ) -> Result<(BTreeMap<String, String>, Vec<String>), String> {
-    let manifest = format!("{root}/crates/Cargo.toml");
+    let manifest = format!("{root}/Cargo.toml");
     let meta = corpus
         .cargo_metadata(
             "",

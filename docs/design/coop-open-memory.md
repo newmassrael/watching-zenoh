@@ -200,10 +200,10 @@ trades the resident set back.
 ## 7. Commands
 
 ```
-bx -- cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop \
+bx -- cargo test --manifest-path Cargo.toml -p wz-capi-coop \
   --features <the W build's wz-capi-coop features>,wz-session-core/limits-zenoh,wz-session-core/pubsub-source-info \
   print_what_a_peer_of_zenohs_document -- --ignored --nocapture
-bx -- cargo test --manifest-path crates/Cargo.toml -p wz-capi-c \
+bx -- cargo test --manifest-path Cargo.toml -p wz-capi-c \
   --no-default-features --features os-host,peer,interest-answer \
   --test peer_open_resident print_what_a_listening -- --ignored --nocapture
 ```

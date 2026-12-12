@@ -8,7 +8,7 @@
 # Usage: bash scripts/size-explain.sh <lines-regex> <case>...
 #
 # The printed report comes back as target/sz/explain-lines.txt, and each case's whole report as
-# crates/target/size-ledger/explain-<case>.json.
+# target/size-ledger/explain-<case>.json.
 #
 # The run provisions the pinned Kconfig interpreter before it reads a case (the provisioner is
 # idempotent): a machine without it ended every such run on "kconfiglib is not installed".
@@ -56,7 +56,7 @@ for c in "$@"; do
     case "$c" in
         -*) die "'$c' is no case: options of --explain other than --lines are not taken here" ;;
     esac
-    artifacts+=(--artifact "crates/target/size-ledger/explain-$c.json")
+    artifacts+=(--artifact "target/size-ledger/explain-$c.json")
 done
 exec "$BX" --memory-floor "$EXPLAIN_FLOOR_MB" --memory-want "$EXPLAIN_WANT_MB" --label size-explain \
     "${artifacts[@]}" -- bash scripts/size-explain.sh --here "$pattern" "$@"

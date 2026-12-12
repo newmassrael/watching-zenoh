@@ -25,7 +25,7 @@ verification pool kept, and each step's figure is an estimate from it.
 The listing is the unstripped library of the twin that the capability-cost gate built, the
 integration branch's head of 2026-11-28 (`chore(config): Regenerate the outputs of integration m
 once more`, one file of the engine's registry from this lane's base):
-`crates/target/capability-cost/pico-api-coop-nostd/x86_64-unknown-linux-gnu/capi-nostd/libwz_capi_pico.so`,
+`target/capability-cost/pico-api-coop-nostd/x86_64-unknown-linux-gnu/capi-nostd/libwz_capi_pico.so`,
 `.text` and `.text.run` 694,734 bytes, 684,967 of them disassembled into instructions.
 
 `objdump -d -l --inlines --no-show-raw-insn` gives each instruction its source line and the chain

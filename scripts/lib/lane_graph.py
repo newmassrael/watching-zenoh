@@ -30,8 +30,8 @@ follow therefore makes an edge normal (wider), never dev (narrower).
 
 ## Workspaces
 
-Every tracked `Cargo.lock` beside a `Cargo.toml` is a workspace root: `crates/`, `xtask/`,
-`oracles/`, each image under `deploy/`, ... A lock package without a `source` is local: its
+Every tracked `Cargo.lock` beside a `Cargo.toml` is a workspace root: the checkout's own (the
+root, `""`), `xtask/`, `oracles/`, each image under `deploy/`, ... A lock package without a `source` is local: its
 directory is the tracked manifest of that name the workspace's members, its path dependencies or its
 `[patch]` reach; one that lives in a submodule (`vendor/sce/...`) is that submodule's gitlink.
 A pinning repository's workspace that this tree carries without its wz (`pinning_layout.py`) is
@@ -39,7 +39,7 @@ read as cargo reads it laid out: a path under its `wz/` is that path of this tre
 
 ## Interface
 
-    workspaces(tree) -> dict[str, Workspace]       keyed by root directory ("crates", ...)
+    workspaces(tree) -> dict[str, Workspace]       keyed by root directory ("", "xtask", ...)
     Workspace.packages {key: Package}, .members [key], .find(name) -> [key]
     closure(ws, keys) -> set[key]                  RFC 0001 4.3: normal and build transitive,
                                                    the roots' own dev edges one step
@@ -3117,14 +3117,14 @@ def check(root: Path) -> int:
         print(f"lane_graph: FAIL -- workspace {where} does not read as a package graph: {why}", file=sys.stderr)
     if broken(tree):
         return 1
-    ws = spaces.get("crates")
+    ws = spaces.get("")
     if ws is None:
-        print("lane_graph: FAIL -- no crates/ workspace with a Cargo.lock in this tree", file=sys.stderr)
+        print("lane_graph: FAIL -- no workspace with a Cargo.lock at the root of this tree", file=sys.stderr)
         return 1
     session = ws.find("wz-session-core")
     demo = ws.find("wz-ap-demo")
     if not session or not demo:
-        print("lane_graph: FAIL -- wz-session-core or wz-ap-demo is not a package of crates/", file=sys.stderr)
+        print("lane_graph: FAIL -- wz-session-core or wz-ap-demo is not a package of the root workspace", file=sys.stderr)
         return 1
     widened = {ws.packages[k].name for k in reverse_closure(ws, session)}
     alone = {ws.packages[k].name for k in reverse_closure(ws, demo)}

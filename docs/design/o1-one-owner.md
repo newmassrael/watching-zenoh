@@ -251,7 +251,7 @@ A turn is D6's raw lock and one word, the head of the list of records posted whi
   before the record ran (11.2). A face's turn is its raw lock and one word in its row.
 - **Answers and errors** come back in the record. A panic while running another caller's record
   aborts the process (a guard over each record's run), so no caller waits on a holder that is
-  gone; a panic in a door aborts at the C boundary today (`crates/Cargo.toml` @
+  gone; a panic in a door aborts at the C boundary today (`Cargo.toml` @
   `# a panic aborts at the C boundary too, as no ABI door catches one`).
 
 ### 4.6 Readers step the faces whose turns they take

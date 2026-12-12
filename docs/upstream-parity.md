@@ -1155,8 +1155,8 @@ and adds the others behind it
 
 | command | rc | ran= |
 |---|---|---|
-| `cargo test --manifest-path crates/Cargo.toml -p wz-capi-pico --lib connect` | 0 | 9 |
-| `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features listen --lib dial_set` | 0 | 9 |
+| `cargo test --manifest-path Cargo.toml -p wz-capi-pico --lib connect` | 0 | 9 |
+| `cargo test --manifest-path Cargo.toml -p wz-capi-coop --features listen --lib dial_set` | 0 | 9 |
 
 What they showed: a connect key inserted more than once keeps every endpoint, in the config and
 in its clone (`every_endpoint_inserted_to_connect_to_is_kept_the_last_first`,
@@ -1176,8 +1176,8 @@ release library, whose table still holds the run of 2026-12-01.
 
 | command | rc | ran= |
 |---|---|---|
-| `env WZ_STABILITY_SEED=1765170000 WZ_LOCK_ORDER=panic cargo test --manifest-path crates/Cargo.toml -p wz-capi-pico --features app-transport --test stability calls_on_every_thread -- --ignored --nocapture --test-threads=1 a_refusal_is_explained sessions_opened_and_closed` | 0 | 4 |
-| `cargo test --manifest-path crates/Cargo.toml -p wz-capi-pico --no-default-features --features os-host,app-transport,peer,query,queryable,multi-thread --test allocation_faults allocation -- --ignored --nocapture --test-threads=1 the_left_behind_reading` | 0 | 9 |
+| `env WZ_STABILITY_SEED=1765170000 WZ_LOCK_ORDER=panic cargo test --manifest-path Cargo.toml -p wz-capi-pico --features app-transport --test stability calls_on_every_thread -- --ignored --nocapture --test-threads=1 a_refusal_is_explained sessions_opened_and_closed` | 0 | 4 |
+| `cargo test --manifest-path Cargo.toml -p wz-capi-pico --no-default-features --features os-host,app-transport,peer,query,queryable,multi-thread --test allocation_faults allocation -- --ignored --nocapture --test-threads=1 the_left_behind_reading` | 0 | 9 |
 
 What they showed, under seed 1765170000, four workers for 20 s a leg:
 

@@ -333,7 +333,7 @@ argue about.
 
 **C1, landed in this lane.** `wz-session-core`'s `sha256-compact` turns on `sha2`'s `force-soft-compact`
 and `wz-capi-pico`'s `os-host` selects it, as it selects `initial-sn-compact`; `[profile.capi-small.package.sha2]`
-and `[profile.capi-nostd.package.sha2]` build the crate at `opt-level = "s"` (`crates/Cargo.toml`), the
+and `[profile.capi-nostd.package.sha2]` build the crate at `opt-level = "s"` (`Cargo.toml`), the
 profiles the C libraries are built with, and every other profile keeps its level. The proof is unchanged: the
 same HMAC-SHA256 truncated to 128 bits, the same key, the same checks, so the same cookie bytes; the RFC 4231
 vectors of `signing_key`'s tests are what says so on a build with the feature (`cargo test -p
@@ -625,7 +625,7 @@ for at most one window a process.
 
 **Size and the receive's instructions.** The layout moves functions and changes none of their bytes. The size
 case's text moves by alignment alone: a function keeps its own alignment (16 bytes for code built for speed, and
-less for code built for size, the crates `crates/Cargo.toml` builds at `opt-level = "s"`), so the padding
+less for code built for size, the crates `Cargo.toml` builds at `opt-level = "s"`), so the padding
 ahead of a function depends on what ends before it and may differ by up to 15 bytes at each place the order
 puts a function after one of another alignment, and `.text` after `.text.run` starts at its own alignment. With a section a function
 every call and jump between two functions is a relocation, written as a 32-bit displacement whatever the

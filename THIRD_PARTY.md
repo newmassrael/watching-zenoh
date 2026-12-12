@@ -332,7 +332,7 @@ pinned revision for the generation-time policy.
   time on QNX is taken for the io-pkt network stack only, because `libc` defines no such constant on
   io-sock and the crate did not compile there. `third-party/socket2/PATCH-NOTE.md` says what
   changes, what does not, and when to delete the directory.
-- **Scope of use**: selected by `[patch.crates-io]` in `crates/Cargo.toml`, so every crate of the
+- **Scope of use**: selected by `[patch.crates-io]` in `Cargo.toml`, so every crate of the
   workspace that uses socket2 (tokio's included) builds this copy; it is excluded from the workspace
   members and is not published. It is identical to upstream on every other target.
 
@@ -345,7 +345,7 @@ pinned revision for the generation-time policy.
   (`IP_RECVTOS`), which `libc` does not declare for QNX, is defined as the io-sock headers give it
   (68) and left out for the io-pkt stack, whose headers have none. `third-party/quinn-udp/PATCH-NOTE.md`
   says what changes, what does not, and when to delete the directory.
-- **Scope of use**: selected by `[patch.crates-io]` in `crates/Cargo.toml`, so every crate of the
+- **Scope of use**: selected by `[patch.crates-io]` in `Cargo.toml`, so every crate of the
   workspace that uses quinn-udp (quinn through it) builds this copy; excluded from the workspace
   members, not published. Identical to upstream on every other target.
 
@@ -359,7 +359,7 @@ pinned revision for the generation-time policy.
   which `SystemRandom` uses the `getrandom` crate, which reads `/dev/urandom` on QNX. Without it
   `SystemRandom` implements nothing on QNX and rustls does not compile there.
   `third-party/ring/PATCH-NOTE.md` says what changes, what does not, and when to delete the directory.
-- **Scope of use**: selected by `[patch.crates-io]` in `crates/Cargo.toml`, so every crate of the
+- **Scope of use**: selected by `[patch.crates-io]` in `Cargo.toml`, so every crate of the
   workspace that uses ring (rustls and quinn through it) builds this copy; excluded from the
   workspace members, not published. Identical to upstream on every other target.
 

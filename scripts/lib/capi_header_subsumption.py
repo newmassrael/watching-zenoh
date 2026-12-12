@@ -73,7 +73,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 HEADER = ROOT / "crates" / "wz-capi-dissect" / "include" / "wz_dissect.h"
 # A product, read where the artifact root rule puts it (outside the checkout
 # when WZ_ARTIFACT_ROOT is set), so it is never named relative to ROOT.
-CDYLIB = artifact("crates/target/release/libwz_capi_dissect.so")
+CDYLIB = artifact("target/release/libwz_capi_dissect.so")
 
 # The one spelling. A form rather than a sentence, so a reader writes the prose
 # and the gate reads the fact out of it.

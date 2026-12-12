@@ -115,7 +115,7 @@ RSS (S4).
 zenoh-pico is C: nothing it does unwinds. Upstream zenoh ships its release profile with
 `panic = "abort"` (`Cargo.toml` @ `panic = "abort"`, the `[profile.release]` of the workspace).
 wz's `ship` profile keeps unwinding so that a door can turn a panic into an error code
-(`crates/Cargo.toml`, the comment of `[profile.ship]` and `[profile.capi-small]`). Under S1 there is
+(`Cargo.toml`, the comment of `[profile.ship]` and `[profile.capi-small]`). Under S1 there is
 no unwinder to keep: the C libraries build with `capi-nostd` (`panic = "abort"`, `lto = "fat"`)
 and a panic is a defect the no-panic gate (decision Q5 of `docs/c-abi-engine-and-memory.md`) must
 find before it ships. A C callback that unwinds (a C++ exception thrown through a C function
@@ -235,7 +235,7 @@ lane that takes it (section 4).
 
 | budget | wz now | zenoh-pico | target | structure | files | lane |
 |---|---:|---:|---|---|---|---|
-| text, unwind tables | about 204 KB | 0 | 0 | S1, S2: no unwinder in the C library, `capi-nostd` profile | `crates/Cargo.toml` (profiles), `crates/wz-capi-pico/Cargo.toml` | SH2, SH3 |
+| text, unwind tables | about 204 KB | 0 | 0 | S1, S2: no unwinder in the C library, `capi-nostd` profile | `Cargo.toml` (profiles), `crates/wz-capi-pico/Cargo.toml` | SH2, SH3 |
 | text, symbolizer and panic hook | about 177 KB | 0 | 0 | S1: `std` not linked, the panic handler of `no_std_host.rs` aborts | `crates/wz-capi-pico/src/os/no_std_host.rs`, `Cargo.toml` | SH2 |
 | text, the rest of `std` and the doors' landing pads | about 0.21 MB (derived) | 0 | 0 | S1: `catch` is a plain call, threads and locks from the port | `crates/wz-capi-pico/src/ffi/boundary.rs`, the modules of S1 | SH1, SH2 |
 | text, total | about 1.46 MB | 505,302 | at most 505,302 | S1 brings it to the nostd form; [text](text.md) takes that to the target | as above | SH1 to SH3, then the text lanes |

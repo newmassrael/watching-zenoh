@@ -481,7 +481,7 @@ What the cooperative sessions run refuses, by key path before anything opens (`B
   - What T4's ports add back.
 - **Hence:** `capic-default` falls 10% to 30% when its default moves, with the router's swap (about
   1.1 to 3.4 MB of the 11,336,200 budget), and `capic-router-node` falls 25% to 50% at its swap.
-- **A move (T1) is 0 under fat LTO** (`crates/Cargo.toml:450-453`), except where a seam becomes a call
+- **A move (T1) is 0 under fat LTO** (`Cargo.toml:450-453`), except where a seam becomes a call
   the compiler does not inline. The +0.5% bounds that, and is read at the step.
 - **`pico-default` is 0 at every step.** It links no tokio code: the gate forbids it (`:1596`). Every
   capability T4 adds is behind a feature the pico preset leaves off. The +0.3% of T3 bounds a port

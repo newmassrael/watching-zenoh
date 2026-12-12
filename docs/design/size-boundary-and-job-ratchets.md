@@ -7,7 +7,7 @@ and the boundary becomes symmetric (zenoh-pico's allocator is counted too), and 
 ratchet per job, so a lane that deletes in one job and rewrites in another of the same area cannot
 land at net zero.
 
-Figures are read from the explain reports of `def2719abe` (`crates/target/size-ledger/explain-*.json`
+Figures are read from the explain reports of `def2719abe` (`target/size-ledger/explain-*.json`
 of a build of that commit), every body's bytes by the owner of the line that holds them, summed over
 every area.
 

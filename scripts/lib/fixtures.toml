@@ -206,7 +206,7 @@ inputs = [
 products = ["target/zenohd-stats/zenohd"]
 
 # The workspace binaries a test spawns, each form in a target directory of its own: the default
-# features in crates/target/fixtures/<package>, a set of features a test asks for
+# features in target/fixtures/<package>, a set of features a test asks for
 # (`WZ_FIXTURE_FEATURES`, `wz_codegen_build::ensure_fixture_with`) beside it, named by the set. The
 # form is the caller's, so each is located by asking the recipe where it is.
 
@@ -372,7 +372,7 @@ inputs = [
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
 ]
-products = ["crates/target/fixtures/wz-capi-c-default/debug/libwz_capi_c.so"]
+products = ["target/fixtures/wz-capi-c-default/debug/libwz_capi_c.so"]
 
 [[fixture]]
 name = "wz-capi-c-lifecycle"
@@ -384,7 +384,7 @@ inputs = [
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
 ]
-products = ["crates/target/fixtures/wz-capi-c-lifecycle/debug/libwz_capi_c.so"]
+products = ["target/fixtures/wz-capi-c-lifecycle/debug/libwz_capi_c.so"]
 
 [[fixture]]
 name = "wz-capi-c-release"
@@ -396,7 +396,7 @@ inputs = [
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
 ]
-products = ["crates/target/fixtures/wz-capi-c-release/release/libwz_capi_c.so"]
+products = ["target/fixtures/wz-capi-c-release/release/libwz_capi_c.so"]
 
 # The node the `slot-group` declaration names, packaged as a deployer receives it: a member of a
 # multicast group that pico peers join (Layer M, `wz_declared_group_pico_interop`).
@@ -411,7 +411,7 @@ inputs = [
     "scripts/lib/wz_package.py",
     "scripts/lib/lane-forms.sh",
 ]
-products = ["crates/target/fixtures/declared-node/slot-group/bin/declared-node"]
+products = ["target/fixtures/declared-node/slot-group/bin/declared-node"]
 
 # The listening pico node the client-only build and the real zenoh-pico dial (Layer C1co).
 [[fixture]]
@@ -424,7 +424,7 @@ inputs = [
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
 ]
-products = ["crates/target/fixtures/hold-a-listener/debug/examples/hold_a_listener"]
+products = ["target/fixtures/hold-a-listener/debug/examples/hold_a_listener"]
 
 # The wz session that dials a zenoh-pico node that listens (Layer C1co).
 [[fixture]]
@@ -437,7 +437,7 @@ inputs = [
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
 ]
-products = ["crates/target/fixtures/dial-a-listener/debug/examples/dial_a_listener"]
+products = ["target/fixtures/dial-a-listener/debug/examples/dial_a_listener"]
 
 # The two forms of the pico C library (`PicoLibraryForm` in wz-integration-tests), in the
 # directories the lanes that link them build them into. The reference form is built from the
@@ -458,7 +458,7 @@ inputs = [
     "scripts/lib/wz_config.py",
     "scripts/lib/pico_header_arms.toml",
 ]
-products = ["crates/target/wz-capi-pico-coop"]
+products = ["target/wz-capi-pico-coop"]
 
 [[fixture]]
 name = "wz-capi-pico-default"
@@ -470,7 +470,7 @@ inputs = [
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
 ]
-products = ["crates/target/wz-capi-pico-default-nostd"]
+products = ["target/wz-capi-pico-default-nostd"]
 
 # wz's pico C library of each of zenoh-pico's header arms (`PicoHeaderArm` in
 # wz-integration-tests), built from the arm's config.h the zenoh-pico fixture configures, each in
@@ -491,7 +491,7 @@ inputs = [
     "scripts/lib/wz_config.py",
     "scripts/lib/pico_header_arms.toml",
 ]
-products = ["crates/target/wz-capi-pico-st-coop"]
+products = ["target/wz-capi-pico-st-coop"]
 
 [[fixture]]
 name = "wz-capi-pico-arm-default"
@@ -509,7 +509,7 @@ inputs = [
     "scripts/lib/wz_config.py",
     "scripts/lib/pico_header_arms.toml",
 ]
-products = ["crates/target/wz-capi-pico-default-coop"]
+products = ["target/wz-capi-pico-default-coop"]
 
 [[fixture]]
 name = "wz-capi-pico-arm-local"
@@ -527,7 +527,7 @@ inputs = [
     "scripts/lib/wz_config.py",
     "scripts/lib/pico_header_arms.toml",
 ]
-products = ["crates/target/wz-capi-pico-local-coop"]
+products = ["target/wz-capi-pico-local-coop"]
 
 [[fixture]]
 name = "wz-capi-pico-arm-mcdecl"
@@ -545,7 +545,7 @@ inputs = [
     "scripts/lib/wz_config.py",
     "scripts/lib/pico_header_arms.toml",
 ]
-products = ["crates/target/wz-capi-pico-mcdecl-coop"]
+products = ["target/wz-capi-pico-mcdecl-coop"]
 
 [[fixture]]
 name = "wz-capi-pico-arm-reth"
@@ -563,7 +563,7 @@ inputs = [
     "scripts/lib/wz_config.py",
     "scripts/lib/pico_header_arms.toml",
 ]
-products = ["crates/target/wz-capi-pico-reth-coop"]
+products = ["target/wz-capi-pico-reth-coop"]
 
 [[fixture]]
 name = "wz-capi-pico-arm-integration"
@@ -581,7 +581,7 @@ inputs = [
     "scripts/lib/wz_config.py",
     "scripts/lib/pico_header_arms.toml",
 ]
-products = ["crates/target/wz-capi-pico-integration-coop"]
+products = ["target/wz-capi-pico-integration-coop"]
 
 # The two forms of wz's own pico library, the one library and the core with the doors' library
 # beside it, built from one feature list with the headers of its arm
@@ -593,10 +593,10 @@ store = "cargo"
 recipe = ["bash", "scripts/pico-additional-forms.sh"]
 inputs = ["scripts/pico-additional-forms.sh", "scripts/lib/artifact-root.sh", "scripts/lib/wz_config.py"]
 products = [
-    "crates/target/pico-forms/single/libwz_capi_pico.so",
-    "crates/target/pico-forms/split/libwz_capi_pico.so",
-    "crates/target/pico-forms/split/libzext_pico.so",
-    "crates/target/pico-forms/include",
+    "target/pico-forms/single/libwz_capi_pico.so",
+    "target/pico-forms/split/libwz_capi_pico.so",
+    "target/pico-forms/split/libzext_pico.so",
+    "target/pico-forms/include",
 ]
 
 # The pinned sce-codegen, built from vendor/sce (scripts/build-sce.sh). Its build is kept in the

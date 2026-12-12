@@ -522,7 +522,7 @@ def summary(ws: dict[str, Package], read: dict) -> list[str]:
 def cargo_metadata() -> dict:
     proc = subprocess.run(
         ["cargo", "metadata", "--no-deps", "--format-version", "1", "--offline",
-         "--manifest-path", str(ROOT / "crates" / "Cargo.toml")],
+         "--manifest-path", str(ROOT / "Cargo.toml")],
         cwd=ROOT, capture_output=True, text=True)
     if proc.returncode != 0:
         raise Malformed("`cargo metadata` failed, so the manifests have no reading:\n"

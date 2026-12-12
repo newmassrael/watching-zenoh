@@ -75,6 +75,8 @@ import reduced_docs_gate  # noqa: E402
 from no_allocator_link_gate import ZEPHYR_BUILD_VALUES  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
+# The cargo workspace is rooted at the checkout; its member crates lie under `crates/`.
+WORKSPACE = REPO
 CRATES = REPO / "crates"
 CRATES_PREFIX = "crates/"
 DEFAULT_MAX = 12
@@ -114,10 +116,10 @@ def workspace_packages() -> dict[str, dict]:
 
 
 def crate_dir(package: dict) -> str:
-    """The package's directory relative to `crates/`, with a trailing slash: the prefix cargo's
-    short messages give its files, run from `crates/`."""
+    """The package's directory relative to the workspace root, with a trailing slash: the prefix
+    cargo's short messages give its files, which the compiler reads from the workspace root."""
     manifest = Path(package["manifest_path"]).resolve()
-    return manifest.parent.relative_to(CRATES.resolve()).as_posix() + "/"
+    return manifest.parent.relative_to(WORKSPACE.resolve()).as_posix() + "/"
 
 
 def all_target_sources(package: dict) -> list[Path]:
@@ -148,7 +150,7 @@ def touched_features(
 ) -> set[str]:
     """The features of `package` that the push's changed files name.
 
-    `changed` holds paths relative to `crates/`. A Rust source names the features its cfgs and
+    `changed` holds paths relative to the workspace root. A Rust source names the features its cfgs and
     build-script variables spell (`doc_feature_sets.named_features`); the manifest names those
     on its changed lines. A file the push deleted names nothing.
     """
@@ -250,13 +252,13 @@ def clippy(crate: str, arguments: list[str]) -> list[tuple[str, str, str]]:
                 f"error: cargo clippy exited {out.returncode} with no error it could read",
             )
         )
-    return reduced_docs_gate.refusals(found, CRATES) or found
+    return reduced_docs_gate.refusals(found, WORKSPACE) or found
 
 
 def changed_paths(rng: str) -> list[str]:
-    """The paths under `crates/` the range changes, relative to `crates/`."""
+    """The paths under `crates/` the range changes, relative to the workspace root."""
     return [
-        line.strip()[len(CRATES_PREFIX) :]
+        line.strip()
         for line in git(["diff", "--name-only", rng, "--", CRATES_PREFIX]).splitlines()
         if line.strip().startswith(CRATES_PREFIX)
     ]
@@ -264,7 +266,7 @@ def changed_paths(rng: str) -> list[str]:
 
 def read_worktree(path: str) -> str | None:
     try:
-        return (CRATES / path).read_text(encoding="utf-8", errors="replace")
+        return (WORKSPACE / path).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
 
@@ -280,7 +282,7 @@ def select(
     workspace = doc_feature_sets.Workspace(list(packages.values()), doc_feature_sets.tree_guards)
 
     def manifest_diff(path: str) -> str:
-        return git(["diff", "-U0", rng, "--", CRATES_PREFIX + path])
+        return git(["diff", "-U0", rng, "--", path])
 
     points: list[Point] = []
     for crate in crates:
@@ -365,10 +367,10 @@ def selftest() -> int:
         '#[cfg(feature = "udp")]\nuse std::net::SocketAddr;\n'
         '#[cfg(feature = "quic")]\nfn dial(addr: SocketAddr) {}\n'
     )
-    texts = {"wz-x/src/session_open.rs": source}
+    texts = {"crates/wz-x/src/session_open.rs": source}
     no_manifest = lambda _p: ""  # noqa: E731
     touched = touched_features(
-        package, ["wz-x/src/session_open.rs", "wz-y/src/lib.rs"], texts.get, no_manifest
+        package, ["crates/wz-x/src/session_open.rs", "crates/wz-y/src/lib.rs"], texts.get, no_manifest
     )
     assert touched == {"udp", "quic"}, touched
     named = {"udp", "quic", "unicast"}
@@ -385,14 +387,14 @@ def selftest() -> int:
         "--features=quic,unicast",
     ], without_udp
     # A deleted file names nothing; another crate's file is not this crate's.
-    assert touched_features(package, ["wz-x/src/gone.rs"], texts.get, no_manifest) == set()
-    assert touched_features(package, ["wz-xy/src/session_open.rs"], {
-        "wz-xy/src/session_open.rs": source}.get, no_manifest) == set()
+    assert touched_features(package, ["crates/wz-x/src/gone.rs"], texts.get, no_manifest) == set()
+    assert touched_features(package, ["crates/wz-xy/src/session_open.rs"], {
+        "crates/wz-xy/src/session_open.rs": source}.get, no_manifest) == set()
 
     # A manifest names the features on its changed lines, not the ones it merely holds.
-    diff = "--- a/wz-x/Cargo.toml\n+++ b/wz-x/Cargo.toml\n@@ -3 +3 @@\n-quic = []\n+quic = [\"udp\"]\n"
+    diff = "--- a/crates/wz-x/Cargo.toml\n+++ b/crates/wz-x/Cargo.toml\n@@ -3 +3 @@\n-quic = []\n+quic = [\"udp\"]\n"
     assert manifest_line_features(diff, features) == {"quic", "udp"}
-    touched = touched_features(package, ["wz-x/Cargo.toml"], texts.get, lambda _p: diff)
+    touched = touched_features(package, ["crates/wz-x/Cargo.toml"], texts.get, lambda _p: diff)
     assert touched == {"quic", "udp"}, touched
 
     # A set that declares its targets is clippied with them.
@@ -427,24 +429,24 @@ def selftest() -> int:
 
     # Grading: a changed file's new finding fails, a carried one does not, an untouched file of
     # the crate is outside, another crate's error leaves the point unjudged or failing.
-    changed = {"wz-x/src/session_open.rs"}
-    carried = {("wz-x/src/session_open.rs", "error: old"), ("wz-y/src/lib.rs", "error[E1]: dep")}
+    changed = {"crates/wz-x/src/session_open.rs"}
+    carried = {("crates/wz-x/src/session_open.rs", "error: old"), ("crates/wz-y/src/lib.rs", "error[E1]: dep")}
     found = [
-        ("wz-x/src/session_open.rs", "4:15", "error[E0425]: cannot find type `SocketAddr`"),
-        ("wz-x/src/session_open.rs", "9:1", "error: old"),
-        ("wz-x/src/other.rs", "1:1", "error: variable does not need to be mutable"),
+        ("crates/wz-x/src/session_open.rs", "4:15", "error[E0425]: cannot find type `SocketAddr`"),
+        ("crates/wz-x/src/session_open.rs", "9:1", "error: old"),
+        ("crates/wz-x/src/other.rs", "1:1", "error: variable does not need to be mutable"),
     ]
-    failures, unjudged, outside = grade("wz-x/", found, changed, carried)
+    failures, unjudged, outside = grade("crates/wz-x/", found, changed, carried)
     assert len(failures) == 1 and "SocketAddr" in failures[0] and not unjudged and outside == 1
-    failures, unjudged, _ = grade("wz-x/", [("wz-y/src/lib.rs", "1:1", "error[E1]: dep")], changed, carried)
+    failures, unjudged, _ = grade("crates/wz-x/", [("crates/wz-y/src/lib.rs", "1:1", "error[E1]: dep")], changed, carried)
     assert not failures and len(unjudged) == 1
-    failures, unjudged, _ = grade("wz-x/", [("wz-y/src/lib.rs", "1:1", "error[E2]: new")], changed, carried)
+    failures, unjudged, _ = grade("crates/wz-x/", [("crates/wz-y/src/lib.rs", "1:1", "error[E2]: new")], changed, carried)
     assert len(failures) == 1 and not unjudged
     nowhere = reduced_docs_gate.NOWHERE
-    failures, _, _ = grade("wz-x/", [(nowhere, nowhere, "error: exited 101")], changed, carried)
+    failures, _, _ = grade("crates/wz-x/", [(nowhere, nowhere, "error: exited 101")], changed, carried)
     assert len(failures) == 1
     # A crate whose name extends another's is not inside it.
-    failures, unjudged, _ = grade("wz-x/", [("wz-xy/src/a.rs", "1:1", "error: e")], changed, carried)
+    failures, unjudged, _ = grade("crates/wz-x/", [("crates/wz-xy/src/a.rs", "1:1", "error: e")], changed, carried)
     assert len(failures) == 1 and "another crate" in failures[0]
 
     # A short clippy line is read by C1bzr's parser, and a guard is a refusal.

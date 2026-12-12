@@ -328,75 +328,75 @@ The stage targets beyond this lane (each stage at or under zenoh-pico's: read an
 
 Each a single command from the tree's root:
 
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-core --lib a_due_get_is_swept_at_the_wake_and_not_by_a_frame` (one test)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --features transport-fragmentation --lib a_loop_head_reads_the_clock_once` (one test; without `reassembly` it passes on the base too)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-core --lib under_steady_traffic` (two tests, the second under `liveliness-get`, a default feature)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib a_turn_stamps_its_receipt_at_its_one_reading_of_the_clock` (one test)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-keep-alive --lib the_copying_receive_stamps_each_message_at_the_time_it_is_handed` (one test)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features rx-in-place,codec-keep-alive --lib stamps_its_receipt_at_the_time_of_its_turn` (two tests: the control message and the existing `Frame` one)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib`
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio-test-support`
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-core --lib`
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-c` (the get and liveliness-get timeouts end to end, through the wake)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib session_glue`
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-core --all-targets -- -D warnings`
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-tokio --all-targets -- -D warnings`
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-tokio --features transport-fragmentation --all-targets -- -D warnings`
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --all-targets -- -D warnings`
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --features rx-in-place,codec-keep-alive --all-targets -- -D warnings`
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-tokio-test-support --all-targets -- -D warnings`
-- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features transport-lowlatency --lib a_lean_unit_of_data_keeps_its_lowlatency_peers_lease` (one test, the copying half)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features transport-lowlatency,rx-in-place --lib a_lean_unit_of_data_keeps_its_lowlatency_peers_lease` (one test, both halves)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --features transport-lowlatency,transport-unicast,transport-link-tcp --test lowlatency_e2e` (the lean receives end to end)
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --features transport-lowlatency,rx-in-place --all-targets -- -D warnings`
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features transport-lowlatency -- -D warnings`
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib frame_arena::tests` (fourteen tests, two of them new)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib poll_framed_lowlatency_tests`
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --features runtime-zero-copy --lib link_rx_arena` (the zero-copy arena's `hand_up`)
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-tokio --features runtime-zero-copy --all-targets -- -D warnings`
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-c` (every stream receive of the zenoh-c ABI through the ring)
+- `cargo test --manifest-path Cargo.toml -p wz-capi-core --lib a_due_get_is_swept_at_the_wake_and_not_by_a_frame` (one test)
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --features transport-fragmentation --lib a_loop_head_reads_the_clock_once` (one test; without `reassembly` it passes on the base too)
+- `cargo test --manifest-path Cargo.toml -p wz-capi-core --lib under_steady_traffic` (two tests, the second under `liveliness-get`, a default feature)
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --lib a_turn_stamps_its_receipt_at_its_one_reading_of_the_clock` (one test)
+- `cargo test --manifest-path Cargo.toml -p wz-session-core --features codec-keep-alive --lib the_copying_receive_stamps_each_message_at_the_time_it_is_handed` (one test)
+- `cargo test --manifest-path Cargo.toml -p wz-session-core --features rx-in-place,codec-keep-alive --lib stamps_its_receipt_at_the_time_of_its_turn` (two tests: the control message and the existing `Frame` one)
+- `cargo test --manifest-path Cargo.toml -p wz-session-core --lib`
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio-test-support`
+- `cargo test --manifest-path Cargo.toml -p wz-capi-core --lib`
+- `cargo test --manifest-path Cargo.toml -p wz-capi-c` (the get and liveliness-get timeouts end to end, through the wake)
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --lib session_glue`
+- `cargo clippy --manifest-path Cargo.toml -p wz-capi-core --all-targets -- -D warnings`
+- `cargo clippy --manifest-path Cargo.toml -p wz-runtime-tokio --all-targets -- -D warnings`
+- `cargo clippy --manifest-path Cargo.toml -p wz-runtime-tokio --features transport-fragmentation --all-targets -- -D warnings`
+- `cargo clippy --manifest-path Cargo.toml -p wz-session-core --all-targets -- -D warnings`
+- `cargo clippy --manifest-path Cargo.toml -p wz-session-core --features rx-in-place,codec-keep-alive --all-targets -- -D warnings`
+- `cargo clippy --manifest-path Cargo.toml -p wz-runtime-tokio-test-support --all-targets -- -D warnings`
+- `cargo test --manifest-path Cargo.toml -p wz-session-core --features transport-lowlatency --lib a_lean_unit_of_data_keeps_its_lowlatency_peers_lease` (one test, the copying half)
+- `cargo test --manifest-path Cargo.toml -p wz-session-core --features transport-lowlatency,rx-in-place --lib a_lean_unit_of_data_keeps_its_lowlatency_peers_lease` (one test, both halves)
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --features transport-lowlatency,transport-unicast,transport-link-tcp --test lowlatency_e2e` (the lean receives end to end)
+- `cargo clippy --manifest-path Cargo.toml -p wz-session-core --features transport-lowlatency,rx-in-place --all-targets -- -D warnings`
+- `cargo clippy --manifest-path Cargo.toml -p wz-session-core --no-default-features --features transport-lowlatency -- -D warnings`
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --lib frame_arena::tests` (fourteen tests, two of them new)
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --lib poll_framed_lowlatency_tests`
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --features runtime-zero-copy --lib link_rx_arena` (the zero-copy arena's `hand_up`)
+- `cargo clippy --manifest-path Cargo.toml -p wz-runtime-tokio --features runtime-zero-copy --all-targets -- -D warnings`
+- `cargo test --manifest-path Cargo.toml -p wz-capi-c` (every stream receive of the zenoh-c ABI through the ring)
 - the cooperative and pico crates over the changed receive (`wz-runtime-coop`, `wz-capi-coop`, `wz-capi-pico`), each by the nondefault-features gate's own feature sets: E3 changes the no-allocator path (`dispatch_unit_borrowed`, `dispatch_copied`) as well
 - `scripts/pico-compare.sh subprofile-c` against `cd4e64b41a`, and `scripts/pico-compare.sh subprofile` (the pico receive must not rise)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features rx-in-place,codec-keep-alive --lib stamps_its_receipt` (E3 kept neutral: the Frame test at the turn's time, the control test at the clock)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib row_callback` (the clone and weak handle tests among them)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib sample_round` (ten tests, E5b's among them)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib shared_callback` (three session tests)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib plain_puts` (the exclusive form's frame tests, unchanged)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-c --lib a_call_that_overlaps_another_is_handed_a_marshal_of_its_own`
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-core --lib` and `cargo test --manifest-path crates/Cargo.toml -p wz-capi-c` (every C subscriber now through the shared form)
+- `cargo test --manifest-path Cargo.toml -p wz-session-core --features rx-in-place,codec-keep-alive --lib stamps_its_receipt` (E3 kept neutral: the Frame test at the turn's time, the control test at the clock)
+- `cargo test --manifest-path Cargo.toml -p wz-session-core --lib row_callback` (the clone and weak handle tests among them)
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --lib sample_round` (ten tests, E5b's among them)
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --lib shared_callback` (three session tests)
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --lib plain_puts` (the exclusive form's frame tests, unchanged)
+- `cargo test --manifest-path Cargo.toml -p wz-capi-c --lib a_call_that_overlaps_another_is_handed_a_marshal_of_its_own`
+- `cargo test --manifest-path Cargo.toml -p wz-capi-core --lib` and `cargo test --manifest-path Cargo.toml -p wz-capi-c` (every C subscriber now through the shared form)
 - the nondefault-features gate's sets of `wz-runtime-tokio` without `transport-unicast` (the shared form and `sample_round` are unicast-gated)
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-c --all-targets -- -D warnings`
+- `cargo clippy --manifest-path Cargo.toml -p wz-capi-c --all-targets -- -D warnings`
 - `python3 -I scripts/host-bench/op_stages.py --selftest`, then `scripts/pico-compare.sh subprofile-c` three times on one tree (the receiving threads' line within 1%)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --test it deferred_fire_infra` (E5d: fourteen tests, one new)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --test deferred_fire_allocations` (E5d: the steady state still allocates nothing of the queue's)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib a_drain_with_nothing_staged_returns_while_the_observer_is_held` (E5d, one test)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib drain` (E5d: the settled drains and the session's drains beside it)
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --features deferred-fire --all-targets -- -D warnings` (E5d)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --features routing-accept --lib a_face_the_forwarder_hands_over_takes_its_drives_calls` (E6a, one test)
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-tokio --features routing-accept --all-targets -- -D warnings` (E6a)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-core --lib a_face_handle_reaches_its_session_with_the_registry_held` (E6a, one test)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-core --lib dispatch_wake_tests` (E6a: the wake tests, the two under steady traffic driving through the handle's bodies)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-c` (E6a: every dialled and accepted face through `FaceHandle`, the close's drain window among them)
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --test it deferred_fire_infra` (E5d: fourteen tests, one new)
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --test deferred_fire_allocations` (E5d: the steady state still allocates nothing of the queue's)
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --lib a_drain_with_nothing_staged_returns_while_the_observer_is_held` (E5d, one test)
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --lib drain` (E5d: the settled drains and the session's drains beside it)
+- `cargo clippy --manifest-path Cargo.toml -p wz-session-core --features deferred-fire --all-targets -- -D warnings` (E5d)
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --features routing-accept --lib a_face_the_forwarder_hands_over_takes_its_drives_calls` (E6a, one test)
+- `cargo clippy --manifest-path Cargo.toml -p wz-runtime-tokio --features routing-accept --all-targets -- -D warnings` (E6a)
+- `cargo test --manifest-path Cargo.toml -p wz-capi-core --lib a_face_handle_reaches_its_session_with_the_registry_held` (E6a, one test)
+- `cargo test --manifest-path Cargo.toml -p wz-capi-core --lib dispatch_wake_tests` (E6a: the wake tests, the two under steady traffic driving through the handle's bodies)
+- `cargo test --manifest-path Cargo.toml -p wz-capi-c` (E6a: every dialled and accepted face through `FaceHandle`, the close's drain window among them)
 - the `teardown_drain` tests of the pico crate's `it` target, on that crate's tokio engine, which it no longer has (E6a: the dial role lets its handle go before `face_down`; the file was that engine's and `peer`'s)
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-core --all-targets -- -D warnings`, and the nondefault-features gate's sets of `wz-capi-core` (without `peer`, without `gossip`, with `interceptors`: `FaceHandle` is in every build, `HeldFace` with `peer`)
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-tokio --all-targets -- -D warnings` (the `explicit_auto_deref` of `b93468d22e`, and E6b (1))
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib frame_offer` (E6b (1), one test)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib sample_round` (E6b (1): eleven tests, one new)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib plain_lists_tests` (E6b (1): two tests, one new)
+- `cargo clippy --manifest-path Cargo.toml -p wz-capi-core --all-targets -- -D warnings`, and the nondefault-features gate's sets of `wz-capi-core` (without `peer`, without `gossip`, with `interceptors`: `FaceHandle` is in every build, `HeldFace` with `peer`)
+- `cargo clippy --manifest-path Cargo.toml -p wz-runtime-tokio --all-targets -- -D warnings` (the `explicit_auto_deref` of `b93468d22e`, and E6b (1))
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --lib frame_offer` (E6b (1), one test)
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --lib sample_round` (E6b (1): eleven tests, one new)
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --lib plain_lists_tests` (E6b (1): two tests, one new)
 - the nondefault-features gate's sets of `wz-runtime-tokio` without `transport-unicast` (`FrameOffers::get` and `set` are unicast-gated with `sample_round`)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib matching` (E6b (2): the watch tests, two new, and the registries' matching tests)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib a_watch_over_two_peers_matches_while_either_declares` (E6b (2), one test)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib a_link_loss_retracts_the_tokens_of_its_own_face_alone` (E6b (3), one test)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-core --lib` and `cargo test --manifest-path crates/Cargo.toml -p wz-capi-c` (E6b (2): every matching listener through the voted watch)
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --all-targets -- -D warnings`, and its nondefault-features sets with and without `session-matching` (E6b (2): the voter field and its constructors)
+- `cargo test --manifest-path Cargo.toml -p wz-session-core --lib matching` (E6b (2): the watch tests, two new, and the registries' matching tests)
+- `cargo test --manifest-path Cargo.toml -p wz-session-core --lib a_watch_over_two_peers_matches_while_either_declares` (E6b (2), one test)
+- `cargo test --manifest-path Cargo.toml -p wz-session-core --lib a_link_loss_retracts_the_tokens_of_its_own_face_alone` (E6b (3), one test)
+- `cargo test --manifest-path Cargo.toml -p wz-capi-core --lib` and `cargo test --manifest-path Cargo.toml -p wz-capi-c` (E6b (2): every matching listener through the voted watch)
+- `cargo clippy --manifest-path Cargo.toml -p wz-session-core --all-targets -- -D warnings`, and its nondefault-features sets with and without `session-matching` (E6b (2): the voter field and its constructors)
 - the cooperative and pico crates (`wz-capi-coop`, `wz-capi-pico`, `wz-session-mcu`) by the nondefault-features gate's sets: E6b (2) adds the voter to the peer halves they build, and `scripts/pico-compare.sh subprofile` for the bytes
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-core --lib a_face_going_down_withdraws_its_peers_vote_alone` (one test: the lost face's vote through a face), and `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-tokio-test-support --all-targets -- -D warnings` (`hand_responder`, `peer_declares_subscriber`)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib a_transport_made_by_value_holds_its_router` (E7 (1a), one test)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib face_pump` (E7 (1b), three tests; they need `session-unicast-accept`, which the test-support dev-dependency turns on)
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-tokio --all-targets -- -D warnings`, without `reassembly` too (the nondefault-features sets: `FaceRouter` is `()` there), and `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --all-targets -- -D warnings`
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --features transport-link-tcp --lib face_pump` (E7 (1c') and (3): the link tests, seven, and the pump tests, four)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib a_loopback_publish_over_a_shared_half_runs_its_own_fires_and_no_faces` (one test)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-core --lib dispatch_wake_tests` (E7 (3): the application wake's sweep)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --features transport-link-tcp --lib face_pump` (E7 (3'): the link tests, seven, and the pump tests, five, one new)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-core --lib dispatch_wake_tests` (the wake tests on paused time; the two that slept now advance the clock)
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-tokio --all-targets -- -D warnings` (`IterationEvent` now imported by the pump's tests alone)
+- `cargo test --manifest-path Cargo.toml -p wz-capi-core --lib a_face_going_down_withdraws_its_peers_vote_alone` (one test: the lost face's vote through a face), and `cargo clippy --manifest-path Cargo.toml -p wz-runtime-tokio-test-support --all-targets -- -D warnings` (`hand_responder`, `peer_declares_subscriber`)
+- `cargo test --manifest-path Cargo.toml -p wz-session-core --lib a_transport_made_by_value_holds_its_router` (E7 (1a), one test)
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --lib face_pump` (E7 (1b), three tests; they need `session-unicast-accept`, which the test-support dev-dependency turns on)
+- `cargo clippy --manifest-path Cargo.toml -p wz-runtime-tokio --all-targets -- -D warnings`, without `reassembly` too (the nondefault-features sets: `FaceRouter` is `()` there), and `cargo clippy --manifest-path Cargo.toml -p wz-session-core --all-targets -- -D warnings`
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --features transport-link-tcp --lib face_pump` (E7 (1c') and (3): the link tests, seven, and the pump tests, four)
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --lib a_loopback_publish_over_a_shared_half_runs_its_own_fires_and_no_faces` (one test)
+- `cargo test --manifest-path Cargo.toml -p wz-capi-core --lib dispatch_wake_tests` (E7 (3): the application wake's sweep)
+- `cargo test --manifest-path Cargo.toml -p wz-runtime-tokio --features transport-link-tcp --lib face_pump` (E7 (3'): the link tests, seven, and the pump tests, five, one new)
+- `cargo test --manifest-path Cargo.toml -p wz-capi-core --lib dispatch_wake_tests` (the wake tests on paused time; the two that slept now advance the clock)
+- `cargo clippy --manifest-path Cargo.toml -p wz-runtime-tokio --all-targets -- -D warnings` (`IterationEvent` now imported by the pump's tests alone)

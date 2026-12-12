@@ -99,8 +99,8 @@ docs/design/capi-library-shipping.md section 3.2). The names differ file by file
 compiler's source map knows a file by the name it maps to: one name for every file had it read a
 crate's modules as one file. The list is made from `cargo
 metadata` of the build: every `.rs` file of every package the library reaches, under each
-spelling the compiler reads it by (its absolute path; for a member under the workspace root, its
-path relative to that root, which cargo hands the compiler; for the SCE-generated sources a
+spelling the compiler reads it by (its absolute path; for a path package under the workspace root,
+its path relative to that root, which cargo hands the compiler; for the SCE-generated sources a
 package includes, the path its includes spell through `..`; for a file a module names by its
 `path` attribute, that path joined to the directory of each spelling of the file naming it, as the
 compiler joins it, `..` kept, so a package that compiles another package's file reads it by a

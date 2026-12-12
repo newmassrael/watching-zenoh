@@ -7154,13 +7154,13 @@ def cmd_selftest() -> int:
     ship_gate = build_normalization.resolve_prefixes({}, repo_root="/srv/tree", artifacts="/srv/tree",
                                                      cargo_home="/opt/cargo")
     ship_roots = [("/srv/tree", "_checkout"), ("/srv/tree/crates", "_workspace"),
-                  ("/srv/tree/crates/target", "_target")]
+                  ("/srv/tree/target", "_target")]
     ship_names = build_normalization.ShipNames(
         [*ship_roots, ("/srv/tree/crates/a/src/lib.rs", lib_name), ("a/src/lib.rs", lib_name)], ship_gate)
     expect("a library built by the ship rule reads, through its inverse, as a build by the gate's "
            "rule: a file's name as its file, a token's path under its directory",
            [(r.address, r.source, r.line) for r in line_sequences(ship_dwarf, True, ship_names)[0][0]]
-           == [(0x1000, "/wz/crates/a/src/lib.rs", 1), (0x1004, "/wz/crates/target/gen/out.rs", 2)]
+           == [(0x1000, "/wz/crates/a/src/lib.rs", 1), (0x1004, "/wz/target/gen/out.rs", 2)]
            and [r.source for r in line_sequences(ship_dwarf, True)[0][0]]
            == [f"_workspace/{lib_name}", "_workspace/_target/gen/out.rs"])
     try:
@@ -7171,7 +7171,7 @@ def cmd_selftest() -> int:
                lib_name in str(e))
     expect("the frames and spans of a library built by the ship rule are read through its inverse",
            {s.source for s in dwarf_spans(ship_dwarf, True, [(0x1000, 0x1100)], ship_names)}
-           == {"/wz/crates/a/src/lib.rs", "/wz/crates/target/gen/out.rs"})
+           == {"/wz/crates/a/src/lib.rs", "/wz/target/gen/out.rs"})
     plain_text = b"line tables"
     packed = (struct.pack("<IIQQ", ELFCOMPRESS_ZLIB, 0, len(plain_text), 1)
               + zlib.compress(plain_text))

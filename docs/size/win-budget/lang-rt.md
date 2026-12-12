@@ -16,7 +16,7 @@ each is expected to read. `min-split.md` section 9.1 (F2) and the feature notes 
 - **The explain documents** (schema 5, pin `6a881c21dad1`) of the three cases the ledger holds,
   written in the verification worktree `vb-2` on 2026-11-28 between 01:19 and 01:20, the latest
   complete set: `explain-pico-client-coop-nostd.json`, `explain-pico-peer-coop.json` and
-  `explain-pico-api-coop-nostd.json` under `crates/target/size-ledger/`. The language totals of
+  `explain-pico-api-coop-nostd.json` under `target/size-ledger/`. The language totals of
   `vb-16` (2026-11-27, 23:53 to 23:55) and `vb-4` (22:44 and 22:45) are the same to the byte.
 - **The per-feature reports** (`size_ledger_gate.py --per-feature`, schema 1) of `vb-15`, written
   on 2026-11-27 at 15:17 (`pico-api-coop-nostd`) and 14:27 (`pico-peer-coop`). They are older

@@ -190,7 +190,7 @@ CARGO_PROFILE_CAPI_NOSTD_DEBUG=full cargo rustc -p wz-capi-pico-lib --lib \
   --profile capi-nostd --config .cargo/capi-nostd.toml --target-dir target/api-x64 \
   -- -C link-arg=/Brepro -C link-arg=/PDBALTPATH:%_PDB%
 python scripts/lib/size_ledger_gate.py --explain --twin explain-pico-api-coop-nostd.json \
-  --dll crates/target/api-x64/x86_64-pc-windows-msvc/capi-nostd/deps/wz_capi_pico.dll \
+  --dll target/api-x64/x86_64-pc-windows-msvc/capi-nostd/deps/wz_capi_pico.dll \
   pico-api-windows-x64
 ```
 

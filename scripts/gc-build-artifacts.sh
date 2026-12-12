@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# gc-build-artifacts.sh — BUILD-AWARE garbage collection of crates/target.
+# gc-build-artifacts.sh — BUILD-AWARE garbage collection of target.
 #
 # Wraps a build command and keeps exactly what that build TOUCHED, deleting
 # everything else. The wrapper does NOT change directory, so the command must be
@@ -49,7 +49,7 @@
 #
 #     $ gc-build-artifacts.sh --dry-run -- true
 #     gc-build-artifacts: build exited 0
-#     [INFO] Would clean: 65.43 GiB from ".../crates/target"
+#     [INFO] Would clean: 65.43 GiB from ".../target"
 #
 # `true` completes successfully and compiles nothing. So do `cargo build --help`,
 # and — the realistic one — any run-ci lane that SKIPs for a missing external

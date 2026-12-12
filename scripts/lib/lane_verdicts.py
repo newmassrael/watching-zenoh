@@ -3058,7 +3058,7 @@ def selftest() -> int:
         return run
 
     def files() -> list[str]:
-        return ["crates/Cargo.lock", "loose/Cargo.lock", "crates/Cargo.toml", "crates/a/Cargo.toml"]
+        return ["Cargo.lock", "loose/Cargo.lock", "Cargo.toml", "crates/a/Cargo.toml"]
 
     def here() -> contextlib.AbstractContextManager[Path]:
         return contextlib.nullcontext(Path("/checkout"))
@@ -3067,11 +3067,11 @@ def selftest() -> int:
     # `cargo metadata --no-deps`.
     check("cargo loads every workspace of a checkout that parses, each asked once",
           clean == "" and [a[:3] + a[-1:] for a in asked] == [["cargo", "metadata", "--no-deps",
-                                                               "/checkout/crates/Cargo.toml"]], asked)
+                                                               "/checkout/Cargo.toml"]], asked)
     # Red if a manifest cargo cannot load lets the plan reuse: every build of its workspace fails.
     said = cargo_loads(checkout(files=files, unpacked=here, cargo=fake(101)))
     check("a workspace cargo cannot load is named, which runs every job",
-          said.startswith("cargo cannot load crates/Cargo.toml") and "failed to parse manifest" in said, said)
+          said.startswith("cargo cannot load Cargo.toml") and "failed to parse manifest" in said, said)
     asked.clear()
     cwds.clear()
     entered: list[Path] = []
@@ -3085,7 +3085,7 @@ def selftest() -> int:
     elsewhere = cargo_loads(checkout(files=files, unpacked=lambda: unpacked_at(Path("/unpacked")), cargo=fake(0)))
     check("a commit's workspaces are asked where its own files are",
           elsewhere == "" and entered == [Path("/unpacked")]
-          and [a[-1] for a in asked] == ["/unpacked/crates/Cargo.toml"] and cwds == [Path("/unpacked")],
+          and [a[-1] for a in asked] == ["/unpacked/Cargo.toml"] and cwds == [Path("/unpacked")],
           (elsewhere, entered, asked, cwds))
     # A commit whose workspace member has a path dependency inside a submodule, read from a clone
     # at that commit made without submodules (a hosted plan job's checkout). Red if cargo is asked
@@ -3270,7 +3270,7 @@ def selftest() -> int:
         kept = Path(tmp) / "lane-plan.json"
         rcs = []
         for text in (json.dumps({"schema": SCHEMA, "failed": "", "units": [{"reused": {"run": 1}}, {}]}),
-                     json.dumps({"schema": SCHEMA, "failed": "PlanError: cargo cannot load crates/Cargo.toml"}),
+                     json.dumps({"schema": SCHEMA, "failed": "PlanError: cargo cannot load Cargo.toml"}),
                      "{"):
             kept.write_text(text, encoding="utf-8")
             said = io.StringIO()

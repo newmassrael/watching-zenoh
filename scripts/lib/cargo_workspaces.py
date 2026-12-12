@@ -53,7 +53,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # name -> manifest. The ONE place the list is written.
 MANIFESTS: dict[str, Path] = {
-    "crates": ROOT / "crates" / "Cargo.toml",
+    "crates": ROOT / "Cargo.toml",
     "xtask": ROOT / "xtask" / "Cargo.toml",
 }
 

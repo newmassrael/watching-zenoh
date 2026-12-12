@@ -23,8 +23,8 @@
     "channel": "1.100.0"
   },
   "cargo": {
-    "manifest": "crates/Cargo.toml",
-    "lockfile": "crates/Cargo.lock",
+    "manifest": "Cargo.toml",
+    "lockfile": "Cargo.lock",
     "crates": "every package of the lockfile, from crates.io, vendored (`cargo vendor --locked`); the lockfile has no git source",
     "flags": ["--locked", "--offline", "--release"],
     "product_dir": "release"

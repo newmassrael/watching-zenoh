@@ -22,14 +22,14 @@
 //! # Differences from the script
 //!
 //! 1. The feature tables come from `Corpus::cargo_metadata` run in `crates/` with
-//!    `--format-version=1 --no-deps`, where the script names `--manifest-path crates/Cargo.toml`
+//!    `--format-version=1 --no-deps`, where the script names `--manifest-path Cargo.toml`
 //!    from its own directory: the same workspace, read once per process for every gate that asks.
 //! 2. A cargo that cannot be started ends with `dissect-feature-census: <the corpus's error>`,
 //!    where the script says `cargo is not on PATH`; a cargo ended by a signal is reported as
 //!    `rc=None`, where the script prints the negative signal number; output that is not JSON
 //!    ends here with `dissect-feature-census: <the parse error>`, exit 1, where the script ends
 //!    with a traceback. The two package names are reported missing from
-//!    `<root>/crates/Cargo.toml` as the script reports them.
+//!    `<root>/Cargo.toml` as the script reports them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -253,7 +253,7 @@ fn run(cx: &Context) -> Report {
         Ok(tables) => tables,
         Err(e) => return fail(e),
     };
-    let manifest = cx.root().join("crates").join("Cargo.toml");
+    let manifest = cx.root().join("Cargo.toml");
     census(&tables, &manifest.display().to_string())
 }
 
@@ -345,7 +345,7 @@ mod tests {
             BTreeSet::from(["codec-frame".to_string(), "codec-join".to_string()])
         );
         assert!(mismatched.is_empty());
-        let report = census(&tables(codecs(), session), "/r/crates/Cargo.toml");
+        let report = census(&tables(codecs(), session), "/r/Cargo.toml");
         assert_eq!(report.code, 0, "{}", report.stderr);
         assert_eq!(
             report.stdout,
@@ -369,7 +369,7 @@ mod tests {
         ]);
         let mut codecs = codecs();
         codecs.insert("codec-scout".to_string(), Vec::new());
-        let report = census(&tables(codecs, session), "/r/crates/Cargo.toml");
+        let report = census(&tables(codecs, session), "/r/Cargo.toml");
         assert_eq!(report.code, 1);
         assert_eq!(
             report.stderr,
@@ -394,22 +394,22 @@ mod tests {
     fn dissect_feature_census_refuses_a_broken_read() {
         let no_codec = census(
             &tables(features(&[("default", &[])]), features(&[("dissect", &[])])),
-            "/r/crates/Cargo.toml",
+            "/r/Cargo.toml",
         );
         assert_eq!(
             no_codec.stderr,
             "dissect-feature-census: found NO codec-* feature in wz-codecs -- the read is \
              broken, not the manifest\n"
         );
-        let no_surface = census(&tables(codecs(), features(&[])), "/r/crates/Cargo.toml");
+        let no_surface = census(&tables(codecs(), features(&[])), "/r/Cargo.toml");
         assert_eq!(
             no_surface.stderr,
             "dissect-feature-census: 'wz-session-core has no `dissect` feature'\n"
         );
-        let missing = census(&BTreeMap::new(), "/r/crates/Cargo.toml");
+        let missing = census(&BTreeMap::new(), "/r/Cargo.toml");
         assert_eq!(
             missing.stderr,
-            "dissect-feature-census: 'wz-codecs' is not a member of /r/crates/Cargo.toml\n"
+            "dissect-feature-census: 'wz-codecs' is not a member of /r/Cargo.toml\n"
         );
         let stale = census(
             &tables(

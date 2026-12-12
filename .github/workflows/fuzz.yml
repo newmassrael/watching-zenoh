@@ -6,7 +6,7 @@
 # (crates/wz-fuzz, whose README lists the targets): each target for a fixed
 # time, with AddressSanitizer, starting from the corpus the previous night left.
 #
-# What a night FINDS is a crash written to crates/target/fuzz/artifacts/ and
+# What a night FINDS is a crash written to target/fuzz/artifacts/ and
 # uploaded as this run's artifact; the commit that fixes it copies the input to
 # crates/wz-fuzz/regressions/<target>/, where Layer Fz of the `ci` workflow
 # replays it on every push. A red run here is a debt item of its own, not a
@@ -123,7 +123,7 @@ jobs:
       - name: Restore the corpus of ${{ matrix.target }}
         uses: actions/cache/restore@v4
         with:
-          path: crates/target/fuzz/corpus/${{ matrix.target }}
+          path: target/fuzz/corpus/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
           restore-keys: |
             fuzz-corpus-${{ matrix.target }}-
@@ -136,7 +136,7 @@ jobs:
         if: matrix.target == 'selector_term'
         uses: actions/cache/restore@v4
         with:
-          path: crates/target/fuzz/corpus/pcap
+          path: target/fuzz/corpus/pcap
           key: fuzz-corpus-pcap-${{ github.run_id }}
           restore-keys: |
             fuzz-corpus-pcap-
@@ -161,7 +161,7 @@ jobs:
         if: always() && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
         with:
-          path: crates/target/fuzz/corpus/${{ matrix.target }}
+          path: target/fuzz/corpus/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
 
       # On every night and not only a red one: libFuzzer also writes the
@@ -172,7 +172,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: fuzz-crash-${{ matrix.target }}
-          path: crates/target/fuzz/artifacts/${{ matrix.target }}/
+          path: target/fuzz/artifacts/${{ matrix.target }}/
           if-no-files-found: ignore
 
   # The release library itself fuzzed on Windows (L37 of docs/release-proof-pico-windows.md): the
@@ -245,7 +245,7 @@ jobs:
       - name: Restore the corpus of pico_transport on the release DLL
         uses: actions/cache/restore@v4
         with:
-          path: crates/target/fuzz/corpus/pico_transport-windows
+          path: target/fuzz/corpus/pico_transport-windows
           key: fuzz-corpus-pico_transport-windows-${{ github.run_id }}
           restore-keys: |
             fuzz-corpus-pico_transport-windows-
@@ -254,7 +254,7 @@ jobs:
         shell: bash
         run: |
           python scripts/lib/pico_windows_fuzz.py --run host-peer-ext-admin --seconds "$WZ_FUZZ_SECONDS" \
-            --corpus crates/target/fuzz/corpus/pico_transport-windows --out crates/target/fuzz/windows
+            --corpus target/fuzz/corpus/pico_transport-windows --out target/fuzz/windows
 
       - name: Save the corpus of pico_transport on the release DLL
         # From the default branch only, where the schedule runs: an entry a branch run wrote could
@@ -262,7 +262,7 @@ jobs:
         if: always() && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
         with:
-          path: crates/target/fuzz/corpus/pico_transport-windows
+          path: target/fuzz/corpus/pico_transport-windows
           key: fuzz-corpus-pico_transport-windows-${{ github.run_id }}
 
       # The record of the build it fuzzed, the fuzzer's log and what crashed, on every run.
@@ -271,5 +271,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: fuzz-windows-pico_transport
-          path: crates/target/fuzz/windows/
+          path: target/fuzz/windows/
           if-no-files-found: ignore

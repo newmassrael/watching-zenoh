@@ -237,28 +237,28 @@ read by the per-feature reading against `cd4e64b41a`.
 
 ## 5. Verification (the main session's)
 
-- T1: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-response lent_layout::`
+- T1: `cargo test --manifest-path Cargo.toml -p wz-session-core --features codec-response lent_layout::`
   (6 tests) and `... --features codec-response,transport-fragmentation lent_response::` (8 tests);
   `... --features codec-response,pubsub-timestamp,pubsub-attachment,reply-source-info,pubsub-encoding,query-reply-err,transport-fragmentation lent_response::`
   (10) and `... --features shared-key-ids,codec-response lent_response::` (9); clippy of
   `wz-session-core` with `--features codec-response --all-targets` and with
   `--no-default-features --features alloc,codec-response --all-targets`; the group stage that
-  writes replies: `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features group,codec-response,codec-response-final,liveliness-token group_drive::stage::`.
-- T2: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-request,query-selector-parameters,query-value,query-source-info,query-attachment lent_request::`
+  writes replies: `cargo test --manifest-path Cargo.toml -p wz-session-mcu --lib --features group,codec-response,codec-response-final,liveliness-token group_drive::stage::`.
+- T2: `cargo test --manifest-path Cargo.toml -p wz-session-core --features codec-request,query-selector-parameters,query-value,query-source-info,query-attachment lent_request::`
   (7 tests), `... --features codec-request,pubsub-ts-stack lent_request::` (8) and
   `... --features codec-request lent_layout::` (5); clippy of `wz-session-core` with
   `--no-default-features --features alloc,codec-request --all-targets` (the layout without the
   response) and `--features codec-request,codec-response,pubsub-ts-stack --all-targets`; the
-  group's get: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features group,app-transport,query,queryable tests::group::asked` (2 tests).
+  group's get: `cargo test --manifest-path Cargo.toml -p wz-capi-coop --lib --features group,app-transport,query,queryable tests::group::asked` (2 tests).
 - The per-feature reading of `pico-api-coop-nostd`: the `queryable` step's codec lower by T1, the
   `query` step's by T2; `pico-client-coop-nostd` byte for byte (neither `codec-response` nor
   `codec-request` is in it) and its receive Ir as before.
-- D1: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-pico --lib query::tests::` (the
+- D1: `cargo test --manifest-path Cargo.toml -p wz-capi-pico --lib query::tests::` (the
   query module's tests, `each_reply_door_answers_through_one_body` among them) and
-  `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-pico --all-targets -- -D warnings`.
-- D2: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-pico --lib get::tests::` (with the
+  `cargo clippy --manifest-path Cargo.toml -p wz-capi-pico --all-targets -- -D warnings`.
+- D2: `cargo test --manifest-path Cargo.toml -p wz-capi-pico --lib get::tests::` (with the
   default features, which carry `liveliness-get`, so `a_query_and_a_snapshot_are_fanned_by_one_body`
-  runs), `cargo test --manifest-path crates/Cargo.toml -p wz-capi-pico --lib liveliness::`, and the
+  runs), `cargo test --manifest-path Cargo.toml -p wz-capi-pico --lib liveliness::`, and the
   crate's clippy above; a build without `liveliness-get` is the nondefault-features gate's.
 - The per-feature reading: the `queryable` step lower by D1, the `+9` step (`liveliness-get`) lower
   by D2, the `query` step within a few bytes of T2's; `pico-client-coop-nostd` byte for byte.

@@ -503,24 +503,26 @@ def cargo_refusal(stderr: str, workspace: str, places: tuple = (), home: str = "
     line, naming each crate it needed and found none of."""
     detail = _cargo_said(stderr, places, home)
     needs = _named(stderr, _NEEDS)
+    where = workspace or "."
     if needs:
         return (f"offline resolution needs {', '.join(needs)}, which no lock of the merge pins "
-                f"(cargo metadata --offline in {workspace}): {detail}")
-    return f"cargo metadata --offline in {workspace} did not resolve the merged workspace: {detail}"
+                f"(cargo metadata --offline in {where}): {detail}")
+    return f"cargo metadata --offline in {where} did not resolve the merged workspace: {detail}"
 
 
 def fetch_refusal(stderr: str, workspace: str, places: tuple = (), home: str = "") -> str:
     """Why the crates the merge's locks pin were not fetched, on one line: a side's lock its own
     manifests move, or the crates the registry or a git remote did not give, by name."""
     detail = _cargo_said(stderr, places, home)
-    what = f"cargo vendor --locked of the merge's copies of {workspace}/{LOCK}"
+    lock_path = f"{workspace}/{LOCK}" if workspace else LOCK
+    what = f"cargo vendor --locked of the merge's copies of {lock_path}"
     stale = _STALE.search(stderr)
     if stale is not None:
         lock = stale.group(1) or stale.group(2)
         sides = [name[1:-len(" tree>")] for path, name in places
                  if path and name.endswith(" tree>") and lock.startswith(f"{path}/")]
         side = f"the {sides[0]} copy" if sides else "a copy"
-        return (f"fetch failed: {side} of {workspace}/{LOCK} is not the lock of its own manifests, so it pins "
+        return (f"fetch failed: {side} of {lock_path} is not the lock of its own manifests, so it pins "
                 f"no crates to fetch ({what}): {detail}")
     failed = _named(stderr, _FETCH_FAILED)
     if failed:
@@ -1416,7 +1418,7 @@ def selftest() -> int:
         stdlib_toml = None
     if stdlib_toml is not None:
         for name, lock_text in (("the fixture", text),
-                                ("crates/Cargo.lock", (ROOT / "crates" / LOCK).read_text(encoding="utf-8"))):
+                                ("Cargo.lock", (ROOT / LOCK).read_text(encoding="utf-8"))):
             expect(f"{name} reads as tomllib reads it",
                    read_decl_toml(lock_text) == stdlib_toml.loads(lock_text))
     bx_text = ('[a]\nx = { y = "z" }\n\n[land.merge.derived]\npaths  = [\n    "p",\n    "q",\n]\n'
@@ -1521,46 +1523,46 @@ def selftest() -> int:
     b_text, o_text, t_text = render_lock(base), render_lock(ours), render_lock(theirs)
     stage1 = merge_lock_texts(b_text, o_text, t_text)
     host = _Host(resolved="cargo's lock")
-    out = merge_path("crates/Cargo.lock", b_text, o_text, t_text, host)
+    out = merge_path("Cargo.lock", b_text, o_text, t_text, host)
     # Red if cargo does not start from stage 1's lock, or its lock is not the merge, or it resolves
     # before the crates are fetched by every copy of the lock the merge's commits hold, or from
     # other crates than those.
     sides = [("ours", "HEAD"), ("theirs", "c0ffee"), ("ancestor", "ba5e")]
     expect("a lock is what cargo resolves from stage 1's, from the crates the copies pin", out == Outcome("cargo's lock")
            and host.asked == [("merged_tree", "c0ffee"), ("materialize", "tree-of-c0ffee"), ("merge_bases", "c0ffee"),
-                              ("fetch", "crates/Cargo.lock", sides),
-                              ("resolve", "crates/Cargo.lock", stage1, pathlib.Path("pinned.toml"))],
+                              ("fetch", "Cargo.lock", sides),
+                              ("resolve", "Cargo.lock", stage1, pathlib.Path("pinned.toml"))],
            (out, host.asked))
     host = _Host(bases=("ba5e", "ba5e2"))
-    merge_path("crates/Cargo.lock", b_text, o_text, t_text, host)
+    merge_path("Cargo.lock", b_text, o_text, t_text, host)
     # Red if a merge of two bases (a criss-cross history) fetches by one of them only.
-    expect("each merge base's copy is fetched by", ("fetch", "crates/Cargo.lock", [
+    expect("each merge base's copy is fetched by", ("fetch", "Cargo.lock", [
         ("ours", "HEAD"), ("theirs", "c0ffee"), ("ancestor", "ba5e"), ("ancestor", "ba5e2")]) in host.asked, host.asked)
     host = _Host(fetched=None)
-    merge_path("crates/Cargo.lock", b_text, o_text, t_text, host)
+    merge_path("Cargo.lock", b_text, o_text, t_text, host)
     expect("copies that pin no crate resolve with no configuration of fetched crates",
-           host.asked[-1] == ("resolve", "crates/Cargo.lock", stage1, None), host.asked)
-    failed = Refused("fetch failed: serde v1.0.0 (cargo vendor --locked of the merge's copies of crates/Cargo.lock): x")
+           host.asked[-1] == ("resolve", "Cargo.lock", stage1, None), host.asked)
+    failed = Refused("fetch failed: serde v1.0.0 (cargo vendor --locked of the merge's copies of Cargo.lock): x")
     host = _Host(fetched=failed)
-    out = merge_path("crates/Cargo.lock", b_text, o_text, t_text, host)
+    out = merge_path("Cargo.lock", b_text, o_text, t_text, host)
     # Red if a fetch that failed is resolved past, or reported as a resolution that needs a crate.
     expect("a fetch that failed refuses the path as that, before any resolution",
            out == Outcome(None, refused=str(failed)) and all(a[0] != "resolve" for a in host.asked), (out, host.asked))
-    out = merge_path("crates/Cargo.lock", b_text, o_text, t_text, _Host(nested=True))
+    out = merge_path("Cargo.lock", b_text, o_text, t_text, _Host(nested=True))
     expect("the nested merge keeps our copy", out == Outcome(o_text), out)
     host = _Host(theirs=None)
-    out = merge_path("crates/Cargo.lock", b_text, o_text, t_text, host)
+    out = merge_path("Cargo.lock", b_text, o_text, t_text, host)
     expect("with no commit merged a lock is stage 1's", out.text == stage1 and "no one commit" in (out.note or "")
            and host.asked == [], (out, host.asked))
     host = _Host(unmerged=("src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"))
-    out = merge_path("crates/Cargo.lock", b_text, o_text, t_text, host)
+    out = merge_path("Cargo.lock", b_text, o_text, t_text, host)
     # Red if cargo runs on a tree whose inputs no one merged.
     expect("with another path unmerged a lock is stage 1's", out.text == stage1 and "4 other path(s)" in (out.note or "")
            and ", ..." in (out.note or "") and host.asked == [("merged_tree", "c0ffee")], (out, host.asked))
     needs = Refused("offline resolution needs serde v1.0.0 (cargo metadata --offline in crates): x")
-    out = merge_path("crates/Cargo.lock", b_text, o_text, t_text, _Host(resolved=needs))
+    out = merge_path("Cargo.lock", b_text, o_text, t_text, _Host(resolved=needs))
     expect("a resolution cargo refuses refuses the path", out == Outcome(None, refused=str(needs)), out)
-    out = merge_path("crates/Cargo.lock", b_text, render_lock(bumped), render_lock(other_bump), _Host())
+    out = merge_path("Cargo.lock", b_text, render_lock(bumped), render_lock(other_bump), _Host())
     expect("a lock stage 1 refuses is refused before any tree", out.text is None and "moved on both sides" in
            (out.refused or ""), out)
     host = _Host(generated="the merged declaration's file")
@@ -1692,10 +1694,10 @@ def selftest() -> int:
     places = (("/scratch/p", "<pinned crates>"), ("/scratch/side-0", "<ours tree>"), ("/scratch/side-1", "<theirs tree>"))
     said = fetch_refusal("error: failed to sync\n\nCaused by:\n  failed to download packages\n\nCaused by:\n"
                          "  failed to download from `https://static.crates.io/crates/flate2/1.1.2/download`\n\n"
-                         "Caused by:\n  [6] Couldn't resolve host name\n", "crates", places)
+                         "Caused by:\n  [6] Couldn't resolve host name\n", "", places)
     # Red if a download the registry did not give is not named, or is told as a resolution.
     expect("a crate the registry did not give is a fetch that failed, named", said.startswith(
-        "fetch failed: flate2 v1.1.2 (cargo vendor --locked of the merge's copies of crates/Cargo.lock): "
+        "fetch failed: flate2 v1.1.2 (cargo vendor --locked of the merge's copies of Cargo.lock): "
         "error: failed to sync") and "offline resolution" not in said, said)
     said = fetch_refusal("error: failed to download from `file:///r/dl/wzfx-a-1.0.0.crate`\n", "ws", places)
     expect("a crate a template URL names is named", said.startswith("fetch failed: wzfx-a v1.0.0 ("), said)
@@ -1721,13 +1723,13 @@ def selftest() -> int:
            and "~/x/Cargo.toml" in said, said)
 
     # The declarations, held to the derived files.
-    derived = {"crates/Cargo.lock", "deploy/Kconfig"}
+    derived = {"Cargo.lock", "deploy/Kconfig"}
     good_bx = {"land": {"merge": {BX_MERGE: {"paths": sorted(derived), "driver": BX_DRIVER}}}}
     expect("declarations that name the derived files pass", declaration_findings(derived, derived, good_bx) == [])
-    found = declaration_findings(derived, {"crates/Cargo.lock", "README.md"}, {"land": {"merge": {BX_MERGE: {
-        "paths": ["crates/Cargo.lock", "crates/Cargo.lock", "x"], "driver": "python3 other.py"}}}})
+    found = declaration_findings(derived, {"Cargo.lock", "README.md"}, {"land": {"merge": {BX_MERGE: {
+        "paths": ["Cargo.lock", "Cargo.lock", "x"], "driver": "python3 other.py"}}}})
     for word in ("deploy/Kconfig: a derived file .gitattributes", "README.md: .gitattributes gives it",
-                 "driver is 'python3 other.py'", "names crates/Cargo.lock twice",
+                 "driver is 'python3 other.py'", "names Cargo.lock twice",
                  "deploy/Kconfig: a derived file [land.merge", "x: [land.merge"):
         # Red if a declaration that misses, adds or doubles a path, or names another driver, passes.
         expect(f"finding: {word}", any(word in f for f in found), found)

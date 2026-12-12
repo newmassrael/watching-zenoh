@@ -19,7 +19,7 @@ section 8 holds the decisions taken on it.
   the admin space's answers, and the close. The two planes are told apart by measurement
   (section 2), not by guess, as section 7 of `docs/size/win-budget/text.md` requires.
 - **Not a size level.** In `capi-nostd`, `ship` and `capi-small` (`lto = "fat"`,
-  `codegen-units = 1`, `crates/Cargo.toml`), the whole library is one LLVM module, optimised at
+  `codegen-units = 1`, `Cargo.toml`), the whole library is one LLVM module, optimised at
   the root's level. Cell M1 read this on 2026-11-26: code moved into a crate built at
   `opt-level = "s"` read -1,899 bytes where it left and +1,875 where it arrived
   (`docs/size/win-budget/text.md`, section 1 and section 9, O1). So the crate this lane makes buys no

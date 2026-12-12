@@ -99,6 +99,8 @@ import lane_graph  # noqa: E402
 from no_allocator_link_gate import ZEPHYR_BUILD_VALUES  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
+# The cargo workspace is rooted at the checkout; its member crates lie under `crates/`.
+WORKSPACE = REPO
 CRATES = REPO / "crates"
 LEDGER = Path(__file__).resolve().parent / "reduced_docs_ledger.txt"
 WEIGHTS = Path(__file__).resolve().parent / "c1bzr_crate_weights.tsv"
@@ -151,7 +153,7 @@ def document(crate: str, arguments: list[str]) -> list[tuple[str, str, str]]:
     if out.returncode != 0 and not found:
         # "Could not read what failed" must never print as "measured clean".
         found.append((NOWHERE, NOWHERE, f"error: cargo doc exited {out.returncode} with no error it could read"))
-    return refusals(found, CRATES) or found
+    return refusals(found, WORKSPACE) or found
 
 
 def refusals(found: list[tuple[str, str, str]], root: Path) -> list[tuple[str, str, str]]:
@@ -189,7 +191,7 @@ def workspace_packages() -> list[dict]:
     return packages
 
 
-def workspace_manifests(crates: Path = CRATES) -> list[Path]:
+def workspace_manifests(crates: Path = WORKSPACE) -> list[Path]:
     """The manifests of the workspace's members, as `[workspace] members` names them (a glob
     resolved against the directories that hold a manifest), read from the text alone."""
     doc = lane_graph.read_toml((crates / "Cargo.toml").read_text(encoding="utf-8"))
@@ -268,7 +270,7 @@ def manifest_package(manifest: Path, workspace_text: str) -> dict:
             "targets": targets, "dependencies": dependencies, "manifest_path": str(manifest)}
 
 
-def manifest_packages(crates: Path = CRATES) -> list[dict]:
+def manifest_packages(crates: Path = WORKSPACE) -> list[dict]:
     """Every member, read as `manifest_package` reads one, in name order."""
     workspace_text = (crates / "Cargo.toml").read_text(encoding="utf-8")
     return sorted((manifest_package(m, workspace_text) for m in workspace_manifests(crates)),

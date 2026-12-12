@@ -36,7 +36,7 @@ the package jobs is soft, and the attach job needs every row.
 ## The tag
 
 `v<version>` or `v<version>-<suffix>`, where `<version>` is `version` under
-`[workspace.package]` in `crates/Cargo.toml` (the version every package's name and manifest carry).
+`[workspace.package]` in `Cargo.toml` (the version every package's name and manifest carry).
 For version 0.1.0: `v0.1.0`, or `v0.1.0-rc1` for a candidate. A tag that names another version is
 refused by the attach job (`pico_windows_package.py --release`), after the packages are built; read
 the version before tagging. A suffix containing `-rc`, `-beta`, `-alpha` or `-mvp` marks the

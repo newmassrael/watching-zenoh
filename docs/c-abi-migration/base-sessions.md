@@ -392,7 +392,7 @@ sample passes. Expected: the family's bytes less one body and about 10 to 15 byt
 
 ### 6.5 The line between size and speed: attributes at the control's entry points, not a crate
 
-The ship profile builds every crate at `opt-level = 3` with fat LTO (`crates/Cargo.toml`,
+The ship profile builds every crate at `opt-level = 3` with fat LTO (`Cargo.toml`,
 `[profile.capi-nostd]`); only `wz-app-schema`, `wz-auth` and `wz-tls-pem` are built for size, by
 crate. A crate's level applies to its own code: a generic it defines is built at the level of the
 crate that instantiates it (the profile's own note). Every family of 6.2 but I-LOC's lies in a

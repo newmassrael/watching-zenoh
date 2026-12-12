@@ -3,7 +3,7 @@
 Lane `arch-l3-rows`: section 5, step 4 of `docs/c-abi-architecture.md` ("the cooperative engine's
 registry, targets and key table fold into the session core's rows; the delivery lane is removed").
 Read against `origin/main` at `df994d7913` and the size ledger's explain reports
-(`crates/target/size-ledger/explain-<case>.json`, schema 5, zenoh-pico pin `6a881c21dad1`) of
+(`target/size-ledger/explain-<case>.json`, schema 5, zenoh-pico pin `6a881c21dad1`) of
 `pico-client-coop-nostd`, `pico-peer-coop` and `pico-api-coop-nostd`, built on the integration
 branch of 2026-11-27 (`cbc0f6ecb3`). One entity kind at a time, subscribers first.
 

@@ -1805,7 +1805,7 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
 ## 8. What the main session runs
 
 - The merge of integration j and the D12 budget (`2437f25819`, `26fa754c65`), not built or run
-  by this lane. `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features
+  by this lane. `cargo test --manifest-path Cargo.toml -p wz-capi-coop --features
   tables-on-use --lib tests::on_use` (10), `--features listen,tables-on-use --lib tests::on_use`
   (13: 12 and `tests::on_use_listen`'s one), the hn26 set, and clippy of wz-capi-coop under
   `tables-on-use`, `listen,tables-on-use` and the default set; `python3
@@ -1814,10 +1814,10 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
   byte.
 
 - The on-use listener's outbound slots (`2c9bb35b02`), not built or run by this lane. `cargo test
-  --manifest-path crates/Cargo.toml -p wz-capi-coop --features listen,tables-on-use --lib
+  --manifest-path Cargo.toml -p wz-capi-coop --features listen,tables-on-use --lib
   tests::tx_pool` and `--features listen --lib tests::tx_pool`; `--features listen,tables-on-use
   --lib tests::on_use` (one more), `--features tables-on-use --lib`, `--features threads,tables-on-use
-  --lib` and the default set's `--lib`; `cargo test --manifest-path crates/Cargo.toml -p
+  --lib` and the default set's `--lib`; `cargo test --manifest-path Cargo.toml -p
   wz-runtime-coop --features alloc,session-unicast,listen --lib link_storage` (one more) and
   `--features alloc,session-unicast --lib link_storage` (count unchanged); clippy of
   wz-runtime-coop in both of those sets, of wz-session-core `--features alloc`, of wz-capi-coop
@@ -1827,12 +1827,12 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
 
 - The reds of hn24, N5's areas and the sessions area's two gains (`10cb0b947a`, `55cbf7bb77`,
   `17db2be753`, `d6e0898b3a`), not built or run by this lane. `cargo test --manifest-path
-  crates/Cargo.toml -p wz-capi-coop --features tables-on-use --lib`, `--features
+  Cargo.toml -p wz-capi-coop --features tables-on-use --lib`, `--features
   listen,tables-on-use --lib`, `--features threads,tables-on-use --lib` and the default set's
-  `--lib tests::arena`; `cargo test --manifest-path crates/Cargo.toml -p wz-session-core
+  `--lib tests::arena`; `cargo test --manifest-path Cargo.toml -p wz-session-core
   --features alloc --lib on_use` (one more), `--features alloc --lib byte_cells` (one more),
   `--features alloc,reassembly --lib chain_staging` and `--lib reassembly_dispatch` (counts
-  unchanged); `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-coop --features
+  unchanged); `cargo test --manifest-path Cargo.toml -p wz-runtime-coop --features
   alloc,session-unicast,reassembly --lib reassembly_rx`; clippy of wz-session-core `--features
   alloc` and `--features alloc,reassembly`, of wz-capi-coop `--features tables-on-use`, and the
   non-default features gate. Then `python3 scripts/lib/size_ledger_gate.py --check` and
@@ -1842,29 +1842,29 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
   Receive Ir (pico-compare, D12): unchanged.
 
 - The reds of hn22 and N5's figures (`6fb3b5d4fc`, `7f5cda0bbe`, `5a728e6395`, `839961f86e`), not
-  built or run by this lane. `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop
+  built or run by this lane. `cargo test --manifest-path Cargo.toml -p wz-capi-coop
   --features tables-on-use --lib`, `--features listen,tables-on-use --lib` and `--features
   threads,tables-on-use --lib`; clippy of wz-capi-coop `--features tables-on-use` and `--features
-  listen,tables-on-use`; `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-coop
+  listen,tables-on-use`; `cargo test --manifest-path Cargo.toml -p wz-runtime-coop
   --features alloc,session-unicast --lib kept` and its clippy; `cargo test --manifest-path
-  crates/Cargo.toml -p wz-session-core --features alloc --lib byte_cells`. Then
+  Cargo.toml -p wz-session-core --features alloc --lib byte_cells`. Then
   `python3 scripts/lib/capability_cost_gate.py --selftest`, `python3
   scripts/lib/size_ledger_gate.py --selftest`, and `--measure pico-client-coop-nostd-on-use` of
   the size ledger, whose rows fill the case's unfilled areas; `--per-feature` attributes the
   3,702 bytes (7.35). Size and receive Ir: unchanged (dead code and a test import).
 
 - The reds of hn21 (`62167084dc`, `c849c5897b`), not built or run by this lane. `cargo clippy
-  --manifest-path crates/Cargo.toml -p wz-capi-coop --features tables-on-use,advanced
-  --all-targets -- -D warnings`, `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop
+  --manifest-path Cargo.toml -p wz-capi-coop --features tables-on-use,advanced
+  --all-targets -- -D warnings`, `cargo test --manifest-path Cargo.toml -p wz-capi-coop
   --features tables-on-use,advanced --lib cache_ring` (one), `cargo test --manifest-path
-  crates/Cargo.toml -p wz-capi-coop --features listen,tables-on-use --lib tests::arena` and
+  Cargo.toml -p wz-capi-coop --features listen,tables-on-use --lib tests::arena` and
   `--features tables-on-use --lib`, the default set's `--lib tests::arena` (count unchanged),
   clippy of wz-runtime-coop `--features alloc,session-unicast`, and the non-default features
   gate. Size and receive Ir: unchanged in D12; on use the ring's zeroing is the runtime's
   `write_bytes` where it was `resize`'s fill, the same bytes written.
 
 - N5 prepared (`8d3ca8c52b`, `e143a83856`), not built or run by this lane. `cargo build
-  --manifest-path crates/Cargo.toml -p wz-capi-pico --no-default-features --features
+  --manifest-path Cargo.toml -p wz-capi-pico --no-default-features --features
   os-host,link-udp,tables-on-use`, then `python3 scripts/lib/capability_cost_gate.py --measure
   pico-client-coop-nostd-on-use pico-client-coop-nostd` (the first reading: the budget and the
   ceiling row it prints, and the D12 twin read beside it for the step), `python3
@@ -1873,12 +1873,12 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
   measurement section 4 is read against (the on-use client against `pico-client-coop-nostd`).
 
 - 3d, the last step: no arena on use (`f90e925543`), not built or run by this lane. `cargo test
-  --manifest-path crates/Cargo.toml -p wz-capi-coop --features tables-on-use --lib` (one more in
+  --manifest-path Cargo.toml -p wz-capi-coop --features tables-on-use --lib` (one more in
   `engine::state_places`; `tests::on_use` two fewer; `tests::arena` two fewer, `arena::tests`
   two fewer), `--features listen,tables-on-use --lib`, `--features udp-listen,tables-on-use
-  --lib tests::arena`, `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features
+  --lib tests::arena`, `cargo test --manifest-path Cargo.toml -p wz-capi-coop --features
   tables-on-use --test engine_rows` and `--test no_engine_rows` (one block per open, the state's),
-  the default set's `--lib` (unchanged) and `cargo test --manifest-path crates/Cargo.toml -p
+  the default set's `--lib` (unchanged) and `cargo test --manifest-path Cargo.toml -p
   wz-runtime-coop --features alloc,session-unicast --lib kept` (count unchanged). With
   `WZ_COOP_VALUE_LOCKS=off` and `threads,tables-on-use` the round's tests (`leaked_arena`).
   Clippy of wz-runtime-coop (`--features alloc,session-unicast`) and wz-capi-coop in its default
@@ -1891,11 +1891,11 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
   arena is read on the receive).
 
 - The reds of hn19 and the kept message's bound on use (`5db4e1ab42`, `425e22cf54`), not built or
-  run by this lane. `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features
+  run by this lane. `cargo test --manifest-path Cargo.toml -p wz-session-core --features
   alloc,reassembly --lib byte_cells` (one more) and `--lib reassembly_dispatch` (count unchanged);
-  `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-coop --features
+  `cargo test --manifest-path Cargo.toml -p wz-runtime-coop --features
   alloc,session-unicast,reassembly --lib reassembly_rx` (one more); `cargo test --manifest-path
-  crates/Cargo.toml -p wz-capi-coop --features tables-on-use --lib tests::on_use` and `--features
+  Cargo.toml -p wz-capi-coop --features tables-on-use --lib tests::on_use` and `--features
   listen,tables-on-use --lib tests::arena` (counts unchanged, now compiling), the default set's
   `--lib` (unchanged). Clippy of wz-session-core (`--features alloc,reassembly` and
   `--no-default-features --features reassembly`), wz-runtime-coop (`--features
@@ -1907,15 +1907,15 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
   an unfragmented receive unchanged; on use a rejoined message two cell updates more.
 
 - 3d, steps 3 and 4, the caches' ring and the ABI's places on use (`59685c9a0d`, `898e504334`),
-  not built or run by this lane. `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop
+  not built or run by this lane. `cargo test --manifest-path Cargo.toml -p wz-capi-coop
   --features tables-on-use --lib` (three more: `cache_ring`, `lodging`, `arena::tests`; three fewer
   in `arena::tests` and the lodging table's two, the lent forms'), `--features
   tables-on-use,advanced` if the advanced set builds with it (`tests::an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches`
   on use), `--features listen,tables-on-use --lib tests::arena` (five fewer), and `cargo test
-  --manifest-path crates/Cargo.toml -p wz-capi-coop --lib` in the default set (unchanged). Clippy
+  --manifest-path Cargo.toml -p wz-capi-coop --lib` in the default set (unchanged). Clippy
   of wz-capi-coop in the default set, `--features tables-on-use`, `--features
   listen,tables-on-use`, `--features udp-listen,tables-on-use`, `--features group-host` and with
-  `advanced` beside `tables-on-use`; and `cargo test --manifest-path crates/Cargo.toml -p
+  `advanced` beside `tables-on-use`; and `cargo test --manifest-path Cargo.toml -p
   wz-capi-pico` (the ABI unchanged). Size: D12 none but a newtype (`CacheRing`); on use the
   arena smaller by the handle, entity place, lodging and ring rows, the code larger by the
   per-kind allocation (`EntityPlaces::claim`, `give_back`), `OwnHandle` and the lodging cell,
@@ -1924,10 +1924,10 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
 
 - 3d, step 2, the reassembly chains on use (`9dedb82d14`, `5a7c446e01`, `1d678048fc`) and the
   red of hn16 (`3d8b5368d9`), not built or run by this lane. `cargo test --manifest-path
-  crates/Cargo.toml -p wz-session-core --features alloc,reassembly --lib reassembly_dispatch` (four
-  more) and `--lib byte_cells` (one more); `cargo test --manifest-path crates/Cargo.toml -p
+  Cargo.toml -p wz-session-core --features alloc,reassembly --lib reassembly_dispatch` (four
+  more) and `--lib byte_cells` (one more); `cargo test --manifest-path Cargo.toml -p
   wz-runtime-coop --features alloc,session-unicast,reassembly --lib reassembly_rx` (one more);
-  `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features tables-on-use --lib
+  `cargo test --manifest-path Cargo.toml -p wz-capi-coop --features tables-on-use --lib
   tests::on_use` (one more) and `--features listen,tables-on-use --lib tests::arena` (one fewer:
   the lent table's test is the lent form's), `--lib tests::arena` in the default set (unchanged).
   Clippy of wz-session-core (`--features alloc,reassembly` and the `fixed` set), wz-runtime-coop
@@ -1940,8 +1940,8 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
   receive unchanged; a rejoined message two matches more in D12.
 
 - 3d, step 1, the endpoints' texts (`5b46c5a67b`), not built or run by this lane. `cargo test
-  --manifest-path crates/Cargo.toml -p wz-runtime-coop --features alloc,session-unicast --lib
-  faces` (one more), `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib
+  --manifest-path Cargo.toml -p wz-runtime-coop --features alloc,session-unicast --lib
+  faces` (one more), `cargo test --manifest-path Cargo.toml -p wz-capi-coop --lib
   open_source` and `--features tables-on-use --lib open_source` (counts unchanged),
   `--features tables-on-use --lib tests::on_use` and `--features listen,tables-on-use --lib
   tests::arena` (counts unchanged). Clippy of wz-runtime-coop (`--features alloc,session-unicast`)
@@ -1953,14 +1953,14 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
   accept, never on the receive).
 
 - The reds of hn15 (`e480c04fd2`, `52368494dd`; `749284f74f` for the pico peer's test), not built
-  or run by this lane. `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features
+  or run by this lane. `cargo test --manifest-path Cargo.toml -p wz-capi-coop --features
   tables-on-use --lib` (the one failure green, count unchanged), `cargo test --manifest-path
-  crates/Cargo.toml -p wz-capi-coop` (compiles), and `cargo clippy --manifest-path crates/Cargo.toml
+  Cargo.toml -p wz-capi-coop` (compiles), and `cargo clippy --manifest-path Cargo.toml
   -p wz-capi-coop --features group-host --all-targets -- -D warnings`. Size: none (tests).
 
 - R3, 3c (c), the kept publishes and the on-use arena tests (`1d5b2e25d0`, `a405ec1189`,
   `749284f74f`, `4ea1507eb9`), not built or run by this lane. `cargo test --manifest-path
-  crates/Cargo.toml -p wz-runtime-coop --features alloc,session-unicast --lib handed` (three more);
+  Cargo.toml -p wz-runtime-coop --features alloc,session-unicast --lib handed` (three more);
   wz-capi-coop `--features listen --lib tests::arena` unchanged in count, `--features
   udp-listen,tables-on-use --lib tests::arena` unchanged in count (the pico peer's test green), and
   with `WZ_COOP_VALUE_LOCKS=off` in the environment `--features listen --lib tests::arena`
@@ -1975,8 +1975,8 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
   the session held).
 
 - The reds of hn14 (`78aef50565`, `3d6b72f7c5`, `6015e9551a`, `1d7bac1532`), not built or run by
-  this lane. `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-coop --features
-  alloc,session-unicast,udp-listen --lib ip_stack` and `cargo test --manifest-path crates/Cargo.toml
+  this lane. `cargo test --manifest-path Cargo.toml -p wz-runtime-coop --features
+  alloc,session-unicast,udp-listen --lib ip_stack` and `cargo test --manifest-path Cargo.toml
   -p wz-capi-coop --features udp-listen,tables-on-use --lib tests::arena` green, the counts
   unchanged; clippy of wz-runtime-coop with `--features alloc,session-unicast,udp-listen` and of
   wz-capi-coop with `--features udp-listen`, `--features udp-listen,tables-on-use` and `--features
@@ -1985,10 +1985,10 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
   unchanged.
 
 - R3, 3c (c), the groups (`339c959c64`), not built or run by this lane. `cargo test
-  --manifest-path crates/Cargo.toml -p wz-runtime-coop --features alloc,session-unicast --lib
+  --manifest-path Cargo.toml -p wz-runtime-coop --features alloc,session-unicast --lib
   group_transport` (two more), `... --lib ip_stack` (one more), `--features app-link,host-lock --lib
   app_link::` and `--features raweth,reassembly,keyexpr-wildcard-double --lib raweth_group::`
-  unchanged in count; `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-posix --lib
+  unchanged in count; `cargo test --manifest-path Cargo.toml -p wz-runtime-posix --lib
   multicast` unchanged; wz-capi-coop `--features group --lib tests::arena` unchanged, `--features
   group,tables-on-use --lib tests::arena` one more and one fewer, `--features group-host --lib
   host_group` unchanged. Clippy of wz-runtime-coop (its sets `heap`, `slot`), wz-runtime-posix
@@ -2001,7 +2001,7 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
   of any origin).
 
 - R3, 3c (c), the ports (`5c5f545604`), not built or run by this lane. `cargo test
-  --manifest-path crates/Cargo.toml -p wz-runtime-coop --features alloc,session-unicast,udp-listen
+  --manifest-path Cargo.toml -p wz-runtime-coop --features alloc,session-unicast,udp-listen
   --lib udp_link` (three more, none fewer: the lent-only test of `udp_link` ran only under the
   removed selector) and `... --lib ip_stack` (one more); the crate's first gate row (every feature
   but the slot selector) the same. wz-capi-coop: `--features udp-listen --lib tests::arena`
@@ -2015,10 +2015,10 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
   read keeps one arm).
 
 - The listener's bound and the reds of hn12 (`de6a30cf2f`, `3689670ef3`, `ce7e699b2c`), not
-  built or run by this lane. `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop
+  built or run by this lane. `cargo test --manifest-path Cargo.toml -p wz-capi-coop
   --features liveliness,listen,tables-on-use --lib on_use` and `--features
   link-admission,tables-on-use --lib on_use`, one more each; `--features tables-on-use --lib
-  on_use` unchanged in count. `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop
+  on_use` unchanged in count. `cargo clippy --manifest-path Cargo.toml -p wz-capi-coop
   --all-targets -- -D warnings` with `--features tables-on-use`, `--features
   threads,tables-on-use`, `--features liveliness,listen,tables-on-use`, `--features
   app-transport,group,multicast-declarations,liveliness,tables-on-use` and `--features
@@ -2026,9 +2026,9 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
 
 - R3, 3c (b) and the seam before it (`99cc01afed`, `ff65049f24`), and the reds' fixes
   (`1e47d9d865`, `7e09c2c4ed`, `e335e9a48d`, `461f658b2a`, `dbac74a3ed`), not built or run by
-  this lane. `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-coop --features
+  this lane. `cargo test --manifest-path Cargo.toml -p wz-runtime-coop --features
   alloc,session-unicast --lib link_storage` and `... --lib ip_stack`; `cargo test
-  --manifest-path crates/Cargo.toml -p wz-session-core --lib id_map`; wz-capi-coop:
+  --manifest-path Cargo.toml -p wz-session-core --lib id_map`; wz-capi-coop:
   `--features app-transport,group,multicast-declarations,liveliness,tables-on-use --lib` (the
   whole on-use suite, one more test), `--features tables-on-use --lib on_use` one more,
   `--features udp-listen --lib tests::arena` and `--features group --lib tests::arena` unchanged
@@ -2037,9 +2037,9 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
   and their table arms.
 
 - R3, 3c (a) (`a5a7f0c8bf`, `23ff61faf7`, `46c8fd37e8`), not built or run by this lane. `cargo test
-  --manifest-path crates/Cargo.toml -p wz-runtime-coop --features alloc,session-unicast --lib
+  --manifest-path Cargo.toml -p wz-runtime-coop --features alloc,session-unicast --lib
   link_cells` two more than before, `... --lib ip_stack` one more, `... --lib sync::tests` one
-  more; `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-coop --all-targets -- -D
+  more; `cargo clippy --manifest-path Cargo.toml -p wz-runtime-coop --all-targets -- -D
   warnings` with the crate's feature sets (heap, heap-lent-ports, slot). wz-capi-coop:
   `--features tables-on-use --lib on_use` one more, `--features tables-on-use --lib tests::arena`
   one fewer, the defaults' `--lib tests::arena` and `--lib arena::tests` unchanged; clippy of
@@ -2048,69 +2048,69 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
   smaller; the on-use case smaller by the cell tables' code and rows.
 
 - R3, 3b (`a0a99b28b6`, `26217c7d5b`), not built or run by this lane. `cargo test --manifest-path
-  crates/Cargo.toml -p wz-runtime-coop --lib table_tests` one more than before; `cargo clippy
-  --manifest-path crates/Cargo.toml -p wz-runtime-coop --all-targets -- -D warnings`. The on-use
+  Cargo.toml -p wz-runtime-coop --lib table_tests` one more than before; `cargo clippy
+  --manifest-path Cargo.toml -p wz-runtime-coop --all-targets -- -D warnings`. The on-use
   legs of wz-capi-coop, each count unchanged (one test renamed): `cargo test --manifest-path
-  crates/Cargo.toml -p wz-capi-coop --features tables-on-use --lib on_use`, `--features
+  Cargo.toml -p wz-capi-coop --features tables-on-use --lib on_use`, `--features
   liveliness,listen,tables-on-use --lib on_use`, `--features link-admission,tables-on-use --lib
   on_use`, `--features runtime-plan,tables-on-use --lib on_use`; `--features tables-on-use --lib
   tests::runtime_tables` and `--features liveliness,listen,tables-on-use --lib tests::direct_runtime`
   (whichever of the two the leg's read compiles); the D12 forms' `--lib tests::runtime_tables`,
   `--lib tests::direct_runtime` and `--lib arena::tests` with the crate's defaults. `cargo clippy
-  --manifest-path crates/Cargo.toml -p wz-capi-coop --all-targets -- -D warnings` with the
+  --manifest-path Cargo.toml -p wz-capi-coop --all-targets -- -D warnings` with the
   crate's defaults, `--all-features`, `--features tables-on-use`, `--features
   liveliness,listen,tables-on-use`, `--features link-admission,tables-on-use`, `--features
   runtime-plan,tables-on-use` and `--features app-transport,group,multicast-declarations,liveliness,tables-on-use`
-  (the opening form, `RuntimeForm::Opening`); `cargo build --manifest-path crates/Cargo.toml -p
+  (the opening form, `RuntimeForm::Opening`); `cargo build --manifest-path Cargo.toml -p
   wz-capi-pico --no-default-features --features os-host,link-udp,wz-capi-coop/tables-on-use`.
   Size: C1cs's D12 readings unchanged; the on-use case should not grow (the placed runtime's
   makers leave, one heap maker comes in).
 
 - R3's residues, the sequences (`225c3f0b0e`), not built or run by this lane. `cargo test
-  --manifest-path crates/Cargo.toml -p wz-session-core --lib row_pool::tests` two more than
+  --manifest-path Cargo.toml -p wz-session-core --lib row_pool::tests` two more than
   before (the crate's defaults have `alloc`); `--features declare-subscriber --lib
   peer_tables::on_use_tests` two more (one needs `codec-declare` alone, one `declare-subscriber`);
   the crate's whole suite with `--features declare-subscriber,declare-queryable,liveliness-get`
   (every on-use test of `pubsub`, `peer_tables` and `slot_observer` now runs a `CountedSeq`).
-  `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --all-targets -- -D warnings`,
+  `cargo clippy --manifest-path Cargo.toml -p wz-session-core --all-targets -- -D warnings`,
   the same with `--no-default-features` (no `alloc`: no `CountedSeq`, `take_rows` provided alone)
-  and with `--all-features`. `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop
+  and with `--all-features`. `cargo test --manifest-path Cargo.toml -p wz-capi-coop
   --features liveliness,listen,tables-on-use --lib on_use` and `--features tables-on-use --lib
   on_use`, their counts unchanged (the engine's tables change shape, not their tests).
 
 - R3's residues (`17511020b8`, `92347c4f82`, `f59630b1bd`), not built or run by this lane.
-  `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib on_use::tests` one
+  `cargo test --manifest-path Cargo.toml -p wz-session-core --lib on_use::tests` one
   more; `--lib id_map::tests` two more; `--lib pubsub::on_use_alias_tests` 1; the crate's whole
   suite (every on-use test of `peer_tables`, `slot_observer`, `session_tables` and
   `liveliness_subscriber` now runs a `CountedIdMap`). `cargo test --manifest-path
-  crates/Cargo.toml -p wz-capi-coop --features app-transport,group,multicast-declarations,liveliness,tables-on-use --lib on_use`
+  Cargo.toml -p wz-capi-coop --features app-transport,group,multicast-declarations,liveliness,tables-on-use --lib on_use`
   one more (`engine::registry::counted`); the R2 legs as listed below, their counts as there.
-  `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --all-targets -- -D warnings`,
+  `cargo clippy --manifest-path Cargo.toml -p wz-session-core --all-targets -- -D warnings`,
   the same with `--no-default-features` (no `alloc`: no `CountedIdMap`, `recount` provided
   alone), and wz-capi-coop's legs below.
 
 - R2, the rooms (`e5ee0e0d5a`), not built or run by this lane. `cargo test --manifest-path
-  crates/Cargo.toml -p wz-capi-coop --features liveliness,listen,tables-on-use --lib on_use` 21
+  Cargo.toml -p wz-capi-coop --features liveliness,listen,tables-on-use --lib on_use` 21
   (18 before: one of `engine::once_rows`, one of `tests::congestion`, one of `tests::on_use`);
   `--features link-admission,tables-on-use --lib on_use` three more than before; `--features
   tables-on-use --lib on_use` four more (`engine::once_rows` now runs two there); `cargo test
-  --manifest-path crates/Cargo.toml -p wz-capi-coop --lib tests::congestion` with the crate's
+  --manifest-path Cargo.toml -p wz-capi-coop --lib tests::congestion` with the crate's
   defaults (the D12 form, unchanged) and with `--all-features` (one more). `cargo clippy
-  --manifest-path crates/Cargo.toml -p wz-capi-coop --all-targets -- -D warnings` with the legs
+  --manifest-path Cargo.toml -p wz-capi-coop --all-targets -- -D warnings` with the legs
   R2 lists below, and `--no-default-features --features std,tables-on-use` (no `tx-held-wait`:
   `RoomTable::place` is then compiled only where the round and faces are).
 
 - R2 (`c4105747a2`, `657b23623c`), not built or run by this lane. The renamed test of
   `engine::state_places` now matches `on_use`, so every on-use leg runs one test more than
-  before. `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features
+  before. `cargo test --manifest-path Cargo.toml -p wz-capi-coop --features
   liveliness,listen,tables-on-use --lib on_use` 18 (13 before: the renamed test, the three of
   `once_rows` and the attach's slot test added); the new leg `cargo test --manifest-path
-  crates/Cargo.toml -p wz-capi-coop --features link-admission,tables-on-use --lib on_use` (the
+  Cargo.toml -p wz-capi-coop --features link-admission,tables-on-use --lib on_use` (the
   listening leg's tests less those that need `liveliness`, the owed tokens' of
   `engine::registry::counted` among them, plus the admission's); `cargo test --manifest-path
-  crates/Cargo.toml -p wz-capi-coop --all-features --lib tests::face_routers` and the same with
+  Cargo.toml -p wz-capi-coop --all-features --lib tests::face_routers` and the same with
   `--lib tests::listen` (the on-use form of both, their counts unchanged); the D12 legs as before.
-  `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --all-targets -- -D warnings`
+  `cargo clippy --manifest-path Cargo.toml -p wz-capi-coop --all-targets -- -D warnings`
   with `--all-features`, with `--features liveliness,listen,tables-on-use`, `--features
   link-admission,tables-on-use`, `--features link-admission,udp-listen,tables-on-use`, `--features
   tables-on-use` and the crate's defaults, and `WZ_COOP_VALUE_LOCKS=off` with `--features
@@ -2118,42 +2118,42 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
   faces). `bash scripts/lib/nondefault-tests-gate.sh --census` for `wz-capi-coop`.
 
 - R1b, step 3 (`d269055bd4`) and the drop of the on-use split (`12e8da2c40`), not built or run
-  by this lane. The on-use listening form: `cargo test --manifest-path crates/Cargo.toml -p
+  by this lane. The on-use listening form: `cargo test --manifest-path Cargo.toml -p
   wz-capi-coop --features liveliness,listen,tables-on-use --lib on_use` 13 (four of
   `engine::registry::counted`, seven of `tests::on_use`, one of `engine::state_places`, the
   precedence test); the on-use client legs as before (`--features tables-on-use --lib on_use`,
   the second leg's features, `--features runtime-plan,tables-on-use`), each one count the same;
-  `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --all-features --all-targets --
+  `cargo clippy --manifest-path Cargo.toml -p wz-capi-coop --all-features --all-targets --
   -D warnings` (now the on-use form), the same with `--features liveliness,listen,tables-on-use`,
   with `--features app-transport,group,multicast-declarations,liveliness,tables-on-use` and with
-  `--features link-admission,udp-listen,tables-on-use`; `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --all-features --lib
+  `--features link-admission,udp-listen,tables-on-use`; `cargo test --manifest-path Cargo.toml -p wz-capi-coop --all-features --lib
   engine::registry` now runs the on-use form's four of `engine::registry::counted` and none of the
   lent `engine::registry::tests`; the lent form, unchanged, is read by `--features
   app-transport,group,listen,liveliness,multicast-declarations,query,queryable --lib
   engine::registry` and the crate's legs that name `listen` or `group` without
-  `tables-on-use`; `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features
+  `tables-on-use`; `cargo test --manifest-path Cargo.toml -p wz-session-core --features
   codec-declare --lib liveliness_subscriber` and `--lib id_map` (two tests fewer) and `cargo
-  clippy --manifest-path crates/Cargo.toml -p wz-session-core --all-targets -- -D warnings`, the
+  clippy --manifest-path Cargo.toml -p wz-session-core --all-targets -- -D warnings`, the
   same with `--no-default-features`. The non-default tests' census (C1cn) and the public surface
   census of `wz-capi-coop` read the `--all-features` build, which changes form here.
 
 - R1b, step 2 (`8988bd43f3`, `3963ecf41d`), not built or run by this lane: `cargo test
-  --manifest-path crates/Cargo.toml -p wz-session-core --features codec-declare --lib
+  --manifest-path Cargo.toml -p wz-session-core --features codec-declare --lib
   the_tokens_of_faces_that_went_are_owed_as_one_relation_of_tokens` 1; `cargo clippy
-  --manifest-path crates/Cargo.toml -p wz-session-core --all-targets -- -D warnings` and the same
+  --manifest-path Cargo.toml -p wz-session-core --all-targets -- -D warnings` and the same
   with `--no-default-features` (no `alloc`: the relation is not compiled); the lent arm of
-  `Owed`: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --all-features --lib
-  engine::registry` (the count of before) and `cargo clippy --manifest-path crates/Cargo.toml -p
+  `Owed`: `cargo test --manifest-path Cargo.toml -p wz-capi-coop --all-features --lib
+  engine::registry` (the count of before) and `cargo clippy --manifest-path Cargo.toml -p
   wz-capi-coop --all-features --all-targets -- -D warnings`, the same with the crate's default
   features and with `--features tables-on-use` (`Owed` is not compiled there, and
   `flush_tokens_on_link_loss_while` now takes any `LostTokens`).
 
 - R1b, step 1 (`1063768725`), not built or run by this lane: `cargo test --manifest-path
-  crates/Cargo.toml -p wz-session-core --lib a_split_off_fixed_table_takes_its_rows_whole` 1,
-  `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-declare --lib
+  Cargo.toml -p wz-session-core --lib a_split_off_fixed_table_takes_its_rows_whole` 1,
+  `cargo test --manifest-path Cargo.toml -p wz-session-core --features codec-declare --lib
   an_on_use_peers_tokens_split_off_whole_and_stay_counted` 1 (the module's tests need
   `codec-declare`, which no default names; the gate's wide `wz-session-core` leg names it, so the
-  census finds the test claimed; a run of 0 is no pass), and `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core
+  census finds the test claimed; a run of 0 is no pass), and `cargo clippy --manifest-path Cargo.toml -p wz-session-core
   --all-targets -- -D warnings`, the same with `--no-default-features` (no `alloc`: the on-use
   split is not compiled).
 

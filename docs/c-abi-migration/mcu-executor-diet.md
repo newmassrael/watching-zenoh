@@ -226,5 +226,5 @@ thumbv8m.main; `Q.2` runs the image, so its PASS is the image's own test). A ste
 shrink the image is reverted. Expected of step 3: -1,200 to -1,900 B on each of the three, thumbv6m
 unchanged, the pico cases and receive Ir unchanged. A reading outside the band of a row moves that
 row's figure, with the reading, under the note step 3 wrote. The crate's tests are its heap profile:
-`cargo test --manifest-path crates/Cargo.toml -p wz-runtime-coop --features alloc`, and the new
+`cargo test --manifest-path Cargo.toml -p wz-runtime-coop --features alloc`, and the new
 test alone with the filter `a_runtime_made_for_one_task_hosts_it_and_its_sleeps_in_one_timer_row`.
