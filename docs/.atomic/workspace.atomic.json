@@ -6277,6 +6277,11 @@
       "source": "open-debt register",
       "reason": "OPEN: wz-runtime-tokio writer_queue Lanes::a_sender_may_write (Round 4616) leaves a one-way stream to the writer only on a queue that knows what its link hears (LinkHearing, wired for the TCP stream link alone); the multicast groups' queues (multicast_pipeline GroupInline) have no count, so a group sender still writes its own datagram whenever 8 us passed since the last flush, which an unoptimised build or a slow core always exceeds inside a burst. Closed by counting a group's received datagrams into its queue, or by measuring that a group burst is batched anyway."
     },
+    "debt-group-lost-link-sends-not-counted": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (coordinator 2026-12-12, residue of the lane that made a put on a lost group link answer the loss): through the zenoh-c and Rust presets a put on a group whose link was lost answers Z_OK / Ok, as upstream does, and the loss is seen only in the log (diag_warn with the log feature) and in HostGroupTransport::failure(), which neither preset reaches. Paid when the extension surface counts a group send refused for good and a put answered on a lost link (the group stats recorder or a zext read), at zero cost in a build without it."
+    },
     "debt-host-peer-advanced-comment-stale": {
       "status": "active",
       "source": "open-debt register",
