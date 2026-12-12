@@ -88,6 +88,16 @@ enum Gate {
     },
 }
 
+impl Gate {
+    /// Whether this row is the one of `peer`.
+    fn names(&self, peer: &GatePeer) -> bool {
+        match self {
+            Gate::Free => false,
+            Gate::Open(named) | Gate::Closed { peer: named, .. } => named == peer,
+        }
+    }
+}
+
 /// The gates of one entity, a row for each node a link reaches, `N` rows at most.
 #[derive(Debug, Clone)]
 pub struct LinkGates<const N: usize> {
@@ -115,46 +125,50 @@ impl<const N: usize> LinkGates<N> {
         }
     }
 
+    /// The row that names `peer`, else a free one, with its place.
+    fn place_of(&mut self, peer: &GatePeer) -> Option<(usize, &mut Gate)> {
+        let row = self
+            .rows
+            .iter()
+            .position(|gate| gate.names(peer))
+            .or_else(|| self.rows.iter().position(|gate| matches!(gate, Gate::Free)))?;
+        self.rows.get_mut(row).map(|gate| (row, gate))
+    }
+
     /// The row that names `peer`.
-    fn row_of(&self, peer: &GatePeer) -> Option<usize> {
-        self.rows.iter().position(|gate| match gate {
-            Gate::Free => false,
-            Gate::Open(named) | Gate::Closed { peer: named, .. } => named == peer,
-        })
+    fn row_mut(&mut self, peer: &GatePeer) -> Option<&mut Gate> {
+        self.rows.iter_mut().find(|gate| gate.names(peer))
     }
 
     /// Close the gate of `peer`, a link to it newly come up, until `until_ms` at the latest:
     /// the ticket that opens it. A gate already closed is closed anew, so the ticket of the closing
     /// before opens nothing; refused when no row is free.
     pub fn close(&mut self, peer: GatePeer, until_ms: u64) -> Result<GateTicket, GateRefusal> {
-        let row = self
-            .row_of(&peer)
-            .or_else(|| self.rows.iter().position(|gate| matches!(gate, Gate::Free)))
-            .ok_or(GateRefusal::Full)?;
-        self.generation = match self.generation.wrapping_add(1) {
+        let generation = match self.generation.wrapping_add(1) {
             0 => 1,
             next => next,
         };
-        self.rows[row] = Gate::Closed {
+        let (row, gate) = self.place_of(&peer).ok_or(GateRefusal::Full)?;
+        *gate = Gate::Closed {
             peer,
             until_ms,
-            generation: self.generation,
+            generation,
         };
+        self.generation = generation;
         Ok(GateTicket {
             row: row as u16,
-            generation: self.generation,
+            generation,
         })
     }
 
     /// Let the traffic of `peer` pass from now on, a link the entity met before its history was
     /// asked of every node, unless a gate names it already: whether a row names it after.
     pub fn open_known(&mut self, peer: GatePeer) -> bool {
-        if self.row_of(&peer).is_some() {
-            return true;
-        }
-        match self.rows.iter().position(|gate| matches!(gate, Gate::Free)) {
-            Some(row) => {
-                self.rows[row] = Gate::Open(peer);
+        match self.place_of(&peer) {
+            Some((_, gate)) => {
+                if matches!(gate, Gate::Free) {
+                    *gate = Gate::Open(peer);
+                }
                 true
             }
             None => false,
@@ -164,11 +178,14 @@ impl<const N: usize> LinkGates<N> {
     /// Open the gate `ticket` closed, if no later closing or forgetting took its row: whether it
     /// opened.
     pub fn open(&mut self, ticket: GateTicket) -> bool {
-        match self.rows.get(usize::from(ticket.row)) {
-            Some(&Gate::Closed {
+        let Some(gate) = self.rows.get_mut(usize::from(ticket.row)) else {
+            return false;
+        };
+        match *gate {
+            Gate::Closed {
                 peer, generation, ..
-            }) if generation == ticket.generation => {
-                self.rows[usize::from(ticket.row)] = Gate::Open(peer);
+            } if generation == ticket.generation => {
+                *gate = Gate::Open(peer);
                 true
             }
             _ => false,
@@ -188,9 +205,9 @@ impl<const N: usize> LinkGates<N> {
     /// Let go of the gate of `peer`, its link gone: whether one named it. A link that comes up to
     /// it again meets no gate, and is closed anew.
     pub fn forget(&mut self, peer: &GatePeer) -> bool {
-        match self.row_of(peer) {
-            Some(row) => {
-                self.rows[row] = Gate::Free;
+        match self.row_mut(peer) {
+            Some(gate) => {
+                *gate = Gate::Free;
                 true
             }
             None => false,
@@ -200,12 +217,12 @@ impl<const N: usize> LinkGates<N> {
     /// What the gate of `peer` says of its traffic at `now_ms`: a closed gate whose deadline has
     /// come stands open from here on.
     pub fn admits(&mut self, peer: &GatePeer, now_ms: u64) -> Admission {
-        let Some(row) = self.row_of(peer) else {
+        let Some(gate) = self.row_mut(peer) else {
             return Admission::Unknown;
         };
-        match self.rows[row] {
+        match *gate {
             Gate::Closed { peer, until_ms, .. } if now_ms >= until_ms => {
-                self.rows[row] = Gate::Open(peer);
+                *gate = Gate::Open(peer);
                 Admission::Open
             }
             Gate::Closed { .. } => Admission::Closed,
