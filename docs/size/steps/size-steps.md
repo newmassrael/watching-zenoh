@@ -235,8 +235,9 @@ The three doors `a724fba5e0` turned on are the release's own work and were locke
 `session_groups` 3,971, `read_groups` 2,846, the group bodies the doors bring into the DLL), held
 by the doors' own budgets (`docs/c-abi-migration/arch-win-ext.md` 7). The steps below are growth
 the rows owe. Their bytes at each width, their landing and the lane that takes each back are written
-in one place, the `owed` items of the release rows of `deploy/pico_host_ceiling.json` (schema 2,
-read through `scripts/lib/pico_host_ceiling.py --view --json`); this table names the bodies.
+in one place, the table-level `owed` of `deploy/pico_host_ceiling.json` (schema 2, read through
+`scripts/lib/pico_host_ceiling.py --view --json`), and each release row names the steps it owes by
+id in its `owes`; this table names the bodies.
 
 | step | bodies |
 |---|---|
@@ -246,7 +247,7 @@ read through `scripts/lib/pico_host_ceiling.py --view --json`); this table names
 | WR-4 | `message_catalog` moved to `wz-app-frame` (+879 net), drop glue +1,652, text forms and small bodies |
 
 Each step lands with the release rows locked again lower from a reading of the same statement and
-its item taken out of `owed`; until then the rows' grade prints, beside the bound, the ratio each
+its id taken out of `owed` and of the rows' `owes`; until then the rows' grade prints, beside the bound, the ratio each
 reads once every item is taken back. The x64 and x86 bytes are the same bodies compiled for each
 width.
 
