@@ -1493,20 +1493,28 @@ fn resolve_parts<'k, P: Storage, O: Storage, T: Storage>(
     out: &'k mut dyn KeyexprOut,
     home: KeyHome,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
-    // Lent where they lie, not copied: a copy of each space, built again at every caller of the
-    // resolver, was most of what each caller's call cost.
+    // Lent, not copied into one value: a copy of both spaces, built again at every caller of the
+    // resolver, was most of each call's cost. Each is lent from a place of its own: every byte of
+    // a place whose address is lent out is kept, so lending both from the pair's one place wrote
+    // out the peer half a caller held in registers and copied the own space in beside it.
+    let MappingSpaces {
+        half,
+        own: installed,
+    } = spaces;
+    let installed = installed.map(|own| own.0);
+    let apart = own.map(|own| own.0);
     let ours = OwnRows {
-        installed: spaces.own.as_ref().map(|own| &own.0),
-        apart: own.as_ref().map(|own| &own.0),
+        installed: &installed,
+        apart: &apart,
     };
-    resolve_rows(arm, id, suffix_opt, &spaces.half, ours, out, home)
+    resolve_rows(arm, id, suffix_opt, &half, ours, out, home)
 }
 
 /// Our own spaces as [`resolve_rows`] reads them, apart from their policies: `installed`, the one
 /// the pair holds, first, then `apart`, the session's tables apart from it.
 struct OwnRows<'a, IK, IL, IR: crate::slot_map::RowLayout, AK, AL, AR: crate::slot_map::RowLayout> {
-    installed: Option<&'a OwnSpaceRepr<'a, IK, IL, IR>>,
-    apart: Option<&'a OwnSpaceRepr<'a, AK, AL, AR>>,
+    installed: &'a Option<OwnSpaceRepr<'a, IK, IL, IR>>,
+    apart: &'a Option<OwnSpaceRepr<'a, AK, AL, AR>>,
 }
 
 impl<IK, IL, IR: crate::slot_map::RowLayout, AK, AL, AR: crate::slot_map::RowLayout>
@@ -1525,7 +1533,7 @@ where
     ) -> Option<Result<(), crate::bounded::CapacityFull<()>>> {
         match self.installed {
             Some(installed) => installed.append(id, out),
-            None => self.apart.and_then(|apart| apart.append(id, out)),
+            None => self.apart.as_ref().and_then(|apart| apart.append(id, out)),
         }
     }
 }
