@@ -2117,6 +2117,16 @@
 "wz-capi-coop:tests::on_use_is_refused_in_a_build_of_the_forms_without_it:643275c1" = "wz-capi-coop|hook|tests::on_use_is_refused_in_a_build_of_the_forms_without_it|"
 "wz-capi-coop:tests::on_use_is_refused_in_a_build_of_the_forms_without_it:643275c1 key-wire-forms" = ""
 
+# A build that holds one group refuses a second before either is joined, and joins the one a
+# session names alone (`tests::one_group::`): the carrier's refusal a build without
+# `multicast-beside-unicast` makes, which only a build without the defaults reaches. Its features
+# are the one-thread group leg's (`tests::one_thread::group::`), so the two legs share one build.
+"wz-capi-coop:tests::one_group:::4bd89ace" = "wz-capi-coop|hook|tests::one_group::|"
+"wz-capi-coop:tests::one_group:::4bd89ace -default" = ""
+"wz-capi-coop:tests::one_group:::4bd89ace app-transport" = ""
+"wz-capi-coop:tests::one_group:::4bd89ace group" = ""
+"wz-capi-coop:tests::one_group:::4bd89ace std" = ""
+
 # The crate in the form of a `threads` image with no host lock: the environment withholds the
 # value locks a host would give (`WZ_COOP_VALUE_LOCKS=off`, the crate's build script), so the
 # read task steps each link under the session's one lock (`wz_one_lock`) and a link's values
