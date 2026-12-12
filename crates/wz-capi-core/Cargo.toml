@@ -792,6 +792,7 @@ locality-check = ["unstable-api"]
 encoding-parts = ["unstable-api"]
 publication-options = ["unstable-api"]
 publication-targets = ["publication-options"]
+publication-fallback = ["publication-targets", "link-report"]
 publisher-settings = ["unstable-api", "encoding-parts"]
 publisher-metadata = ["publisher-settings"]
 # The tls/ link of the cooperative engine and the doors that place its TLS library's memory

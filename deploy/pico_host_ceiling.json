@@ -1783,6 +1783,11 @@
       "budget": null,
       "ratio_at_most": null
     },
+    "pico-api-windows-x64-with-publication-fallback": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
     "pico-api-windows-x64-with-publication-targets": {
       "target": "budget",
       "budget": null,
@@ -1910,6 +1915,11 @@
       "ratio_at_most": null
     },
     "pico-api-windows-x86-with-peer-slots": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-publication-fallback": {
       "target": "budget",
       "budget": null,
       "ratio_at_most": null
