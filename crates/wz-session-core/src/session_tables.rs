@@ -4929,15 +4929,7 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
             untold,
             callback: Latched::new(callback),
         });
-        // Every row written is a write of its place in every plan, whatever row the place held.
-        // SAFETY: `row` is the row `write` placed in its slot just now, and nothing of the table
-        // has moved since.
-        let placed = unsafe { row.as_ref() };
-        plans.entity_written(
-            plans_lend,
-            written.handle.place(),
-            Some(&|key: &str| pattern_meets(placed, key, KeyFacts::of(key))),
-        );
+        plans.moved(plans_lend);
         if kind == ListenerKind::Samples {
             *epoch = epoch.wrapping_add(1);
             if <F::Published<Subscriber<F, P>> as RowsPublished<_>>::TOLD {
@@ -5047,14 +5039,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // An answer a peer's side keeps for a key holds what the gate it replaces admitted.
         self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
         let plans = self.plans_lend();
-        self.plans.gate_replaced(plans);
+        self.plans.moved(plans);
     }
 
     // ---- delivery plans --------------------------------------------------------------------
 
     /// Plan `key`, which the peer of the face at `owner` declared to the session: the subscribers'
-    /// rows whose patterns meet it, compiled now and kept by every declaration and undeclaration of
-    /// a row after this, so a message on the key matches no row ([`Self::pin`]). `Ok(None)`, and
+    /// rows whose patterns meet it, compiled as the plan is first read and again at the first read
+    /// after the rows or the key gate moved, so a message on the key matches no row while nothing
+    /// moves ([`Self::pin`]). `Ok(None)`, and
     /// nothing planned, on a policy that keeps no plan ([`Storage::PlanPresence`]);
     /// [`PlansExhausted`], counted ([`Self::unplanned_keys`]), where the plans' table has no row
     /// or the session's keys no room for the key: the declaration is refused. Out of line: one
@@ -5068,10 +5061,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if !<P::PlanPresence as Presence>::KEPT {
             return Ok(None);
         }
-        let rows = self.compiled(key);
         let key = KeyMaker::key(&self.keys, key).map_err(|_| PlansExhausted)?;
         let plans = self.plans_lend();
-        self.plans.bind(plans, owner, key, rows)
+        self.plans.bind(plans, owner, key)
     }
 
     /// Let every plan of a key the peer of the face at `at` declared go: the face went, or its
@@ -5096,7 +5088,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub(crate) fn plan(&mut self, plan: PlanHandle, class: Option<ClassId>) -> Option<Planned<'_>> {
         let plans = self.plans_lend();
         let gate = self.key_gate;
-        self.plans.read(plans, plan, Some((class, gate)))
+        let rows = self.subscribers_lend();
+        self.plans.read(plans, plan, Some((class, gate)), |key| {
+            Self::compiled_from(self.subscribers.iter_in(rows), key)
+        })
+    }
+
+    /// Set the plans' count of moves to `epoch`, as that many moves would.
+    #[cfg(test)]
+    pub(crate) fn plan_moves_at(&mut self, epoch: u32) {
+        self.plans.moves_at(epoch);
     }
 
     /// Whether the plan `plan` names stands.
@@ -5410,7 +5411,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
         self.declared_epoch = self.declared_epoch.wrapping_add(1);
         let plans = self.plans_lend();
-        self.plans.entity_written(plans, handle.place(), None);
+        self.plans.moved(plans);
         // A listener is counted on its filter's row.
         if let Some(row) = going
             .filter
@@ -8063,139 +8064,67 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// go with [`Self::release_entity_over`].
     pub fn pin<C>(
         &mut self,
-        reach: PinReach<'_, '_>,
+        mut reach: PinReach<'_, '_>,
         calls: &mut impl crate::bounded::PinRoom<C>,
-        begin: impl FnMut(&SubscriberCallback<F>) -> Option<C>,
+        mut begin: impl FnMut(&SubscriberCallback<F>) -> Option<C>,
     ) -> bool {
         const {
             assert!(row_may_lie_in::<P>(SubscriberCallback::<F>::READS_ROW_IN_PLACE), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
+        let Some(rows) = self.reach_rows(&mut reach) else {
+            return true;
+        };
+        let mut cursor = reach.next();
+        loop {
+            let place = cursor;
+            let Some((handle, row)) = self.next_entity(&mut cursor) else {
+                reach.resume_at(cursor);
+                return reach.whole();
+            };
+            if !reach.reaches(self, handle.place(), row, &rows) {
+                continue;
+            }
+            if calls.room_left() == 0 {
+                reach.resume_at(place);
+                return false;
+            }
+            if let Some(call) = begin(&row.callback) {
+                let kept = calls.put(call).is_ok();
+                debug_assert!(kept, "room for the call was found before it began");
+            }
+        }
+    }
+
+    /// The places `reach` may reach, read off its key's plan ([`Self::plan_for`]); `None` where
+    /// it reaches no row. A peer's message is put to the key gate as the plan is read, its refusal
+    /// counted at the walk's first pin alone; a query reaches none in tables that keep no
+    /// queryable, and a verdict none in tables that keep no write filter, which keep no matching
+    /// listener, its walk reading no plan.
+    fn reach_rows(&mut self, reach: &mut PinReach<'_, '_>) -> Option<PlannedRows> {
         match reach {
-            PinReach::Fan(fan) => self.pin_fan(fan, calls, begin),
+            PinReach::Fan(fan) => {
+                if fan.reaches_none {
+                    return None;
+                }
+                let gate = fan.reach.gated().then_some((fan.class, fan.ungated));
+                let rows = self.plan_for(fan.key, &mut fan.plan, gate, true);
+                fan.ungated = false;
+                fan.reaches_none = rows.is_none();
+                rows
+            }
             #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-            PinReach::Query(query) => self.pin_query(query, calls, begin),
-            PinReach::Verdict { now } => self.pin_verdict(now, calls, begin),
-        }
-    }
-
-    /// [`Self::pin`] of a message's or a peer token's fan: the rows its key's plan names that
-    /// are handed its record and hear it ([`FanReach::hears`]). A peer's message is put to the
-    /// key gate as the plan is read, its refusal counted at the walk's first pin alone.
-    fn pin_fan<C>(
-        &mut self,
-        fan: &mut PinnedFanOut<'_>,
-        calls: &mut impl crate::bounded::PinRoom<C>,
-        begin: impl FnMut(&SubscriberCallback<F>) -> Option<C>,
-    ) -> bool {
-        if fan.reaches_none {
-            return true;
-        }
-        let gate = fan.reach.gated().then_some((fan.class, fan.ungated));
-        let Some(rows) = self.plan_for(fan.key, &mut fan.plan, gate, true) else {
-            fan.reaches_none = true;
-            return true;
-        };
-        fan.ungated = false;
-        let (reach, face) = (fan.reach, fan.face);
-        self.pin_rows(
-            &rows,
-            &mut fan.next,
-            |row| reach.hears(face, row),
-            calls,
-            begin,
-        )
-    }
-
-    /// [`Self::pin`] of a peer's query: the queryables its key's plan names that hear it
-    /// ([`crate::query::pinned::PinnedQuery::hears`]). No query is put to the key gate.
-    #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-    fn pin_query<C>(
-        &mut self,
-        query: &mut crate::query::pinned::PinnedQuery<'_>,
-        calls: &mut impl crate::bounded::PinRoom<C>,
-        begin: impl FnMut(&SubscriberCallback<F>) -> Option<C>,
-    ) -> bool {
-        if !Self::QUERYABLE_ROWS {
-            return true;
-        }
-        let (key, plan) = query.planned();
-        let Some(rows) = self.plan_for(key, plan, None, true) else {
-            return true;
-        };
-        let mut next = query.reached_from();
-        let whole = self.pin_rows(
-            &rows,
-            &mut next,
-            |row| handed(row, KindRecord::Query) && query.hears(queryable_ref(row)),
-            calls,
-            begin,
-        );
-        query.resume_at(next);
-        whole
-    }
-
-    /// Pin the rows at the places `rows` names from `next` on that `hears` takes, each with a
-    /// call begun by `begin`, as [`Self::pin`] does: `next` is left at the row `calls` had no
-    /// room for, `false`, or past the last place, `true`. A place whose row went is passed.
-    fn pin_rows<C>(
-        &self,
-        rows: &PlannedRows,
-        next: &mut usize,
-        hears: impl Fn(&Subscriber<F, P>) -> bool,
-        calls: &mut impl crate::bounded::PinRoom<C>,
-        mut begin: impl FnMut(&SubscriberCallback<F>) -> Option<C>,
-    ) -> bool {
-        let entities = self.subscribers.lend_ref(self.subscribers_lend());
-        for place in rows.places().skip_while(|place| *place < *next) {
-            let Some((_, row)) = entities.live_handle_at(place) else {
-                continue;
-            };
-            if !hears(row) {
-                continue;
+            PinReach::Query(query) => {
+                if !Self::QUERYABLE_ROWS {
+                    return None;
+                }
+                let (key, plan) = query.planned();
+                self.plan_for(key, plan, None, true)
             }
-            if calls.room_left() == 0 {
-                *next = place;
-                return false;
-            }
-            if let Some(call) = begin(&row.callback) {
-                let kept = calls.put(call).is_ok();
-                debug_assert!(kept, "room for the call was found before it began");
-            }
+            PinReach::Verdict { .. } => self
+                .write_filters_table()
+                .is_some()
+                .then_some(PlannedRows::EMPTY),
         }
-        *next = PlannedRows::WIDTH;
-        true
-    }
-
-    /// [`Self::pin`] of the verdicts the matching listeners are owed: the first listener owed
-    /// its filter's status, told it as it is taken, its status written to `now` for its call;
-    /// `false` once one was taken, so the next pin looks for the next listener owed from the
-    /// table's first row, a listener owed again while its call ran being found once it ended.
-    fn pin_verdict<C>(
-        &mut self,
-        now: &mut bool,
-        calls: &mut impl crate::bounded::PinRoom<C>,
-        mut begin: impl FnMut(&SubscriberCallback<F>) -> Option<C>,
-    ) -> bool {
-        if self.write_filters_table().is_none() {
-            return true;
-        }
-        let mut cursor = 0;
-        while let Some((_, row)) = self.next_entity(&mut cursor) {
-            let Some((listener, owed)) = self.owed_status(row) else {
-                continue;
-            };
-            if calls.room_left() == 0 {
-                return false;
-            }
-            listener.told.set(owed);
-            *now = owed;
-            if let Some(call) = begin(&row.callback) {
-                let kept = calls.put(call).is_ok();
-                debug_assert!(kept, "room for the call was found before it began");
-            }
-            return false;
-        }
-        true
     }
 
     /// The rows of the one table of entities whose patterns meet `key`, read off the plan of the
@@ -8226,7 +8155,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let Some(handle) = handle.or_else(|| self.plans.find_seen(lend, key)) else {
                 break;
             };
-            if let Some(read) = self.plans.read(lend, handle, asked) {
+            let rows_lend = self.subscribers_lend();
+            let read = self.plans.read(lend, handle, asked, |key| {
+                Self::compiled_from(self.subscribers.iter_in(rows_lend), key)
+            });
+            if let Some(read) = read {
                 *plan = Some(handle);
                 let rows = settled(read, &mut self.key_gate, count);
                 #[cfg(debug_assertions)]
@@ -8258,15 +8191,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// The places of the one table of entities whose rows' patterns meet `key`, each by the rule
-    /// of the record its kind is handed ([`pattern_meets`]): the plan of the key, compiled. Out
-    /// of line: one body for every key planned, declared or seen.
-    #[inline(never)]
+    /// of the record its kind is handed ([`pattern_meets`]): the plan of the key, compiled.
     fn compiled(&self, key: &str) -> PlannedRows {
+        Self::compiled_from(self.entity_rows(), key)
+    }
+
+    /// [`Self::compiled`] over `entities`, the rows of the one table of entities: one body for
+    /// a plan compiled as it is missed and one compiled again as it is read after a move.
+    #[inline(never)]
+    fn compiled_from<'r>(
+        entities: impl Iterator<Item = (SubscriberHandle, &'r Subscriber<F, P>)>,
+        key: &str,
+    ) -> PlannedRows
+    where
+        F: 'r,
+        P: 'r,
+    {
         #[cfg(test)]
         plans::COMPILES.with(|count| count.set(count.get() + 1));
         let facts = KeyFacts::of(key);
         let mut rows = PlannedRows::EMPTY;
-        for (handle, row) in self.entity_rows() {
+        for (handle, row) in entities {
             if pattern_meets(row, key, facts) {
                 let held = rows.insert(handle.place());
                 debug_assert!(held, "a plan has a bit for every place of the table");
@@ -9473,7 +9418,76 @@ pub enum PinReach<'w, 'k> {
     Verdict {
         /// The status the listener taken is owed.
         now: &'w mut bool,
+        /// Whether this pin took a listener: the next looks for the next listener owed.
+        taken: bool,
     },
+}
+
+impl PinReach<'_, '_> {
+    /// The place the next row is looked for from. A verdict's walk looks from the table's first
+    /// row at every pin, so a listener owed again while its call ran is found once it ended.
+    fn next(&self) -> usize {
+        match self {
+            Self::Fan(fan) => fan.next,
+            #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+            Self::Query(query) => query.reached_from(),
+            Self::Verdict { .. } => 0,
+        }
+    }
+
+    /// The walk goes on from `place`.
+    fn resume_at(&mut self, place: usize) {
+        match self {
+            Self::Fan(fan) => fan.next = place,
+            #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+            Self::Query(query) => query.resume_at(place),
+            Self::Verdict { .. } => {}
+        }
+    }
+
+    /// Whether a pin that walked to the table's end leaves nothing to pin: a verdict's that took a
+    /// listener is pinned again, for the next listener owed.
+    fn whole(&self) -> bool {
+        !matches!(self, Self::Verdict { taken: true, .. })
+    }
+
+    /// Whether the walk reaches `row`, at `place` of the table of `tables`: a fan's and a
+    /// query's a row at a place its key's plan names, `rows`, that takes its record by what the
+    /// row alone decides ([`FanReach::hears`], [`crate::query::pinned::PinnedQuery::hears`]); a
+    /// verdict's the first listener owed a status and no row after it, the status recorded as told
+    /// as the listener is taken, as its call is told it.
+    // Out of line: inlined, the walk's loop is compiled again for each kind of reach, its kind
+    // being the same at every row.
+    #[inline(never)]
+    fn reaches<F: RowCallbacks, P: Storage>(
+        &mut self,
+        tables: &SessionTables<F, P>,
+        place: usize,
+        row: &Subscriber<F, P>,
+        rows: &PlannedRows,
+    ) -> bool {
+        match self {
+            Self::Fan(fan) => rows.contains(place) && fan.reach.hears(fan.face, row),
+            #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+            Self::Query(query) => {
+                rows.contains(place)
+                    && handed(row, KindRecord::Query)
+                    && query.hears(queryable_ref(row))
+            }
+            Self::Verdict { now, taken } => {
+                if *taken {
+                    return false;
+                }
+                let Some((listener, owed)) = tables.owed_status(row) else {
+                    return false;
+                };
+                listener.told.set(owed);
+                **now = owed;
+                *taken = true;
+                true
+            }
+        }
+    }
 }
 
 impl<'k> PinnedFanOut<'k> {

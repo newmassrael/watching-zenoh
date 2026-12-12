@@ -1106,7 +1106,7 @@ fn a_planned_key_reaches_its_rows_with_no_message_matched() {
 
 /// A row written after a key was planned is in its plan from the next message on, and a row
 /// undeclared is out of it. Turned red by a write or an undeclaration that leaves the plans as
-/// they stood (`PlanTable::entity_written`, `PlanTable::entity_gone`).
+/// they stood (`PlanTable::moved` not called by `write_listener` or `undeclare_row`).
 #[cfg(not(feature = "key-set-closed"))]
 #[test]
 fn a_subscriber_declared_after_a_key_was_planned_hears_the_next_message() {
@@ -1261,13 +1261,15 @@ fn a_plan_names_every_link_and_a_message_reaches_the_rows_its_face_hears() {
     assert_eq!(through(&mut tables, face_of(1)), std::vec![2]);
 }
 
-/// A plan is compiled once, when its key is bound, and by nothing after: rows written and
-/// undeclared, a gate replaced and every message read through it leave it to the doors that keep
-/// it, and each message reaches the rows a walk would. Turned red by a message, a move of the rows
-/// or a gate that compiles a plan (`PlanTable::read`, `write_listener`, `set_key_gate`).
+/// A plan is compiled as it is first read, and again at the first read after each move of the
+/// rows or of the key gate: a row declared, a row undeclared and a gate replaced each reach the
+/// next message, and a message read where nothing moved compiles nothing. Turned red by a move that
+/// leaves a plan read as current (`PlanTable::moved` not called by `write_listener`,
+/// `undeclare_row` or `set_key_gate`), or a plan compiled again with nothing moved
+/// (`PlanTable::read` comparing no count).
 #[cfg(not(feature = "key-set-closed"))]
 #[test]
-fn a_plan_is_compiled_when_its_key_is_bound_and_never_again() {
+fn a_plan_is_compiled_again_at_the_first_read_after_a_move_and_only_then() {
     let compiles = || crate::session_tables::plans::COMPILES.with(core::cell::Cell::get);
     let mut tables = of_build::<Calls>();
     subscribe(&mut tables, "a/b", Locality::Any, 1);
@@ -1283,31 +1285,61 @@ fn a_plan_is_compiled_when_its_key_is_bound_and_never_again() {
     if plan.is_none() {
         return;
     }
-    assert_eq!(compiles() - start, 1, "compiled as its key is bound");
-    for n in 0..3 {
-        assert_eq!(
-            delivered_planned(&mut tables, "a/b", plan),
-            std::vec![1],
-            "message {n}"
-        );
-    }
+    assert_eq!(compiles() - start, 0, "bound, compiled at its first read");
+    let read = |tables: &mut Tables, reached: &[u32], compiled: usize, what: &str| {
+        let before = compiles();
+        assert_eq!(delivered_planned(tables, "a/b", plan), reached, "{what}");
+        assert_eq!(compiles() - before, compiled, "{what}");
+    };
+    read(&mut tables, &[1], 1, "the first read compiles it");
+    read(&mut tables, &[1], 0, "nothing moved");
     let second = subscribe(&mut tables, "a/b", Locality::Any, 2);
-    assert_eq!(delivered_planned(&mut tables, "a/b", plan), std::vec![1, 2]);
-    subscribe(&mut tables, "c", Locality::Any, 3);
+    read(&mut tables, &[1, 2], 1, "a row declared");
+    read(&mut tables, &[1, 2], 0, "nothing moved since the row");
     assert!(tables.undeclare_subscriber(second.handle).is_some());
+    read(&mut tables, &[1], 1, "a row undeclared");
     tables.set_key_gate(KeyGate::open());
-    for n in 0..2 {
-        assert_eq!(
-            delivered_planned(&mut tables, "a/b", plan),
-            std::vec![1],
-            "message {n} after the moves"
-        );
+    read(&mut tables, &[1], 1, "the gate replaced");
+    read(&mut tables, &[1], 0, "nothing moved since the gate");
+}
+
+/// The count of moves a plan is read under wraps to 1, never to 0, and marks every plan to be
+/// compiled again as it wraps: a plan compiled at count 1 and not read while the count went all the
+/// way round is compiled again when the count comes to 1 again. A key bound before any row was
+/// written reaches no row. Turned red by a wrap that leaves the plans as they stood
+/// (`PlanTable::moved`), which hands the message to the rows of a whole turn of moves ago.
+#[cfg(not(feature = "key-set-closed"))]
+#[test]
+fn a_plan_compiled_a_whole_turn_of_the_moves_ago_is_compiled_again() {
+    let compiles = || crate::session_tables::plans::COMPILES.with(core::cell::Cell::get);
+    let mut tables = of_build::<Calls>();
+    let plan = tables
+        .bind_plan(PEER_OWNER, "a/b")
+        .expect("the plans' table has room");
+    if plan.is_none() {
+        return;
     }
-    assert_eq!(
-        compiles() - start,
-        1,
-        "nothing after the binding compiles it"
+    assert!(
+        delivered_planned(&mut tables, "a/b", plan).is_empty(),
+        "no row was written"
     );
+    subscribe(&mut tables, "a/b", Locality::Any, 1);
+    assert_eq!(delivered_planned(&mut tables, "a/b", plan), std::vec![1]);
+    // CONTROL: read again under the same count, the plan is current.
+    let start = compiles();
+    assert_eq!(delivered_planned(&mut tables, "a/b", plan), std::vec![1]);
+    assert_eq!(compiles() - start, 0, "CONTROL: current under its count");
+    // The count is where all but one move of a whole turn after the plan's would leave it; the
+    // next move, a row declared, wraps it to the count the plan was compiled under.
+    tables.plan_moves_at(u32::MAX);
+    subscribe(&mut tables, "a/b", Locality::Any, 2);
+    let start = compiles();
+    assert_eq!(
+        delivered_planned(&mut tables, "a/b", plan),
+        std::vec![1, 2],
+        "the row declared as the count wrapped is reached"
+    );
+    assert_eq!(compiles() - start, 1, "compiled again after the wrap");
 }
 
 /// A key named by its text alone, past as many other keys as the tables keep seen keys' plans
@@ -2890,7 +2922,7 @@ fn a_matching_verdict_is_recorded_through_shared_tables() {
 /// A listener's callback is handed each verdict it is owed once, is owed nothing for a change
 /// undone before it was handed, and stays owed while a call of it runs, so two calls of one
 /// listener never overlap. Its verdict is taken by the one pin of the one table of entities, one
-/// listener a pin. Turned red by a pin that hands a verdict twice (`SessionTables::pin_verdict`
+/// listener a pin. Turned red by a pin that hands a verdict twice (`PinReach::reaches`
 /// recording no `told`), that hands a change undone before it was handed, or that begins a call
 /// beside one that runs (`SessionTables::owed_status` reading no `running`).
 #[test]
@@ -2906,7 +2938,10 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
     let owed = |tables: &mut LatchedTables| {
         let mut matching = false;
         let mut calls = BoundedVec::<_, 8, Static>::new_static();
-        let reach = PinReach::Verdict { now: &mut matching };
+        let reach = PinReach::Verdict {
+            now: &mut matching,
+            taken: false,
+        };
         let whole = tables.pin(reach, &mut calls, |callback| callback.begin());
         assert!(
             calls
@@ -6997,11 +7032,11 @@ fn a_pair_reads_each_half_under_the_policy_that_keeps_it() {
     );
 }
 
-/// A key delivered again is answered from the plan its first delivery compiled and kept, the
-/// plan kept as the rows move: a subscriber declared in the place an undeclared one left is
-/// reached with no plan compiled again. With no row kept for a seen key's plan every delivery
-/// compiles its own. Turned red by a seen key's plan not kept (`PlanTable::keep_seen`), or a kept
-/// one not written as a row is (`PlanTable::entity_written`).
+/// A key delivered again is answered from the plan its first delivery compiled and kept, compiled
+/// again once at the first delivery after the rows moved: a subscriber declared in the place an
+/// undeclared one left is reached. With no row kept for a seen key's plan every delivery compiles
+/// its own. Turned red by a seen key's plan not kept (`PlanTable::keep_seen`), or a kept one read
+/// as current after a move (`PlanTable::read`).
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn a_key_delivered_again_is_answered_from_its_kept_plan_as_the_subscribers_change() {
@@ -7036,8 +7071,14 @@ fn a_key_delivered_again_is_answered_from_its_kept_plan_as_the_subscribers_chang
         "the second subscriber takes the place the first left"
     );
     let start = compiles();
-    assert_eq!(tables.fire_matching("a/x", false, false, count), 1);
-    assert_eq!(compiles() - start, 0, "the plan was kept as the rows moved");
+    for _ in 0..2 {
+        assert_eq!(tables.fire_matching("a/x", false, false, count), 1);
+    }
+    assert_eq!(
+        compiles() - start,
+        1,
+        "the plan kept is compiled again once after the rows moved"
+    );
     assert_eq!(
         tables
             .subscribers()
@@ -7048,7 +7089,7 @@ fn a_key_delivered_again_is_answered_from_its_kept_plan_as_the_subscribers_chang
             .unwrap()
             .0
             .get(),
-        1
+        2
     );
     tables.limit_memo_to(0);
     assert_eq!(tables.memo_slot_count(), 0);
@@ -10134,7 +10175,7 @@ fn a_closed_key_set_drops_from_the_fan_out_what_the_peers_row_does_not_allow() {
 /// A key the closed set refuses is planned refused: each message on it delivers nothing and is
 /// counted, the key not asked of the gate again, until the gate is replaced, which the plan asks
 /// again so the key reaches the row it names. Turned red by a plan that keeps the answer of a gate
-/// replaced (`PlanTable::gate_replaced`), or a planned refusal not counted.
+/// replaced (`PlanTable::moved` not called by `set_key_gate`), or a planned refusal not counted.
 #[cfg(feature = "key-set-closed")]
 #[test]
 fn a_key_planned_refused_stays_refused_and_counted_until_the_gate_changes() {

@@ -10,9 +10,11 @@
 //!
 //! A plan holds the rows whose patterns meet its key, which is all a key decides: what a row decides
 //! alone (whom it hears from, through which faces, what it is handed) is read off each row a plan
-//! names, so one plan answers every message on its key from any face. It is compiled when its key
-//! is bound, and kept as the rows move by the declaration that moves them
-//! ([`PlanTable::entity_written`]): no message matches a row.
+//! names, so one plan answers every message on its key from any face. A declaration, an
+//! undeclaration and a key gate replaced write no plan: each moves the table's count of moves
+//! ([`PlanTable::moved`]), and a plan compiled under another count is compiled again as it is
+//! next read, so the control plane pays for a move once per key read after it and a message
+//! read where nothing moved matches no row.
 //!
 //! The keys planned are the keys a peer declared, each bound with its alias and let go with it,
 //! and the keys messages were seen on, kept in the rows left for them
@@ -95,6 +97,9 @@ pub(super) struct PlanTable<P: Storage> {
     seen: SeenPlans,
     /// The keys a peer declared that were refused for want of a plan's row, over the table's life.
     refused: u32,
+    /// The moves of the rows of the one table of entities and of the key gate the plans are read
+    /// under ([`Self::moved`]); `0` before the first, which no row was written under.
+    epoch: u32,
 }
 
 /// The plans of keys seen on messages the table keeps: a handle for each of its rows, looked
@@ -137,18 +142,18 @@ impl<P: Storage> PlanTable<P> {
                 evicted: 0,
             },
             refused: 0,
+            epoch: 0,
         }
     }
 
-    /// Plan `key`, which the peer of the face at `owner` declared, reaching `rows`: the plan's
-    /// handle. `Ok(None)`, and nothing planned, on a policy that keeps no plan;
+    /// Plan `key`, which the peer of the face at `owner` declared, to be compiled as it is first
+    /// read: the plan's handle. `Ok(None)`, and nothing planned, on a policy that keeps no plan;
     /// [`PlansExhausted`], counted, where the table has no row for it.
     pub(super) fn bind(
         &mut self,
         lend: PlansLend<P>,
         owner: u32,
         key: P::Key,
-        rows: PlannedRows,
     ) -> Result<Option<super::PlanHandle>, PlansExhausted> {
         let Some(plans) = <P::PlanPresence as Presence>::get_mut(&mut self.plans) else {
             return Ok(None);
@@ -166,7 +171,12 @@ impl<P: Storage> PlanTable<P> {
         self.aliases = self.aliases.saturating_add(1);
         Ok(Some(
             vacant
-                .insert(PlanRow::new(PlanOf::Alias { owner }, key, rows))
+                .insert(PlanRow::new(
+                    PlanOf::Alias { owner },
+                    key,
+                    PlannedRows::EMPTY,
+                    0,
+                ))
                 .0,
         ))
     }
@@ -237,30 +247,42 @@ impl<P: Storage> PlanTable<P> {
         if !Self::KEEPS_SEEN || self.seen.rows == 0 {
             return None;
         }
+        let at = self.epoch;
         let plans = <P::PlanPresence as Presence>::get_mut(&mut self.plans)?;
         let row = self.seen.row_for::<P>(&mut plans.lend(lend))?;
-        let (handle, _) =
-            plans
-                .vacant_in(lend)?
-                .insert(PlanRow::new(PlanOf::Seen { read: false }, key, rows));
+        let (handle, _) = plans.vacant_in(lend)?.insert(PlanRow::new(
+            PlanOf::Seen { read: false },
+            key,
+            rows,
+            at,
+        ));
         *self.seen.kept.get_mut(row)? = Some(handle);
         Some(handle)
     }
 
     /// What the plan `handle` names answers a message on its key, the plan marked read: the
     /// rows it names where `gate` is `None`, the message put to no key gate, else what the key
-    /// gate answers a face of the class it holds ([`PlanRow::answer`]). `None` for a plan let go.
+    /// gate answers a face of the class it holds ([`PlanRow::answer`]). A plan compiled under
+    /// another count of moves than the table's ([`Self::moved`]) is compiled again first, by
+    /// `compile`, and asks the key gate again. `None` for a plan let go.
     #[inline]
     pub(super) fn read(
         &mut self,
         lend: PlansLend<P>,
         handle: super::PlanHandle,
         gate: Option<(Option<ClassId>, KeyGate<'_>)>,
+        compile: impl FnOnce(&str) -> PlannedRows,
     ) -> Option<Planned<'_>> {
+        let epoch = self.epoch;
         let plan =
             <P::PlanPresence as Presence>::get_mut(&mut self.plans)?.get_mut_in(lend, handle)?;
         if let PlanOf::Seen { read } = &mut plan.of {
             *read = true;
+        }
+        if plan.at != epoch {
+            plan.rows = compile(plan.key.as_str());
+            plan.gate = GateAnswer::Unasked;
+            plan.at = epoch;
         }
         Some(match gate {
             Some((class, gate)) => plan.answer(class, gate),
@@ -268,40 +290,27 @@ impl<P: Storage> PlanTable<P> {
         })
     }
 
-    /// Hold every plan to the row written at `place` of the one table of entities: a plan whose
-    /// key the row's pattern `meets` names the place, and every other plan does not, whatever
-    /// the row at the place was before; `None` where the row went, which no plan names. Out of
-    /// line, the pattern read through a reference: one body for every write and every going of a
-    /// row, whatever its kind.
-    #[inline(never)]
-    pub(super) fn entity_written(
-        &mut self,
-        lend: PlansLend<P>,
-        place: usize,
-        meets: Option<&dyn Fn(&str) -> bool>,
-    ) {
-        self.each_plan(lend, |plan| {
-            if meets.is_some_and(|meets| meets(plan.key.as_str())) {
-                plan.rows.insert(place);
-            } else {
-                plan.rows.remove(place);
-            }
-        });
-    }
-
-    /// Forget what every plan read of the key gate: the gate was replaced.
-    pub(super) fn gate_replaced(&mut self, lend: PlansLend<P>) {
-        self.each_plan(lend, |plan| plan.gate = GateAnswer::Unasked);
-    }
-
-    /// `change` each plan the table holds.
-    fn each_plan(&mut self, lend: PlansLend<P>, mut change: impl FnMut(&mut PlanRow<P::Key>)) {
-        let Some(plans) = <P::PlanPresence as Presence>::get_mut(&mut self.plans) else {
+    /// The rows of the one table of entities or the key gate moved: every plan is compiled again
+    /// as it is next read. The count is compared for equality alone; it wraps to `1`, never to
+    /// `0`, which a plan bound and not compiled yet carries, and every plan is marked so as it
+    /// wraps, so a plan last compiled a whole turn of the count ago is not taken as current.
+    pub(super) fn moved(&mut self, lend: PlansLend<P>) {
+        if let Some(next) = self.epoch.checked_add(1) {
+            self.epoch = next;
             return;
-        };
-        for (_, plan) in plans.lend(lend).iter_mut() {
-            change(plan);
         }
+        self.epoch = 1;
+        if let Some(plans) = <P::PlanPresence as Presence>::get_mut(&mut self.plans) {
+            for (_, plan) in plans.lend(lend).iter_mut() {
+                plan.at = 0;
+            }
+        }
+    }
+
+    /// Set the count of moves to `epoch`, as that many moves would.
+    #[cfg(test)]
+    pub(super) fn moves_at(&mut self, epoch: u32) {
+        self.epoch = epoch;
     }
 
     /// Whether the plan `handle` names stands.
@@ -471,28 +480,31 @@ enum PlanOf {
     Seen { read: bool },
 }
 
-/// A row of the plans' table: who named a key, the key, the rows whose patterns meet it, and what
-/// the key gate answered for it.
+/// A row of the plans' table: who named a key, the key, the rows whose patterns meet it, what
+/// the key gate answered for it, and the count of moves both were read under.
 ///
-/// The rows are compiled when the key is planned and kept by every declaration and undeclaration
-/// of a row after it; the gate is asked at the first message from a face of a class it was not
-/// asked for, and again after it is replaced. No message on the key matches a row.
+/// The rows are compiled as the plan is first read after the rows of the one table of entities or
+/// the key gate moved ([`PlanTable::moved`]); the gate is asked at the first message from a face
+/// of a class it was not asked for since. A message read where nothing moved matches no row.
 #[derive(Debug)]
 pub struct PlanRow<K> {
     of: PlanOf,
     key: K,
     rows: PlannedRows,
     gate: GateAnswer,
+    at: u32,
 }
 
 impl<K: KeyBacking> PlanRow<K> {
-    /// The plan of `key`, named as `of` says, reaching `rows`.
-    const fn new(of: PlanOf, key: K, rows: PlannedRows) -> Self {
+    /// The plan of `key`, named as `of` says, reaching `rows` as compiled under the count of
+    /// moves `at`.
+    const fn new(of: PlanOf, key: K, rows: PlannedRows, at: u32) -> Self {
         Self {
             of,
             key,
             rows,
             gate: GateAnswer::Unasked,
+            at,
         }
     }
 
@@ -537,16 +549,18 @@ mod tests {
     use super::*;
     use core::mem::{align_of, size_of};
 
-    /// A plan is who named its key, its key, its rows and the gate's answer, and nothing beside:
+    /// A plan is who named its key, its key, its rows, the gate's answer and the count of moves
+    /// they were read under, and nothing beside:
     /// the sum of the parts, rounded up to the row's alignment. Turned red by a field added to a
     /// plan, which every row of the plans' table would carry.
     #[test]
-    fn a_plan_row_is_its_naming_key_rows_and_gate() {
+    fn a_plan_row_is_its_naming_key_rows_gate_and_count() {
         type Key = <crate::bounded::Static as Storage>::Key;
         let parts = size_of::<PlanOf>()
             + size_of::<Key>()
             + size_of::<PlannedRows>()
-            + size_of::<GateAnswer>();
+            + size_of::<GateAnswer>()
+            + size_of::<u32>();
         let align = align_of::<PlanRow<Key>>();
         assert!(
             size_of::<PlanRow<Key>>() <= parts.div_ceil(align) * align,
