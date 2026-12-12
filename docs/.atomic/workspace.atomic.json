@@ -5525,6 +5525,37 @@
       "carry_forward_bullets": [
         "push feature commit follows in the same lane"
       ]
+    },
+    "Round 5550": {
+      "decision_summary": "Make a transfer endpoint in the box it stays in: judge it fit first, then write it in place, so the open frame no longer holds the parse result, the plan and the state together.",
+      "changes_bullets": [
+        "refactor(transfer): Make an endpoint in the box it stays in."
+      ],
+      "verification_bullets": [
+        "app-frame transfer_endpoint 77 (new in-place test red if fit writes or new_in differs), pico transfer_endpoint 18; clippy four forms; static gates 14; agent size-verdict vs f5167da80e pdef 0, api 0, nostd +8 rodata with 0 symbol lines (alternates between tips independent of content)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "peak frame to read on the pico-peer-all image"
+      ]
+    },
+    "Round 5551": {
+      "decision_summary": "Pair size receipts under one tool fingerprint: a receipt names its tools and host, and the head is built where bx says the base's tools are, never pinned to this workstation and only on machines bx takes.",
+      "changes_bullets": [
+        "fix(size-verdict): Pin only to machines bx takes, never here.",
+        "fix(size-verdict): Pair receipts under one tool fingerprint."
+      ],
+      "verification_bullets": [
+        "size_verdict selftest 0 failures; real pair 0c21a40c08 vs 2f95448b5c: nostd and api built on the base fingerprint host, pdef on another host of its own fingerprint, all three judged (nostd -8 rodata, the content-independent jitter under investigation; pdef 0; api 0)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "rodata jitter of the nostd image (204727/204735, 0 symbol lines) to be made reproducible"
+      ]
     }
   },
   "inventory_entries": {
