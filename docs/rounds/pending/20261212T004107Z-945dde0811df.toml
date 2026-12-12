@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The heap site shim names an allocation by the frame pointer chain from its own entry, so a call that had returned is never named as its site; heap sites are read only from arms built with frame pointers.
+'''
+changes = '''
+- test(host-bench): Hold the heap shim's sites to the calls under way.
+- fix(host-bench): Name a heap block's callers by the frame chain.
+'''
+verification = '''
+- host-bench tooling only, no image change; heap_peak_test red on the old shim and green on the new at -O2 and -O3; perf_matrix selftest 291/291; bash -n pico-compare.sh; static gates 16
+'''
+carry = '''
+- A pc5 heap-count with sites at main to re-read the held blocks by their true sites.
+'''
