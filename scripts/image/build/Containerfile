@@ -5,7 +5,7 @@
 # at versions this file and the inputs it names fix. Built only by scripts/image/build.sh, which
 # passes the pins kept elsewhere (the lint binaries' in .github/workflows/nightly.yml, SOURCE_DATE_EPOCH
 # derived from APT_SNAPSHOT below) and the options that make two builds the same bytes. Its OCI
-# index digest is the last column of a line of scripts/image/image.lock.
+# index digest is the last column of the build variant's line of scripts/image/image.lock.
 #
 # scripts/lib/image_lock.py holds the package list against every package a lane names: what a lane
 # builds and lints with is here, and the oracles, emulators and adjudicators stay machine tools,

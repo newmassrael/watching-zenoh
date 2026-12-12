@@ -8,18 +8,23 @@ The tree declares the image its builds run in by a line of a lock file (bx RFC 0
 reading of that declaration. bx reads the same lock by the same rule; nothing else in the tree
 parses it.
 
-    image_lock.py --check                 Layer C0: the lock, the recipe and the package census
+    image_lock.py --check                 Layer C0: the lock, the recipes and the package census
     image_lock.py --selftest              the readers below, over fixtures
-    image_lock.py --recipe-manifest       the inputs the recipe hash is taken over, one a line
-    image_lock.py --recipe-hash           the recipe column a lock line written now would carry
+    image_lock.py --variants              the names of the variants, as one JSON array
+    image_lock.py --recipe-manifest       the inputs a variant's recipe hash is taken over, one a line
+    image_lock.py --recipe-hash           the recipe column a variant's lock line written now carries
     image_lock.py --build-args            the build arguments scripts/image/build.sh passes
-    image_lock.py --select-key            the words of bx.toml's [image] select
+    image_lock.py --context               the files build.sh copies into a variant's build context
+    image_lock.py --select-key            the key columns of a variant's lock line
     image_lock.py --container REPOSITORY  hosted: the container a job in the image runs in
-    image_lock.py --workflow-recipe       hosted: the recipe and the selected line, as step outputs
+    image_lock.py --workflow-recipe       hosted: a variant's recipe and lock line, as step outputs
     image_lock.py --in-image LIST         inside the image: the listed packages and the pinned
                                           toolchain are there, with nothing to download
     image_lock.py --oci-digest TAR        the OCI image index digest of an exported OCI layout
     image_lock.py --oci-diff TAR TAR      the blobs in which two exported layouts differ
+
+A command about one variant takes `--variant NAME`; without it, the variant bx.toml's `[image]
+select` names.
 
 ## The lock
 
@@ -29,14 +34,25 @@ the one between is the RECIPE HASH of the inputs the line was built from. A sele
 matches is no image: bx runs on the machine and says so, and so does hosted CI. A selection two
 lines match is refused, as bx refuses it.
 
+## The variants
+
+The lock holds a line for each variant of VARIANTS, picked by the variant's key columns. A variant
+is built from its own directory under scripts/image (its Containerfile and packages.list) and from
+the files it names as `shared`: build.sh, which builds every variant, and the toolchain file for
+the variant that installs it. A file is an input of every variant that uses it, and of no other.
+`lanes` says whether the package census holds the variant's list against the lanes.
+
 ## The recipe hash
 
-The sha256 of a manifest: one `file <sha256> <path>` line for each file of RECIPE_FILES and one
+Each variant has its own. The sha256 of a manifest: one `file <sha256> <path>` line for each of
+the variant's files (`Variant.files`) and one
 `pin <KEY>=<value>` line for each pin the recipe takes from the workflow that installs the lint
-binaries on the hosted runners (PINS_YML, CI_PINS), sorted. The pins are read rather than the whole
+binaries on the hosted runners (PINS_YML, the variant's `pins`), sorted. The pins are read rather than the whole
 workflow because the image depends on the two lint binaries' versions,
-not on the rest of a file that changes every day. Every tracked file under scripts/image is either a
-recipe file or the lock, so a file added there is classified before it can change an image unseen.
+not on the rest of a file that changes every day. So a change to one variant's recipe moves that
+variant's hash and line alone, and a change to a shared file moves every variant that shares it.
+Every tracked file under scripts/image is a recipe file of a variant or the lock, so a file added
+there is classified before it can change an image unseen.
 
 ## The package census
 
@@ -46,7 +62,7 @@ Two populations, compared both ways, the shape apt_package_census.py has for the
     runci_plan.py's LANE_PACKAGES, and the package that provides each program of its lane command
     tables (PROGRAM_PACKAGE; the two lint binaries are DOWNLOADED at the pins PINS_YML states, and
     rustup is RECIPE_INSTALLED at the Containerfile's own pin);
-  * what the IMAGE carries: scripts/image/packages.list.
+  * what the IMAGE carries: the packages.list of each variant whose `lanes` is set.
 
 A package the lanes name is in the image or is left out by name in NOT_IN_IMAGE, with the reason.
 A package of the image is named by a lane or has a reason of its own in IMAGE_ONLY. A row of either
@@ -82,23 +98,57 @@ BX_TOML = "bx.toml"
 # their pins; bx.toml's [tools.shellcheck] reads the same file.
 PINS_YML = ".github/workflows/nightly.yml"
 IMAGE_DIR = "scripts/image"
-CONTAINERFILE = f"{IMAGE_DIR}/Containerfile"
-PACKAGES = f"{IMAGE_DIR}/packages.list"
+# The script that builds every variant: it holds the BuildKit pin and the export options, which
+# decide the bytes of every blob, so it is an input of each.
+BUILD_SH = f"{IMAGE_DIR}/build.sh"
 TOOLCHAIN = "rust-toolchain.toml"
 APT_LISTS = ".github/apt-packages"
-
-# What an image is made from. build.sh is here because it holds the BuildKit pin and the export
-# options, which decide the bytes of every blob; the toolchain file because the image installs it.
-RECIPE_FILES = (
-    TOOLCHAIN,
-    CONTAINERFILE,
-    f"{IMAGE_DIR}/build.sh",
-    PACKAGES,
-)
 
 # The pins the recipe takes from PINS_YML, which installs the same binaries on the hosted runners
 # (one source: bx.toml's [tools.shellcheck] reads the same key).
 CI_PINS = ("ACTIONLINT_SHA256", "ACTIONLINT_VERSION", "SHELLCHECK_SHA256", "SHELLCHECK_VERSION")
+
+
+
+@dataclass(frozen=True)
+class Variant:
+    """One image the lock holds a line for (see "The variants"): the key columns that select its
+    line, the recipe files it shares, the pins it takes from PINS_YML, and whether the package
+    census holds its list against the lanes."""
+
+    key: tuple[str, ...]
+    shared: tuple[str, ...]
+    pins: tuple[str, ...] = ()
+    lanes: bool = False
+
+    @property
+    def name(self) -> str:
+        return self.key[-1]
+
+    @property
+    def containerfile(self) -> str:
+        return f"{IMAGE_DIR}/{self.name}/Containerfile"
+
+    @property
+    def packages(self) -> str:
+        return f"{IMAGE_DIR}/{self.name}/packages.list"
+
+    @property
+    def files(self) -> tuple[str, ...]:
+        """Its recipe files, sorted: those it shares and its own two."""
+        return tuple(sorted({*self.shared, self.containerfile, self.packages}))
+
+    @property
+    def context(self) -> tuple[str, ...]:
+        """The files build.sh copies into its build context, each under its own name: its recipe
+        files but the script itself."""
+        return tuple(f for f in self.files if f != BUILD_SH)
+
+
+# The environment this tree's lanes build in: the toolchain rust-toolchain.toml pins and the lint
+# binaries at PINS_YML's pins, held against the lanes both ways.
+BUILD = Variant(("noble", "build"), (TOOLCHAIN, BUILD_SH), CI_PINS, lanes=True)
+VARIANTS = (BUILD,)
 
 # Programs a lane asks for that the recipe downloads at a PINS_YML pin, by the prefix of the pin.
 DOWNLOADED = {"actionlint": "ACTIONLINT", "shellcheck": "SHELLCHECK"}
@@ -256,40 +306,44 @@ def select_line(text: str, select: tuple[str, ...]) -> tuple[LockLine | None, st
     return found[0], ""
 
 
-def lock_findings(text: str, select: tuple[str, ...], recipe: str) -> list[str]:
-    """The shape of every line, one line a selection, and the selected line's recipe."""
+def lock_findings(text: str, recipes: dict[tuple[str, ...], str]) -> list[str]:
+    """The shape of every line, every line a variant's and one line a variant, and each line's
+    recipe column its variant's recipe (`recipes`: each variant's key and recipe hash), so that
+    one variant's line is judged by that variant's recipe alone."""
     findings = []
-    n = len(select)
-    shape = " ".join("<key>" for _ in select) + " <recipe sha256> sha256:<64 hex>"
     seen: dict[tuple[str, ...], int] = {}
     for ln in lock_lines(text):
         cols = ln.columns
-        if len(cols) != n + 2 or HEX64.match(cols[n]) is None or DIGEST.match(cols[-1]) is None:
-            findings.append(f"lock line {ln.number} is not `{shape}`: {' '.join(cols)}")
+        key = next((k for k in recipes if cols[:len(k)] == k), None)
+        n = len(key) if key is not None else len(cols) - 2
+        if n < 1 or len(cols) != n + 2 or HEX64.match(cols[n]) is None or DIGEST.match(cols[-1]) is None:
+            findings.append(f"lock line {ln.number} is not `<key> <recipe sha256> sha256:<64 hex>`: "
+                            f"{' '.join(cols)}")
             continue
-        if cols[:n] in seen:
-            findings.append(f"lock lines {seen[cols[:n]]} and {ln.number} both lock "
-                            f"[{' '.join(cols[:n])}]")
-        seen.setdefault(cols[:n], ln.number)
-    try:
-        line, _ = select_line(text, select)
-    except ValueError as e:
-        return findings + [str(e)]
-    if line is not None and len(line.columns) == n + 2 and line.columns[n] != recipe:
-        findings.append(
-            f"lock line {line.number} was written from recipe {line.columns[n][:12]}, and the "
-            f"tree's recipe is {recipe[:12]}: build the image (bash scripts/image/build.sh --twice "
-            f"--print-lock-line) and commit the line it prints")
+        if key is None:
+            known = ", ".join(f"[{' '.join(k)}]" for k in recipes)
+            findings.append(f"lock line {ln.number} locks [{' '.join(cols[:n])}], which is no variant "
+                            f"of VARIANTS ({known})")
+            continue
+        if key in seen:
+            findings.append(f"lock lines {seen[key]} and {ln.number} both lock [{' '.join(key)}]")
+            continue
+        seen[key] = ln.number
+        if cols[n] != recipes[key]:
+            findings.append(
+                f"lock line {ln.number} was written from recipe {cols[n][:12]}, and the tree's recipe "
+                f"of [{' '.join(key)}] is {recipes[key][:12]}: build it (bash scripts/image/build.sh "
+                f"--variant {key[-1]} --twice --print-lock-line) and commit the line it prints")
     return findings
 
 
 # ---------------------------------------------------------------- the recipe
 
 
-def ci_pins(text: str) -> dict[str, str]:
-    """Each pin of CI_PINS as PINS_YML states it: one value, however many steps state it."""
+def ci_pins(text: str, keys: tuple[str, ...] = CI_PINS) -> dict[str, str]:
+    """Each pin of `keys` as PINS_YML states it: one value, however many steps state it."""
     out = {}
-    for key in CI_PINS:
+    for key in keys:
         values = set(re.findall(rf'^\s*{key}:\s*"([^"]+)"\s*$', text, re.M))
         if len(values) != 1:
             raise ValueError(f"{PINS_YML} states {key} {len(values)} ways "
@@ -299,42 +353,69 @@ def ci_pins(text: str) -> dict[str, str]:
     return out
 
 
-def recipe_manifest(root: Path = ROOT) -> str:
+def variant_pins(root: Path, variant: Variant) -> dict[str, str]:
+    """The pins `variant` takes from PINS_YML; none read when it takes none."""
+    if not variant.pins:
+        return {}
+    return ci_pins((root / PINS_YML).read_text(encoding="utf-8"), variant.pins)
+
+
+def recipe_manifest(root: Path = ROOT, variant: Variant = BUILD) -> str:
+    """The inputs `variant` is built from: its files and its pins, and nothing of another variant."""
     lines = []
-    for rel in sorted(RECIPE_FILES):
+    for rel in variant.files:
         lines.append(f"file {hashlib.sha256((root / rel).read_bytes()).hexdigest()} {rel}")
-    for key, value in sorted(ci_pins((root / PINS_YML).read_text(encoding="utf-8")).items()):
+    for key, value in sorted(variant_pins(root, variant).items()):
         lines.append(f"pin {key}={value}")
     return "\n".join(lines) + "\n"
 
 
-def recipe_hash(root: Path = ROOT) -> str:
-    return hashlib.sha256(recipe_manifest(root).encode()).hexdigest()
+def recipe_hash(root: Path = ROOT, variant: Variant = BUILD) -> str:
+    return hashlib.sha256(recipe_manifest(root, variant).encode()).hexdigest()
 
 
-def snapshot_epoch(containerfile: str) -> int:
+def variant_named(name: str, variants: tuple[Variant, ...] = VARIANTS) -> Variant:
+    found = [v for v in variants if v.name == name]
+    if not found:
+        raise ValueError(f"no variant {name!r}; the variants are {', '.join(v.name for v in variants)}")
+    return found[0]
+
+
+def variant_of(key: tuple[str, ...], variants: tuple[Variant, ...] = VARIANTS) -> Variant:
+    """The variant whose key is `key` (bx.toml's [image] select)."""
+    found = [v for v in variants if v.key == key]
+    if not found:
+        known = ", ".join("[" + " ".join(v.key) + "]" for v in variants)
+        raise ValueError(f"[{' '.join(key)}] is no variant of VARIANTS; they are {known}")
+    return found[0]
+
+
+def snapshot_epoch(containerfile: str, where: str = BUILD.containerfile) -> int:
     """SOURCE_DATE_EPOCH: the moment of the archive snapshot the Containerfile installs from."""
     found = SNAPSHOT_ARG.findall(containerfile)
     if len(found) != 1 or SNAPSHOT_ID.match(found[0]) is None:
-        raise ValueError(f"{CONTAINERFILE} must declare one `ARG APT_SNAPSHOT=<YYYYMMDDTHHMMSSZ>`, "
+        raise ValueError(f"{where} must declare one `ARG APT_SNAPSHOT=<YYYYMMDDTHHMMSSZ>`, "
                          f"found {found}")
     moment = datetime.datetime.strptime(found[0], "%Y%m%dT%H%M%SZ")
     return int(moment.replace(tzinfo=datetime.timezone.utc).timestamp())
 
 
-def build_args(root: Path = ROOT) -> list[str]:
-    epoch = snapshot_epoch((root / CONTAINERFILE).read_text(encoding="utf-8"))
-    pins = ci_pins((root / PINS_YML).read_text(encoding="utf-8"))
+def build_args(root: Path = ROOT, variant: Variant = BUILD) -> list[str]:
+    epoch = snapshot_epoch((root / variant.containerfile).read_text(encoding="utf-8"),
+                           variant.containerfile)
+    pins = variant_pins(root, variant)
     return [f"SOURCE_DATE_EPOCH={epoch}", *(f"{k}={v}" for k, v in sorted(pins.items()))]
 
 
-def recipe_dir_findings(tracked: list[str], lock: str) -> list[str]:
-    """Every tracked file of scripts/image is a recipe file or the lock, and every recipe file
-    there is tracked."""
-    known = set(RECIPE_FILES) | {lock}
-    findings = [f"{p} is under {IMAGE_DIR} and is neither a recipe file (RECIPE_FILES) nor the lock"
+def recipe_dir_findings(tracked: list[str], lock: str,
+                        variants: tuple[Variant, ...] = VARIANTS) -> list[str]:
+    """Every tracked file of scripts/image is a recipe file of a variant or the lock, and every
+    recipe file there is tracked."""
+    files = sorted({f for v in variants for f in v.files})
+    known = set(files) | {lock}
+    findings = [f"{p} is under {IMAGE_DIR} and is neither a recipe file of a variant nor the lock"
                 for p in sorted(set(tracked) - known) if p.startswith(IMAGE_DIR + "/")]
-    findings += [f"{p} is a recipe file and is not tracked" for p in RECIPE_FILES
+    findings += [f"{p} is a recipe file and is not tracked" for p in files
                  if p.startswith(IMAGE_DIR + "/") and p not in tracked]
     return findings
 
@@ -393,8 +474,11 @@ def census(image: set[str], named: Named, pins: dict[str, str], containerfile: s
            image_only: dict[str, str] | None = None,
            program_package: dict[str, str] | None = None,
            downloaded: dict[str, str] | None = None,
-           recipe_installed: dict[str, str] | None = None) -> list[str]:
-    """Every finding of the census, in both directions (see the docstring)."""
+           recipe_installed: dict[str, str] | None = None,
+           variant: Variant = BUILD) -> list[str]:
+    """Every finding of the census of `variant`'s packages (`image`) and Containerfile, in both
+    directions (see the docstring)."""
+    containerfile_path, packages_path = variant.containerfile, variant.packages
     not_in_image = NOT_IN_IMAGE if not_in_image is None else not_in_image
     downloaded = DOWNLOADED if downloaded is None else downloaded
     recipe_installed = RECIPE_INSTALLED if recipe_installed is None else recipe_installed
@@ -409,7 +493,7 @@ def census(image: set[str], named: Named, pins: dict[str, str], containerfile: s
             for key in (recipe_installed[prog] + "_VERSION", recipe_installed[prog] + "_SHA256"):
                 if key not in pinned:
                     findings.append(f"the image installs `{prog}` at a pin of its own, and "
-                                    f"{CONTAINERFILE} declares no `ARG {key}=<value>`")
+                                    f"{containerfile_path} declares no `ARG {key}=<value>`")
             continue
         if prog in downloaded:
             for key in (downloaded[prog] + "_VERSION", downloaded[prog] + "_SHA256"):
@@ -417,7 +501,7 @@ def census(image: set[str], named: Named, pins: dict[str, str], containerfile: s
                     findings.append(f"the image downloads `{prog}` at a pin of {PINS_YML}, which "
                                     f"states no {key}")
                 if key not in args:
-                    findings.append(f"the image downloads `{prog}`, and {CONTAINERFILE} declares "
+                    findings.append(f"the image downloads `{prog}`, and {containerfile_path} declares "
                                     f"no `ARG {key}`")
             continue
         pkg = program_package.get(prog)
@@ -428,18 +512,18 @@ def census(image: set[str], named: Named, pins: dict[str, str], containerfile: s
         wanted.setdefault(pkg, set()).update(f"`{prog}` of lane {lane}" for lane in sorted(lanes))
     for pkg in sorted(set(wanted) - image - set(not_in_image)):
         findings.append(f"`{pkg}` is named by {', '.join(sorted(wanted[pkg]))}, and the image does "
-                        f"not have it: add it to {PACKAGES}, or leave it out by name in "
+                        f"not have it: add it to {packages_path}, or leave it out by name in "
                         "NOT_IN_IMAGE")
     for pkg in sorted(not_in_image):
         if pkg in image:
-            findings.append(f"NOT_IN_IMAGE leaves out `{pkg}`, which {PACKAGES} installs")
+            findings.append(f"NOT_IN_IMAGE leaves out `{pkg}`, which {packages_path} installs")
         if pkg not in wanted:
             findings.append(f"NOT_IN_IMAGE leaves out `{pkg}`, which no lane names any more")
     for pkg in sorted(image - set(wanted) - set(image_only)):
-        findings.append(f"{PACKAGES} installs `{pkg}`, which no lane names and IMAGE_ONLY gives "
+        findings.append(f"{packages_path} installs `{pkg}`, which no lane names and IMAGE_ONLY gives "
                         "no reason for")
     for pkg in sorted(set(image_only) - image):
-        findings.append(f"IMAGE_ONLY gives a reason for `{pkg}`, which {PACKAGES} no longer "
+        findings.append(f"IMAGE_ONLY gives a reason for `{pkg}`, which {packages_path} no longer "
                         "installs")
     for prog in sorted(set(program_package) - set(named.programs)):
         findings.append(f"PROGRAM_PACKAGE maps `{prog}`, which no lane asks for any more")
@@ -507,28 +591,39 @@ def read_decl(root: Path = ROOT) -> Decl:
 def check(root: Path = ROOT) -> int:
     try:
         decl = read_decl(root)
+        selected = variant_of(decl.select)
         lock_text = (root / decl.lock).read_text(encoding="utf-8")
-        recipe = recipe_hash(root)
-        build_args(root)
-        image = read_packages((root / PACKAGES).read_text(encoding="utf-8"), PACKAGES)
+        recipes = {v.key: recipe_hash(root, v) for v in VARIANTS}
+        packages = {}
+        for v in VARIANTS:
+            build_args(root, v)
+            packages[v.key] = read_packages((root / v.packages).read_text(encoding="utf-8"), v.packages)
         named = lane_names(root)
-        pins = ci_pins((root / PINS_YML).read_text(encoding="utf-8"))
-        containerfile = (root / CONTAINERFILE).read_text(encoding="utf-8")
+        pins = {v.key: variant_pins(root, v) for v in VARIANTS}
         tracked = tracked_files(root, IMAGE_DIR)
+        containerfiles = {v.key: (root / v.containerfile).read_text(encoding="utf-8") for v in VARIANTS}
     except (OSError, ValueError) as e:
         print(f"  image-lock FAIL: {e}", file=sys.stderr)
         return 2
-    findings = lock_findings(lock_text, decl.select, recipe)
+    findings = lock_findings(lock_text, recipes)
     findings += recipe_dir_findings(tracked, decl.lock)
-    findings += census(image, named, pins, containerfile)
+    if not selected.lanes:
+        findings.append(f"bx.toml [image] select names [{' '.join(decl.select)}], a variant the "
+                        "census does not hold to the lanes: the tree's builds run in one that it does")
+    for v in VARIANTS:
+        if v.lanes:
+            findings += census(packages[v.key], named, pins[v.key], containerfiles[v.key], variant=v)
     for f in findings:
         print(f"  image-lock FAIL: {f}", file=sys.stderr)
     if findings:
         return 1
-    line, why = select_line(lock_text, decl.select)
-    locked = f"line {line.number} locks {line.digest}" if line else why
-    print(f"  image-lock: recipe {recipe[:12]}; {decl.lock}: {locked}; {len(image)} package(s) in "
-          f"the image, {len(named.packages)} named by the lanes' lists and tables, "
+    for v in VARIANTS:
+        line, why = select_line(lock_text, v.key)
+        locked = f"line {line.number} locks {line.digest}" if line else why
+        held = "held to the lanes" if v.lanes else "its list the contract"
+        print(f"  image-lock: [{' '.join(v.key)}] recipe {recipes[v.key][:12]}; {decl.lock}: {locked}; "
+              f"{len(packages[v.key])} package(s), {held}")
+    print(f"  image-lock: {len(named.packages)} package(s) named by the lanes' lists and tables, "
           f"{len(named.programs)} program(s) asked, {len(NOT_IN_IMAGE)} left out by name, "
           f"{len(IMAGE_ONLY)} carried for the image's own reason")
     return 0
@@ -668,20 +763,29 @@ def selftest() -> int:
 
     rec, dig = "a" * 64, "sha256:" + "b" * 64
     sel = ("noble", "build")
+    other = ("noble", "reference")
+    recipes = {sel: rec, other: "e" * 64}
     expect(select_line("# only a comment\n\n", sel)[0] is None, "an empty lock is no image")
-    one = f"# head\nnoble build {rec} {dig}\nnoble lint {rec} sha256:{'c' * 64}\n"
+    one = f"# head\nnoble build {rec} {dig}\nnoble reference {'e' * 64} sha256:{'c' * 64}\n"
     line, _ = select_line(one, sel)
     expect(line is not None and line.number == 2 and line.digest == dig,
            f"the selected line is {line}")
-    expect(lock_findings(one, sel, rec) == [], "a well-formed lock written from this recipe")
+    expect(lock_findings(one, recipes) == [], "a well-formed lock, each line from its variant's recipe")
     two = one + f"noble build {rec} {dig}\n"
     refused(lambda: select_line(two, sel), "two lines for one selection")
-    expect(any("both lock" in f for f in lock_findings(two, sel, rec)), "two lines are a finding")
-    expect(any("was written from recipe" in f for f in lock_findings(one, sel, "d" * 64)),
+    expect(any("both lock" in f for f in lock_findings(two, recipes)), "two lines are a finding")
+    expect(any("was written from recipe" in f for f in lock_findings(one, {**recipes, sel: "d" * 64})),
            "a line another recipe wrote is a finding")
-    expect(any("is not" in f for f in lock_findings(f"noble build {dig}\n", sel, rec)),
+    # Red if one variant's line is judged by another variant's recipe: a change to the reference
+    # variant's recipe outdates its own line and leaves the build variant's line standing.
+    moved = lock_findings(one, {**recipes, other: "f" * 64})
+    expect(len(moved) == 1 and "[noble reference]" in moved[0] and "line 3" in moved[0],
+           f"a moved recipe outdates its variant's line alone: {moved}")
+    expect(any("no variant" in f for f in lock_findings(f"noble lint {rec} {dig}\n", recipes)),
+           "a line for no variant is a finding")
+    expect(any("is not" in f for f in lock_findings(f"noble build {dig}\n", recipes)),
            "a line without its recipe column is a finding")
-    expect(any("is not" in f for f in lock_findings(f"noble build {rec} sha256:XY\n", sel, rec)),
+    expect(any("is not" in f for f in lock_findings(f"noble build {rec} sha256:XY\n", recipes)),
            "a digest that is not 64 hex digits is a finding")
 
     ci = ('env:\n  SHELLCHECK_VERSION: "1.0"\n  SHELLCHECK_SHA256: "s"\n'
@@ -699,32 +803,65 @@ def selftest() -> int:
     refused(lambda: snapshot_epoch("ARG APT_SNAPSHOT=latest\n"), "a snapshot that is no moment")
     refused(lambda: snapshot_epoch("FROM x\n"), "no snapshot")
 
+    # Two variants over one shared script, one of them with the toolchain file and the pins too.
+    tool = Variant(("noble", "build"), (TOOLCHAIN, BUILD_SH), CI_PINS, lanes=True)
+    bare = Variant(("noble", "reference"), (BUILD_SH,))
+    pair = (tool, bare)
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        (root / IMAGE_DIR).mkdir(parents=True)
         (root / ".github/workflows").mkdir(parents=True)
-        for rel in RECIPE_FILES:
+        for rel in sorted({f for v in pair for f in v.files}):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_text(f"{rel}\n")
-        (root / CONTAINERFILE).write_text("ARG APT_SNAPSHOT=20261115T000000Z\n")
+        for v in pair:
+            (root / v.containerfile).write_text(f"# {v.name}\nARG APT_SNAPSHOT=20261115T000000Z\n")
         (root / PINS_YML).write_text(ci)
-        before = recipe_hash(root)
-        expect(recipe_hash(root) == before, "the recipe hash is a function of its inputs")
-        (root / PACKAGES).write_text("gcc\n")
-        expect(recipe_hash(root) != before, "a recipe file's change moves the hash")
-        moved = recipe_hash(root)
+
+        def hashes() -> tuple[str, str]:
+            return recipe_hash(root, tool), recipe_hash(root, bare)
+
+        before = hashes()
+        expect(hashes() == before, "the recipe hash is a function of its inputs")
+        expect(before[0] != before[1], "two variants have two recipes")
+        # Red if a change to one variant's recipe moves the other's hash, either way.
+        (root / tool.packages).write_text("gcc\n")
+        after = hashes()
+        expect(after[0] != before[0] and after[1] == before[1],
+               "the build variant's list moves its hash alone")
+        (root / bare.containerfile).write_text("# changed\nARG APT_SNAPSHOT=20261115T000000Z\n")
+        again = hashes()
+        expect(again[0] == after[0] and again[1] != after[1],
+               "the reference variant's Containerfile moves its hash alone")
+        (root / TOOLCHAIN).write_text("[toolchain]\n")
+        tooled = hashes()
+        expect(tooled[0] != again[0] and tooled[1] == again[1],
+               "a file one variant shares moves that variant alone")
+        (root / BUILD_SH).write_text("# build.sh changed\n")
+        shared = hashes()
+        expect(shared[0] != tooled[0] and shared[1] != tooled[1],
+               "a file both variants share moves both")
         (root / PINS_YML).write_text(ci.replace('"1.0"', '"1.1"'))
-        expect(recipe_hash(root) != moved, "a pin's change moves the hash")
-        moved = recipe_hash(root)
+        pinned = hashes()
+        expect(pinned[0] != shared[0] and pinned[1] == shared[1],
+               "a pin moves the variant that takes it alone")
         (root / PINS_YML).write_text(ci.replace('"1.0"', '"1.1"') + "jobs: {}\n")
-        expect(recipe_hash(root) == moved, "the rest of the workflow does not move the hash")
-        expect(build_args(root)[0] == "SOURCE_DATE_EPOCH=1794700800", "the build arguments")
+        expect(hashes() == pinned, "the rest of the workflow moves no hash")
+        expect(build_args(root, tool)[0] == "SOURCE_DATE_EPOCH=1794700800"
+               and len(build_args(root, tool)) == 1 + len(CI_PINS), "the build variant's arguments")
+        expect(build_args(root, bare) == ["SOURCE_DATE_EPOCH=1794700800"],
+               "a variant that takes no pin is given none")
+    expect(variant_of(("noble", "build"), pair) is tool and variant_named("reference", pair) is bare,
+           "a variant by its key and by its name")
+    refused(lambda: variant_of(("noble", "lint"), pair), "a key no variant has")
+    expect(bare.context == (bare.containerfile, bare.packages) and BUILD_SH not in tool.context,
+           "a build context holds the variant's files but the script")
 
     lock = f"{IMAGE_DIR}/image.lock"
-    tracked = [*RECIPE_FILES, lock]
-    expect(recipe_dir_findings(tracked, lock) == [], "every file of the directory is classified")
-    expect(len(recipe_dir_findings([*tracked, f"{IMAGE_DIR}/extra.sh"], lock)) == 1,
+    tracked = [*{f for v in pair for f in v.files}, lock]
+    expect(recipe_dir_findings(tracked, lock, pair) == [], "every file of the directory is classified")
+    expect(len(recipe_dir_findings([*tracked, f"{IMAGE_DIR}/extra.sh"], lock, pair)) == 1,
            "an unclassified file of the directory is a finding")
-    expect(len(recipe_dir_findings([p for p in tracked if p != PACKAGES], lock)) == 1,
+    expect(len(recipe_dir_findings([p for p in tracked if p != bare.packages], lock, pair)) == 1,
            "an untracked recipe file is a finding")
 
     expect(read_packages("a\nb-c\ng++\n", "l") == {"a", "b-c", "g++"}, "a canonical package list")
@@ -747,7 +884,7 @@ def selftest() -> int:
            "a named package the image lacks")
     expect(any("installs `jq`" in f for f in census(full | {"jq"}, named, pins, args, **kw)),
            "an image package with no reason")
-    expect(any(f"which {PACKAGES} installs" in f
+    expect(any(f"which {BUILD.packages} installs" in f
                for f in census(full | {"qemu-system-arm"}, named, pins, args, **kw)),
            "a left-out package the image installs")
     gone = Named({"cmake": {"ci.list"}}, named.programs)
@@ -790,6 +927,21 @@ def selftest() -> int:
     expect(toolchain_pin('[toolchain]\nchannel = "1.2.3"\ntargets = [\n    "a",\n    # c\n'
                          '    "b",\n]\n') == ("1.2.3", ["a", "b"]), "the toolchain pin")
 
+    # Red if the command line build.sh reads gives another variant's words, or takes a name that
+    # is no variant's.
+    def cli(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), *args],
+                              capture_output=True, text=True, check=False)
+
+    expect(json.loads(cli("--variants").stdout) == [v.name for v in VARIANTS], "--variants")
+    for v in VARIANTS:
+        expect(cli("--select-key", "--variant", v.name).stdout.split() == list(v.key),
+               f"--select-key of {v.name}")
+        expect(cli("--context", "--variant", v.name).stdout.split() == list(v.context),
+               f"--context of {v.name}")
+    expect(cli("--select-key", "--variant", "no-such-variant").returncode == 2,
+           "a name that is no variant's is refused")
+
     print(f"image_lock selftest: {cases} cases pass")
     return 0
 
@@ -799,44 +951,55 @@ def main() -> int:
     group = ap.add_mutually_exclusive_group(required=True)
     group.add_argument("--check", action="store_true")
     group.add_argument("--selftest", action="store_true")
+    group.add_argument("--variants", action="store_true")
     group.add_argument("--recipe-manifest", action="store_true")
     group.add_argument("--recipe-hash", action="store_true")
     group.add_argument("--build-args", action="store_true")
+    group.add_argument("--context", action="store_true")
     group.add_argument("--select-key", action="store_true")
     group.add_argument("--container", metavar="REPOSITORY")
     group.add_argument("--workflow-recipe", action="store_true")
     group.add_argument("--in-image", metavar="LIST")
     group.add_argument("--oci-digest", metavar="TAR")
     group.add_argument("--oci-diff", nargs=2, metavar="TAR")
+    ap.add_argument("--variant", metavar="NAME",
+                    help="the variant a command is about; bx.toml's [image] select names the default")
     a = ap.parse_args()
     if a.selftest:
         return selftest()
     if a.check:
         return check()
     try:
-        if a.recipe_manifest:
-            sys.stdout.write(recipe_manifest())
+        about = a.recipe_manifest or a.recipe_hash or a.build_args or a.context or a.select_key \
+            or a.workflow_recipe
+        variant = (variant_named(a.variant) if a.variant else variant_of(read_decl().select)) if about else BUILD
+        if a.variants:
+            print(json.dumps([v.name for v in VARIANTS]))
+        elif a.recipe_manifest:
+            sys.stdout.write(recipe_manifest(ROOT, variant))
         elif a.recipe_hash:
-            print(recipe_hash())
+            print(recipe_hash(ROOT, variant))
         elif a.build_args:
-            print("\n".join(build_args()))
+            print("\n".join(build_args(ROOT, variant)))
+        elif a.context:
+            print("\n".join(variant.context))
         elif a.select_key:
-            print(" ".join(read_decl().select))
+            print(" ".join(variant.key))
         elif a.container is not None:
             value, why = container(a.container)
             github_output({"container": value})
             print(f"::notice title=build image::{why}")
         elif a.workflow_recipe:
             decl = read_decl()
-            line, why = select_line((ROOT / decl.lock).read_text(encoding="utf-8"), decl.select)
-            n = len(decl.select)
-            sys.stdout.write(recipe_manifest())
+            line, why = select_line((ROOT / decl.lock).read_text(encoding="utf-8"), variant.key)
+            n = len(variant.key)
+            sys.stdout.write(recipe_manifest(ROOT, variant))
             print(f"lock: {f'line {line.number}' if line else why}")
             github_output({
-                "recipe": recipe_hash(),
+                "recipe": recipe_hash(ROOT, variant),
                 "lock_recipe": line.columns[n] if line and len(line.columns) == n + 2 else "",
                 "lock_digest": line.digest if line else "",
-                "select": " ".join(decl.select),
+                "select": " ".join(variant.key),
             })
         elif a.in_image:
             return in_image(a.in_image)

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# THE BUILD IMAGE (docs/build-image.md): built from scripts/image/ and judged against the line of
-# scripts/image/image.lock that bx.toml's `[image] select` picks.
+# THE BUILD IMAGE (docs/build-image.md): each variant built from scripts/image/ and judged against
+# its own line of scripts/image/image.lock (scripts/lib/image_lock.py VARIANTS), one job a variant.
 #
 #   a pull request     builds the recipe twice from nothing and fails when the two index digests
 #                      differ; prints the lock line the recipe gives, for the change to commit
@@ -13,11 +13,12 @@
 #                      the hosted registry the jobs in the image pull from (bx RFC 0033, 0034)
 #
 # A pull request starts it when a recipe input or the lock changes (the paths below;
-# scripts/lib/image_lock.py defines the recipe). A push to main does not: two builds hold a runner
-# for up to two hours, past what a push run may hold (scripts/lib/soft_job_gate.py, PUSH_TIME and
-# PUSH_JOBS), so the landing that writes a lock line dispatches it on main (docs/build-image.md,
-# "Changing the image"). A lint pin in nightly.yml is a recipe input too, and Layer C0 fails the
-# lock line a moved pin outdates, so the change that moves a pin writes the new line.
+# scripts/lib/image_lock.py defines each variant's recipe). A push to main does not: two builds of
+# each variant hold runners for up to two hours, past what a push run may hold
+# (scripts/lib/soft_job_gate.py, PUSH_TIME and PUSH_JOBS), so the landing that writes a lock line
+# dispatches it on main (docs/build-image.md, "Changing the image"). A lint pin in nightly.yml is a
+# recipe input too, and Layer C0 fails the lock line a moved pin outdates, so the change that moves
+# a pin writes the new line.
 
 name: Image
 
@@ -42,21 +43,42 @@ permissions:
   contents: read
 
 jobs:
+  variants:
+    name: the variants the lock holds a line for
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      names: ${{ steps.variants.outputs.names }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: The variants
+        id: variants
+        run: echo "names=$(python3 scripts/lib/image_lock.py --variants)" >>"$GITHUB_OUTPUT"
+
   build:
-    name: build the image twice and judge it against the lock
+    name: build the ${{ matrix.variant }} image twice and judge it against the lock
+    needs: variants
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
       contents: read
       # The push authenticates with this job's OIDC token, never with a stored secret.
       id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(needs.variants.outputs.names) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: The recipe, and the lock line it is judged against
         id: lock
-        run: python3 scripts/lib/image_lock.py --workflow-recipe
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: python3 scripts/lib/image_lock.py --workflow-recipe --variant "$VARIANT"
 
       - name: Refuse a lock line another recipe wrote (a dispatch on main)
         env:
@@ -64,7 +86,7 @@ jobs:
           LOCK_RECIPE: ${{ steps.lock.outputs.lock_recipe }}
         run: |
           if [[ -z "$LOCK_RECIPE" ]]; then
-            echo "::notice title=image::the lock has no line for this selection: the image is built and its line printed; nothing is judged against it or pushed"
+            echo "::notice title=image::the lock has no line for this variant: the image is built and its line printed; nothing is judged against it or pushed"
           elif [[ "$LOCK_RECIPE" == "$RECIPE" ]]; then
             echo "the lock's line was written from this recipe ($RECIPE)"
           elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ]]; then
@@ -76,8 +98,10 @@ jobs:
 
       - name: Build the image twice from nothing
         id: build
+        env:
+          VARIANT: ${{ matrix.variant }}
         run: |
-          bash scripts/image/build.sh --twice --out "$RUNNER_TEMP/image"
+          bash scripts/image/build.sh --variant "$VARIANT" --twice --out "$RUNNER_TEMP/image"
           digest="$(cat "$RUNNER_TEMP/image/digest")"
           line="$(cat "$RUNNER_TEMP/image/lock-line")"
           echo "digest=$digest" >>"$GITHUB_OUTPUT"
