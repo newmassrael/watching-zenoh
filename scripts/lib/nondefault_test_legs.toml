@@ -6384,6 +6384,10 @@
 "wz-session-core:declared_keyexprs:::9e6965aa session-keeps-keyexprs" = ""
 "wz-session-core:declared_keyexprs:::9e6965aa session-unicast" = ""
 
+# A lane of copied samples keeps the link's peer of each (`delivery_lane::copied::`).
+"wz-session-core:delivery_lane::copied:::59875b29" = "wz-session-core|hook|delivery_lane::copied::|"
+"wz-session-core:delivery_lane::copied:::59875b29 link-peer" = ""
+
 # ── a router's relayed Push, written once from the bytes it came as ──
 #
 # `wz-session-core`'s `encoded_push` is `codec-push`'s, which is not a default feature, so the
