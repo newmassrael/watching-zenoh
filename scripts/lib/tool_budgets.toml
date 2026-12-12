@@ -1036,6 +1036,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."package_row_text.py"]
+mem_mb = 512
+where = "local"
+
+[tool."package_row_text.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."pc_profile.py"]
 mem_mb = 512
 where = "local"
@@ -1604,6 +1612,14 @@ mem_mb = 12288
 where = "local"
 
 [tool."unit_times.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."unwind_debug_frame.py"]
+mem_mb = 512
+where = "local"
+
+[tool."unwind_debug_frame.py --selftest"]
 mem_mb = 128
 where = "local"
 

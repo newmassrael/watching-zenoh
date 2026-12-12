@@ -1343,13 +1343,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let face = self.records.face;
         let mut turn = self.engine.place_turn();
         let (key, mut session) = turn.split();
-        notes.hold_row(key, &mut |tx| {
-            if let Some(mut held) = session.live() {
-                held.0.hand().member_ask(face, record, |tables, ask| {
-                    notes.answer_member(tx, tables, ask);
-                });
-            }
-        });
+        notes.hold_row(
+            key,
+            super::group::LendTx::new(&mut |tx| {
+                if let Some(mut held) = session.live() {
+                    held.0.hand().member_ask(face, record, |tables, ask| {
+                        notes.answer_member(tx, tables, ask);
+                    });
+                }
+            }),
+        );
         AfterRecord::NOTHING
     }
 
@@ -4839,20 +4842,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
     super::group::GroupRowPlace<SinkOf<L>, C, GroupOf<L>> for DirectFace<L, C, Abi>
 {
-    fn try_tx(&self, key: PlaceKey<'_>, f: &mut dyn FnMut(&GroupTxOf<L, C>)) -> bool {
+    fn try_tx(
+        &self,
+        key: PlaceKey<'_>,
+        mut f: super::group::LendTx<'_, SinkOf<L>, C, GroupOf<L>>,
+    ) -> bool {
         let lent = self.site.try_lend_under(key, |parts| {
             // SAFETY: the send reaches the send part only as a shared borrow of the lend, which
             // ends before it, and puts nothing into the parts.
             let Some(group) = unsafe { parts.parts_mut() }.tx().group() else {
                 return false;
             };
-            f(group);
+            f.call(group);
             true
         });
         matches!(lent, Lend::Lent(true))
     }
 
-    fn hold_tx(&self, key: PlaceKey<'_>, f: &mut dyn FnMut(&GroupTxOf<L, C>)) -> bool {
+    fn hold_tx(
+        &self,
+        key: PlaceKey<'_>,
+        mut f: super::group::LendTx<'_, SinkOf<L>, C, GroupOf<L>>,
+    ) -> bool {
         // SAFETY: as in `Self::try_tx`: the hold reaches the send part shared, for this call alone.
         let Some(mut send) = (unsafe { self.site.hold_send_under(key) }) else {
             return false;
@@ -4860,7 +4871,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
         let Some(group) = send.tx().and_then(|tx| tx.group()) else {
             return false;
         };
-        f(group);
+        f.call(group);
         true
     }
 }
@@ -9582,7 +9593,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_one_lock)]
             {
                 let key = PlaceKey::under(state);
-                let _ = super::group::GroupRowPlace::try_tx(face, key, &mut |tx| tx.close_link());
+                let _ = super::group::GroupRowPlace::try_tx(
+                    face,
+                    key,
+                    super::group::LendTx::new(&mut |tx| tx.close_link()),
+                );
             }
             if let Some(pump) = slot.rx_mut().column.group_mut() {
                 pump.let_go();
@@ -9761,11 +9776,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if asks {
             let mut turn = self.place_turn();
             let (key, mut session) = turn.split();
-            super::group::GroupRowPlace::hold_tx(face, key, &mut |tx| {
-                if let Some(mut held) = session.live() {
-                    held.0.ask_group(face.at(), tx);
-                }
-            });
+            super::group::GroupRowPlace::hold_tx(
+                face,
+                key,
+                super::group::LendTx::new(&mut |tx| {
+                    if let Some(mut held) = session.live() {
+                        held.0.ask_group(face.at(), tx);
+                    }
+                }),
+            );
         }
         self.tell_faces();
         Some(())
@@ -9860,11 +9879,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let mut turn = self.place_turn();
         let (key, mut session) = turn.split();
-        notes.hold_row(key, &mut |tx| {
-            if let Some(held) = session.live() {
-                let _ = notes.answer_owed(tx, super::tables(&held.0.app));
-            }
-        });
+        notes.hold_row(
+            key,
+            super::group::LendTx::new(&mut |tx| {
+                if let Some(held) = session.live() {
+                    let _ = notes.answer_owed(tx, super::tables(&held.0.app));
+                }
+            }),
+        );
     }
 
     /// Leave the group whose session `face`'s row holds, `slot` its read slot, which the caller

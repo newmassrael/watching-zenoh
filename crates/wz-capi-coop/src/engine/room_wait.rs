@@ -33,6 +33,22 @@ enum PassesEnded {
     ToReader,
 }
 
+// Thin callbacks: each send's pass is one body in the image, not a second copy behind a vtable's
+// `call_once`.
+#[cfg(not(wz_one_link))]
+wz_session_core::thin_fn_mut! {
+    /// A pass of [`Session::until_room`]: whether the wait is spent, what the passes before it
+    /// found, and the set it puts the faces that had no room in; what the pass came to.
+    struct SendPass<O>: FnMut(spent: bool, again: Option<&Again>, no_room: &mut DroppedOn) -> O;
+}
+
+#[cfg(not(wz_one_link))]
+wz_session_core::thin_fn_mut! {
+    /// A pass of [`Session::passes_until_room`], after the first: as [`SendPass`], with what the
+    /// passes before it found always there and its outcome kept by the caller.
+    struct LaterPass: FnMut(spent: bool, again: &Again, no_room: &mut DroppedOn);
+}
+
 /// What the links of a send that waits for room name to wait on, those that owe their stack
 /// bytes: the first of them where other threads send and a look is a tick, each of them where
 /// none does (`Session::look_for_room`).
@@ -321,20 +337,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut pass: impl FnMut(bool, Option<&Again>, &mut DroppedOn) -> O,
         to_reader: impl FnOnce(O) -> O,
     ) -> O {
-        let pass: &mut dyn FnMut(bool, Option<&Again>, &mut DroppedOn) -> O = &mut pass;
+        let mut pass = SendPass::new(&mut pass);
         let (mut out, no_room) = match first {
             Some(made) => made,
             None => {
                 let mut no_room = DroppedOn::none(mark);
-                (pass(false, None, &mut no_room), no_room)
+                (pass.call(false, None, &mut no_room), no_room)
             }
         };
         if no_room.is_empty() {
             return out;
         }
-        let ended = self.passes_until_room(mark, wait, no_room, &mut |spent, again, no_room| {
-            out = pass(spent, Some(again), no_room);
-        });
+        let ended = self.passes_until_room(
+            mark,
+            wait,
+            no_room,
+            LaterPass::new(&mut |spent, again, no_room| {
+                out = pass.call(spent, Some(again), no_room);
+            }),
+        );
         match ended {
             PassesEnded::Done => out,
             PassesEnded::ToReader => to_reader(out),
@@ -350,7 +371,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mark: u64,
         wait: &SendWait,
         mut no_room: DroppedOn,
-        pass: &mut dyn FnMut(bool, &Again, &mut DroppedOn),
+        mut pass: LaterPass<'_>,
     ) -> PassesEnded {
         if self.waits_for_no_room() {
             if wait.droppable() {
@@ -388,7 +409,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return PassesEnded::Done;
             };
             no_room = DroppedOn::none(mark);
-            pass(spent, again, &mut no_room);
+            pass.call(spent, again, &mut no_room);
             if no_room.is_empty() || spent {
                 return PassesEnded::Done;
             }
