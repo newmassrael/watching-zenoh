@@ -3727,7 +3727,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         SeatHeld(self.lock_called())
     }
 
+    // Out of line: the reader's seat waits through it at more than one site, and a wait for the
+    // lock's condition costs far more than the call.
     #[cfg(feature = "threads")]
+    #[inline(never)]
     fn wait<'a>(&'a self, held: SeatHeld<'a, L, C, Abi>) -> SeatHeld<'a, L, C, Abi> {
         SeatHeld(held.0.wait(&self.changed))
     }
