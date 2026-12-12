@@ -13890,6 +13890,21 @@
       "carry_forward_bullets": [
         "NamespaceIngress hasher, then the coop router keys from the same source."
       ]
+    },
+    "Round 5502": {
+      "decision_summary": "Register the three debts found while landing on 12-12 so each has an owner and a closing condition.",
+      "changes_bullets": [
+        "docs(debt): Register three open debts found on 12-12."
+      ],
+      "verification_bullets": [
+        "validate-workspace: T1 orphan total 14, new +0; inventory 441 to 444"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The three debts above."
+      ]
     }
   },
   "inventory_entries": {
