@@ -808,12 +808,44 @@ impl<T: TransportFaces> TransportState<T> {
         }
     }
 
-    /// The statement of the link dialled to or taken on `endpoint` apart from the session's, when
-    /// its endpoint has one (`link-settings`).
+    /// The statement the link dialled to or taken on `endpoint` reads before its handshake, apart
+    /// from the session's (`link-settings`): its endpoint's, and where it is dialled for `node`
+    /// the statement made for that node read inside it ([`LinkStatements::of_node`]); `None` when
+    /// neither states anything.
     #[cfg(feature = "link-settings")]
-    pub fn link_settings_of(&self, endpoint: Option<&DialEndpoint>) -> Option<LinkSettings> {
-        self.link_settings
-            .of(endpoint.map(|endpoint| endpoint.text(&self.endpoints)))
+    pub fn link_settings_of(
+        &self,
+        endpoint: Option<&DialEndpoint>,
+        node: Option<&crate::faces::NodeZid>,
+    ) -> Option<LinkSettings> {
+        self.link_settings_for(endpoint?.text(&self.endpoints), node)
+    }
+
+    /// [`Self::link_settings_of`] of the endpoint whose text, as the config writes it, is
+    /// `endpoint`.
+    #[cfg(feature = "link-settings")]
+    pub fn link_settings_for(
+        &self,
+        endpoint: &str,
+        node: Option<&crate::faces::NodeZid>,
+    ) -> Option<LinkSettings> {
+        match node {
+            Some(node) => self.link_settings.of_node(Some(endpoint), node),
+            None => self.link_settings.of(Some(endpoint)),
+        }
+    }
+
+    /// The bound, in milliseconds, the dial of a link to `endpoint`, as the config writes it, and
+    /// its handshake, or the handshake of a link taken on it, are given where its statement states
+    /// one apart from the session's (`link-settings`), the statement of `node`, the node it is
+    /// dialled for, read inside it; `None` for the session's.
+    #[cfg(feature = "link-settings")]
+    pub fn handshake_bound_ms(
+        &self,
+        endpoint: &str,
+        node: Option<&crate::faces::NodeZid>,
+    ) -> Option<u64> {
+        self.link_settings_for(endpoint, node)?.handshake_ms
     }
 
     /// The stack the link to `endpoint`, as the config writes it, rides: its statement's, or the
@@ -1075,7 +1107,18 @@ impl<T: TransportFaces> TransportState<T> {
         // the parameters its handshake reads, the origin among its handshake's facts, read where
         // the Open's origin is decided. The open judged the batch at most the session's.
         #[cfg(feature = "link-settings")]
-        let stated = self.link_settings_of(endpoint);
+        let stated = self.link_settings_of(endpoint, node.as_ref());
+        // A handshake bound stated for the endpoint holds the link's handshake to it in either
+        // role, as the life of its face holds its dial and its handshake to it.
+        #[cfg(feature = "link-settings")]
+        let timeouts = match stated.and_then(|stated| stated.handshake_ms) {
+            Some(ms) => SessionTimeouts {
+                opening_ms: ms,
+                accepting_inactivity_ms: ms,
+                ..timeouts
+            },
+            None => timeouts,
+        };
         #[cfg(feature = "link-settings")]
         let params = match stated {
             Some(stated) => SessionInitParams {
@@ -1104,12 +1147,29 @@ impl<T: TransportFaces> TransportState<T> {
         // whose retire reads the gate, and both before what was written in the row goes.
         let PlacedActions { held, actions } =
             self.place_actions(sink, params, clock.clone(), role, row);
+        // The rule a second link to the node, gone the other way, is judged by, where the endpoint
+        // states one, is read back by the supervisor as the link reaches its node.
         #[cfg(feature = "link-settings")]
-        if let Some(origin) = stated.and_then(|stated| stated.initial_sn) {
-            actions.state_initial_sn(origin);
+        if let Some(stated) = stated {
+            if let Some(origin) = stated.initial_sn {
+                actions.state_initial_sn(origin);
+            }
+            if let Some(crossing) = stated.crossing {
+                actions.state_crossing(crossing);
+            }
         }
         if let Some(node) = node {
             actions.expect_peer_zid(node);
+        }
+        // A link taken on a listener answers the node its InitSyn names by the statement made for
+        // that node, where one is made.
+        #[cfg(all(feature = "link-settings", feature = "listen"))]
+        if matches!(role, SessionRole::Acceptor) && self.link_settings.states_nodes() {
+            let answers = self
+                .link_settings
+                .node_answers()
+                .map_err(|_| TransportRefusal::NoTask(SpawnRefusal::HeapRefused))?;
+            actions.answer_nodes_with(answers);
         }
         #[cfg(feature = "south-bound")]
         actions.set_south_partition(self.south.clone());

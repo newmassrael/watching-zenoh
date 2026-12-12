@@ -1622,17 +1622,43 @@ measured = ["pico-api-coop-nostd=+0"]
 after = ["GK3"]
 
 [[step]]
-id = "GK5"
-title = "a group's upkeep as its row's life, driven by the row's one look as a link's is"
+id = "GK5a"
+title = "a group's link life: a group lost once joined backs off to the redial, one event of the machine"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+status = "branch"
+branch = "gk5-1212"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+after = ["GK2c"]
+estimate = [0, 0]
+
+[[step]]
+id = "GK5b"
+title = "a group's join, its open's refusals and its end judged by its row's life, not by its own upkeep"
 design = "docs/size/steps/group-face-kind.md"
 section = "7"
 status = "not-started"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
-after = ["GK2c"]
-estimate = [1500, 3000]
-deletes = ["Session::group_row_turn", "Session::group_look", "Session::step_group", "Session::group_step", "LinkRx::leave_group", "group_look_placed", "Groups::upkeep_group", "Groups::group_join_judged", "Groups::group_link_judged", "Groups::group_refused", "GroupOpening", "GroupFace::changes_send_half"]
+after = ["GK5a"]
+estimate = [800, 1800]
+deletes = ["Groups::upkeep_group", "Groups::group_join_judged", "Groups::group_link_judged", "Groups::group_refused", "GroupOpening", "GroupFace::changes_send_half"]
+
+[[step]]
+id = "GK5c"
+title = "a group's row turned by the row's one turn, its look and step a face row's"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+after = ["GK5b"]
+estimate = [700, 1200]
+deletes = ["Session::group_row_turn", "Session::group_look", "Session::step_group", "Session::group_step", "LinkRx::leave_group", "group_look_placed"]
 
 [[step]]
 id = "GKN-1"

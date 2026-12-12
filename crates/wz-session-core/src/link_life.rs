@@ -357,12 +357,25 @@ pub enum LinkRole {
         /// The endpoint's row of the session's endpoints.
         row: u16,
     },
+    /// The face of a multicast group's row: its one endpoint is the group, its dial the stack's
+    /// join of it and its handshake the first step of the join's session. It stays with the
+    /// session as the dial role's face does; a group lost once joined is joined again past the
+    /// redial ([`UnicastLink::lost`]), and one the session goes on without rests.
+    #[cfg(feature = "group-role")]
+    Group,
 }
 
 impl LinkRole {
     /// Whether the face goes with its link rather than dialling on.
+    #[cfg(not(feature = "group-role"))]
     const fn goes_with_link(self) -> bool {
         !matches!(self, Self::Dial)
+    }
+
+    /// Whether the face goes with its link rather than dialling on: a group's face stays.
+    #[cfg(feature = "group-role")]
+    const fn goes_with_link(self) -> bool {
+        matches!(self, Self::Taken | Self::Added { .. })
     }
 
     /// The endpoint the face's walk starts at.
@@ -370,6 +383,8 @@ impl LinkRole {
         match self {
             Self::Added { row } => usize::from(row),
             Self::Dial | Self::Taken => 0,
+            #[cfg(feature = "group-role")]
+            Self::Group => 0,
         }
     }
 }
@@ -662,6 +677,10 @@ struct LinkData {
     /// Whether the session goes on without the link once it was up and is lost with no endpoint
     /// to dial again ([`UnicastLink::rest_when_lost`]).
     rests_lost: bool,
+    /// The bound the dial owed now and the handshake after it are given from the dial's report,
+    /// where its endpoint states one apart from the open's timeout ([`UnicastLink::bound_dial`]).
+    #[cfg(feature = "link-settings")]
+    dial_open_us: Option<u64>,
 }
 
 impl LinkData {
@@ -672,7 +691,11 @@ impl LinkData {
 
     /// When a deadline set at `now_us` passes.
     fn deadline_from(&self, now_us: u64) -> u64 {
-        now_us.saturating_add(self.times.open_us)
+        #[cfg(feature = "link-settings")]
+        let open_us = self.dial_open_us.unwrap_or(self.times.open_us);
+        #[cfg(not(feature = "link-settings"))]
+        let open_us = self.times.open_us;
+        now_us.saturating_add(open_us)
     }
 
     /// The wait of the next round of a session that dials again, whose first is `first_us`, the
@@ -766,6 +789,8 @@ impl UnicastLink {
                 redial_next_ms: None,
                 rests_unreached: false,
                 rests_lost: false,
+                #[cfg(feature = "link-settings")]
+                dial_open_us: None,
             });
             let engine = &mut *addr_of_mut!((*at).engine)
                 .cast::<MaybeUninit<UnicastLinkMachine<LinkBinding>>>();
@@ -826,7 +851,8 @@ impl UnicastLink {
     /// endpoint again: its life rests ([`Effects::rests`]) where it would end the session. What a
     /// client that looked its node up asks where it does not look again after a loss, as zenoh's
     /// client stays open without the node it scouted (`zenoh/src/net/runtime/orchestrator.rs` @
-    /// `pub(super) fn closed_session(session: &RuntimeSession) {`). Asked before the open.
+    /// `pub(super) fn closed_session(session: &RuntimeSession) {`). Asked before the open; of a
+    /// group's life, also before its loss is told, where the end warrants no join again.
     pub fn rest_when_lost(&mut self) {
         self.data.rests_lost = true;
     }
@@ -852,6 +878,20 @@ impl UnicastLink {
     pub fn hold_dial_until(&mut self, deadline_us: u64) {
         if self.dial_under_way() {
             self.data.deadline_us = deadline_us;
+        }
+    }
+
+    /// Give the dial owed now, and the handshake after it, `open_ms` from the dial's report in
+    /// place of the open's timeout, or the open's timeout for `None`: the bound the endpoint
+    /// dialled states apart from the session's (`link-settings`), as zenoh holds the whole open
+    /// of a link to the one bound its transport states
+    /// (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `tokio::time::timeout(self.config.unicast.open_timeout, async {`). Nothing for a link that
+    /// owes no report of a dial; each dial the walk asks for starts from the open's timeout again.
+    #[cfg(feature = "link-settings")]
+    pub fn bound_dial(&mut self, open_ms: Option<u64>) {
+        if self.data.stage == DialStage::Owed {
+            self.data.dial_open_us = open_ms.map(|ms| ms.saturating_mul(1000));
         }
     }
 
@@ -1035,7 +1075,10 @@ impl UnicastLink {
                     _ => None,
                 },
                 UnicastLinkState::Up => match input {
-                    LinkInput::Ended => Some(self.lost()),
+                    LinkInput::Ended => Some(self.lost(
+                        #[cfg(feature = "group-role")]
+                        now_us,
+                    )),
                     _ => None,
                 },
                 UnicastLinkState::Backoff if now_us >= self.data.until_us => {
@@ -1167,6 +1210,8 @@ impl UnicastLink {
         match self.data.role {
             LinkRole::Added { row } => usize::from(row).saturating_add(1).min(self.data.endpoints),
             LinkRole::Dial | LinkRole::Taken => self.data.endpoints,
+            #[cfg(feature = "group-role")]
+            LinkRole::Group => self.data.endpoints,
         }
     }
 
@@ -1180,12 +1225,17 @@ impl UnicastLink {
         self.walk(self.data.row.saturating_add(1), now_us, from)
     }
 
-    /// The event an established link that ended comes to: dialled again from the first endpoint
-    /// once its departure is told, or at once in a build that holds no departure, or the
-    /// session's end; for a taken face, the face gone.
-    fn lost(&mut self) -> UnicastLinkEvent {
+    /// The event an established link that ended at `now_us` comes to: dialled again from the
+    /// first endpoint once its departure is told, or at once in a build that holds no departure,
+    /// or the session's end; for a taken face, the face gone; for a group, joined again past the
+    /// redial (`Self::dropped`).
+    fn lost(&mut self, #[cfg(feature = "group-role")] now_us: u64) -> UnicastLinkEvent {
         if self.data.role.goes_with_link() {
             return UnicastLinkEvent::LinkGone;
+        }
+        #[cfg(feature = "group-role")]
+        if self.data.role == LinkRole::Group {
+            return self.dropped(now_us);
         }
         if !(self.data.redials() && self.data.endpoints > 0) {
             // The rest of a face that stays: its link let go of, no session ended.
@@ -1200,10 +1250,30 @@ impl UnicastLink {
         UnicastLinkEvent::LinkLost
     }
 
+    /// The event a group lost once joined at `now_us` comes to: a wait of the redial, past which
+    /// the group is joined again, as zenoh-pico's reopen of a lost multicast transport waits the
+    /// period it redials a lost link at; the group's rest where the session joins nothing again
+    /// or its owner said the end warrants no join again ([`Self::rest_when_lost`]). A group's
+    /// members are told gone from its face's peer rows, so it waits for no departure.
+    #[cfg(feature = "group-role")]
+    fn dropped(&mut self, now_us: u64) -> UnicastLinkEvent {
+        match self.data.times.redial_us {
+            Some(us) if !self.data.rests_lost => {
+                self.data.until_us = now_us.saturating_add(self.data.redial_wait_us(us));
+                UnicastLinkEvent::LinkDropped
+            }
+            _ => UnicastLinkEvent::LinkGone,
+        }
+    }
+
     /// Ready the dial of `row`, which the event raised next asks for.
     fn dial_row(&mut self, row: usize) {
         self.data.row = row;
         self.data.stage = DialStage::Owed;
+        #[cfg(feature = "link-settings")]
+        {
+            self.data.dial_open_us = None;
+        }
     }
 
     /// Raise `event`, the input's at endpoint `from`, and take the duties it ran; the wake is
@@ -1318,6 +1388,16 @@ pub trait FaceIo<P: SessionParts>: LoseIo<P> + LetGoIo<P> {
     /// at once.
     fn dial(&mut self, state: &mut SessionState<P>, at: usize, row: usize) -> LinkInput;
 
+    /// The bound, in milliseconds, the dial of endpoint `row` for the face at `at` and the
+    /// handshake after it are given from the dial's report, where the endpoint states one apart
+    /// from the open's timeout (`link-settings`, [`UnicastLink::bound_dial`]); `None` for the
+    /// open's. The provided form states none.
+    #[cfg(feature = "link-settings")]
+    fn dial_bound_ms(&mut self, state: &SessionState<P>, at: usize, row: usize) -> Option<u64> {
+        let _ = (state, at, row);
+        None
+    }
+
     /// Whether the departure of the lost link of the face at `at` is told
     /// ([`Effects::departs`]): [`LinkInput::DepartureTold`] once the face's place holds it untold
     /// no more, or when it was held for no watcher, and [`LinkInput::Tick`] while it is held,
@@ -1424,9 +1504,16 @@ impl<P: FaceLives> SessionState<P> {
                 effects = life.input(told, now_us);
                 continue;
             }
+            // The bound a dial's endpoint states is the life's before the dial's report reaches it.
+            #[cfg(feature = "link-settings")]
+            let mut bound = None;
             let input = if effects.begin_handshake() {
                 io.begin_handshake(self, at)
             } else if let Some(row) = effects.dial() {
+                #[cfg(feature = "link-settings")]
+                {
+                    bound = Some(io.dial_bound_ms(self, at, row));
+                }
                 io.dial(self, at, row)
             } else {
                 // A wait to dial again is the life's: its wake brings the engine's next look.
@@ -1438,6 +1525,10 @@ impl<P: FaceLives> SessionState<P> {
             let Some(life) = P::life_mut(&mut self.faces, at) else {
                 return Ok(None);
             };
+            #[cfg(feature = "link-settings")]
+            if let Some(bound) = bound {
+                life.bound_dial(bound);
+            }
             effects = life.input(input, now_us);
         }
     }
@@ -1873,6 +1964,9 @@ mod state_look_tests {
         goes_at_dial: bool,
         #[cfg(feature = "face-departures")]
         held: bool,
+        /// The rows whose endpoints state a bound of their own, with it, in milliseconds.
+        #[cfg(feature = "link-settings")]
+        bounds: &'static [(usize, u64)],
     }
 
     impl<const TAKES: bool> Recording<TAKES> {
@@ -1942,6 +2036,19 @@ mod state_look_tests {
             } else {
                 LinkInput::DialMade
             }
+        }
+
+        #[cfg(feature = "link-settings")]
+        fn dial_bound_ms(
+            &mut self,
+            _state: &SessionState<Parts>,
+            _at: usize,
+            row: usize,
+        ) -> Option<u64> {
+            self.bounds
+                .iter()
+                .find(|(bounded, _)| *bounded == row)
+                .map(|(_, ms)| *ms)
         }
 
         #[cfg(feature = "face-departures")]
@@ -2022,6 +2129,49 @@ mod state_look_tests {
                 row: 1,
                 deadline_us: 20 + 1000 * MS,
             })
+        );
+    }
+
+    /// A dial whose endpoint states a bound of its own is given that bound from its report, its
+    /// handshake held to it, and the next endpoint, which states none, the open's timeout again.
+    /// Turned red by a look that asks the engine no bound before the dial's report
+    /// (`SessionState::carry`), or one that keeps a row's bound for the next.
+    #[cfg(feature = "link-settings")]
+    #[test]
+    fn a_dial_is_given_the_bound_its_endpoint_states() {
+        let mut state = state(1, 2);
+        let mut io = Recording::<false> {
+            bounds: &[(0, 3)],
+            ..Recording::default()
+        };
+        assert_eq!(
+            io.give(&mut state, LinkInput::Open),
+            Ok(Some(10 + 3 * MS)),
+            "the endpoint's bound, from the made dial's report"
+        );
+        assert_eq!(
+            phase(&mut state),
+            Some(LinkPhase::Handshaking {
+                row: 0,
+                deadline_us: 10 + 3 * MS,
+            })
+        );
+        io.asked.clear();
+        io.clock_us = 10 + 3 * MS;
+        assert_eq!(
+            io.give(&mut state, LinkInput::Tick),
+            Ok(Some(20 + 3 * MS + 1000 * MS)),
+            "the next endpoint's dial, given the open's timeout"
+        );
+        assert_eq!(
+            io.asked,
+            [
+                Asked::EndHandshake(0),
+                Asked::Dial(1),
+                Asked::Now(20 + 3 * MS),
+                Asked::Begin,
+                Asked::Now(30 + 3 * MS),
+            ]
         );
     }
 
@@ -3355,6 +3505,35 @@ mod tests {
         assert!(last.ends_session(), "a link never up dials none again");
     }
 
+    /// A dial given a bound of its own is given up there, and the next endpoint's dial, which the
+    /// walk asks for afresh, at the open's timeout. Turned red by `deadline_from` reading no bound,
+    /// or `dial_row` leaving a row's bound to the next.
+    #[cfg(feature = "link-settings")]
+    #[test]
+    fn a_bounded_dial_is_given_up_at_its_bound_and_the_next_at_the_opens() {
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, TIMES, 2);
+        link.input(LinkInput::Open, 0);
+        link.bound_dial(Some(3));
+        assert!(link.input(LinkInput::DialPending, 0).is_empty());
+        assert!(link.input(LinkInput::Tick, 3 * MS - 1).is_empty());
+        let late = link.input(LinkInput::Tick, 3 * MS);
+        assert_eq!(late.gives_up_dial(), Some(0), "at the endpoint's bound");
+        assert_eq!(late.dial(), Some(1));
+        assert!(link.input(LinkInput::DialPending, 3 * MS).is_empty());
+        assert!(
+            link.input(LinkInput::Tick, 3 * MS + 1000 * MS - 1)
+                .is_empty(),
+            "the next endpoint's dial is not held to the bound"
+        );
+        assert_eq!(
+            link.input(LinkInput::Tick, 3 * MS + 1000 * MS)
+                .gives_up_dial(),
+            Some(1),
+            "the open's timeout"
+        );
+    }
+
     /// Only a dial the network has not answered by its deadline is given up: one made, one
     /// refused, one still within its deadline and one let go of by a close are not, and the
     /// last endpoint's dial given up is given up as the session ends. Turned red by a give-up
@@ -3590,5 +3769,119 @@ mod tests {
         let close = link.input(LinkInput::Close, 2);
         assert!(!close.let_go(), "the lost link was let go of on the way in");
         assert_eq!(link.phase(), LinkPhase::Closed);
+    }
+
+    /// A group lost once joined backs off to the redial, its link lost, and is joined again past
+    /// it, from its one endpoint. The CONTROL is the dial role's link, which is dialled again at
+    /// once (or waits for its departure) and backs off nowhere. Turned red by a group's loss
+    /// that dials at once (`UnicastLinkEvent::LinkDropped` in `UnicastLink::dropped`) or that
+    /// waits less than the redial.
+    #[cfg(feature = "group-role")]
+    #[test]
+    fn a_group_lost_once_joined_is_joined_again_past_the_redial() {
+        let mut slot = MaybeUninit::uninit();
+        let link = UnicastLink::init_in(&mut slot, TIMES, LinkRole::Group, 1);
+        bring_up(link, 0);
+        let lost = link.input(LinkInput::Ended, 10);
+        assert!(lost.lose() && lost.backs_off());
+        assert_eq!(lost.dial(), None, "nothing is joined before the redial");
+        assert!(!lost.ends_session() && !lost.removes() && !lost.rests());
+        let until_us = 10 + 5000 * MS;
+        assert_eq!(link.phase(), LinkPhase::Backoff { until_us });
+        assert_eq!(lost.wake_at(), Some(until_us));
+        assert!(link.input(LinkInput::Tick, until_us - 1).is_empty());
+        assert_eq!(link.input(LinkInput::Tick, until_us).dial(), Some(0));
+        assert_eq!(link.phase(), LinkPhase::Dialing { row: 0 });
+
+        let mut slot = MaybeUninit::uninit();
+        let control = UnicastLink::init_in(&mut slot, TIMES, LinkRole::Dial, 1);
+        bring_up(control, 0);
+        let lost = control.input(LinkInput::Ended, 10);
+        assert!(lost.lose() && !lost.backs_off(), "CONTROL");
+    }
+
+    /// A group lost once joined whose end warrants no join again (its owner said so), or of a
+    /// session that joins nothing again (no redial), rests: its link lost, no session ended and
+    /// its face kept. Turned red by a group that backs off where its owner told it to rest
+    /// (`rests_lost` in `UnicastLink::dropped`), or one whose rest ends the session.
+    #[cfg(feature = "group-role")]
+    #[test]
+    fn a_group_whose_end_warrants_no_join_again_rests() {
+        let unredialled = LinkTimes {
+            redial_ms: None,
+            ..TIMES
+        };
+        for (times, told) in [(TIMES, true), (unredialled, false)] {
+            let mut slot = MaybeUninit::uninit();
+            let link = UnicastLink::init_in(&mut slot, times, LinkRole::Group, 1);
+            bring_up(link, 0);
+            if told {
+                link.rest_when_lost();
+            }
+            let lost = link.input(LinkInput::Ended, 10);
+            assert!(lost.lose() && lost.rests(), "told {told}");
+            assert!(!lost.backs_off() && !lost.ends_session() && !lost.removes());
+            assert_eq!(link.phase(), LinkPhase::Closed);
+        }
+    }
+
+    /// A group the stack refused before any join of it was joined is joined again at the pace of
+    /// the open's retry, from its one endpoint; past the retry it ends the session, or rests where
+    /// the session goes on without it, its face kept. Turned red by a group that walks no retry
+    /// (`LinkRole::Group` in `UnicastLink::walk_end`) or one taken out as a taken face is.
+    #[cfg(feature = "group-role")]
+    #[test]
+    fn a_group_refused_before_it_was_joined_keeps_the_opens_pace() {
+        let times = LinkTimes {
+            open_retry: OpenRetry::For { ms: 100 },
+            ..TIMES
+        };
+        for rests in [false, true] {
+            let mut slot = MaybeUninit::uninit();
+            let link = UnicastLink::init_in(&mut slot, times, LinkRole::Group, 1);
+            if rests {
+                link.rest_when_unreached();
+            }
+            assert_eq!(link.input(LinkInput::Open, 0).dial(), Some(0));
+            let refused = link.input(LinkInput::DialRefused, 1);
+            assert!(refused.backs_off() && !refused.ends_session() && !refused.removes());
+            assert_eq!(link.input(LinkInput::Tick, 100 * MS).dial(), Some(0));
+            let end = link.input(LinkInput::DialRefused, 100 * MS);
+            assert_eq!(end.ends_session(), !rests, "rests {rests}");
+            assert_eq!(end.rests(), rests, "rests {rests}");
+            assert!(!end.removes(), "a group's face stays");
+            assert_eq!(link.phase(), LinkPhase::Closed);
+        }
+    }
+
+    /// A join the stack has not answered is given up at the open's timeout, as a dial under way
+    /// is, and judged as a refusal; under an open timeout without end it is waited for. Turned
+    /// red by a join given up early, or never (the deadline of a pending dial in
+    /// `UnicastLink::dialing`).
+    #[cfg(feature = "group-role")]
+    #[test]
+    fn a_group_join_the_stack_does_not_answer_is_given_up_at_the_open_timeout() {
+        let mut slot = MaybeUninit::uninit();
+        let link = UnicastLink::init_in(&mut slot, TIMES, LinkRole::Group, 1);
+        link.input(LinkInput::Open, 0);
+        assert!(link.input(LinkInput::DialPending, 0).is_empty());
+        assert_eq!(
+            link.input(LinkInput::Tick, 1000 * MS - 1).gives_up_dial(),
+            None
+        );
+        let given_up = link.input(LinkInput::Tick, 1000 * MS);
+        assert_eq!(given_up.gives_up_dial(), Some(0));
+        assert!(given_up.ends_session(), "the open's retry is once");
+
+        let endless = LinkTimes {
+            open_timeout_ms: u64::MAX,
+            ..TIMES
+        };
+        let mut slot = MaybeUninit::uninit();
+        let link = UnicastLink::init_in(&mut slot, endless, LinkRole::Group, 1);
+        link.input(LinkInput::Open, 0);
+        link.input(LinkInput::DialPending, 0);
+        assert!(link.input(LinkInput::Tick, u64::MAX - 1).is_empty());
+        assert_eq!(link.phase(), LinkPhase::Dialing { row: 0 });
     }
 }

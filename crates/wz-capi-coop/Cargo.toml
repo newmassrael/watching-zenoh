@@ -546,6 +546,14 @@ filter-links = ["link-sets"]
 # its row (`wz_capi_port::SessionApi::entity_link_set`, `wz_capi_port::SessionApi::write_filter_link_set`). Without it
 # the engine reads none back, as the port provides.
 set-reads = ["link-sets"]
+
+# `entity-change`: a standing subscriber's origin and a queryable's completeness and origin, read
+# and changed in place (`wz_capi_port::SessionApi::entity_settings`,
+# `wz_capi_port::SessionApi::change_entity`): the row's facts change, each face and each group is
+# told what a declaration of them would have told it, the router hosts the entity by them and the
+# matching listeners that count the session's own entities read them. Without it the engine changes
+# none, as the port provides.
+entity-change = ["wz-session-core/entity-change", "wz-capi-port/entity-change"]
 # `admission-retry`: a publish that states a bounded retry for links with no room (policy
 # `publisher-admission-retry`), as the tokio engine carries one out: the faces are offered the
 # frame without waiting, and when none took it the publisher waits with nothing of the session
@@ -866,6 +874,7 @@ group = [
     "wz-session-mcu/codec-push",
     "wz-session-core/peer-row-pools",
     "wz-session-core/tx-kept-chain",
+    "wz-session-core/group-role",
 ]
 # The groups of `group` joined on the host's own sockets (`host_group::HostGroups`, which the
 # host's links are given with `IpLinks::with_groups`). The sockets are those of

@@ -1,23 +1,46 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4654 (no register item) -- where the planner keeps what it read, for every checkout of a clone.
+"""R4654 (no register item) -- where the planner keeps what it read, for every checkout of a machine.
 
 The planner (`lane_digest.py`, `lane_graph.py`, `preflight_shapes.py`) keeps each analysis,
 digest, listing and reading it makes, keyed by the content it read and the reader's code: a record
-under a key is the record any checkout would make for it. So the records are kept once for the
-clone, in its git common directory (`<common>/wz-plan-store/<rel>`), and a new worktree reads back
-what another planned; a products directory (`WZ_ARTIFACT_ROOT`, `artifact_root.py`) is one
-checkout's and would start every worktree with none.
+under a key is the record any checkout would make for it. So the records are a cache of the
+machine's, in its user cache (`$XDG_CACHE_HOME`, else `~/.cache`; `<cache>/watching-zenoh/
+plan-store/<rel>`), tagged as one (`CACHEDIR.TAG`): every clone, worktree and unpacked tree of the
+machine reads back what another planned, and a products directory (`WZ_ARTIFACT_ROOT`,
+`artifact_root.py`), one checkout's, would start each with none.
+
+Not in a git directory: what a command writes there is the repository's, and bx carries it back
+from the machine a run went to (bx RFC 0029, 4.3), so a judging that wrote its records there sent
+tens of thousands of files back to the tree it came from, and refused them all where they met a
+file of the tree. A cache is no effect of a run (RFC 0029, 4.1: a `CACHEDIR.TAG` directory, and
+under the user cache): a run elsewhere keeps its records in that machine's cache, which the
+repository's `[view] shared` keeps for each of its runs there (bx RFC 0035).
 
 `WZ_PLAN_STORE` (an absolute path) names another directory, which a selftest gives a process of
-its own so it reads back nothing it did not write. A checkout with no git directory (a tree
-unpacked to run its gates) keeps them under its products directory.
+its own so it reads back nothing it did not write. Where no home can be named, the records are
+kept under the checkout's products.
+
+A store keeps three kinds of file apart, as Git keeps its objects apart from its refs and index:
+
+- records, under `<base>/<rel>`: a record's name is a digest of every input of its bytes (the
+  reader's version among them), so one name has one content, whichever checkout or process wrote
+  it; nothing else is under a record tree, so a copy of one carries records alone;
+- indexes, one checkout's, under its products (`<products>/target/wz-plan-store/.index/<rel>`,
+  `index`): which records of a slot were made last, read to find a record to carry to another
+  tree, and memos of the checkout's own files; an index names records and holds none, and losing
+  it costs work and changes no result;
+- books: a record tree's trim lock beside it (`<base>/.books/<rel>/trim.lock`), and the size a
+  checkout's last trim counted under its products (`.books` beside `.index`).
+
+Two checkouts, or a bx slot and the tree it was sent from, may each write a record of one name
+and agree to the byte; what each alone saw (an index, a count) is never in a tree they share.
 
 A record is a cache entry, read and written through `read_text` and `write_text`: each store
 keeps what was used last up to its limit (`LIMITS`, `WZ_PLAN_STORE_LIMIT_<NAME>`) and a write
 past it lets go of the least recently used (`trim`). A record let go is made again, to the same
-value, so a trim costs work and never changes what a plan selects.
+value, so a trim costs work and never changes what a plan selects. An index is bounded alike.
 
     python3 scripts/lib/plan_store.py --selftest
     python3 scripts/lib/plan_store.py <rel>        the directory of <rel>
@@ -25,6 +48,7 @@ value, so a trim costs work and never changes what a plan selects.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import pathlib
 import re
@@ -43,8 +67,15 @@ except ImportError:  # Windows: a trim takes no lock, and a record it lets go is
 
 #: The variable that names the directory in place of the clone's.
 ENV = "WZ_PLAN_STORE"
-#: The directory under the git common directory.
+#: The directory of a checkout's products its indexes and books are under.
 SHARED = "wz-plan-store"
+#: The directory of the user cache the records are under (`base`).
+CACHE = "watching-zenoh/plan-store"
+#: What marks the records' directory a cache (the Cache Directory Tagging Specification): a
+#: backup passes it over, and bx does not carry it back from a run (bx RFC 0029, 4.1).
+TAG = "CACHEDIR.TAG"
+TAG_TEXT = ("Signature: 8a477f597d28d172789f06886806bc55\n"
+            "# The planner's records (scripts/lib/plan_store.py): a record lost is made again.\n")
 
 #: The bytes a store may hold, by store; a store not named here holds `DEFAULT_LIMIT`. The
 #: analyses are the large records (a reader's change starts a new set of them), so they hold most.
@@ -61,9 +92,15 @@ COUNT_FRESH = 600
 #: How old a temporary file is before no writer is taken to be finishing it (one killed between
 #: its write and its rename).
 STALE_TMP = 86400
-#: The files of a store that are not records: its trim lock and the size its last trim counted.
-LOCK = ".lock"
-USAGE = ".usage"
+#: The trees beside the record trees under a base, and under a checkout's products: the indexes
+#: and the books. A store's name never starts with a dot, so neither is a record tree.
+INDEX = ".index"
+BOOKS = ".books"
+#: The books of a store: its trim lock and the size its last trim counted.
+LOCK = "trim.lock"
+USAGE = "usage"
+#: The bytes the indexes of one store may hold: each names records, a few lines a slot.
+INDEX_LIMIT = 64 << 20
 
 #: The limit of each store this process named, by its directory.
 _LIMITS: dict[pathlib.Path, int] = {}
@@ -71,6 +108,10 @@ _LIMITS: dict[pathlib.Path, int] = {}
 _USED: set[pathlib.Path] = set()
 #: For each store this process wrote: the size last counted (None: not yet) and the bytes written since.
 _SIZES: dict[pathlib.Path, list] = {}
+#: The index tree of each record tree this process named (`store`), the last checkout's that named it.
+_INDEX: dict[pathlib.Path, pathlib.Path] = {}
+#: The directories of the books of each record or index tree this process named: (its lock's, its count's).
+_BOOKS: dict[pathlib.Path, tuple[pathlib.Path, pathlib.Path]] = {}
 
 
 def limit_of(rel: str, env: dict[str, str] | None = None) -> int:
@@ -85,50 +126,83 @@ def limit_of(rel: str, env: dict[str, str] | None = None) -> int:
     return int(m.group(1)) << {"": 0, "K": 10, "M": 20, "G": 30}[m.group(2)]
 
 
-def common_dir(checkout: pathlib.Path) -> pathlib.Path | None:
-    """The git common directory of `checkout`, read from its files (no git process): `.git`
-    itself, or for a worktree the `commondir` of the directory its `.git` file names. None for
-    a checkout with no git directory."""
-    dot = checkout / ".git"
-    if dot.is_dir():
-        return dot
+def base(env: dict[str, str] | None = None, checkout: pathlib.Path = CHECKOUT) -> pathlib.Path:
+    """The directory the records are under (the module docstring): `ENV`'s, else the user cache's
+    `CACHE`, else, with no home to name, the checkout's products."""
+    named = os.environ if env is None else env
+    value = named.get(ENV, "")
+    if value:
+        path = pathlib.Path(value)
+        if not path.is_absolute():
+            raise ValueError(f"{ENV} must be an absolute path, got {value!r}")
+        return path
+    # The XDG Base Directory Specification: a relative XDG_CACHE_HOME is ignored.
+    xdg = named.get("XDG_CACHE_HOME", "")
+    if xdg and pathlib.Path(xdg).is_absolute():
+        return pathlib.Path(xdg) / CACHE
+    home = named.get("HOME", "")
+    if home and pathlib.Path(home).is_absolute():
+        return pathlib.Path(home) / ".cache" / CACHE
     try:
-        line = dot.read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    if not line.startswith("gitdir:"):
-        return None
-    gitdir = pathlib.Path(line[len("gitdir:"):].strip())
-    if not gitdir.is_absolute():
-        gitdir = checkout / gitdir
+        return pathlib.Path.home() / ".cache" / CACHE
+    except RuntimeError:
+        return artifact(f"target/{SHARED}", env, checkout)
+
+
+#: The record directories this process tagged (`_tag`).
+_TAGGED: set[pathlib.Path] = set()
+
+
+def _tag(where: pathlib.Path) -> None:
+    """Marks `where` a cache (`TAG`) once, where it can be written; one that cannot is a store
+    every write to which fails alike, and reading it is reading a miss."""
+    if where in _TAGGED:
+        return
+    _TAGGED.add(where)
+    tag = where / TAG
+    if tag.is_file():
+        return
+    tmp = tag.with_name(f"{TAG}.{os.getpid()}.tmp")
     try:
-        common = (gitdir / "commondir").read_text(encoding="utf-8").strip()
-    except FileNotFoundError:
-        return pathlib.Path(os.path.normpath(gitdir))
+        where.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(TAG_TEXT, encoding="utf-8")
+        os.replace(tmp, tag)
     except OSError:
-        return None
-    path = pathlib.Path(common)
-    return pathlib.Path(os.path.normpath(path if path.is_absolute() else gitdir / path))
+        with contextlib.suppress(OSError):
+            tmp.unlink()
 
 
 def store(rel: str, env: dict[str, str] | None = None, checkout: pathlib.Path = CHECKOUT) -> pathlib.Path:
-    """The directory the planner keeps the records of `rel` in (see the module docstring)."""
-    if pathlib.PurePath(rel).is_absolute():
-        raise ValueError(f"a store is named relative to the shared directory, got {rel!r}")
-    value = (os.environ if env is None else env).get(ENV, "")
-    if value:
-        base = pathlib.Path(value)
-        if not base.is_absolute():
-            raise ValueError(f"{ENV} must be an absolute path, got {value!r}")
-        _LIMITS[base / rel] = limit_of(rel, env)
-        return base / rel
-    common = common_dir(checkout)
-    if common is None:
-        root = artifact(f"target/{SHARED}/{rel}", env, checkout)
-    else:
-        root = common / SHARED / rel
+    """The directory the planner keeps the records of `rel` in (see the module docstring); its
+    index tree is `index` of it."""
+    parts = pathlib.PurePath(rel).parts
+    if pathlib.PurePath(rel).is_absolute() or not parts or parts[0].startswith("."):
+        raise ValueError(f"a store is named relative to the shared directory, by a name with no "
+                         f"leading dot, got {rel!r}")
+    own = artifact(f"target/{SHARED}", env, checkout)
+    records = base(env, checkout)
+    if not (os.environ if env is None else env).get(ENV) and records != own:
+        _tag(records)
+    root, index_root = records / rel, own / INDEX / rel
     _LIMITS[root] = limit_of(rel, env)
+    _LIMITS[index_root] = INDEX_LIMIT
+    _INDEX[root] = index_root
+    _BOOKS[root] = (records / BOOKS / rel, own / BOOKS / rel)
+    _BOOKS[index_root] = (own / BOOKS / INDEX / rel,) * 2
     return root
+
+
+def index(root: pathlib.Path | None) -> pathlib.Path | None:
+    """The index tree of the record tree `root` (the module docstring); None for a tree this
+    process did not name through `store`, whose slots no index keeps."""
+    return None if root is None else _INDEX.get(root)
+
+
+def books(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
+    """The trim lock and the counted size of the record or index tree `root` (the module
+    docstring); for one this process did not name through `store`, beside it, never in it."""
+    lock_dir, count_dir = _BOOKS.get(root) or (root.parent / BOOKS / root.name,) * 2
+    return lock_dir / LOCK, count_dir / USAGE
 
 
 # -- a store bounded by its limit -------------------------------------------------------------------
@@ -216,7 +290,7 @@ def _bytes(st: os.stat_result) -> int:
 def _counted(root: pathlib.Path, now: float) -> int | None:
     """The size the store's last trim counted, while it is fresh (`COUNT_FRESH`) at `now`."""
     try:
-        usage = root / USAGE
+        usage = books(root)[1]
         if now - usage.stat().st_mtime > COUNT_FRESH:
             return None
         got = int(usage.read_text(encoding="utf-8"))
@@ -232,9 +306,11 @@ def trim(root: pathlib.Path, limit: int, spare: Iterable[pathlib.Path] | None = 
     directories it empties and a temporary file older than `STALE_TMP`. The bytes left, or None
     when another process is trimming the store (its lock is held) or the store cannot be locked."""
     spared = {os.path.abspath(p) for p in (_USED if spare is None else spare)}
+    held, counted = books(root)
     try:
         root.mkdir(parents=True, exist_ok=True)
-        lock = open(root / LOCK, "a", encoding="utf-8")
+        held.parent.mkdir(parents=True, exist_ok=True)
+        lock = open(held, "a", encoding="utf-8")
     except OSError:
         return None
     with lock:
@@ -244,8 +320,8 @@ def trim(root: pathlib.Path, limit: int, spare: Iterable[pathlib.Path] | None = 
             except OSError:
                 return None
         try:
-            os.utime(root / LOCK)
-            now = os.stat(root / LOCK).st_mtime
+            os.utime(held)
+            now = os.stat(held).st_mtime
         except OSError:
             return None
         records: list[tuple[int, int, str]] = []
@@ -254,8 +330,6 @@ def trim(root: pathlib.Path, limit: int, spare: Iterable[pathlib.Path] | None = 
         for top, subdirs, names in os.walk(root):
             dirs.extend(os.path.join(top, d) for d in subdirs)
             for name in names:
-                if top == str(root) and name.startswith((LOCK, USAGE)):
-                    continue
                 path = os.path.join(top, name)
                 try:
                     st = os.stat(path)
@@ -282,9 +356,10 @@ def trim(root: pathlib.Path, limit: int, spare: Iterable[pathlib.Path] | None = 
             except OSError:
                 pass  # not empty, or another process's
         try:
-            usage = root / f"{USAGE}.{os.getpid()}.tmp"
+            counted.parent.mkdir(parents=True, exist_ok=True)
+            usage = counted.with_name(f"{USAGE}.{os.getpid()}.tmp")
             usage.write_text(str(total), encoding="utf-8")
-            os.replace(usage, root / USAGE)
+            os.replace(usage, counted)
         except OSError:
             pass
         return total
@@ -307,7 +382,8 @@ def _bounded_selftest(base: pathlib.Path, expect) -> None:
     """The store keeps what was used last and lets go of the rest past its limit."""
     import json as _json
 
-    root = store("lane-digest/analyses", {ENV: str(base / "bounded"), LIMIT_ENV + "LANE_DIGEST_ANALYSES": "200K"})
+    root = store("lane-digest/analyses", {ENV: str(base / "bounded"), "WZ_ARTIFACT_ROOT": str(base / "bounded-own"),
+                                          LIMIT_ENV + "LANE_DIGEST_ANALYSES": "200K"})
     # Red if the variable does not move the limit of the store it names, or moves another's.
     expect(limit_of("lane-digest/analyses", {LIMIT_ENV + "LANE_DIGEST_ANALYSES": "3M"}) == 3 << 20
            and limit_of("lane-digest/analyses", {}) == 2 << 30
@@ -346,7 +422,15 @@ def _bounded_selftest(base: pathlib.Path, expect) -> None:
     try:
         mine = root / "w" / "mine.json"
         write_text(mine, _json.dumps({"pad": "y" * 40000}))
-        total = sum(_bytes(p.stat()) for p in root.rglob("*") if p.is_file() and not p.name.startswith("."))
+        total = sum(_bytes(p.stat()) for p in root.rglob("*") if p.is_file())
+        # Red if a trim keeps its lock or its count in the record tree, where a copy of the
+        # records would carry them, or its count beside the records, which another checkout's
+        # count would meet: the tree holds the records and the temporary files alone.
+        held, counted = books(root)
+        expect(all(p.suffix in (".json", ".tmp") for p in root.rglob("*") if p.is_file())
+               and held.is_file() and counted.is_file() and held.suffix == ".lock"
+               and not held.is_relative_to(root) and counted.is_relative_to(base / "bounded-own"),
+               "a trim's books are not kept apart from the records")
         # Red if a write past the limit leaves the store past it. Seven records of 40K and two
         # small temporary files over 200K: the three least used go, to under 180K.
         expect(total <= 200 << 10, f"the store holds {total} bytes past its limit of 200K")
@@ -365,7 +449,7 @@ def _bounded_selftest(base: pathlib.Path, expect) -> None:
         except FileNotFoundError:
             pass
         # Red if a trim while another process trims deletes anything.
-        lock = open(root / LOCK, "a")
+        lock = open(books(root)[0], "a")
         try:
             if fcntl is not None:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -413,7 +497,8 @@ def _concurrent_selftest(base: pathlib.Path, expect) -> None:
     import subprocess
 
     shared = base / "concurrent"
-    env = dict(os.environ, **{ENV: str(shared), LIMIT_ENV + "LANE_DIGEST_ANALYSES": "16K"})
+    env = dict(os.environ, **{ENV: str(shared), "WZ_ARTIFACT_ROOT": str(base / "concurrent-own"),
+                              LIMIT_ENV + "LANE_DIGEST_ANALYSES": "16K"})
     procs = [subprocess.Popen([sys.executable, "-c", _WRITER, str(pathlib.Path(__file__).resolve().parent), who],
                               env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
              for who in "abc"]
@@ -423,6 +508,8 @@ def _concurrent_selftest(base: pathlib.Path, expect) -> None:
     # Red if a process fails, or reads a record another wrote or trimmed as anything but whole or
     # absent: a write is a rename and a trim an unlink, never a half of either.
     expect(all(rc == 0 and out.strip() == "0" for rc, out, _ in done), f"concurrent writers: {done}")
+    expect(all(p.suffix == ".json" for p in root.rglob("*") if p.is_file()),
+           "concurrent trims left a file that is no record in the record tree")
     expect(all(_json.loads(p.read_text(encoding="utf-8"))["who"] == p.parent.name for p in left),
            "a record left by concurrent writers does not read whole")
     # Red if three writers of 28K each leave the store unbounded; each may outrun another's trim
@@ -487,18 +574,47 @@ def selftest() -> int:
         (clone / ".git" / "worktrees" / "w" / "commondir").write_text("../..\n", encoding="utf-8")
         bare = base / "unpacked"
         bare.mkdir()
-        unset: dict[str, str] = {}
-        # Red if a clone and its worktree keep their records apart, which starts every worktree
-        # with none.
-        expect(store("a/b", unset, clone) == store("a/b", unset, tree) == clone / ".git" / SHARED / "a/b",
-               "a worktree does not share its clone's store")
+        home = base / "home"
+        unset: dict[str, str] = {"HOME": str(home)}
+        cache = home / ".cache" / CACHE
+        # Red if a clone, its worktree and an unpacked tree keep their records apart, which starts
+        # each with none, or keep them in a git directory, whose files bx carries back from a run.
+        expect(store("a/b", unset, clone) == store("a/b", unset, tree) == store("a/b", unset, bare) == cache / "a/b",
+               "the checkouts of a machine do not share the user cache's store")
+        # Red if the records' directory is not marked a cache, which bx would carry back.
+        expect((cache / TAG).read_text(encoding="utf-8").startswith("Signature: 8a477f597d28d172789f06886806bc55"),
+               "the records' directory is not tagged a cache")
+        expect(store("a", {"XDG_CACHE_HOME": str(base / "xdg"), "HOME": str(home)}, tree) == base / "xdg" / CACHE / "a"
+               and store("a", {"XDG_CACHE_HOME": "rel", "HOME": str(home)}, tree) == cache / "a",
+               "the user cache is not the one XDG_CACHE_HOME names, or a relative one is taken")
+        # Red if a store's index or count is in the records' tree, where another checkout's of one
+        # name and other bytes meets it, or its lock is not named as a lock, or a store may be
+        # named as one of them.
+        records = store("a/b", unset, tree)
+        tree_index, tree_books = index(records), books(records)
+        clone_index = index(store("a/b", unset, clone))
+        own = tree / "target" / SHARED
+        expect(tree_index == own / INDEX / "a/b" and clone_index == clone / "target" / SHARED / INDEX / "a/b"
+               and tree_books == (cache / BOOKS / "a/b" / LOCK, own / BOOKS / "a/b" / USAGE)
+               and books(own / INDEX / "a/b") == (own / BOOKS / INDEX / "a/b" / LOCK,
+                                                  own / BOOKS / INDEX / "a/b" / USAGE)
+               and index(base / "unnamed") is None
+               and books(base / "unnamed") == (base / BOOKS / "unnamed" / LOCK, base / BOOKS / "unnamed" / USAGE),
+               "a store's index and books are not kept apart from its records")
+        expect(index(store("a", {ENV: str(base / "own"), "WZ_ARTIFACT_ROOT": str(base / "out")}, tree))
+               == base / "out" / "target" / SHARED / INDEX / "a" and not (base / "own" / TAG).exists(),
+               "a store named elsewhere does not keep its index under the checkout's products, or is tagged")
+        for dotted in (INDEX, f"{BOOKS}/a", ".x"):
+            try:
+                store(dotted, unset, tree)
+                expect(False, f"a store named {dotted!r} was accepted")
+            except ValueError:
+                pass
         # Red if a products directory moves the store, which is one checkout's.
-        expect(store("a", {"WZ_ARTIFACT_ROOT": str(base / "out")}, tree) == clone / ".git" / SHARED / "a",
+        expect(store("a", {"WZ_ARTIFACT_ROOT": str(base / "out"), "HOME": str(home)}, tree) == cache / "a",
                "a products directory moved the shared store")
         expect(store("a", {ENV: str(base / "own")}, tree) == base / "own" / "a",
                f"{ENV} does not name the store")
-        expect(store("a", unset, bare) == bare / "target" / SHARED / "a",
-               "a checkout with no git directory does not keep its records under its products")
         for bad in ({ENV: "rel"},):
             try:
                 store("a", bad, tree)

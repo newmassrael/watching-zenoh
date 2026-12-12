@@ -509,6 +509,8 @@ pub const STATS_KEY_SERIES: usize = generated::STATS_KEY_SERIES;
 /// key `remote_decls`). Bounds each kind's [`crate::id_map::PeerDeclarations`] on the
 /// fixed backing: a `Decl*` for a NEW id with its table full is refused and counted and
 /// is not announced to the application, as one whose keyexpr does not resolve never was.
+/// The peer's table then misses a declaration, and until the link is lost it is read as
+/// reaching every key, so a write or a query is sent rather than lost.
 pub const MAX_REMOTE_DECLS: usize = generated::MAX_REMOTE_DECLS;
 
 /// Maximum number of replies ONE session's consolidating gets hold back, the latest
@@ -795,6 +797,13 @@ pub const TX_NO_PROGRESS_WINDOW_US: usize = generated::TX_NO_PROGRESS_WINDOW_US;
 /// `tx-expiry-run`: a build without it that states a count does not compile. A count of messages
 /// and not a table size: it sizes no memory.
 pub const TX_EXPIRY_CLOSE_AFTER: usize = generated::TX_EXPIRY_CLOSE_AFTER;
+
+/// How long, in microseconds, a stream link's close waits for its peer once its own sending half
+/// has ended behind the last byte, for the peer to have every byte and to end its own stream; never
+/// less than the keep-alive interval, which `0` keeps alone. A time and not a table size: it sizes
+/// no memory, and only the build decides it, as upstream's TCP link lingers a constant of its build
+/// (`io/zenoh-links/zenoh-link-tcp/src/lib.rs` @ `static ref TCP_LINGER_TIMEOUT: i32 = 10;`).
+pub const LINK_CLOSE_LINGER_US: usize = generated::LINK_CLOSE_LINGER_US;
 
 /// How many bytes of a peer's cookie a session keeps on the `session-slot` profile
 /// (`crate::session_init_params::COOKIE_MAX`): each buffer that holds one is this long. The default
