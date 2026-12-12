@@ -3245,22 +3245,25 @@ where
                 // The registry's encoder is linked only where a host can hand one in
                 // (`adminspace-stats`): upstream's body without `stats` is the build-info
                 // block whatever the node holds, and the encoder is most of the leg's code.
-                #[cfg(feature = "adminspace-stats")]
-                let registry_doc = stats.map(|registry| {
-                    let mut doc = String::new();
-                    registry.encode_metrics(
-                        &mut doc,
-                        wz_session_core::stats_registry::MetricsQuery::from_parameters(param),
-                    );
-                    doc
-                });
-                #[cfg(not(feature = "adminspace-stats"))]
-                let registry_doc: Option<String> = None;
-                let doc = registry_doc.unwrap_or_else(|| {
+                let build_info = || {
                     let mut doc = metrics_text(zid_hex, whatami, version);
                     doc.push_str(metrics_eof());
                     doc
-                });
+                };
+                #[cfg(feature = "adminspace-stats")]
+                let doc = match stats {
+                    Some(registry) => {
+                        let mut doc = String::new();
+                        registry.encode_metrics(
+                            &mut doc,
+                            wz_session_core::stats_registry::MetricsQuery::from_parameters(param),
+                        );
+                        doc
+                    }
+                    None => build_info(),
+                };
+                #[cfg(not(feature = "adminspace-stats"))]
+                let doc = build_info();
                 // R2494 (open-debt item 677) — upstream's `descriptors` parameter.
                 // Upstream's own arm drops every `#` line and re-appends the
                 // terminator it dropped with them:
