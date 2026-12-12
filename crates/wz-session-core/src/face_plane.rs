@@ -52,12 +52,6 @@ const fn list_rows<T, const N: usize>(_: core::marker::PhantomData<heapless::Vec
     N
 }
 
-/// The sinks of the watchers a closed plane held ([`FacePlane::close`]), let go of as this
-/// drops, which its caller does with no lock of the plane held.
-pub struct ClosedWatchers {
-    _sinks: WatcherSinks,
-}
-
 /// The watchers, each under the id that stops it, in the order of their ids.
 struct Watchers {
     /// The id the last watcher was given, `0` before the first.
@@ -292,13 +286,12 @@ impl<K: LockFamily> FacePlane<K> {
     /// `std::mem::take(&mut state.transport_events_listeners)`) and zenoh-pico's clears them
     /// before its transport goes (`vendor/zenoh-pico/src/session/utils.c` @
     /// `_z_connectivity_transport_listener_intmap_clear(&zn->_connectivity_transport_event_listeners);`),
-    /// so no face the close ends is told. The sinks are handed back, to be let go of with no lock
-    /// held.
-    pub fn close(&self) -> ClosedWatchers {
-        ClosedWatchers {
-            _sinks: K::with(&self.watchers, |watchers| {
-                core::mem::take(&mut watchers.sinks)
-            }),
+    /// so no face the close ends is told. Each sink is taken out alone and let go of with no lock
+    /// of the plane held, so a sink whose end reaches back into the plane finds it free; the
+    /// caller holds none of its own (`Session::close`, before its session's lock).
+    pub fn close(&self) {
+        while let Some((_, sink)) = K::with(&self.watchers, |watchers| watchers.sinks.pop()) {
+            drop(sink);
         }
     }
 
@@ -936,31 +929,58 @@ mod tests {
         assert!(!plane.watched());
     }
 
-    /// The close stops every watcher and hands its sink back, so a face the close ends is told to
-    /// none and each sink is let go of where the caller drops what the close handed back.
-    /// CONTROL: both watchers stood and held their sinks. Turned red by a close that leaves a
-    /// watcher, or that lets go of the sinks itself.
+    /// The close stops every watcher and lets go of its sink with no lock of the plane held, so a
+    /// face the close ends is told to none and a sink whose end reaches back into the plane finds
+    /// it free. CONTROL: both watchers stood and held their sinks. Turned red by a close that
+    /// leaves a watcher or a sink held, and, by a test that never ends, by one that lets a sink go
+    /// under the plane's lock.
     #[test]
-    fn the_close_stops_every_watcher_and_hands_back_their_sinks() {
+    fn the_close_stops_every_watcher_and_lets_go_of_their_sinks_with_no_lock_held() {
+        /// What a sink's end reads of the plane: whether anything still watches it.
+        struct ReachesBack {
+            plane: *const FacePlane<StdLocks>,
+            read: Arc<Mutex<Vec<bool>>>,
+        }
+        // SAFETY: the plane outlives every sink of this test, each let go of in its close, on the
+        // test's own thread.
+        unsafe impl Send for ReachesBack {}
+        // SAFETY: as above; the pointer is only read.
+        unsafe impl Sync for ReachesBack {}
+        impl Drop for ReachesBack {
+            fn drop(&mut self) {
+                // SAFETY: the plane is alive while its close lets go of this sink.
+                let watched = unsafe { &*self.plane }.watched();
+                self.read.lock().unwrap().push(watched);
+            }
+        }
+
         let plane = plane::<StdLocks>();
         let told = Arc::default();
+        let read = Arc::default();
         plane.watch(counting(&told)).unwrap();
-        plane.watch(counting(&told)).unwrap();
+        let back = ReachesBack {
+            plane: &*plane,
+            read: Arc::clone(&read),
+        };
+        plane
+            .watch(shared_sink(move |_, _| {
+                let _held = &back;
+            }))
+            .unwrap();
         assert!(plane.watched(), "CONTROL: watched");
         assert_eq!(
             Arc::strong_count(&told),
-            3,
-            "CONTROL: each sink holds the count"
+            2,
+            "CONTROL: the counting sink holds the count"
         );
-        let closed = plane.close();
+        plane.close();
         assert!(!plane.watched());
+        assert_eq!(Arc::strong_count(&told), 1, "the close let go of the sinks");
         assert_eq!(
-            Arc::strong_count(&told),
-            3,
-            "the sinks are held by what the close handed back"
+            *read.lock().unwrap(),
+            [true],
+            "the last watcher's end read the plane, the first still watching, with no lock held"
         );
-        drop(closed);
-        assert_eq!(Arc::strong_count(&told), 1);
         plane.tell(FaceEventKind::Up, &numbered(1));
         assert_eq!(told.load(Ordering::Relaxed), 0, "no watcher is told");
     }

@@ -25693,6 +25693,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         let _ = self.stop_reader();
         self.closed.store(true, Ordering::Release);
+        // The watchers of the faces end first, so no face the close ends is told, as zenoh's and
+        // zenoh-pico's closes take their listeners of transports and links out before anything of
+        // the session goes (`FacePlane::close`); each sink is let go of here, with no lock held.
+        #[cfg(feature = "connectivity")]
+        self.faces.close();
         // Every face the pool's owners hold goes back before the links go, so no set waits on a
         // descriptor the close frees for another socket: a close the stop refused (from a callback
         // in a turn of this session) waits for the other owners' turns, and lets go of its own
@@ -25718,11 +25723,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A key the program keeps past the close copies and gives back its hold at its row, with
         // no reach of the session: the row's word is what tells it the session is gone.
         tables(&core.app).close_keyexpr_counts();
-        // The watchers of the faces end before the links do, so no face the close ends is told,
-        // as zenoh's and zenoh-pico's closes take their listeners of transports and links out
-        // first (`FacePlane::close`); their sinks are let go of with no lock held.
-        #[cfg(feature = "connectivity")]
-        let face_watchers = self.faces.close();
         core.end_links();
         // The rows of the session's own declarations, its tokens among them, and the callbacks
         // they hold, go after the lock is let go of, one row at a time (`Self::let_go_of_rows`).
@@ -25738,8 +25738,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "ticker")]
         let jobs = core.engine.tickers.take_all();
         drop(guard);
-        #[cfg(feature = "connectivity")]
-        drop(face_watchers);
         // The one link's session goes once no read steps it: here, or at the end of the read
         // whose callback closed the session (`direct`).
         self.let_go_link();
