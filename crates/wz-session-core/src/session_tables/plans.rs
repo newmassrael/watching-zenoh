@@ -12,7 +12,7 @@
 //! alone (whom it hears from, through which faces, what it is handed) is read off each row a plan
 //! names, so one plan answers every message on its key from any face. It is compiled when its key
 //! is bound, and kept as the rows move by the declaration that moves them
-//! ([`PlanTable::entity_written`], [`PlanTable::entity_gone`]): no message matches a row.
+//! ([`PlanTable::entity_written`]): no message matches a row.
 //!
 //! The keys planned are the keys a peer declared, each bound with its alias and let go with it,
 //! and the keys messages were seen on, kept in the rows left for them
@@ -219,6 +219,9 @@ impl<P: Storage> PlanTable<P> {
 
     /// Count a message delivered on a key no plan held: what the plans kept missed.
     pub(super) fn miss(&mut self) {
+        if !Self::KEEPS_SEEN {
+            return;
+        }
         self.seen.missed = self.seen.missed.saturating_add(1);
     }
 
@@ -267,25 +270,23 @@ impl<P: Storage> PlanTable<P> {
 
     /// Hold every plan to the row written at `place` of the one table of entities: a plan whose
     /// key the row's pattern `meets` names the place, and every other plan does not, whatever
-    /// the row at the place was before.
+    /// the row at the place was before; `None` where the row went, which no plan names. Out of
+    /// line, the pattern read through a reference: one body for every write and every going of a
+    /// row, whatever its kind.
+    #[inline(never)]
     pub(super) fn entity_written(
         &mut self,
         lend: PlansLend<P>,
         place: usize,
-        meets: impl Fn(&str) -> bool,
+        meets: Option<&dyn Fn(&str) -> bool>,
     ) {
         self.each_plan(lend, |plan| {
-            if meets(plan.key.as_str()) {
+            if meets.is_some_and(|meets| meets(plan.key.as_str())) {
                 plan.rows.insert(place);
             } else {
                 plan.rows.remove(place);
             }
         });
-    }
-
-    /// Take the place `place` of the one table of entities out of every plan: its row went.
-    pub(super) fn entity_gone(&mut self, lend: PlansLend<P>, place: usize) {
-        self.each_plan(lend, |plan| plan.rows.remove(place));
     }
 
     /// Forget what every plan read of the key gate: the gate was replaced.
@@ -298,12 +299,8 @@ impl<P: Storage> PlanTable<P> {
         let Some(plans) = <P::PlanPresence as Presence>::get_mut(&mut self.plans) else {
             return;
         };
-        let mut plans = plans.lend(lend);
-        let mut cursor = 0;
-        while let Some(handle) = plans.next_from(&mut cursor).map(|(handle, _)| handle) {
-            if let Some(plan) = plans.get_mut(handle) {
-                change(plan);
-            }
+        for (_, plan) in plans.lend(lend).iter_mut() {
+            change(plan);
         }
     }
 
@@ -332,21 +329,29 @@ impl<P: Storage> PlanTable<P> {
 
     /// The rows the table keeps plans of seen keys in.
     pub(super) const fn seen_rows(&self) -> usize {
-        self.seen.rows
+        if Self::KEEPS_SEEN {
+            self.seen.rows
+        } else {
+            0
+        }
     }
 
     /// Hold the aliases' plans to at most `rows` from here on, under the build's bound, and the
     /// seen keys' to theirs beside them.
     pub(super) fn limit_to(&mut self, rows: usize) {
         self.alias_rows = rows;
+        let seen = self.seen_rows();
         if let Some(plans) = <P::PlanPresence as Presence>::get_mut(&mut self.plans) {
-            plans.limit_to(rows.saturating_add(self.seen.rows));
+            plans.limit_to(rows.saturating_add(seen));
         }
     }
 
     /// Keep plans of seen keys in the rows a session stating `stated` (`MATCH_MEMO_SLOTS`) is
     /// given ([`seen_rows`]), letting go of every one kept so far.
     pub(super) fn limit_seen_to(&mut self, lend: PlansLend<P>, stated: usize) {
+        if !Self::KEEPS_SEEN {
+            return;
+        }
         if let Some(plans) = <P::PlanPresence as Presence>::get_mut(&mut self.plans) {
             let mut kept = plans.lend(lend);
             for handle in self.seen.kept.iter_mut().filter_map(Option::take) {
@@ -405,11 +410,14 @@ impl PlanTable<crate::bounded::OnUse> {
     /// keys' the build keeps beside them ([`SlotMap::count_to`]).
     pub(super) fn count_to(&mut self, rows: usize) {
         self.alias_rows = rows;
-        self.seen.rows = seen_rows::<crate::bounded::OnUse>(0);
+        if Self::KEEPS_SEEN {
+            self.seen.rows = seen_rows::<crate::bounded::OnUse>(0);
+        }
+        let seen = self.seen_rows();
         if let Some(plans) =
             <<crate::bounded::OnUse as Storage>::PlanPresence as Presence>::get_mut(&mut self.plans)
         {
-            plans.count_to(rows.saturating_add(self.seen.rows));
+            plans.count_to(rows.saturating_add(seen));
         }
     }
 }

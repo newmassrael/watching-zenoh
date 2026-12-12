@@ -4933,9 +4933,11 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
         // SAFETY: `row` is the row `write` placed in its slot just now, and nothing of the table
         // has moved since.
         let placed = unsafe { row.as_ref() };
-        plans.entity_written(plans_lend, written.handle.place(), |key| {
-            pattern_meets(placed, key, KeyFacts::of(key))
-        });
+        plans.entity_written(
+            plans_lend,
+            written.handle.place(),
+            Some(&|key: &str| pattern_meets(placed, key, KeyFacts::of(key))),
+        );
         if kind == ListenerKind::Samples {
             *epoch = epoch.wrapping_add(1);
             if <F::Published<Subscriber<F, P>> as RowsPublished<_>>::TOLD {
@@ -5055,7 +5057,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// a row after this, so a message on the key matches no row ([`Self::pin`]). `Ok(None)`, and
     /// nothing planned, on a policy that keeps no plan ([`Storage::PlanPresence`]);
     /// [`PlansExhausted`], counted ([`Self::unplanned_keys`]), where the plans' table has no row
-    /// or the session's keys no room for the key: the declaration is refused.
+    /// or the session's keys no room for the key: the declaration is refused. Out of line: one
+    /// body for every door an alias is bound through.
+    #[inline(never)]
     pub fn bind_plan(
         &mut self,
         owner: u32,
@@ -5078,7 +5082,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .forget_owner(plans, u32::try_from(at).unwrap_or(u32::MAX));
     }
 
-    /// Let the plan `plan` names go: its key was undeclared, or its face went.
+    /// Let the plan `plan` names go: its key was undeclared, or its face went. Out of line, as
+    /// [`Self::bind_plan`] is.
+    #[inline(never)]
     pub fn unbind_plan(&mut self, plan: PlanHandle) {
         let plans = self.plans_lend();
         self.plans.unbind(plans, plan);
@@ -5111,8 +5117,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// The messages, tokens and queries delivered on a key no plan held, each delivered by a plan
-    /// compiled for it, over the tables' life: on a policy that keeps no plan of a seen key, every
-    /// one named by no alias ([`plans::seen_rows`]).
+    /// compiled for it, over the tables' life. Counted where the tables keep plans of seen keys
+    /// alone: on a policy that keeps none every one named by no alias is compiled, and nothing of
+    /// the seen keys' plans, their count included, is built in ([`plans::seen_rows`]).
     pub fn plan_misses(&self) -> u32 {
         self.plans.missed().0
     }
@@ -5403,7 +5410,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
         self.declared_epoch = self.declared_epoch.wrapping_add(1);
         let plans = self.plans_lend();
-        self.plans.entity_gone(plans, handle.place());
+        self.plans.entity_written(plans, handle.place(), None);
         // A listener is counted on its filter's row.
         if let Some(row) = going
             .filter
@@ -8200,7 +8207,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// and whether a refusal is still to be counted, puts the key to the key gate, as a kept plan
     /// remembers it was answered; `None`, with the key gate refusing it, the refusal counted
     /// where `gate` says so. A plan compiled is kept only where `keep`: a delivery that may not
-    /// allocate keeps none, a seen key's being allocated on the growing policy.
+    /// allocate keeps none, a seen key's being allocated on the growing policy. Out of line: the
+    /// one body every pin, delivery and look-up again of a plan gone passes through.
+    #[inline(never)]
     fn plan_for(
         &mut self,
         key: &str,
@@ -8312,10 +8321,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// read without pinning a row: what a put asks of its own subscribers before its first leg,
     /// when the legs to its peers and the one to the session's own subscribers share what it sends.
     pub fn own_sample_reaches_any(&self, key: &str) -> bool {
-        let facts = KeyFacts::of(key);
         let own = FanReach::Samples { remote: false };
-        self.entity_rows()
-            .any(|(_, row)| own.hears(FaceLink::UNNAMED, row) && pattern_meets(row, key, facts))
+        let entities = self.subscribers.lend_ref(self.subscribers_lend());
+        self.compiled(key).places().any(|place| {
+            entities
+                .live_handle_at(place)
+                .is_some_and(|(_, row)| own.hears(FaceLink::UNNAMED, row))
+        })
     }
 
     /// Hold `rows`, the rows a plan names for a message on `key`, to the rows of the one table of
