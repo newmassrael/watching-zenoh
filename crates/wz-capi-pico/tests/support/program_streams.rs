@@ -40,6 +40,16 @@ struct End {
     link: zext_link_t,
 }
 
+/// What a transport's program was handed on one of its links, in the order it was handed
+/// ([`Streams::record_next`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Handed {
+    /// The bytes a send of the link carried to the other end.
+    Bytes(Vec<u8>),
+    /// The link's close.
+    Closed,
+}
+
 #[derive(Default)]
 struct Carried {
     /// The program's own reference to each transport, by index, at a place of its own.
@@ -52,9 +62,23 @@ struct Carried {
     accepted: u8,
     /// The transports [`Streams::cut`] cut off, whose dials no listener takes.
     cut_off: Vec<usize>,
+    /// Whether the transport the next open is carried by records what its program is handed.
+    record_next: bool,
+    /// The transport that records what its program is handed, by index.
+    recorded: Option<usize>,
+    /// What the recorded transport's program was handed, by link, in order.
+    handed: Vec<(zext_link_t, Handed)>,
 }
 
 impl Carried {
+    /// Note that the program of `end`'s transport was handed `what` on its link, where that
+    /// transport records.
+    fn note(&mut self, end: End, what: Handed) {
+        if self.recorded == Some(end.transport) {
+            self.handed.push((end.link, what));
+        }
+    }
+
     fn peer_of(&self, end: End) -> Option<End> {
         self.streams.iter().find_map(|[one, other]| {
             if *one == end {
@@ -107,7 +131,14 @@ impl Streams {
     /// # Safety
     /// `config` is an owned config.
     pub(crate) unsafe fn carry(self: &Arc<Self>, config: &mut z_owned_config_t) {
-        let index = self.carried().owned.len();
+        let index = {
+            let mut carried = self.carried();
+            let index = carried.owned.len();
+            if core::mem::take(&mut carried.record_next) {
+                carried.recorded = Some(index);
+            }
+            index
+        };
         let side = Box::new(Side {
             streams: Arc::downgrade(self),
             transport: index,
@@ -134,6 +165,19 @@ impl Streams {
                 Z_OK
             );
         }
+    }
+
+    /// Have the transport that carries the next session opened over these streams record what its
+    /// program is handed on each of its links, the bytes of each send and each close, in order
+    /// ([`Self::handed`]).
+    pub(crate) fn record_next(&self) {
+        self.carried().record_next = true;
+    }
+
+    /// What the program of the recorded transport ([`Self::record_next`]) was handed so far, by
+    /// link, in order.
+    pub(crate) fn handed(&self) -> Vec<(zext_link_t, Handed)> {
+        self.carried().handed.clone()
     }
 
     /// Open a session of `world` from `config` that listens on [`Self::LOCATOR`] over these
@@ -274,7 +318,10 @@ impl Streams {
             )
         };
         match taken {
-            Z_OK => ZEXT_LINK_OK,
+            Z_OK => {
+                self.carried().note(from, Handed::Bytes(bytes.to_vec()));
+                ZEXT_LINK_OK
+            }
             // Nothing was taken: the sender waits until the other end is read down (`drained`).
             ZEXT_ERR_LINK_FULL => ZEXT_LINK_WOULD_BLOCK,
             _ => ZEXT_LINK_CLOSED,
@@ -285,6 +332,7 @@ impl Streams {
     fn close_end(&self, end: End) {
         let peer = {
             let mut carried = self.carried();
+            carried.note(end, Handed::Closed);
             carried.listeners.retain(|(_, listener)| *listener != end);
             let peer = carried.peer_of(end);
             carried.streams.retain(|stream| !stream.contains(&end));

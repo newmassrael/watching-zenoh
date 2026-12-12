@@ -983,6 +983,21 @@ lease-expiry-close = [
     "wz-capi-coop?/lease-expiry-close",
     "wz-session-core/lease-expiry-close",
 ]
+# `close-tells-peers`: a session's close tells the peer of each of its links with a Close before it
+# lets the link go, as zenoh's close tells every link
+# (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `let msg: TransportMessage = Close {`).
+# Off, as in the zenoh-pico preset, the close writes nothing on its links and the peer reads their
+# end alone, as zenoh-pico's `_z_session_close` does. The rest of the session's wire stays
+# zenoh-pico's (`src/session.rs`, `pico_link_policy`); the Close's writer is the one a lease's
+# expiry uses, so the build links nothing more.
+close-tells-peers = []
+# `initial-final-every-peer-link`: every link the session meets a peer on, its first transport too,
+# is told the `DeclareFinal` of the initial interest once the session's declarations were told it,
+# as zenoh's peer tells every new face (`zenoh/src/net/routing/hat/peer/mod.rs` @
+# `let do_initial_interest =`). Off, as in the zenoh-pico preset, the first transport is told none
+# (`InitialFinal::BESIDE_THE_FIRST_TRANSPORT`). The engine's rule of the zenoh-c ABI, selected here
+# by value (`src/session.rs`, `INITIAL_FINAL`); a build without `peer` has no peer link to tell.
+initial-final-every-peer-link = []
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
 # (contract switch C33): an entry of the reserved encoding refused, a timestamp stack read, a zid
 # held to an id, an undeclaration's suffix to UTF-8, and the bytes a body's fields leave over
@@ -1658,6 +1673,8 @@ pinning-lock = [
     "accept-pending-close",
     "handshake-regions",
     "lease-expiry-close",
+    "close-tells-peers",
+    "initial-final-every-peer-link",
     "ext-body-rules",
     "scouting-ext-read-past",
     "outbound-key-canon",

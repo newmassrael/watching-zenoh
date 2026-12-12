@@ -12806,10 +12806,11 @@ trait Ending<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
 
     /// End every face's link, whatever it is doing: each writes what it holds before its stream
     /// ends, its close drained side by side with the others' on the session's clock and its
-    /// stack's waits, and an established peer is told with a Close where the session's dialect
-    /// says so ([`WireDialect::tells_peers_of_a_close`], kept in each link's queue from the
-    /// open). Each face's life is closed after, by the close of its row, once the session's lock
-    /// is let go of (`Session::close_row`).
+    /// stack's waits, and an established peer is told with a Close where the session's queue
+    /// says so (`TxQueueConf::tells_its_end`, built at the open in the session's dialect,
+    /// [`WireDialect::tells_peers_of_a_close`], or told by its ABI beyond it). Each face's life
+    /// is closed after, by the close of its row, once the session's lock is let go of
+    /// (`Session::close_row`).
     fn end_links(&mut self)
     where
         C: Clone;
@@ -13956,10 +13957,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             link_settings,
         } = input;
         // A link's end tells its peer with a Close where the session's dialect does: its builder
-        // built the queue in the dialect (`TxQueueConf::spoken_in`).
-        debug_assert_eq!(
-            config.tx_queue.tells_its_end,
-            config.wire_dialect.tells_peers_of_a_close(),
+        // built the queue in the dialect (`TxQueueConf::spoken_in`). An ABI may tell beyond its
+        // dialect, as the pico ABI's `close-tells-peers` does, so only a queue that tells nothing
+        // in a dialect that tells is refused.
+        debug_assert!(
+            config.tx_queue.tells_its_end || !config.wire_dialect.tells_peers_of_a_close(),
             "the session's queue is built in its wire dialect"
         );
         // What goes to the transport and the judge apart from the config the engine keeps.
