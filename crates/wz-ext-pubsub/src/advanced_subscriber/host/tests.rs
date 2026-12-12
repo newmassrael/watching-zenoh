@@ -5134,9 +5134,11 @@ mod link_gates {
             sink.expect("the faces are watched").tell(kind, &face);
         }
 
-        /// What get `get` was addressed to and where it was asked.
-        fn addressed(&self, get: usize) -> (Option<SessionZid>, Locality) {
-            self.gets.lock().unwrap()[get].addressed
+        /// What get `get` was addressed to, zero-padded as `peer_target::names_node` compares a
+        /// target with a link's node, and where it was asked.
+        fn addressed(&self, get: usize) -> (Option<[u8; 16]>, Locality) {
+            let (target, locality) = self.gets.lock().unwrap()[get].addressed;
+            (target.map(|zid| zid.to_padded()), locality)
         }
     }
 
@@ -5177,7 +5179,10 @@ mod link_gates {
         script.face(FaceEventKind::Up, node(0x0B), false);
         assert_eq!(script.get_count(), 2, "the link's history get");
         assert_eq!(script.gets.lock().unwrap()[1].keyexpr, "demo/data/@adv/**");
-        assert_eq!(script.addressed(1), (Some(node(0x0B)), Locality::Remote));
+        assert_eq!(
+            script.addressed(1),
+            (Some(node(0x0B).to_padded()), Locality::Remote)
+        );
 
         let mut live = script.callback(0);
         over(&mut live, &sample(5, 15), node(0x0B));
@@ -5214,7 +5219,7 @@ mod link_gates {
         let mut live = script.callback(0);
         over(&mut live, &sample(5, 15), node(0x0C));
         assert!(delivered.lock().unwrap().is_empty());
-        assert_eq!(script.addressed(1).0, Some(node(0x0C)));
+        assert_eq!(script.addressed(1).0, Some(node(0x0C).to_padded()));
         script.face(FaceEventKind::Up, node(0x0C), false);
         assert_eq!(
             script.get_count(),
