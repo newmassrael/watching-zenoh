@@ -97,9 +97,8 @@ pub enum Refusal {
     HandshakeClosed(CloseReason),
     /// The handshake ended with no close reason: its link was lost before the far end answered.
     HandshakeEnded,
-    /// The far end closed the link in its handshake, with the reason its Close carried, the wire's
-    /// byte, which may name no reason this end knows: a node that refuses the link.
-    HandshakeClosedByPeer(u8),
+    /// The far end closed the link in its handshake with its Close: a node that refuses the link.
+    HandshakeClosedByPeer,
     /// The handshake under way was given up at its deadline, the far end not having answered.
     HandshakeUnanswered,
     /// Nothing answered by the deadline.
@@ -229,12 +228,7 @@ impl core::fmt::Display for Refusal {
             Refusal::Link(why) => write!(f, "{why:?}"),
             Refusal::HandshakeClosed(reason) => write!(f, "the handshake ended: {reason:?}"),
             Refusal::HandshakeEnded => f.write_str("the handshake ended"),
-            Refusal::HandshakeClosedByPeer(wire) => {
-                match CloseReason::of_word(u64::from(wire) + 1) {
-                    Some(reason) => write!(f, "the peer closed the handshake: {reason:?}"),
-                    None => write!(f, "the peer closed the handshake: reason {wire}"),
-                }
-            }
+            Refusal::HandshakeClosedByPeer => f.write_str("the peer closed the handshake"),
             Refusal::HandshakeUnanswered => f.write_str("the handshake had no answer in time"),
             Refusal::NoAnswerInTime => f.write_str("no answer in time"),
             Refusal::NoNodeFound => f.write_str("no node answered the scouting in time"),
@@ -462,24 +456,9 @@ mod tests {
             EndpointRefusal::new(EndpointAt::Dial(0), Refusal::HandshakeUnanswered).to_string(),
             "endpoint 0 to dial: the handshake had no answer in time"
         );
-    }
-
-    /// A peer's Close in the handshake reads as the reason its byte names, and as the byte where
-    /// it names none this end knows. Turned red by a byte read off by one, or a byte no reason
-    /// names read as one.
-    #[test]
-    fn a_peers_close_in_the_handshake_reads_as_its_reason_or_its_byte() {
         assert_eq!(
-            Refusal::HandshakeClosedByPeer(CloseReason::Generic as u8).to_string(),
-            "the peer closed the handshake: Generic"
-        );
-        assert_eq!(
-            Refusal::HandshakeClosedByPeer(CloseReason::MaxSessions as u8).to_string(),
-            "the peer closed the handshake: MaxSessions"
-        );
-        assert_eq!(
-            Refusal::HandshakeClosedByPeer(0x42).to_string(),
-            "the peer closed the handshake: reason 66"
+            EndpointRefusal::new(EndpointAt::Dial(0), Refusal::HandshakeClosedByPeer).to_string(),
+            "endpoint 0 to dial: the peer closed the handshake"
         );
     }
 
@@ -496,7 +475,7 @@ mod tests {
             Refusal::Link(LinkOpenError::Refused),
             Refusal::Link(LinkOpenError::Unsupported),
             Refusal::HandshakeEnded,
-            Refusal::HandshakeClosedByPeer(0),
+            Refusal::HandshakeClosedByPeer,
             Refusal::HandshakeUnanswered,
             Refusal::NoAnswerInTime,
             Refusal::LinkLost,

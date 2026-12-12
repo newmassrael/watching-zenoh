@@ -2526,12 +2526,11 @@ impl<R: SessionRuntime> LinkState<R> {
     }
 }
 
-/// Where the word of a session's end cause (`SessionLinkActions::end_cause`) keeps the reason
-/// byte of the peer's Close it ended on, one more than the byte and `0` for none: above the cause's
-/// own bits (`LinkCause::to_bits`, its number and kind below bit 40) and below its mark (bit 63).
-const PEER_CLOSE_SHIFT: u32 = 40;
-/// The bits of the reason byte of a peer's Close in an end cause's word, one more than the byte.
-const PEER_CLOSE_MASK: u64 = 0x1ff;
+/// The bit of a session's end cause word (`SessionLinkActions::end_cause`) that marks the end as
+/// the peer's Close, apart from a link its peer let go of, which ends as the peer's too: above the
+/// cause's own bits (`LinkCause::to_bits`, its number and kind below bit 40) and below its mark
+/// (bit 63).
+const PEER_CLOSE_MARK: u64 = 1 << 40;
 
 /// R311il / R311y205 — the runtime-agnostic session action bundle one logical
 /// FSM instance drives. Consumers hold it as
@@ -10686,29 +10685,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Why the session's link ended ([`Self::note_end_cause`]); unstated while nothing was told.
     pub fn end_cause(&self) -> crate::link::LinkCause {
         let word = self.end_cause.load(Ordering::Acquire);
-        crate::link::LinkCause::from_bits(word & !(PEER_CLOSE_MASK << PEER_CLOSE_SHIFT))
+        crate::link::LinkCause::from_bits(word & !PEER_CLOSE_MARK)
             .unwrap_or(crate::link::LinkCause::UNSTATED)
     }
 
-    /// The session's link ends on the Close its peer sent, whose reason is the byte `reason`:
-    /// told as [`Self::note_end_cause`] tells the peer's ending the link, unless a cause was told
-    /// already, with the byte kept beside the cause ([`Self::peer_close`]).
-    pub fn note_peer_close(&self, reason: u8) {
+    /// The session's link ends on the Close its peer sent: told as [`Self::note_end_cause`] tells
+    /// the peer's ending the link, unless a cause was told already, and marked as a Close
+    /// ([`Self::peer_closed`]).
+    pub fn note_peer_close(&self) {
         let cause = crate::link::LinkCause::new(crate::link::LinkCauseKind::ClosedByPeer, 0);
-        let byte = (u64::from(reason) + 1) << PEER_CLOSE_SHIFT;
         let _ = self.end_cause.compare_exchange(
             0,
-            cause.to_bits() | byte,
+            cause.to_bits() | PEER_CLOSE_MARK,
             Ordering::AcqRel,
             Ordering::Acquire,
         );
     }
 
-    /// The reason byte of the peer's Close the session's link ended on
-    /// ([`Self::note_peer_close`]); `None` where it ended otherwise, or has not ended.
-    pub fn peer_close(&self) -> Option<u8> {
-        let word = (self.end_cause.load(Ordering::Acquire) >> PEER_CLOSE_SHIFT) & PEER_CLOSE_MASK;
-        word.checked_sub(1).and_then(|byte| u8::try_from(byte).ok())
+    /// Whether the session's link ended on its peer's Close ([`Self::note_peer_close`]), not on a
+    /// loss or anything else.
+    pub fn peer_closed(&self) -> bool {
+        self.end_cause.load(Ordering::Acquire) & PEER_CLOSE_MARK != 0
     }
 
     /// The session's transport is closed whole: by this side, by the peer's Close of the

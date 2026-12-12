@@ -5430,26 +5430,11 @@ unsafe fn undo_before(before: &mut Option<&mut dyn BeforeLinks>) {
 pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
     use wz_capi_coop::arena::ArenaRefused;
     use wz_capi_coop::OpenError;
-    use wz_session_core::transport_refusal::LinkOpenError;
     match refused {
         OpenError::EntropyUnavailable => crate::result::Z_ERR_GENERIC,
         // `z_open` judged the form before this (`crate::key_ids::admit_at_open`), and the engine
         // judges it again with the same rule.
         OpenError::KeyWireForm(_) => crate::result::Z_EINVAL,
-        // Two groups the config states on one port, or one group on two interfaces, over links
-        // that cannot tell their datagrams apart (host sockets that read no destination, a
-        // program's transport whose table states no datagram fact), refused at the later one's
-        // join, by a code of its own: the program can state the fact, or give each a port.
-        // Only a build that holds more than one group states them, so no other build reads the
-        // group's reason here.
-        #[cfg(feature = "multicast-beside-unicast")]
-        OpenError::Group(wz_capi_coop::EndpointRefusal {
-            why:
-                wz_capi_coop::Refusal::Link(
-                    wz_session_core::transport_refusal::LinkOpenError::GroupPortShared,
-                ),
-            ..
-        }) => crate::result::ZEXT_ERR_GROUP_DESTINATION_UNKNOWN,
         OpenError::Arena(ArenaRefused::Limit { .. }) | OpenError::SnResolution(_) => {
             crate::result::Z_ERR_CONFIG_INVALID_VALUE
         }
@@ -5488,64 +5473,60 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
             wz_session_core::diag_warn!("z_open: {why}");
             crate::result::ZEXT_ERR_NO_OWNED_ADDRESS
         }
-        // A link the memory had no room for, wherever the open met it, is pico's out of memory,
-        // as its open answers a link it cannot allocate
-        // (`vendor/zenoh-pico/src/transport/manager.c:71-73` @
-        // `return _Z_ERR_SYSTEM_OUT_OF_MEMORY;`); its open retries such an endpoint no more
-        // and answers with it over a later endpoint's refusal (`FaceUp::keep`).
-        OpenError::Unreachable(wz_capi_coop::EndpointRefusal {
-            why: wz_capi_coop::Refusal::Link(LinkOpenError::NoMemory),
-            ..
-        })
-        | OpenError::Listen(wz_capi_coop::EndpointRefusal {
-            why: wz_capi_coop::Refusal::Link(LinkOpenError::NoMemory),
-            ..
-        })
-        | OpenError::Group(wz_capi_coop::EndpointRefusal {
-            why: wz_capi_coop::Refusal::Link(LinkOpenError::NoMemory),
-            ..
-        }) => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        OpenError::Unreachable(at) | OpenError::Listen(at) | OpenError::Group(at) => {
+            endpoint_code(at.why)
+        }
+        _ => crate::result::Z_ERR_TRANSPORT_OPEN_FAILED,
+    }
+}
+
+/// What `z_open` answers for an endpoint the open came to no link on, by why: one table of the
+/// refusals pico's open answers apart, every other a failed transport, whichever endpoint it was
+/// (one to dial, to listen on, or a group to join), as pico's code names the error, not the
+/// locator.
+fn endpoint_code(why: wz_capi_coop::Refusal) -> ZResult {
+    use wz_capi_coop::Refusal;
+    use wz_session_core::transport_refusal::LinkOpenError;
+    match why {
+        // A link the memory had no room for is pico's out of memory, as its open answers a link
+        // it cannot allocate (`vendor/zenoh-pico/src/transport/manager.c:71-73` @
+        // `return _Z_ERR_SYSTEM_OUT_OF_MEMORY;`); its open tries no endpoint after it
+        // (`LinkInput::DialFailed`).
+        Refusal::Link(LinkOpenError::NoMemory) => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        // Two groups the config states on one port, or one group on two interfaces, over links
+        // that cannot tell their datagrams apart (host sockets that read no destination, a
+        // program's transport whose table states no datagram fact), refused at the later one's
+        // join, by a code of its own: the program can state the fact, or give each a port.
+        // Only a build that holds more than one group states them.
+        #[cfg(feature = "multicast-beside-unicast")]
+        Refusal::Link(LinkOpenError::GroupPortShared) => {
+            crate::result::ZEXT_ERR_GROUP_DESTINATION_UNKNOWN
+        }
         // The far end closed the link in its handshake: pico's open reads the Close where it
         // waits for the answer (`vendor/zenoh-pico/src/transport/unicast/transport.c:117` @
         // `_Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);`).
-        OpenError::Unreachable(wz_capi_coop::EndpointRefusal {
-            why: wz_capi_coop::Refusal::HandshakeClosedByPeer(_),
-            ..
-        }) => crate::result::Z_ERR_MESSAGE_UNEXPECTED,
+        Refusal::HandshakeClosedByPeer => crate::result::Z_ERR_MESSAGE_UNEXPECTED,
         // The link was lost before the far end answered: pico's read of the answer finds the link
         // gone (`vendor/zenoh-pico/src/transport/common/rx.c:59` @
         // `return _Z_ERR_TRANSPORT_RX_FAILED;`).
-        OpenError::Unreachable(wz_capi_coop::EndpointRefusal {
-            why: wz_capi_coop::Refusal::HandshakeEnded,
-            ..
-        }) => crate::result::Z_ERR_TRANSPORT_RX_FAILED,
+        Refusal::HandshakeEnded => crate::result::Z_ERR_TRANSPORT_RX_FAILED,
         // The far end held the link and did not answer by the open's deadline: pico's read of the
         // answer runs out of its time (`vendor/zenoh-pico/src/transport/common/rx.c:96` @
         // `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`). A dial nothing answered in time stays
         // a failed open, as pico's open answers a link it could not open.
-        OpenError::Unreachable(wz_capi_coop::EndpointRefusal {
-            why: wz_capi_coop::Refusal::HandshakeUnanswered,
-            ..
-        }) => crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
+        Refusal::HandshakeUnanswered => crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
         // A lookup that found no node in its window, as pico's open that scouted nobody
         // (`vendor/zenoh-pico/src/net/session.c` @ `ret = _Z_ERR_SCOUT_NO_RESULTS;`).
         #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-        OpenError::Unreachable(wz_capi_coop::EndpointRefusal {
-            why: wz_capi_coop::Refusal::NoNodeFound,
-            ..
-        }) => crate::result::Z_ERR_SCOUT_NO_RESULTS,
+        Refusal::NoNodeFound => crate::result::Z_ERR_SCOUT_NO_RESULTS,
         // A node the lookup found whose locators name no link this build carries: the endpoints a
         // config states are judged before the open (`crate::endpoint::checked_endpoint`), so only
         // a found one reaches the walk so, and pico's open answers it as it answers a stated one
         // (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`).
         #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-        OpenError::Unreachable(wz_capi_coop::EndpointRefusal {
-            why:
-                wz_capi_coop::Refusal::Locator(
-                    wz_session_core::transport_refusal::DialRefused::Unsupported,
-                ),
-            ..
-        }) => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+        Refusal::Locator(wz_session_core::transport_refusal::DialRefused::Unsupported) => {
+            crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
+        }
         _ => crate::result::Z_ERR_TRANSPORT_OPEN_FAILED,
     }
 }
@@ -5665,13 +5646,8 @@ mod coop_open_refusal_tests {
             }))
         };
         assert_eq!(
-            first(Refusal::HandshakeClosedByPeer(0)),
+            first(Refusal::HandshakeClosedByPeer),
             crate::result::Z_ERR_MESSAGE_UNEXPECTED
-        );
-        assert_eq!(
-            first(Refusal::HandshakeClosedByPeer(0x42)),
-            crate::result::Z_ERR_MESSAGE_UNEXPECTED,
-            "a reason byte this end names no reason for"
         );
         assert_eq!(
             first(Refusal::HandshakeEnded),

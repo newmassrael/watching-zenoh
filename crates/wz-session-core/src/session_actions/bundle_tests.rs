@@ -8865,20 +8865,20 @@ mod unicast_transport {
         }
     }
 
-    /// A peer's Close ends the link with its reason byte kept beside the cause, a byte no reason
-    /// names as well: the cause reads as the peer's ending the link, the byte apart from it, and a
-    /// cause told before the Close keeps its place. Turned red by a Close whose byte is not kept
-    /// (`note_peer_close` in `decide_admitted`), a cause that reads the byte into itself, or a
-    /// Close told over an earlier cause.
+    /// A peer's Close, whatever its reason byte, ends the link marked as a Close: the cause reads
+    /// as the peer's ending the link, the mark apart from it, and a cause told before the Close
+    /// keeps its place. Turned red by a Close that is not marked (`note_peer_close` in
+    /// `decide_admitted`), a cause that reads the mark into itself, or a Close told over an
+    /// earlier cause.
     #[cfg(all(feature = "alloc", feature = "codec-close", feature = "rx-in-place"))]
     #[test]
-    fn a_peers_close_is_kept_as_why_its_link_ended_with_its_reason_byte() {
+    fn a_peers_close_is_kept_as_why_its_link_ended() {
         use crate::link::{LinkCause, LinkCauseKind};
 
         for reason in [crate::close_reason::CloseReason::MaxSessions as u8, 0x42] {
             let (actions, _link) = bundle();
             let mut engine = engine(&actions);
-            assert_eq!(actions.peer_close(), None, "CONTROL: none told");
+            assert!(!actions.peer_closed(), "CONTROL: none told");
             let close = [wz_codecs::wire_const::T_MID_CLOSE, reason];
             let mut reader = crate::drive::DatagramReader::new();
             let _ = crate::drive::dispatch_datagram(
@@ -8889,7 +8889,7 @@ mod unicast_transport {
                 0,
                 &mut |_: IterationEvent<'_, '_>| {},
             );
-            assert_eq!(actions.peer_close(), Some(reason));
+            assert!(actions.peer_closed(), "{reason}");
             assert_eq!(
                 actions.end_cause(),
                 LinkCause::new(LinkCauseKind::ClosedByPeer, 0)
@@ -8897,8 +8897,8 @@ mod unicast_transport {
         }
         let (actions, _link) = bundle();
         actions.note_end_cause(LinkCause::new(LinkCauseKind::Timeout, 0));
-        actions.note_peer_close(0);
-        assert_eq!(actions.peer_close(), None, "the first cause is kept");
+        actions.note_peer_close();
+        assert!(!actions.peer_closed(), "the first cause is kept");
         assert_eq!(
             actions.end_cause(),
             LinkCause::new(LinkCauseKind::Timeout, 0)

@@ -18,7 +18,7 @@
 //! | `Dialing` | `DialMade` | begin the handshake, given up at the dial's deadline (`open_timeout_ms` from now for a dial answered at once) |
 //! | `Dialing` | `HandshakeBegun` | `Handshaking` |
 //! | `Dialing` | `DialRefused`, `HandshakeRefused(Endpoint)`, or the deadline | dial the next endpoint; none left: back off or end |
-//! | `Dialing` | `DialFailed` | as `DialRefused`, the endpoint dialled no more until the link is first up; none left to dial: end, the retry not waited out |
+//! | `Dialing` | `DialFailed` | no endpoint is dialled further and the open's retry is over: end, or, once the link was up, dial again |
 //! | `Dialing` | `HandshakeRefused(Task)` | no endpoint is dialled further: back off or end |
 //! | `Dialing` | `HandshakeRefused(Fatal)` | the session ends |
 //! | `Handshaking` | `Established` | `Up` |
@@ -328,6 +328,11 @@ impl RetryPace {
         Some(wait_us)
     }
 
+    /// End the tries: no wait follows ([`Self::next_wait_us`]).
+    pub fn end(&mut self) {
+        self.until_us = 0;
+    }
+
     /// What is left of the bound at `now_us`, as a retry counted from then: what a link the
     /// session adds once another's walk opened is given, as zenoh-pico gives the peers it adds
     /// what its first walk left (`vendor/zenoh-pico/src/net/session.c` @
@@ -416,12 +421,12 @@ pub enum LinkInput {
     DialMade,
     /// The dial was refused.
     DialRefused,
-    /// The dial was refused for a reason no retry answers ([`Refusal::retries`]): before the
-    /// link was first up, its endpoint is dialled no more, as zenoh-pico's open tries a locator
-    /// it marked failed no more (`vendor/zenoh-pico/src/net/session.c:212` @
-    /// `if (peer->_state != _Z_PENDING_PEER_STATE_PENDING) {`), and once no endpoint is left
-    /// to dial, the open ends without waiting out its retry (`:248` @
-    /// `if (!_z_pending_peers_has_pending(pending_peers)) {`).
+    /// The dial was refused for a reason no retry answers ([`Refusal::retries`]): the open
+    /// dials no endpoint further and waits out no retry, as zenoh-pico's open tries no locator
+    /// again whose open ran out of memory and answers with that error
+    /// (`vendor/zenoh-pico/src/net/session.c:237-238` @ `last_non_retryable_ret = ret;`). The
+    /// memory that held no link for one endpoint holds none for the next, so the endpoints after
+    /// it are not tried, where zenoh-pico's open tries each once more.
     DialFailed,
     /// The handshake the link asked for is under way.
     HandshakeBegun,
@@ -710,39 +715,12 @@ struct LinkData {
         feature = "session-unicast-accept"
     ))]
     held_after_departure: bool,
-    /// The endpoints, a bit by row, the open dials no more ([`LinkInput::DialFailed`]), until
-    /// the link is first up. A row from the 32nd on has no bit: it is dialled again as one
-    /// refused for any other reason is.
-    failed: u32,
 }
 
 impl LinkData {
     /// Whether the session dials its endpoints again once they all failed.
     fn redials(&self) -> bool {
         self.has_been_up && self.times.redial_us.is_some()
-    }
-
-    /// The first endpoint from `row` up to `end` the open still dials ([`Self::failed`]).
-    fn live_row(&self, row: usize, end: usize) -> Option<usize> {
-        (row..end).find(|&row| {
-            u32::try_from(row)
-                .ok()
-                .and_then(|bit| 1u32.checked_shl(bit))
-                .is_none_or(|bit| self.failed & bit == 0)
-        })
-    }
-
-    /// Have the open dial the endpoint dialled now no more, where the link was never up.
-    fn fail_row(&mut self) {
-        if self.has_been_up {
-            return;
-        }
-        if let Some(bit) = u32::try_from(self.row)
-            .ok()
-            .and_then(|bit| 1u32.checked_shl(bit))
-        {
-            self.failed |= bit;
-        }
     }
 
     /// When a deadline set at `now_us` passes.
@@ -853,7 +831,6 @@ impl UnicastLink {
                     feature = "session-unicast-accept"
                 ))]
                 held_after_departure: false,
-                failed: 0,
             });
             let engine = &mut *addr_of_mut!((*at).engine)
                 .cast::<MaybeUninit<UnicastLinkMachine<LinkBinding>>>();
@@ -1134,9 +1111,6 @@ impl UnicastLink {
                 UnicastLinkState::Handshaking => match input {
                     LinkInput::Established => {
                         self.data.has_been_up = true;
-                        // A session that dials again after an outage dials each endpoint anew,
-                        // as zenoh-pico's reopen lists every locator pending again.
-                        self.data.failed = 0;
                         // An outage's waits grow from the first again once a link is up.
                         #[cfg(feature = "retry-schedule")]
                         {
@@ -1170,12 +1144,12 @@ impl UnicastLink {
                     _ => None,
                 },
                 UnicastLinkState::Backoff if now_us >= self.data.until_us => {
-                    self.dial_first_left();
+                    self.dial_row(self.data.role.first_row());
                     Some(UnicastLinkEvent::BackoffOver)
                 }
                 UnicastLinkState::Held => match input {
                     LinkInput::NodeFree => {
-                        self.dial_first_left();
+                        self.dial_row(0);
                         Some(UnicastLinkEvent::HeldOver)
                     }
                     // Dialled from the first endpoint at once, a node that cuts each handshake
@@ -1240,7 +1214,10 @@ impl UnicastLink {
                 Some(self.walk_on(now_us, &FROM_DIALING))
             }
             LinkInput::DialFailed if stage != DialStage::Made => {
-                self.data.fail_row();
+                // The walk on goes past the last endpoint, through the one body of the walk the
+                // other arms share, and finds no retry left to wait.
+                self.data.pace.end();
+                self.data.row = self.data.endpoints;
                 Some(self.walk_on(now_us, &FROM_DIALING))
             }
             LinkInput::HandshakeRefused(why) if stage == DialStage::Made => Some(match why {
@@ -1277,15 +1254,12 @@ impl UnicastLink {
         if role == LinkRole::Taken {
             return from.gone;
         }
-        let end = self.walk_end();
-        if let Some(row) = self.data.live_row(row, end) {
+        if row < self.walk_end() {
             self.dial_row(row);
             return from.next;
         }
         if !self.data.has_been_up {
-            // An open none of whose endpoints is left to dial waits for no retry.
-            let left = self.data.live_row(role.first_row(), end).is_some();
-            if let Some(wait_us) = self.data.pace.next_wait_us(now_us).filter(|_| left) {
+            if let Some(wait_us) = self.data.pace.next_wait_us(now_us) {
                 self.data.until_us = now_us.saturating_add(wait_us);
                 return from.exhausted;
             }
@@ -1390,13 +1364,6 @@ impl UnicastLink {
             }
             _ => UnicastLinkEvent::LinkGone,
         }
-    }
-
-    /// Ready the dial of the face's first endpoint the open still dials, or of its first where
-    /// none is left, which a wait the walk began never meets: it waits only while one is.
-    fn dial_first_left(&mut self) {
-        let first = self.data.role.first_row();
-        self.dial_row(self.data.live_row(first, self.walk_end()).unwrap_or(first));
     }
 
     /// Ready the dial of `row`, which the event raised next asks for.
@@ -1731,9 +1698,6 @@ impl<P: FaceLives> SessionState<P> {
                 io.bring_up(self, at, now_us);
                 if let Some(up) = P::up_mut(&mut self.faces, at) {
                     up.brought_up = true;
-                    // A refusal no retry answered before the link came up must not stay over
-                    // what ends the session after it (`FaceUp::keep`).
-                    up.refusal = None;
                 }
             }
             if effects.ends_session() {
@@ -2642,27 +2606,6 @@ mod state_look_tests {
             Some(LinkPhase::Dialing { row: 0 }),
             "the made dial was told to no life"
         );
-    }
-
-    /// A refusal no retry answers, kept before the link came up, is let go of as the link comes
-    /// up, so it does not stay over what ends the session after (`FaceUp::keep`). Turned red by
-    /// a look that brings the link up and leaves the refusal kept.
-    #[test]
-    fn a_link_brought_up_lets_go_of_the_refusal_kept_before_it() {
-        let mut state = state(1, 2);
-        let mut io = Recording::<false>::default();
-        assert_eq!(
-            io.give(&mut state, LinkInput::Open),
-            Ok(Some(10 + 1000 * MS))
-        );
-        let no_memory = Refusal::Link(crate::transport_refusal::LinkOpenError::NoMemory);
-        let up = Parts::up_mut(&mut state.faces, 0).expect("the face holds a place");
-        up.keep(EndpointAt::Dial(1), no_memory);
-        assert!(up.refusal.is_some(), "CONTROL: kept");
-        assert_eq!(io.give(&mut state, LinkInput::Established), Ok(None));
-        let up = Parts::up_mut(&mut state.faces, 0).expect("the face holds a place");
-        assert!(up.brought_up);
-        assert_eq!(up.refusal, None);
     }
 }
 
@@ -4313,16 +4256,15 @@ mod tests {
         );
     }
 
-    /// Before the link was first up, an endpoint whose dial was refused for a reason no retry
-    /// answers is dialled no more while the open retries the others, and once none is left the
-    /// open ends without waiting out its retry, as zenoh-pico's open skips a locator it marked
-    /// failed (`vendor/zenoh-pico/src/net/session.c:212` @
-    /// `if (peer->_state != _Z_PENDING_PEER_STATE_PENDING) {`) and ends once none is pending
-    /// (`:248` @ `if (!_z_pending_peers_has_pending(pending_peers)) {`). The CONTROL refuses
-    /// the same dials for a reason a retry answers. Turned red by a failed row dialled again, or a
-    /// wait of the retry with no row left.
+    /// A dial refused for a reason no retry answers ends the open at once: no endpoint after it is
+    /// dialled and the open's retry is not waited out, however long it would last, as zenoh-pico's
+    /// open answers with an error no retry answers
+    /// (`vendor/zenoh-pico/src/transport/manager.c:261-272` @
+    /// `bool _z_transport_open_error_is_retryable(z_result_t ret) {`). The CONTROL refuses the
+    /// same dial for a reason a retry answers, and the next endpoint is dialled. Turned red by the
+    /// next endpoint dialled, or a wait of the retry, after the failed dial.
     #[test]
-    fn an_endpoint_refused_for_a_reason_no_retry_answers_is_dialled_no_more_in_the_open() {
+    fn a_dial_refused_for_a_reason_no_retry_answers_ends_the_open() {
         let times = LinkTimes {
             open_retry: OpenRetry::Endless,
             ..TIMES
@@ -4330,56 +4272,41 @@ mod tests {
         let mut slot = MaybeUninit::uninit();
         let link = made(&mut slot, times, 2);
         assert_eq!(link.input(LinkInput::Open, 0).dial(), Some(0));
-        assert_eq!(link.input(LinkInput::DialFailed, 1).dial(), Some(1));
-        let walked = link.input(LinkInput::DialRefused, 2);
-        assert!(walked.backs_off(), "row 1 is still dialled");
-        let until = 2 + u64::from(RetryPace::FIRST_MS) * MS;
-        assert_eq!(link.phase(), LinkPhase::Backoff { until_us: until });
-        assert_eq!(
-            link.input(LinkInput::Tick, until).dial(),
-            Some(1),
-            "row 0 not"
-        );
-        let last = link.input(LinkInput::DialFailed, until + 1);
-        assert!(last.ends_session() && !last.backs_off());
+        let failed = link.input(LinkInput::DialFailed, 1);
+        assert!(failed.ends_session() && !failed.backs_off());
+        assert_eq!(failed.dial(), None);
         assert_eq!(link.phase(), LinkPhase::Closed);
 
         let mut slot = MaybeUninit::uninit();
         let control = made(&mut slot, times, 2);
         control.input(LinkInput::Open, 0);
-        assert_eq!(control.input(LinkInput::DialRefused, 1).dial(), Some(1));
-        assert!(control.input(LinkInput::DialRefused, 2).backs_off());
         assert_eq!(
-            control.input(LinkInput::Tick, until).dial(),
-            Some(0),
+            control.input(LinkInput::DialRefused, 1).dial(),
+            Some(1),
             "CONTROL"
         );
-        assert_eq!(
-            control.input(LinkInput::DialRefused, until + 1).dial(),
-            Some(1)
-        );
+        assert!(control.input(LinkInput::DialRefused, 2).backs_off());
     }
 
-    /// The endpoints the open dials no more are dialled again once the link was up: a session
-    /// that dials again after an outage dials each anew, and a refusal no retry answers there
-    /// marks none. Turned red by the marks kept past the link coming up, or made after it.
+    /// Once the link was up, a dial refused for a reason no retry answers ends the round, and the
+    /// session dials again from the first endpoint after its wait, as it does after any round
+    /// that failed: the open's retry it ended was the open's alone. Turned red by a session
+    /// ended, or a round that goes on to the next endpoint, after the link was up.
     #[test]
-    fn a_link_that_was_up_dials_every_endpoint_again() {
+    fn a_failed_dial_after_the_link_was_up_waits_and_dials_again() {
         let mut slot = MaybeUninit::uninit();
         let link = made(&mut slot, TIMES, 2);
         assert_eq!(link.input(LinkInput::Open, 0).dial(), Some(0));
-        assert_eq!(link.input(LinkInput::DialFailed, 1).dial(), Some(1));
-        assert!(link.input(LinkInput::DialMade, 2).begin_handshake());
-        link.input(LinkInput::HandshakeBegun, 2);
-        assert!(link.input(LinkInput::Established, 3).bring_up());
+        assert!(link.input(LinkInput::DialMade, 1).begin_handshake());
+        link.input(LinkInput::HandshakeBegun, 1);
+        assert!(link.input(LinkInput::Established, 2).bring_up());
         let lost = link.input(LinkInput::Ended, 10);
         assert_eq!(redial_of(link, lost, 10).dial(), Some(0));
-        assert_eq!(link.input(LinkInput::DialFailed, 11).dial(), Some(1));
-        assert!(link.input(LinkInput::DialRefused, 12).backs_off());
-        let until = 12 + 5000 * MS;
+        let failed = link.input(LinkInput::DialFailed, 11);
+        assert!(failed.backs_off() && !failed.ends_session());
+        let until = 11 + 5000 * MS;
         assert_eq!(link.phase(), LinkPhase::Backoff { until_us: until });
         assert_eq!(link.input(LinkInput::Tick, until).dial(), Some(0));
-        assert_eq!(link.input(LinkInput::DialFailed, until + 1).dial(), Some(1));
     }
 
     /// A dial refused for a link the memory had no room for reports what no retry answers, and

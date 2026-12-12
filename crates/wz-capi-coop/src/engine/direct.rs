@@ -4541,7 +4541,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             link,
             actions.handshake_completed(),
             actions.close_reason_word(),
-            actions.peer_close(),
+            actions.peer_closed(),
         )
         .after_step(took);
         // Input kept for a chain buffer is not read at once, and the face is stepped each pass

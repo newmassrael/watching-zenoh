@@ -134,11 +134,10 @@ pub trait FaceSession {
     /// (`SessionLinkActions::close_reason`): a Close its peer sent stages none.
     fn close_reason(&self) -> Option<CloseReason>;
 
-    /// The reason byte of the Close its peer sent that ended the link
-    /// (`SessionLinkActions::peer_close`). The provided form tells none, as
-    /// [`Self::end_cause`] tells nothing.
-    fn peer_close(&self) -> Option<u8> {
-        None
+    /// Whether the link ended on the Close its peer sent (`SessionLinkActions::peer_closed`).
+    /// The provided form says not, as [`Self::end_cause`] tells nothing.
+    fn peer_closed(&self) -> bool {
+        false
     }
 
     /// Why the link's session ended, once it was told why (`SessionLinkActions::end_cause`). The
@@ -1095,9 +1094,8 @@ pub struct ReadFacts {
     /// of it (`CloseReason::word_of`), zero for none: carried on as the word, and read as a reason
     /// only where it is read ([`Self::close_reason`]).
     pub close_word: u64,
-    /// The reason byte of the Close the link's peer sent that ended it
-    /// ([`FaceSession::peer_close`]), `None` for none.
-    pub peer_close: Option<u8>,
+    /// Whether the link ended on the Close its peer sent ([`FaceSession::peer_closed`]).
+    pub peer_closed: bool,
 }
 
 /// The bit of a read's word that is its link's establishment ([`ReadFacts::established`]).
@@ -1115,21 +1113,18 @@ const READ_STOPPED: u32 = 1 << 4;
 const READ_CLOSE_SHIFT: u32 = 8;
 /// The byte of a read's word its link's Close is held in.
 const READ_CLOSE_MASK: u64 = 0xff;
-/// The bit of a read's word that is a Close its link's peer sent ([`ReadFacts::peer_close`]).
+/// The bit of a read's word that is a Close its link's peer sent ([`ReadFacts::peer_closed`]).
 const READ_PEER_CLOSED: u32 = 1 << 5;
-/// Where a read's word holds the reason byte of the Close its link's peer sent.
-const READ_PEER_CLOSE_SHIFT: u32 = 16;
 
 impl ReadFacts {
     /// What the read tells of `link`, the link it steps, read as the type its pump reads it as,
     /// whose session is `established`, staged the Close its word `close_word` names
-    /// (`CloseReason::word_of`), and ended on the Close its peer sent with the reason byte
-    /// `peer_close`, where it did.
+    /// (`CloseReason::word_of`), and ended on the Close its peer sent where `peer_closed`.
     pub fn of_link<L: ?Sized + SessionDatagramLink>(
         link: &L,
         established: bool,
         close_word: u64,
-        peer_close: Option<u8>,
+        peer_closed: bool,
     ) -> Self {
         Self {
             established,
@@ -1138,7 +1133,7 @@ impl ReadFacts {
             waits_for_room: false,
             reads_stopped: false,
             close_word,
-            peer_close,
+            peer_closed,
         }
     }
 
@@ -1179,8 +1174,8 @@ impl ReadFacts {
         }
         // The session's words of its reasons fit the byte; one that did not would read as none.
         word |= u32::try_from(self.close_word & READ_CLOSE_MASK).unwrap_or(0) << READ_CLOSE_SHIFT;
-        if let Some(reason) = self.peer_close {
-            word |= READ_PEER_CLOSED | (u32::from(reason) << READ_PEER_CLOSE_SHIFT);
+        if self.peer_closed {
+            word |= READ_PEER_CLOSED;
         }
         word
     }
@@ -1194,8 +1189,7 @@ impl ReadFacts {
             waits_for_room: word & READ_WAITS_FOR_ROOM != 0,
             reads_stopped: word & READ_STOPPED != 0,
             close_word: u64::from(word >> READ_CLOSE_SHIFT) & READ_CLOSE_MASK,
-            peer_close: (word & READ_PEER_CLOSED != 0)
-                .then_some((word >> READ_PEER_CLOSE_SHIFT) as u8),
+            peer_closed: word & READ_PEER_CLOSED != 0,
         }
     }
 }
@@ -1800,8 +1794,8 @@ impl<R: SiteRow> FaceSession for SiteWire<'_, R> {
         self.facts().close_reason()
     }
 
-    fn peer_close(&self) -> Option<u8> {
-        self.facts().peer_close
+    fn peer_closed(&self) -> bool {
+        self.facts().peer_closed
     }
 
     // What a wait found is not told: a link whose parts lie in a place is stepped by the face's
@@ -2480,8 +2474,8 @@ pub struct FaceRead {
 pub enum HandshakeEnd {
     /// This end closed the link, with this reason.
     Closed(CloseReason),
-    /// The far end closed the link with its Close, whose reason is this byte of the wire.
-    ClosedByPeer(u8),
+    /// The far end closed the link with its Close.
+    ClosedByPeer,
     /// The link's task ended, neither end having closed it: a link lost.
     Ended,
     /// The handshake was still under way when it was given up.
@@ -4455,11 +4449,11 @@ impl<
     /// its peer sent, its task's end, or its deadline. A face that holds no link ended with it.
     pub fn handshake_end<P: FacePlaces<F, N>>(&self, faces: &P, at: usize) -> HandshakeEnd {
         match faces.face(at).and_then(|face| face.link().wire()) {
-            Some(wire) => match (wire.close_reason(), wire.peer_close(), wire.finished()) {
+            Some(wire) => match (wire.close_reason(), wire.peer_closed(), wire.finished()) {
                 (Some(reason), _, _) => HandshakeEnd::Closed(reason),
-                (None, Some(reason), _) => HandshakeEnd::ClosedByPeer(reason),
-                (None, None, true) => HandshakeEnd::Ended,
-                (None, None, false) => HandshakeEnd::NoAnswerInTime,
+                (None, true, _) => HandshakeEnd::ClosedByPeer,
+                (None, false, true) => HandshakeEnd::Ended,
+                (None, false, false) => HandshakeEnd::NoAnswerInTime,
             },
             None => HandshakeEnd::Ended,
         }
@@ -4714,7 +4708,7 @@ mod tests {
         told: Rc<Cell<u32>>,
         closed: Option<CloseReason>,
         /// The reason byte of the Close its peer sent, where it sent one.
-        peer_closed: Option<u8>,
+        peer_closed: bool,
         #[cfg(any(feature = "listen", feature = "group"))]
         seen: Rc<Cell<Option<bool>>>,
         /// How many transport messages the link's receive path has counted.
@@ -4758,7 +4752,7 @@ mod tests {
             self.closed
         }
 
-        fn peer_close(&self) -> Option<u8> {
+        fn peer_closed(&self) -> bool {
             self.peer_closed
         }
 
@@ -5240,8 +5234,8 @@ mod tests {
             self.session.close_reason()
         }
 
-        fn peer_close(&self) -> Option<u8> {
-            self.session.peer_close()
+        fn peer_closed(&self) -> bool {
+            self.session.peer_closed()
         }
 
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -5370,8 +5364,8 @@ mod tests {
             (**self).close_reason()
         }
 
-        fn peer_close(&self) -> Option<u8> {
-            (**self).peer_close()
+        fn peer_closed(&self) -> bool {
+            (**self).peer_closed()
         }
 
         fn end_cause(&self) -> wz_session_core::link::LinkCause {
@@ -6143,7 +6137,7 @@ mod tests {
             ended: Rc::new(Cell::new(0)),
             told: Rc::new(Cell::new(0)),
             closed: None,
-            peer_closed: None,
+            peer_closed: false,
             #[cfg(any(feature = "listen", feature = "group"))]
             seen: Rc::new(Cell::new(None)),
             #[cfg(feature = "resource-snapshot")]
@@ -8404,17 +8398,13 @@ mod tests {
             waits_for_room: false,
             reads_stopped: false,
             close_word: CloseReason::word_of(Some(CloseReason::Expired)),
-            peer_close: Some(0x42),
+            peer_closed: true,
         });
         site.facts().tell_node(&node, false);
         assert!(at.holds_input(), "the input the read told");
         assert!(at.established(), "the establishment the read told");
         assert_eq!(at.close_reason(), Some(CloseReason::Expired));
-        assert_eq!(
-            at.peer_close(),
-            Some(0x42),
-            "the peer's Close the read told"
-        );
+        assert!(at.peer_closed(), "the peer's Close the read told");
         assert!(at.node() == Some(node), "the node the read told");
         assert!(site.lend(|_| ()).is_some());
         assert_eq!(
@@ -8565,7 +8555,7 @@ mod tests {
             let reason = CloseReason::of_word(close_word);
             assert_eq!(reason.is_some(), close_word != 0, "word {close_word}");
             for bits in 0..32u32 {
-                for peer_close in [None, Some(0), Some(0x42), Some(0xff)] {
+                for peer_closed in [false, true] {
                     let told = ReadFacts {
                         established: bits & 1 != 0,
                         holds_input: bits & 2 != 0,
@@ -8573,7 +8563,7 @@ mod tests {
                         waits_for_room: bits & 8 != 0,
                         reads_stopped: bits & 16 != 0,
                         close_word,
-                        peer_close,
+                        peer_closed,
                     };
                     facts.tell(told);
                     assert_eq!(facts.read(), told);
@@ -8605,7 +8595,7 @@ mod tests {
             waits_for_room: true,
             reads_stopped: true,
             close_word: CloseReason::word_of(Some(CloseReason::Generic)),
-            peer_close: Some(3),
+            peer_closed: true,
         };
         assert_eq!(
             told.after_step(true),
@@ -11113,7 +11103,7 @@ mod tests {
         );
         let both = Session {
             closed: Some(CloseReason::Invalid),
-            peer_closed: Some(0x42),
+            peer_closed: true,
             ..session(false, None)
         };
         faces.put_link(0, opening(both));
@@ -11123,18 +11113,15 @@ mod tests {
             "this end's Close first"
         );
         let refused = Session {
-            peer_closed: Some(CloseReason::MaxSessions as u8),
+            peer_closed: true,
             ..session(false, None)
         };
         faces.put_link(0, opening(refused));
-        assert_eq!(
-            faces.handshake_end(0),
-            HandshakeEnd::ClosedByPeer(CloseReason::MaxSessions as u8)
-        );
+        assert_eq!(faces.handshake_end(0), HandshakeEnd::ClosedByPeer);
         faces.abort_link(0);
         assert_eq!(
             faces.handshake_end(0),
-            HandshakeEnd::ClosedByPeer(CloseReason::MaxSessions as u8),
+            HandshakeEnd::ClosedByPeer,
             "a peer's Close is no link lost, its task ended"
         );
         faces.put_link(0, opening(session(false, None)));

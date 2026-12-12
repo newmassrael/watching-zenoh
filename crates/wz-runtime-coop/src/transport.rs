@@ -72,7 +72,7 @@ impl From<HandshakeEnd> for Refusal {
     fn from(end: HandshakeEnd) -> Self {
         match end {
             HandshakeEnd::Closed(reason) => Refusal::HandshakeClosed(reason),
-            HandshakeEnd::ClosedByPeer(reason) => Refusal::HandshakeClosedByPeer(reason),
+            HandshakeEnd::ClosedByPeer => Refusal::HandshakeClosedByPeer,
             HandshakeEnd::Ended => Refusal::HandshakeEnded,
             HandshakeEnd::NoAnswerInTime => Refusal::HandshakeUnanswered,
         }
@@ -248,8 +248,8 @@ mod tests {
             Refusal::HandshakeClosed(CloseReason::Generic)
         );
         assert_eq!(
-            Refusal::from(HandshakeEnd::ClosedByPeer(0x42)),
-            Refusal::HandshakeClosedByPeer(0x42)
+            Refusal::from(HandshakeEnd::ClosedByPeer),
+            Refusal::HandshakeClosedByPeer
         );
         assert_eq!(Refusal::from(HandshakeEnd::Ended), Refusal::HandshakeEnded);
         assert_eq!(

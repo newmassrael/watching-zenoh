@@ -89,10 +89,7 @@ pub struct FaceUp {
 
 impl FaceUp {
     /// Keep why `endpoint` came to no link, `why`, in place of what was kept before: the last
-    /// endpoint's refusal is the one the session ends with, save that a refusal no retry answers
-    /// ([`Refusal::retries`]) stays over one a retry may: zenoh-pico's open answers with the last
-    /// error that marked a locator failed over any other
-    /// (`vendor/zenoh-pico/src/net/session.c:261-262` @ `return last_non_retryable_ret;`).
+    /// endpoint's refusal is the one the session ends with.
     pub fn keep(&mut self, endpoint: EndpointAt, why: Refusal) {
         // Every endpoint that came to no link is kept here, in each engine, so the library's log
         // is told of it here; a lost link was told of with its cause where it ended. Told by its
@@ -104,13 +101,6 @@ impl FaceUp {
                 "{list} {row}: {}",
                 why.cause()
             );
-        }
-        let holds_final = matches!(
-            &self.refusal,
-            Some(TransportRefusal::Unreachable(kept)) if !kept.why.retries()
-        );
-        if why.retries() && holds_final {
-            return;
         }
         self.refusal = Some(TransportRefusal::unreachable(endpoint, why));
     }
