@@ -119,44 +119,30 @@ type AbsentRow = (
     &'static [&'static str],
 );
 
-const ABSENT: [AbsentRow; 2] = [
-    (
-        "SCE__WORKSPACE_ROOT",
-        "foreign",
-        Some("sce-codegen"),
-        &["scripts/verify-codegen.sh"],
-    ),
-    (
-        "ALGORITHM__MAP_BACKENDS",
-        "foreign",
-        Some("vendor/sce"),
-        &["scripts/verify-codegen.sh"],
-    ),
-];
+const ABSENT: [AbsentRow; 1] = [(
+    "ALGORITHM__MAP_BACKENDS",
+    "foreign",
+    Some("vendor/sce"),
+    &["scripts/verify-codegen.sh"],
+)];
 
 const UPSTREAM_PREFIXES: [&str; 3] = ["Z_", "ZC_", "ZENOH_"];
 
 /// The uncarried upstream set, each name written as `spelled` reads it.
-const UPSTREAM_UNCARRIED: [&str; 19] = [
+const UPSTREAM_UNCARRIED: [&str; 13] = [
     "ZC__LOCALITY_DEFAULT",
     "ZENOH__COMPILER_CLANG",
     "ZENOH__COMPILER_GCC",
-    "Z__CONFIG_MULTICAST_LOCATOR_DEFAULT",
     "Z__CONFIG_MULTICAST_IPV4_ADDRESS_KEY",
-    "Z__CONFIG_SCOUTING_TIMEOUT_DEFAULT",
-    "Z__CONFIG_SCOUTING_WHAT_DEFAULT",
     "Z__CONGESTION_CONTROL_DEFAULT",
-    "Z__JOIN_INTERVAL",
     "Z__KEYEXPR_CANON_LONE_DOLLAR_STAR",
     "Z__KEYEXPR_CANON_SUCCESS",
     "Z__LINK_CAP_FLOW_DATAGRAM",
     "Z__LINK_CAP_TRANSPORT_RAWETH",
     "Z__LINK_CAP_TRANSPORT_UNICAST",
-    "Z__PROTO_VERSION",
     "Z__QUERY_TARGET_DEFAULT",
     "Z__SAMPLE_KIND_DEFAULT",
     "Z__SELECTOR_TIME",
-    "Z__ZID_LENGTH",
 ];
 
 /// One row of the absent table, read.

@@ -185,6 +185,17 @@ _wz_nda_matches() {
     } | sort -u
 }
 
+# _wz_nda_hit_lines <dir> — text on stdin; prints the number of each line that holds a term,
+# one per line, ascending: each half of the list matched once over the whole text.
+_wz_nda_hit_lines() {
+    local dir="$1" text
+    text="$(cat)"
+    {
+        grep -niwF -f "$dir/fixed" <<<"$text" || true
+        grep -nE -f "$dir/patterns" <<<"$text" || true
+    } | cut -d: -f1 | sort -nu
+}
+
 # _wz_nda_added_lines <range> — every line the range adds, as `<file><TAB><line>`.
 #
 # The ledger is ONE append-only record across the store's main file and the segments
@@ -236,19 +247,20 @@ wz_nda_scan() {
     esac
 
     # Added lines only: a diff that DELETES protected text is a scrub, and
-    # blocking it would block the fix. The whole set is matched once; only when it
-    # holds a term is it walked line by line, to name the file each hit is in.
-    local added
+    # blocking it would block the fix. The whole set is matched once, and only the
+    # lines that match are read again, to name the file and the terms of each: a
+    # range of many lines costs two greps, not three a line.
+    local added hit_lines
     added="$(_wz_nda_added_lines "$range")"
-    if [[ -n "$(cut -f2- <<<"$added" | _wz_nda_matches "$dir")" ]]; then
+    hit_lines="$(cut -f2- <<<"$added" | _wz_nda_hit_lines "$dir")"
+    if [[ -n "$hit_lines" ]]; then
         while IFS=$'\t' read -r file line; do
             found="$(_wz_nda_matches "$dir" <<<"$line")"
-            if [[ -n "$found" ]]; then
-                echo "nda-scan: BLOCKED — protected vocabulary in ${file:-<unknown>}" >&2
-                _wz_nda_report_terms "$found"
-                hits=1
-            fi
-        done <<<"$added"
+            echo "nda-scan: BLOCKED — protected vocabulary in ${file:-<unknown>}" >&2
+            _wz_nda_report_terms "$found"
+            hits=1
+        done < <(awk 'NR == FNR { hit[$1] = 1; next } FNR in hit' <(printf '%s\n' "$hit_lines") \
+            <(printf '%s\n' "$added"))
     fi
 
     # The commit MESSAGES in the range, which is where the known incident put it.

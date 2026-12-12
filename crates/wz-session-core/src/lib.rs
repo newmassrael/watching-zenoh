@@ -1475,6 +1475,10 @@ pub mod atomic64;
 // no_std and no_alloc, as the words it is made of are.
 pub mod row_link;
 
+// The counts, which only rise, that a put's plan is checked against under the lock.
+// Unconditional, no_std and no_alloc.
+pub mod rising_count;
+
 // The bodies of the proposed transport machine's two seams, over the interfaces SCE generates
 // from their documents, each proved by `sce-codegen formal seams`
 // (docs/formal/transport/seams.json). No runtime path calls them yet. Unconditional, no_std and

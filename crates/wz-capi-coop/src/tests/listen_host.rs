@@ -2531,8 +2531,10 @@ fn puts_from_two_links_are_each_heard_once_apart_from_the_lock_while_subscribers
 
 /// A peer that comes once another went, in the face it leaves free, has its Pushes read by its own
 /// declarations: the id the first declared for one key names another of its own, and a Push whose
-/// bytes the first's began with is on that one. The CONTROL is that the first's Pushes were known
-/// by their bytes. Turned red by a link's read that keeps what the link before it was handed
+/// bytes the first's began with is on that one. The listener takes one face, so the next peer
+/// dials once the listener let go of the first's face: a link taken while the table is full is
+/// closed unread, and its dial ends in its handshake. The CONTROL is that the first's Pushes were
+/// known by their bytes. Turned red by a link's read that keeps what the link before it was handed
 /// (`PushRepeats::forget` at the link's events).
 #[cfg(wz_push_runs)]
 #[test]
@@ -2572,6 +2574,9 @@ fn a_new_links_pushes_are_read_by_its_own_declarations() {
             heard.lock().unwrap().len() >= peers * 4
         });
         drop(peer);
+        until("the listener to let go of the peer's face", || {
+            !listener.faces_full_now()
+        });
     }
     assert_eq!(ids[0], ids[1], "CONTROL: both name their keys by one id");
     assert!(

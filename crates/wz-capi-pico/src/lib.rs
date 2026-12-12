@@ -859,6 +859,7 @@ mod sized;
     feature = "link-settings",
     feature = "session-groups",
     feature = "time-base",
+    feature = "entropy-source",
     feature = "segment-sender",
     feature = "publish-retry",
     feature = "get-options",
@@ -923,6 +924,10 @@ pub mod supervision;
 // pico's multi-threaded arm's host surface: mutex, condvar and task.
 #[cfg(feature = "multi-thread")]
 pub mod sync;
+// An entropy source the program supplies, which every random draw of a session reads in place of
+// the system's generator: wz doors (`zext.h`) of the unstable surface.
+#[cfg(feature = "entropy-source")]
+pub mod entropy;
 // A time base the program supplies, which the timers of a session run on in place of the system's
 // clock: wz doors (`zext.h`) of the unstable surface, over the time base of `wz-node-time`, for
 // whichever engine the build has.
