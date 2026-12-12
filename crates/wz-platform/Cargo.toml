@@ -35,13 +35,16 @@ crate-type = ["rlib"]
 # is `no_std` with `alloc`, its lock is the critical section an MCU image links (src/sync.rs), and
 # its mutex and condition variable are the kernel's through the functions the image provides.
 default = ["std"]
-std = []
+# A thread of the host lies in a record in a block of the heap (`wz-host-sync`'s `alloc`), given
+# back by the last of the thread and its handle, as the engine's threads may drop the last hold of
+# what they run; so do `os-sys`'s.
+std = ["wz-host-sync/alloc"]
 # The lock, the mutex, the condition variable and the threads made of the host's own calls
 # (`wz-host-sync`: pthreads, or Win32's slim lock) in place of `std`'s and of the critical section an
 # image links, for a host library built without `std`, which runs threads and must export nothing
 # but its C ABI. Beside `std` it changes nothing: a `std` build answers the same names with the
 # same calls.
-os-sys = []
+os-sys = ["wz-host-sync/alloc"]
 # The functions an MCU image links for `os` and the lock's critical section, made on the test
 # process's host (src/image_stand_in.rs: its locks are `wz-host-sync`'s, its threads `std`'s), for
 # the test build of a crate over this one with neither host form, so the kernel arm's callers link
