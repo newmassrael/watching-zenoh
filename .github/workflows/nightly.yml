@@ -2945,6 +2945,11 @@ jobs:
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
+      # The arms' build options are the build configuration reader's (`wz_config.py
+      # --pico-arm-options`), whose profile resolution needs the pinned Kconfig interpreter.
+      - name: The pinned Kconfig interpreter
+        uses: ./.github/actions/kconfig-interpreter
+
       - name: Build zenoh-pico CLI binaries (Layer C1ce foreign-counterparty dep)
         # The FOREIGN half of two C1ce legs: `z_pub` drives upstream's
         # `z_sub_shm.c` and `z_advanced_pub` drives its `z_advanced_sub.c`, so
@@ -3476,6 +3481,11 @@ jobs:
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
 
+      # The arms' build options are the build configuration reader's (`wz_config.py
+      # --pico-arm-options`), whose profile resolution needs the pinned Kconfig interpreter.
+      - name: The pinned Kconfig interpreter
+        uses: ./.github/actions/kconfig-interpreter
+
       - name: Build zenoh-pico CLI binaries (Layer E3 + E5 dep)
         # Layer E3 drives a pico z_get_liveliness at the router and Layer E5
         # spawns z_pub / z_put / z_sub and a libzenohpico peer against it; both
@@ -3662,6 +3672,11 @@ jobs:
       # No rust-cache in this job, for the reason `e2e-demo` records.
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
+
+      # The arms' build options are the build configuration reader's (`wz_config.py
+      # --pico-arm-options`), whose profile resolution needs the pinned Kconfig interpreter.
+      - name: The pinned Kconfig interpreter
+        uses: ./.github/actions/kconfig-interpreter
 
       - name: Build zenoh-pico CLI binaries (Layer E dep)
         # Layer E spawns target/zenoh-pico-cli/z_put against the wz-ap-demo

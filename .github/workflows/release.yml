@@ -221,6 +221,11 @@ jobs:
       - name: Layer D — deploy/*.yaml schema validate
         run: bash scripts/run-ci.sh --layer D
 
+      # The arms' build options are the build configuration reader's (`wz_config.py
+      # --pico-arm-options`), whose profile resolution needs the pinned Kconfig interpreter.
+      - name: The pinned Kconfig interpreter
+        uses: ./.github/actions/kconfig-interpreter
+
       - name: Build zenoh-pico CLI binaries (Layer E dep)
         run: bash scripts/build-zenoh-pico-cli.sh
 
