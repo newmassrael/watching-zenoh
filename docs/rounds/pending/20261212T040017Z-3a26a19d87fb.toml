@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Plan a product lane only when asked and read no product lane in a check of the tree.
+'''
+changes = '''
+- fix(run-ci): Fail a part handed a leg its lane does not declare.
+- feat(runci-plan): Deal a ledger lane's parts into shards, checked whole.
+- fix(wz-verify): Reach a name bound to a function where it is used.
+- build(tool-memory): Budget the table-reading --check runs as measured.
+- fix(fixtures): Wait on a held lock through the host, not the clock.
+- fix(leg-output): Read a leg on the selftest's schedule, not a thread.
+- fix(run-text): Judge a list by a listing handed in, not nm in a test.
+- fix(formal-units): Run git, bx and the judge through a runner handed in.
+- fix(wz-verify): Name the trail of a source a selftest row leaves out.
+- test(python-layer): Row the two selftests whose subject is the host.
+- fix(run-text): Hand make its listing as check is handed it.
+- fix(ap-matrix): Read the build door's words apart from the runner.
+'''
+verification = '''
+- lane_verdicts --check rc0 through bx, no product built; lane_digest 464 and lane_verdicts 116/116 selftests
+'''
+carry = '''
+- none
+'''
