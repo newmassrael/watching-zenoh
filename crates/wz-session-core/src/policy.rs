@@ -109,14 +109,20 @@ impl LeaseExpiry {
     /// two leases after it was last heard, never before `after-last-receipt` would lose it. The
     /// judgments that keep the peer change nothing anyone reads, so the one instant here is all a
     /// driver wakes for, and a receipt stamps its time under either rule.
+    ///
+    /// A lease of zero is one the wire carries (zenoh reads any count, and zenoh-pico adopts the
+    /// lesser of the two), and under either rule loses the peer the millisecond after it was
+    /// heard. It is judged without a branch of its own: the grid of a zero lease is every
+    /// millisecond, so the remainder is none and the second judgment the one after the first.
     #[inline]
     pub const fn lost_at(self, heard_ms: u64, lease_ms: u64) -> u64 {
         match self {
             Self::AfterLastReceipt => heard_ms.saturating_add(lease_ms).saturating_add(1),
-            Self::OnceALease => match heard_ms.checked_div(lease_ms) {
-                Some(leases) => leases.saturating_add(2).saturating_mul(lease_ms),
-                None => heard_ms.saturating_add(1),
-            },
+            Self::OnceALease => {
+                let grid = if lease_ms == 0 { 1 } else { lease_ms };
+                let judged = heard_ms - heard_ms % grid;
+                judged.saturating_add(lease_ms).saturating_add(grid)
+            }
         }
     }
 }
