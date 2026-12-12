@@ -46,7 +46,7 @@ path = "src/lib.rs"
 # a sentinel because the kernel releases it on fd close INCLUDING `SIGKILL`, so a
 # killed test can never strand it. Test-only crate (`publish = false`, no reverse
 # dependency in the workspace), so this reaches no footprint, MCU or `no_std`
-# lane; `libc` is already in `crates/Cargo.lock`.
+# lane; `libc` is already in `Cargo.lock`.
 [dependencies]
 libc = "0.2"
 # `common::PortReservation` draws the number it reserves for a child from outside
@@ -364,7 +364,7 @@ tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "time"]
 # crates. Deliberately NOT reached for through wz-session-core's private twin:
 # a digest borrowed from the tree under test could agree with it while both
 # disagreed with the wire. Same pins wz-session-core already carries, so
-# `crates/Cargo.lock` gains an edge and no package.
+# `Cargo.lock` gains an edge and no package.
 hmac = { version = "0.12", default-features = false }
 sha3 = { version = "0.10", default-features = false }
 # R2053 (open-debt item 371) — the damage sweep's classification was measured

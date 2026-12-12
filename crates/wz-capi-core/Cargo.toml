@@ -1073,7 +1073,7 @@ tokio = { version = "1", features = ["net", "io-util", "rt-multi-thread", "macro
 wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support", features = [
     "multicast",
 ] }
-# `node_auth`'s tests write the dictionary files a config names. Already in `crates/Cargo.lock`
+# `node_auth`'s tests write the dictionary files a config names. Already in `Cargo.lock`
 # through the C ABI crate's tests.
 tempfile = "3"
 # The in-memory groups the tests of a session in several groups run over (`test-groups`), the
