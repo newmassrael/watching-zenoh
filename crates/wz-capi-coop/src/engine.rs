@@ -10520,6 +10520,10 @@ pub(crate) struct OpenHolds {
     /// its region, and one whose tables take their memory on use takes each of the allocator.
     #[cfg(wz_face_spans)]
     pub(crate) face_row: usize,
+    /// Whether the session's links keep a table of their queues, whose rows the arena then holds
+    /// (`ArenaPlan::lay_program_queues`): links over a transport the program supplies.
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    pub(crate) program_queues: bool,
 }
 
 /// What an open lays its plan out from (`lend_session`): a region whose every row was laid out
@@ -10601,6 +10605,8 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_port_rows(holds.port_rows);
     #[cfg(wz_face_spans)]
     plan.lay_face_rows(holds.face_row);
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    plan.lay_program_queues(holds.program_queues);
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
     // after them all, and answers what the first refused hold would have.
     plan.settled()
@@ -14355,6 +14361,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let holds = Self::open_holds(driver, runtime);
         #[cfg(wz_on_use)]
         let holds = Self::open_holds();
+        // A region laid out for the links of `S` holds their queues where `S` keeps them.
+        #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+        let holds = OpenHolds {
+            program_queues: <S as SessionLinks<LinkCount>>::PROGRAM_QUEUES,
+            ..holds
+        };
         #[cfg(not(feature = "lookup-walk"))]
         let _ = held;
         // The place of the lookup's sockets, where the shape's dial role's walk looks its node up.
@@ -14455,6 +14467,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             port_rows: ListenRows::<ListenerOf<L>, wz_session_core::bounded::Lent>::ROW_BYTES,
             #[cfg(wz_face_spans)]
             face_row: Self::FACE_ROW_BYTES,
+            // Told by the open of the links it is handed (`Self::from_config`) or of the stack a
+            // region is laid out for (`Self::open_region_over`).
+            #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+            program_queues: false,
             // The lookup's place is a region's where its shape looks up (`Self::open_region_over`),
             // and the config's where the open lays its plan out from it (`Self::from_config`).
             #[cfg(feature = "lookup-walk")]
@@ -14487,6 +14503,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         #[cfg(wz_on_use)]
         let holds = Self::open_holds();
+        #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+        let holds = OpenHolds {
+            program_queues: links.program_queues(),
+            ..holds
+        };
         // The place of the sockets of a session that looks its node up, as its config's port
         // states it.
         #[cfg(feature = "lookup-walk")]

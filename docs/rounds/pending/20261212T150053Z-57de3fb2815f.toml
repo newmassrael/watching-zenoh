@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Take a program transport's link queues from the session's arena, and refuse a link past the rows the session lent.
+'''
+changes = '''
+- fix(app-transport): Refuse bytes on a link whose rows went back.
+- test(app-transport): A closed session's rows leave a shared transport.
+- feat(app-transport): Take link queues from the session's arena.
+'''
+verification = '''
+- size verdict nostd/pdef/api 0/0/0; named tests session-core 99, runtime-coop 58, capi-coop/pico/capi-c 1 each pass; clippy per crate; shared-transport lifetime test caught and fixed a write into a withdrawn ring
+'''
+carry = '''
+- none
+'''
