@@ -28,7 +28,9 @@ use wz_session_core::bounded::{Arena, LendRefused, TableLender};
 use wz_session_core::caps;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::face_table::{self, FacePlace as CoreFacePlace, FaceTable, FaceUp};
-use wz_session_core::lane_epoch::{LaneCount, LaneEpoch};
+use wz_session_core::lane_epoch::LaneCount;
+#[cfg(any(feature = "listen", feature = "group"))]
+use wz_session_core::lane_epoch::LaneEpoch;
 #[cfg(feature = "listen")]
 use wz_session_core::link_admission::{judge_second_link_by, SecondLink};
 use wz_session_core::link_life::{LinkInput, LinkPhase, LinkRead, LinkRole, UnicastLink};
@@ -3338,6 +3340,7 @@ impl<
     ///
     /// # Safety
     /// The word stays where it is, and outlives the supervisor.
+    #[cfg(any(feature = "listen", feature = "group"))]
     pub unsafe fn tell_lane(&mut self, epoch: &LaneEpoch) {
         // SAFETY: as this function's own contract.
         unsafe { self.generation.tell(epoch) };

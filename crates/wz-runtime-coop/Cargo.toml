@@ -568,7 +568,7 @@ app-link = ["session-unicast", "alloc", "wz-session-core/app-link"]
 # that ends its handshake is a face of its own, two to a node that dials and is dialled; the
 # session core's feature of the same name is the lease each link carries and the dispatch's
 # questions of it, which a build without it does not compile.
-listen = ["session-unicast-accept"]
+listen = ["session-unicast-accept", "wz-session-core/put-lanes"]
 # `listen-in-background`: a port the open could not listen on is kept apart from the ports that
 # listen, with no listener of its own, and listened on again at the pace its refusals left, as
 # zenoh binds a listener that need not hold its open back on a task of its own
@@ -577,7 +577,7 @@ listen = ["session-unicast-accept"]
 # the call, as zenoh-pico's open does.
 listen-in-background = ["listen"]
 link-admission = ["listen", "dep:wz-session-core", "wz-session-core/link-admission"]
-group = []
+group = ["wz-session-core?/put-lanes"]
 key-wire-forms = ["dep:wz-session-core", "wz-session-core/key-wire-forms"]
 link-settings = ["dep:wz-session-core", "wz-session-core/link-settings"]
 queryable = []

@@ -40,7 +40,7 @@
 //!
 //! ```compile_fail,E0451
 //! use wz_session_core::lane_epoch::LaneCount;
-//! let _ = LaneCount { count: core::cell::Cell::new(0), epoch: None };
+//! let _ = LaneCount { count: core::cell::Cell::new(0) };
 //! ```
 //!
 //! and no handle names the word but the one [`LaneEpoch::told`] makes:
@@ -208,14 +208,17 @@ unsafe impl<Row, P: RowsPublished<Row>> RowsPublished<Row> for LaneTold<P> {
 /// lock compares as it reads the table: counted only through [`Self::wrote`], which moves the word
 /// once after, a generation on, so a writer of the table that counts its write moves the word too.
 /// No reader reads such a table with nothing held, so a write of it has no state under way for one
-/// to see. A count told no word ([`Default`]) moves none.
+/// to see. A count told no word ([`Default`]) moves none, and a build without `put-lanes`, which
+/// keeps no lane, holds the count alone.
 #[derive(Debug, Default)]
 pub struct LaneCount {
     count: Cell<u64>,
+    #[cfg(feature = "put-lanes")]
     epoch: Option<NonNull<LaneEpoch>>,
 }
 
 // SAFETY: it names a word that is `Sync`, which outlives the count (`LaneCount::tell`).
+#[cfg(feature = "put-lanes")]
 unsafe impl Send for LaneCount {}
 
 impl LaneCount {
@@ -226,10 +229,13 @@ impl LaneCount {
     }
 
     /// Count one write of the table, and move the word it was told.
-    // Out of line: a table is written at many sites, each of which would carry the word's move.
-    #[inline(never)]
+    // Out of line where it moves a word: a table is written at many sites, each of which would
+    // carry the move.
+    #[cfg_attr(feature = "put-lanes", inline(never))]
+    #[cfg_attr(not(feature = "put-lanes"), inline)]
     pub fn wrote(&self) {
         self.count.set(self.count.get().wrapping_add(1));
+        #[cfg(feature = "put-lanes")]
         if let Some(epoch) = self.epoch {
             // SAFETY: the word outlives the count (`Self::tell`).
             unsafe { epoch.as_ref() }.moved();
@@ -240,6 +246,7 @@ impl LaneCount {
     ///
     /// # Safety
     /// The word stays where it is, and outlives this count.
+    #[cfg(feature = "put-lanes")]
     pub unsafe fn tell(&mut self, epoch: &LaneEpoch) {
         self.epoch = Some(NonNull::from(epoch));
     }
@@ -320,7 +327,9 @@ impl<T> DerefMut for Written<'_, T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LaneCount, LaneEpoch, LaneTold, Watched, STEP};
+    #[cfg(feature = "put-lanes")]
+    use super::LaneCount;
+    use super::{LaneEpoch, LaneTold, Watched, STEP};
     use crate::session_tables::{RowsPublished, Unpublished};
 
     /// A thread that holds nothing reads the word while another holds the tables that tell through
@@ -496,6 +505,7 @@ mod tests {
     /// A count told the word moves it a generation at every write it counts, and one told none
     /// counts alone. Turned red by a count whose write leaves the word where it was
     /// (`LaneCount::wrote`).
+    #[cfg(feature = "put-lanes")]
     #[test]
     fn a_count_told_the_word_moves_it_at_every_write() {
         let epoch = LaneEpoch::new();

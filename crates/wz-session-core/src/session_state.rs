@@ -22,7 +22,9 @@ use core::cell::Cell;
 use crate::bounded::Storage;
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 use crate::face_plane::{FaceReports, Untold};
-use crate::lane_epoch::{LaneCount, LaneEpoch};
+use crate::lane_epoch::LaneCount;
+#[cfg(feature = "put-lanes")]
+use crate::lane_epoch::LaneEpoch;
 use crate::replay_pacing::ReplayPacing;
 use crate::session_tables::{KeyForm, KeyexprRef, Retraction, RowCallbacks, SessionTables};
 use crate::wire_id::{EntityId, RequestId};
@@ -260,6 +262,7 @@ impl MatchingRead {
     ///
     /// # Safety
     /// The word stays where it is, and outlives this count.
+    #[cfg(feature = "put-lanes")]
     pub unsafe fn tell_lane(&mut self, epoch: &LaneEpoch) {
         // SAFETY: as this function's own contract.
         unsafe { self.written.tell(epoch) };
