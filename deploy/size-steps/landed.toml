@@ -268,3 +268,7 @@ step = "irb-R1"
 change = "I2c9b29114824444131fc6c7afd710e0c440cb97a"
 commit = "7c35501cf6"
 unmeasured = "landed before the filing of 2026-12-12, no measurement recorded"
+
+[[landed]]
+step = "scout-R1"
+change = "I9e0165744e89f632e9afeb4ecb8703fa479b5f0a"

@@ -5365,6 +5365,53 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5542": {
+      "decision_summary": "Read scouting Hellos in place over lent bytes whose head holds the table's marks, one step per datagram with a taker body instead of a closure, and file a size step's landing in the landing's derive.",
+      "changes_bullets": [
+        "refactor(scouting): Read a scout's datagrams in one step again.",
+        "build(size): File D8-left and irb-R1 and open the rows they leave.",
+        "build(size): File the landed steps the register still said were open.",
+        "build(size): File a size step's landing in the landing's derive.",
+        "docs(size): Record the scout's stack for flash trade as a step.",
+        "refactor(scouting): Keep a scout table's marks in the bytes it is lent.",
+        "refactor(scouting): Keep a scout's shared read out of line.",
+        "refactor(scouting): Read a scout's datagrams one a call, no trait.",
+        "test(scouting): Write over a Hello's bytes before its clone is read.",
+        "feat(scouting): Read each datagram into the table's own free bytes.",
+        "build(config): Size a scout's record by a limit that follows the batch."
+      ],
+      "verification_bullets": [
+        "coop scout_port/look_up/scout_datagram/scout 36, session-core scouting_host 38 (two named reds); clippy coop two forms, session-core; static gates 14; size_register_gate and derive_outputs_gate check and selftest; agent size-verdict vs fdc3a068d0 nostd 0 pdef -232 api -216"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5543": {
+      "decision_summary": "Run a link's tasks, lease and dispatch wait from the link's own configuration rows, keep the stated open source in the simulated world, and let a merge through the test-sets check with its debt named.",
+      "changes_bullets": [
+        "fix(links): Gate the dispatch wait where the receive task runs.",
+        "test(lanes): Run the copied lane's tests where it keeps a link's peer.",
+        "test(links): Keep the stated open source in the simulated world.",
+        "build(census): Run the 42 census jobs the merged legs derive.",
+        "fix(hooks): Let a merge through the test-sets check with its debt named.",
+        "feat(links): Run a path's callbacks on a dispatch task of its own.",
+        "feat(links): Send a path's keep-alives on a lease task of its own.",
+        "feat(links): Read a path's links on a receive task of its own."
+      ],
+      "verification_bullets": [
+        "coop clippy FCD/FCF and link-dispatch alone, pico link-dispatch and link-tasks; tests path_task/path_lease/admission 9, session-core link_settings 12, pico link_settings 11; static gates 18; agent size-verdict tasks -8/-16/0, lease -8/-16/-16, dispatch -8/0/0; land preflight gate 1g passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
