@@ -445,6 +445,11 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         1000,
     ),
     (
+        "LINK_CLOSE_LINGER_US",
+        "WZ_LIMIT_LINK_CLOSE_LINGER_US",
+        10000000,
+    ),
+    (
         "QUERY_PARAMETERS_MAX_BYTES",
         "WZ_LIMIT_QUERY_PARAMETERS_MAX_BYTES",
         0,
