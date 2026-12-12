@@ -13762,6 +13762,32 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5495": {
+      "decision_summary": "Plan census shards from each unit's measured cost and derive their count in one place.",
+      "changes_bullets": [
+        "fix(capi-pico): Keep a filtered-entity test to link-tcp builds.",
+        "fix(capi-pico): Compile claim_object for every test that reads it.",
+        "test(session-core): Keep ACCEPTS to the InitSyn test that reads it.",
+        "test(ci): Run the pico session-groups test in Layer M.",
+        "test(ci): Give every non-default test a leg or a lane that runs it.",
+        "fix(session-core): Build TxRoute::join only where its caller is.",
+        "fix(runtime-coop): Put a moved test's doc and cfg back on that test.",
+        "fix(capi-coop): Build hold_input_at where its callers are built.",
+        "test(ci): Build the zenoh doors leg with what its plugins need.",
+        "fix(census): weigh an unmeasured unit as its heaviest kin.",
+        "fix(test-sets): take the timings a cancelled or failed job printed.",
+        "fix(census): derive the census's count of jobs from its record."
+      ],
+      "verification_bullets": [
+        "size-verdict +0 / +0 / +0 (base 32e73757bd); test_sets --census-shards --write leaves no change; test_sets --check, derive_outputs --check, nondefault legs --check rc0; census_shard_plan selftest rc0; lane_digest --check rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C1bnl after the next nightly; E6f under deterministic search."
+      ]
     }
   },
   "inventory_entries": {
