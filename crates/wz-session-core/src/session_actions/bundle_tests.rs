@@ -12507,6 +12507,60 @@ mod key_table_negotiation {
         }
     }
 
+    /// What the receive tells the session's readers after each message: once the InitAck's step is
+    /// reported, how the link reads the table as the step left it, agreed for an InitAck that
+    /// announced the build's own table and not for one that announced another or none. The CONTROL
+    /// is the step's own report before it. Turned red by a receive that tells the readers nothing
+    /// (`drive::control_unit`), or tells them before the step's report or other than the session
+    /// holds it.
+    #[test]
+    fn the_receive_tells_its_readers_how_the_handshake_left_the_link_reading_the_table() {
+        use crate::driver_loop::{DriverLoopOutcome, KeyTableReading};
+
+        /// What the readers were told, as far as the table is concerned.
+        #[derive(Debug, PartialEq)]
+        enum Told {
+            Stepped,
+            Reading(KeyTableReading),
+            Other,
+        }
+
+        let own = OWN_DIGEST.expect("the crate's tests are built with the fixture's keys");
+        for (announced, agreed, case) in [
+            (Some(own), true, "the same table"),
+            (Some(own.wrapping_add(1)), false, "another table"),
+            (None, false, "no table"),
+        ] {
+            let (actions, mut engine, _link) = awaiting_init_ack();
+            let mut told = Vec::new();
+            let mut reader = DatagramReader::default();
+            dispatch_datagram(
+                &init_ack(&actions, announced),
+                &actions,
+                &mut engine,
+                &mut reader,
+                0,
+                &mut |event: IterationEvent<'_, '_>| {
+                    told.push(match event {
+                        IterationEvent::Poll(DriverLoopOutcome::AdvancedFsm) => Told::Stepped,
+                        IterationEvent::KeyTable(reading) => Told::Reading(reading),
+                        _ => Told::Other,
+                    })
+                },
+            );
+            told.retain(|told| *told != Told::Other);
+            assert_eq!(
+                told,
+                [
+                    Told::Stepped,
+                    Told::Reading(KeyTableReading::of_agreement(agreed))
+                ],
+                "{case}"
+            );
+            assert_eq!(actions.key_table_agreed(), agreed, "{case}");
+        }
+    }
+
     /// An acceptor holds nothing of the table between its InitAck and the OpenSyn: the agreement
     /// its InitSyn made rides the cookie it mints, the InitAck lets it go, and the OpenSyn's
     /// echo of that cookie puts it back. A cookie minted where the peer did not agree, its

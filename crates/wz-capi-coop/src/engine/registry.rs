@@ -2113,12 +2113,13 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         }
     }
 
-    /// Have the tables of face `face` read the build's key table where its link `agreed` it
-    /// (`FaceRow::read_key_table`); a face the face table no longer holds is stamped nothing.
+    /// Have the tables of face `face` take `event`, its link's report of how the build's key
+    /// table is read (`FaceRow::follow_link`); a face the face table no longer holds takes
+    /// nothing.
     #[cfg(feature = "static-key-ids")]
-    pub(super) fn stamp_key_table(&mut self, face: HeldFace, agreed: bool) {
+    pub(super) fn follow_link(&mut self, face: HeldFace, event: IterationEvent<'_, '_>) {
         if let Some(set) = self.state.faces.set_mut(face) {
-            set.read_key_table(agreed);
+            set.follow_link(event);
         }
     }
 

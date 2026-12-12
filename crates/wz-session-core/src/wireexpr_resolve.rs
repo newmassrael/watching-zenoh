@@ -793,6 +793,21 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
         })
     }
 
+    /// This pair read as `reading` says of the build's key table ([`Self::with_key_table`]): for
+    /// a reader that holds the link's reading as its receive told it. A build without the table
+    /// reads none, whatever it holds.
+    #[cfg(feature = "static-key-ids")]
+    pub fn reading_key_table(self, reading: crate::driver_loop::KeyTableReading) -> Self {
+        self.with_key_table(reading.reads_table())
+    }
+
+    /// No table in this build: the pair as it is.
+    #[cfg(not(feature = "static-key-ids"))]
+    #[inline(always)]
+    pub fn reading_key_table(self, _reading: crate::driver_loop::KeyTableReading) -> Self {
+        self
+    }
+
     /// The key the shared dictionary names `id`, when the pair holds one that does.
     fn shared_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
         self.0.half.shared_literal(id)

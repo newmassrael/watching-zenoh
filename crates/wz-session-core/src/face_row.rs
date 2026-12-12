@@ -171,13 +171,13 @@ impl<P: Storage, R> FaceRow<P, R> {
         self.peer.subscribers.set_shared_key_ids(ids);
     }
 
-    /// Read in the face's tables an id of the build's key table no declaration names, or not:
-    /// `agreed` where the face's link announced the same table in its handshake
-    /// (`crate::extkeytable`). Each link the face is opened over begins not agreed and is stamped
-    /// by its own handshake, as the face's peer may differ from one link to the next.
+    /// Read in the face's tables an id of the build's key table no declaration names as `event`
+    /// tells, where it is the receive's report of the face's link (`PeerTables::follow_link`).
+    /// Each link the face is opened over reports its own after each handshake message, before any
+    /// record, as the face's peer may differ from one link to the next.
     #[cfg(feature = "static-key-ids")]
-    pub fn read_key_table(&mut self, agreed: bool) {
-        self.peer.subscribers.set_reads_key_table(agreed);
+    pub fn follow_link(&mut self, event: crate::driver_loop::IterationEvent<'_, '_>) {
+        self.peer.follow_link(event);
     }
 
     /// Hold the face's aliases to no fewer than `aliases`: a group's face, whose members each

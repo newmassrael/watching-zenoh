@@ -12127,6 +12127,7 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
         not(wz_face_places),
         feature = "lease-beside-read",
         feature = "key-wire-forms",
+        feature = "static-key-ids",
         feature = "transport-stats",
     ))]
     fn up_wires_at(&self) -> impl Iterator<Item = (usize, FaceLink<'_, C, L, Abi>)>;
@@ -12225,6 +12226,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         not(wz_face_places),
         feature = "lease-beside-read",
         feature = "key-wire-forms",
+        feature = "static-key-ids",
         feature = "transport-stats",
     ))]
     fn up_wires_at(&self) -> impl Iterator<Item = (usize, FaceLink<'_, C, L, Abi>)> {
@@ -13798,10 +13800,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(all(feature = "key-set-closed", feature = "query"))]
             set.replies.set_key_gate(gate);
-            // The link begins with the build's key table not agreed, whatever an earlier link of
-            // the face agreed, and its handshake stamps what its peer announced.
-            #[cfg(feature = "static-key-ids")]
-            set.read_key_table(false);
             #[cfg(feature = "shared-key-ids")]
             if let (true, Some(ids)) = (reads_key_ids, &self.key_ids) {
                 set.read_shared_key_ids(ids.clone());

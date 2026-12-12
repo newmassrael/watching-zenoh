@@ -15409,6 +15409,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .load(core::sync::atomic::Ordering::Acquire)
     }
 
+    /// What the readers of the link's records read an id of the build's key table by, as the
+    /// session holds it now ([`Self::key_table_agreed`]): what its receive tells them after each
+    /// message its machine took (`IterationEvent::KeyTable`), and what a reader that holds the
+    /// link only once its handshake is done reads off it. Never read in a build without the table.
+    #[cfg(feature = "static-key-ids")]
+    pub fn key_table_reading(&self) -> crate::driver_loop::KeyTableReading {
+        crate::driver_loop::KeyTableReading::of_agreement(self.key_table_agreed())
+    }
+
+    /// No table in this build: its readers read none.
+    #[cfg(not(feature = "static-key-ids"))]
+    pub fn key_table_reading(&self) -> crate::driver_loop::KeyTableReading {
+        crate::driver_loop::KeyTableReading::UNAGREED
+    }
+
     /// `key`, as the session names it, as a put names it on this link: by its id in the build's
     /// key table where the session names it whole, the table lists it and the peer announced the
     /// same table ([`Self::key_table_agreed`]); as the session names it otherwise, so a link to a

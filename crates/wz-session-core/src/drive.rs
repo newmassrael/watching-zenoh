@@ -2198,6 +2198,15 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
         step_session(engine, event);
     }
     on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
+    // What the step left the link reading the build's key table by is told after it, once the
+    // engine took the message (an acceptor lets its agreement go with the InitAck it sent, and an
+    // OpenSyn's cookie puts it back), so every reader of the link's records reads it alike.
+    #[cfg(feature = "static-key-ids")]
+    if matches!(outcome, DriverLoopOutcome::AdvancedFsm) {
+        on_event.event(crate::driver_loop::IterationEvent::KeyTable(
+            actions.key_table_reading(),
+        ));
+    }
     used
 }
 

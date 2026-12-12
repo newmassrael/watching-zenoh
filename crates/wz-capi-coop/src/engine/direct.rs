@@ -247,11 +247,6 @@ pub(crate) trait RecordActions {
     /// session holds it now (`registry::ShmStamp`); `None` for a face no handshake stamps.
     #[cfg(feature = "transport-shm")]
     fn shm_stamp(&self) -> Option<super::registry::ShmStamp>;
-
-    /// Whether the face's link agreed the build's key table in its handshake, as its session holds
-    /// it now (`SessionLinkActions::key_table_agreed`); `None` for a face no handshake stamps.
-    #[cfg(feature = "static-key-ids")]
-    fn key_table_agreed(&self) -> Option<bool>;
 }
 
 /// A link's records are answered by its session's actions, to its one peer.
@@ -296,11 +291,6 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
                 .shm_take_handoff_update()
                 .map(|update| update.map(alloc::sync::Arc::from)),
         })
-    }
-
-    #[cfg(feature = "static-key-ids")]
-    fn key_table_agreed(&self) -> Option<bool> {
-        Some(wz_session_core::session_actions::SessionLinkActions::key_table_agreed(*self))
     }
 }
 
@@ -372,15 +362,6 @@ where
     fn shm_stamp(&self) -> Option<super::registry::ShmStamp> {
         match self {
             FaceSink::Link(link) => link.shm_stamp(),
-            FaceSink::Group(_) => None,
-        }
-    }
-
-    // A group negotiates nothing with its members: its tables never read the table.
-    #[cfg(feature = "static-key-ids")]
-    fn key_table_agreed(&self) -> Option<bool> {
-        match self {
-            FaceSink::Link(link) => RecordActions::key_table_agreed(link),
             FaceSink::Group(_) => None,
         }
     }
@@ -560,13 +541,12 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
                 hand.stamp_shm(face, stamp);
             }
         }
-        // So may it have moved whether the link agreed the build's key table, which the face's
-        // tables read the peer's ids by from the next record on.
+        // What the link's receive told its readers of the build's key table is the face's tables'
+        // to read the peer's ids by from the next record on (`FaceRow::follow_link`). A group's
+        // receive tells none: it negotiates nothing with its members.
         #[cfg(feature = "static-key-ids")]
-        if matches!(event, IterationEvent::Poll(DriverLoopOutcome::AdvancedFsm)) {
-            if let Some(agreed) = self.answer.key_table_agreed() {
-                hand.stamp_key_table(face, agreed);
-            }
+        if matches!(event, IterationEvent::KeyTable(_)) {
+            hand.follow_link(face, event);
         }
         // What the declaration watches are told of this frame is this face's peer's.
         #[cfg(any(
