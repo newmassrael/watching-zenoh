@@ -49,6 +49,14 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
                                   wz's build of each of zenoh-pico's header arms
                                   (scripts/lib/pico_header_arms.toml), from the config.h
                                   zenoh-pico's CMake renders from the arm's options
+    --static-key-ids LIST         print the table of key ids a build is made with
+                                  (crates/wz-session-core/src/static_key_ids.rs, the
+                                  `static-key-ids` capability) from LIST, a JSON object
+                                  {"dictionary": [{"id": N, "key": "K"}, ...]}, the shape of a
+                                  configuration document's zext/key-ids member: a build that
+                                  writes it to a file and names the file's absolute path as
+                                  WZ_STATIC_KEY_IDS is built with those keys. --write writes the
+                                  tree's two: the table of no list and the module's fixture
     --write                       write every one of them
     --features ABI CONFIG         turn a Kconfig result (or a pico config.h) into the cargo arguments
     --features pico --engine coop CONFIG
@@ -7824,6 +7832,271 @@ def kconfig_policy_default(pol: dict, caps_on: set[str]) -> str:
     return "off"
 
 
+# ---- Key ids compiled into the build (`static-key-ids`) -----------------------------------------
+
+STATIC_KEY_IDS_DIR = ROOT / "crates" / "wz-session-core" / "src" / "static_key_ids"
+# The table of a build that names no list, and the fixture the module's tests read with its list.
+STATIC_KEY_IDS_NONE = STATIC_KEY_IDS_DIR / "none_generated.rs"
+STATIC_KEY_IDS_FIXTURE_LIST = STATIC_KEY_IDS_DIR / "fixture.json"
+STATIC_KEY_IDS_FIXTURE = STATIC_KEY_IDS_DIR / "fixture_generated.rs"
+# How many keys share a bucket on average: the displacement search is short at this load, and the
+# table keeps one pair of displacements for every this many keys.
+STATIC_KEY_BUCKET_LOAD = 4
+# How many seeds are tried, and how many displacement pairs for one bucket under one seed, before
+# the next seed: a list no seed places in that many tries is refused rather than searched for ever.
+STATIC_KEY_SEEDS = 256
+STATIC_KEY_TRIES = 1 << 16
+STATIC_KEY_MASK = (1 << 64) - 1
+STATIC_KEY_FNV_OFFSET = 0xcbf29ce484222325
+STATIC_KEY_FNV_PRIME = 0x00000100000001b3
+STATIC_KEY_SECOND = 0x9e3779b97f4a7c15
+
+
+def _static_key_mix(word: int) -> int:
+    """MurmurHash3's 64-bit finaliser (`fmix64`), as `mix` in `static_key_ids.rs`."""
+    word ^= word >> 33
+    word = (word * 0xff51afd7ed558ccd) & STATIC_KEY_MASK
+    word ^= word >> 33
+    word = (word * 0xc4ceb9fe1a85ec53) & STATIC_KEY_MASK
+    return word ^ (word >> 33)
+
+
+def static_key_hash(seed: int, data: bytes) -> tuple[int, int, int]:
+    """The bucket, the first place and the step a key or an id is placed by: `hash` in
+    crates/wz-session-core/src/static_key_ids.rs, which a test there holds to this one's values."""
+    fnv = STATIC_KEY_FNV_OFFSET ^ seed
+    for byte in data:
+        fnv ^= byte
+        fnv = (fnv * STATIC_KEY_FNV_PRIME) & STATIC_KEY_MASK
+    first = _static_key_mix(fnv)
+    second = _static_key_mix(first ^ STATIC_KEY_SECOND)
+    return first >> 32, first & 0xffffffff, second & 0xffffffff
+
+
+def static_key_places(seed: int, items: list[bytes]) -> tuple[list[tuple[int, int]], list[int]] | None:
+    """Place `items` by "hash, displace, and compress" under `seed`: the displacements of each
+    bucket and, for each place, the index of the item placed there; `None` when a bucket finds no
+    displacement within `STATIC_KEY_TRIES`. A bucket is placed largest first, at the first pair
+    `(d1, d2)` that puts each of its items at `(first + d1 * step + d2) % len`, a place no item holds
+    and no other item of the bucket shares."""
+    count = len(items)
+    if count == 0:
+        return [], []
+    buckets_len = -(-count // STATIC_KEY_BUCKET_LOAD)
+    hashed = [static_key_hash(seed, item) for item in items]
+    buckets: list[list[int]] = [[] for _ in range(buckets_len)]
+    for at, (bucket, _, _) in enumerate(hashed):
+        buckets[bucket % buckets_len].append(at)
+    displacements = [(0, 0)] * buckets_len
+    placed: list[int | None] = [None] * count
+    for bucket in sorted(range(buckets_len), key=lambda b: (-len(buckets[b]), b)):
+        members = buckets[bucket]
+        if not members:
+            continue
+        for tried in range(min(count * count, STATIC_KEY_TRIES)):
+            d1, d2 = divmod(tried, count)
+            places = [(hashed[m][1] + d1 * hashed[m][2] + d2) % count for m in members]
+            if len(set(places)) == len(places) and all(placed[p] is None for p in places):
+                for member, at in zip(members, places):
+                    placed[at] = member
+                displacements[bucket] = (d1, d2)
+                break
+        else:
+            return None
+    return displacements, [at for at in placed if at is not None]
+
+
+def static_key_fault(text: str) -> str | None:
+    """Why `text` is not a canonical key expression, the word `KeyexprFault::word` gives, or
+    `None` for one: `validate_keyexpr` in crates/wz-session-core/src/keyexpr_canon.rs, check for
+    check, without the place of the fault."""
+    data = text.encode("utf-8")
+
+    def at(i: int) -> int | None:
+        return data[i] if i < len(data) else None
+
+    chunk_start = 0
+    i = 0
+    while i < len(data):
+        byte = data[i]
+        if byte == ord("/"):
+            if i == chunk_start:
+                return "empty_chunk"
+            i += 1
+            chunk_start = i
+        elif byte == ord("*"):
+            if i != chunk_start:
+                return "star_in_chunk"
+            after = at(i + 1)
+            if after is None:
+                break
+            if after == ord("/"):
+                i += 2
+                chunk_start = i
+            elif after == ord("*"):
+                third = at(i + 2)
+                if third is None:
+                    break
+                if third == ord("/") and at(i + 3) == ord("*"):
+                    fourth, fifth = at(i + 4), at(i + 5)
+                    if fourth in (None, ord("/")):
+                        return "single_star_after_double_star"
+                    if fourth == ord("*") and fifth in (None, ord("/")):
+                        return "double_star_after_double_star"
+                    return "star_in_chunk"
+                if third == ord("/"):
+                    i += 3
+                    chunk_start = i
+                else:
+                    return "star_in_chunk"
+            else:
+                return "star_in_chunk"
+        elif byte == ord("$"):
+            if at(i + 1) != ord("*"):
+                return "unbound_dollar"
+            after = at(i + 2)
+            if after == ord("$"):
+                return "dollar_after_dollar"
+            if after in (ord("/"), None) and i == chunk_start:
+                return "lone_dollar_star"
+            if after is None:
+                break
+            i += 2
+        elif byte in (ord("#"), ord("?")):
+            return "sharp_or_question_mark"
+        else:
+            i += 1
+    if chunk_start == len(data):
+        return "empty_chunk"
+    return None
+
+
+def read_static_key_list(text: str, where: str) -> list[tuple[int, str]]:
+    """The entries of a list of key ids, `{"dictionary": [{"id": <n>, "key": "<key>"}, ...]}`, the
+    shape of a configuration document's `zext/key-ids` member written as JSON. Refused, as
+    `KeyIds::new` refuses a dictionary, for an id of 0 or past 65535, an id or a key named twice, a
+    key that is not a canonical key expression, and anything but those members."""
+    try:
+        document = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{where}: not JSON ({exc})") from None
+    if not isinstance(document, dict) or set(document) != {"dictionary"}:
+        raise ValueError(f"{where}: a list of key ids is an object of one member, `dictionary`")
+    listed = document["dictionary"]
+    if not isinstance(listed, list):
+        raise ValueError(f"{where}: `dictionary` is a list")
+    entries: list[tuple[int, str]] = []
+    ids: set[int] = set()
+    keys: set[str] = set()
+    for at, entry in enumerate(listed):
+        if not isinstance(entry, dict) or set(entry) != {"id", "key"}:
+            raise ValueError(f"{where}: entry {at} is an object of `id` and `key`")
+        ident, key = entry["id"], entry["key"]
+        if isinstance(ident, bool) or not isinstance(ident, int) or not 1 <= ident <= 0xffff:
+            raise ValueError(f"{where}: entry {at} names id {ident!r}, which is not 1 to 65535")
+        if not isinstance(key, str):
+            raise ValueError(f"{where}: entry {at} names a key that is not text")
+        fault = static_key_fault(key)
+        if fault is not None:
+            raise ValueError(f"{where}: entry {at}, {key!r}, is not a canonical key expression ({fault})")
+        if ident in ids:
+            raise ValueError(f"{where}: id {ident} is named twice")
+        if key in keys:
+            raise ValueError(f"{where}: the key {key!r} is named twice")
+        ids.add(ident)
+        keys.add(key)
+        entries.append((ident, key))
+    return entries
+
+
+def static_key_table(entries: list[tuple[int, str]]) -> tuple[int, list, list, list, list]:
+    """The table of `entries`: the seed, the keys' displacements, the entries in the order of
+    their keys' places, the ids' displacements and, for each place of an id, its entry's place.
+    The first seed that places both lists is taken, so one list makes one table."""
+    for seed in range(STATIC_KEY_SEEDS):
+        keyed = static_key_places(seed, [key.encode("utf-8") for _, key in entries])
+        if keyed is None:
+            continue
+        key_buckets, key_order = keyed
+        ordered = [entries[at] for at in key_order]
+        by_id = static_key_places(seed, [ident.to_bytes(2, "little") for ident, _ in ordered])
+        if by_id is None:
+            continue
+        id_buckets, id_order = by_id
+        return seed, key_buckets, ordered, id_buckets, id_order
+    raise ValueError(f"no seed of {STATIC_KEY_SEEDS} places these {len(entries)} keys apart")
+
+
+def _rust_text(text: str) -> str:
+    """`text` as a Rust string literal."""
+    out = []
+    for ch in text:
+        if ch in "\\\"":
+            out.append("\\" + ch)
+        elif " " <= ch <= "~":
+            out.append(ch)
+        else:
+            out.append(f"\\u{{{ord(ch):x}}}")
+    return '"' + "".join(out) + '"'
+
+
+def emit_static_key_ids(entries: list[tuple[int, str]], source: str | None) -> str:
+    """The Rust table of `entries` (`static_key_ids.rs`'s `StaticKeyTable`), read from `source`, or
+    the table of no key with none."""
+    seed, key_buckets, ordered, id_buckets, id_order = static_key_table(entries)
+    of = f"`{source}`" if source else "no list"
+    lines = [
+        f"// {SPDX}",
+        f"// {COPYRIGHT}",
+        "//",
+        "// GENERATED by scripts/lib/wz_config.py --static-key-ids. Do not edit: a table of the tree",
+        "// is held to its list by `wz_config.py --check`.",
+        "",
+        f"/// The key ids of {of},",
+        f"/// {len(entries)} {'entry' if len(entries) == 1 else 'entries'} placed by their hash (`crate::static_key_ids`).",
+        "// Laid out one row a line, as the generator writes it, and not as rustfmt would pack it.",
+        "#[rustfmt::skip]",
+        "pub(super) const TABLE: super::StaticKeyTable = super::StaticKeyTable {",
+        f"    seed: {seed},",
+    ]
+
+    def pairs(name: str, rows: list[tuple[int, int]]) -> None:
+        if not rows:
+            lines.append(f"    {name}: &[],")
+            return
+        lines.append(f"    {name}: &[")
+        lines.extend(f"        [{d1}, {d2}]," for d1, d2 in rows)
+        lines.append("    ],")
+
+    pairs("key_buckets", key_buckets)
+    if ordered:
+        lines.append("    entries: &[")
+        lines.extend(f"        ({ident}, {_rust_text(key)})," for ident, key in ordered)
+        lines.append("    ],")
+    else:
+        lines.append("    entries: &[],")
+    pairs("id_buckets", id_buckets)
+    if id_order:
+        lines.append("    by_id: &[")
+        lines.extend(f"        {at}," for at in id_order)
+        lines.append("    ],")
+    else:
+        lines.append("    by_id: &[],")
+    lines.append("};")
+    return "\n".join(lines) + "\n"
+
+
+def static_key_files() -> dict[str, tuple[pathlib.Path, str]]:
+    """The tables of the tree: the build's when it names no list, and the module's fixture."""
+    fixture = read_static_key_list(STATIC_KEY_IDS_FIXTURE_LIST.read_text(encoding="utf-8"),
+                                   str(STATIC_KEY_IDS_FIXTURE_LIST.relative_to(ROOT)))
+    return {
+        "static-key-ids:none": (STATIC_KEY_IDS_NONE, emit_static_key_ids([], None)),
+        "static-key-ids:fixture": (STATIC_KEY_IDS_FIXTURE, emit_static_key_ids(
+            fixture, str(STATIC_KEY_IDS_FIXTURE_LIST.relative_to(ROOT)))),
+    }
+
+
 GENERATED = {
     "kconfig-root": (KCONFIG_ROOT, emit_kconfig_root),
     "kconfig-capabilities": (KCONFIG_CAPS, emit_kconfig_capabilities),
@@ -7848,6 +8121,7 @@ def generated_files(decl: dict, tree: bool = True) -> dict[str, tuple[pathlib.Pa
     out = {kind: (path, emit(decl)) for kind, (path, emit) in GENERATED.items()}
     if tree:
         out["lane-forms"] = (LANE_FORMS_DERIVED, emit_lane_forms(decl))
+        out.update(static_key_files())
     if global_axes(decl):
         out["kconfig-axes"] = (KCONFIG_AXES, emit_kconfig_axes(decl))
     if decl["policies"]:
@@ -9699,6 +9973,56 @@ def cmd_selftest() -> int:
 
     decl = load_decl()
     caps = decl["caps"]
+    # The table of key ids a build is made with: the hash is the one `static_key_ids.rs` computes
+    # (its test `the_hash_is_the_generators` holds the same two values), a list is placed one key
+    # a place, and a list the dictionary's rules refuse is refused.
+    expect("the key ids' hash is static_key_ids.rs's",
+           static_key_hash(0, b"") == (4023394144, 3130599718, 2423860035)
+           and static_key_hash(7, b"lab/rig/alpha") == (3499249851, 2714204131, 3612330526))
+    listed = [(10 + 7 * n, f"k/{n}/v") for n in range(97)]
+    seed, key_buckets, ordered, id_buckets, id_order = static_key_table(listed)
+
+    def placed(buckets: list, data: bytes, count: int) -> int:
+        bucket, first, step = static_key_hash(seed, data)
+        d1, d2 = buckets[bucket % len(buckets)]
+        return (first + d1 * step + d2) % count
+
+    expect("each key of a list is at the place its hash names, one key a place",
+           sorted(ordered) == sorted(listed)
+           and all(placed(key_buckets, key.encode(), len(listed)) == at
+                   for at, (_, key) in enumerate(ordered)))
+    expect("each id of a list names its key's place",
+           sorted(id_order) == list(range(len(listed)))
+           and all(ordered[id_order[placed(id_buckets, ident.to_bytes(2, "little"), len(listed))]][0]
+                   == ident for ident, _ in listed))
+    expect("a list of no key is a table of nothing", static_key_table([]) == (0, [], [], [], []))
+    expect("a key expression's faults are validate_keyexpr's",
+           [static_key_fault(t) for t in ("a/b", "a/*/**", "a/$*b", "**", "a//b", "a/", "a/**/*",
+                                          "a/**/**", "$*", "a$*$b", "a#", "a$", "a*")]
+           == [None, None, None, None, "empty_chunk", "empty_chunk", "single_star_after_double_star",
+               "double_star_after_double_star", "lone_dollar_star", "dollar_after_dollar",
+               "sharp_or_question_mark", "unbound_dollar", "star_in_chunk"])
+
+    def refused(text: str) -> bool:
+        try:
+            read_static_key_list(text, "list")
+        except ValueError:
+            return True
+        return False
+
+    expect("a list in the shape of zext/key-ids is read",
+           read_static_key_list('{"dictionary": [{"id": 3, "key": "a/b"}]}', "list") == [(3, "a/b")])
+    expect("a list the dictionary's rules refuse is refused",
+           all(refused(text) for text in (
+               '{"dictionary": [{"id": 0, "key": "a"}]}',
+               '{"dictionary": [{"id": 65536, "key": "a"}]}',
+               '{"dictionary": [{"id": 1, "key": "a"}, {"id": 1, "key": "b"}]}',
+               '{"dictionary": [{"id": 1, "key": "a"}, {"id": 2, "key": "a"}]}',
+               '{"dictionary": [{"id": 1, "key": "a//b"}]}',
+               '{"dictionary": [{"id": true, "key": "a"}]}',
+               '{"dictionary": [{"id": 1, "key": "a", "more": 1}]}',
+               '{"dictionary": [], "links": []}',
+               '[]')))
     # The capability graph and its derivations.
     expect("peer closes over scout and link-udp", closure(caps, {"peer"}) == {"peer", "scout", "link-udp"})
     expect("gossip closes over peer, scout, link-udp",
@@ -14125,7 +14449,7 @@ MODE_FLAGS = (
     "--resolve-linked-env", "--resolve-stand-in-env", "--resolve-conformance-statement", "--original-conformance-statement",
     "--conformance-statement", "--bench-engine", "--print-preset-features", "--build-cargo-args",
     "--bench-cargo-args", "--bench-config-h", "--pico-config-h", "--pico-arm-options",
-    "--pico-arm-features",
+    "--pico-arm-features", "--static-key-ids",
 )
 
 
@@ -14157,6 +14481,17 @@ def main() -> int:
         if len(w) != 1 or w[0] not in files:
             return usage()
         sys.stdout.write(files[w[0]][1])
+        return 0
+    elif args.static_key_ids:
+        if len(w) != 1:
+            return usage()
+        try:
+            listed = pathlib.Path(w[0])
+            sys.stdout.write(emit_static_key_ids(
+                read_static_key_list(listed.read_text(encoding="utf-8"), w[0]), listed.name))
+        except (OSError, ValueError) as exc:
+            print(f"  wz-config FAIL: {exc}", file=sys.stderr)
+            return 1
         return 0
     elif args.pico_arm_options or args.pico_arm_features:
         if len(w) != (1 if args.pico_arm_options else 2):

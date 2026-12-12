@@ -858,6 +858,13 @@ config WZ_CAP_SHARED_KEY_IDS
 	  Key ids every node of a deployment shares: a dictionary of key expressions and their ids given at open, and the key-wire form of one endpoint stated apart (the zext/key-ids member of a configuration document, and zext_config_set_key_ids and zext_config_set_key_wire_form, wz-own doors over it), so a put, a query, a reply or a declaration names its key by the id with no declaration first, as the key-wire-form policy says.
 	  Exported by: pico, c.
 
+config WZ_CAP_STATIC_KEY_IDS
+	bool "static-key-ids"
+	default n
+	help
+	  Key ids the build is made with: a list of key expressions and their ids every node of a deployment is built with (the table scripts/lib/wz_config.py --static-key-ids writes from a list in the shape of the zext/key-ids member, named to the build as WZ_STATIC_KEY_IDS), placed at build time so a key and an id are each found by one probe of read-only data with nothing allocated. A key of the table is named by its id as a declaration every peer already holds, and a received id no declaration names is read in the table.
+	  Exported by: pico, c.
+
 config WZ_CAP_LINK_SETTINGS
 	bool "link-settings"
 	default n

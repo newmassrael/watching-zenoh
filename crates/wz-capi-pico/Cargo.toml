@@ -479,6 +479,13 @@ shared-key-ids = [
     "wz-session-core/shared-key-ids",
     "wz-capi-coop?/shared-key-ids",
 ]
+# `static-key-ids`: the key ids the build is made with, a table of read-only data
+# (`wz_session_core::static_key_ids`). wz's own, which zenoh-pico has not, so off as the reference
+# build is; it adds no door, and a build with no heap has it.
+static-key-ids = [
+    "wz-session-core/static-key-ids",
+    "wz-capi-coop?/static-key-ids",
+]
 # `link-settings`: what one link is opened with apart from the session's, the door
 # `zext_config_set_link_settings` (`docs/design/zext-link-settings.md`): the width it offers, its first
 # sequence number and the stack that carries it, stated for its endpoint. wz's own, which zenoh-pico
@@ -1534,6 +1541,7 @@ pinning-lock = [
     "key-wire-forms",
     "keyexpr-declare-on-use",
     "shared-key-ids",
+    "static-key-ids",
     "switch-doors",
     "publish-retry",
     "keyexpr-on-links",

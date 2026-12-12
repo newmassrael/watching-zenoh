@@ -1152,6 +1152,10 @@ shared-key-ids = [
     "wz-router-core?/shared-key-ids",
     "wz-open-plan?/shared-key-ids",
 ]
+# The key ids the build is made with (`wz_session_core::static_key_ids`): a key of the table is
+# named by its id as a declaration every peer holds, and a received id no declaration names is read
+# in the table. Read-only data, so a build with no heap has it.
+static-key-ids = ["wz-session-core/static-key-ids"]
 # The session's transport counters (`Session::transport_stats`): each link's session counts
 # what it sends, receives and drops, as the tokio engine's sessions do under the same session-core
 # feature, and the engine counts the publishes it drops before they reach a link. Off, which is

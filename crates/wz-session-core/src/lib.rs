@@ -405,6 +405,11 @@ pub mod outbound_key_gate;
 #[cfg(feature = "key-wire-forms")]
 pub mod shared_key_ids;
 
+// Key ids compiled into the build (`static-key-ids`): a table of read-only data a key and an id are
+// found in by one probe, with no allocator.
+#[cfg(feature = "static-key-ids")]
+pub mod static_key_ids;
+
 // What one link of a session is opened with apart from the session's (`link-settings`).
 #[cfg(feature = "link-settings")]
 pub mod link_settings;
