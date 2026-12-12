@@ -685,6 +685,12 @@ def pss_mb(pid: int) -> int:
     return _pss_kb(pid) // 1024
 
 
+def peak_mb(pid: int) -> int:
+    """A process's resident peak (VmHWM), in MB: the pages a fork shares with its parent are each
+    counted whole, as the line a cgroup ends it at counts them once for both."""
+    return _status_kb(pid)[0] // 1024
+
+
 def pool_size(most: int, per_mb: int) -> int:
     """How many workers of about `per_mb` each a held tool has room for beside what it holds now:
     at most `most`, at least 1; `most` where the tool is not held. A forked worker comes to hold,
