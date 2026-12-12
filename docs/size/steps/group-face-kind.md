@@ -400,6 +400,16 @@ a new member's ask finds the owed answer first and, still refused, is answered w
 counted as one dropped reply. GK2a (below) deletes `RowReplies`; `StageReplies` stays, the one
 body every reply to a group is written by.
 
+Landed, as the register states them (`deploy/size_register.toml`), each figure the `api` image's
+against the main its landing merged onto. GK4 -1,159, at the landing that carried the first half of
+GK3 with it (`937a583727`, the join held in its row as it is made), whose bytes that figure holds.
+GK3 -295, its second half (`28132fcd80`, `b4b90114be`: the join built by its row's first turn,
+the seat out of the look); the four bodies GK3 names (`hold_group_room`,
+`GroupFace::carry_opening`, `GroupFace::owe_liveliness_ask`, `GroupFace::room`) are on main no
+more (read at `f353a33bc5`). GK2 -621, its halves GK2a and GK2b. Of the bodies GK2 named, the
+group's look, step, row turn and the link's leave of a group are not deleted by it: they are
+GK5's, and the seat's own turn (`lead_group_row`) GK2c's.
+
 GK2a, one door for a group's replies. No reply is written to a group under the session's lock:
 each is written under the group row's send place, held before that lock, the order of the turn
 (`s1-link-life-owner.md` 8.11). By path, what the writer holds as it waits for the place:
