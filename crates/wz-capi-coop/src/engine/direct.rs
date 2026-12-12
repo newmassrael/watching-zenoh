@@ -14287,7 +14287,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if reached.is_some_and(|reached| !reached.contains(at)) {
                 continue;
             }
-            if let Some(row) = self.group_leg(row, at, put, droppable) {
+            let row = self.group_leg(row, at, put, droppable);
+            Self::note_group(put, at, row.as_ref());
+            if let Some(row) = row {
                 sent.and_row(row);
             }
         }
@@ -14316,11 +14318,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if reached.is_some_and(|reached| !reached.contains(at)) {
             return GroupsSent::NONE;
         }
-        let Some(row) = self.direct.get(at) else {
-            return GroupsSent::NONE;
-        };
-        self.group_leg(row, at, put, droppable)
-            .unwrap_or(GroupsSent::NONE)
+        let row = self
+            .direct
+            .get(at)
+            .and_then(|row| self.group_leg(row, at, put, droppable));
+        Self::note_group(put, at, row.as_ref());
+        row.unwrap_or(GroupsSent::NONE)
     }
 
     /// `put` on the group whose row `row` lies at place `at`, under a hold of the row's send
@@ -14416,15 +14419,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // SAFETY: the leg reaches the send part only as a shared borrow of the hold, which ends
             // before it, and puts nothing into the parts.
-            let Some(mut send) = (unsafe { row.site.hold_send() }) else {
-                continue;
-            };
-            let Some(group) = send.tx().and_then(|tx| tx.group()) else {
-                continue;
-            };
-            sent.and_row(self.group_leg_held(group, at, put));
+            let mut send = unsafe { row.site.hold_send() };
+            let row = send
+                .as_mut()
+                .and_then(|send| send.tx())
+                .and_then(|tx| tx.group())
+                .map(|group| self.group_leg_held(group, at, put));
+            Self::note_group(put, at, row.as_ref());
+            if let Some(row) = row {
+                sent.and_row(row);
+            }
         }
         sent
+    }
+
+    /// Note the group at place `at` in the report of the put `put`, where it states one, as its
+    /// leg `sent` came to: a group whose place held no send part yet took nothing of it, as a link
+    /// that is down takes nothing.
+    #[cfg(all(feature = "group", any(wz_face_places, wz_send_lock)))]
+    fn note_group(put: GroupPut<'_>, at: usize, sent: Option<&GroupsSent>) {
+        #[cfg(wz_write_reports)]
+        if let Some(report) = put.report {
+            report.note_group(
+                super::link_sets::group(at),
+                sent.map_or(
+                    super::link_report::LinkOutcome::NoRoute,
+                    GroupsSent::link_outcome,
+                ),
+            );
+        }
+        #[cfg(not(wz_write_reports))]
+        let _ = (put, at, sent);
     }
 
     /// `put` on each group's row where the faces share one send place, the session's lock,

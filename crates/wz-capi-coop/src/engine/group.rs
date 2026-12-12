@@ -4770,6 +4770,10 @@ pub(super) struct GroupPut<'a> {
     /// The buffer the payload lies in, which a group of shared memory is sent the descriptor of
     /// (`GroupTx::publish`).
     pub(super) shm: super::InShm<'a>,
+    /// The caller's report of the put's sends, link by link, which each group's leg notes; `None`
+    /// for a put that states none.
+    #[cfg(wz_write_reports)]
+    pub(super) report: Option<&'a super::link_report::ReportedLegs<'a>>,
 }
 
 /// What a read does with a group between two turns of its own ([`read_awaited`]): one step of

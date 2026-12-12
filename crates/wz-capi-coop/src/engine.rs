@@ -360,7 +360,7 @@ mod filter_scope;
 // The gates of the session's publishers on its links, in a table beside its write filters'.
 #[cfg(feature = "link-history-gate")]
 mod history_gates;
-// A get's report of its sends, link by link, as the issue fills it.
+// A get's or a write's report of its sends, link by link, as its legs fill it.
 #[cfg(feature = "link-report")]
 mod link_report;
 #[cfg(not(wz_on_use))]
@@ -11555,6 +11555,13 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
         reach: Reach<'r>,
     ) -> impl Iterator<Item = (usize, FaceLink<'r, C, L, Abi>)> + 'r;
 
+    /// Note in `report` each face of `reached`, the faces the take that decided a write read it
+    /// goes to (`Session::faces_reached`), by its link and the node its peer announced, as a send
+    /// not made yet, which the face's leg settles once its link made something of it
+    /// (`LinkLeg::settle_fate`).
+    #[cfg(wz_write_reports)]
+    fn note_reached(&self, report: &link_report::ReportedLegs<'_>, reached: &DroppedOn);
+
     /// The link of the face at place `at` a query came over under `generation`, while it is up
     /// and still the link of that session: where the query's answer goes. Read off the face's
     /// record of the link, as a lend of the link may find it held by the face's own read. `None`
@@ -11645,6 +11652,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.faces
             .placed()
             .filter_map(|(at, place)| Some((at, place.face.established_wire(place.row)?)))
+    }
+
+    #[cfg(wz_write_reports)]
+    fn note_reached(&self, report: &link_report::ReportedLegs<'_>, reached: &DroppedOn) {
+        for (at, place) in self.faces.placed().filter(|(at, _)| reached.contains(*at)) {
+            let node = place
+                .face
+                .facts(place.row)
+                .and_then(|facts| facts.peer.as_ref());
+            report.note_face(
+                at,
+                link_sets::face_link(place.row),
+                node,
+                link_report::LinkOutcome::Dropped,
+            );
+        }
     }
 
     fn up_wires_on<'r>(
@@ -18884,7 +18907,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut unsent: Option<Declined> = None;
         // The caller's report of the get's sends, link by link, noted as the walk decides each leg.
         #[cfg(feature = "link-report")]
-        let mut reported = asked_for
+        let reported = asked_for
             .query
             .and_then(|query| query.link_report)
             .map(link_report::ReportedLegs::new);
@@ -19215,7 +19238,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // Final where the build writes in the hold; settled at the write where it
                         // writes after it.
                         #[cfg(feature = "link-report")]
-                        if let (Some(reported), Some((link, node, _))) = (reported.as_mut(), named)
+                        if let (Some(reported), Some((link, node, _))) = (reported.as_ref(), named)
                         {
                             let outcome = if gated {
                                 link_report::LinkOutcome::Refused
@@ -19232,7 +19255,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // own refusal: nothing went out on this face.
                         #[cfg(feature = "link-report")]
                         if let (Some(reported), Some((link, node, wired))) =
-                            (reported.as_mut(), named)
+                            (reported.as_ref(), named)
                         {
                             let outcome = match took {
                                 None if wired => link_report::LinkOutcome::Dropped,

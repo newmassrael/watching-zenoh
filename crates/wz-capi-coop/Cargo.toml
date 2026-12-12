@@ -663,11 +663,13 @@ filter-listeners = ["wz-session-core/filter-listeners"]
 # then each group whose member table holds it is asked, and that member's replies and Final alone
 # are taken. Without it the engine refuses such a get by name and asks no link.
 get-to-peer = ["query", "wz-session-core/addressed-gets"]
-# `link-report`: a get's options may carry the caller's report of what became of each of its
-# sends, link by link: each face its walk asks is noted by its link's slot and its peer as its leg
-# is decided, and settled once the plan's write came to it; each group by its slot as its leg is
-# written. Without it the engine refuses a report by name and asks no link, as it does in the
-# router role, whose router asks the faces for the session.
+# `link-report`: a get's or a publish's options may carry the caller's report of what became of
+# each of its sends, link by link: each face it goes to is noted by its link's slot and its peer as
+# its leg is decided, and settled once the leg's write came to it; each group by its slot as its
+# leg is written. A publish is reported where each face's leg is sent apart or under the send lock,
+# and not beside the all-or-none form, a retry or a set of nodes, whose passes note no face; there
+# and without the feature the engine refuses a report by name, as it does in the router role,
+# whose router sends to the faces for the session.
 link-report = ["query", "wz-session-core/link-report"]
 # `link-peer`: each sample, query and reply a face's link carried names the node at the link's far
 # end, as its handshake named it (`wz-session-core`'s `link-peer`), read off the face as the

@@ -295,7 +295,7 @@ fn subscribe(engine: &Engine) -> Arc<Mutex<Vec<Vec<u8>>>> {
 }
 
 /// The options of a publish addressed to [`NODE`], falling back as `fallback` says.
-fn to_node(fallback: NodeFallback) -> PublishOptions<'static> {
+fn to_node<'a>(fallback: NodeFallback) -> PublishOptions<'a> {
     PublishOptions::put()
         .with_locality(Locality::Remote)
         .with_target_peer(SessionZid::from([NODE; 4]))
@@ -341,21 +341,23 @@ fn groups_listing(engine: &Engine, member: u8) -> usize {
         .count()
 }
 
-/// A run of publishes addressed to a node, falling back to its groups, made one after another:
-/// while a face to the node is up they all go to that face and none to a group, and once no face
-/// reaches it they all go to one group, the first the session joined of those that hold the node,
-/// and to no other; either way the node takes each publish once, and in the order they were made.
-/// The other members of the group taken hear the publishes too, as a group's datagram reaches
-/// every member, and the member of the group not taken hears none. The CONTROLs are the publishes
-/// with no fallback once no face reaches the node, which reach nobody, and a member of the first
-/// group that heard the group's run, which shows the group carried it to every member.
-/// Turned red by a fallback that sends a group a copy beside an up face (the node hears a run
-/// twice), by one sent to every group that holds the node (the node hears the group run twice,
-/// the second group's member hears it), by one that picks the group by the order of a walk rather
-/// than the lowest place, or by a run taken out of order.
-#[test]
-fn a_publish_to_a_node_takes_its_face_else_one_group_and_reaches_it_once_in_order() {
-    const RUN: usize = 8;
+/// The sessions of a test here, each heard on [`KEY`] but the sender: the node, which listens and
+/// joins both groups; a member of each group alone; and the sender, which dials the node and joins
+/// both groups, the first first. Closed in that order, the sender first.
+struct World {
+    sender: Stepped,
+    _of_second: Stepped,
+    _of_first: Stepped,
+    _node: Stepped,
+    at_node: Arc<Mutex<Vec<Vec<u8>>>>,
+    at_first: Arc<Mutex<Vec<Vec<u8>>>>,
+    at_second: Arc<Mutex<Vec<Vec<u8>>>>,
+    net: Arc<Net>,
+}
+
+/// The [`World`] of a test, once the sender's face to the node is up and the sender lists the
+/// node in both groups and the other member of each.
+fn world() -> World {
     let net = Arc::new(Net::default());
     let node = open(&net, NODE, config(NODE, &[AT], &[], &[FIRST, SECOND]));
     let of_first = open(&net, OF_FIRST, config(OF_FIRST, &[], &[], &[FIRST]));
@@ -373,53 +375,176 @@ fn a_publish_to_a_node_takes_its_face_else_one_group_and_reaches_it_once_in_orde
                 && groups_listing(&sender, OF_SECOND) == 1
         },
     );
+    World {
+        sender,
+        _of_second: of_second,
+        _of_first: of_first,
+        _node: node,
+        at_node,
+        at_first,
+        at_second,
+        net,
+    }
+}
+
+impl World {
+    /// Cut the sender's stream to the node, and wait until the sender holds no face to it.
+    fn cut(&self) {
+        self.net.cut_streams();
+        until("the sender to lose its face to the node", || {
+            !has_face_to(&self.sender, NODE)
+        });
+    }
+}
+
+/// A run of publishes addressed to a node, falling back to its groups, made one after another:
+/// while a face to the node is up they all go to that face and none to a group, and once no face
+/// reaches it they all go to one group, the first the session joined of those that hold the node,
+/// and to no other; either way the node takes each publish once, and in the order they were made.
+/// The other members of the group taken hear the publishes too, as a group's datagram reaches
+/// every member, and the member of the group not taken hears none. The CONTROLs are the publishes
+/// with no fallback once no face reaches the node, which reach nobody, and a member of the first
+/// group that heard the group's run, which shows the group carried it to every member.
+/// Turned red by a fallback that sends a group a copy beside an up face (the node hears a run
+/// twice), by one sent to every group that holds the node (the node hears the group run twice,
+/// the second group's member hears it), by one that picks the group by the order of a walk rather
+/// than the lowest place, or by a run taken out of order.
+#[test]
+fn a_publish_to_a_node_takes_its_face_else_one_group_and_reaches_it_once_in_order() {
+    const RUN: usize = 8;
+    let world = world();
 
     // The face is up: the run goes to it alone.
-    let made = publish_run(&sender, &to_node(NodeFallback::Groups), "face", RUN);
+    let made = publish_run(&world.sender, &to_node(NodeFallback::Groups), "face", RUN);
     until("the node to hear the run on its face", || {
-        at_node.lock().unwrap().len() >= RUN
+        world.at_node.lock().unwrap().len() >= RUN
     });
     std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(take(&at_node), made, "once each, in order, on the face");
-    assert!(take(&at_first).is_empty(), "no group was sent a copy");
-    assert!(take(&at_second).is_empty(), "no group was sent a copy");
+    assert_eq!(
+        take(&world.at_node),
+        made,
+        "once each, in order, on the face"
+    );
+    assert!(take(&world.at_first).is_empty(), "no group was sent a copy");
+    assert!(
+        take(&world.at_second).is_empty(),
+        "no group was sent a copy"
+    );
 
-    net.cut_streams();
-    until("the sender to lose its face to the node", || {
-        !has_face_to(&sender, NODE)
-    });
+    world.cut();
 
     // CONTROL: no face and no fallback, no node.
-    publish_run(&sender, &to_node(NodeFallback::Nothing), "none", RUN);
+    publish_run(&world.sender, &to_node(NodeFallback::Nothing), "none", RUN);
     std::thread::sleep(Duration::from_millis(100));
     assert!(
-        take(&at_node).is_empty(),
+        take(&world.at_node).is_empty(),
         "CONTROL: no fallback reaches nobody"
     );
-    assert!(take(&at_first).is_empty(), "CONTROL: no group was sent it");
+    assert!(
+        take(&world.at_first).is_empty(),
+        "CONTROL: no group was sent it"
+    );
 
     // No face: the run goes to the first group, which holds the node, and to no other.
-    let made = publish_run(&sender, &to_node(NodeFallback::Groups), "group", RUN);
+    let made = publish_run(&world.sender, &to_node(NodeFallback::Groups), "group", RUN);
     until("the first group's member to hear the run", || {
-        at_first.lock().unwrap().len() >= RUN
+        world.at_first.lock().unwrap().len() >= RUN
     });
     until("the node to hear the run on a group", || {
-        at_node.lock().unwrap().len() >= RUN
+        world.at_node.lock().unwrap().len() >= RUN
     });
     std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(take(&at_node), made, "once each, in order, on one group");
     assert_eq!(
-        take(&at_first),
+        take(&world.at_node),
+        made,
+        "once each, in order, on one group"
+    );
+    assert_eq!(
+        take(&world.at_first),
         made,
         "CONTROL: the group taken carried the run to its every member"
     );
     assert!(
-        take(&at_second).is_empty(),
+        take(&world.at_second).is_empty(),
         "the second group was sent no copy"
     );
+}
 
-    drop(sender);
-    drop(of_second);
-    drop(of_first);
-    drop(node);
+/// A report of a publish's sends, each entry's slot, node and outcome, in the order the engine
+/// noted them.
+#[cfg(feature = "link-report")]
+#[derive(Debug, Default)]
+struct Noted(
+    Mutex<
+        Vec<(
+            Option<LinkSlot>,
+            Option<SessionZid>,
+            wz_session_core::link_report::LinkOutcome,
+        )>,
+    >,
+);
+
+#[cfg(feature = "link-report")]
+impl wz_session_core::link_report::LinkReport for Noted {
+    fn note(
+        &self,
+        slot: Option<LinkSlot>,
+        node: Option<&SessionZid>,
+        outcome: wz_session_core::link_report::LinkOutcome,
+    ) -> Option<usize> {
+        let mut entries = self.0.lock().unwrap();
+        entries.push((slot, node.copied(), outcome));
+        Some(entries.len() - 1)
+    }
+
+    fn settle(&self, entry: usize, outcome: wz_session_core::link_report::LinkOutcome) {
+        if let Some(noted) = self.0.lock().unwrap().get_mut(entry) {
+            noted.2 = outcome;
+        }
+    }
+}
+
+/// A publish addressed to a node, falling back to its groups, reports the one send it made: while
+/// the face to the node is up, that face, by the node its peer announced, sent and no group; once
+/// no face reaches the node, the one group it was sent on, by no node, sent. Turned red by a write
+/// whose take notes no face (`note_reached`), by a face's leg that never settles the entry it was
+/// noted under (left dropped), or by a group's leg that notes nothing (`note_group`).
+#[cfg(feature = "link-report")]
+#[test]
+fn a_publish_to_a_node_reports_its_face_else_its_one_group() {
+    use wz_session_core::link_report::LinkOutcome;
+    let world = world();
+    let node = SessionZid::from([NODE; 4]);
+
+    let on_face = Noted::default();
+    world
+        .sender
+        .publish_on_wire_all(
+            KEY,
+            &WireKey::literal(),
+            b"face",
+            &to_node(NodeFallback::Groups).with_link_report(&on_face),
+        )
+        .expect("a publish the face carries");
+    let noted = on_face.0.lock().unwrap().clone();
+    assert_eq!(noted.len(), 1, "the face alone: {noted:?}");
+    assert_eq!((noted[0].1, noted[0].2), (Some(node), LinkOutcome::Sent));
+
+    world.cut();
+    let on_group = Noted::default();
+    world
+        .sender
+        .publish_on_wire_all(
+            KEY,
+            &WireKey::literal(),
+            b"group",
+            &to_node(NodeFallback::Groups).with_link_report(&on_group),
+        )
+        .expect("a publish the group carries");
+    let noted = on_group.0.lock().unwrap().clone();
+    assert_eq!(noted.len(), 1, "one group alone: {noted:?}");
+    assert_eq!((noted[0].1, noted[0].2), (None, LinkOutcome::Sent));
+    until("the node to hear it on the group", || {
+        world.at_node.lock().unwrap().iter().any(|p| p == b"group")
+    });
 }

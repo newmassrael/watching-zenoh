@@ -98,8 +98,8 @@ pub(in crate::engine) fn refused_of_publish(
 /// What this engine refuses of a publish's fallback to its node's groups and of its report of its
 /// sends: the fallback in a build without `publish-fallback`, which sends a write to one node on
 /// its face alone, refused as the address it widens, as a query's is in a build that joins no
-/// group; the report in every build, as no fan-out of a write notes a face or a group. A build
-/// that reads no statement refuses both with the target they state ([`refused_of_publish`]).
+/// group; the report where no leg of the write notes its face or its group ([`reports_sends`]). A
+/// build that reads no statement refuses both with the target they state ([`refused_of_publish`]).
 #[cfg(any(
     feature = "link-sets",
     feature = "admission-retry",
@@ -112,10 +112,30 @@ fn refused_of_fallback_or_report(opts: &PublishOptions<'_>) -> Result<(), Statem
     {
         return Err(StatementNotHonoured::TargetPeer);
     }
-    if opts.states_link_report() {
+    if opts.states_link_report() && !reports_sends(opts) {
         return Err(StatementNotHonoured::LinkReport);
     }
     Ok(())
+}
+
+/// Whether the sends of a publish made with `opts` are noted link by link: in a build that
+/// reports them (`link-report`) where each face's leg is sent apart or under the send lock, which
+/// the take that decides the publish notes its faces for and each leg and each group's leg
+/// settles, for a publish sent by those legs. The all-or-none form, a retry and a set of nodes are
+/// each sent by passes of their own that note no face, and the other forms of the engine send a
+/// publish by a leg that holds the session and knows no face's place apart.
+#[cfg(any(
+    feature = "link-sets",
+    feature = "admission-retry",
+    feature = "publish-target",
+    feature = "atomic-tx"
+))]
+fn reports_sends(opts: &PublishOptions<'_>) -> bool {
+    #[cfg(feature = "publish-targets")]
+    let to_a_set = opts.target_nodes().is_some();
+    #[cfg(not(feature = "publish-targets"))]
+    let to_a_set = false;
+    cfg!(wz_write_reports) && !opts.atomic_tx && opts.admission_retry.is_none() && !to_a_set
 }
 
 #[cfg(all(test, feature = "link-sets"))]
@@ -297,11 +317,13 @@ mod fallback_tests {
         );
     }
 
-    /// A report of a publish's sends link by link is refused by its name, as no fan-out of a write
-    /// notes a face or a group. Turned red by a report let through to be left empty.
-    #[cfg(feature = "link-report")]
+    /// A report of a publish's sends link by link passes where each face's leg is sent apart or
+    /// under the send lock, and is refused by its name in every other form, and beside the
+    /// all-or-none form or a retry, which are sent by passes that note no face. Turned red by a
+    /// report let through to be left empty, or one refused where the legs fill it.
+    #[cfg(all(feature = "link-report", feature = "publish-target"))]
     #[test]
-    fn a_publishs_report_of_its_sends_is_refused_by_its_name() {
+    fn a_publishs_report_is_refused_where_no_leg_notes_its_link() {
         use wz_session_core::link_report::{LinkOutcome, LinkReport};
         use wz_session_core::link_restriction::LinkSlot;
         use wz_session_core::session_zid::SessionZid;
@@ -320,9 +342,29 @@ mod fallback_tests {
             fn settle(&self, _: usize, _: LinkOutcome) {}
         }
         let stated = PublishOptions::put().with_link_report(&Nothing);
+        let answer = refused_of_publish(&stated, || false, || false, || false);
+        if cfg!(wz_write_reports) {
+            assert_eq!(answer, Ok(()));
+        } else {
+            assert_eq!(answer, Err(StatementNotHonoured::LinkReport));
+        }
+        let retried =
+            stated
+                .clone()
+                .with_admission_retry(wz_session_core::admission_retry::AdmissionRetry {
+                    attempts: 2,
+                    delay_ms: 5,
+                });
         assert_eq!(
-            refused_of_publish(&stated, || false, || false, || false),
-            Err(StatementNotHonoured::LinkReport)
+            refused_of_publish(&retried, || false, || false, || false),
+            Err(StatementNotHonoured::LinkReport),
+            "a retry's passes note no face"
+        );
+        let atomic = stated.with_atomic_tx();
+        assert_eq!(
+            refused_of_publish(&atomic, || false, || false, || false),
+            Err(StatementNotHonoured::LinkReport),
+            "the all-or-none form's passes note no face"
         );
     }
 }
