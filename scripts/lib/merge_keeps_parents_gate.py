@@ -104,7 +104,7 @@ from typing import TypeVar
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from derived_merge import landing_derived  # noqa: E402
-from git_tree import FIXTURE_COMMIT_ENV, Fixture, GitError, git, repo_env, scratch_objects  # noqa: E402
+from git_tree import FIXTURE_COMMIT_ENV, Fixture, GitError, git, links_beside, repo_env, scratch_objects  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 
 T = TypeVar("T")
@@ -246,21 +246,11 @@ def pinned_config(env: dict[str, str], land: LandMerges) -> dict[str, str]:
     return out
 
 
-def _beside(top: Path, tree: Path) -> None:
-    """`tree` made a work tree of links to each entry of the checkout at `top` but its git
-    directory: the drivers' programs, and whatever else of the checkout they read, are the
-    checkout's, and what git writes where it runs is `tree`'s."""
-    tree.mkdir()
-    for entry in os.scandir(top):
-        if entry.name != ".git":
-            (tree / entry.name).symlink_to(entry.path, target_is_directory=entry.is_dir())
-
-
 @contextlib.contextmanager
 def as_git_merge(root: Path, p1: str, p2: str, land: LandMerges) -> Iterator[dict[str, str]]:
     """The environment `git merge p2` gives its drivers in a checkout at `p1`: a git directory
     holding only a HEAD at `p1`, whose objects, refs and config are the clone's (`GIT_COMMON_DIR`),
-    a work tree of links to this checkout's files (_beside), where the drivers' programs are, and
+    a work tree of links to this checkout's files (links_beside), where the drivers' programs are, and
     `GITHEAD_<p2>`; under the configuration every clone re-merges with (pinned_config). The
     re-merge runs in that work tree, where git writes the three files it hands a driver
     (`.merge_file_XXXXXX`): a re-merge killed while a driver runs leaves them in the scope's
@@ -272,7 +262,7 @@ def as_git_merge(root: Path, p1: str, p2: str, land: LandMerges) -> Iterator[dic
         gitdir, tree = Path(scratch, "git"), Path(scratch, "tree")
         gitdir.mkdir()
         (gitdir / "HEAD").write_text(p1 + "\n", encoding="ascii")
-        _beside(top, tree)
+        links_beside(top, tree)
         yield pinned_config({**repo_env(root), "GIT_DIR": str(gitdir), "GIT_COMMON_DIR": common,
                              "GIT_WORK_TREE": str(tree), f"GITHEAD_{p2}": p2}, land)
 
