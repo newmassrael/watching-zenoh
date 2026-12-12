@@ -1014,8 +1014,13 @@ impl<T: TransportFaces> TransportState<T> {
     /// End the handshake of the face at `at` that is over, and say why: the Close this end staged
     /// for it, the Close its peer sent (`peer_closed`, as its session recorded it), its task's
     /// end, or its deadline (`LinkSupervisor::end_handshake`). Its task is told to stop, and ends
-    /// in the session's next pass of its tasks; the link is let go of then by the caller.
-    pub fn end_handshake(&self, faces: &FaceRowsOf<T>, at: usize, peer_closed: bool) -> Refusal {
+    /// in the session's next pass of its tasks; the face holds no link after.
+    pub fn end_handshake(
+        &mut self,
+        faces: &mut FaceRowsOf<T>,
+        at: usize,
+        peer_closed: bool,
+    ) -> Refusal {
         Refusal::from(self.links.end_handshake(faces, at, peer_closed))
     }
 

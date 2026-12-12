@@ -5474,7 +5474,7 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
             crate::result::ZEXT_ERR_NO_OWNED_ADDRESS
         }
         OpenError::Unreachable(at) | OpenError::Listen(at) | OpenError::Group(at) => {
-            endpoint_code(at.why)
+            endpoint_code(&at.why)
         }
         _ => crate::result::Z_ERR_TRANSPORT_OPEN_FAILED,
     }
@@ -5499,11 +5499,13 @@ const HANDSHAKE_CODES: [ZResult; 3] = [
 /// What `z_open` answers for an endpoint the open came to no link on, by why: one table of the
 /// refusals pico's open answers apart, every other a failed transport, whichever endpoint it was
 /// (one to dial, to listen on, or a group to join), as pico's code names the error, not the
-/// locator.
-fn endpoint_code(why: wz_capi_coop::Refusal) -> ZResult {
+/// locator. Out of line, and handed the refusal where it lies: the open reads none of its fields
+/// in its own frame.
+#[inline(never)]
+fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
     use wz_capi_coop::Refusal;
     use wz_session_core::transport_refusal::LinkOpenError;
-    match why {
+    match *why {
         // A link the memory had no room for is pico's out of memory, as its open answers a link
         // it cannot allocate (`vendor/zenoh-pico/src/transport/manager.c:71-73` @
         // `return _Z_ERR_SYSTEM_OUT_OF_MEMORY;`), and its retry ends there

@@ -3941,13 +3941,19 @@ impl<
     ) -> Option<PlaceMut<'a, F, L::Dial, N>> {
         self.regenerated();
         self.moved();
-        let place = faces.place_mut(at)?;
+        let mut place = faces.place_mut(at)?;
+        self.link_in(&mut place, link);
+        Some(place)
+    }
+
+    /// Write `link` in `place`, in place of the one it held, which is let go of.
+    #[inline(always)]
+    fn link_in(&mut self, place: &mut PlaceMut<'_, F, L::Dial, N>, link: Link<F::Placed, L::Dial>) {
         #[cfg(feature = "resource-snapshot")]
         if let Some(gone) = counted(place.face.link()) {
             self.receive_ledger.retire(&gone);
         }
         *place.face.link_mut() = link;
-        Some(place)
     }
 
     /// The dial under way of the face at `at`, in its place's row of the dials: `None` for a
@@ -4428,27 +4434,38 @@ impl<
         Some(node)
     }
 
-    /// End the handshake of the face at `at` that is over, and say why: the Close this end staged
-    /// for it, else the Close its peer sent, else its task's end, else its deadline. Whether the
-    /// peer closed it, `peer_closed`, is the session's to say (`SessionLinkActions::peer_closed`):
-    /// a face's view of its link holds no record of it. The link's task is told to end after it is
-    /// read, through the one look-up of the link. A face that holds no link ended with it.
-    pub fn end_handshake<P: FacePlaces<F, N>>(
-        &self,
-        faces: &P,
+    /// End the handshake of the face at `at` that is over, say why, and let go of its link: the
+    /// Close this end staged for it, else the Close its peer sent, else its task's end, else its
+    /// deadline. Whether the peer closed it, `peer_closed`, is the session's to say
+    /// (`SessionLinkActions::peer_closed`): a face's view of its link holds no record of it. The
+    /// link's task is told to end once it is read, and the face holds no link after, all through
+    /// one look-up of its place. A face that holds no link ended with it.
+    pub fn end_handshake<P: FacePlaces<F, N, Dial = L::Dial>>(
+        &mut self,
+        faces: &mut P,
         at: usize,
         peer_closed: bool,
     ) -> HandshakeEnd {
-        let Some(wire) = faces.face(at).and_then(|face| face.link().wire()) else {
+        self.regenerated();
+        self.moved();
+        let Some(mut place) = faces.place_mut(at) else {
             return HandshakeEnd::Ended(HandshakeLoss::LinkLost);
         };
-        let end = match wire.close_reason() {
-            Some(reason) => HandshakeEnd::Closed(reason),
-            None if peer_closed => HandshakeEnd::Ended(HandshakeLoss::ClosedByPeer),
-            None if wire.finished() => HandshakeEnd::Ended(HandshakeLoss::LinkLost),
-            None => HandshakeEnd::Ended(HandshakeLoss::Unanswered),
+        let end = match place.face.link().wire() {
+            Some(wire) => {
+                let end = match wire.close_reason() {
+                    Some(reason) => HandshakeEnd::Closed(reason),
+                    None if peer_closed => HandshakeEnd::Ended(HandshakeLoss::ClosedByPeer),
+                    None if wire.finished() => HandshakeEnd::Ended(HandshakeLoss::LinkLost),
+                    None => HandshakeEnd::Ended(HandshakeLoss::Unanswered),
+                };
+                wire.abort();
+                end
+            }
+            None => HandshakeEnd::Ended(HandshakeLoss::LinkLost),
         };
-        wire.abort();
+        self.link_in(&mut place, Link::Idle);
+        Dial::let_go_in(place.dials);
         end
     }
 
@@ -5074,8 +5091,8 @@ mod tests {
             self.links.held_node(&self.table, at, id)
         }
 
-        fn end_handshake(&self, at: usize, peer_closed: bool) -> HandshakeEnd {
-            self.links.end_handshake(&self.table, at, peer_closed)
+        fn end_handshake(&mut self, at: usize, peer_closed: bool) -> HandshakeEnd {
+            self.links.end_handshake(&mut self.table, at, peer_closed)
         }
 
         #[cfg(feature = "session-unicast-accept")]
@@ -11060,15 +11077,15 @@ mod tests {
     }
 
     /// A handshake that ended names the Close this end staged, else the Close its peer sent as its
-    /// session told it, else the end of its task, else the deadline it is given up at, and tells
-    /// the link's task to end, which makes the next read of the same link the end of its task.
-    /// Turned red by a peer's Close read as a link lost or over the Close this end staged, or by an
-    /// end that leaves the link's task running.
+    /// session told it, else the end of its task, else the deadline it is given up at, and leaves
+    /// its face holding no link. Turned red by a peer's Close read as a link lost or over the
+    /// Close this end staged, a task's end read as a deadline, or a link left in its face.
     #[test]
     fn a_handshake_end_names_the_close_the_task_end_or_the_deadline() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let opening = |session| Link::Placed(wire(&local, session, false, false));
+        let ended = |session| Link::Placed(wire(&local, session, false, true));
         let closed = Session {
             closed: Some(CloseReason::Generic),
             ..session(false, None)
@@ -11084,6 +11101,7 @@ mod tests {
             faces.end_handshake(0, true),
             HandshakeEnd::Ended(HandshakeLoss::ClosedByPeer)
         );
+        faces.put_link(0, ended(session(false, None)));
         assert_eq!(
             faces.end_handshake(0, true),
             HandshakeEnd::Ended(HandshakeLoss::ClosedByPeer),
@@ -11097,13 +11115,13 @@ mod tests {
         assert_eq!(
             faces.end_handshake(0, false),
             HandshakeEnd::Ended(HandshakeLoss::LinkLost),
-            "the task the end before told to end"
+            "the face holds no link once its handshake ended"
         );
-        faces.put_link(0, Link::Idle);
+        faces.put_link(0, ended(session(false, None)));
         assert_eq!(
             faces.end_handshake(0, false),
             HandshakeEnd::Ended(HandshakeLoss::LinkLost),
-            "no link"
+            "a task that ended"
         );
         assert_eq!(
             faces.end_handshake(9, false),

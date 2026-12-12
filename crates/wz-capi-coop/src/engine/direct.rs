@@ -6362,12 +6362,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let why = state
             .engine
             .transport
-            .end_handshake(&state.faces, at, peer_closed);
-        state
-            .engine
-            .transport
-            .links
-            .put_link(&mut state.faces, at, Link::Idle);
+            .end_handshake(&mut state.faces, at, peer_closed);
         self.face.drop_recorded_link(
             state,
             self.slot,
