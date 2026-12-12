@@ -164,6 +164,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_transmit_hold)");
     println!("cargo:rustc-check-cfg=cfg(wz_plans)");
     println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
+    println!("cargo:rustc-check-cfg=cfg(wz_put_marks)");
     println!("cargo:rustc-check-cfg=cfg(wz_drops_whole)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_legs)");
     println!("cargo:rustc-check-cfg=cfg(wz_dial_wire)");
@@ -378,6 +379,14 @@ fn main() {
     // its locks.
     if pushes && threads {
         println!("cargo:rustc-cfg=wz_behind_waiters");
+    }
+    // Where a face's send place is held apart from the session's lock (not one place for every
+    // face, not the one-lock form's flag, not one thread's one link), a publish marks the face's
+    // row while its send holds the place, and a droppable publish that finds the place held tells
+    // that send, which its queue profile answers, from a hold of the session's own, which it waits
+    // to be let go of.
+    if !one_lock && !(takes_faces && !face_places) && (threads || takes_faces) {
+        println!("cargo:rustc-cfg=wz_put_marks");
     }
     // Where a droppable send dropped behind another sender on one of a session's faces may be
     // dropped on every face instead, as the `held-publish-drop` policy says, each face is judged

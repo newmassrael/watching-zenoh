@@ -3254,10 +3254,11 @@ pub(crate) struct Takes {
     /// counted before it with the session's lock let go of (`direct::AwaitedWalk`).
     #[cfg(feature = "group")]
     pub(crate) group_run_waits: core::sync::atomic::AtomicUsize,
-    /// The droppable puts that tried a group's row's send place and found it held, each counted
-    /// before it is answered by the place's holder (`direct`).
-    #[cfg(feature = "group")]
-    pub(crate) group_puts_found_held: core::sync::atomic::AtomicUsize,
+    /// The droppable publishes that tried a face's or a group's row's send place and found it
+    /// held, each counted before it is answered by the place's holder
+    /// (`direct::Session::behind_held_place`).
+    #[cfg(all(feature = "push", wz_put_marks))]
+    pub(crate) puts_found_held: core::sync::atomic::AtomicUsize,
     /// The walks' takes of a face's send place to send what is owed there, each counted before the
     /// wait for it (`Session::send_owed_at`).
     #[cfg(feature = "queryable")]

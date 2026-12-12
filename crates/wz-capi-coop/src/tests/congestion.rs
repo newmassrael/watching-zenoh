@@ -1085,6 +1085,71 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
     });
 }
 
+/// A droppable publish that finds the send place of the session's one face held by a hold of the
+/// session's own (a read's look or step, an operation), not a publish's, waits for the place,
+/// however long the hold, where behind a publish's send it is dropped at once
+/// (`a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once`). The place is
+/// held by the test's own thread, unmarked as a publish's, and the publish is made inside that
+/// hold, barred from a wait on a face (`NoFaceWait`): the wait it makes is refused there, a
+/// panic, which is the witness that it waited rather than dropped. CONTROL: with the place free
+/// the publish is sent. Turned red by a droppable leg answered as behind a send whoever holds the
+/// place (`Session::behind_held_place` not reading the row's mark). Run in the simulated world
+/// under each seed of its list.
+#[cfg(all(
+    feature = "threads",
+    feature = "std",
+    debug_assertions,
+    not(any(feature = "listen", feature = "group")),
+    not(wz_one_lock)
+))]
+#[test]
+fn a_droppable_publish_waits_out_the_sessions_own_hold_of_the_one_faces_place() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    use wz_capi_port::WireKey;
+    use wz_runtime_coop::sync::FacePlace;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    use super::sim::{each_seed, Sim, SimEngine};
+    use super::CatchAll;
+    use crate::form::SessionLock;
+    use crate::EngineHold;
+
+    let publish = |engine: &EngineHold<SimEngine>| {
+        engine.publish_on_wire_all(
+            "demo/held",
+            &WireKey::literal(),
+            b"v",
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Drop),
+        )
+    };
+    // A face's lend that never waits cannot be refused a wait: the witness is a wait refused.
+    if !FacePlace::<SessionLock, u32>::WAITS {
+        return;
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        assert!(
+            publish(&engine).is_ok(),
+            "CONTROL: with the place free the publish is sent"
+        );
+        let held = engine.holding_the_dial_send_place_as_its_read(|| {
+            catch_unwind(AssertUnwindSafe(|| publish(&engine)))
+        });
+        let answered = held.expect("the dial role's place holds the link");
+        assert!(
+            answered.is_err(),
+            "the publish waited for the place the session's own hold has, not dropped: {answered:?}"
+        );
+    });
+}
+
 // A blocking publish holds its link waiting for room the world withholds (`Sim::withhold_room`),
 // and the droppable publish each test is about is made inside that wait, on the test's thread
 // (`Sim::beside_withheld_room`): the one interleaving the tests are about is the script's, and the

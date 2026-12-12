@@ -1270,7 +1270,7 @@ fn a_bare_put_on_a_group_session_takes_the_session_where_the_build_keeps_none() 
 /// let-go compares (`VerdictInputs`), by a let-go that leaves the put kept after one
 /// (`Declarations::publish_verdicts_at`), or by a member's join or leave that forgets it; and by a
 /// droppable put dropped at a hold of the group's place the session made itself
-/// (`Session::behind_held_group_place`).
+/// (`Session::behind_held_place`).
 #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts", feature = "std"))]
 #[test]
 fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
@@ -1772,7 +1772,7 @@ fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_pla
 /// transmit lock fails. Each put is made on a thread of its own while this thread holds the place;
 /// its finding the place held is the witness that the hold is let go of only after. CONTROL: a put
 /// with the place free is sent. Turned red by a droppable put answered as behind a send whoever
-/// holds the place (`Session::behind_held_group_place` not reading the row's mark), or by a put's
+/// holds the place (`Session::behind_held_place` not reading the row's mark), or by a put's
 /// send that leaves the row unmarked (`PutOnRow`), behind which a put would wait.
 #[cfg(all(feature = "threads", feature = "std", wz_face_places))]
 #[test]
@@ -1817,14 +1817,14 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place_not_a_sen
 
     std::thread::scope(|scope| {
         let (answered, answer) = mpsc::channel();
-        let found = engine.takes.group_puts_found_held.load(Ordering::SeqCst);
+        let found = engine.takes.puts_found_held.load(Ordering::SeqCst);
         engine
             .holding_the_group_place_as_its_read(|| {
                 scope.spawn(move || {
                     let _ = answered.send(droppable(b"behind-the-sessions-hold"));
                 });
                 eventually("the put to find the group's place held", || {
-                    engine.takes.group_puts_found_held.load(Ordering::SeqCst) > found
+                    engine.takes.puts_found_held.load(Ordering::SeqCst) > found
                 });
                 assert!(
                     answer.try_recv().is_err(),
