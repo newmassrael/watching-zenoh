@@ -139,11 +139,10 @@ impl StaticKeyTable {
             return None;
         }
         let mut sum: u64 = 0;
-        let mut at = 0;
-        while at < self.entries.len() {
-            let (id, key) = self.entries[at];
-            sum = sum.wrapping_add(entry_word(id, key));
-            at += 1;
+        let mut rest = self.entries;
+        while let [(id, key), tail @ ..] = rest {
+            sum = sum.wrapping_add(entry_word(*id, key));
+            rest = tail;
         }
         Some(mix(sum ^ self.entries.len() as u64))
     }
@@ -153,13 +152,12 @@ impl StaticKeyTable {
 /// then of its key's bytes, finished by [`mix`]. The id is two bytes always, so no two entries
 /// hash the same bytes.
 const fn entry_word(id: ExprId, key: &str) -> u64 {
-    let id = id.to_le_bytes();
-    let mut fnv = fnv_byte(fnv_byte(FNV_OFFSET, id[0]), id[1]);
-    let bytes = key.as_bytes();
-    let mut at = 0;
-    while at < bytes.len() {
-        fnv = fnv_byte(fnv, bytes[at]);
-        at += 1;
+    let [low, high] = id.to_le_bytes();
+    let mut fnv = fnv_byte(fnv_byte(FNV_OFFSET, low), high);
+    let mut rest = key.as_bytes();
+    while let [byte, tail @ ..] = rest {
+        fnv = fnv_byte(fnv, *byte);
+        rest = tail;
     }
     mix(fnv)
 }
