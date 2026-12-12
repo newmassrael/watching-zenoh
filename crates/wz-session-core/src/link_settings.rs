@@ -404,13 +404,14 @@ pub struct PathTasks {
     /// The path's links are read by a task of the path's own, named as the path is, and no other
     /// reader of the session reads them.
     pub receive: bool,
-    /// The keep-alives of the path's links are sent, and their peers' leases judged, by a task of
-    /// the path's own (`<path>/lease`), apart from the reads, so a callback that blocks the
-    /// path's read does not cost the path its links.
+    /// The keep-alives of the path's links are sent by a task of the path's own (`<path>/lease`),
+    /// apart from the reads, so a callback that blocks the path's read does not cost the path its
+    /// links; their peers' leases stay the read's to judge.
     pub lease_apart: bool,
     /// What the path's links deliver is handed to a task of the path's own (`<path>/dispatch`)
     /// that runs the callbacks, at most this many bytes waiting for it; past them the path's
-    /// links are not read until it caught up. `None` runs the callbacks where the links are read.
+    /// links are not read until it caught up. A path that asks it asks `receive` too, whose read
+    /// is the one held back. `None` runs the callbacks where the links are read.
     pub dispatch_bytes: Option<NonZeroUsize>,
 }
 
@@ -490,6 +491,10 @@ pub enum PathRefused {
     MemberOfAnother,
     /// The path's statement, refused on its own.
     Settings(LinkSettingsRefused),
+    /// A dispatch task (`dispatch_bytes`) on a path whose links no task of its own reads
+    /// (`receive`): its bound holds back the read of the path's links, which only the path's own
+    /// read may wait on, the session's reading every other link too.
+    UnreadDispatch,
     /// The heap had no room to keep the path.
     NoRoom,
 }
@@ -599,6 +604,9 @@ impl LinkStatements {
         }
         if members.is_empty() {
             return Err(PathRefused::NoMembers);
+        }
+        if tasks.dispatch_bytes.is_some() && !tasks.receive {
+            return Err(PathRefused::UnreadDispatch);
         }
         for (at, member) in members.iter().enumerate() {
             if member.is_empty() || members.iter().take(at).any(|other| other == member) {
@@ -1388,6 +1396,30 @@ mod tests {
             )))
         );
         assert_eq!(statements, before);
+        // A dispatch task holds back the path's own read, so the path asks one.
+        let dispatch = PathTasks {
+            dispatch_bytes: NonZeroUsize::new(4096),
+            ..PathTasks::default()
+        };
+        assert_eq!(
+            statements.state_path("slow", &[LISTEN], LinkSettings::default(), dispatch),
+            Err(PathRefused::UnreadDispatch)
+        );
+        assert_eq!(statements, before);
+        assert_eq!(
+            statements.state_path(
+                "slow",
+                &[LISTEN],
+                LinkSettings::default(),
+                PathTasks {
+                    receive: true,
+                    ..dispatch
+                }
+            ),
+            Ok(()),
+            "a dispatch task beside the path's receive task"
+        );
+        statements = before.clone();
         assert_eq!(
             statements.state_path(&at_most, &[LISTEN], LinkSettings::default(), tasks),
             Ok(()),

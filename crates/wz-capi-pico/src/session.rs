@@ -5460,6 +5460,14 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         // (`crate::link_settings::admit_at_open`); the engine judges each against its link's layer.
         #[cfg(feature = "link-settings")]
         OpenError::LinkSettings(_) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
+        // A path's task the door held (`crate::link_settings`) that the session does not run: one
+        // the host makes no owning thread for, or a session whose `concurrent-reads` policy is off.
+        #[cfg(feature = "link-settings")]
+        OpenError::PathTasks(wz_capi_coop::PathTaskRefused::Unsupported) => {
+            crate::result::ZEXT_ERR_UNSUPPORTED
+        }
+        #[cfg(feature = "link-settings")]
+        OpenError::PathTasks(_) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
         // A table of peers that gives a node a slot of the session's own links, which the door
         // could not judge before the open knew its ports and groups.
         #[cfg(feature = "peer-slots")]

@@ -12,10 +12,15 @@
 //! program that could not make its thread withdraws the arm (`zext_session_task_cancel`). When
 //! the run has returned the library holds nothing of the thread.
 //!
-//! The cooperative engine runs one task per session, its read task, which reads every link of the
-//! session, keeps each lease, dials a lost link again and runs what is due; a session the
-//! application drives runs none. The doors count the tasks and name each, so an engine with more
-//! roles adds rows and not doors.
+//! The cooperative engine runs a read task per session, which reads every link of the session,
+//! keeps each lease, dials a lost link again and runs what is due, and, in a build with
+//! `link-tasks`, after it in the count, the receive task of each path that asks one, named as its
+//! path is, which reads the path's links apart from the rest, then the lease task of each path
+//! that asks one, named `<path>/lease`, which sends the path's keep-alives apart from its reads,
+//! and, in a build with `link-dispatch`, the dispatch task of each path that asks one, named
+//! `<path>/dispatch`, which runs the callbacks of what the path's links deliver; a session the
+//! application drives runs none. The doors count the tasks and name each, so an engine with more roles adds rows and
+//! not doors.
 
 use core::ffi::c_char;
 
@@ -24,26 +29,57 @@ use crate::result::{ZEXT_ERR_APP_DRIVEN, ZEXT_ERR_READ_TASK_RUNS, Z_ERR_SESSION_
 use crate::session::{session_handle, z_loaned_session_t, PicoSessionHandle};
 use wz_capi_coop::ProgramTaskRefused;
 
-/// The name of the read task, the one task of a session of the cooperative engine.
+/// The name of the read task, the first task of a session of the cooperative engine.
 const READ_TASK: &core::ffi::CStr = c"read";
 
-/// How many tasks `handle`'s session runs: its read task, or none for a session the application
-/// drives; `None` on the tokio engine, whose session runs on a thread of its own.
-fn task_count(handle: &PicoSessionHandle) -> Option<usize> {
-    Some(usize::from(handle.drive_thread.is_none()))
+/// A task of a session, by its place in the doors' count.
+#[derive(Clone, Copy)]
+enum Task {
+    /// The read task, the first.
+    Read,
+    /// The receive task of the session's path task `n`, after the read task.
+    #[cfg(feature = "link-tasks")]
+    Path(usize),
 }
 
-/// The session's task `index`: `Ok` for one it runs, else the code its door answers.
-fn task_of(handle: &PicoSessionHandle, index: usize) -> Result<(), ZResult> {
+/// How many tasks `handle`'s session runs: its read task and its paths' receive tasks, or none
+/// for a session the application drives; `None` on the tokio engine, whose session runs on a
+/// thread of its own.
+fn task_count(handle: &PicoSessionHandle) -> Option<usize> {
+    if handle.drive_thread.is_some() {
+        return Some(0);
+    }
+    Some(path_tasks(handle).saturating_add(1))
+}
+
+/// How many receive tasks of its paths `handle`'s session runs.
+#[cfg(feature = "link-tasks")]
+fn path_tasks(handle: &PicoSessionHandle) -> usize {
+    handle.drive.path_task_count()
+}
+
+/// How many receive tasks of its paths `handle`'s session runs: none in a build that runs none.
+#[cfg(not(feature = "link-tasks"))]
+fn path_tasks(_: &PicoSessionHandle) -> usize {
+    0
+}
+
+/// The session's task `index`: the task for one it runs, else the code its door answers.
+fn task_of(handle: &PicoSessionHandle, index: usize) -> Result<Task, ZResult> {
     match task_count(handle) {
         None => Err(ZEXT_ERR_UNSUPPORTED),
-        Some(count) if index < count => Ok(()),
+        Some(count) if index >= count => Err(Z_EINVAL),
+        Some(_) if index == 0 => Ok(Task::Read),
+        #[cfg(feature = "link-tasks")]
+        Some(_) => index.checked_sub(1).map(Task::Path).ok_or(Z_EINVAL),
+        #[cfg(not(feature = "link-tasks"))]
         Some(_) => Err(Z_EINVAL),
     }
 }
 
-/// How many tasks `session` runs, in `out`: 1 on the cooperative engine (its read task), 0 for a
-/// session the application drives. `Z_OK`; `Z_ERR_NULL` for a NULL argument;
+/// How many tasks `session` runs, in `out`: on the cooperative engine its read task and, in a
+/// build with `link-tasks`, each receive, lease and dispatch task of its paths, 0 for a session the
+/// application drives. `Z_OK`; `Z_ERR_NULL` for a NULL argument;
 /// `ZEXT_ERR_UNSUPPORTED` on the tokio engine, `out` left as it was.
 ///
 /// # Safety
@@ -71,8 +107,9 @@ pub unsafe extern "C" fn zext_session_get_task_count(
     })
 }
 
-/// The name of `session`'s task `index`, a static string of the library, in `out`: `"read"`.
-/// `Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for an index past the count;
+/// The name of `session`'s task `index`, in `out`: `"read"` for the read task, a static string
+/// of the library, and a path's name for its receive task, held by the session until it is
+/// dropped. `Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for an index past the count;
 /// `ZEXT_ERR_UNSUPPORTED` on the tokio engine; `out` is written only with `Z_OK`.
 ///
 /// # Safety
@@ -90,11 +127,17 @@ pub unsafe extern "C" fn zext_session_get_task_name(
         if out.is_null() {
             return Z_ERR_NULL;
         }
-        if let Err(code) = task_of(handle, index) {
-            return code;
-        }
+        let name = match task_of(handle, index) {
+            Ok(Task::Read) => READ_TASK,
+            #[cfg(feature = "link-tasks")]
+            Ok(Task::Path(path)) => match handle.drive.path_task_name(path) {
+                Some(name) => name,
+                None => return Z_EINVAL,
+            },
+            Err(code) => return code,
+        };
         // SAFETY: the caller's: `out` is writable.
-        unsafe { out.write(READ_TASK.as_ptr()) };
+        unsafe { out.write(name.as_ptr()) };
         Z_OK
     })
 }
@@ -121,10 +164,13 @@ pub unsafe extern "C" fn zext_session_task_arm(
         if handle.drive_thread.is_some() {
             return ZEXT_ERR_APP_DRIVEN;
         }
-        if let Err(code) = task_of(handle, index) {
-            return code;
-        }
-        match handle.drive.arm_program_read_task() {
+        let armed = match task_of(handle, index) {
+            Ok(Task::Read) => handle.drive.arm_program_read_task(),
+            #[cfg(feature = "link-tasks")]
+            Ok(Task::Path(path)) => handle.drive.arm_path_task(path),
+            Err(code) => return code,
+        };
+        match armed {
             Ok(()) => Z_OK,
             Err(ProgramTaskRefused::Closed) => Z_ERR_SESSION_CLOSED,
             Err(_) => ZEXT_ERR_READ_TASK_RUNS,
@@ -154,10 +200,13 @@ pub unsafe extern "C" fn zext_session_task_run(
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
-        if let Err(code) = task_of(handle, index) {
-            return code;
-        }
-        match handle.drive.run_program_read_task() {
+        let ran = match task_of(handle, index) {
+            Ok(Task::Read) => handle.drive.run_program_read_task(),
+            #[cfg(feature = "link-tasks")]
+            Ok(Task::Path(path)) => handle.drive.run_path_task(path),
+            Err(code) => return code,
+        };
+        match ran {
             Ok(()) => Z_OK,
             Err(ProgramTaskRefused::Stopped) if handle.is_closed() => Z_ERR_SESSION_CLOSED,
             Err(ProgramTaskRefused::Stopped) => Z_OK,
@@ -183,10 +232,13 @@ pub unsafe extern "C" fn zext_session_task_cancel(
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
-        if let Err(code) = task_of(handle, index) {
-            return code;
-        }
-        match handle.drive.cancel_program_read_task() {
+        let withdrawn = match task_of(handle, index) {
+            Ok(Task::Read) => handle.drive.cancel_program_read_task(),
+            #[cfg(feature = "link-tasks")]
+            Ok(Task::Path(path)) => handle.drive.cancel_path_task(path),
+            Err(code) => return code,
+        };
+        match withdrawn {
             Ok(()) => Z_OK,
             Err(_) => Z_EINVAL,
         }

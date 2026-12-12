@@ -4435,12 +4435,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
         // SAFETY: the session outlives the parts that hold this (the `Send` above).
         let session = unsafe { self.session.as_ref() };
-        match session.owners.owner_of(self.at) {
-            Some(member) => session.pool().wake(member),
-            None => {
-                if let Some(waker) = &session.reader_wake {
-                    waker.wake_by_ref();
-                }
+        if !session.wake_owner(self.at) {
+            if let Some(waker) = &session.reader_wake {
+                waker.wake_by_ref();
             }
         }
     }
@@ -6147,6 +6144,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 });
             }
             state.bring_up_with(at, now_us, records.up_facts());
+            // The lease task of the link's path owes it a turn before its first tick ends.
+            #[cfg(feature = "link-tasks")]
+            self.engine.ring_path_leases(at);
         }
     }
 
@@ -7785,6 +7785,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let reader = super::lock(&self.reader);
         let run = self.reader_run.load(Ordering::Acquire);
+        // A face of a path that runs a task goes to that task alone, never to the pool, whoever
+        // reads the seat.
+        #[cfg(feature = "link-tasks")]
+        if let Some(given) = self.give_path(at, on, run) {
+            return given;
+        }
         if !reader.as_ref().is_some_and(|task| task.gives_faces(run))
             || self.closed.load(Ordering::Acquire)
         {
@@ -7923,12 +7929,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Wake the owner of row `at`, where one owns it: what was armed for the face from another
-    /// thread is read by its owner once its wait ends.
+    /// thread is read by its owner once its wait ends. Whether one owns it; where none does the
+    /// face is the seat's to read.
     #[cfg(wz_owners)]
-    pub(super) fn wake_owner(&self, at: usize) {
-        if let Some(member) = self.owners.owner_of(at) {
-            self.pool().wake(member);
+    pub(super) fn wake_owner(&self, at: usize) -> bool {
+        let Some(member) = self.owners.owner_of(at) else {
+            return false;
+        };
+        #[cfg(feature = "link-tasks")]
+        if self.wake_path_task(member) {
+            return true;
         }
+        self.pool().wake(member);
+        true
     }
 
     /// Wake every owner holding a face of the session: what ends their turns of it (the session's
@@ -7942,6 +7955,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// read task from it is refused, as one from the seat's thread is.
     #[cfg(wz_owners)]
     pub(super) fn owner_turns_here(&self) -> bool {
+        // A path's task is an owner of the session's faces as a thread of the pool is.
+        #[cfg(feature = "link-tasks")]
+        if self.paths.runs_here() {
+            return true;
+        }
         self.pool().turns_here(self.pooled_at())
     }
 
@@ -10241,6 +10259,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // The row is the group's from its join on, which its read walks to.
             self.direct.hold_group(at_place);
+            // The group's row goes to the tasks of the path its endpoint belongs to, as a link's
+            // does.
+            #[cfg(feature = "link-tasks")]
+            self.paths.place(
+                at_place,
+                core.engine
+                    .config
+                    .groups
+                    .get(at)
+                    .map(|group| group.endpoint.as_str()),
+            );
             note_group_waiting(core, at_place, &held.0);
         }
         Ok(())
@@ -12547,6 +12576,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ));
         }
         face.end.ready();
+        // The link's face goes to the tasks of the path its endpoint belongs to, where it asks them.
+        #[cfg(feature = "link-tasks")]
+        self.paths.place(
+            face.at(),
+            endpoint.map(|endpoint| endpoint.text(&state.engine.transport.endpoints)),
+        );
         let params = state.engine.link_params()?;
         // The face's record at the slot's row names the face its link's session dispatches to.
         let face_id = face.face_id(state).ok_or(TransportRefusal::NoEndpoint)?;

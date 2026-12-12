@@ -28,9 +28,12 @@ use crate::abi::z_loaned_config_t;
 use crate::config::ConfigState;
 use crate::ffi::guarded;
 use crate::result::{
-    ZResult, ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE,
-    Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+    ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
+    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
+// Refused for what a build leaves out: the program's transport, a dispatch task, or the tasks.
+#[cfg(any(not(feature = "app-transport"), not(feature = "link-dispatch")))]
+use crate::result::ZEXT_ERR_UNSUPPORTED;
 use crate::session::OpenConfig;
 
 /// The width of the sequence numbers a link offers (`ZEXT_SN_RESOLUTION_*`).
@@ -400,9 +403,10 @@ unsafe impl crate::sized_in::SizedIn for zext_path_tasks_t {
 }
 
 /// The tasks the program's struct asks, every member checked: a flag of 0 or 1, the reserved
-/// bytes zero, a bound of 0 none. `ZEXT_ERR_UNSUPPORTED` for any task asked: no engine of this
-/// library runs a path's task yet, and a path that asks one is refused rather than read by the
-/// session's read as though it had asked none.
+/// bytes zero, a bound of 0 none. `ZEXT_ERR_UNSUPPORTED` for a task the build does not run: a
+/// dispatch task in a build without `link-dispatch`, and a receive or a lease task in one
+/// without `link-tasks`. A path that asks one is refused rather than read by the session's read
+/// as though it had asked none.
 fn tasks_of(raw: &zext_path_tasks_t) -> Result<PathTasks, ZResult> {
     let flag = |byte: u8| match byte {
         0 => Ok(false),
@@ -420,7 +424,12 @@ fn tasks_of(raw: &zext_path_tasks_t) -> Result<PathTasks, ZResult> {
             .try_into()
             .ok(),
     };
-    if tasks.any() {
+    #[cfg(not(feature = "link-dispatch"))]
+    if tasks.dispatch_bytes.is_some() {
+        return Err(ZEXT_ERR_UNSUPPORTED);
+    }
+    #[cfg(not(feature = "link-tasks"))]
+    if tasks.receive || tasks.lease_apart {
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
     Ok(tasks)
@@ -432,7 +441,8 @@ fn path_refusal_code(refused: PathRefused) -> ZResult {
         PathRefused::Name
         | PathRefused::NoMembers
         | PathRefused::Member
-        | PathRefused::MemberOfAnother => Z_EINVAL,
+        | PathRefused::MemberOfAnother
+        | PathRefused::UnreadDispatch => Z_EINVAL,
         PathRefused::Settings(refused) => refusal_code(refused),
         PathRefused::NoRoom => Z_ERR_SYSTEM_OUT_OF_MEMORY,
     }
@@ -1061,11 +1071,13 @@ mod tests {
     /// between the session's and their own, a path stated again under its name is replaced whole,
     /// and the open refuses a path that bundles an endpoint the config neither dials nor listens
     /// on. A name the tasks could not be named by, no endpoint, an endpoint twice or another
-    /// path's, a task asked and a missing argument are refused and leave the config as it was.
-    /// Turned red by a door that keeps the path's statement as an endpoint's, or a path that asks
-    /// a task and is read as one that asks none.
+    /// path's, a task the build does not run and a missing argument are refused and leave the
+    /// config as it was; a receive or a lease task is held where the build runs it (`link-tasks`).
+    /// Turned red by a door that keeps the path's statement as an endpoint's, a path that asks a
+    /// task the build does not run and is read as one that asks none, or a receive or a lease task
+    /// the build runs and the door drops.
     #[test]
-    fn a_path_bundles_its_endpoints_under_a_layer_and_asks_no_task_yet() {
+    fn a_path_bundles_its_endpoints_under_a_layer_and_asks_the_tasks_built() {
         let stated = |cfg: &mut ConfigState,
                       name: &CStr,
                       endpoints: &[&CStr],
@@ -1148,6 +1160,11 @@ mod tests {
         assert_eq!(path.tasks(), PathTasks::default());
 
         let before = cfg.link_settings.clone();
+        // A dispatch task holds back its path's own read: alone it asks a read the path does not.
+        #[cfg(feature = "link-dispatch")]
+        const DISPATCH_ALONE: ZResult = Z_EINVAL;
+        #[cfg(not(feature = "link-dispatch"))]
+        const DISPATCH_ALONE: ZResult = ZEXT_ERR_UNSUPPORTED;
         let tasks = |receive, lease_apart, dispatch_bytes| zext_path_tasks_t {
             struct_size: size_of::<zext_path_tasks_t>(),
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
@@ -1185,22 +1202,8 @@ mod tests {
                 c"other",
                 &[DIAL][..],
                 null,
-                &tasks(1, 0, 0),
-                ZEXT_ERR_UNSUPPORTED,
-            ),
-            (
-                c"other",
-                &[DIAL][..],
-                null,
-                &tasks(0, 1, 0),
-                ZEXT_ERR_UNSUPPORTED,
-            ),
-            (
-                c"other",
-                &[DIAL][..],
-                null,
                 &tasks(0, 0, 4096),
-                ZEXT_ERR_UNSUPPORTED,
+                DISPATCH_ALONE,
             ),
             (
                 c"other",
@@ -1257,6 +1260,53 @@ mod tests {
             }
         }
         assert_eq!(cfg.link_settings, before);
+
+        // A receive or a lease task is a task the build runs or one it refuses whole.
+        for (receive, lease_apart) in [(1, 0), (0, 1), (1, 1)] {
+            let asked = stated(
+                &mut cfg,
+                c"other",
+                &[DIAL],
+                null,
+                &tasks(receive, lease_apart, 0),
+            );
+            #[cfg(not(feature = "link-tasks"))]
+            {
+                assert_eq!(asked, ZEXT_ERR_UNSUPPORTED, "{receive} {lease_apart}");
+                assert_eq!(cfg.link_settings, before, "a refusal leaves the config");
+            }
+            #[cfg(feature = "link-tasks")]
+            {
+                assert_eq!(asked, Z_OK, "{receive} {lease_apart}");
+                let path = cfg.link_settings.path("other").expect("the path");
+                assert_eq!(
+                    path.tasks(),
+                    PathTasks {
+                        receive: receive == 1,
+                        lease_apart: lease_apart == 1,
+                        ..PathTasks::default()
+                    }
+                );
+            }
+        }
+
+        // A dispatch task beside the path's receive task is a task the build runs or refuses whole.
+        let asked = stated(&mut cfg, c"other", &[DIAL], null, &tasks(1, 0, 4096));
+        #[cfg(not(feature = "link-dispatch"))]
+        assert_eq!(asked, ZEXT_ERR_UNSUPPORTED);
+        #[cfg(feature = "link-dispatch")]
+        {
+            assert_eq!(asked, Z_OK);
+            let path = cfg.link_settings.path("other").expect("the path");
+            assert_eq!(
+                path.tasks(),
+                PathTasks {
+                    receive: true,
+                    dispatch_bytes: core::num::NonZeroUsize::new(4096),
+                    ..PathTasks::default()
+                }
+            );
+        }
 
         // A path that bundles an endpoint the config names nowhere is a statement no link reads.
         let mut unnamed = config(false);

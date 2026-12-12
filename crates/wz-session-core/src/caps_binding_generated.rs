@@ -518,7 +518,7 @@ pub const CONFIG_ENTRIES: LimitBinding = LimitBinding {
 pub const MAX_SCOUT_HELLOS: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
     driven: Some(Driven::Remote),
-    range: None,
+    range: Some((0, 65535)),
     storage: Storage::Capacity,
     scope: &[Scope::Runtime],
     binding_heap: Some(Binding::Build),
@@ -531,6 +531,18 @@ pub const SCOUT_HELLO_LOCATORS: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
     driven: Some(Driven::Remote),
     range: None,
+    storage: Storage::Capacity,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
+/// Where [`super::SCOUT_RECORD_BYTES`] is bound.
+pub const SCOUT_RECORD_BYTES: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Remote),
+    range: Some((0, 65535)),
     storage: Storage::Capacity,
     scope: &[Scope::Runtime],
     binding_heap: Some(Binding::Build),

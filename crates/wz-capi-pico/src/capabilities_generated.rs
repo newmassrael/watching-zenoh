@@ -141,6 +141,8 @@ capabilities! {
     136 "publication-targets"
     137 "entropy-source"
     138 "entity-settings"
+    139 "link-dispatch"
+    140 "link-tasks"
 }
 
 retired_capabilities! {

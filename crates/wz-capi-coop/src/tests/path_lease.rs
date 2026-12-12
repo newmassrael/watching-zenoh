@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The lease task of a path (`link-tasks`, `Session::path_lease_turn`): a turn with no read at
+//! all sends the KeepAlive of each tick its path's link was silent in, once, and a turn of a path
+//! with no link sends nothing; the session's task doors name the task after its path.
+
+use core::ffi::CStr;
+use std::sync::atomic::Ordering;
+
+use wz_capi_port::SessionDrive;
+use wz_session_core::link_settings::{LinkSettings, LinkStatements, PathTasks};
+
+use super::sim::{each_seed, Sim, STAND_IN_AT};
+use super::CatchAll;
+use crate::CoopConfig;
+
+/// The lease the session advertises, short so the ticks pass in a few moves of the clock.
+const LEASE_MS: u64 = 600;
+
+/// An endpoint the session names after the stand-in's, which the stand-in answers first, so no
+/// link stands at it.
+const UNDIALLED: &str = "udp/10.0.0.9:7447";
+
+/// Turns of a path's keep-alives, each where the last said the next is owed, with no read between
+/// them: a KeepAlive leaves on the path's link for each silent tick, and a second turn at the same
+/// instant ends no tick again. The first tick may have spoken in the bring-up; the three after it
+/// are silent. CONTROL: the turn of a path whose endpoint no link stands at, made at each of the
+/// same instants, sends nothing, and owes its next within the tick. Turned red by a turn that
+/// reaches no link of its path, one that reaches a link outside it (`PathTasks::of_row` in
+/// `Session::path_lease_turn`), or a link placed with no path (`PathTasks::place`).
+#[test]
+fn path_lease_turn_sends_the_keep_alives_of_its_paths_link_alone() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let dialled = format!("udp/{STAND_IN_AT}");
+        let lease = PathTasks {
+            lease_apart: true,
+            ..PathTasks::default()
+        };
+        let mut statements = LinkStatements::new();
+        for (name, endpoint) in [("near", dialled.as_str()), ("far", UNDIALLED)] {
+            statements
+                .state_path(name, &[endpoint], LinkSettings::default(), lease)
+                .expect("a path of one endpoint");
+        }
+        let config = CoopConfig {
+            lease_ms: LEASE_MS,
+            endpoints: vec![dialled.clone(), UNDIALLED.to_owned()],
+            ..sim.config()
+        };
+        let engine = sim.open_stating(config, statements);
+        let door = |name: &CStr| {
+            (0..engine.path_task_count())
+                .find(|&door| engine.path_task_name(door) == Some(name))
+                .expect("the path's lease task")
+        };
+        let (near, far) = (door(c"near/lease"), door(c"far/lease"));
+        let keep_alives = || engine.takes.keep_alives.load(Ordering::SeqCst);
+        let mut next_in_ms = engine
+            .path_lease_turn_on(near)
+            .expect("the session is open");
+        let (mut sent, mut left) = (0, 0);
+        for _ in 0..4 {
+            assert!(
+                (1..=LEASE_MS).contains(&next_in_ms),
+                "the next turn is owed within the tick: {next_in_ms}"
+            );
+            sim.advance_ms(next_in_ms);
+            let (before, counted) = (sim.addressed_to(STAND_IN_AT), keep_alives());
+            let far_in_ms = engine.path_lease_turn_on(far).expect("the session is open");
+            assert_eq!(
+                (sim.addressed_to(STAND_IN_AT), keep_alives()),
+                (before, counted),
+                "CONTROL: a turn of a path no link stands at sends nothing"
+            );
+            assert!(
+                (1..=LEASE_MS).contains(&far_in_ms),
+                "CONTROL: a path with no link owes its next turn within the tick: {far_in_ms}"
+            );
+            next_in_ms = engine
+                .path_lease_turn_on(near)
+                .expect("the session is open");
+            left += sim.addressed_to(STAND_IN_AT) - before;
+            sent += keep_alives() - counted;
+            let again = keep_alives();
+            let _ = engine
+                .path_lease_turn_on(near)
+                .expect("the session is open");
+            assert_eq!(keep_alives(), again, "a tick is ended once");
+        }
+        assert!(sent >= 3, "{sent} KeepAlives for four ticks with no read");
+        assert!(
+            left >= sent,
+            "{sent} KeepAlives sent, {left} datagrams left"
+        );
+        SessionDrive::close(&*engine);
+        assert_eq!(engine.path_lease_turn_on(near), None, "a closed session");
+    });
+}

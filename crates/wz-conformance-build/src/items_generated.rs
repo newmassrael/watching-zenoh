@@ -127,6 +127,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("keyexpr-declare-on-use", &["core", "pico"]),
     ("shared-key-ids", &["core", "pico", "c"]),
     ("link-settings", &["core", "pico"]),
+    ("link-tasks", &["core", "pico"]),
+    ("link-dispatch", &["core", "pico"]),
     ("rx-callback-offload", &["core", "c"]),
     ("switch-doors", &["core", "pico", "c"]),
     ("publish-retry", &["core", "pico"]),
@@ -290,6 +292,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     ("CONFIG_ENTRIES", "WZ_LIMIT_CONFIG_ENTRIES", 32),
     ("MAX_SCOUT_HELLOS", "WZ_LIMIT_MAX_SCOUT_HELLOS", 16),
     ("SCOUT_HELLO_LOCATORS", "WZ_LIMIT_SCOUT_HELLO_LOCATORS", 8),
+    ("SCOUT_RECORD_BYTES", "WZ_LIMIT_SCOUT_RECORD_BYTES", 2048),
     (
         "CONFIG_DOCUMENT_DEPTH",
         "WZ_LIMIT_CONFIG_DOCUMENT_DEPTH",
