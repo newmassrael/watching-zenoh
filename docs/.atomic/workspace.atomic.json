@@ -5183,6 +5183,152 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5532": {
+      "decision_summary": "Hand a router's publication over to its new face without losing what was in flight.",
+      "changes_bullets": [
+        "refactor(session-core): Take the bind back to its least-measured shape.",
+        "refactor(session-core): Keep the bind's own flow; mark at its join.",
+        "refactor(session-core): Mark a bind's refusal inside it, branchless.",
+        "refactor(session-core): Read a bind's refusal once, at its caller.",
+        "refactor(session-core): Hand over the every-key entity as a row.",
+        "refactor(session-core): Keep a peer's miss in its oversize word.",
+        "docs(config): Say a peer past MAX_REMOTE_DECLS is sent past its filter.",
+        "fix(session-core): Hand the router an entity on every key past a miss.",
+        "fix(session-core): Report a peer token the rows refused as missed.",
+        "fix(session-core): List a keyless Interest as no publisher.",
+        "fix(session-core): Build the slot form's dictionary read and tests.",
+        "fix(session-core): Read a peer's rows as reaching all past a refusal."
+      ],
+      "verification_bullets": [
+        "session-core FB lib 14, FB it 2, bounded_heapless_backing 8, coop plain_put 1, router_role pass; size [16,208,80] accepted as a correctness fix (owner 2026-12-12)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5533": {
+      "decision_summary": "Let a program set a link's settings per endpoint, path and node, and answer a peer's open with the node's statement.",
+      "changes_bullets": [
+        "fix(links): Carry a node's Open lease only where nodes are answered.",
+        "feat(links): Bundle endpoints under a named path through one door.",
+        "fix(links): Gate a node's answer by the paths that name the node.",
+        "feat(links): Answer and dial a node by the statement made for it.",
+        "feat(links): Keep a stream endpoint's socket buffers in the pico ABI.",
+        "feat(links): Bound a link's handshake and its crossing by endpoint.",
+        "feat(links): Read a link's statement in four layers, paths among them."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -8/0/0; named tests session-core 3, pico lib 3, pico it 4 incl. the node answer on the wire; clippy per crate and form; size 0/0/0 on the tip"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5534": {
+      "decision_summary": "Bring the tokio exit's client and peer swap steps up to main, ahead of the router swap.",
+      "changes_bullets": [
+        "test(perf): Hold the router's five cells not read to the swap.",
+        "fix(perf): Hold every swap cell to a figure or a reason.",
+        "test(capi-c): Hold the alone router's row to listen-in-background.",
+        "docs(design): State what the router swap's reading asks of a host.",
+        "docs(design): Record T6 of the tokio engine's exit as in."
+      ],
+      "verification_bullets": [
+        "clippy and named tests by the lane; ratchet check; size -8/+16/0, rodata only and text 0 (the build path moves the crate hashes, attributed)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The router swap stays held until its six cells are read."
+      ]
+    },
+    "Round 5535": {
+      "decision_summary": "Forward the query group to the coop engine.",
+      "changes_bullets": [
+        "feat(wz): Forward the query group to the coop engine.",
+        "docs(design): Weigh three subjects for the codec catalog on coop."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -8/-8/-8; item checks by its agent (check, clippy, named tests); static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5536": {
+      "decision_summary": "Name in a record each capability a profile turns on, so a filing refuses a turn-on no record names, and correct revision 73 to name the doors its arms gained.",
+      "changes_bullets": [
+        "docs(abi): Fold the pre-push gate for profiles; the lane key holds it.",
+        "docs(abi): Correct revision 73 to name the doors its arms gained.",
+        "fix(abi): Name each capability a profile turns on in a record."
+      ],
+      "verification_bullets": [
+        "abi_register selftest 209/209 and check; capi_abi_baseline_gate selftest with profile arms and --check PASS rev 74 38 baselines (coordinator, 101 s); lane_digest explain: a profile change selects C0:zig; static gates; no Rust changed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5537": {
+      "decision_summary": "Compile the group-stack test helpers only where their readers are, and give the one-group tests a leg in the no-default form.",
+      "changes_bullets": [
+        "build(ci): Run the one-group refusal in the form without the defaults.",
+        "test(capi-coop): Build the group's turns only where a test steps them."
+      ],
+      "verification_bullets": [
+        "clippy wz-capi-coop no-default and default all-targets; tests one_group ran=2, one_thread ran=9; static gates 14; size-verdict nostd 0, api 0, pdef -16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5538": {
+      "decision_summary": "State the Windows DLL's owed growth once in the ceiling table, and give the package a view of the table to read.",
+      "changes_bullets": [
+        "refactor(pico-ceiling): State owed growth once, rows name it by id.",
+        "feat(pico-ceiling): Register owed growth and give the table a view."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -8/-16/0; pico_host_ceiling selftest with four mutations red; pico_windows_package selftest and check"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5539": {
+      "decision_summary": "Fill the router swap cells pc5 can hold: core scaling on one core, fan-out to one, router 8 B, multi-hop and heap peak, all won.",
+      "changes_bullets": [
+        "test(swap): Fill the router swap cells pc5 can hold."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -8/-16/0; ap-router-engines on pc5 (measure), engine_swap_perf_gate fill"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
