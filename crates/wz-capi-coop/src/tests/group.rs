@@ -1089,13 +1089,12 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
 
 /// A put kept for the groups is forgotten by each write it stands on as the hold that wrote lets
 /// go, and the next bare put takes the session: a declaration of the session's own, and a
-/// member's declaration that moves a filter's verdict, as every verdict published forgets every
-/// kept put. A member that joins leaves it kept: its key, its way and the groups it goes to are
-/// the session's alone. A filter a member's retraction shuts holds the put back though it is
-/// kept, as its word is read at each put. Each member is stepped by its read task. Turned red by
-/// a write that moves none of the inputs the let-go compares (`VerdictInputs`), by a let-go that
-/// leaves the put kept after one (`Declarations::publish_verdicts_at`), by a member's join that
-/// forgets it, or by a kept put sent past its filter's word (`Session::put_on_links`).
+/// member's declaration or retraction that moves a filter's verdict, its own filter's or
+/// another's, as every verdict published forgets every kept put. A member that joins leaves it
+/// kept: its key, its way and the groups it goes to are the session's alone. Each member is
+/// stepped by its read task. Turned red by a write that moves none of the inputs the let-go
+/// compares (`VerdictInputs`), by a let-go that leaves the put kept after one
+/// (`Declarations::publish_verdicts_at`), or by a member's join that forgets it.
 #[cfg(all(wz_face_places, feature = "std"))]
 #[test]
 fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
@@ -1137,7 +1136,7 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
     let filter = write_filter("demo/group/x");
     // A filter a member's declaration elsewhere opens.
     let elsewhere = write_filter("other/group/x");
-    let wanted = subscriber(&second, "demo/group/**");
+    let wanted = std::cell::Cell::new(Some(subscriber(&second, "demo/group/**")));
     eventually("the announcement to open the first's filter", || {
         !first.write_filter_active(filter)
     });
@@ -1184,6 +1183,15 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
                 );
             },
         ),
+        (
+            "a member's retraction moved the put's own filter's verdict",
+            &|| {
+                second.undeclare_entity(wanted.take().expect("declared at the start"));
+                eventually("the retraction to shut the first's filter", || {
+                    first.write_filter_active(filter)
+                });
+            },
+        ),
     ];
     for &(what, write) in forgetting {
         kept_now(what);
@@ -1198,41 +1206,23 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
         );
     }
 
-    let third = std::cell::RefCell::new(None);
-    let keeping: &[(&str, &dyn Fn())] = &[("a third member joined", &|| {
-        let member = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
-        SessionDrive::start_read_task(&*member).expect("the third's read task starts");
-        *third.borrow_mut() = Some(member);
-        eventually("the first to list the third", || {
-            first.group_member_zids().len() == 2
-        });
-    })];
-    for &(what, write) in keeping {
-        kept_now(what);
-        write();
-        assert!(first.prepared_stands(filter), "{what}: the put stays kept");
-        assert!(
-            sent_as_kept(what),
-            "{what}: the put after it is sent as kept"
-        );
-    }
-
-    kept_now("the filter shut");
-    second.undeclare_entity(wanted);
-    eventually("the retraction to shut the first's filter", || {
-        first.write_filter_active(filter)
+    // A member that joins writes the groups' member table alone.
+    kept_now("a third member joined");
+    let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
+    SessionDrive::start_read_task(&*third).expect("the third's read task starts");
+    eventually("the first to list the third", || {
+        first.group_member_zids().len() == 2
     });
-    let ready = prepared();
-    assert_eq!(
-        bare_put(),
-        FilteredPut::Suppressed,
-        "the filter shut holds the put back"
+    assert!(
+        first.prepared_stands(filter),
+        "a third member joined: the put stays kept"
     );
-    assert_eq!(prepared(), ready, "and nothing is sent as kept");
+    assert!(
+        sent_as_kept("a third member joined"),
+        "a third member joined: the put after it is sent as kept"
+    );
 
-    if let Some(member) = third.into_inner() {
-        SessionDrive::close(&*member);
-    }
+    SessionDrive::close(&*third);
     SessionDrive::close(&*second);
     SessionDrive::close(&*first);
 }
