@@ -86,6 +86,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::num::NonZeroU64;
 
 use wz_session_core::json5::Json5Value;
 use wz_session_core::sentence;
@@ -683,10 +684,10 @@ fn read_pieces(
         _ => {}
     }
     let size_at = at.key("size");
-    let size =
-        match (indexed, optional(entries, "size")) {
-            (false, None) => None,
-            (false, Some(_)) => return Err(size_at.refuse(match order {
+    let size = match (indexed, optional(entries, "size")) {
+        (false, None) => None,
+        (false, Some(_)) => {
+            return Err(size_at.refuse(match order {
                 PieceOrder::Arrival => {
                     "`size` scales the `index` of a piece, and this protocol's stand in the \
                      order they arrive"
@@ -694,27 +695,29 @@ fn read_pieces(
                 PieceOrder::Any | PieceOrder::Strict => {
                     "`size` scales the `index` of a piece, and this protocol's say their `offset`"
                 }
-            })),
-            (true, None) => {
-                return Err(path.refuse(
-                    "a piece that says its `index` needs `pieces.size`, the bytes of the pieces \
+            }))
+        }
+        (true, None) => {
+            return Err(path.refuse(
+                "a piece that says its `index` needs `pieces.size`, the bytes of the pieces \
                  before it",
-                ))
-            }
-            (true, Some(Json5Value::String(word))) if word == "first" => Some(PieceSize::First),
-            (true, Some(value)) => {
-                let bytes = size_at.read_uint(value)?;
-                if bytes == 0 || bytes > MAX_TOTAL_BYTES {
-                    return Err(size_at.refuse(sentence![
-                        "`size` is \"first\" or 1 to ",
-                        MAX_TOTAL_BYTES,
-                        " bytes, this one is ",
-                        bytes
-                    ]));
-                }
-                Some(PieceSize::Bytes(bytes))
-            }
-        };
+            ))
+        }
+        (true, Some(Json5Value::String(word))) if word == "first" => Some(PieceSize::First),
+        (true, Some(value)) => {
+            let bytes = size_at.read_uint(value)?;
+            let Some(size) = NonZeroU64::new(bytes).filter(|size| size.get() <= MAX_TOTAL_BYTES)
+            else {
+                return Err(size_at.refuse(sentence![
+                    "`size` is \"first\" or 1 to ",
+                    MAX_TOTAL_BYTES,
+                    " bytes, this one is ",
+                    bytes
+                ]));
+            };
+            Some(PieceSize::Bytes(size))
+        }
+    };
     Ok((size, order))
 }
 
