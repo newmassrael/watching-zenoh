@@ -24,7 +24,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -70,31 +70,57 @@ static WINDOW_BYTES: AtomicU64 = AtomicU64::new(0);
 /// The part of those the calling thread made (`mark_calling_thread`), and its bytes.
 static WINDOW_CALLING_SEEN: AtomicU64 = AtomicU64::new(0);
 static WINDOW_CALLING_BYTES: AtomicU64 = AtomicU64::new(0);
-/// The allocation of the window that fails: the place of the thread that makes it
-/// (`thread_place`), `NO_PLACE` for none, and its count among that thread's, from 1.
-static FAIL_PLACE: AtomicU32 = AtomicU32::new(NO_PLACE);
+/// The allocation of the window that fails: the name of the thread that makes it, as
+/// `name_words` holds one, and its count among that thread's allocations, from 1; 0 for none.
+static FAIL_NAME: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static FAIL_NTH: AtomicU64 = AtomicU64::new(0);
-/// No thread's place: what `FAIL_PLACE` holds while no allocation is to fail.
-const NO_PLACE: u32 = u32::MAX;
-/// How many threads a window tells apart by place; a thread placed past them is counted with the
-/// last, which no point names apart.
+/// How many threads a window tells apart by name: a thread that first allocates past them stands
+/// at no place (`NO_PLACE`), which no point names.
 const PLACES: usize = 128;
-/// The ids of the process's threads as the window opened, rising, and how many: what places a
-/// thread by the order the process made it in (`thread_place`).
-static THREADS_AT_OPEN: [AtomicU32; PLACES] = [const { AtomicU32::new(0) }; PLACES];
-static THREADS_AT_OPEN_LEN: AtomicUsize = AtomicUsize::new(0);
-/// The allocations each place made in the window.
-static PLACE_SEEN: [AtomicU64; PLACES] = [const { AtomicU64::new(0) }; PLACES];
+/// No place of the window's table of names.
+const NO_PLACE: u32 = u32::MAX;
+
+/// One thread of a window, by the name it held as it first allocated there.
+struct NamePlace {
+    /// The name, as `name_words` holds one.
+    name: [AtomicU64; 2],
+    /// Set once `name` and `thread` are written.
+    written: AtomicBool,
+    /// Set where another thread of the window took a place under the same name.
+    shared: AtomicBool,
+    /// The allocations the thread made in the window.
+    seen: AtomicU64,
+}
+
+impl NamePlace {
+    const fn new() -> Self {
+        Self {
+            name: [const { AtomicU64::new(0) }; 2],
+            written: AtomicBool::new(false),
+            shared: AtomicBool::new(false),
+            seen: AtomicU64::new(0),
+        }
+    }
+
+    fn holds(&self, name: [u64; 2]) -> bool {
+        self.name[0].load(Ordering::SeqCst) == name[0]
+            && self.name[1].load(Ordering::SeqCst) == name[1]
+    }
+
+    fn name(&self) -> String {
+        name_text([
+            self.name[0].load(Ordering::SeqCst),
+            self.name[1].load(Ordering::SeqCst),
+        ])
+    }
+}
+
+/// The window's threads, a place for each in the order they first allocated in it.
+static NAMES: [NamePlace; PLACES] = [const { NamePlace::new() }; PLACES];
+/// How many places of `NAMES` the window gave out, past its length too.
+static NAMES_TAKEN: AtomicUsize = AtomicUsize::new(0);
 /// The window's number, so a thread tells its first allocation of a window from the rest.
 static WINDOW_NUMBER: AtomicU64 = AtomicU64::new(0);
-/// The thread that named where places start (`place_threads_from_here`), placed first, and the
-/// lowest id a thread placed after it may have; 0 for both while none did.
-static PLACES_MARKED_BY: AtomicU32 = AtomicU32::new(0);
-static PLACES_FROM: AtomicU32 = AtomicU32::new(0);
-/// The place of every thread older than `PLACES_FROM` but the one that set it: threads a run
-/// made before the sessions it measures, some of which may still be ending as a window opens, so
-/// no order among them is read.
-const OLDER_PLACE: u32 = PLACES as u32 - 1;
 /// Whether the window's failing allocation was reached.
 static FIRED: AtomicBool = AtomicBool::new(false);
 /// Whether the failing allocation writes the stack that asked for it (`name_failed_allocation`).
@@ -116,8 +142,9 @@ thread_local! {
     /// Whether this thread is the process's main thread: 0 not read yet, 1 it is, 2 it is not.
     /// A `const` initialisation with no destructor, as `CALLING`.
     static PROCESS_MAIN: Cell<u8> = const { Cell::new(0) };
-    /// The window this thread last allocated in (`WINDOW_NUMBER`), its place in it and how many
-    /// allocations it made there. A `const` initialisation with no destructor, as `CALLING`.
+    /// The window this thread last allocated in (`WINDOW_NUMBER`), its place in the window's table
+    /// of names and how many allocations it made there. A `const` initialisation with no
+    /// destructor, as `CALLING`.
     static PLACED: Cell<(u64, u32, u64)> = const { Cell::new((0, 0, 0)) };
 }
 
@@ -164,20 +191,23 @@ fn count_one(size: usize) -> Counted {
     }
     let n = WINDOW_SEEN.fetch_add(1, Ordering::SeqCst) + 1;
     WINDOW_BYTES.fetch_add(size as u64, Ordering::SeqCst);
-    // A point is named by the thread and its own count, never by the window's count: threads
-    // allocate side by side, and the window's n-th allocation is whichever thread came n-th.
+    // A point is named by the thread's name and its own count, never by the window's count:
+    // threads allocate side by side, and the window's n-th allocation is whichever came n-th.
     let (place, nth) = PLACED.with(|placed| {
         let window = WINDOW_NUMBER.load(Ordering::SeqCst);
         let (last, place, nth) = placed.get();
         let (place, nth) = if last == window {
             (place, nth + 1)
         } else {
-            (thread_place(), 1)
+            (take_name_place(), 1)
         };
         placed.set((window, place, nth));
         (place, nth)
     });
-    PLACE_SEEN[(place as usize).min(PLACES - 1)].fetch_add(1, Ordering::SeqCst);
+    let named = usize::try_from(place).ok().and_then(|at| NAMES.get(at));
+    if let Some(named) = named {
+        named.seen.fetch_add(1, Ordering::SeqCst);
+    }
     let calling = CALLING.with(Cell::get);
     if calling {
         WINDOW_CALLING_SEEN.fetch_add(1, Ordering::SeqCst);
@@ -194,7 +224,11 @@ fn count_one(size: usize) -> Counted {
             slot.store(traced.word(), Ordering::SeqCst);
         }
     }
-    if place == FAIL_PLACE.load(Ordering::SeqCst) && nth == FAIL_NTH.load(Ordering::SeqCst) {
+    let failing = [
+        FAIL_NAME[0].load(Ordering::SeqCst),
+        FAIL_NAME[1].load(Ordering::SeqCst),
+    ];
+    if nth == FAIL_NTH.load(Ordering::SeqCst) && named.is_some_and(|named| named.holds(failing)) {
         FIRED.store(true, Ordering::SeqCst);
         if NAME_FAILED.load(Ordering::SeqCst) {
             write_failed_site(size);
@@ -210,23 +244,24 @@ pub(crate) fn name_failed_allocation(on: bool) {
     NAME_FAILED.store(on, Ordering::SeqCst);
 }
 
-/// One allocation of a window: the place of the thread that makes it (`thread_place`) and its
-/// count among that thread's allocations in the window, from 1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// One allocation of a window: the name of the thread that makes it, which a thread of the
+/// library takes from its role (`wz_host_sync::ThreadRole`), and its count among that thread's
+/// allocations in the window, from 1.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Point {
-    pub(crate) place: u32,
+    pub(crate) thread: String,
     pub(crate) nth: u64,
 }
 
 impl std::fmt::Display for Point {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}.{}", self.place, self.nth)
+        write!(f, "{}.{}", self.thread, self.nth)
     }
 }
 
 /// One allocation a traced window counted: the thread that made it (its id with the operating
-/// system, 0 where none is read), its place, whether it is the calling thread, and the bytes it
-/// asked for.
+/// system, 0 where none is read), its place in the window's table of names (`place_name`),
+/// whether it is the calling thread, and the bytes it asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TracedAllocation {
     pub(crate) thread: u32,
@@ -256,137 +291,93 @@ impl TracedAllocation {
     }
 }
 
-/// Where the allocating thread stands in the order the process made its threads, read with no
-/// allocation: 0 for the thread that named where places start (`place_threads_from_here`), and
-/// for a thread made since, one more than how many of those made since, there as the window opened
-/// or made after and still there, were made before it. A thread's id rises with the order it was
-/// made in, so the place is the same in every run that makes its threads in the same order,
-/// whichever thread allocates first. A thread made in the window and ended before a later one
-/// first allocates is no longer read, and moves that one's place down by one; every older thread
-/// shares `OLDER_PLACE`.
-fn thread_place() -> u32 {
-    let own = allocating_thread();
-    if own != 0 && own == PLACES_MARKED_BY.load(Ordering::SeqCst) {
-        return 0;
+/// Take the allocating thread's place in the window's table of names, read with no allocation:
+/// its name written before the place is marked written, then every other written place
+/// read for the same name. Of two threads of one name that take their places at once, the one
+/// whose mark comes last in the order of every thread's reads the other's, so each such name is
+/// marked shared, and `Seen::shared` names it.
+fn take_name_place() -> u32 {
+    let name = own_name();
+    let at = NAMES_TAKEN.fetch_add(1, Ordering::SeqCst);
+    let Some(place) = NAMES.get(at) else {
+        return NO_PLACE;
+    };
+    place.name[0].store(name[0], Ordering::SeqCst);
+    place.name[1].store(name[1], Ordering::SeqCst);
+    place.written.store(true, Ordering::SeqCst);
+    let taken = NAMES_TAKEN.load(Ordering::SeqCst).min(PLACES);
+    for (other_at, other) in NAMES[..taken].iter().enumerate() {
+        if other_at != at && other.written.load(Ordering::SeqCst) && other.holds(name) {
+            other.shared.store(true, Ordering::SeqCst);
+            place.shared.store(true, Ordering::SeqCst);
+        }
     }
-    let from = PLACES_FROM.load(Ordering::SeqCst);
-    if own < from {
-        return OLDER_PLACE;
+    u32::try_from(at).unwrap_or(NO_PLACE)
+}
+
+/// The allocating thread's name as the operating system holds it, read with no allocation. None
+/// where it cannot be read, so every thread there holds one name, which the window marks shared.
+fn own_name() -> [u64; 2] {
+    let mut name = [0u8; 16];
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: the call writes at most 16 bytes, NUL-ended, into the buffer.
+        unsafe { libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr()) };
     }
-    let len = THREADS_AT_OPEN_LEN.load(Ordering::SeqCst).min(PLACES);
-    let at_open = &THREADS_AT_OPEN[..len];
-    let before = at_open
+    let len = name
         .iter()
-        .map(|thread| thread.load(Ordering::SeqCst))
-        .filter(|&thread| thread >= from && thread < own)
-        .count();
-    let newest = at_open
-        .last()
-        .map_or(0, |thread| thread.load(Ordering::SeqCst));
-    let made_since = if own > newest {
-        live_threads_between(newest.max(from.saturating_sub(1)), own)
-    } else {
-        0
-    };
-    u32::try_from(1 + before + made_since)
-        .unwrap_or(OLDER_PLACE)
-        .min(OLDER_PLACE - 1)
+        .position(|&byte| byte == 0)
+        .unwrap_or(name.len());
+    name_words(&name[..len])
 }
 
-/// Place the calling thread first and every thread made from now on after it, in the order it is
-/// made (`thread_place`); every thread already there but the calling one shares one place. What
-/// a run calls before it makes the sessions it measures, so a thread an earlier session left
-/// ending moves no place.
-pub(crate) fn place_threads_from_here() {
-    let newest = process_threads().last().copied().unwrap_or(0);
-    PLACES_FROM.store(newest.saturating_add(1), Ordering::SeqCst);
-    PLACES_MARKED_BY.store(allocating_thread(), Ordering::SeqCst);
+/// `name`, its first 15 bytes as a thread's name holds at most, in two words, the bytes past it
+/// zero.
+fn name_words(name: &[u8]) -> [u64; 2] {
+    let mut bytes = [0u8; 16];
+    let len = name.len().min(15);
+    bytes[..len].copy_from_slice(&name[..len]);
+    let (low, high) = bytes.split_at(8);
+    [
+        u64::from_ne_bytes(low.try_into().expect("eight bytes")),
+        u64::from_ne_bytes(high.try_into().expect("eight bytes")),
+    ]
 }
 
-/// How many of the process's live threads have an id above `low` and below `high`, read from
-/// the operating system with no allocation: the directory is listed into a buffer on the stack.
-#[cfg(target_os = "linux")]
-fn live_threads_between(low: u32, high: u32) -> usize {
-    // SAFETY: opens a directory by a literal path; the descriptor is closed below.
-    let fd = unsafe {
-        libc::open(
-            c"/proc/self/task".as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        return 0;
+/// The name `name_words` wrote `words` from.
+fn name_text(words: [u64; 2]) -> String {
+    let mut bytes = Vec::with_capacity(16);
+    bytes.extend_from_slice(&words[0].to_ne_bytes());
+    bytes.extend_from_slice(&words[1].to_ne_bytes());
+    let len = bytes
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..len]).into_owned()
+}
+
+/// Give the calling thread `name` with the operating system, at most 15 bytes of it: what a test
+/// names the thread it calls the library on by, so the points of that thread are named apart from
+/// every thread of the library's.
+pub(crate) fn name_this_thread(name: &str) {
+    let mut ended = [0u8; 16];
+    let len = name.len().min(15);
+    ended[..len].copy_from_slice(&name.as_bytes()[..len]);
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: a NUL-ended text of at most 16 bytes, which the call copies.
+        unsafe { libc::prctl(libc::PR_SET_NAME, ended.as_ptr()) };
     }
-    // Eight-byte aligned, as the records the call writes are; small, as a library thread's stack
-    // may be.
-    let mut buffer = [0u64; 64];
-    let mut count = 0;
-    loop {
-        // SAFETY: the call writes at most the buffer's length into it.
-        let read = unsafe {
-            libc::syscall(
-                libc::SYS_getdents64,
-                fd,
-                buffer.as_mut_ptr(),
-                std::mem::size_of_val(&buffer),
-            )
-        };
-        let Ok(read) = usize::try_from(read) else {
-            break;
-        };
-        if read == 0 {
-            break;
-        }
-        // SAFETY: the call wrote `read` bytes of the buffer.
-        let bytes = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), read) };
-        // Each record: an 8-byte inode, an 8-byte offset, a 2-byte length, a 1-byte type, then
-        // the name, a thread's id in decimal ("." and ".." read as 0).
-        let mut at = 0;
-        while at + 19 < read {
-            let length = usize::from(u16::from_ne_bytes([bytes[at + 16], bytes[at + 17]]));
-            if length == 0 || at + length > read {
-                break;
-            }
-            let thread = bytes[at + 19..at + length]
-                .iter()
-                .take_while(|byte| byte.is_ascii_digit())
-                .fold(0u32, |id, &digit| {
-                    id.saturating_mul(10)
-                        .saturating_add(u32::from(digit - b'0'))
-                });
-            if thread > low && thread < high {
-                count += 1;
-            }
-            at += length;
-        }
-    }
-    // SAFETY: the descriptor opened above, closed once.
-    unsafe { libc::close(fd) };
-    count
 }
 
-#[cfg(not(target_os = "linux"))]
-fn live_threads_between(_low: u32, _high: u32) -> usize {
-    0
-}
-
-/// The ids of the process's threads, rising, read outside any window: the read allocates. None
-/// where they cannot be read, which places every thread first.
-fn process_threads() -> Vec<u32> {
-    let mut threads: Vec<u32> = std::fs::read_dir("/proc/self/task")
-        .map(|entries| {
-            entries
-                .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
-                .collect()
-        })
-        .unwrap_or_default();
-    threads.sort_unstable();
-    threads
-}
-
-/// The calling thread's place in the window that is open or last was (`thread_place`).
-pub(crate) fn this_threads_place() -> u32 {
-    thread_place()
+/// The name the thread at `place` of the window that is open or last was held, read outside any
+/// window: the read allocates.
+pub(crate) fn place_name(place: u32) -> String {
+    usize::try_from(place)
+        .ok()
+        .and_then(|at| NAMES.get(at))
+        .filter(|named| named.written.load(Ordering::SeqCst))
+        .map_or_else(|| "(no place)".to_owned(), NamePlace::name)
 }
 
 /// The allocating thread's id with the operating system, read with no allocation.
@@ -417,13 +408,6 @@ pub(crate) fn window_trace() -> Vec<TracedAllocation> {
         .take_while(|&word| word != 0)
         .map(TracedAllocation::of_word)
         .collect()
-}
-
-/// The name the operating system holds for the process's thread `thread`, "gone" for one that
-/// ended, read outside any window: the read allocates.
-pub(crate) fn thread_name(thread: u32) -> String {
-    std::fs::read_to_string(format!("/proc/self/task/{thread}/comm"))
-        .map_or_else(|_| "gone".to_owned(), |name| name.trim().to_owned())
 }
 
 /// Write the stack of the failing allocation of `size` bytes, with the window shut while it is
@@ -575,18 +559,15 @@ pub(crate) fn mark_calling_thread() {
     CALLING.with(|calling| calling.set(true));
 }
 
-/// Open the window, failing its `fail_at`-th allocation (none for 0), with no block followed yet.
-/// Open a window: count from now on every allocation but the harness thread's, and fail the one
-/// at `fail`, if any.
-pub(crate) fn open_window(fail: Option<Point>) {
-    let threads = process_threads();
-    for (slot, thread) in THREADS_AT_OPEN.iter().zip(&threads) {
-        slot.store(*thread, Ordering::SeqCst);
+/// Open a window: count from now on every allocation but the harness thread's, each thread's by
+/// its name, with no block followed yet, and fail the one at `fail`, if any.
+pub(crate) fn open_window(fail: Option<&Point>) {
+    for place in &NAMES {
+        place.written.store(false, Ordering::SeqCst);
+        place.shared.store(false, Ordering::SeqCst);
+        place.seen.store(0, Ordering::SeqCst);
     }
-    THREADS_AT_OPEN_LEN.store(threads.len().min(PLACES), Ordering::SeqCst);
-    for seen in &PLACE_SEEN {
-        seen.store(0, Ordering::SeqCst);
-    }
+    NAMES_TAKEN.store(0, Ordering::SeqCst);
     WINDOW_NUMBER.fetch_add(1, Ordering::SeqCst);
     FIRED.store(false, Ordering::SeqCst);
     WINDOW_SEEN.store(0, Ordering::SeqCst);
@@ -596,7 +577,9 @@ pub(crate) fn open_window(fail: Option<Point>) {
     for slot in &TRACE {
         slot.store(0, Ordering::SeqCst);
     }
-    FAIL_PLACE.store(fail.map_or(NO_PLACE, |point| point.place), Ordering::SeqCst);
+    let failing = fail.map_or([0; 2], |point| name_words(point.thread.as_bytes()));
+    FAIL_NAME[0].store(failing[0], Ordering::SeqCst);
+    FAIL_NAME[1].store(failing[1], Ordering::SeqCst);
     FAIL_NTH.store(fail.map_or(0, |point| point.nth), Ordering::SeqCst);
     for slot in &BORN {
         slot.store(EMPTY, Ordering::SeqCst);
@@ -615,8 +598,11 @@ pub(crate) struct Seen {
     pub(crate) calling_bytes: u64,
     /// Whether the allocation the window was to fail was reached.
     pub(crate) fired: bool,
-    /// The allocations of each place that made any (`thread_place`), by place.
-    pub(crate) places: Vec<(u32, u64)>,
+    /// The allocations of each thread that made any, by its name, in the order of the names.
+    pub(crate) places: Vec<(String, u64)>,
+    /// The names two threads or more that allocated held, in their order: a point of such a name
+    /// fails whichever of them reaches its count first.
+    pub(crate) shared: Vec<String>,
 }
 
 /// Stop counting, the window's counts kept, until `resume_window` is handed what this returns:
@@ -634,18 +620,31 @@ pub(crate) fn resume_window(was_open: bool) {
 
 pub(crate) fn close_window() -> Seen {
     WINDOW_OPEN.store(false, Ordering::SeqCst);
-    FAIL_PLACE.store(NO_PLACE, Ordering::SeqCst);
+    FAIL_NTH.store(0, Ordering::SeqCst);
+    let taken = &NAMES[..NAMES_TAKEN.load(Ordering::SeqCst).min(PLACES)];
+    let written = || {
+        taken
+            .iter()
+            .filter(|place| place.written.load(Ordering::SeqCst))
+    };
+    let mut places: Vec<(String, u64)> = written()
+        .map(|place| (place.name(), place.seen.load(Ordering::SeqCst)))
+        .collect();
+    places.sort();
+    let mut shared: Vec<String> = written()
+        .filter(|place| place.shared.load(Ordering::SeqCst))
+        .map(NamePlace::name)
+        .collect();
+    shared.sort();
+    shared.dedup();
     Seen {
         allocations: WINDOW_SEEN.load(Ordering::SeqCst),
         bytes: WINDOW_BYTES.load(Ordering::SeqCst),
         calling_allocations: WINDOW_CALLING_SEEN.load(Ordering::SeqCst),
         calling_bytes: WINDOW_CALLING_BYTES.load(Ordering::SeqCst),
         fired: FIRED.load(Ordering::SeqCst),
-        places: (0u32..)
-            .zip(&PLACE_SEEN)
-            .map(|(place, seen)| (place, seen.load(Ordering::SeqCst)))
-            .filter(|&(_, seen)| seen != 0)
-            .collect(),
+        places,
+        shared,
     }
 }
 

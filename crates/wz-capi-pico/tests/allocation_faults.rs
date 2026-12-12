@@ -68,10 +68,10 @@ mod pipe_pair;
 
 use pipe_pair::{
     close_window, config_over, count_panics, declare_queryable, declare_subscriber, get,
-    open_window, payload, place_threads_from_here, put, query_closure, reply_closure,
-    sample_closure, this_threads_place, thread_name, trace_window, view, wait_for,
-    window_blocks_live, window_blocks_unfollowed, window_trace, Injecting, ListeningAnswer, Pair,
-    Point, DATA_KEY, DECLARED_KEY, PANICS, WAIT_BOUND,
+    name_this_thread, open_window, payload, place_name, put, query_closure, reply_closure,
+    sample_closure, trace_window, view, wait_for, window_blocks_live, window_blocks_unfollowed,
+    window_trace, Injecting, ListeningAnswer, Pair, Point, DATA_KEY, DECLARED_KEY, PANICS,
+    WAIT_BOUND,
 };
 
 /// Whether this build answers every failed allocation with a named error and leaves nothing
@@ -196,8 +196,8 @@ impl Call {
     }
 }
 
-/// The variable that starts a run: `<call>:<point>`, the point `<place>.<nth>` of the allocation
-/// that fails (`pipe_pair::Point`), or 0 for the run with no failure.
+/// The variable that starts a run: `<call>:<point>`, the point `<thread>.<nth>` of the allocation
+/// that fails, the thread by its name (`pipe_pair::Point`), or 0 for the run with no failure.
 const RUN_VARIABLE: &str = "WZ_ALLOC_FAULT_RUN";
 /// Set beside `RUN_VARIABLE`, the run writes the stack of its failing allocation to stderr.
 const SITE_VARIABLE: &str = "WZ_ALLOC_FAULT_SITE";
@@ -205,13 +205,16 @@ const SITE_VARIABLE: &str = "WZ_ALLOC_FAULT_SITE";
 /// its bytes, in the order counted (`TRACE_PREFIX`).
 const TRACE_VARIABLE: &str = "WZ_ALLOC_FAULT_TRACE";
 /// The line a traced run prints its call's allocations on, a word for each thread that made any:
-/// `<place>.<name>:<bytes>/<bytes>/...`, its allocations in its own order, the name `calling`
-/// for the calling thread and the one the system holds for any other.
+/// `<name>:<bytes>/<bytes>/...`, its allocations in its own order, by the name it held
+/// (`CALLING_THREAD` for the calling thread's).
 const TRACE_PREFIX: &str = "allocation-fault-trace:";
 /// Set for the test of a call in place of its sweep: `<call>:<point>:<times>`, the run of
 /// `point` made `times` times, each traced, and every run held to one verdict and to one
 /// order of the allocations of the thread the point names, up to it (`repeat`).
 const REPEAT_VARIABLE: &str = "WZ_ALLOC_FAULT_REPEAT";
+/// The name a run gives the thread it calls the library on, apart from every name of a thread the
+/// library starts.
+const CALLING_THREAD: &str = "calling";
 /// The line a run prints its verdict on.
 const VERDICT_PREFIX: &str = "allocation-fault-run:";
 /// The prefix of the line a run writes to stderr as it passes each part of its run, so a run that
@@ -260,6 +263,7 @@ fn end_at_once_on_abort() {}
 fn run_once(call: Call, point: Option<Point>) {
     count_panics();
     end_at_once_on_abort();
+    name_this_thread(CALLING_THREAD);
     pipe_pair::name_failed_allocation(std::env::var_os(SITE_VARIABLE).is_some());
     trace_window(std::env::var_os(TRACE_VARIABLE).is_some());
     unsafe {
@@ -273,7 +277,6 @@ fn run_once(call: Call, point: Option<Point>) {
         }
         // What opening the sessions allocates, the reading that shows the counter sees the heap
         // where the call is held to no allocation.
-        place_threads_from_here();
         open_window(None);
         let mut pair = Pair::open(call != Call::Open);
         let opened = close_window().allocations;
@@ -284,7 +287,7 @@ fn run_once(call: Call, point: Option<Point>) {
             Call::Open => {
                 let mut cfg = config_over(Z_CONFIG_CONNECT_KEY, pair.dialling_transport);
                 let mut session: z_owned_session_t = std::mem::zeroed();
-                open_window(point);
+                open_window(point.as_ref());
                 let rc = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
                 let seen = close_window();
                 // Read as the open returned: what the listening side did after it is no part of
@@ -298,7 +301,7 @@ fn run_once(call: Call, point: Option<Point>) {
             Call::DeclareSubscriber => {
                 let mut closure = sample_closure(&counts);
                 let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
-                open_window(point);
+                open_window(point.as_ref());
                 let rc =
                     declare_subscriber(pair.dialler(), DECLARED_KEY, &mut closure, &mut subscriber);
                 let seen = close_window();
@@ -310,7 +313,7 @@ fn run_once(call: Call, point: Option<Point>) {
             Call::DeclareQueryable => {
                 let mut closure = query_closure(&counts);
                 let mut queryable: z_owned_queryable_t = std::mem::zeroed();
-                open_window(point);
+                open_window(point.as_ref());
                 let rc =
                     declare_queryable(pair.dialler(), DECLARED_KEY, &mut closure, &mut queryable);
                 let seen = close_window();
@@ -322,7 +325,7 @@ fn run_once(call: Call, point: Option<Point>) {
             Call::DeclarePublisher => {
                 let ke = view(DATA_KEY);
                 let mut publisher: z_owned_publisher_t = std::mem::zeroed();
-                open_window(point);
+                open_window(point.as_ref());
                 let rc = z_declare_publisher(
                     z_session_loan(pair.dialler()),
                     &mut publisher,
@@ -337,14 +340,14 @@ fn run_once(call: Call, point: Option<Point>) {
             }
             Call::Put => {
                 let mut bytes = payload();
-                open_window(point);
+                open_window(point.as_ref());
                 let rc = put(pair.dialler(), &mut bytes);
                 (rc, close_window())
             }
             Call::Get => {
                 let over = counts.gets_over.load(Ordering::SeqCst);
                 let mut closure = reply_closure(&counts);
-                open_window(point);
+                open_window(point.as_ref());
                 let rc = get(pair.dialler(), &mut closure);
                 let seen = close_window();
                 // Taken or refused, the get ends: its closure's drop comes once either way.
@@ -354,32 +357,28 @@ fn run_once(call: Call, point: Option<Point>) {
                 (rc, seen)
             }
         };
-        // Read while the threads that allocated still run: a name is read off the live thread.
         if std::env::var_os(TRACE_VARIABLE).is_some() {
-            let mut threads: Vec<(u32, String, Vec<String>)> = Vec::new();
+            let mut threads: Vec<(u32, Vec<String>)> = Vec::new();
             for allocation in window_trace() {
                 let at = match threads
                     .iter()
-                    .position(|(place, _, _)| *place == allocation.place)
+                    .position(|(place, _)| *place == allocation.place)
                 {
                     Some(at) => at,
                     None => {
-                        let name = if allocation.calling {
-                            "calling".to_owned()
-                        } else {
-                            thread_name(allocation.thread).replace([' ', '/', ':'], "_")
-                        };
-                        threads.push((allocation.place, name, Vec::new()));
+                        threads.push((allocation.place, Vec::new()));
                         threads.len() - 1
                     }
                 };
-                threads[at].2.push(allocation.bytes.to_string());
+                threads[at].1.push(allocation.bytes.to_string());
             }
-            threads.sort_by_key(|(place, _, _)| *place);
-            let words: Vec<String> = threads
+            let mut words: Vec<String> = threads
                 .iter()
-                .map(|(place, name, sizes)| format!("{place}.{name}:{}", sizes.join("/")))
+                .map(|(place, sizes)| {
+                    format!("{}:{}", word_of(&place_name(*place)), sizes.join("/"))
+                })
                 .collect();
+            words.sort();
             println!("{TRACE_PREFIX} {}", words.join(" "));
         }
         passed(&format!("the call returned {rc}"));
@@ -395,19 +394,23 @@ fn run_once(call: Call, point: Option<Point>) {
         let places: Vec<String> = seen
             .places
             .iter()
-            .map(|(place, made)| format!("{place}:{made}"))
+            .map(|(name, made)| format!("{}:{made}", word_of(name)))
             .collect();
+        let shared: Vec<String> = seen.shared.iter().map(|name| word_of(name)).collect();
+        let list = |words: &[String]| {
+            if words.is_empty() {
+                "none".to_owned()
+            } else {
+                words.join(",")
+            }
+        };
         println!(
-            "{VERDICT_PREFIX} fired={} rc={rc} allocations={} places={} calling={} \
+            "{VERDICT_PREFIX} fired={} rc={rc} allocations={} places={} shared={} \
              opened={opened} left={left} unfollowed={} balanced={} dropped={} panics={} answer={}",
             u8::from(seen.fired),
             seen.allocations,
-            if places.is_empty() {
-                "none".to_owned()
-            } else {
-                places.join(",")
-            },
-            this_threads_place(),
+            list(&places),
+            list(&shared),
             window_blocks_unfollowed(),
             u8::from(balanced),
             u8::from(dropped),
@@ -423,10 +426,10 @@ struct Verdict {
     fired: bool,
     rc: ZResult,
     allocations: u64,
-    /// The allocations of each thread that made any, by its place.
-    places: Vec<(u32, u64)>,
-    /// The calling thread's place.
-    calling: u32,
+    /// The allocations of each thread that made any, by its name.
+    places: Vec<(String, u64)>,
+    /// The names more than one thread that allocated held.
+    shared: Vec<String>,
     /// What opening the run's sessions allocated.
     opened: u64,
     /// The blocks made in the call still live once everything was closed and the process settled.
@@ -461,36 +464,51 @@ fn parse_answer(word: &str) -> Option<ListeningAnswer> {
     }
 }
 
-/// `<place>:<allocations>` for each thread, by commas, or `none`.
-fn parse_places(word: &str) -> Option<Vec<(u32, u64)>> {
+/// A thread's name as a run's lines print it, one word: a blank, a comma, a colon or an equals
+/// sign, which part the line, each written as `_`. A name with any of them is one no point
+/// written from the line names, as no name of the library's has one.
+fn word_of(name: &str) -> String {
+    name.replace([' ', ',', ':', '='], "_")
+}
+
+/// `<name>:<allocations>` for each thread, by commas, or `none`.
+fn parse_places(word: &str) -> Option<Vec<(String, u64)>> {
     if word == "none" {
         return Some(Vec::new());
     }
     word.split(',')
         .map(|pair| {
-            let (place, made) = pair.split_once(':')?;
-            Some((place.parse().ok()?, made.parse().ok()?))
+            let (name, made) = pair.rsplit_once(':')?;
+            Some((name.to_owned(), made.parse().ok()?))
         })
         .collect()
 }
 
-/// A point as `RUN_VARIABLE` and `REPEAT_VARIABLE` write it: `<place>.<nth>`, or 0 for none.
+/// Names by commas, or `none`.
+fn parse_names(word: &str) -> Vec<String> {
+    if word == "none" {
+        return Vec::new();
+    }
+    word.split(',').map(str::to_owned).collect()
+}
+
+/// A point as `RUN_VARIABLE` and `REPEAT_VARIABLE` write it: `<thread>.<nth>`, or 0 for none.
 #[cfg(feature = "link-tcp")]
 fn parse_point(word: &str) -> Option<Option<Point>> {
     if word == "0" {
         return Some(None);
     }
-    let (place, nth) = word.split_once('.')?;
+    let (thread, nth) = word.rsplit_once('.')?;
     let point = Point {
-        place: place.parse().ok()?,
+        thread: thread.to_owned(),
         nth: nth.parse().ok()?,
     };
-    (point.nth != 0).then_some(Some(point))
+    (!point.thread.is_empty() && point.nth != 0).then_some(Some(point))
 }
 
 /// A point as `parse_point` reads it.
-fn point_word(point: Option<Point>) -> String {
-    point.map_or_else(|| "0".to_owned(), |point| point.to_string())
+fn point_word(point: Option<&Point>) -> String {
+    point.map_or_else(|| "0".to_owned(), Point::to_string)
 }
 
 fn parse_verdict(stdout: &str) -> Option<Verdict> {
@@ -500,7 +518,7 @@ fn parse_verdict(stdout: &str) -> Option<Verdict> {
         rc: field(line, "rc")?.parse().ok()?,
         allocations: field(line, "allocations")?.parse().ok()?,
         places: parse_places(field(line, "places")?)?,
-        calling: field(line, "calling")?.parse().ok()?,
+        shared: parse_names(field(line, "shared")?),
         opened: field(line, "opened")?.parse().ok()?,
         left: field(line, "left")?.parse().ok()?,
         unfollowed: field(line, "unfollowed")?.parse().ok()?,
@@ -686,7 +704,7 @@ struct Tally {
 
 impl Tally {
     /// Judge the run of `point`.
-    fn judge(&mut self, call: Call, point: Point, outcome: Outcome) {
+    fn judge(&mut self, call: Call, point: &Point, outcome: Outcome) {
         let mut broke = Vec::new();
         match outcome {
             Outcome::Broken(why) => broke.push(why),
@@ -695,6 +713,13 @@ impl Tally {
             }
             Outcome::EndedInTheHandler => self.in_the_handler += 1,
             Outcome::Returned(verdict) => {
+                if !verdict.shared.is_empty() {
+                    broke.push(format!(
+                        "threads of one name allocated in the call ({}): a point of that name \
+                         is no one allocation",
+                        verdict.shared.join(", ")
+                    ));
+                }
                 if verdict.panics != 0 {
                     broke.push(format!("{} panic(s)", verdict.panics));
                 }
@@ -762,7 +787,7 @@ impl Tally {
 const LEFT_RERUNS: usize = 2;
 
 /// The run of `call` whose allocation at `point` fails, a process of its own.
-fn run_point(call: Call, point: Option<Point>) -> Outcome {
+fn run_point(call: Call, point: Option<&Point>) -> Outcome {
     outcome(run_child(
         call.test_name(),
         &format!("{}:{}", call.name(), point_word(point)),
@@ -774,7 +799,7 @@ fn run_point(call: Call, point: Option<Point>) -> Outcome {
 /// that returned with some live is run again, up to `LEFT_RERUNS` times, and a rerun that met
 /// its failure as the first did gives its count when lower. Everything else of the first run
 /// stands as it was.
-fn fewest_left(call: Call, point: Option<Point>, outcome: Outcome) -> Outcome {
+fn fewest_left(call: Call, point: Option<&Point>, outcome: Outcome) -> Outcome {
     let Outcome::Returned(mut verdict) = outcome else {
         return outcome;
     };
@@ -811,12 +836,12 @@ fn repeat(call: Call, request: &str) {
         call.name()
     );
     let point = parse_point(point).unwrap_or_else(|| {
-        panic!("{REPEAT_VARIABLE}={request:?}: the point is not <place>.<nth> nor 0")
+        panic!("{REPEAT_VARIABLE}={request:?}: the point is not <thread>.<nth> nor 0")
     });
     let times: usize = times
         .parse()
         .unwrap_or_else(|_| panic!("{REPEAT_VARIABLE}={request:?}: the times are not a number"));
-    let request = format!("{}:{}", call.name(), point_word(point));
+    let request = format!("{}:{}", call.name(), point_word(point.as_ref()));
     let mut verdicts = std::collections::BTreeMap::<String, usize>::new();
     let mut orders = std::collections::BTreeMap::<String, usize>::new();
     let mut answers = std::collections::BTreeMap::<String, usize>::new();
@@ -839,7 +864,7 @@ fn repeat(call: Call, request: &str) {
             let trace = verdict_line(&ended.stdout, TRACE_PREFIX)
                 .unwrap_or_default()
                 .to_owned();
-            let order = match point {
+            let order = match &point {
                 Some(point) => thread_order(&trace, point),
                 None => "none failed".to_owned(),
             };
@@ -888,23 +913,22 @@ fn repeat(call: Call, request: &str) {
     );
 }
 
-/// The allocations of the thread at `point.place` in `trace` (`TRACE_PREFIX`), up to
-/// `point.nth`: its name and the bytes of each, the last the one that failed.
+/// The allocations of the thread `point.thread` in `trace` (`TRACE_PREFIX`), up to `point.nth`:
+/// its name and the bytes of each, the last the one that failed.
 #[cfg(feature = "link-tcp")]
-fn thread_order(trace: &str, point: Point) -> String {
-    let prefix = format!("{}.", point.place);
+fn thread_order(trace: &str, point: &Point) -> String {
+    let prefix = format!("{}:", word_of(&point.thread));
     trace
         .split_whitespace()
         .find_map(|word| word.strip_prefix(&prefix))
         .map_or_else(
             || "no allocation of that thread".to_owned(),
-            |word| {
-                let (name, sizes) = word.split_once(':').unwrap_or((word, ""));
+            |sizes| {
                 let sizes: Vec<&str> = sizes
                     .split('/')
                     .take(usize::try_from(point.nth).unwrap_or(usize::MAX))
                     .collect();
-                format!("{name}: {}", sizes.join("/"))
+                format!("{}: {}", point.thread, sizes.join("/"))
             },
         )
 }
@@ -923,7 +947,7 @@ fn sweep(call: Call) {
             "a run of {name} was started as the test of {call:?}"
         );
         let point = parse_point(point).unwrap_or_else(|| {
-            panic!("{RUN_VARIABLE}={request:?}: the point is not <place>.<nth> nor 0")
+            panic!("{RUN_VARIABLE}={request:?}: the point is not <thread>.<nth> nor 0")
         });
         run_once(call, point);
         return;
@@ -949,6 +973,12 @@ fn sweep(call: Call) {
         reference.balanced && reference.dropped && reference.panics == 0,
         "{}: the run with no failure leaves every closure and transport dropped and no panic: \
          {reference:?}",
+        call.name()
+    );
+    assert!(
+        reference.shared.is_empty(),
+        "{}: in the run with no failure no two threads that allocated hold one name, so a point \
+         names one allocation: {reference:?}",
         call.name()
     );
     assert!(
@@ -988,33 +1018,38 @@ fn sweep(call: Call) {
         );
     }
 
-    // Each thread's points apart, every one the run with no failure reached and on past it until
-    // a run's thread makes fewer allocations than its point: a thread's own count moves a little
-    // from run to run, with what the other threads did first, but its order does not.
+    // Each thread's points apart, by its name, every one the run with no failure reached and on
+    // past it until a run's thread makes fewer allocations than its point: a failure earlier in a
+    // thread may end it sooner, or move it to a path that allocates more.
     let jobs = jobs();
     let mut tally = Tally::default();
     let mut swept = Vec::new();
-    for &(place, reach) in &reference.places {
+    for (thread, reach) in &reference.places {
+        let reach = *reach;
         let last = reach + reach.max(256);
         let mut next = 1u64;
         let mut end = None;
         while end.is_none() {
             assert!(
                 next <= last,
-                "{}: a run still met its failing allocation at {place}.{last}, past the {reach} \
+                "{}: a run still met its failing allocation at {thread}.{last}, past the {reach} \
                  the thread made in the run with no failure",
                 call.name()
             );
             let points: Vec<Point> = (next..=last)
                 .take(jobs)
-                .map(|nth| Point { place, nth })
+                .map(|nth| Point {
+                    thread: thread.clone(),
+                    nth,
+                })
                 .collect();
             next += points.len() as u64;
             let runs: Vec<(Point, JoinHandle<Outcome>)> = points
-                .iter()
-                .map(|&point| {
+                .into_iter()
+                .map(|point| {
+                    let ran = point.clone();
                     let run = std::thread::spawn(move || {
-                        fewest_left(call, Some(point), run_point(call, Some(point)))
+                        fewest_left(call, Some(&ran), run_point(call, Some(&ran)))
                     });
                     (point, run)
                 })
@@ -1022,7 +1057,7 @@ fn sweep(call: Call) {
             for (point, run) in runs {
                 let outcome = run.join().expect("a run's reader ends");
                 let ended_here = matches!(&outcome, Outcome::Returned(verdict) if !verdict.fired);
-                tally.judge(call, point, outcome);
+                tally.judge(call, &point, outcome);
                 // The points of a batch come in order, so the first that ends is the least.
                 if ended_here && point.nth > reach && end.is_none() {
                     end = Some(point.nth);
@@ -1030,13 +1065,13 @@ fn sweep(call: Call) {
             }
         }
         let end = end.expect("the loop ends on an end");
-        let whose = if place == reference.calling {
+        let whose = if thread == CALLING_THREAD {
             " (the calling thread)"
         } else {
             ""
         };
         swept.push(format!(
-            "thread {place}{whose}: {reach} allocation(s), points 1 to {}, the first no run \
+            "thread {thread}{whose}: {reach} allocation(s), points 1 to {}, the first no run \
              reached {end}",
             next - 1
         ));
@@ -1071,6 +1106,10 @@ fn sweep(call: Call) {
 // ---------------------------------------------------------------------------------------------
 // The left-behind reading.
 
+/// A point is a thread's name and its own count: the second allocation of the thread named
+/// `first` fails though another thread's three come between its first and its second, and each
+/// thread's allocations are counted under its own name. Turned red by a point read on the
+/// window's count, or a count kept for the window and not for each thread.
 #[test]
 #[ignore = "the reading the sweeps judge by; Layer S runs via --ignored"]
 fn a_point_fails_its_threads_own_allocation_whatever_another_thread_allocates_first() {
@@ -1078,26 +1117,25 @@ fn a_point_fails_its_threads_own_allocation_whatever_another_thread_allocates_fi
     let start = Arc::new(std::sync::Barrier::new(2));
     let done = Arc::new(std::sync::Barrier::new(2));
     let (beside_start, beside_done) = (Arc::clone(&start), Arc::clone(&done));
-    // Made before the window, so it stands among the threads the window opens over.
-    let beside = std::thread::spawn(move || {
-        beside_start.wait();
-        // An array, so nothing but the three is allocated.
-        let blocks: [*mut u8; 3] = std::array::from_fn(|_| unsafe { std::alloc::alloc(layout) });
-        let place = this_threads_place();
-        beside_done.wait();
-        let made = blocks.iter().filter(|block| !block.is_null()).count();
-        for block in blocks.into_iter().filter(|block| !block.is_null()) {
-            unsafe { std::alloc::dealloc(block, layout) };
-        }
-        (made, place)
-    });
-    // A thread keeps its place from window to window while the threads made before it stay.
-    open_window(None);
-    let mine = this_threads_place();
-    close_window();
+    let beside = std::thread::Builder::new()
+        .name("beside".to_owned())
+        .spawn(move || {
+            beside_start.wait();
+            // An array, so nothing but the three is allocated.
+            let blocks: [*mut u8; 3] =
+                std::array::from_fn(|_| unsafe { std::alloc::alloc(layout) });
+            beside_done.wait();
+            let made = blocks.iter().filter(|block| !block.is_null()).count();
+            for block in blocks.into_iter().filter(|block| !block.is_null()) {
+                unsafe { std::alloc::dealloc(block, layout) };
+            }
+            made
+        })
+        .expect("the other thread starts");
+    name_this_thread("first");
 
-    open_window(Some(Point {
-        place: mine,
+    open_window(Some(&Point {
+        thread: "first".to_owned(),
         nth: 2,
     }));
     let first = unsafe { std::alloc::alloc(layout) };
@@ -1108,7 +1146,7 @@ fn a_point_fails_its_threads_own_allocation_whatever_another_thread_allocates_fi
     let second = unsafe { std::alloc::alloc(layout) };
     let third = unsafe { std::alloc::alloc(layout) };
     let seen = close_window();
-    let (beside_made, beside_place) = beside.join().expect("the other thread ends");
+    let beside_made = beside.join().expect("the other thread ends");
     for block in [first, third].into_iter().filter(|block| !block.is_null()) {
         unsafe { std::alloc::dealloc(block, layout) };
     }
@@ -1127,10 +1165,50 @@ fn a_point_fails_its_threads_own_allocation_whatever_another_thread_allocates_fi
     );
     assert!(seen.fired, "the window reached its point");
     assert_eq!(beside_made, 3, "no allocation of the other thread fails");
-    assert_ne!(beside_place, mine, "the two threads stand at two places");
+    assert_eq!(
+        seen.places,
+        [("beside".to_owned(), 3), ("first".to_owned(), 3)],
+        "each thread's allocations are counted under its own name"
+    );
+    assert!(seen.shared.is_empty(), "two names, none shared");
+}
+
+/// Two threads that hold one name and allocate in one window are named shared, whichever takes
+/// its place first, and a point of that name is then no one allocation; the CONTROL is a thread
+/// of another name, which is not. Turned red by a window that reads no name, or one that reads
+/// the name of the first thread to take a place and not the second's.
+#[test]
+#[ignore = "the reading the sweeps judge by; Layer S runs via --ignored"]
+fn threads_of_one_name_that_allocate_in_one_window_are_named_shared() {
+    let layout = std::alloc::Layout::from_size_align(48, 8).expect("a layout");
+    // Every thread past its start before the window opens, so each allocates its one block alone.
+    let ready = Arc::new(std::sync::Barrier::new(4));
+    let go = Arc::new(std::sync::Barrier::new(4));
+    let named = |name: &str| {
+        let (ready, go) = (Arc::clone(&ready), Arc::clone(&go));
+        std::thread::Builder::new()
+            .name(name.to_owned())
+            .spawn(move || {
+                ready.wait();
+                go.wait();
+                unsafe { std::alloc::alloc(layout) as usize }
+            })
+            .expect("a thread starts")
+    };
+    let threads = [named("twin"), named("twin"), named("other")];
+    ready.wait();
+    open_window(None);
+    go.wait();
+    let blocks = threads.map(|thread| thread.join().expect("a thread ends"));
+    let seen = close_window();
+    for block in blocks.into_iter().filter(|&block| block != 0) {
+        unsafe { std::alloc::dealloc(block as *mut u8, layout) };
+    }
+
+    assert_eq!(seen.shared, ["twin"], "the name two threads held");
     assert!(
-        seen.places.contains(&(mine, 3)) && seen.places.contains(&(beside_place, 3)),
-        "each thread's allocations are counted at its own place: {:?}",
+        seen.places.contains(&("other".to_owned(), 1)),
+        "CONTROL: the thread of its own name is counted under it: {:?}",
         seen.places
     );
 }
