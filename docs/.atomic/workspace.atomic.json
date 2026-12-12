@@ -5470,6 +5470,24 @@
       "carry_forward_bullets": [
         "frame of each_interface to be read on the pico-peer-all image"
       ]
+    },
+    "Round 5547": {
+      "decision_summary": "Prove a path bundles dialled links and several groups, and place a group's row on its path by the plan's own endpoint text, which the config copy no longer holds.",
+      "changes_bullets": [
+        "test(links): Run the group path test where two groups are joined.",
+        "fix(links): Place a joined group on its path by its plan's endpoint.",
+        "test(links): Hold the rows of several groups on one path's task.",
+        "test(links): Read a path's dialled links on its own task."
+      ],
+      "verification_bullets": [
+        "coop listen_host dialled-path test 1, host_group several-groups path test 1 (red at the place argument; control without a path); clippy coop two forms; static gates 18"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
