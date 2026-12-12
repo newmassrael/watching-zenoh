@@ -12913,6 +12913,22 @@
       "carry_forward_bullets": [
         "pc5 Ir of the told-rows and owed-faces walks after landing."
       ]
+    },
+    "Round 5450": {
+      "decision_summary": "The transport models spawn their generator through the codegen door, and the action declares the cargo configuration its build reads.",
+      "changes_bullets": [
+        "fix(formal): Spawn the transport models' generator through its door.",
+        "fix(bx): Declare the cargo configuration the models' build reads."
+      ],
+      "verification_bullets": [
+        "bash -n regen-transport-models.sh rc0; bx --action formal-transport-models rc0, 0 files changed, applied; bx.toml and one script only, no image moves"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C0 sce_codegen_spawn lint lands green with the hostreds lint rule change."
+      ]
     }
   },
   "inventory_entries": {
