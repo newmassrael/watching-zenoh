@@ -11090,11 +11090,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// [`StepReport::next_due_ms`] as a read's wait reads it (`Self::link_wait`): 0 with input held,
     /// else the earliest of the faces' dues and the session's own, the faces' read as the next
-    /// read would gather them.
-    pub(super) fn next_due_ms(&self) -> u32 {
-        if self.holds_input() {
-            return 0;
-        }
+    /// read would gather them; and what `read` reads off the session under the same hold, `None`
+    /// once the session closed. One hold for the whole report, so a step reads its due and its
+    /// links at one instant and takes the session's lock once for both.
+    pub(super) fn next_due_ms_with<T>(
+        &self,
+        read: impl FnOnce(&mut EngineState<L, C, Abi>) -> T,
+    ) -> (u32, Option<T>) {
+        let due_us = (!self.holds_input()).then(|| self.due_us_unheld());
+        let Some(mut held) = self.live() else {
+            return (due_us.map_or(0, |_| u32::MAX), None);
+        };
+        // The program reads it in milliseconds: the one conversion, rounded up.
+        let due_ms = due_us.map_or(0, |due_us| {
+            wz_runtime_coop::session_drive::wait_ms(held.0.left_us(due_us))
+        });
+        (due_ms, Some(read(&mut held.0)))
+    }
+
+    /// The faces' due a step's report bounds the session's own by
+    /// (`Self::next_due_ms_with`), read with nothing of the session held.
+    fn due_us_unheld(&self) -> u64 {
         #[cfg(any(feature = "listen", feature = "group"))]
         let due_us = self.timers_due_us();
         // A reader in the seat serves its faces' dues: nothing more is due here. Where reads lead
@@ -11118,11 +11134,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(all(feature = "threads", not(any(feature = "listen", feature = "group"))))]
         self.hand_over_close();
-        let Some(mut held) = self.live() else {
-            return u32::MAX;
-        };
-        // The program reads it in milliseconds: the one conversion, rounded up.
-        wz_runtime_coop::session_drive::wait_ms(held.0.left_us(due_us))
+        due_us
     }
 
     /// What a read waits for, gathered in `room`, the reader's buffer: nothing while a link holds
@@ -12847,7 +12859,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         place
                             .row
                             .life
-                            .input(LinkInput::Taken, now_us)
+                            .input(LinkInput::Taken, now_us, &mut core.engine.lives)
                             .wake_at()
                             .unwrap_or(u64::MAX),
                     );
@@ -14866,7 +14878,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 link_held: faces
                     .face(at)
                     .is_some_and(|face| !matches!(face.link(), Link::Idle)),
-                facts_held: faces.face(at).is_some_and(|face| face.up.facts.is_some()),
+                facts_held: faces
+                    .face(at)
+                    .is_some_and(|face| face.up.facts.get().is_some()),
                 gate_live: self.direct.get(at).is_some_and(|row| row.gate.0.is_live()),
             })
             .collect()
