@@ -4915,6 +4915,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5517": {
+      "decision_summary": "Run the TLAPS proofs with the pinned prover and its own z3 only, so a machine's PATH no longer decides a proof's verdict.",
+      "changes_bullets": [
+        "build(formal): Run the TLAPS proofs with the pinned prover only."
+      ],
+      "verification_bullets": [
+        "formal_tools and tlaps_proofs --selftest rc0; bx --require tool:tlaps runs tlaps_proofs on AppTransportRefStepConnected: PASS 48 obligations with tlaps 1.6.0-pre+8759f9cb99d3"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
