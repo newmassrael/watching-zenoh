@@ -267,7 +267,7 @@ its seat (the ports, the faces not yet established or not ownable, its groups, i
 its timers); the threads that own faces are the pool's. A width chosen per session instead (as
 many owners as CPUs for each session's read task) grows the threads as sessions times
 min(faces, CPUs): on a host of 32 CPUs each session made 17, and the host's bound of threads
-(`WZ_LIMIT_HOST_THREADS`, 64 by default) refused the read task of the fourth session started at
+(`WZ_LIMIT_HOST_THREADS`, 64 by default then) refused the read task of the fourth session started at
 once (`NoThread`), which is how the listening tests' leg failed 29 of its tests on such a host.
 With the pool the threads are at most one a session plus the pool's width, whatever the sessions.
 

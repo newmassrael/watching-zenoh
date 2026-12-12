@@ -17,8 +17,8 @@
 //! event's first integer is `ZEXT_EVENT_TLS_DROP_STALLED` with the code 0 (a stall has none).
 //!
 //! The arena running out is held below the provider, where the arena can be made small
-//! (`wz-tls-mbedtls`'s `arena_exhaustion`, `key_store_exhaustion`): here it is the one the
-//! provider starts, 4 MiB, so `ZEXT_EVENT_TLS_DROP_NO_ROOM` is not reached through the ABI.
+//! (`wz-tls-mbedtls`'s `arena_exhaustion`): here it is the one the provider starts, 4 MiB, so
+//! `ZEXT_EVENT_TLS_DROP_NO_ROOM` is not reached through the ABI.
 //!
 //! The two tests share the process's event log, so they run one at a time and each reads from the
 //! log's end as it was when the test began.

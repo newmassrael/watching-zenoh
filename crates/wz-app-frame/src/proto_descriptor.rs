@@ -41,12 +41,11 @@
 //! not one a map may have; two types of one full name. Each refusal names the file
 //! it is in.
 
-use alloc::collections::btree_map::Entry;
-use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use wz_session_core::sentence;
+use wz_session_core::sorted_vec::{SortedVecMap, SortedVecSet};
 
 use crate::proto_decode::{DecodedField, SchemaSet, Value};
 use crate::proto_types::{
@@ -414,7 +413,7 @@ enum Named<'d> {
 #[derive(Default)]
 struct Reader<'d> {
     files: Vec<FileIn<'d>>,
-    names: BTreeMap<String, Named<'d>>,
+    names: SortedVecMap<String, Named<'d>>,
     messages: Vec<MessageIn<'d>>,
     enums: Vec<EnumInfo>,
 }
@@ -507,19 +506,16 @@ impl<'d> Reader<'d> {
         named: Named<'d>,
     ) -> Result<(), ProtoDiagnostic> {
         let file_name = self.name_of(file);
-        match self.names.entry(full) {
-            Entry::Occupied(taken) => Err(ProtoDiagnostic::in_file(
+        match self.names.try_insert(full, named) {
+            Ok(()) => Ok(()),
+            Err((taken, _)) => Err(ProtoDiagnostic::in_file(
                 file_name,
                 sentence![
                     "\"",
-                    taken.key(),
+                    taken.as_str(),
                     "\" is defined twice in the descriptor set"
                 ],
             )),
-            Entry::Vacant(slot) => {
-                slot.insert(named);
-                Ok(())
-            }
         }
     }
 
@@ -766,7 +762,7 @@ impl<'d> Reader<'d> {
             }
         }
 
-        let mut numbers = BTreeSet::new();
+        let mut numbers = SortedVecSet::new();
         let mut linked = Vec::with_capacity(fields.len());
         for f in fields {
             let Some(name) = text(f, 1) else {

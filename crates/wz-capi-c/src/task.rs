@@ -31,7 +31,7 @@
 //! ## The tasks at once are bound by `HOST_THREADS`
 //!
 //! A task is a thread of the host's one pool (`wz_host_sync::THREADS`, the limit
-//! `HOST_THREADS`: 1024 in a zenoh preset's build, 64 otherwise), whose records
+//! `HOST_THREADS`: 1024 in a zenoh preset's build, 24 otherwise), whose records
 //! the engine's read tasks take too. The z_task a program runs at once are bound
 //! by it, and one past it is refused with `Z_EINVAL`, the task left a
 //! gravestone; zenoh-c starts each on a thread of the system and counts none.

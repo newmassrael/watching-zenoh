@@ -759,7 +759,8 @@ const fn limit(stated: Option<&str>, default: usize) -> usize {
 /// reception supervisor's polling task one for each that polls on a task; a spawn past them is
 /// refused as a system that gives no thread is, which the C ABI answers with the code
 /// zenoh-pico's start of a task has for it. The build states it as the limit `HOST_THREADS`
-/// (`WZ_LIMIT_HOST_THREADS`): 64 by default, one word of taken bits, and in a zenoh preset's build
+/// (`WZ_LIMIT_HOST_THREADS`): by default two for each session the pico ABI holds and sixteen beside
+/// them (24 at `HELD_SESSIONS`'s default), one word of taken bits, and in a zenoh preset's build
 /// (`limits-zenoh`) as many as its sessions need, as zenoh bounds no sessions of a process. A
 /// Zephyr image sizes its kernel's threads by `CONFIG_WZ_OS_THREADS`
 /// (`deploy/zephyr-common/Kconfig.wz`). The stack is the system's, reserved by the thread's own
@@ -841,12 +842,18 @@ impl ThreadRecord {
         }
     }
 
-    /// Let go of the record for `ends`; the last end gives it back to its pool. The release orders
-    /// what the ends did with the record before the next spawn that takes it.
+    /// Let go of the record for `ends`; the last end gives it back to its pool ([`Self::give_back`]).
     fn let_go(&self, ends: u8) {
         if (self.holders.fetch_and(!ends, Ordering::AcqRel) & !ends) != 0 {
             return;
         }
+        self.give_back();
+    }
+
+    /// Give the record back to its pool: clear its bit of the pool's word, once no end holds it,
+    /// whether the last end let go or no end was ever handed it (a spawn that started no thread).
+    /// The release orders what was done with the record before the next spawn that takes it.
+    fn give_back(&self) {
         // SAFETY: written by the take before either end could reach the record (`Sync` above).
         let (home, index) = unsafe { (*self.home.get(), *self.index.get()) };
         if let Some(taken) = home {
@@ -856,7 +863,7 @@ impl ThreadRecord {
 }
 
 /// Records and the word that says which of them an end holds: bit `i` is set from the take of
-/// `records[i]` until its last end lets go. A spawn finds a free record by the word's lowest clear
+/// `records[i]` until it is given back ([`ThreadRecord::give_back`]). A spawn finds a free record by the word's lowest clear
 /// bit and takes it by one exchange of the word, so a take reads no record but the one it takes:
 /// a walk of the records, an exchange on each, is unrolled over a pool of constant length into a
 /// copy for each record at the one place a spawn is compiled.
@@ -931,31 +938,27 @@ fn take_from<const N: usize>(
 
 /// The lowest record of `pool` no end holds, now held by both, its thread not yet finished;
 /// `None` when every record is held.
+///
+/// No bit past the pool's records is ever set, so the word's lowest clear bit is the lowest free
+/// record, and every record is held when the word has no clear bit (a pool of a whole word) or
+/// its lowest lies past the last record. The two refusals are the whole test: a mask of the
+/// pool's bits would cost a pool shorter than a word two more operations on every take.
 #[cfg(any(unix, windows))]
 fn take_record(pool: &'static ThreadPool) -> Option<&'static ThreadRecord> {
-    let count = pool.records.len();
-    let all = match u32::try_from(count).ok().and_then(|n| 1u64.checked_shl(n)) {
-        Some(past) => past - 1,
-        None => u64::MAX,
-    };
     let mut taken = pool.taken.load(Ordering::Relaxed);
-    let index = loop {
-        let free = all & !taken;
-        if free == 0 {
-            return None;
-        }
-        let index = free.trailing_zeros();
+    let (index, record) = loop {
+        let index = core::num::NonZeroU64::new(!taken)?.trailing_zeros();
+        let record = pool.records.get(index as usize)?;
         match pool.taken.compare_exchange_weak(
             taken,
             taken | (1 << index),
             Ordering::Acquire,
             Ordering::Relaxed,
         ) {
-            Ok(_) => break index,
+            Ok(_) => break (index, record),
             Err(now) => taken = now,
         }
     };
-    let record = pool.records.get(index as usize)?;
     record
         .holders
         .store(HELD_BY_HANDLE | HELD_BY_THREAD, Ordering::Relaxed);
@@ -1093,8 +1096,10 @@ fn spawn_in<F: FnOnce() + Send + 'static>(
         record.run.get().write(Some(run_body::<F>));
         let thread = start(record);
         if thread.is_none() {
+            // No thread runs the body and no handle names it, so this spawn is the record's one
+            // holder and gives it back whole, with no end to count.
             drop(record.room.get().cast::<F>().read());
-            record.let_go(HELD_BY_HANDLE | HELD_BY_THREAD);
+            record.give_back();
         }
         thread
     }
@@ -1951,6 +1956,60 @@ mod tests {
             record.let_go(HELD_BY_HANDLE | HELD_BY_THREAD);
         }
         assert_eq!(free_records(&POOL), 3);
+    }
+
+    /// A record no thread was started for is given back whole by the spawn that took it: its bit
+    /// clears with no end letting go, and the next take answers it again. CONTROL: the take sets
+    /// the bit. Turned red by a give back that leaves the bit set or clears another record's.
+    #[test]
+    fn a_record_no_thread_was_started_for_is_given_back_whole() {
+        static POOL: ThreadPool<[ThreadRecord; 2]> = pool();
+        let first = take_record(&POOL).expect("a free record");
+        let second = take_record(&POOL).expect("a free record");
+        assert_eq!(
+            POOL.taken.load(Ordering::SeqCst),
+            0b11,
+            "CONTROL: both taken"
+        );
+        first.give_back();
+        assert_eq!(POOL.taken.load(Ordering::SeqCst), 0b10);
+        let again = take_record(&POOL).expect("the record given back");
+        assert!(core::ptr::eq(again, first));
+        for record in [again, second] {
+            record.give_back();
+        }
+        assert_eq!(free_records(&POOL), 2);
+    }
+
+    /// A pool of a whole word of records answers each of them, the last at the word's last bit,
+    /// and none once every bit is set, and the record given back is taken again. CONTROL: the
+    /// first take is the first record. Turned red by a take that answers a record, or shifts past
+    /// the word, when the word has no clear bit.
+    #[test]
+    fn a_pool_of_a_whole_word_answers_none_once_every_bit_is_set() {
+        static POOL: ThreadPool<[ThreadRecord; WORD_RECORDS]> = pool();
+        let first = take_record(&POOL).expect("a free record");
+        assert!(
+            core::ptr::eq(first, &POOL.records[0]),
+            "CONTROL: the first record"
+        );
+        let mut last = first;
+        for _ in 1..WORD_RECORDS {
+            last = take_record(&POOL).expect("a free record");
+        }
+        assert!(core::ptr::eq(last, &POOL.records[WORD_RECORDS - 1]));
+        assert_eq!(POOL.taken.load(Ordering::SeqCst), u64::MAX);
+        assert!(take_record(&POOL).is_none(), "every record is held");
+        last.let_go(HELD_BY_HANDLE | HELD_BY_THREAD);
+        let again = take_record(&POOL).expect("the record given back");
+        assert!(
+            core::ptr::eq(again, last),
+            "the record given back is taken again"
+        );
+        for record in &POOL.records {
+            record.let_go(HELD_BY_HANDLE | HELD_BY_THREAD);
+        }
+        assert_eq!(free_records(&POOL), WORD_RECORDS);
     }
 
     /// A take past the first pool's records is answered from the next pool's lowest free one, a

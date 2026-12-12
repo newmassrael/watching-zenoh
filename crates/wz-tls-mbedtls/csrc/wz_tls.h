@@ -64,13 +64,10 @@ int wz_tls_arena_peak(size_t *bytes, size_t *blocks);
 void wz_tls_arena_peak_reset(void);
 
 /**
- * The PSA key store's size, read from both sides of the link: in `declared` the keys this file's
- * configuration lets PSA hold at once (MBEDTLS_PSA_KEY_SLOT_COUNT as this file was compiled), in
- * `built` the slots of the store the linked library has. The two differ when the library was
- * compiled to another configuration than this file. -1, both 0, for a store that grows on demand
- * (MBEDTLS_PSA_KEY_STORE_DYNAMIC) and so has no fixed size.
+ * The PSA key store as the linked library walks it now: in `slots` the slots it holds, empty or
+ * not (a fixed store's, or every slice a store that grows took), in `keys` the keys in them.
  */
-int wz_tls_key_store_slots(size_t *declared, size_t *built);
+void wz_tls_key_store(size_t *slots, size_t *keys);
 
 struct wz_tls_identity;
 

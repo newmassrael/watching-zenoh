@@ -6,9 +6,10 @@
 //!
 //! An established TLS 1.3 session holds four of the keys PSA Crypto keeps in a store of a fixed
 //! size, and the library's default store holds 32: a listener took 7 sessions and dropped the
-//! eighth connection's handshake without a word, with 4 MiB of arena unused. The host build sizes
-//! the store to the arena instead (`wz_tls_crypto_config.h`, `WZ_TLS_HOST`), and this holds that a
-//! program keeps more sessions than the default store could, both ends of each in this process.
+//! eighth connection's handshake without a word, with 4 MiB of arena unused. The store takes its
+//! slots from the arena instead (`wz_tls_crypto_config.h`, `MBEDTLS_PSA_KEY_STORE_DYNAMIC`), and
+//! this holds that a program keeps more sessions than the default store could, both ends of each
+//! in this process.
 //!
 //! This binary does not use the shared library helper that starts a small arena for the other
 //! tests: the arena under test is the one the provider starts for itself.
