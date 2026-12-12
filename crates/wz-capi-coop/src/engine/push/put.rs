@@ -432,7 +432,7 @@ impl LinkLeg<'_> {
         let key = if self.planned {
             self.named
         } else {
-            key_on_link(actions, self.named)
+            put_key_on_link(actions, self.named)
         };
         let parts = wz_session_core::session_actions::PushParts {
             kind: self.put.kind,
@@ -689,7 +689,7 @@ impl LinkLeg<'_> {
         let key = if self.planned {
             self.named
         } else {
-            key_on_link(actions, self.named)
+            put_key_on_link(actions, self.named)
         };
         let reservation = buffer.reserve_for_receiver();
         let descriptor = reservation.descriptor();
@@ -1038,11 +1038,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .held_back_puts
             .fetch_add(1, Ordering::Relaxed)
             .wrapping_add(1);
-        if so_far.is_power_of_two() {
+        // Only a publisher's put is held back, so the filter is named; by its number, as the
+        // log takes no `Debug` form of an absent one.
+        if let Some(filter) = put.filter().filter(|_| so_far.is_power_of_two()) {
             wz_session_core::diag_info!(
-                "publish: a put of write filter {:?} was held back, as no peer declared what it \
-                 counts; {so_far} held back so far",
-                put.filter()
+                "publish: a put of write filter {filter} was held back, as no peer declared what \
+                 it counts; {so_far} held back so far"
             );
         }
         FilteredPut::Suppressed
@@ -3323,29 +3324,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         // Where a link names a key its own way, each link up is asked how it names this one, and
-        // the way is planned only when every one names it as the session does. Without the key-wire
-        // forms every link names every key as the session does (`key_on_link`), so what is left
-        // to check is the row's own: no link is asked. A link whose face's place another put's leg
-        // holds goes unasked (`ask_through`), and the way is left for a later put to plan.
-        #[cfg(feature = "key-wire-forms")]
-        if !core.up_wires_at().all(|(_, wire)| {
-            #[cfg(all(test, feature = "std"))]
-            core.engine.plan_links.set(core.engine.plan_links.get() + 1);
-            ask_through(&wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                // A link under `on-use` may owe a declaration before a key, which only a send
-                // made then can pay, so no way is planned past it.
-                #[cfg(feature = "keyexpr-declare-on-use")]
-                if actions.declares_on_use() {
-                    return false;
-                }
-                key_on_link(actions, named).wire() == named.wire()
-            }) == Some(true)
-        }) {
+        // the way is planned only when every one names it as the plan does: as the session does,
+        // or, for a key the session names whole and the build's key table lists, by its id there,
+        // as every link whose peer holds the same table names it (`put_key_on_link`). Without the
+        // key-wire forms every link names a key the table does not list as the session does, and
+        // without them or the table every key, so what is left to check is the row's own: no
+        // link is asked. A link whose face's place another put's leg holds goes unasked
+        // (`ask_through`), and the way is left for a later put to plan.
+        #[cfg(feature = "static-key-ids")]
+        let planned = match named.wire().id() {
+            0 => NamedKey::by_key_table(named.text()).unwrap_or(named),
+            _ => named,
+        };
+        #[cfg(not(feature = "static-key-ids"))]
+        let planned = named;
+        #[cfg(any(feature = "key-wire-forms", feature = "static-key-ids"))]
+        if (cfg!(feature = "key-wire-forms") || planned.wire() != named.wire())
+            && !core.up_wires_at().all(|(_, wire)| {
+                #[cfg(all(test, feature = "std"))]
+                core.engine.plan_links.set(core.engine.plan_links.get() + 1);
+                ask_through(&wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+                    // A link under `on-use` may owe a declaration before a key, which only a send
+                    // made then can pay, so no way is planned past it.
+                    #[cfg(feature = "keyexpr-declare-on-use")]
+                    if actions.declares_on_use() {
+                        return false;
+                    }
+                    put_key_on_link(actions, named).wire() == planned.wire()
+                }) == Some(true)
+            })
+        {
             return;
         }
-        #[cfg(not(feature = "key-wire-forms"))]
+        #[cfg(not(any(feature = "key-wire-forms", feature = "static-key-ids")))]
         let _ = tx;
-        row.keep_plan(named);
+        row.keep_plan(planned);
     }
 
     /// A put where every face is sent under the session's lock, the faces sharing it as their one
