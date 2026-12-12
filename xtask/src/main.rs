@@ -192,14 +192,9 @@ fn generate_codecs(set: &CodecSet) {
              WZ_CODEC_GEN names, and it is not set (scripts/regen-codegen.sh sets it)"
         )
     });
-    let sce = set.root.join("vendor/sce");
-    let status = std::process::Command::new(&program)
-        .env("SCE_TEMPLATE_DIR", sce.join("tools/codegen/templates"))
-        .env("SCE_SCHEMAS_DIR", sce.join("schemas"))
-        .args(set.to_args())
-        .status()
-        .unwrap_or_else(|e| panic!("run {}: {e}", Path::new(&program).display()));
-    assert!(status.success(), "codec-gen failed: {status}");
+    wz_codegen_build::SceCodegen::linking(program, &set.root.join("vendor/sce"))
+        .run(set.to_args())
+        .unwrap_or_else(|why| panic!("codec-gen: {why}"));
 }
 
 /// The deploy input of the `Node` profile, what a wz node stores of each codec
