@@ -4459,7 +4459,7 @@ impl<
     /// its peer and drains the close on the link's stream ([`FaceSession::end`]), the one path a
     /// close takes there. Every link is ended here, so whatever its face's close does after waits
     /// for nothing and writes nothing. Each face's life is closed after, by its owner, which lets
-    /// go of what the close asks ([`Self::let_go_face`]); the dial role's face stays, with no
+    /// go of what the close asks ([`Self::put_link`]); the dial role's face stays, with no
     /// link and no redial, and the others go ([`FacePlaces::let_go_place`]).
     pub fn tell_end<P: FacePlaces<F, N, Dial = L::Dial>, W: LinkWaits>(
         &mut self,
@@ -4492,30 +4492,6 @@ impl<
                 wire.close();
                 wire.abort();
             }
-        }
-    }
-
-    /// Let go of the dial under way or of the link of the face at `at` at the end of the
-    /// session's links, as the close of its life asks: the link was ended by the end's tell
-    /// ([`Self::tell_end`]), so its record's drop writes and waits for nothing. Nothing for a
-    /// place past the table.
-    pub fn let_go_face<P: FacePlaces<F, N, Dial = L::Dial>>(&mut self, faces: &mut P, at: usize) {
-        let Some(PlaceMut {
-            face, dials: row, ..
-        }) = faces.place_mut(at)
-        else {
-            return;
-        };
-        let link = core::mem::replace(face.link_mut(), Link::Idle);
-        match link {
-            Link::Placed(placed) => {
-                #[cfg(feature = "resource-snapshot")]
-                self.receive_ledger.retire(&placed.message_reading());
-                #[cfg(not(feature = "resource-snapshot"))]
-                let _ = placed;
-            }
-            Link::Dialing(_) => Dial::let_go_in(row),
-            Link::Idle => {}
         }
     }
 
@@ -5065,7 +5041,7 @@ mod tests {
                         let _ = life.input(LinkInput::Close, 0);
                     }
                 }
-                self.links.let_go_face(&mut self.table, at);
+                self.links.put_link(&mut self.table, at, Link::Idle);
                 FacePlaces::<F>::let_go_place(&mut self.table, at);
             }
         }

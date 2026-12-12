@@ -6240,8 +6240,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-/// A row's close lets go of the dial under way of its face, or of the record's link, which the
-/// row's parts follow once the look is done (`Session::close_row`).
+/// A row's close lets go of the dial under way of its face, or of the record's link, as a link
+/// put over them lets go of them; the row's parts follow once the look is done
+/// (`Session::close_row`).
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     LetGoIo<StateParts<L, C, Abi>> for DirectIo<'_, '_, L, C, Abi>
 {
@@ -6250,7 +6251,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .engine
             .transport
             .links
-            .let_go_face(&mut state.faces, at);
+            .put_link(&mut state.faces, at, Link::Idle);
     }
 }
 
@@ -9045,7 +9046,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// runs and the record's link or dial is let go of; its place goes with it. Then whatever of
     /// the row's link is left goes (`DirectFace::let_go`): what the life let go of, a group's, or
     /// any where a step ended the session and no close drained it yet. A life closed already is
-    /// told nothing more, so a row closed by a read and again by the close ends once.
+    /// told nothing more, so a row closed by a read and again by the close ends once. Out of line
+    /// where the dial role's face is the only one: the close, the drop and a read's end each reach
+    /// it.
+    #[cfg_attr(not(any(feature = "listen", feature = "group")), inline(never))]
     fn close_row(&self, face: &DirectFace<L, C, Abi>, slot: &mut RowRead<L, C, Abi>) {
         #[cfg(wz_joins_apart)]
         let mut lost_joined = false;
