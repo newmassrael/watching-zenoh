@@ -466,6 +466,19 @@ const _: () = assert!(
 
 #[cfg(wz_send_lock)]
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for LinkLeg<'_> {
+    #[cfg(not(wz_write_reports))]
+    fn send_on(
+        &self,
+        _at: usize,
+        actions: &LinkActions<C, D>,
+        how: FaceSend,
+        sender: u64,
+    ) -> LegSent {
+        self.send_to(actions, how, sender)
+    }
+
+    /// Sent, and settled in the put's report by the face's place where it states one.
+    #[cfg(wz_write_reports)]
     fn send_on(
         &self,
         at: usize,
@@ -473,10 +486,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for LinkL
         how: FaceSend,
         sender: u64,
     ) -> LegSent {
-        #[cfg(not(wz_write_reports))]
-        let _ = at;
         let sent = self.send_to(actions, how, sender);
-        #[cfg(wz_write_reports)]
         self.settle(at, &sent);
         sent
     }

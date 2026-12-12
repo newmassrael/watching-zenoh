@@ -14433,10 +14433,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Self::note_group(put, at, None);
                 continue;
             };
-            let row = self.group_leg_held(group, at, put);
+            #[cfg(not(wz_write_reports))]
+            sent.and_row(self.group_leg_held(group, at, put));
             #[cfg(wz_write_reports)]
-            Self::note_group(put, at, Some(&row));
-            sent.and_row(row);
+            {
+                let row = self.group_leg_held(group, at, put);
+                Self::note_group(put, at, Some(&row));
+                sent.and_row(row);
+            }
         }
         sent
     }

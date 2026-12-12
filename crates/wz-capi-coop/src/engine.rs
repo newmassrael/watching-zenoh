@@ -11022,6 +11022,56 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
         C: Clone;
 }
 
+/// The group a write addressed to `node`, which falls back to its groups, is sent on, as `reach`
+/// takes it, read under the take of `state` that decides the write: none where a face the write
+/// may use is up to the node, read as the faces the write is sent to are
+/// (`FaceWires::up_wires_on`), and the write then goes to that face alone, its room or none; else
+/// the one group, of those the write may use as one addressed to no node, that holds the node at
+/// the lowest place, so the node takes it once (`wz_session_core::peer_target::fallback_leg`).
+#[cfg(feature = "publish-fallback")]
+fn fallback_group<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    state: &EngineState<L, C, Abi>,
+    reach: Reach<'_>,
+    node: wz_session_core::session_zid::SessionZid,
+) -> Option<filter_scope::GroupPlaces> {
+    use wz_session_core::peer_target::{fallback_leg, FallbackLeg};
+    // A face up whose peer declared nothing the write's filter counts still reaches the node,
+    // which then wants no copy: no group is sent one on its behalf.
+    let face_up = state.faces.placed().any(|(_, place)| {
+        reach.uses_link(place.row)
+            && reach.reaches_peer(|| {
+                place
+                    .face
+                    .facts(place.row)
+                    .and_then(|facts| facts.peer.as_ref())
+            })
+            && place.face.up_wire(place.row).is_some()
+    });
+    let faces = &state.faces;
+    let usable = reach
+        .unaddressed()
+        .groups(state.engine.groups.joins().map(|group| {
+            let row = faces.get(group.at()).map(|place| &*place.row);
+            (group.at(), group.declarations(), row)
+        }));
+    let holders = state
+        .engine
+        .groups
+        .joins()
+        .filter(|group| usable.is_none_or(|usable| usable.contains(group.at())))
+        .filter(|group| group.holds_member(&node))
+        .map(|group| group.at());
+    let mut only = filter_scope::GroupPlaces::none(0);
+    if let FallbackLeg::Group(at) = fallback_leg(face_up, holders) {
+        only.insert(at);
+    }
+    Some(only)
+}
+
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Groups<L, C, Abi>
     for EngineState<L, C, Abi>
 {
@@ -11232,50 +11282,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     where
         C: Clone,
     {
+        #[cfg(feature = "publish-fallback")]
+        if let Some(node) = reach.write_fallback_node() {
+            return fallback_group(self, reach, node);
+        }
         let faces = &self.faces;
-        let reached = reach.groups(self.engine.groups.joins().map(|group| {
+        reach.groups(self.engine.groups.joins().map(|group| {
             let row = faces.get(group.at()).map(|place| &*place.row);
             (group.at(), group.declarations(), row)
-        }));
-        #[cfg(not(feature = "publish-fallback"))]
-        {
-            reached
-        }
-        // A write to one node that falls back to its groups goes to a face that reaches the node,
-        // read under this take as the faces the write is sent to are (`FaceWires::up_wires_on`),
-        // else to the one group of those it may use that holds the node at the lowest place, so the
-        // node takes it once (`wz_session_core::peer_target::fallback_leg`).
-        #[cfg(feature = "publish-fallback")]
-        {
-            use wz_session_core::peer_target::{fallback_leg, FallbackLeg};
-            let Some(node) = reach.write_fallback_node() else {
-                return reached;
-            };
-            // A face up whose peer declared nothing the write's filter counts still reaches the
-            // node, which then wants no copy: no group is sent one on its behalf.
-            let face_up = self.faces.placed().any(|(_, place)| {
-                reach.uses_link(place.row)
-                    && reach.reaches_peer(|| {
-                        place
-                            .face
-                            .facts(place.row)
-                            .and_then(|facts| facts.peer.as_ref())
-                    })
-                    && place.face.up_wire(place.row).is_some()
-            });
-            let holders = self
-                .engine
-                .groups
-                .joins()
-                .filter(|group| reached.is_none_or(|reached| reached.contains(group.at())))
-                .filter(|group| group.holds_member(&node))
-                .map(|group| group.at());
-            let mut only = filter_scope::GroupPlaces::none(0);
-            if let FallbackLeg::Group(at) = fallback_leg(face_up, holders) {
-                only.insert(at);
-            }
-            Some(only)
-        }
+        }))
     }
 
     #[cfg(feature = "queryable")]

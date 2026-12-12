@@ -284,6 +284,20 @@ impl<'k> Reach<'k> {
         self.node.filter(|_| self.writes_fall_back)
     }
 
+    /// This reach addressed to no node: the groups its set of links and its filter admit, as they
+    /// admit an unaddressed write's, of which a write that falls back is sent on the one that
+    /// holds its node (`Groups::groups_reached`).
+    #[cfg(feature = "publish-fallback")]
+    pub(super) fn unaddressed(self) -> Self {
+        Self {
+            node: None,
+            #[cfg(feature = "publish-targets")]
+            nodes: None,
+            writes_fall_back: false,
+            ..self
+        }
+    }
+
     /// Whether the write goes to a face whose peer announced the identity `peer` reads: always
     /// where it is addressed to no node, and `peer` is then not read; only to that node's face
     /// where it is, and only to the face of a node of the set where it is addressed to a set. A
@@ -344,14 +358,10 @@ impl<'k> Reach<'k> {
         self,
         groups: impl Iterator<Item = (usize, GroupDeclarations, Option<&'r FaceRow>)>,
     ) -> Option<GroupPlaces> {
-        // A write or a get addressed to one node goes to no group, unless it falls back to the
-        // groups that hold the node: a get is asked of those its legs' walk asks alone, a write is
-        // sent on the one the session's take picks (`Groups::groups_reached`), so each walks them.
-        #[cfg(feature = "publish-fallback")]
-        let addresses_a_node = self.addresses_a_node() && self.write_fallback_node().is_none();
-        #[cfg(not(feature = "publish-fallback"))]
-        let addresses_a_node = self.addresses_a_node();
-        if addresses_a_node && self.fallback_node().is_none() {
+        // A write or a get addressed to one node goes to no group, unless the get falls back to
+        // the groups that hold the node, which the walk of its legs asks alone. A write that falls
+        // back walks the groups as one addressed to no node (`Self::unaddressed`).
+        if self.addresses_a_node() && self.fallback_node().is_none() {
             return Some(GroupPlaces::none(0));
         }
         if self.matching.is_none() && link_sets::states_no_set(self.links) {
@@ -521,10 +531,10 @@ mod fallback_tests {
     use wz_session_core::peer_target::NodeFallback;
 
     /// A write addressed to one node that falls back to its groups names that node as its
-    /// fallback's and walks every group for the one that holds it, still reaching that node's face
-    /// alone; the same write with no fallback names none and reaches no group, and a write whose
-    /// node is its row's states no fallback of its own. Turned red by a reach that drops the
-    /// fallback (`of_publish`), or by `groups` answering no group for a write that falls back.
+    /// fallback's, reaches that node's face alone and, addressed to no node, walks every group for
+    /// the one that holds it; the same write with no fallback names none, and a write whose node is
+    /// its row's states no fallback of its own. Turned red by a reach that drops the fallback
+    /// (`of_publish`), or by `unaddressed` keeping the node, which reaches no group.
     #[test]
     fn a_write_that_falls_back_names_its_node_and_walks_the_groups() {
         let node = SessionZid::new(&[0xc7, 0xd1]).expect("a zid");
@@ -538,7 +548,14 @@ mod fallback_tests {
         assert!(falls.reaches_peer(|| Some(&node)));
         assert!(!falls.reaches_peer(|| Some(&other)));
         assert!(
-            falls.groups(core::iter::empty()).is_none(),
+            falls.groups(core::iter::empty()).is_some(),
+            "addressed, it reaches no group of itself"
+        );
+        let walk = falls.unaddressed();
+        assert_eq!(walk.write_fallback_node(), None);
+        assert!(walk.reaches_peer(|| Some(&other)));
+        assert!(
+            walk.groups(core::iter::empty()).is_none(),
             "every group is walked for the one that holds the node"
         );
         let held = PublishOptions::put().with_target_peer(node);
