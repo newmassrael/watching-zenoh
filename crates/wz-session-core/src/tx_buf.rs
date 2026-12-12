@@ -392,8 +392,8 @@ enum To<'a> {
         storage: &'a mut [u8],
         len: &'a mut usize,
     },
-    /// A slice buffer's storage and length seen through `window`: of what is written, only the
-    /// window's range reaches the storage.
+    /// A slice buffer's storage seen through `window`, which holds the buffer's length: of what
+    /// is written, only the window's range reaches the storage.
     #[cfg(all(
         feature = "transport-fragmentation",
         feature = "transport-tx-lend",
@@ -401,7 +401,6 @@ enum To<'a> {
     ))]
     Window {
         storage: &'a mut [u8],
-        len: &'a mut usize,
         window: &'a mut Window,
     },
     Count(&'a mut CountTxBuf),
@@ -436,15 +435,7 @@ impl<'a> EncodeBuf<'a> {
                 feature = "transport-tx-lend",
                 feature = "storage-profile"
             ))]
-            To::Window {
-                storage,
-                len,
-                window,
-            } => To::Window {
-                storage,
-                len,
-                window,
-            },
+            To::Window { storage, window } => To::Window { storage, window },
             To::Count(count) => To::Count(count),
             #[cfg(all(
                 feature = "tx-kept-chain",
@@ -460,23 +451,33 @@ impl<'a> EncodeBuf<'a> {
         })
     }
 
-    /// This buffer seen through `window`: of what is written through it, only the bytes from the
-    /// window's start up to its end reach the buffer. `None` for a buffer that is not a slice's:
-    /// a fragment is cut only into a slot, and never from a fragment.
+    /// Run `write` on this buffer seen through `window`: of what it writes, only the bytes from
+    /// the window's start up to its end reach the buffer, which holds them after it. `None`, with
+    /// nothing run, for a buffer that is not a slice's: a fragment is cut only into a slot, and
+    /// never from a fragment.
+    ///
+    /// The window holds the buffer's length while it is written through, so a handle seen through
+    /// a window is no larger than a slice's.
     #[cfg(all(
         feature = "transport-fragmentation",
         feature = "transport-tx-lend",
         feature = "storage-profile"
     ))]
-    pub(crate) fn window<'s>(&'s mut self, window: &'s mut Window) -> Option<EncodeBuf<'s>> {
-        if let To::Slice { storage, len } = &mut self.to {
-            return Some(EncodeBuf::of(To::Window {
-                storage,
-                len,
-                window,
-            }));
-        }
-        None
+    pub(crate) fn through_window<R>(
+        &mut self,
+        window: &mut Window,
+        write: impl FnOnce(EncodeBuf<'_>) -> R,
+    ) -> Option<R> {
+        let To::Slice { storage, len } = &mut self.to else {
+            return None;
+        };
+        window.kept = **len;
+        let answer = write(EncodeBuf::of(To::Window {
+            storage,
+            window: &mut *window,
+        }));
+        **len = window.kept;
+        Some(answer)
     }
 }
 
@@ -573,11 +574,7 @@ impl TxBuf for EncodeBuf<'_> {
                 feature = "transport-tx-lend",
                 feature = "storage-profile"
             ))]
-            To::Window {
-                storage,
-                len,
-                window,
-            } => window.pass(bytes, storage, len),
+            To::Window { storage, window } => window.pass(bytes, storage),
             To::Count(count) => count.append(bytes),
             #[cfg(all(
                 feature = "tx-kept-chain",
@@ -761,8 +758,9 @@ fn fill_vec<T>(
     Some(written)
 }
 
-/// The part of a message that reaches the buffer an [`EncodeBuf::window`] is made over: the bytes
-/// from `start` up to `end` of what is written through it, every other byte counted and dropped.
+/// The part of a message that reaches the buffer an [`EncodeBuf::through_window`] is made over:
+/// the bytes from `start` up to `end` of what is written through it, every other byte counted and
+/// dropped.
 /// What lets one fragment of a message be encoded straight into its slot: the encoder runs as it
 /// always does, and the slot receives exactly its fragment's range of the message, with no copy of
 /// the message in between.
@@ -780,6 +778,9 @@ pub(crate) struct Window {
     end: usize,
     /// Message bytes written through the window so far.
     pos: usize,
+    /// The length of the buffer the window is made over: what it held, then what the window
+    /// kept of the message.
+    kept: usize,
 }
 
 #[cfg(all(
@@ -790,7 +791,12 @@ pub(crate) struct Window {
 impl Window {
     /// The window over the bytes from `start` up to `end` of a message, nothing written yet.
     pub(crate) fn new(start: usize, end: usize) -> Self {
-        Self { start, end, pos: 0 }
+        Self {
+            start,
+            end,
+            pos: 0,
+            kept: 0,
+        }
     }
 
     /// The message length written through the window.
@@ -798,14 +804,9 @@ impl Window {
         self.pos
     }
 
-    /// Count `bytes` as written and append the window's part of them to the slice `storage`
-    /// holds `len` bytes of.
-    fn pass(
-        &mut self,
-        bytes: &[u8],
-        storage: &mut [u8],
-        len: &mut usize,
-    ) -> Result<(), CodecError> {
+    /// Count `bytes` as written and append the window's part of them to the slice `storage`,
+    /// the buffer the window is made over.
+    fn pass(&mut self, bytes: &[u8], storage: &mut [u8]) -> Result<(), CodecError> {
         let from = self.pos;
         let reach = from
             .checked_add(bytes.len())
@@ -817,7 +818,7 @@ impl Window {
             let part = bytes
                 .get(lo.saturating_sub(from)..hi.saturating_sub(from))
                 .ok_or(CodecError::BufferOverflow)?;
-            slice_append(storage, len, part)?;
+            slice_append(storage, &mut self.kept, part)?;
         }
         self.pos = reach;
         Ok(())
@@ -1674,9 +1675,10 @@ mod tests {
     }
 
     /// A window passes on only its range of what is written through it, reports the message
-    /// position, holds and hands out nothing, and is refused over a window and over a count.
-    /// Turned red by a window that passes on a byte outside its range, reports the bytes kept,
-    /// nests, or is made over a buffer that is not a slot's.
+    /// position, holds and hands out nothing, leaves its slot holding what it kept, and is refused
+    /// over a window and over a count. Turned red by a window that passes on a byte outside its
+    /// range, reports the bytes kept, leaves its slot's length where it was, nests, or is made
+    /// over a buffer that is not a slot's.
     #[cfg(all(
         feature = "transport-fragmentation",
         feature = "transport-tx-lend",
@@ -1688,40 +1690,42 @@ mod tests {
         let mut slot = SliceTxBuf::new(&mut storage);
         slot.append(&[0xAA]).unwrap();
         let mut window = Window::new(2, 5);
-        {
-            let mut buf = EncodeBuf::from(&mut slot);
-            let mut windowed = buf
-                .window(&mut window)
-                .expect("a whole buffer takes a window");
-            windowed.append(&[1, 2, 3]).unwrap();
-            windowed.append_byte(4).unwrap();
-            windowed.append(&[5, 6]).unwrap();
-            assert_eq!(windowed.len(), 6, "the message position");
-            assert!(windowed.as_slice().is_empty());
-            windowed.truncate(0);
-            assert_eq!(windowed.len(), 6, "a window is never rolled back");
-            assert!(matches!(windowed.reserve(1), Ok(None)));
-            assert!(windowed.reserve_rest().is_none());
-            let mut inner = Window::new(0, 1);
-            assert!(
-                windowed.window(&mut inner).is_none(),
-                "no window of a window"
-            );
-        }
+        EncodeBuf::from(&mut slot)
+            .through_window(&mut window, |mut windowed| {
+                windowed.append(&[1, 2, 3]).unwrap();
+                windowed.append_byte(4).unwrap();
+                windowed.append(&[5, 6]).unwrap();
+                assert_eq!(windowed.len(), 6, "the message position");
+                assert!(windowed.as_slice().is_empty());
+                windowed.truncate(0);
+                assert_eq!(windowed.len(), 6, "a window is never rolled back");
+                assert!(matches!(windowed.reserve(1), Ok(None)));
+                assert!(windowed.reserve_rest().is_none());
+                let mut inner = Window::new(0, 1);
+                assert!(
+                    windowed.through_window(&mut inner, |_| ()).is_none(),
+                    "no window of a window"
+                );
+            })
+            .expect("a slot takes a window");
         assert_eq!(window.reached(), 6);
         assert_eq!(slot.as_slice(), &[0xAA, 3, 4, 5]);
         // A part that does not fit the buffer is refused.
         let mut storage = [0u8; 1];
         let mut slot = SliceTxBuf::new(&mut storage);
         let mut window = Window::new(0, 4);
-        let mut buf = EncodeBuf::from(&mut slot);
-        let mut windowed = buf
-            .window(&mut window)
-            .expect("a whole buffer takes a window");
-        assert_eq!(windowed.append(&[1, 2]), Err(CodecError::BufferOverflow));
+        let appended = EncodeBuf::from(&mut slot)
+            .through_window(&mut window, |mut windowed| windowed.append(&[1, 2]));
+        assert_eq!(appended, Some(Err(CodecError::BufferOverflow)));
+        assert!(
+            slot.as_slice().is_empty(),
+            "nothing of a refused part is kept"
+        );
         // A count is no slot: a fragment is not cut from it.
         let mut count = CountTxBuf::new();
         let mut window = Window::new(0, 4);
-        assert!(EncodeBuf::from(&mut count).window(&mut window).is_none());
+        assert!(EncodeBuf::from(&mut count)
+            .through_window(&mut window, |_| ())
+            .is_none());
     }
 }

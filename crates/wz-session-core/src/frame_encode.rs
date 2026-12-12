@@ -1331,10 +1331,10 @@ pub fn write_fragment(
         #[cfg(feature = "transport-tx-lend")]
         FragmentBody::Encoded(encode) => {
             let mut window = crate::tx_buf::Window::new(span.start, span.end);
-            {
-                let windowed = buf.window(&mut window).ok_or(CodecError::BufferOverflow)?;
-                encode.write_body(&mut TxSink::new(windowed))?;
-            }
+            buf.through_window(&mut window, |windowed| {
+                encode.write_body(&mut TxSink::new(windowed))
+            })
+            .ok_or(CodecError::BufferOverflow)??;
             window.reached()
         }
     };
