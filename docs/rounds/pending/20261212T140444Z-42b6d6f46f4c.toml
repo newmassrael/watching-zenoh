@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Judge a commit's lanes by content-addressed analyses kept in the machine's cache, each guard question asked once by name.
+'''
+changes = '''
+- feat(lane-digest): Say what each worker held, beside the pool size.
+- fix(plan-store): Keep the records in the machine's user cache.
+- fix(git-tree): Fold a reading's guard questions into one name.
+- fix(git-tree): Keep a reading's guard questions apart, by their name.
+- fix(lane-digest): Keep what an analysis asked, so --check reads warm.
+- test(dll-lanes): Judge a worktree while a follow holds another.
+- docs(design): Record how the planner store was split.
+- fix(plan-store): Keep one content per name, indexes per checkout.
+- fix(dll-lanes): Keep each commit's own digests by its reader.
+- fix(dll-lanes): Hold only the worktree a judging moves, and say who.
+- feat(dll-lanes): say where a commit's own meaning counts otherwise.
+- fix(verify): read a commit's receipts by its own reader's digest.
+'''
+verification = '''
+- size verdict nostd/pdef/api 0/0/0; dll_lanes --check ok at pc6 jobs 2 in 254 s (main 407 s); peak 1.13 GB at one worker (main 1.28 GB); no write into the git dir; selftests of twelve modules pass, five twice against the shared cache
+'''
+carry = '''
+- none
+'''
