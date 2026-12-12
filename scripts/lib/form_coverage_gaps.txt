@@ -84,12 +84,10 @@ unnamed C1cap test wz-capture
 unnamed C1ch build wz-capi-c
 unnamed C1cn check wz
 unnamed C1own test wz-session-core
-unnamed C4 build wz
 unnamed C4b build wz
 unnamed E build wz-capi-pico-lib
 unnamed E10 build wz-capi-pico-lib
 unnamed E5 build wz-capi-pico-lib
-unnamed F build wz-footprint-probe
 unnamed G build wz-session-core
 unnamed M build wz-capi-pico-lib
 unnamed S build wz-capi-pico-lib

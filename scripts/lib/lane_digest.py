@@ -419,7 +419,7 @@ _POSITIONAL = re.compile(r"\$(?:([1-9])|\{([1-9])\})")
 #: What gives a function's positional parameters other values than its call's words.
 _REPOSITIONS = re.compile(r"(?<![\w-])(?:shift|getopts)(?![\w-])|(?<![\w-])set[ \t]+--")
 #: A word a call gives that is one literal word.
-_LITERAL = re.compile(r"[A-Za-z0-9_.+-]+")
+_LITERAL = re.compile(r"[A-Za-z0-9_.,+-]+")
 #: The reserved word each closing word closes.
 _CLOSES = {"fi": "if", "done": "do", "esac": "case"}
 #: Reserved words after which a command starts.
@@ -11037,7 +11037,7 @@ def selftest() -> int:
         '    local one=x\n'
         '    _ff_check() {\n        (cd feat && cargo check -p top --no-default-features --features "$1")\n    }\n'
         '    _ff_doc() {\n        local f="$1"\n        (cd feat && cargo clippy -p top --no-default-features --features "$f")\n    }\n'
-        '    _ff_check x || return 1\n    _ff_doc "$one" || return 1\n'
+        '    _ff_check x,x || return 1\n    _ff_doc "$one" || return 1\n'
         '    local -a tn tf\n    _runci_forms_into tn tf fset || return 1\n    for i in "${!tf[@]}"; do\n'
         '        (cd feat && cargo build -p top --no-default-features --features "${tf[i]}") || return 1\n'
         '    done\n}\n'
