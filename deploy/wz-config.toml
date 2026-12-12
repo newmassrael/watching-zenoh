@@ -5178,7 +5178,8 @@ wire = "none"
 help = '''
 The declarations of one kind (subscribers, queryables, liveliness tokens)
 one peer may hold open to this session at a time. One more is refused and
-counted, and the application is not told of it.
+counted, and the application is not told of it. Until that peer's link is
+lost, writes and queries to it are then sent past its filter rather than lost.
 '''
 
 [limit.upstream]

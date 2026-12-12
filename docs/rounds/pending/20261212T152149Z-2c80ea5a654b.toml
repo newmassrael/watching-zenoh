@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Hand a router's publication over to its new face without losing what was in flight.
+'''
+changes = '''
+- refactor(session-core): Take the bind back to its least-measured shape.
+- refactor(session-core): Keep the bind's own flow; mark at its join.
+- refactor(session-core): Mark a bind's refusal inside it, branchless.
+- refactor(session-core): Read a bind's refusal once, at its caller.
+- refactor(session-core): Hand over the every-key entity as a row.
+- refactor(session-core): Keep a peer's miss in its oversize word.
+- docs(config): Say a peer past MAX_REMOTE_DECLS is sent past its filter.
+- fix(session-core): Hand the router an entity on every key past a miss.
+- fix(session-core): Report a peer token the rows refused as missed.
+- fix(session-core): List a keyless Interest as no publisher.
+- fix(session-core): Build the slot form's dictionary read and tests.
+- fix(session-core): Read a peer's rows as reaching all past a refusal.
+'''
+verification = '''
+- session-core FB lib 14, FB it 2, bounded_heapless_backing 8, coop plain_put 1, router_role pass; size [16,208,80] accepted as a correctness fix (owner 2026-12-12)
+'''
+carry = '''
+- none
+'''

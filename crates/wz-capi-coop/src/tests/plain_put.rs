@@ -1701,6 +1701,60 @@ fn a_put_its_write_filter_holds_back_is_counted() {
     });
 }
 
+/// A subscriber the face's rows have no room for does not leave its put unsent: past the quota of
+/// the peer's declarations the write filter on the refused subscriber's key opens and the put
+/// reaches the router, as zenoh-pico, whose rows grow on its heap, holds every declaration and
+/// sends it. The CONTROL is that filter holding its put back while the rows held what the peer
+/// declared, of a key the held subscriber does not meet. Turned red by a refusal that leaves the
+/// rows read as whole (`RemoteDeclPeer::reaches`), or that moves nothing the filters read
+/// (`RemoteDeclTable::missed`).
+#[test]
+fn a_subscriber_past_the_peers_quota_opens_the_filter_rather_than_lose_the_put() {
+    use wz_session_core::limit_binding::Quota;
+    use wz_session_core::limits::SessionLimits;
+    let mut limits = SessionLimits::defaults();
+    if limits.select_max_remote_decls(Quota::at_most(1)).is_err() {
+        // A build whose domain is one value states no lower quota.
+        return;
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(CoopConfig {
+            limits,
+            ..sim.config()
+        });
+        let held = filter_on(&engine, "demo/held");
+        let past = filter_on(&engine, "demo/past");
+        sim.reads_until(&engine, "the router to see both Interests", || {
+            router.seen(|s| s.interests) >= 2
+        });
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        router.send(Command::DeclareSubscriber(1, "demo/held"));
+        sim.reads_until(&engine, "the held subscriber to open its filter", || {
+            !engine.write_filter_active(held)
+        });
+        assert_eq!(
+            engine.put_plain_filtered(past, b"v", &params),
+            FilteredPut::Suppressed,
+            "CONTROL: no subscriber the rows hold meets its key"
+        );
+        router.send(Command::DeclareSubscriber(2, "demo/past"));
+        sim.reads_until(&engine, "the refused subscriber to open the filter", || {
+            !engine.write_filter_active(past)
+        });
+        assert_eq!(
+            engine.put_plain_filtered(past, b"v", &params),
+            FilteredPut::Sent(Ok(0))
+        );
+        sim.reads_until(&engine, "the router to receive the put", || {
+            router.seen(|s| s.pushes) == 1
+        });
+    });
+}
+
 /// A session's calls on two threads, every schedule of them run by the model checker in the
 /// simulated world of its first seed.
 #[cfg(all(feature = "threads", feature = "model", wz_prepared_puts))]

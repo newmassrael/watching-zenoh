@@ -259,6 +259,8 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteSubscribers<P>> {
     /// currently-declared peer subscriber's keyexpr intersects `publish_keyexpr` under
     /// [`crate::keyexpr_match::keyexpr_intersects`], i.e. some literal keyexpr both sides
     /// match (literal against literal, one side's wildcard, or two patterns' overlap).
+    /// Rows that miss a declaration of the peer's (`RemoteDeclPeer::misses`) answer yes for
+    /// every key, so a write is not held back for an entity they could not hold.
     #[cfg(feature = "storage-profile")]
     pub fn has_matching(self, publish_keyexpr: &str) -> bool {
         let (table, keys) = self.parts();
@@ -433,6 +435,8 @@ impl<P: Storage> RemoteSubscribers<P> {
     /// currently-declared peer subscriber's keyexpr intersects `publish_keyexpr` under
     /// [`crate::keyexpr_match::keyexpr_intersects`], i.e. some literal keyexpr both sides
     /// match (literal against literal, one side's wildcard, or two patterns' overlap).
+    /// Rows that miss a declaration of the peer's (`RemoteDeclPeer::misses`) answer yes for
+    /// every key, so a write is not held back for an entity they could not hold.
     #[cfg(feature = "storage-profile")]
     pub(crate) fn has_matching(&self, keys: &P::Keys, publish_keyexpr: &str) -> bool {
         self.0.reaches(
