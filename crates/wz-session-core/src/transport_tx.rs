@@ -1729,7 +1729,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             // Written through the buffer the send places write their batches with, so a build has one
             // writer of lent bytes.
             let mut frame = crate::tx_buf::SliceTxBuf::new(slot.rest_mut());
-            if let Err(why) = write.write_lent(&mut frame) {
+            if let Err(why) = write.write_lent(&mut crate::tx_buf::EncodeBuf::from(&mut frame)) {
                 return Lend::Refused(why);
             }
             let written = crate::tx_buf::TxBuf::len(&frame);

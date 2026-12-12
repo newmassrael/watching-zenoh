@@ -426,6 +426,8 @@ impl<'a> EncodeBuf<'a> {
     }
 
     /// The same buffer, for a shorter borrow: what a writer handed `&mut EncodeBuf` hands on.
+    // One body: each writer that hands its buffer on is a call, not a match of every buffer.
+    #[inline(never)]
     pub fn again(&mut self) -> EncodeBuf<'_> {
         EncodeBuf::of(match &mut self.to {
             To::Slice { storage, len } => To::Slice { storage, len },
@@ -692,40 +694,71 @@ impl<'a> From<&'a mut (dyn TxBuf<Error = CodecError> + 'a)> for EncodeBuf<'a> {
     }
 }
 
+/// A test's own growable buffer: a test reads back what an encoder wrote without a slot of a
+/// length it must choose, which a build's own writes never do ([`over_vec`]).
+#[cfg(all(test, feature = "alloc", feature = "transport-tx-lend"))]
+impl<'a> From<&'a mut alloc::vec::Vec<u8>> for EncodeBuf<'a> {
+    fn from(vector: &'a mut alloc::vec::Vec<u8>) -> Self {
+        Self::of(To::Probe(vector))
+    }
+}
+
 /// Run `write` over `vector` as the buffer the build's encoders are written against, what it
 /// writes appended to what the vector holds.
 ///
 /// In a build that lends a slot the handle names no vector, so that no write carries a growth
-/// path an image without a heap write would still link: `write` runs twice, first over a count
-/// of what it writes, then over the vector grown by that count once, as a slice. The two passes
-/// write the same bytes, since a buffer that hands out no window has the writer append what it
-/// would have stored there ([`TxBuf::reserve`], [`TxBuf::reserve_rest`]); what the second
-/// answers is the answer.
+/// path an image without a heap write would still link. A message that fits the room the vector
+/// holds is written there once, as into a slot; one that does not is counted, the vector grown
+/// by that count once, and written again into it. The passes write the same bytes, since a
+/// buffer that hands out no window has the writer append what it would have stored there
+/// ([`TxBuf::reserve`], [`TxBuf::reserve_rest`]); what the last answers is the answer.
 #[cfg(feature = "alloc")]
-pub fn over_vec<R>(
+pub fn over_vec<T>(
     vector: &mut alloc::vec::Vec<u8>,
-    mut write: impl FnMut(&mut EncodeBuf<'_>) -> R,
-) -> R {
+    mut write: impl FnMut(&mut EncodeBuf<'_>) -> Result<T, CodecError>,
+) -> Result<T, CodecError> {
     #[cfg(feature = "transport-tx-lend")]
     {
-        let at = vector.len();
+        let (at, room) = (vector.len(), vector.capacity());
+        if room > at {
+            if let Some(written) = fill_vec(vector, at, room, &mut write) {
+                return written;
+            }
+        }
         let mut count = CountTxBuf { len: at };
         // The count's answer is the fill's: the same writes, refused at the same place.
         let _ = write(&mut EncodeBuf::from(&mut count));
-        vector.resize(count.len.max(at), 0);
-        let mut tail = SliceTxBuf {
-            storage: vector.as_mut_slice(),
-            len: at,
-        };
-        let written = write(&mut EncodeBuf::from(&mut tail));
-        let end = tail.len;
-        vector.truncate(end);
-        written
+        let end = count.len.max(at);
+        fill_vec(vector, at, end, &mut write).unwrap_or(Err(CodecError::BufferOverflow))
     }
     #[cfg(not(feature = "transport-tx-lend"))]
     {
         write(vector)
     }
+}
+
+/// Write `write` into `vector` grown to `end` bytes from its length `at`, and keep what it
+/// wrote: `None`, with the vector as it was, where the message did not fit.
+#[cfg(all(feature = "alloc", feature = "transport-tx-lend"))]
+fn fill_vec<T>(
+    vector: &mut alloc::vec::Vec<u8>,
+    at: usize,
+    end: usize,
+    write: &mut impl FnMut(&mut EncodeBuf<'_>) -> Result<T, CodecError>,
+) -> Option<Result<T, CodecError>> {
+    vector.resize(end, 0);
+    let mut tail = SliceTxBuf {
+        storage: vector.as_mut_slice(),
+        len: at,
+    };
+    let written = write(&mut EncodeBuf::from(&mut tail));
+    let kept = tail.len;
+    if matches!(written, Err(CodecError::BufferOverflow)) {
+        vector.truncate(at);
+        return None;
+    }
+    vector.truncate(kept);
+    Some(written)
 }
 
 /// The part of a message that reaches the buffer an [`EncodeBuf::window`] is made over: the bytes
@@ -1552,11 +1585,50 @@ mod tests {
     fn handle_over_a_vector_writes_the_vector() {
         let mut vector = alloc::vec![1u8];
         let len = over_vec(&mut vector, |buf| {
-            TxBuf::append(buf, &[2, 3]).unwrap();
-            TxBuf::len(buf)
+            TxBuf::append(buf, &[2, 3])?;
+            Ok(TxBuf::len(buf))
         });
-        assert_eq!(len, 3);
+        assert_eq!(len, Ok(3));
         assert_eq!(vector, [1, 2, 3]);
+    }
+
+    /// A message that fits the room a vector reached through `over_vec` holds is written there
+    /// once; one past it is counted and written again, where a build lends a slot. Turned red by
+    /// `over_vec` that counts a message the vector's room holds, or keeps a byte of a write the
+    /// room refused.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn handle_over_a_vector_writes_once_where_its_room_holds_the_message() {
+        let mut vector = alloc::vec::Vec::with_capacity(8);
+        vector.push(1u8);
+        let mut writes = 0;
+        over_vec(&mut vector, |buf| {
+            writes += 1;
+            TxBuf::append(buf, &[2, 3])
+        })
+        .expect("written");
+        assert_eq!(vector, [1, 2, 3]);
+        assert_eq!(writes, 1, "the room held it");
+
+        let past = alloc::vec![9u8; vector.capacity()];
+        let mut writes = 0;
+        over_vec(&mut vector, |buf| {
+            writes += 1;
+            TxBuf::append(buf, &past)
+        })
+        .expect("written");
+        assert_eq!(vector.get(..3), Some(&[1, 2, 3][..]));
+        assert_eq!(
+            vector.get(3..),
+            Some(past.as_slice()),
+            "nothing of the refused try kept"
+        );
+        let passes = if cfg!(feature = "transport-tx-lend") {
+            3
+        } else {
+            1
+        };
+        assert_eq!(writes, passes, "tried in the room, then counted and filled");
     }
 
     /// A writer that takes the rest of a buffer where it hands the rest out, and appends where it

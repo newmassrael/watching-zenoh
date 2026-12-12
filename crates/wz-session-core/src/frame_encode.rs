@@ -381,11 +381,14 @@ pub(crate) fn encode_frame_envelope<P>(
     payload_encode: P,
 ) -> Result<Vec<u8>, CodecError>
 where
-    P: FnOnce(&mut TxSink<'_>) -> Result<(), CodecError>,
+    P: FnMut(&mut TxSink<'_>) -> Result<(), CodecError>,
 {
     // +2 for a possible ext_qos ([0x31][VLE(priority)]); harmless slack when absent.
     let mut wire = Vec::with_capacity(worst_case_payload.saturating_add(13));
-    encode_frame_envelope_into(&mut wire, sn, parent_flags, ext_qos, payload_encode)?;
+    let mut payload_encode = payload_encode;
+    crate::tx_buf::over_vec(&mut wire, |buf| {
+        encode_frame_envelope_into(buf, sn, parent_flags, ext_qos, &mut payload_encode)
+    })?;
     Ok(wire)
 }
 
@@ -3010,12 +3013,14 @@ mod qos_wire_tests {
         let sn = tx.mint(Priority::RealTime, true);
         let body: Vec<u8> = (0..200u32).map(|i| (i * 3) as u8).collect();
         let mut frame = Vec::new();
-        super::begin_frame(
-            &mut frame,
-            crate::sn::to_wire(sn),
-            super::frame_flags(true),
-            Some(Priority::RealTime),
-        )
+        crate::tx_buf::over_vec(&mut frame, |buf| {
+            super::begin_frame(
+                buf,
+                crate::sn::to_wire(sn),
+                super::frame_flags(true),
+                Some(Priority::RealTime),
+            )
+        })
         .expect("a Vec grows, so its sink is infallible");
         frame.extend_from_slice(&body);
         let mask = tx.mask();
@@ -3228,7 +3233,7 @@ mod qos_wire_tests {
                     let mut storage = [0u8; 64];
                     let mut slot = SliceTxBuf::new(&mut storage);
                     write_fragment(
-                        &mut slot,
+                        &mut crate::tx_buf::EncodeBuf::from(&mut slot),
                         &span,
                         FragmentBody::Encoded(encode),
                         true,
@@ -3242,7 +3247,7 @@ mod qos_wire_tests {
                 let mut storage = [0u8; 64];
                 let mut slot = SliceTxBuf::new(&mut storage);
                 write_fragment(
-                    &mut slot,
+                    &mut crate::tx_buf::EncodeBuf::from(&mut slot),
                     &FragmentSpan::stop(3),
                     FragmentBody::Encoded(encode),
                     true,
@@ -3281,8 +3286,14 @@ mod qos_wire_tests {
             while let Some(span) = plan.next_span() {
                 let mut storage = [0u8; 64];
                 let mut slot = SliceTxBuf::new(&mut storage);
-                write_fragment(&mut slot, &span, FragmentBody::Encoded(encode), true, None)
-                    .expect("a fragment fits its slot");
+                write_fragment(
+                    &mut crate::tx_buf::EncodeBuf::from(&mut slot),
+                    &span,
+                    FragmentBody::Encoded(encode),
+                    true,
+                    None,
+                )
+                .expect("a fragment fits its slot");
                 lent.push(slot.as_slice().to_vec());
             }
             assert_eq!(lent, heap, "body of {len} bytes");
@@ -3305,13 +3316,25 @@ mod qos_wire_tests {
             .expect("a first fragment");
         let mut exact = alloc::vec![0u8; want.len()];
         let mut slot = SliceTxBuf::new(&mut exact);
-        write_fragment(&mut slot, &span, FragmentBody::Encoded(encode), true, None)
-            .expect("a slot of exactly the fragment's length takes it");
+        write_fragment(
+            &mut crate::tx_buf::EncodeBuf::from(&mut slot),
+            &span,
+            FragmentBody::Encoded(encode),
+            true,
+            None,
+        )
+        .expect("a slot of exactly the fragment's length takes it");
         assert_eq!(slot.as_slice(), want.as_slice());
         let mut short = alloc::vec![0u8; want.len() - 1];
         let mut slot = SliceTxBuf::new(&mut short);
         assert_eq!(
-            write_fragment(&mut slot, &span, FragmentBody::Encoded(encode), true, None),
+            write_fragment(
+                &mut crate::tx_buf::EncodeBuf::from(&mut slot),
+                &span,
+                FragmentBody::Encoded(encode),
+                true,
+                None,
+            ),
             Err(CodecError::BufferOverflow)
         );
     }
@@ -3342,7 +3365,13 @@ mod qos_wire_tests {
                     let known_first = known.next_span().expect("a known plan opens a span");
                     let mut storage = [0u8; 64];
                     let mut slot = SliceTxBuf::new(&mut storage);
-                    let written = write_fragment(&mut slot, &first, form, true, ext_qos);
+                    let written = write_fragment(
+                        &mut crate::tx_buf::EncodeBuf::from(&mut slot),
+                        &first,
+                        form,
+                        true,
+                        ext_qos,
+                    );
                     if !known_first.more {
                         assert_eq!(
                             written,
@@ -3393,8 +3422,10 @@ mod qos_wire_tests {
         // Encode the WHOLE QoS Frame exactly as dispatch does:
         // [hdr|Z][VLE(sn)][ext_qos][batch].
         let mut frame = Vec::new();
-        begin_frame(&mut frame, sn, frame_flags(true), Some(priority))
-            .expect("a Vec grows, so its sink is infallible");
+        crate::tx_buf::over_vec(&mut frame, |buf| {
+            begin_frame(buf, sn, frame_flags(true), Some(priority))
+        })
+        .expect("a Vec grows, so its sink is infallible");
         frame.extend_from_slice(&batch);
         assert_ne!(frame[0] & wire_const::FLAG_T_Z, 0, "the QoS Frame sets Z");
         assert_eq!(frame[2], 0x31, "ext_qos header rides the frame");

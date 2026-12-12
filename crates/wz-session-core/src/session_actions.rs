@@ -5311,10 +5311,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return Ok(true);
         }
         let mut body = Vec::with_capacity(worst_case_payload);
-        let encoded = {
-            let mut sink = crate::tx_buf::TxSink::new(&mut body);
-            encode_body.write_body(&mut sink)
-        };
+        let encoded = crate::tx_buf::over_vec(&mut body, |buf| {
+            encode_body.write_body(&mut crate::tx_buf::TxSink::new(buf))
+        });
         if let Err(refused) = encoded {
             // The body refused its message: the slot taken for it goes back, and the caller
             // answers the refusal as a send it made itself would.
@@ -5452,10 +5451,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let sends = &self.deferred_sends;
         if sends.defers_here() {
             let mut body = Vec::with_capacity(worst_case_payload);
-            {
-                let mut sink = crate::tx_buf::TxSink::new(&mut body);
-                encode_body.write_body(&mut sink)?;
-            }
+            crate::tx_buf::over_vec(&mut body, |buf| {
+                encode_body.write_body(&mut crate::tx_buf::TxSink::new(buf))
+            })?;
             sends.defer(send_deferral::DeferredSend {
                 conduit,
                 qos,
