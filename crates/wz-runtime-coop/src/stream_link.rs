@@ -2051,11 +2051,6 @@ mod tx_half {
             }
         }
 
-        /// Whether the close has ended the stream's sending direction ([`TxHalf::shut`]).
-        pub(super) fn shut(&self) -> bool {
-            self.half.shut.load(Ordering::Relaxed)
-        }
-
         /// When the close gives up on the stream ([`TxHalf::close_due_us`]).
         pub(super) fn close_due_us(&self) -> u64 {
             self.half.close_due_us.load(Ordering::Relaxed)
@@ -3539,22 +3534,24 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             self.framing.closing();
         }
         let wrote = self.write_owed(&tx);
-        let shuts = wrote.done && tx.begin_shutdown();
+        let wait_us = self.tx.close_wait_us();
+        let untimed = due_us == CLOSE_UNTIMED;
+        let mut due_us = if wrote.took || untimed {
+            now_us.saturating_add(wait_us)
+        } else {
+            due_us
+        };
+        // The one place the sending half ends: behind all that is written, or behind what the
+        // stream took once the close gives up on the rest, which ends the close in this turn.
+        let shuts = (wrote.done || now_us >= due_us) && tx.begin_shutdown();
         if shuts {
             self.socket.shutdown();
         }
         // A link shaped by no session waits for nothing, and gives up on nothing.
-        let wait_us = self.tx.close_wait_us();
         let shaped = wait_us != 0;
-        let due_us = if wrote.took || shuts || due_us == CLOSE_UNTIMED {
-            now_us.saturating_add(if shaped && tx.shut() {
-                wait_us.max(CLOSE_LINGER_US)
-            } else {
-                wait_us
-            })
-        } else {
-            due_us
-        };
+        if shaped && wrote.done && (shuts || untimed) {
+            due_us = due_us.max(now_us.saturating_add(CLOSE_LINGER_US));
+        }
         let owes = !wrote.done || !self.socket.delivered();
         let waits = owes || (self.socket.close_with_unread_resets() && !self.read_to_peer_end());
         if now_us < due_us && waits {
@@ -3576,9 +3573,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         } else {
             LostCause::PeerClosed
         };
-        if tx.begin_shutdown() {
-            self.socket.shutdown();
-        }
         self.end(cause);
         tx.region().discard();
         tx.set_close_due_us(CLOSE_ENDED);
