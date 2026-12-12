@@ -4,30 +4,24 @@
 # THE BUILD IMAGE (docs/build-image.md): built from scripts/image/ and judged against the line of
 # scripts/image/image.lock that bx.toml's `[image] select` picks.
 #
-#   a pull request   builds the recipe twice from nothing and fails when the two index digests
-#                    differ; prints the lock line the recipe gives, for the change to commit
-#   a push to main   the same, and fails when the lock's line was written from another recipe or
-#                    names another digest than this build's; then hands the judged image to the
-#                    record store's incoming repository, whose reconciler checks it against the
-#                    lock line, signs it, moves it under images/ and copies it byte for byte to
-#                    the hosted registry the jobs in the image pull from (bx RFC 0033, 0034)
+#   a pull request     builds the recipe twice from nothing and fails when the two index digests
+#                      differ; prints the lock line the recipe gives, for the change to commit
+#   a dispatch on main the same, and fails when the lock's line was written from another recipe or
+#                      names another digest than this build's; then hands the judged image to the
+#                      record store's incoming repository, whose reconciler checks it against the
+#                      lock line, signs it, moves it under images/ and copies it byte for byte to
+#                      the hosted registry the jobs in the image pull from (bx RFC 0033, 0034)
 #
-# It runs when a recipe input or the lock changes (the paths below; scripts/lib/image_lock.py
-# defines the recipe). A lint pin in nightly.yml is a recipe input too, and Layer C0 fails the lock
-# line a moved pin outdates, so the change that moves a pin writes the new line, and that line
-# starts this workflow.
+# A pull request starts it when a recipe input or the lock changes (the paths below;
+# scripts/lib/image_lock.py defines the recipe). A push to main does not: two builds hold a runner
+# for up to two hours, past what a push run may hold (scripts/lib/soft_job_gate.py, PUSH_TIME and
+# PUSH_JOBS), so the landing that writes a lock line dispatches it on main (docs/build-image.md,
+# "Changing the image"). A lint pin in nightly.yml is a recipe input too, and Layer C0 fails the
+# lock line a moved pin outdates, so the change that moves a pin writes the new line.
 
 name: Image
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - scripts/image/**
-      - scripts/lib/image_lock.py
-      - rust-toolchain.toml
-      - bx.toml
-      - .github/workflows/image.yml
   pull_request:
     branches: [main]
     paths:
@@ -38,7 +32,7 @@ on:
       - .github/workflows/image.yml
   workflow_dispatch:
 
-# One run a ref at a time, and a run in flight is never cancelled: a push to main may be handing
+# One run a ref at a time, and a run in flight is never cancelled: a run on main may be handing
 # an image to the record store.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -64,7 +58,7 @@ jobs:
         id: lock
         run: python3 scripts/lib/image_lock.py --workflow-recipe
 
-      - name: Refuse a lock line another recipe wrote (a push to main)
+      - name: Refuse a lock line another recipe wrote (a dispatch on main)
         env:
           RECIPE: ${{ steps.lock.outputs.recipe }}
           LOCK_RECIPE: ${{ steps.lock.outputs.lock_recipe }}
@@ -73,7 +67,7 @@ jobs:
             echo "::notice title=image::the lock has no line for this selection: the image is built and its line printed; nothing is judged against it or pushed"
           elif [[ "$LOCK_RECIPE" == "$RECIPE" ]]; then
             echo "the lock's line was written from this recipe ($RECIPE)"
-          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ]]; then
             echo "::error title=image::the lock's line was written from recipe $LOCK_RECIPE and main's recipe is $RECIPE: a recipe change commits the line its build prints"
             exit 1
           else
@@ -113,15 +107,15 @@ jobs:
       # of the tree as bx keeps the store's address out of it (bx RFC 0034, 4.1). The token
       # service that takes this job's OIDC token for the `bump` principal (bx RFC 0033, 4.5)
       # is the record store's; the variable stays empty until it serves this repository.
-      - name: Hand the judged image to the record store (a push to main)
+      - name: Hand the judged image to the record store (a dispatch on main)
         env:
           INCOMING: ${{ vars.WZ_IMAGE_INCOMING }}
           JUDGED: ${{ steps.judge.outputs.judged }}
           RECIPE: ${{ steps.lock.outputs.recipe }}
           BUILT: ${{ steps.build.outputs.digest }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != refs/heads/main ]]; then
-            echo "::notice title=image push::only a push to main hands an image to the record store; this run builds and judges"
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::notice title=image push::only a dispatch on main hands an image to the record store; this run builds and judges"
             exit 0
           fi
           if [[ "$JUDGED" != true ]]; then
