@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Hold package builds to their lock and render libraries under the artifact root.
+'''
+changes = '''
+- fix(wz-package): Hold the package builds to their lock.
+- fix(capi-library-build): Build and render under the artifact root.
+'''
+verification = '''
+- capi_library_build --selftest 53/53 and --check rc0; build_normalization 95/95; wz_package --selftest rc0; a real linux-x86_64-glibc capi-pico package under WZ_ARTIFACT_ROOT with --locked builds: rc0, checkout unchanged
+'''
+carry = '''
+- --locked on the pinned-library and Windows package metadata reads.
+'''
