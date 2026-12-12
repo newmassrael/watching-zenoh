@@ -63,6 +63,7 @@ fn tables() -> (Tables, DeclaredRow) {
         pending_queries: 0,
         pending_snapshots: 0,
         held_replies: 0,
+        plans: 0,
     });
     tables.forget_told(0);
     tables.forget_told(1);

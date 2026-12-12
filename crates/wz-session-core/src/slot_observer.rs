@@ -1015,6 +1015,32 @@ impl<S, Q, L: LivelinessSampleSink, P: Storage, I: EntityIdSource + Clone>
     }
 }
 
+/// A table of subscriptions alone plans no key, as the subscriber table plans none: its peers'
+/// messages walk it.
+impl<S, Q, L: LivelinessSampleSink, P: Storage, I: EntityIdSource> crate::session_tables::PlanDoor
+    for RegistryTables<S, Q, L, P, I>
+{
+    fn bind_plan(
+        &mut self,
+        key: &str,
+        face: crate::session_tables::PlanFace,
+    ) -> Option<crate::session_tables::PlanHandle> {
+        crate::session_tables::NoPlans.bind_plan(key, face)
+    }
+
+    fn restate_plan(
+        &mut self,
+        plan: crate::session_tables::PlanHandle,
+        face: crate::session_tables::PlanFace,
+    ) {
+        crate::session_tables::NoPlans.restate_plan(plan, face);
+    }
+
+    fn unbind_plan(&mut self, plan: crate::session_tables::PlanHandle) {
+        crate::session_tables::NoPlans.unbind_plan(plan);
+    }
+}
+
 /// The subscriptions are the subscriber table's: every read is its own.
 impl<S, Q, L: LivelinessSampleSink, P: Storage, I: EntityIdSource> LocalSubscribers
     for RegistryTables<S, Q, L, P, I>

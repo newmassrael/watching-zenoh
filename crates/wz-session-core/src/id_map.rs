@@ -1224,7 +1224,40 @@ pub fn key_text(literal: &str) -> Result<KeyText, KeyexprTooLong> {
 /// The peer's keyexpr aliases: `DeclKexpr.id -> keyexpr`, at most
 /// [`caps::MAX_PEER_KEYEXPR_ALIASES`] where the policy enforces a capacity.
 pub type PeerAliases<P = Profile> =
-    <P as Storage>::Ids<KeyText<P>, { caps::MAX_PEER_KEYEXPR_ALIASES }>;
+    <P as Storage>::Ids<AliasRow<KeyText<P>>, { caps::MAX_PEER_KEYEXPR_ALIASES }>;
+
+/// A key the peer declared, as its alias table holds it: the key's text in the policy's form, and
+/// the delivery plan the session's tables compiled for a message on it
+/// ([`crate::session_tables::SessionTables::bind_plan`]), none where they planned none. The id
+/// names both, so a message that names the id finds its plan where it finds its key.
+#[derive(Debug)]
+pub struct AliasRow<Key> {
+    key: Key,
+    plan: Option<crate::session_tables::PlanHandle>,
+}
+
+impl<Key> AliasRow<Key> {
+    /// `key`, planned by none.
+    pub const fn unplanned(key: Key) -> Self {
+        Self { key, plan: None }
+    }
+
+    /// The key.
+    pub const fn key(&self) -> &Key {
+        &self.key
+    }
+
+    /// The key's delivery plan, none where the tables planned none.
+    pub const fn plan(&self) -> Option<crate::session_tables::PlanHandle> {
+        self.plan
+    }
+
+    /// Say that the key is planned by `plan`, none where the tables planned none: what its
+    /// alias table binds it with is planned once the binding stands.
+    pub fn plan_by(&mut self, plan: Option<crate::session_tables::PlanHandle>) {
+        self.plan = plan;
+    }
+}
 
 /// What a peer's declaration of a subscriber, a queryable or a liveliness token is remembered as,
 /// in a table that holds one per id: the keyexpr it names and whether the entity answers for it

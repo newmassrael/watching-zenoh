@@ -306,6 +306,12 @@ pub trait Storage: 'static {
     /// space at each read.
     type OwnHandle: crate::session_tables::Presence;
 
+    /// Whether a session's tables of this policy keep a delivery plan of each key its peers
+    /// declared ([`crate::session_tables::Planned`]): every policy whose key is a handle of a key
+    /// space, or a text kept apart from the row. Not the static one, whose key is its text in the
+    /// row, so a plan would hold a key's whole buffer: its peers' messages walk the rows.
+    type PlanPresence: crate::session_tables::Presence;
+
     /// The integer a table of this policy addresses its own bytes with (a span
     /// into an arena). A policy that fixes its capacity in the type needs only as
     /// many bits as the capacity, and its rows are that much smaller; one that
@@ -1009,6 +1015,7 @@ impl Storage for Heap {
     type Keys = InlineKeys;
     type PeerStages = crate::session_tables::Present;
     type OwnHandle = crate::session_tables::Present;
+    type PlanPresence = crate::session_tables::Present;
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::GrowableIdMap<V>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Heap>;
@@ -1062,6 +1069,7 @@ impl Storage for Static {
     type Keys = InlineKeys;
     type PeerStages = crate::session_tables::Present;
     type OwnHandle = crate::session_tables::Present;
+    type PlanPresence = crate::session_tables::Absent;
     type Offset = u16;
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
@@ -1127,6 +1135,7 @@ impl Storage for Lent {
     type PeerStages = crate::session_tables::Present;
     #[cfg(not(test))]
     type OwnHandle = crate::session_tables::Absent;
+    type PlanPresence = crate::session_tables::Present;
     // This crate's tests hand a lent side its own space by a handle, the tables they deliver into
     // keeping none of their own.
     #[cfg(test)]
@@ -1194,6 +1203,7 @@ impl Storage for Region {
     type Keys = crate::key_arena::LentKeys;
     type PeerStages = crate::session_tables::Absent;
     type OwnHandle = crate::session_tables::Absent;
+    type PlanPresence = crate::session_tables::Present;
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
@@ -1283,6 +1293,7 @@ impl Storage for OnUse {
     type Keys = crate::on_use::BudgetKeys;
     type PeerStages = crate::session_tables::Present;
     type OwnHandle = crate::session_tables::Absent;
+    type PlanPresence = crate::session_tables::Present;
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::CountedIdMap<V, N>;
     type Pooled<T, const N: usize> = crate::row_pool::CountedSeq<T, N>;
@@ -3330,11 +3341,13 @@ pub enum RowCount {
     /// each set past the dial role's, whose face holds its set for the engine's life and so has no
     /// row: a table of its own beside the sets', so a plan reads each from its own lines.
     HeldSets,
+    /// `SESSION_MAX_PEER_KEYEXPR_ALIASES`: the delivery plans of the keys the peers declared.
+    Plans,
 }
 
 impl RowCount {
     /// The last count: a count added after it moves this.
-    const LAST: Self = Self::HeldSets;
+    const LAST: Self = Self::Plans;
     /// The counts a plan states, `Bound`'s place among them unused.
     const SLOTS: usize = (Self::LAST as usize).wrapping_add(1);
 }

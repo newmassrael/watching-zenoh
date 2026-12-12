@@ -519,21 +519,33 @@ impl<'a, P: Storage> PeerSpace<'a, P> {
         &self,
         id: crate::wire_id::ExprId,
     ) -> Option<(&'a str, Option<&'a crate::key_arena::KeyRef>)> {
+        self.declared_row(id).map(|(text, held, _)| (text, held))
+    }
+
+    /// [`Self::declared`], and the delivery plan the session's tables compiled for the key
+    /// (`crate::id_map::AliasRow::plan`), read off the row the one lookup found. A plain map and
+    /// our own table plan no key.
+    #[inline(always)]
+    fn declared_row(&self, id: crate::wire_id::ExprId) -> Option<HeldPlanned<'a>> {
         let key = crate::wire_id::sender_peer_key(self.sender, id);
         match self.repr {
             #[cfg(feature = "alloc")]
             PeerSpaceRepr::Map(map, heap) => {
                 crate::bounded::HeapOnly::granted(heap);
-                map.get(&key).map(|text| (text.as_str(), None))
+                map.get(&key).map(|text| (text.as_str(), None, None))
             }
             #[cfg(feature = "alloc")]
             PeerSpaceRepr::Ours(table, heap) => {
                 crate::bounded::HeapOnly::granted(heap);
-                table.literal(id).map(|text| (text, None))
+                table.literal(id).map(|text| (text, None, None))
             }
-            PeerSpaceRepr::Aliases(table) => table
-                .find(key)
-                .map(|row| (KeyBacking::as_str(row), KeyBacking::held(row))),
+            PeerSpaceRepr::Aliases(table) => table.find(key).map(|row| {
+                (
+                    KeyBacking::as_str(row.key()),
+                    KeyBacking::held(row.key()),
+                    row.plan(),
+                )
+            }),
         }
     }
 
@@ -556,7 +568,9 @@ impl<'a, P: Storage> PeerSpace<'a, P> {
                 crate::bounded::HeapOnly::granted(heap);
                 table.literal(id)
             }
-            PeerSpaceRepr::Aliases(table) => table.find(key).map(KeyBacking::as_str),
+            PeerSpaceRepr::Aliases(table) => {
+                table.find(key).map(|row| KeyBacking::as_str(row.key()))
+            }
         }
     }
 }
@@ -1339,6 +1353,39 @@ pub fn resolve_viewed_parts_held_over<'k, 'f: 'k, P: Storage, O: Storage, T: Sto
         .map(|text| text.map(|text| (text, None)))
 }
 
+/// A key a sender declared, as the receive finds it by its id alone: its text, the row's
+/// own key where the key arena keeps it, and the plan the session's tables compiled for it.
+pub type HeldPlanned<'k> = (
+    &'k str,
+    Option<&'k crate::key_arena::KeyRef>,
+    Option<crate::session_tables::PlanHandle>,
+);
+
+/// [`resolve_viewed_parts_held_over`], and the delivery plan the session's tables compiled for the
+/// key where the parts name a key the sender declared by its id alone
+/// ([`crate::session_tables::SessionTables::bind_plan`]), read off the row the key is in the one
+/// lookup of the sender's table that finds it. No plan for any other form.
+#[cfg(any(
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-push"
+))]
+#[inline(always)]
+pub fn resolve_viewed_parts_held_planned<'k, 'f: 'k, P: Storage, O: Storage, T: Storage>(
+    parts: &ViewedParts<'f>,
+    spaces: MappingSpaces<'k, P, O>,
+    own: Option<OwnSpace<'_, T>>,
+    out: &'k mut dyn KeyexprOut,
+) -> Result<Option<HeldPlanned<'k>>, KeyexprPastBound> {
+    if parts.senders && parts.id != 0 && parts.suffix.is_none() {
+        if let Some(found) = spaces.peer.declared_row(parts.id) {
+            return Ok(Some(found));
+        }
+    }
+    resolve_viewed_parts_held_over(parts, spaces, own, out)
+        .map(|found| found.map(|(text, held)| (text, held, None)))
+}
+
 /// Where [`resolve_viewed_parts_copied`] left the key it resolved.
 #[cfg(any(
     feature = "codec-request",
@@ -1378,6 +1425,32 @@ pub fn resolve_viewed_parts_copied<'f, P: Storage, O: Storage, T: Storage>(
     };
     let found = resolve_parts(arm, parts.id, parts.suffix, spaces, own, out, KeyHome::Out)?;
     Ok(found.map(|_| KeyAt::Out))
+}
+
+/// [`resolve_viewed_parts_copied`], and the delivery plan the session's tables compiled for the
+/// key where the parts name a key the sender declared by its id alone
+/// ([`crate::session_tables::SessionTables::bind_plan`]): the plan is read off the row the key is,
+/// in the one lookup of the sender's table that finds the key. No plan for any other form.
+#[cfg(any(
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-push"
+))]
+#[inline(always)]
+pub fn resolve_viewed_parts_planned<'f, P: Storage, O: Storage, T: Storage>(
+    parts: &ViewedParts<'f>,
+    spaces: MappingSpaces<'_, P, O>,
+    own: Option<OwnSpace<'_, T>>,
+    out: &mut dyn KeyexprOut,
+) -> Result<Option<(KeyAt<'f>, Option<crate::session_tables::PlanHandle>)>, KeyexprPastBound> {
+    if parts.senders && parts.id != 0 && parts.suffix.is_none() {
+        if let Some((text, _, plan)) = spaces.peer.declared_row(parts.id) {
+            out.clear();
+            out.push_str(text).map_err(|_| KeyexprPastBound)?;
+            return Ok(Some((KeyAt::Out, plan)));
+        }
+    }
+    resolve_viewed_parts_copied(parts, spaces, own, out).map(|at| at.map(|at| (at, None)))
 }
 
 /// [`resolve_wireexpr_view`] over an OWNED wireexpr: what a declaration, an
@@ -1900,7 +1973,10 @@ mod bounded_space_tests {
         let mut table: PeerAliases<Static> = Static::ids();
         let key = key_text_as::<Static>(&InlineKeys, literal).expect("the key fits a row");
         table
-            .bind(crate::wire_id::peer_key(7), key)
+            .bind(
+                crate::wire_id::peer_key(7),
+                crate::id_map::AliasRow::unplanned(key),
+            )
             .expect("the table has room");
         table
     }
@@ -1965,7 +2041,7 @@ mod bounded_space_tests {
             suffix: None,
             senders: true,
         };
-        let row = KeyBacking::as_str(peer.find(crate::wire_id::peer_key(7)).expect("bound"));
+        let row = KeyBacking::as_str(peer.find(crate::wire_id::peer_key(7)).expect("bound").key());
         let mut out = KeyexprBuf::new();
         let found = resolved_parts(declared, spaces, &mut out);
         assert_eq!(found, Ok(Some(("peers/space/temp", false))));
@@ -2191,7 +2267,7 @@ mod bounded_space_tests {
         let (peer, ours) = (table_of("peers/space/temp"), table_of("ours/space/temp"));
         let own = MappingSpaces::from(&ours).peer();
         let spaces = MappingSpaces::from(&peer);
-        let row = KeyBacking::as_str(peer.find(crate::wire_id::peer_key(7)).expect("bound"));
+        let row = KeyBacking::as_str(peer.find(crate::wire_id::peer_key(7)).expect("bound").key());
         let parts = ViewedParts {
             id: 7,
             suffix: None,
