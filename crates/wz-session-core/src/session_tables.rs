@@ -79,7 +79,7 @@ use crate::locality::Locality;
 use crate::named_key::{NamedKey, Prefix};
 use crate::pubsub::{
     admit_from_peer, any_local_match, fire_into_memoized, fire_into_planned, past_matcher_depth,
-    row_reaches, scan_subscribers, Admission, HeardFrom, MatchMemo, PeerDelivery, RowRef,
+    row_hears, row_reaches, scan_subscribers, Admission, HeardFrom, MatchMemo, RowRef,
     SubscriberRows, SubscriberRowsView,
 };
 #[cfg(all(
@@ -159,17 +159,18 @@ pub type PlanHandle = Handle<kind::Plan>;
 /// ([`SessionTables::bind_plan`]), or tables that plan none ([`NoPlans`]). The side's alias table
 /// binds and unbinds through it alone, so a key's plan comes and goes with the key's alias.
 pub trait PlanDoor {
-    /// Plan a key the peer of the face at `owner` declared, as [`SessionTables::bind_plan`]
-    /// does; `None` where nothing is planned.
-    fn bind_plan(&mut self, owner: u32) -> Option<PlanHandle>;
+    /// Plan `key`, which the peer of the face at `owner` declared, as
+    /// [`SessionTables::bind_plan`] does: `Ok(None)` where nothing is planned, and
+    /// [`PlansExhausted`] where the plans' table has no row for it, which refuses the key.
+    fn bind_plan(&mut self, owner: u32, key: &str) -> Result<Option<PlanHandle>, PlansExhausted>;
 
     /// Let the plan `plan` names go.
     fn unbind_plan(&mut self, plan: PlanHandle);
 }
 
 impl<F: RowCallbacks, P: Storage> PlanDoor for SessionTables<F, P> {
-    fn bind_plan(&mut self, owner: u32) -> Option<PlanHandle> {
-        SessionTables::bind_plan(self, owner)
+    fn bind_plan(&mut self, owner: u32, key: &str) -> Result<Option<PlanHandle>, PlansExhausted> {
+        SessionTables::bind_plan(self, owner, key)
     }
 
     fn unbind_plan(&mut self, plan: PlanHandle) {
@@ -184,8 +185,8 @@ impl<F: RowCallbacks, P: Storage> PlanDoor for SessionTables<F, P> {
 pub struct NoPlans;
 
 impl PlanDoor for NoPlans {
-    fn bind_plan(&mut self, _owner: u32) -> Option<PlanHandle> {
-        None
+    fn bind_plan(&mut self, _owner: u32, _key: &str) -> Result<Option<PlanHandle>, PlansExhausted> {
+        Ok(None)
     }
 
     fn unbind_plan(&mut self, _plan: PlanHandle) {}
@@ -4860,6 +4861,8 @@ impl RowFacts {
 pub struct SubscriberPlace<'a, F: RowCallbacks, P: Storage> {
     place: EntityPlace<'a, kind::Subscriber, Subscriber<F, P>, P>,
     facts: RowFacts,
+    /// The delivery plans, each held to the row as it is written.
+    plans: (&'a mut plans::PlanTable<P>, plans::PlansLend<P>),
     epoch: &'a mut u64,
     declared: &'a mut u64,
     published: &'a mut F::Published<Subscriber<F, P>>,
@@ -4910,6 +4913,7 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
         let Self {
             place,
             facts,
+            plans: (plans, plans_lend),
             epoch,
             declared,
             published,
@@ -4938,6 +4942,12 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
             untold,
             callback: Latched::new(callback),
         });
+        // Every row written is a write of its place in every plan, whatever row the place held.
+        // SAFETY: `row` is the row `write` placed in its slot just now, and nothing of the table
+        // has moved since.
+        let placed = unsafe { row.as_ref() };
+        let sample = handed(placed, KindRecord::Sample).then(|| reach_of(placed));
+        plans.entity_written(plans_lend, written.handle.place(), sample);
         if kind == ListenerKind::Samples {
             *epoch = epoch.wrapping_add(1);
             if <F::Published<Subscriber<F, P>> as RowsPublished<_>>::TOLD {
@@ -5053,20 +5063,30 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.key_gate = gate;
         // An answer a peer's side keeps for a key holds what the gate it replaces admitted.
         self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
+        let plans = self.plans_lend();
+        self.plans.gate_replaced(plans);
     }
 
     // ---- delivery plans --------------------------------------------------------------------
 
-    /// Plan the keys the peer of the face at `owner` declares to the session, one at a time: what
-    /// a message on the key from that face reaches, compiled by the first message read through the
-    /// plan and again by the first after the subscribers' rows or the key gate moved (the epoch
-    /// [`crate::pubsub::LocalSubscribers::epoch`] reads), so the messages between are handed out
-    /// with nothing matched ([`Self::pin`]). `None`, and nothing planned, on a policy that keeps no plan
-    /// ([`Storage::PlanPresence`]); `None` too where the plans' table has no row, which is
-    /// counted ([`Self::unplanned_keys`]): a message on the key walks the rows.
-    pub fn bind_plan(&mut self, owner: u32) -> Option<PlanHandle> {
-        let plans = self.plans_lend();
-        self.plans.bind(plans, owner, self.subscriber_epoch)
+    /// Plan `key`, which the peer of the face at `owner` declared to the session: the subscribers'
+    /// rows whose patterns meet it, compiled now and kept by every declaration and undeclaration of
+    /// a row after this, so a message on the key matches no row ([`Self::pin`]). `Ok(None)`, and
+    /// nothing planned, on a policy that keeps no plan ([`Storage::PlanPresence`]);
+    /// [`PlansExhausted`], counted ([`Self::unplanned_keys`]), where the plans' table has no row
+    /// or the session's keys no room for the key: the declaration is refused.
+    pub fn bind_plan(
+        &mut self,
+        owner: u32,
+        key: &str,
+    ) -> Result<Option<PlanHandle>, PlansExhausted> {
+        if !<P::PlanPresence as Presence>::KEPT {
+            return Ok(None);
+        }
+        let key = KeyMaker::key(&self.keys, key).map_err(|_| PlansExhausted)?;
+        let (plans, entities) = (self.plans_lend(), self.subscribers_lend());
+        let rows = sample_rows::<F, P>(self.subscribers.iter_in(entities));
+        self.plans.bind(plans, owner, key, rows)
     }
 
     /// Let every plan of a key the peer of the face at `at` declared go: the face went, or its
@@ -5083,23 +5103,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.plans.unbind(plans, plan);
     }
 
-    /// What the plan `plan` names answers a message on `key` from a face of `class` through
-    /// `face`, compiled first where the rows or the gate moved since, or the class or the link
-    /// is another; `None` for a plan let go.
+    /// What the plan `plan` names answers a message on its key from a face of `class`; `None`
+    /// for a plan let go.
     #[cfg(test)]
-    pub(crate) fn plan(
-        &mut self,
-        plan: PlanHandle,
-        key: &str,
-        class: Option<ClassId>,
-        face: FaceLink,
-    ) -> Option<Planned<'_>> {
-        let (plans, entities) = (self.plans_lend(), self.subscribers_lend());
-        let subscribers = &self.subscribers;
-        let at = (self.subscriber_epoch, self.key_gate);
-        self.plans.answer(plans, plan, key, (class, face), at, || {
-            sample_rows::<F, P>(subscribers.iter_in(entities))
-        })
+    pub(crate) fn plan(&mut self, plan: PlanHandle, class: Option<ClassId>) -> Option<Planned<'_>> {
+        let plans = self.plans_lend();
+        let gate = self.key_gate;
+        self.plans.answer(plans, plan, class, gate)
     }
 
     /// Whether the plan `plan` names stands.
@@ -5113,11 +5123,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.plans.plans()
     }
 
-    /// The keys the peers declared that were left with no plan for want of a row, over the
-    /// tables' life: a message on each walks the rows. None on a policy that keeps no plan, whose
-    /// every key walks them.
+    /// The keys the peers declared that were refused for want of a plan's row, over the tables'
+    /// life. None on a policy that keeps no plan.
     pub fn unplanned_keys(&self) -> u32 {
-        self.plans.unplanned()
+        self.plans.refused()
     }
 
     /// Tell `to` of every subscriber's row the tables hold and of their key gate, and from here on
@@ -5399,6 +5408,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
         self.declared_epoch = self.declared_epoch.wrapping_add(1);
+        let plans = self.plans_lend();
+        self.plans.entity_gone(plans, handle.place());
         // A listener is counted on its filter's row.
         if let Some(row) = going
             .filter
@@ -5908,6 +5919,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Result<SubscriberPlace<'_, F, P>, RegisterError> {
         let room = self.entity_room(facts.kind, facts.history);
         let (keyexprs, entities) = (self.keyexprs_lend(), self.subscribers_lend());
+        let plans = self.plans_lend();
         let place = Declaring {
             keys: &self.keys,
             keyexprs: self.keyexprs.lend_ref(keyexprs),
@@ -5918,6 +5930,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Ok(SubscriberPlace {
             place,
             facts,
+            plans: (&mut self.plans, plans),
             epoch: &mut self.subscriber_epoch,
             declared: &mut self.declared_epoch,
             published: &mut self.published,
@@ -8058,39 +8071,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         const {
             assert!(row_may_lie_in::<P>(SubscriberCallback::<F>::READS_ROW_IN_PLACE), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
-        // The rows a peer's message reaches, read off its key's plan: the walk below then tests each
-        // row's place against them and matches none.
-        let mut planned = None;
         if let PinReach::Fan(fan) = &mut reach {
             if let FanReach::Planned { plan } = fan.reach {
-                // One read of the plan answers the message: the rows it names, or the gate's
-                // refusal it was compiled to, compiled first where the rows or the gate moved
-                // since. A plan that does not answer it turns the fan into a message's that walks
-                // the rows.
-                let (plans, entities) = (self.plans_lend(), self.subscribers_lend());
-                let subscribers = &self.subscribers;
-                let at = (self.subscriber_epoch, self.key_gate);
-                let answer =
-                    self.plans
-                        .answer(plans, plan, fan.key, (fan.class, fan.face), at, || {
-                            sample_rows::<F, P>(subscribers.iter_in(entities))
-                        });
-                match answer {
-                    Some(Planned::Reaches(rows)) => {
-                        fan.ungated = false;
-                        #[cfg(debug_assertions)]
-                        Self::hold_to_walk(subscribers, entities, fan.key, fan.face, rows);
-                        planned = Some(*rows);
-                    }
-                    Some(Planned::Refused(counter)) => {
-                        if fan.ungated {
-                            fan.ungated = false;
-                            self.key_gate.count_refusal(counter);
-                        }
-                        return true;
-                    }
-                    Some(Planned::Unplanned) | None => fan.walk_unplanned(),
-                }
+                return self.pin_planned(fan, plan, calls, begin);
             }
         }
         if !self.reach_admitted(&mut reach) {
@@ -8099,15 +8082,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let mut cursor = reach.next();
         loop {
             let place = cursor;
-            let Some((handle, row)) = self.next_entity(&mut cursor) else {
+            let Some((_, row)) = self.next_entity(&mut cursor) else {
                 reach.resume_at(cursor);
                 return reach.whole();
             };
-            let reached = match &planned {
-                Some(rows) => rows.contains(handle.place()),
-                None => reach.reaches(self, row),
-            };
-            if !reached {
+            if !reach.reaches(self, row) {
                 continue;
             }
             if calls.room_left() == 0 {
@@ -8119,6 +8098,55 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 debug_assert!(kept, "room for the call was found before it began");
             }
         }
+    }
+
+    /// [`Self::pin`] of a peer's message on a key its peer declared, read off the key's plan
+    /// `plan`: one read of the plan answers it, the rows it names or the gate's refusal, and each
+    /// row named is taken where it hears the message's face. No row is matched.
+    fn pin_planned<C>(
+        &mut self,
+        fan: &mut PinnedFanOut<'_>,
+        plan: PlanHandle,
+        calls: &mut impl crate::bounded::PinRoom<C>,
+        mut begin: impl FnMut(&SubscriberCallback<F>) -> Option<C>,
+    ) -> bool {
+        let plans = self.plans_lend();
+        let rows = match self.plans.answer(plans, plan, fan.class, self.key_gate) {
+            Some(Planned::Reaches(rows)) => *rows,
+            Some(Planned::Refused(counter)) => {
+                if fan.ungated {
+                    fan.ungated = false;
+                    self.key_gate.count_refusal(counter);
+                }
+                return true;
+            }
+            // A plan let go names no row: its key went with it.
+            None => return true,
+        };
+        fan.ungated = false;
+        let lend = self.subscribers_lend();
+        #[cfg(debug_assertions)]
+        Self::hold_to_walk(&self.subscribers, lend, fan.key, &rows);
+        let entities = self.subscribers.lend_ref(lend);
+        let heard = HeardFrom::Peer(fan.face);
+        for place in rows.places().skip_while(|place| *place < fan.next) {
+            let Some((_, row)) = entities.live_handle_at(place) else {
+                continue;
+            };
+            if !row_hears(row.origin, row.links, heard) {
+                continue;
+            }
+            if calls.room_left() == 0 {
+                fan.next = place;
+                return false;
+            }
+            if let Some(call) = begin(&row.callback) {
+                let kept = calls.put(call).is_ok();
+                debug_assert!(kept, "room for the call was found before it began");
+            }
+        }
+        fan.next = PlannedRows::WIDTH;
+        true
     }
 
     /// [`Self::pin`] of a message's or a peer token's fan, each row's call begun by its own
@@ -8169,27 +8197,36 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         !fan.reaches_none
     }
 
-    /// Hold `rows`, the rows a plan names for a peer's message on `key` through `face`, to the
-    /// rows a walk of the subscribers finds by the rule every plan is compiled by
-    /// ([`row_reaches`]): a plan that differs is one a move of the rows reached without its door.
+    /// Hold `rows`, the rows a plan names for a message on `key`, to the rows of `entities` a
+    /// sample is handed whose patterns meet the key ([`key_reaches`]): a plan that differs is one
+    /// a write of a row reached without its door. A place whose row went is not read: no message
+    /// reads it.
     #[cfg(debug_assertions)]
     fn hold_to_walk(
         subscribers: &Subscribers<F, P>,
         lend: SlotsLend<Subscriber<F, P>, SUBSCRIBER_ROWS, P>,
         key: &str,
-        face: FaceLink,
         rows: &PlannedRows,
     ) {
         let facts = KeyFacts::of(key);
-        let mut walked = PlannedRows::EMPTY;
-        if !past_matcher_depth(key, facts) {
-            for (place, row) in sample_rows::<F, P>(subscribers.iter_in(lend)) {
-                if row_reaches(&row, key, facts, HeardFrom::Peer(face)) {
-                    walked.insert(place);
-                }
+        let deep = past_matcher_depth(key, facts);
+        for (place, row) in sample_rows::<F, P>(subscribers.iter_in(lend)) {
+            let reaches = !deep && crate::pubsub::key_reaches(&row, key, facts);
+            debug_assert_eq!(
+                rows.contains(place),
+                reaches,
+                "the plan of {key:?} is what a walk finds at {place}"
+            );
+        }
+        let entities = subscribers.lend_ref(lend);
+        for place in rows.places() {
+            if let Some((_, row)) = entities.live_handle_at(place) {
+                debug_assert!(
+                    handed(row, KindRecord::Sample),
+                    "a plan names only rows a sample is handed"
+                );
             }
         }
-        debug_assert_eq!(*rows, walked, "the plan of {key:?} is what a walk finds");
     }
 
     /// Begin a call of the entity `row` names, of whichever kind its table keeps, with the tables
@@ -8268,7 +8305,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// What the tables' set lends the plans' table ([`Self::keyexprs_lend`]).
     fn plans_lend(&self) -> plans::PlansLend<P> {
-        P::lend_field::<SessionRows<F, P>, SlotRows<plans::PlanRow, PLAN_ROWS>>(
+        P::lend_field::<SessionRows<F, P>, SlotRows<plans::PlanRow<P::Key>, PLAN_ROWS>>(
             self.rows,
             core::mem::offset_of!(SessionRows<F, P>, plans),
         )
@@ -8753,7 +8790,9 @@ pub struct SessionRows<F: RowCallbacks, P: Storage = Region> {
     write_filters:
         <F::FilterPresence as Presence>::Table<FilterSlots<WriteFilterRow<<P as Storage>::Key>>>,
     pending_gets: <F::GetPresence as Presence>::Table<PendingGetSlots<PendingGet<F, P>>>,
-    plans: <P::PlanPresence as Presence>::Table<SlotRows<plans::PlanRow, PLAN_ROWS>>,
+    plans: <P::PlanPresence as Presence>::Table<
+        SlotRows<plans::PlanRow<<P as Storage>::Key>, PLAN_ROWS>,
+    >,
     #[cfg(feature = "storage-profile")]
     held: [core::mem::MaybeUninit<crate::reply_hold::HeldReply<P>>; caps::MAX_PENDING_REPLIES],
 }
@@ -9120,33 +9159,33 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
         plan: PlanHandle,
         deliver: D,
     ) -> usize {
-        let (plans, lend) = (self.plans_lend(), self.subscribers_lend());
-        let subscribers = &self.subscribers;
-        let at = (self.subscriber_epoch, self.key_gate);
-        let answer = self.plans.answer(plans, plan, key, (class, face), at, || {
-            sample_rows::<F, P>(subscribers.iter_in(lend))
-        });
-        match answer {
-            Some(Planned::Reaches(rows)) => {
-                #[cfg(debug_assertions)]
-                Self::hold_to_walk(&self.subscribers, lend, key, face, rows);
-                fire_into_planned(&mut self.subscribers.lend(lend), rows, deliver)
-            }
+        let plans = self.plans_lend();
+        let rows = match self.plans.answer(plans, plan, class, self.key_gate) {
+            Some(Planned::Reaches(rows)) => *rows,
             Some(Planned::Refused(counter)) => {
                 self.key_gate.count_refusal(counter);
-                0
+                return 0;
             }
-            Some(Planned::Unplanned) | None => self.deliver_from_peer(
-                key,
-                class,
-                PeerDelivery {
-                    no_allocation: true,
-                    face,
-                    ..PeerDelivery::default()
-                },
-                deliver,
-            ),
+            // A plan let go names no row: its key went with it.
+            None => return 0,
+        };
+        let lend = self.subscribers_lend();
+        #[cfg(debug_assertions)]
+        Self::hold_to_walk(&self.subscribers, lend, key, &rows);
+        #[cfg(not(debug_assertions))]
+        let _ = key;
+        // The rows named that do not hear the face are left out before any is handed it.
+        let mut heard = rows;
+        let entities = self.subscribers.lend_ref(lend);
+        for place in rows.places() {
+            let hears = entities
+                .live_handle_at(place)
+                .is_some_and(|(_, row)| row_hears(row.origin, row.links, HeardFrom::Peer(face)));
+            if !hears {
+                heard.remove(place);
+            }
         }
+        fire_into_planned(&mut self.subscribers.lend(lend), &heard, deliver)
     }
 
     #[cfg(feature = "alloc")]
@@ -9256,8 +9295,7 @@ enum FanReach {
     Samples { remote: bool, facts: KeyFacts },
     /// A peer's message on a key the peer declared, read off the key's delivery plan `plan`
     /// ([`SessionTables::bind_plan`]): the rows it reaches are the plan's, so neither its key's
-    /// facts are read nor a row matched. A plan that does not answer it makes it a message's
-    /// fan, its facts read then (`PinnedFanOut::walk_unplanned`).
+    /// facts are read nor a row matched.
     Planned { plan: PlanHandle },
     /// A peer token, `historical` when it answers a CURRENT interest, which reaches only the rows
     /// that asked for history.
@@ -9286,9 +9324,9 @@ fn fan_reaches<Key: KeyBacking, S, L, T, Q, M, Lt>(
 ) -> bool {
     match fan.reach {
         FanReach::Samples { remote, facts } => sample_reaches(fan, row, remote, facts),
-        // A pin reads a planned fan's plan and walks the places it names, or turns the fan into a
-        // message's (`SessionTables::pin`), and a reader apart from the tables walks no planned
-        // fan (`PinnedFanOut::pin_published`): no walk of the rows asks this of one.
+        // A pin reads a planned fan's plan and takes the places it names
+        // (`SessionTables::pin_planned`), and a reader apart from the tables walks no planned fan
+        // (`PinnedFanOut::pin_published`): no walk of the rows asks this of one.
         FanReach::Planned { .. } => false,
         FanReach::Tokens { historical } => {
             handed(row, KindRecord::Token)
@@ -9449,17 +9487,6 @@ impl<'k> PinnedFanOut<'k> {
             },
             None => Self::new(key, class),
         }
-    }
-
-    /// Turn a planned fan whose plan does not answer it into a peer's message's that walks the
-    /// rows from where it stands, its key's facts read now.
-    fn walk_unplanned(&mut self) {
-        let facts = KeyFacts::of(self.key);
-        self.reach = FanReach::Samples {
-            remote: true,
-            facts,
-        };
-        self.reaches_none |= past_matcher_depth(self.key, facts);
     }
 
     /// This walk, of a message or a token that came over the face of `face`: a row whose links
@@ -9930,7 +9957,7 @@ pub mod own_key;
 mod plans;
 
 pub use plans::PLAN_ROWS;
-pub use plans::{PlanFace, Planned, PlannedRows};
+pub use plans::{Planned, PlannedRows, PlansExhausted};
 pub mod told;
 
 #[cfg(test)]

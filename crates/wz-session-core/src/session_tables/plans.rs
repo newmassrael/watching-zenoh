@@ -8,21 +8,21 @@
 //! (RFC 3746, the ForCES framework): no message pays for a match, and none pays more for its
 //! traffic's shape (`docs/design/one-message-paths.md`, Receive).
 //!
-//! A plan is compiled where a message reads it at an epoch of the subscribers' rows and the key
-//! gate other than the one it was compiled at ([`crate::pubsub::LocalSubscribers::epoch`]): a
-//! move of the rows walks no plan, and the walk a message would make is made once for every
-//! message after it until the rows move again. Its fields are this module's.
+//! A plan holds the rows whose patterns meet its key, which is all a key decides: what a row decides
+//! alone (whom it hears from, through which faces) is read off each row a plan names, so one plan
+//! answers a message from any face. It is compiled when its key is bound, and kept as the rows
+//! move by the declaration that moves them ([`PlanTable::entity_written`],
+//! [`PlanTable::entity_gone`]): no message compiles a plan, and none matches a row.
 
 use core::num::NonZeroU8;
 
 use super::Presence;
-use crate::bounded::{Described, SeqPlace, Storage};
+use crate::bounded::{Described, KeyBacking, SeqPlace, Storage};
 use crate::caps;
 use crate::key_gate::{ClassId, KeyGate};
 use crate::keyexpr_match::KeyFacts;
-use crate::link_restriction::FaceLink;
 use crate::match_set::PlaceSet;
-use crate::pubsub::{past_matcher_depth, peer_admission, row_reaches, HeardFrom, RowRef};
+use crate::pubsub::{key_reaches, past_matcher_depth, peer_admission, RowRef};
 use crate::slot_map::{SlotMap, SlotsLend};
 
 /// The build's bound of the plans: one for each key the peers of a session may hold declared to
@@ -30,21 +30,25 @@ use crate::slot_map::{SlotMap, SlotsLend};
 pub const PLAN_ROWS: usize = caps::SESSION_MAX_PEER_KEYEXPR_ALIASES;
 
 /// The plans' table.
-type Plans<P> = SlotMap<super::kind::Plan, PlanRow, PLAN_ROWS, P>;
+type Plans<P> = SlotMap<super::kind::Plan, PlanRow<<P as Storage>::Key>, PLAN_ROWS, P>;
 
 /// The plans' table where the policy keeps one ([`Storage::PlanPresence`]).
 type PlansKept<P> = <<P as Storage>::PlanPresence as Presence>::Table<Plans<P>>;
 
 /// What the tables' set lends the plans' table.
-pub(super) type PlansLend<P> = SlotsLend<PlanRow, PLAN_ROWS, P>;
+pub(super) type PlansLend<P> = SlotsLend<PlanRow<<P as Storage>::Key>, PLAN_ROWS, P>;
+
+/// A key the plans' table has no row for: the declaration that would have bound it is refused, as
+/// a declaration past its table's bound is, so no message is ever left without a plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlansExhausted;
 
 /// The plan of each key a peer declared, and the keys left with none.
 pub(super) struct PlanTable<P: Storage> {
     /// The plans: none on a policy that keeps no plan, whose peers' messages walk the rows.
     plans: PlansKept<P>,
-    /// The keys a peer declared that were left with no plan for want of a row, over the table's
-    /// life: a message on each walks the rows.
-    unplanned: u32,
+    /// The keys a peer declared that were refused for want of a plan's row, over the table's life.
+    refused: u32,
 }
 
 impl<P: Storage> PlanTable<P> {
@@ -52,28 +56,29 @@ impl<P: Storage> PlanTable<P> {
     pub(super) fn new() -> Self {
         Self {
             plans: <P::PlanPresence as Presence>::empty(),
-            unplanned: 0,
+            refused: 0,
         }
     }
 
-    /// Plan the keys the peer of the face at `owner` declares, one at a time, the rows standing
-    /// at `epoch`: the plan's handle, compiled by the first message read through it. `None`, and
-    /// nothing planned, on a policy that keeps no plan, and where the table has no row for it,
-    /// which is counted.
-    pub(super) fn bind(
+    /// Plan `key`, which the peer of the face at `owner` declared, against the rows `rows` gives:
+    /// the plan's handle. `Ok(None)`, and nothing planned, on a policy that keeps no plan;
+    /// [`PlansExhausted`], counted, where the table has no row for it.
+    pub(super) fn bind<'r>(
         &mut self,
         lend: PlansLend<P>,
         owner: u32,
-        epoch: u64,
-    ) -> Option<super::PlanHandle> {
-        let plans = <P::PlanPresence as Presence>::get_mut(&mut self.plans)?;
-        let planned = plans
-            .vacant_in(lend)
-            .map(|vacant| vacant.insert(PlanRow::bound(owner, epoch)).0);
-        if planned.is_none() {
-            self.unplanned = self.unplanned.saturating_add(1);
-        }
-        planned
+        key: P::Key,
+        rows: impl Iterator<Item = (usize, RowRef<'r>)>,
+    ) -> Result<Option<super::PlanHandle>, PlansExhausted> {
+        let Some(plans) = <P::PlanPresence as Presence>::get_mut(&mut self.plans) else {
+            return Ok(None);
+        };
+        let Some(vacant) = plans.vacant_in(lend) else {
+            self.refused = self.refused.saturating_add(1);
+            return Err(PlansExhausted);
+        };
+        let rows = compiled(key.as_str(), rows);
+        Ok(Some(vacant.insert(PlanRow::bound(owner, key, rows)).0))
     }
 
     /// Let the plan `handle` names go.
@@ -100,26 +105,67 @@ impl<P: Storage> PlanTable<P> {
         }
     }
 
-    /// What the plan `handle` names answers a message on `key` from a face of `class` through
-    /// `link` ([`PlanRow::answer`]), the rows and the gate standing at `at`: compiled first
-    /// against the rows `rows` gives where it was compiled at another epoch, class or link;
-    /// `None` for a plan let go.
+    /// What the plan `handle` names answers a message on its key from a face of `class`, the key
+    /// gate being `gate` ([`PlanRow::answer`]); `None` for a plan let go.
     #[inline]
-    pub(super) fn answer<'r, I>(
+    pub(super) fn answer(
         &mut self,
         lend: PlansLend<P>,
         handle: super::PlanHandle,
-        key: &str,
-        face: (Option<ClassId>, FaceLink),
-        at: (u64, KeyGate<'_>),
-        rows: impl FnOnce() -> I,
-    ) -> Option<Planned<'_>>
-    where
-        I: Iterator<Item = (usize, RowRef<'r>)>,
-    {
+        class: Option<ClassId>,
+        gate: KeyGate<'_>,
+    ) -> Option<Planned<'_>> {
         <P::PlanPresence as Presence>::get_mut(&mut self.plans)?
             .get_mut_in(lend, handle)
-            .map(|plan| plan.answer(key, face, at, rows))
+            .map(|plan| plan.answer(class, gate))
+    }
+
+    /// Hold every plan to the row written at `place` of the one table of entities: `sample`, the
+    /// row as a message's match reads it, where it is one a sample is handed, `None` for a row
+    /// of another kind. A plan whose key the row's pattern meets names the place, and every other
+    /// plan does not, whatever the row at the place was before.
+    pub(super) fn entity_written(
+        &mut self,
+        lend: PlansLend<P>,
+        place: usize,
+        sample: Option<RowRef<'_>>,
+    ) {
+        self.each_plan(lend, |plan| {
+            let key = plan.key.as_str();
+            let facts = KeyFacts::of(key);
+            let reaches = sample
+                .as_ref()
+                .is_some_and(|row| !past_matcher_depth(key, facts) && key_reaches(row, key, facts));
+            if reaches {
+                plan.rows.insert(place);
+            } else {
+                plan.rows.remove(place);
+            }
+        });
+    }
+
+    /// Take the place `place` of the one table of entities out of every plan: its row went.
+    pub(super) fn entity_gone(&mut self, lend: PlansLend<P>, place: usize) {
+        self.each_plan(lend, |plan| plan.rows.remove(place));
+    }
+
+    /// Forget what every plan read of the key gate: the gate was replaced.
+    pub(super) fn gate_replaced(&mut self, lend: PlansLend<P>) {
+        self.each_plan(lend, |plan| plan.gate = GateAnswer::Unasked);
+    }
+
+    /// `change` each plan the table holds.
+    fn each_plan(&mut self, lend: PlansLend<P>, mut change: impl FnMut(&mut PlanRow<P::Key>)) {
+        let Some(plans) = <P::PlanPresence as Presence>::get_mut(&mut self.plans) else {
+            return;
+        };
+        let mut plans = plans.lend(lend);
+        let mut cursor = 0;
+        while let Some(handle) = plans.next_from(&mut cursor).map(|(handle, _)| handle) {
+            if let Some(plan) = plans.get_mut(handle) {
+                change(plan);
+            }
+        }
     }
 
     /// Whether the plan `handle` names stands.
@@ -134,9 +180,9 @@ impl<P: Storage> PlanTable<P> {
         <P::PlanPresence as Presence>::get(&self.plans).map_or(0, SlotMap::len)
     }
 
-    /// The keys a peer declared that were left with no plan for want of a row.
-    pub(super) const fn unplanned(&self) -> u32 {
-        self.unplanned
+    /// The keys a peer declared that were refused for want of a plan's row.
+    pub(super) const fn refused(&self) -> u32 {
+        self.refused
     }
 
     /// Hold at most `rows` plans from here on, under the build's bound.
@@ -177,134 +223,101 @@ impl PlanTable<crate::bounded::OnUse> {
 /// whatever place the row took.
 pub type PlannedRows = PlaceSet<{ super::SUBSCRIBER_ROWS.div_ceil(64) }>;
 
-/// The face a plan is compiled for: the place of the face whose peer declared the key in the
-/// session's table of faces, which the plan goes with ([`super::SessionTables::forget_face_plans`]),
-/// the class the key gate asks the key for, and the link the subscribers' rows admit a message
-/// through.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PlanFace {
-    /// The face's place in the session's table of faces.
-    pub owner: u32,
-    /// The declared peer the face's peer is, `None` for one the image does not declare.
-    pub class: Option<ClassId>,
-    /// The link the face came in on.
-    pub link: FaceLink,
-}
-
-/// What a plan answers a message on its key from the face it was asked for.
+/// What a plan answers a message on its key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Planned<'a> {
     /// Hand it to the subscribers' rows at these places of the one table of entities, in their
-    /// order: the key gate admitted the key.
+    /// order, each that hears the message's face: the key gate admitted the key.
     Reaches(&'a PlannedRows),
     /// The key gate refused the key: count the refusal in this counter
     /// ([`KeyGate::count_refusal`]), and reach no row.
     Refused(NonZeroU8),
-    /// The key reaches a row past the places a plan holds, which only a table that grows past
-    /// the build's bound places one at: the message walks the rows.
-    Unplanned,
 }
 
-/// A plan's answer, as it keeps it.
+/// What a plan read of the key gate for its key: nothing yet, or the gate's answer to a face of
+/// one class, its refusal's counter where it refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Answer {
-    Reaches(PlannedRows),
-    Refused(NonZeroU8),
-    Unplanned,
+enum GateAnswer {
+    Unasked,
+    Asked {
+        class: Option<ClassId>,
+        refused: Option<NonZeroU8>,
+    },
 }
 
-/// A row of the plans' table: the face whose peer declared a key, the epoch of the subscribers'
-/// rows and of the key gate the plan was compiled at, and what a message on the key reaches.
+/// A row of the plans' table: the face whose peer declared a key, the key, the rows whose
+/// patterns meet it, and what the key gate answered for it.
 ///
-/// A plan is compiled where a message reads it and finds it compiled at another epoch or for
-/// another class or link, and is read as it stands until either moves: no move of the rows or of
-/// the gate walks the plans, and a message on a key whose rows did not move matches no row. The
-/// key is the message's own, which names the plan's alias by its id alone, so the plan keeps none.
+/// The rows are compiled when the key is bound and kept by every declaration and undeclaration of
+/// a row after it; the gate is asked at the first message from a face of a class it was not asked
+/// for, and again after it is replaced. No message on the key matches a row.
 #[derive(Debug)]
-pub struct PlanRow {
-    face: PlanFace,
-    compiled_at: u64,
-    answer: Answer,
+pub struct PlanRow<K> {
+    owner: u32,
+    key: K,
+    rows: PlannedRows,
+    gate: GateAnswer,
 }
 
-impl PlanRow {
-    /// The plan of a key the peer of the face at `owner` declared, compiled at no epoch, so the
-    /// first message on it compiles it: `epoch` is the epoch the rows stand at as it is bound.
-    const fn bound(owner: u32, epoch: u64) -> Self {
+impl<K: KeyBacking> PlanRow<K> {
+    /// The plan of `key`, which the peer of the face at `owner` declared, reaching `rows`.
+    const fn bound(owner: u32, key: K, rows: PlannedRows) -> Self {
         Self {
-            face: PlanFace {
-                owner,
-                class: None,
-                link: FaceLink::UNNAMED,
-            },
-            compiled_at: epoch.wrapping_sub(1),
-            answer: Answer::Unplanned,
+            owner,
+            key,
+            rows,
+            gate: GateAnswer::Unasked,
         }
     }
 
-    /// What the plan answers a message on `key` from a face of `class` through `link`, the
-    /// rows standing at `epoch` and the key gate being `gate`: compiled first against them and
-    /// the subscribers' rows `rows` gives, where it was compiled at another epoch or for another
-    /// class or link.
-    fn answer<'r, I>(
-        &mut self,
-        key: &str,
-        (class, link): (Option<ClassId>, FaceLink),
-        (epoch, gate): (u64, KeyGate<'_>),
-        rows: impl FnOnce() -> I,
-    ) -> Planned<'_>
-    where
-        I: Iterator<Item = (usize, RowRef<'r>)>,
-    {
-        if self.compiled_at != epoch || self.face.class != class || self.face.link != link {
-            self.face.class = class;
-            self.face.link = link;
-            self.compiled_at = epoch;
-            self.answer = compiled(key, class, link, gate, rows());
-        }
-        match &self.answer {
-            Answer::Reaches(set) => Planned::Reaches(set),
-            Answer::Refused(counter) => Planned::Refused(*counter),
-            Answer::Unplanned => Planned::Unplanned,
+    /// What the plan answers a message on its key from a face of `class`, the key gate being
+    /// `gate`: asked first, a copy of it so that no refusal is counted for a message no one sent,
+    /// where it was asked for another class or not since it was replaced.
+    fn answer(&mut self, class: Option<ClassId>, gate: KeyGate<'_>) -> Planned<'_> {
+        let refused = match self.gate {
+            GateAnswer::Asked {
+                class: asked,
+                refused,
+            } if asked == class => refused,
+            _ => {
+                let mut asked = gate;
+                let refused = peer_admission(&mut asked, self.key.as_str(), class)
+                    .err()
+                    .map(|refusal| refusal.counter());
+                self.gate = GateAnswer::Asked { class, refused };
+                refused
+            }
+        };
+        match refused {
+            Some(counter) => Planned::Refused(counter),
+            None => Planned::Reaches(&self.rows),
         }
     }
 
     /// Whether the plan is of a key the peer of the face at `owner` declared.
     const fn owned_by(&self, owner: u32) -> bool {
-        self.face.owner == owner
+        self.owner == owner
     }
 }
 
-/// What a message on `key` from a face of `class` through `link` reaches: the key gate asked of
-/// the key, a copy of it so that no refusal is counted for a message no one sent, then every row
-/// matched by the rule every walk of the subscribers keeps ([`row_reaches`]). Out of line: one
-/// body for every reader of a plan.
+/// The rows of `rows` whose patterns meet `key` ([`key_reaches`]), none for a key deeper than
+/// the matcher's bound. Out of line: one body for every binding of a plan.
 #[inline(never)]
-fn compiled<'r>(
-    key: &str,
-    class: Option<ClassId>,
-    link: FaceLink,
-    gate: KeyGate<'_>,
-    rows: impl Iterator<Item = (usize, RowRef<'r>)>,
-) -> Answer {
+fn compiled<'r>(key: &str, rows: impl Iterator<Item = (usize, RowRef<'r>)>) -> PlannedRows {
     #[cfg(test)]
     COMPILES.with(|count| count.set(count.get() + 1));
-    let mut asked = gate;
     let facts = KeyFacts::of(key);
-    match peer_admission(&mut asked, key, class) {
-        Err(refusal) => Answer::Refused(refusal.counter()),
-        // A key deeper than the matcher's bound reaches no row.
-        Ok(_) if past_matcher_depth(key, facts) => Answer::Reaches(PlannedRows::EMPTY),
-        Ok(_) => {
-            let mut set = PlannedRows::EMPTY;
-            for (place, row) in rows {
-                if row_reaches(&row, key, facts, HeardFrom::Peer(link)) && !set.insert(place) {
-                    return Answer::Unplanned;
-                }
-            }
-            Answer::Reaches(set)
+    let mut set = PlannedRows::EMPTY;
+    if past_matcher_depth(key, facts) {
+        return set;
+    }
+    for (place, row) in rows {
+        if key_reaches(&row, key, facts) {
+            let held = set.insert(place);
+            debug_assert!(held, "a plan has a bit for every place of the table");
         }
     }
+    set
 }
 
 // How many plans were compiled on this thread: a test reads the difference.
@@ -318,17 +331,21 @@ mod tests {
     use super::*;
     use core::mem::{align_of, size_of};
 
-    /// A plan is its face, the epoch it was compiled at and its answer, and nothing beside: the
-    /// sum of the parts, rounded up to the row's alignment. Turned red by a field added to a plan,
+    /// A plan is its owner, its key, its rows and the gate's answer, and nothing beside: the sum
+    /// of the parts, rounded up to the row's alignment. Turned red by a field added to a plan,
     /// which every row of the plans' table would carry.
     #[test]
-    fn a_plan_row_is_its_face_epoch_and_answer() {
-        let parts = size_of::<PlanFace>() + size_of::<u64>() + size_of::<Answer>();
-        let align = align_of::<PlanRow>();
+    fn a_plan_row_is_its_owner_key_rows_and_gate() {
+        type Key = <crate::bounded::Static as Storage>::Key;
+        let parts = size_of::<u32>()
+            + size_of::<Key>()
+            + size_of::<PlannedRows>()
+            + size_of::<GateAnswer>();
+        let align = align_of::<PlanRow<Key>>();
         assert!(
-            size_of::<PlanRow>() <= parts.div_ceil(align) * align,
+            size_of::<PlanRow<Key>>() <= parts.div_ceil(align) * align,
             "a plan is {} bytes, its parts {parts}",
-            size_of::<PlanRow>()
+            size_of::<PlanRow<Key>>()
         );
         assert_eq!(
             size_of::<PlannedRows>(),

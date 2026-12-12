@@ -1041,11 +1041,8 @@ fn delivered_planned(tables: &mut Tables, key: &str, plan: Option<PlanHandle>) -
     use crate::pubsub::{LocalSubscribers, PeerDelivery};
     let mut seen = Vec::new();
     let fired = match plan {
-        Some(plan) => {
-            tables.deliver_from_peer_planned(key, None, PEER_FACE.link, plan, |_, row| {
-                seen.push(*row.row())
-            })
-        }
+        Some(plan) => tables
+            .deliver_from_peer_planned(key, None, PEER_LINK, plan, |_, row| seen.push(*row.row())),
         None => tables.deliver_from_peer(
             key,
             None,
@@ -1060,13 +1057,10 @@ fn delivered_planned(tables: &mut Tables, key: &str, plan: Option<PlanHandle>) -
     seen
 }
 
-/// The face the peer's messages of these tests come in on: the face at place 0, of no class,
-/// through no named link.
-const PEER_FACE: PlanFace = PlanFace {
-    owner: 0,
-    class: None,
-    link: crate::link_restriction::FaceLink::UNNAMED,
-};
+/// The face the peer's messages of these tests come in on: the face at place 0 of the faces.
+const PEER_OWNER: u32 = 0;
+/// The link of that face: none named.
+const PEER_LINK: crate::link_restriction::FaceLink = crate::link_restriction::FaceLink::UNNAMED;
 
 /// Whether the tables of these tests keep plans: every policy but the static one, whose peers'
 /// messages walk the rows.
@@ -1089,7 +1083,9 @@ fn a_planned_key_reaches_its_rows_with_no_message_matched() {
     subscribe(&mut tables, "a/b", Locality::Any, 1);
     subscribe(&mut tables, "a/b", Locality::SessionLocal, 2);
     subscribe(&mut tables, "c", Locality::Any, 3);
-    let plan = tables.bind_plan(PEER_FACE.owner);
+    let plan = tables
+        .bind_plan(PEER_OWNER, "a/b")
+        .expect("the plans' table has room");
     assert_eq!(plan.is_some(), BUILT_PLANS);
     let before = scans();
     for n in 0..3 {
@@ -1109,14 +1105,16 @@ fn a_planned_key_reaches_its_rows_with_no_message_matched() {
 }
 
 /// A row written after a key was planned is in its plan from the next message on, and a row
-/// undeclared is out of it. Turned red by a door that leaves a plan standing on the rows before a
-/// write (`PlanRow::answer` reading a plan at the epoch it was compiled at).
+/// undeclared is out of it. Turned red by a write or an undeclaration that leaves the plans as
+/// they stood (`PlanTable::entity_written`, `PlanTable::entity_gone`).
 #[cfg(not(feature = "key-set-closed"))]
 #[test]
 fn a_subscriber_declared_after_a_key_was_planned_hears_the_next_message() {
     let mut tables = of_build::<Calls>();
     let first = subscribe(&mut tables, "a/b", Locality::Any, 1);
-    let plan = tables.bind_plan(PEER_FACE.owner);
+    let plan = tables
+        .bind_plan(PEER_OWNER, "a/b")
+        .expect("the plans' table has room");
     assert_eq!(delivered_planned(&mut tables, "a/b", plan), std::vec![1]);
     subscribe(&mut tables, "a/b", Locality::Remote, 4);
     subscribe(&mut tables, "a/c", Locality::Remote, 5);
@@ -1132,7 +1130,9 @@ fn a_subscriber_declared_after_a_key_was_planned_hears_the_next_message() {
 fn a_key_planned_to_reach_no_one_reaches_the_subscriber_declared_on_it() {
     let mut tables = of_build::<Calls>();
     subscribe(&mut tables, "c", Locality::Any, 3);
-    let plan = tables.bind_plan(PEER_FACE.owner);
+    let plan = tables
+        .bind_plan(PEER_OWNER, "a/*")
+        .expect("the plans' table has room");
     let before = scans();
     assert!(delivered_planned(&mut tables, "a/*", plan).is_empty());
     subscribe(&mut tables, "a/b", Locality::Any, 5);
@@ -1146,28 +1146,37 @@ fn a_key_planned_to_reach_no_one_reaches_the_subscriber_declared_on_it() {
     }
 }
 
-/// A key a peer declares while the plans' table is full gets no plan and is counted, and a
-/// message on it reaches its rows by the walk; a plan let go frees its row for the next key.
-/// Where the tables keep no plan nothing is counted: every key walks. Turned red by a key left
-/// unplanned and not counted (`PlanTable::bind`), or a full table that hands out a plan.
+/// A key a peer declares while the plans' table is full is refused and counted, and no plan is
+/// handed out; a plan let go frees its row for the next key. Where the tables keep no plan
+/// nothing is refused or counted. Turned red by a full table that hands out a plan or answers as
+/// one that keeps none (`PlanTable::bind`), or a refusal not counted.
 #[cfg(not(feature = "key-set-closed"))]
 #[test]
-fn a_key_past_the_plans_rows_is_counted_and_reaches_its_rows_by_the_walk() {
+fn a_key_past_the_plans_rows_is_refused_and_counted() {
     let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows { plans: 1, ..rows() });
     subscribe(&mut tables, "a/b", Locality::Any, 1);
     subscribe(&mut tables, "c", Locality::Any, 3);
-    let first = tables.bind_plan(PEER_FACE.owner);
+    let first = tables
+        .bind_plan(PEER_OWNER, "a/b")
+        .expect("the plans' table has room");
     assert_eq!(first.is_some(), BUILT_PLANS);
-    let full = tables.bind_plan(PEER_FACE.owner);
-    assert_eq!(full, None, "the plans' table has one row");
-    assert_eq!(tables.unplanned_keys(), u32::from(BUILT_PLANS));
-    assert_eq!(delivered_planned(&mut tables, "c", full), std::vec![3]);
+    let full = tables.bind_plan(PEER_OWNER, "c");
+    if !BUILT_PLANS {
+        assert_eq!(full, Ok(None), "tables that keep no plan refuse no key");
+        assert_eq!(tables.unplanned_keys(), 0);
+        return;
+    }
+    assert_eq!(full, Err(PlansExhausted), "the plans' table has one row");
+    assert_eq!(tables.unplanned_keys(), 1);
+    assert_eq!(tables.plan_count(), 1);
     if let Some(first) = first {
         tables.unbind_plan(first);
         assert_eq!(tables.plan_count(), 0);
-        let again = tables.bind_plan(PEER_FACE.owner);
-        assert!(again.is_some(), "the row let go is the next key's");
+        let again = tables
+            .bind_plan(PEER_OWNER, "c")
+            .expect("the row let go is the next key's");
+        assert!(again.is_some());
         assert_eq!(delivered_planned(&mut tables, "c", again), std::vec![3]);
         assert_eq!(
             tables.unplanned_keys(),
@@ -1184,13 +1193,9 @@ fn a_key_past_the_plans_rows_is_counted_and_reaches_its_rows_by_the_walk() {
 fn a_face_gone_lets_go_its_own_plans_alone() {
     let mut tables = of_build::<Calls>();
     subscribe(&mut tables, "a/b", Locality::Any, 1);
-    let other = PlanFace {
-        owner: 1,
-        ..PEER_FACE
-    };
-    let (Some(mine), Some(theirs)) = (
-        tables.bind_plan(PEER_FACE.owner),
-        tables.bind_plan(other.owner),
+    let (Ok(Some(mine)), Ok(Some(theirs))) = (
+        tables.bind_plan(PEER_OWNER, "a/b"),
+        tables.bind_plan(PEER_OWNER + 1, "a/b"),
     ) else {
         assert_eq!(
             tables.plan_count(),
@@ -1202,7 +1207,7 @@ fn a_face_gone_lets_go_its_own_plans_alone() {
     assert_eq!(tables.plan_count(), 2);
     tables.forget_face_plans(0);
     assert_eq!(tables.plan_count(), 1);
-    assert_eq!(tables.plan(mine, "a/b", None, PEER_FACE.link), None);
+    assert_eq!(tables.plan(mine, None), None);
     assert!(tables.plan_holds(theirs));
     assert_eq!(
         delivered_planned(&mut tables, "a/b", Some(theirs)),
@@ -1210,14 +1215,14 @@ fn a_face_gone_lets_go_its_own_plans_alone() {
     );
 }
 
-/// A plan read through another link than the one it was compiled for is compiled for that link,
-/// and read through the first again is compiled for it again: each read names the rows the link
-/// it came through admits. The CONTROL is the first read, through the link of the limited row's
-/// own set, which names both rows. Turned red by a plan read for a link it was not compiled for
-/// (`PlanRow::answer`), which names the rows of the link before.
+/// A plan names every row whose pattern meets its key, whatever links the row is limited to, and a
+/// message read through it is handed to the rows its face's link admits alone. The CONTROL is the
+/// message through the link of the limited row's own set, which reaches both. Turned red by a plan
+/// that names the rows of one link (`compiled`), or a planned delivery that hands a row a face its
+/// links do not admit (`SessionTables::pin_planned`).
 #[cfg(all(feature = "link-sets", not(feature = "key-set-closed")))]
 #[test]
-fn a_plan_read_through_another_link_is_compiled_for_that_link() {
+fn a_plan_names_every_link_and_a_message_reaches_the_rows_its_face_hears() {
     let mut tables = latched_tables();
     let limited = tables
         .declare_entity_on(
@@ -1231,12 +1236,9 @@ fn a_plan_read_through_another_link_is_compiled_for_that_link() {
         .declare_subscriber("a/b", Locality::Any, KeyForm::default(), latched(2))
         .unwrap();
     let plan = tables
-        .bind_plan(PEER_FACE.owner)
+        .bind_plan(PEER_OWNER, "a/b")
+        .expect("the plans' table has room")
         .expect("the region keeps plans");
-    let places = |tables: &mut LatchedTables, link| match tables.plan(plan, "a/b", None, link) {
-        Some(Planned::Reaches(rows)) => rows.places().collect::<Vec<_>>(),
-        other => panic!("a plan of an admitted key reaches rows, not {other:?}"),
-    };
     let one = limited
         .row
         .handle::<kind::Subscriber>()
@@ -1245,27 +1247,34 @@ fn a_plan_read_through_another_link_is_compiled_for_that_link() {
     let two = anywhere.handle.place();
     let mut both = std::vec![one, two];
     both.sort_unstable();
-    assert_eq!(places(&mut tables, face_of(2)), both, "CONTROL");
-    assert_eq!(places(&mut tables, face_of(1)), std::vec![two]);
-    assert_eq!(
-        places(&mut tables, face_of(2)),
-        both,
-        "read through the first link again"
-    );
+    match tables.plan(plan, None) {
+        Some(Planned::Reaches(rows)) => {
+            assert_eq!(rows.places().collect::<Vec<_>>(), both, "every link");
+        }
+        other => panic!("a plan of an admitted key reaches rows, not {other:?}"),
+    }
+    let through = |tables: &mut LatchedTables, link| {
+        let mut fan = PinnedFanOut::of_peer("a/b", None, Some(plan)).through(link);
+        pinned_in_turn(tables, &mut fan)
+    };
+    assert_eq!(through(&mut tables, face_of(2)), std::vec![1, 2], "CONTROL");
+    assert_eq!(through(&mut tables, face_of(1)), std::vec![2]);
 }
 
-/// A plan is compiled by the first message read through it after the subscribers' rows or the key
-/// gate moved, once, and by no move: rows written and undeclared walk no plan, and the messages
-/// after the first are answered as it was compiled. Turned red by a move that compiles the plans
-/// (`write_listener`, `undeclare_listener`, `set_key_gate`), or a plan compiled at every read
-/// (`PlanRow::answer` keeping no epoch).
+/// A plan is compiled once, when its key is bound, and by nothing after: rows written and
+/// undeclared, a gate replaced and every message read through it leave it to the doors that keep
+/// it, and each message reaches the rows a walk would. Turned red by a message, a move of the rows
+/// or a gate that compiles a plan (`PlanTable::answer`, `write_listener`, `set_key_gate`).
 #[cfg(not(feature = "key-set-closed"))]
 #[test]
-fn a_plan_is_compiled_by_the_first_message_after_a_move_and_by_no_move() {
+fn a_plan_is_compiled_when_its_key_is_bound_and_never_again() {
     let compiles = || crate::session_tables::plans::COMPILES.with(core::cell::Cell::get);
     let mut tables = of_build::<Calls>();
     subscribe(&mut tables, "a/b", Locality::Any, 1);
-    let plan = tables.bind_plan(PEER_FACE.owner);
+    let start = compiles();
+    let plan = tables
+        .bind_plan(PEER_OWNER, "a/b")
+        .expect("the plans' table has room");
     assert_eq!(
         plan.is_some(),
         BUILT_PLANS,
@@ -1274,7 +1283,7 @@ fn a_plan_is_compiled_by_the_first_message_after_a_move_and_by_no_move() {
     if plan.is_none() {
         return;
     }
-    let start = compiles();
+    assert_eq!(compiles() - start, 1, "compiled as its key is bound");
     for n in 0..3 {
         assert_eq!(
             delivered_planned(&mut tables, "a/b", plan),
@@ -1282,23 +1291,22 @@ fn a_plan_is_compiled_by_the_first_message_after_a_move_and_by_no_move() {
             "message {n}"
         );
     }
-    assert_eq!(compiles() - start, 1, "compiled by the first message alone");
     let second = subscribe(&mut tables, "a/b", Locality::Any, 2);
+    assert_eq!(delivered_planned(&mut tables, "a/b", plan), std::vec![1, 2]);
     subscribe(&mut tables, "c", Locality::Any, 3);
     assert!(tables.undeclare_subscriber(second.handle).is_some());
     tables.set_key_gate(KeyGate::open());
-    assert_eq!(compiles() - start, 1, "no move compiles a plan");
     for n in 0..2 {
         assert_eq!(
             delivered_planned(&mut tables, "a/b", plan),
             std::vec![1],
-            "message {n}"
+            "message {n} after the moves"
         );
     }
     assert_eq!(
         compiles() - start,
-        2,
-        "the first message after the moves compiles it again"
+        1,
+        "nothing after the binding compiles it"
     );
 }
 
@@ -1341,7 +1349,7 @@ fn latched_planned(tables: &mut LatchedTables, key: &str, plan: PlanHandle) -> V
         tables,
         key,
         None,
-        PEER_FACE.link,
+        PEER_LINK,
         plan,
         |_, row| {
             if let Some(call) = begun_in_place(&row) {
@@ -1360,7 +1368,7 @@ fn latched_planned(tables: &mut LatchedTables, key: &str, plan: PlanHandle) -> V
 }
 
 /// A row undeclared while a call of it runs keeps its slot until that call ends, so a row
-/// declared meanwhile takes another; a plan compiled before a declaration reaches the row
+/// declared meanwhile takes another; a plan bound before a declaration reaches the row
 /// declared on its key from the next message on, and a row declared on another key in a slot let
 /// go of hears nothing on this one. Turned red by a plan that keeps the place of a row gone, a
 /// declaration the plan is not told, or a slot let go of while its call runs.
@@ -1372,7 +1380,8 @@ fn a_slot_is_taken_again_only_after_its_last_call_and_a_plan_never_names_it() {
         .declare_subscriber("k", Locality::Any, KeyForm::default(), latched(1))
         .unwrap();
     let plan = tables
-        .bind_plan(PEER_FACE.owner)
+        .bind_plan(PEER_OWNER, "k")
+        .expect("the plans' table has room")
         .expect("the region keeps plans");
     assert_eq!(latched_planned(&mut tables, "k", plan), std::vec![1]);
     // A call of the first row begun from the plan, still running.
@@ -1381,7 +1390,7 @@ fn a_slot_is_taken_again_only_after_its_last_call_and_a_plan_never_names_it() {
         &mut tables,
         "k",
         None,
-        PEER_FACE.link,
+        PEER_LINK,
         plan,
         |_, row| running.extend(begun_in_place(&row)),
     );
@@ -1470,7 +1479,8 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
             .unwrap()
             .handle;
         let plan = tables
-            .bind_plan(PEER_FACE.owner)
+            .bind_plan(PEER_OWNER, "k")
+            .expect("the plans' table has room")
             .expect("the region keeps plans");
         let shared = Arc::new(Mutex::new(Shared {
             tables,
@@ -1494,7 +1504,7 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
                         &mut held.tables,
                         "k",
                         None,
-                        PEER_FACE.link,
+                        PEER_LINK,
                         plan,
                         |_, row| calls.extend(begun_in_place(&row)),
                     );
@@ -9448,14 +9458,14 @@ fn pinned_in_turn(tables: &mut LatchedTables, fan: &mut PinnedFanOut<'_>) -> Vec
     seen
 }
 
-/// A peer's message on a planned key pins the rows its plan names, one pin at a time, the plan
-/// read again at each: the rows a walk of the same message pins, in the same order. A plan let go
-/// leaves the fan to walk the rows. The CONTROL is the walk of the message with no plan. Turned
-/// red by a pin that does not go on from the row it stopped at (`SessionTables::pin`),
-/// or a planned fan whose plan went that reaches no row (`PinnedFanOut::walk_unplanned`).
+/// A peer's message on a planned key pins the rows its plan names that hear a peer, one pin at a
+/// time: the rows a walk of the same message pins, in the same order. A plan let go reaches no
+/// row: its key went with it. The CONTROL is the walk of the message with no plan. Turned red by
+/// a pin that does not go on from the row it stopped at, a row named that hears no peer taken
+/// (`SessionTables::pin_planned`), or a plan gone read as one that stands.
 #[cfg(not(feature = "key-set-closed"))]
 #[test]
-fn a_planned_fan_pins_the_rows_its_plan_names_and_walks_once_it_went() {
+fn a_planned_fan_pins_the_rows_its_plan_names_and_none_once_it_went() {
     let mut tables = latched_tables();
     for (n, key, origin) in [
         (1, "a/b", Locality::Any),
@@ -9473,14 +9483,18 @@ fn a_planned_fan_pins_the_rows_its_plan_names_and_walks_once_it_went() {
         "CONTROL: the walk"
     );
     let plan = tables
-        .bind_plan(PEER_FACE.owner)
+        .bind_plan(PEER_OWNER, "a/b")
+        .expect("the plans' table has room")
         .expect("the region keeps plans");
     let planned = |tables: &mut LatchedTables| {
         pinned_in_turn(tables, &mut PinnedFanOut::of_peer("a/b", None, Some(plan)))
     };
     assert_eq!(planned(&mut tables), std::vec![1, 4]);
     tables.unbind_plan(plan);
-    assert_eq!(planned(&mut tables), std::vec![1, 4], "a plan gone walks");
+    assert!(
+        planned(&mut tables).is_empty(),
+        "a plan gone reaches no row"
+    );
 }
 
 /// The walk that pins one row at a time reaches the rows a peer's fan-out reaches, in its order: a
@@ -10051,16 +10065,17 @@ fn a_closed_key_set_drops_from_the_fan_out_what_the_peers_row_does_not_allow() {
 }
 
 /// A key the closed set refuses is planned refused: each message on it delivers nothing and is
-/// counted, the key not asked of the gate again, until the gate is replaced, which compiles the
-/// plan again so the key reaches the row it names. Turned red by a plan not compiled again at a
-/// new gate, or a planned refusal not counted.
+/// counted, the key not asked of the gate again, until the gate is replaced, which the plan asks
+/// again so the key reaches the row it names. Turned red by a plan that keeps the answer of a gate
+/// replaced (`PlanTable::gate_replaced`), or a planned refusal not counted.
 #[cfg(feature = "key-set-closed")]
 #[test]
 fn a_key_planned_refused_stays_refused_and_counted_until_the_gate_changes() {
     use crate::key_catalogue::tests::TABLE;
     let mut tables = gated_tables(KeyGate::closed(&TABLE));
     let plan = tables
-        .bind_plan(PEER_FACE.owner)
+        .bind_plan(PEER_OWNER, "a/c")
+        .expect("the plans' table has room")
         .expect("the region keeps plans");
     assert!(
         tables.plan_holds(plan),
@@ -10069,7 +10084,7 @@ fn a_key_planned_refused_stays_refused_and_counted_until_the_gate_changes() {
     assert_eq!(
         tables.key_gate_refused().total,
         0,
-        "compiling the plan counts no refusal"
+        "binding the plan counts no refusal"
     );
     for n in 1..=3 {
         assert!(
@@ -10079,19 +10094,13 @@ fn a_key_planned_refused_stays_refused_and_counted_until_the_gate_changes() {
         assert_eq!(tables.key_gate_refused().outside_set, n, "message {n}");
     }
     assert!(
-        matches!(
-            tables.plan(plan, "a/c", None, PEER_FACE.link),
-            Some(Planned::Refused(_))
-        ),
+        matches!(tables.plan(plan, None), Some(Planned::Refused(_))),
         "the refusal is the plan"
     );
     tables.set_key_gate(KeyGate::open());
     assert!(
-        matches!(
-            tables.plan(plan, "a/c", None, PEER_FACE.link),
-            Some(Planned::Reaches(_))
-        ),
-        "a new gate compiles the plan again"
+        matches!(tables.plan(plan, None), Some(Planned::Reaches(_))),
+        "a new gate is asked again"
     );
     assert!(
         latched_planned(&mut tables, "a/c", plan).contains(&3),
@@ -10109,7 +10118,8 @@ fn a_planned_fan_refused_by_its_plan_is_counted_once_a_message() {
     use crate::key_catalogue::tests::TABLE;
     let mut tables = gated_tables(KeyGate::closed(&TABLE));
     let plan = tables
-        .bind_plan(PEER_FACE.owner)
+        .bind_plan(PEER_OWNER, "a/c")
+        .expect("the plans' table has room")
         .expect("the region keeps plans");
     for n in 1..=2 {
         let mut fan = PinnedFanOut::of_peer("a/c", None, Some(plan));
@@ -11897,50 +11907,6 @@ fn a_row_declared_on_a_set_is_reached_through_the_faces_of_its_set_alone() {
         pinned_in_turn(&mut tables, &mut PinnedFanOut::local("a/b")),
         std::vec![1, 2],
         "the session's own message is heard by no face, and reaches both"
-    );
-}
-
-/// A plan compiled for a face names the rows its link admits alone: a row declared on another
-/// set of links is not in it, nor in a plan for a face no slot names, while the row on every link
-/// is in each. The CONTROL is the plan for a face of the row's own set, which names both. Turned
-/// red by a plan compiled with no face (`compiled`, `HeardFrom::Peer`).
-#[cfg(all(feature = "link-sets", not(feature = "key-set-closed")))]
-#[test]
-fn a_plan_names_the_rows_its_faces_link_admits_alone() {
-    let mut tables = latched_tables();
-    let limited = tables
-        .declare_entity_on(
-            "a/b",
-            KeyForm::default(),
-            EntityAsk::subscriber(Locality::Any, latched(1)),
-            only(2),
-        )
-        .unwrap();
-    let anywhere = tables
-        .declare_subscriber("a/b", Locality::Any, KeyForm::default(), latched(2))
-        .unwrap();
-    let places = |tables: &mut LatchedTables, link| {
-        let plan = tables
-            .bind_plan(PEER_FACE.owner)
-            .expect("the region keeps plans");
-        match tables.plan(plan, "a/b", None, link) {
-            Some(Planned::Reaches(rows)) => rows.places().collect::<Vec<_>>(),
-            other => panic!("a plan of an admitted key reaches rows, not {other:?}"),
-        }
-    };
-    let one = limited
-        .row
-        .handle::<kind::Subscriber>()
-        .expect("a subscriber's row")
-        .place();
-    let two = anywhere.handle.place();
-    let mut both = std::vec![one, two];
-    both.sort_unstable();
-    assert_eq!(places(&mut tables, face_of(2)), both, "CONTROL");
-    assert_eq!(places(&mut tables, face_of(1)), std::vec![two]);
-    assert_eq!(
-        places(&mut tables, crate::link_restriction::FaceLink::UNNAMED),
-        std::vec![two]
     );
 }
 

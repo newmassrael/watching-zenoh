@@ -2880,14 +2880,34 @@ pub(crate) fn row_reaches_asked(
     key: &mut AskedKey<'_>,
     heard: HeardFrom,
 ) -> bool {
-    let pass = match heard {
-        HeardFrom::Peer(face) => row.origin.allows_remote() && row.links.admits(face),
-        HeardFrom::Session => row.origin.allows_local(),
-    };
     // R2662 — the subscriber's pattern is the CANDIDATE; the matcher
     // applies the fixed backing's depth bound to it, the same defensive
     // over-depth skip every scan inherits from the one seam.
-    pass && keyexpr_intersects_asked(row.pattern, row.facts, key)
+    row_hears(row.origin, row.links, heard) && keyexpr_intersects_asked(row.pattern, row.facts, key)
+}
+
+/// The part of [`row_reaches`] a row decides alone, whatever the key: its locality admits the
+/// origin, and its links admit the face a peer's message came in on. What a delivery plan, which
+/// holds only what the key decides ([`key_reaches`]), asks of each row it names.
+pub(crate) fn row_hears(
+    origin: crate::locality::Locality,
+    links: RowLinks,
+    heard: HeardFrom,
+) -> bool {
+    match heard {
+        HeardFrom::Peer(face) => origin.allows_remote() && links.admits(face),
+        HeardFrom::Session => origin.allows_local(),
+    }
+}
+
+/// The part of [`row_reaches`] the key decides: the row's pattern meets `keyexpr`, read as
+/// `facts`. What a delivery plan of the key holds for every row.
+pub(crate) fn key_reaches(row: &RowRef<'_>, keyexpr: &str, facts: KeyFacts) -> bool {
+    keyexpr_intersects_asked(
+        row.pattern,
+        row.facts,
+        &mut AskedKey::with_facts(keyexpr, facts),
+    )
 }
 
 /// The one matcher: every subscriber whose locality admits the origin and whose pattern
@@ -4533,8 +4553,16 @@ impl<P: Storage> SubscriberPeer<P> {
                 if let Some(plan) = replaced.and_then(|row| row.plan()) {
                     plans.unbind_plan(plan);
                 }
-                if let Some(row) = aliases.find_mut(id) {
-                    row.plan_by(plans.bind_plan(self.plan_owner));
+                let Some(row) = aliases.find_mut(id) else {
+                    return;
+                };
+                // A key the plans' table has no row for is refused as the alias is: a key bound
+                // is never left without its plan.
+                match plans.bind_plan(self.plan_owner, row.key()) {
+                    Ok(plan) => row.plan_by(plan),
+                    Err(crate::session_tables::PlansExhausted) => {
+                        let _ = aliases.unbind(id);
+                    }
                 }
             }
             AliasChange::Unbind(id) => {
@@ -5607,8 +5635,13 @@ pub struct PeerDelivery {
 
 // A table of subscriptions alone plans no key: its peers' messages walk it.
 impl<C, P: Storage, I: EntityIdSource> PlanDoor for SubscriberTable<C, P, I> {
-    fn bind_plan(&mut self, owner: u32) -> Option<crate::session_tables::PlanHandle> {
-        crate::session_tables::NoPlans.bind_plan(owner)
+    fn bind_plan(
+        &mut self,
+        owner: u32,
+        key: &str,
+    ) -> Result<Option<crate::session_tables::PlanHandle>, crate::session_tables::PlansExhausted>
+    {
+        crate::session_tables::NoPlans.bind_plan(owner, key)
     }
 
     fn unbind_plan(&mut self, plan: crate::session_tables::PlanHandle) {

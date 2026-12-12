@@ -16135,11 +16135,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The keys the peers of the session's faces declared that were left with no delivery plan
-    /// for want of a row of the plans' table (`SESSION_MAX_PEER_KEYEXPR_ALIASES`), over the
-    /// session's life ([`SessionTables::unplanned_keys`](wz_session_core::session_tables::SessionTables::unplanned_keys)):
-    /// a message on each is matched against the subscribers as it arrives. A closed session
-    /// reports none.
+    /// The keys the peers of the session's faces declared that were refused for want of a row of
+    /// the plans' table (`SESSION_MAX_PEER_KEYEXPR_ALIASES`), over the session's life
+    /// ([`SessionTables::unplanned_keys`](wz_session_core::session_tables::SessionTables::unplanned_keys)):
+    /// each declaration is refused with its alias, so no key a peer names is left without its
+    /// plan. A closed session reports none.
     pub fn unplanned_keys(&self) -> u32 {
         self.live()
             .map_or(0, |core| tables(&core.0.app).unplanned_keys())

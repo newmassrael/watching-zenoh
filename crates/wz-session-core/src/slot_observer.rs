@@ -1020,8 +1020,13 @@ impl<S, Q, L: LivelinessSampleSink, P: Storage, I: EntityIdSource + Clone>
 impl<S, Q, L: LivelinessSampleSink, P: Storage, I: EntityIdSource> crate::session_tables::PlanDoor
     for RegistryTables<S, Q, L, P, I>
 {
-    fn bind_plan(&mut self, owner: u32) -> Option<crate::session_tables::PlanHandle> {
-        crate::session_tables::NoPlans.bind_plan(owner)
+    fn bind_plan(
+        &mut self,
+        owner: u32,
+        key: &str,
+    ) -> Result<Option<crate::session_tables::PlanHandle>, crate::session_tables::PlansExhausted>
+    {
+        crate::session_tables::NoPlans.bind_plan(owner, key)
     }
 
     fn unbind_plan(&mut self, plan: crate::session_tables::PlanHandle) {

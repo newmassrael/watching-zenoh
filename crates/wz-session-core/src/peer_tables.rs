@@ -1251,9 +1251,11 @@ mod tests {
     /// The keys the peer declares are planned through the session's tables as their aliases stand:
     /// a declaration plans its key once the alias table admits it, one of the same id again plans
     /// the new key in the row the old one let go, an undeclaration lets its plan go, and a
-    /// declaration the alias table refuses takes no plan's row and counts no key unplanned. On a
-    /// policy that keeps no plan nothing is planned. Turned red by a plan bound before its alias is
-    /// admitted, or one left standing when its alias goes (`SubscriberPeer::change_alias`).
+    /// declaration the alias table refuses takes no plan's row and counts no key unplanned, and one
+    /// the plans' table has no row for is refused with its alias. On a policy that keeps no plan
+    /// nothing is planned. Turned red by a plan bound before its alias is admitted, one left
+    /// standing when its alias goes, or an alias left standing with no plan
+    /// (`SubscriberPeer::change_alias`).
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
@@ -1361,6 +1363,20 @@ mod tests {
         assert_eq!(tables.subscribers.alias_plan(&tables.keys, 2), None);
         if let Some(gone) = first {
             assert!(!session.plan_holds(gone), "the first key's plan went");
+        }
+
+        // A key the plans' table has no row for is refused with its alias, and counted: no alias
+        // stands without its plan.
+        if kept {
+            session.limit_to(&crate::session_tables::TableRows {
+                plans: 1,
+                ..crate::built_tables::rows()
+            });
+            declare(&mut tables, &mut session, kexpr(4, "k/4"));
+            assert_eq!(tables.subscribers.alias_count(&tables.keys), 1);
+            assert_eq!(tables.subscribers.alias_plan(&tables.keys, 4), None);
+            assert_eq!(session.plan_count(), 1);
+            assert_eq!(session.unplanned_keys(), 1, "the refused key is counted");
         }
     }
 
