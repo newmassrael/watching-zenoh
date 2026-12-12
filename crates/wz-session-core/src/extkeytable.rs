@@ -101,7 +101,7 @@ mod tests {
         let own = OWN_DIGEST.expect("the crate's tests are built with the fixture's keys");
         let entry = encode_key_table_ext(own);
         assert_eq!(entry.header & crate::ext_header::EXT_FLAG_M, 0);
-        assert_eq!(peer_digest_in(&[entry.clone()]), Some(own));
+        assert_eq!(peer_digest_in(core::slice::from_ref(&entry)), Some(own));
         let unit = ExtEntryOwned {
             header: KEY_TABLE_EXT_ID,
             body: ExtEntryOwnedVariant::CodecZenohExtUnit(wz_codecs::ext_unit::ExtUnit {}),
