@@ -46,9 +46,9 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         self.push_riding(message, false).0
     }
 
-    /// [`Self::push_encoded`], the message riding, where `coalesce`, a frame left open for the
-    /// messages sent after it, as a batch window holds one (the `group-tx-coalesce` policy at
-    /// `until-drive`): the frame leaves once it is full, at an express message, ahead of what the
+    /// [`Self::push_encoded`], the message riding, where `coalesce` in a build that carries
+    /// `group-tx-coalesce`, a frame left open for the messages sent after it, as a batch window
+    /// holds one (the `group-tx-coalesce` policy on): the frame leaves once it is full, at an express message, ahead of what the
     /// state sends unframed, and at the holder's next step ([`Self::offer_held`]). Answered with
     /// whether the place keeps a frame open outside a batch window, which that step owes the socket.
     pub fn push_riding(
@@ -68,7 +68,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
                 let placed = PlaceMessage::of(&message.outbound);
                 let ride = PlaceRide {
                     in_window: place.windowed()
-                        || (coalesce && cfg!(feature = "transport-batching")),
+                        || (coalesce && cfg!(feature = "group-tx-coalesce")),
                     reserved: false,
                 };
                 let deadline = PushDeadline::new(placed.droppable, &self.params.tx_queue);
@@ -1230,7 +1230,7 @@ mod tests {
 
     /// Send a put of `payload`, riding a frame left open where `coalesce`
     /// (`GroupTxCore::push_riding`): what the push answered, and whether a frame is left open.
-    #[cfg(feature = "transport-batching")]
+    #[cfg(feature = "group-tx-coalesce")]
     fn coalesced_put<D: PlaceWire>(
         stage: &GroupTxCore<Rt, D>,
         payload: &str,
@@ -1261,7 +1261,7 @@ mod tests {
     /// leaves alone. The CONTROL is the message that does not coalesce. Turned red by a coalescing
     /// message that leaves alone (the ride of `GroupTxCore::push_riding`), by a step that does not
     /// send the open frame, or sends a window's (`GroupTxCore::offer_held`).
-    #[cfg(feature = "transport-batching")]
+    #[cfg(feature = "group-tx-coalesce")]
     #[test]
     fn a_message_that_coalesces_leaves_with_the_holders_next_step() {
         let wire = wire(8);

@@ -198,6 +198,16 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_own_snapshot)");
     println!("cargo:rustc-check-cfg=cfg(wz_gossip_rows)");
     println!("cargo:rustc-check-cfg=cfg(wz_group_senders)");
+    println!("cargo:rustc-check-cfg=cfg(wz_tx_coalesce)");
+    // A message sent on a group leaves its frame open for a read's next step, which ends a wait on
+    // the session's wake, where the build carries `group-tx-coalesce`, a read waits on a thread of
+    // its own beside the program's calls (`threads`) and the session joins groups (`group`).
+    if set("CARGO_FEATURE_GROUP_TX_COALESCE")
+        && set("CARGO_FEATURE_THREADS")
+        && set("CARGO_FEATURE_GROUP")
+    {
+        println!("cargo:rustc-cfg=wz_tx_coalesce");
+    }
     // A get addressed to one node may fall back to the groups that hold it, and then takes that
     // member's replies and Final alone: the read of a group names the member each record came from
     // where the build joins groups (`group`) and addresses gets (`get-to-peer`).

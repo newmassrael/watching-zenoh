@@ -793,12 +793,12 @@
               "x-zext-wire": "timing"
             },
             "group-tx-coalesce": {
-              "description": "When a message the session sends on a multicast group leaves its batch.",
+              "description": "Whether a message the session sends on a multicast group leaves its frame open for the messages sent after it.",
               "enum": [
-                "per-put",
-                "until-drive"
+                "off",
+                "on"
               ],
-              "default": "until-drive",
+              "default": "off",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",

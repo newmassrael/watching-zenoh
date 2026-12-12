@@ -1086,6 +1086,15 @@ multicast-send-hold = [
     "wz-capi-coop?/multicast-send-hold",
     "wz-session-core/carries-multicast-send-hold",
 ]
+# `group-tx-coalesce`: a message a session sends on a group may leave its frame open for the
+# messages after it, the frame sent at the next step of the session's waiting reader, as zenoh's
+# transmit task takes a batch. Off in a build that names nothing and in the zenoh-pico preset: each
+# message leaves in a datagram of its own unless the program opened a batch window, as zenoh-pico's
+# group send writes. A session's group coalesces only while its policy of the same name is on.
+group-tx-coalesce = [
+    "wz-capi-coop?/group-tx-coalesce",
+    "wz-session-core/carries-group-tx-coalesce",
+]
 # `advanced-source-retention`: the advanced subscriber's sweep of the sources that went away,
 # upstream zenoh's, which zenoh-pico's subscriber does not run (it keeps each source until the
 # subscriber goes). On in a build that names nothing, which has had it with `advanced`, and off in
@@ -1706,6 +1715,7 @@ pinning-lock = [
     "multicast-locator-keys",
     "query-replies-with-final",
     "multicast-send-hold",
+    "group-tx-coalesce",
     "multicast-beside-unicast",
     "group-shared-port",
     "session-groups",

@@ -2890,6 +2890,7 @@
 "wz-capi-pico:*:24b1f6a5 ext-body-rules" = ""
 "wz-capi-pico:*:24b1f6a5 face-send-places" = ""
 "wz-capi-pico:*:24b1f6a5 get-to-peer" = ""
+"wz-capi-pico:*:24b1f6a5 group-tx-coalesce" = ""
 "wz-capi-pico:*:24b1f6a5 handshake-regions" = ""
 "wz-capi-pico:*:24b1f6a5 handshake-sieve" = ""
 "wz-capi-pico:*:24b1f6a5 interest-answer" = ""
@@ -7121,6 +7122,7 @@
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-address-reader" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-in-flight" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-ext-body-rules" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-group-tx-coalesce" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-handshake-regions" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-handshake-sieve" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-interest-answer" = ""
@@ -8489,6 +8491,13 @@
 "wz-session-mcu:group_drive:::fd0b0502 codec-push" = ""
 "wz-session-mcu:group_drive:::fd0b0502 multicast-send-hold" = ""
 "wz-session-mcu:group_drive:::fd0b0502 transport-multicast" = ""
+
+# And with `group-tx-coalesce`: a message that coalesces leaves its frame open for the next, and
+# the holder's next step sends that frame (`group_drive::stage::tests::`).
+"wz-session-mcu:group_drive::stage:::514eb56a" = "wz-session-mcu|hook|group_drive::stage::|"
+"wz-session-mcu:group_drive::stage:::514eb56a codec-push" = ""
+"wz-session-mcu:group_drive::stage:::514eb56a group-tx-coalesce" = ""
+"wz-session-mcu:group_drive::stage:::514eb56a transport-multicast" = ""
 
 # The messages a group's link lost in the join's life (`link-loss-count`): each message of a
 # datagram the stack failed and each dropped before a frame took it, and the group's counts kept

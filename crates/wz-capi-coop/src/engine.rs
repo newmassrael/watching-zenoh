@@ -2787,12 +2787,12 @@ pub struct Session<
     /// frame open for the messages after it, which the wake it rings has such a read send at its
     /// next step (`direct::RowWake::reader_waits`). Counted around each wait that names the wake
     /// (`direct::WakeWait`).
-    #[cfg(all(feature = "threads", feature = "group"))]
+    #[cfg(wz_tx_coalesce)]
     readers_waiting: crate::atomic::AtomicUsize,
     /// Whether the session's groups leave a put's frame open for a waiting read's step
-    /// (`group-tx-coalesce` at `until-drive`), whose hold of a group's row's place a droppable
+    /// (`group-tx-coalesce` on), whose hold of a group's row's place a droppable
     /// put waits for (`direct::Session::waits_for_group_place`).
-    #[cfg(all(wz_face_places, feature = "threads", feature = "group"))]
+    #[cfg(all(wz_face_places, wz_tx_coalesce))]
     coalesces_groups: bool,
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     ways: FilterWays,
@@ -15052,9 +15052,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             dispatch_lanes,
         );
         let wait_before_drop_us = core.engine.config.tx_queue.wait_before_drop_us;
-        #[cfg(all(wz_face_places, feature = "threads", feature = "group"))]
-        let coalesces_groups = core.engine.policy.group_tx_coalesce()
-            == wz_session_core::policy::GroupTxCoalesce::UntilDrive;
+        #[cfg(all(wz_face_places, wz_tx_coalesce))]
+        let coalesces_groups = core.engine.policy.group_tx_coalesce();
         #[cfg(feature = "queryable")]
         let owed_wait_us = blocking_wait_us(
             core.engine.config.tx_queue.wait_before_close_us,
@@ -15199,9 +15198,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             #[cfg(feature = "threads")]
             addr_of_mut!((*at).reader_wake).write(reader_wake);
-            #[cfg(all(feature = "threads", feature = "group"))]
+            #[cfg(wz_tx_coalesce)]
             addr_of_mut!((*at).readers_waiting).write(crate::atomic::AtomicUsize::new(0));
-            #[cfg(all(wz_face_places, feature = "threads", feature = "group"))]
+            #[cfg(all(wz_face_places, wz_tx_coalesce))]
             addr_of_mut!((*at).coalesces_groups).write(coalesces_groups);
             #[cfg(wz_leaders)]
             addr_of_mut!((*at).returned).write(leader_seat::ReturnedRows::new());
@@ -15354,9 +15353,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     plans: _,
                 #[cfg(feature = "threads")]
                     reader_wake: _,
-                #[cfg(all(feature = "threads", feature = "group"))]
+                #[cfg(wz_tx_coalesce)]
                     readers_waiting: _,
-                #[cfg(all(wz_face_places, feature = "threads", feature = "group"))]
+                #[cfg(all(wz_face_places, wz_tx_coalesce))]
                     coalesces_groups: _,
                 #[cfg(wz_leaders)]
                     returned: _,

@@ -188,6 +188,7 @@ default = [
     "multicast-locator-keys",
     "query-replies-with-final",
     "multicast-send-hold",
+    "group-tx-coalesce",
     "accept-cookie",
     "handshake-sieve",
     "face-send-places",
@@ -847,6 +848,19 @@ query-replies-with-final = [
 multicast-send-hold = [
     "wz-session-mcu/multicast-send-hold",
     "wz-session-core/carries-multicast-send-hold",
+]
+# `group-tx-coalesce`: a message a session sends on a group may leave its frame open for the
+# messages after it, the frame sent at the next step of a read that waits on the session's wake
+# (`engine::group::GroupTx::push`), and a droppable put that finds the group's place held by that
+# step waits for it within its wait before a drop. A behaviour of a group's sends that
+# zenoh-pico's does not have. Off, each message leaves as it is sent unless a batch window is open.
+# A session's group coalesces only while its policy of the same name is on, whose `on` this
+# feature puts in the policy's domain (`wz-session-core`'s `carries-group-tx-coalesce`); the
+# engine's part of it is built where reads wait on another thread (`threads`) and groups are
+# joined (`group`). It changes nothing in a build that joins no group.
+group-tx-coalesce = [
+    "wz-session-mcu/group-tx-coalesce",
+    "wz-session-core/carries-group-tx-coalesce",
 ]
 # `accept-cookie`: the stateless acceptor, the session core's feature of the same name and the
 # runtime's draw it asks of the session's source for each accepted link: the InitAck carries what

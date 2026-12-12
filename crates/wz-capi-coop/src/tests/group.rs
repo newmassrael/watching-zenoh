@@ -5201,13 +5201,13 @@ mod woken {
         SessionDrive::close(&*member);
     }
 
-    /// Under `per-put`, a put made while a read waits on the group's socket is written by the
-    /// putting thread before the put returns: the read, on a thread of its own, has no part in it,
+    /// With `group-tx-coalesce` off, a put made while a read waits on the group's socket is written
+    /// by the putting thread before the put returns: the read, on a thread of its own, has no part in it,
     /// and the datagram it waits for ends its wait after.
     #[test]
     fn a_put_made_while_a_read_waits_is_written_by_the_putting_thread() {
         let (member, stack, transport) =
-            open_alone_under(host::Clock, 5_000, Some(GroupTxCoalesce::PerPut));
+            open_alone_under(host::Clock, 5_000, Some(GroupTxCoalesce::Off));
         let link = stack.link.lock().unwrap().expect("the group was joined");
         let reading = {
             let member = member.clone();
@@ -5244,15 +5244,17 @@ mod woken {
         SessionDrive::close(&*member);
     }
 
-    /// Under `until-drive`, a put made while a read waits leaves its frame open for that read,
+    /// With `group-tx-coalesce` on, a put made while a read waits leaves its frame open for that
+    /// read,
     /// whose next step, which the frame's wake asks for, writes it: the datagram is written by the
     /// read's thread, after the put returned. Turned red by a put that sends its own frame while a
     /// read waits (`GroupTx::coalesces`), or a frame left open that no step of the read sends
     /// (`RowWake::arm`, `RowSends::lend`).
+    #[cfg(wz_tx_coalesce)]
     #[test]
-    fn under_until_drive_a_put_made_while_a_read_waits_is_written_by_the_read() {
+    fn coalescing_a_put_made_while_a_read_waits_is_written_by_the_read() {
         let (member, stack, transport) =
-            open_alone_under(host::Clock, 5_000, Some(GroupTxCoalesce::UntilDrive));
+            open_alone_under(host::Clock, 5_000, Some(GroupTxCoalesce::On));
         let link = stack.link.lock().unwrap().expect("the group was joined");
         let reading = {
             let member = member.clone();
@@ -8343,6 +8345,7 @@ mod shared_memory {
 
 /// A group's `group-tx-coalesce`: what a put leaves open for the puts after it, sent by the next
 /// step of a read that waits on the session's wake, and sent at once where no read waits.
+#[cfg(wz_tx_coalesce)]
 mod tx_coalesce {
     use super::*;
     use wz_session_core::policy::{GroupTxCoalesce, SessionPolicy};
@@ -8403,14 +8406,13 @@ mod tx_coalesce {
             .collect()
     }
 
-    /// With no read of the session waiting on its wake (none was started), a put under
-    /// `until-drive` leaves as it is made, as under `per-put`: each put is on the group when it
-    /// returns. Turned red by a put that leaves its frame open with no read to send it
+    /// With no read of the session waiting on its wake (none was started), a put with the policy
+    /// on leaves as it is made, as with it off: each put is on the group when it returns. Turned red by a put that leaves its frame open with no read to send it
     /// (`GroupTx::coalesces`).
     #[test]
     fn with_no_read_waiting_each_put_leaves_as_it_is_made() {
         let network = Arc::new(Network::default());
-        let session = open_quiet(&network, GroupTxCoalesce::UntilDrive);
+        let session = open_quiet(&network, GroupTxCoalesce::On);
         for (made, payload) in PUTS.iter().enumerate() {
             put(&session, payload);
             let placed = placed(&network);
@@ -8423,14 +8425,14 @@ mod tx_coalesce {
     }
 
     /// Puts made while the session's read task waits leave in the order they were made, within
-    /// [`LEAVE_WITHIN`] of the last, under either value of the policy; under `until-drive` they
+    /// [`LEAVE_WITHIN`] of the last, under either value of the policy; with it on they
     /// leave at the step of the read the first one woke, which a group whose own cadence is
-    /// seconds apart meets only so. The CONTROL is `per-put`. Turned red by a frame left open
+    /// seconds apart meets only so. The CONTROL is the policy off. Turned red by a frame left open
     /// that wakes no read (`RowWake::arm` from `GroupTx::push`), a step that does not send it
     /// (`GroupTxCore::offer_held`, the step's try in `RowSends::lend`), or puts reordered.
     #[test]
     fn puts_made_while_the_read_waits_leave_in_order_at_its_next_step() {
-        for coalesce in [GroupTxCoalesce::PerPut, GroupTxCoalesce::UntilDrive] {
+        for coalesce in [GroupTxCoalesce::Off, GroupTxCoalesce::On] {
             let network = Arc::new(Network::default());
             let session = open_quiet(&network, coalesce);
             SessionDrive::start_read_task(&*session).expect("the read task starts");

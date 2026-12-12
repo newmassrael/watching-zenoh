@@ -5343,7 +5343,7 @@ pub(super) struct RowWake {
     reader: NonNull<Option<core::task::Waker>>,
     /// How many reads of the session wait on that wake now (`Session::readers_waiting`),
     /// borrowed where it lies as the wake is.
-    #[cfg(feature = "threads")]
+    #[cfg(wz_tx_coalesce)]
     waiting: NonNull<crate::atomic::AtomicUsize>,
 }
 
@@ -5355,8 +5355,10 @@ impl RowWake {
     /// the session's wake, the one a link's parts wake as their holder leaves a write owed; it
     /// takes none of the session's locks and calls nothing of the program's. The reader's turn of
     /// the row, which reads the clock, writes when the group is next due (`Session::group_after`).
-    /// Out of line: a socket with no room leaves the group work, and so does a frame a message
-    /// left open for the messages after it (`group::GroupTx::push`), once each time it is left.
+    /// Out of line: a socket with no room leaves the group work, and so, where the build carries
+    /// `group-tx-coalesce`, does a frame a message left open for the messages after it
+    /// (`group::GroupTx::push`), once each time it is left; cold where only the socket does.
+    #[cfg_attr(not(wz_tx_coalesce), cold)]
     #[inline(never)]
     pub(super) fn arm(&self) {
         // SAFETY: each stays valid while the wake lives (`Self::entry`).
@@ -5373,7 +5375,7 @@ impl RowWake {
     /// Whether a read of the session waits on its wake now, which [`Self::arm`] rings: a frame
     /// left open for the messages after it is then sent at that read's next step. A read that
     /// waits in a group's receive, which leaves the wake out, or none at all, is not counted.
-    #[cfg(feature = "threads")]
+    #[cfg(wz_tx_coalesce)]
     pub(super) fn reader_waits(&self) -> bool {
         // SAFETY: as the entry's (`Self::arm`).
         unsafe { self.waiting.as_ref() }.load(Ordering::Acquire) > 0
@@ -5382,10 +5384,10 @@ impl RowWake {
 
 /// A read's wait on the session's wake, counted for as long as it lasts
 /// (`Session::readers_waiting`), the count let go of however the wait ends.
-#[cfg(all(feature = "threads", feature = "group"))]
+#[cfg(wz_tx_coalesce)]
 struct WakeWait<'s>(&'s crate::atomic::AtomicUsize);
 
-#[cfg(all(feature = "threads", feature = "group"))]
+#[cfg(wz_tx_coalesce)]
 impl<'s> WakeWait<'s> {
     /// Count a wait that begins now on `waiting`.
     fn enter(waiting: &'s crate::atomic::AtomicUsize) -> Self {
@@ -5394,7 +5396,7 @@ impl<'s> WakeWait<'s> {
     }
 }
 
-#[cfg(all(feature = "threads", feature = "group"))]
+#[cfg(wz_tx_coalesce)]
 impl Drop for WakeWait<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
@@ -9003,7 +9005,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if lends {
                 self.begin_lent_wait(&mut gathered);
             }
-            #[cfg(all(feature = "threads", feature = "group"))]
+            #[cfg(wz_tx_coalesce)]
             let _waiting = matches!(gathered, IdleWait::Input { .. })
                 .then(|| WakeWait::enter(&self.readers_waiting));
             gathered.wait(self.rooms.waits(), sleep_idle);
@@ -9963,7 +9965,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if on.asks_room() {
                 self.takes.kept_room_waits.fetch_add(1, Ordering::Relaxed);
             }
-            #[cfg(feature = "group")]
+            #[cfg(wz_tx_coalesce)]
             let _waiting = WakeWait::enter(&self.readers_waiting);
             on.wait(left_us, self.rooms.waits(), sleep_us);
             #[cfg(test)]
@@ -10464,7 +10466,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             bound: NonNull::from(&self.timers.0),
             #[cfg(feature = "threads")]
             reader: NonNull::from(&self.reader_wake),
-            #[cfg(feature = "threads")]
+            #[cfg(wz_tx_coalesce)]
             waiting: NonNull::from(&self.readers_waiting),
         }
     }
@@ -14438,7 +14440,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<GroupsSent> {
         // A place another thread holds is held only where there are other threads.
         if droppable && <CoopForm as ThreadForm>::OTHER_THREADS {
-            #[cfg(feature = "threads")]
+            #[cfg(wz_tx_coalesce)]
             let mut held_since_ns = None;
             loop {
                 let lent = row.site.try_lend(|parts| {
@@ -14451,7 +14453,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Lend::Empty => return None,
                     Lend::Held => {}
                 }
-                #[cfg(feature = "threads")]
+                #[cfg(wz_tx_coalesce)]
                 if self.waits_for_group_place(&mut held_since_ns) {
                     wz_host_sync::yield_now();
                     continue;
@@ -14474,12 +14476,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether a droppable put on a group whose row's place another holder has tries the place
     /// again rather than be answered by the queue profile (`Self::behind_held_place`): where the
-    /// session's groups leave a put's frame open for a waiting read's step (`group-tx-coalesce` at
-    /// `until-drive`), that step holds the place to send it, a hold the session made itself and
+    /// session's groups leave a put's frame open for a waiting read's step (`group-tx-coalesce`
+    /// on), that step holds the place to send it, a hold the session made itself and
     /// no congestion of the group, so the put waits for it, for at most the queue's
     /// `wait_before_drop` from its first look (`held_since_ns`, on the host's monotonic clock,
     /// which moves where a session's own clock may stand still).
-    #[cfg(all(wz_face_places, feature = "group", feature = "threads"))]
+    #[cfg(all(wz_face_places, wz_tx_coalesce))]
     fn waits_for_group_place(&self, held_since_ns: &mut Option<u64>) -> bool {
         if !self.coalesces_groups {
             return false;
@@ -16568,14 +16570,14 @@ mod row_wake_tests {
         let rung = std::sync::Arc::new(Rung(std::sync::atomic::AtomicUsize::new(0)));
         #[cfg(feature = "threads")]
         let reader = Some(core::task::Waker::from(std::sync::Arc::clone(&rung)));
-        #[cfg(feature = "threads")]
+        #[cfg(wz_tx_coalesce)]
         let waiting = crate::atomic::AtomicUsize::new(0);
         let wake = RowWake {
             entry: NonNull::from(&entry),
             bound: NonNull::from(&bound),
             #[cfg(feature = "threads")]
             reader: NonNull::from(&reader),
-            #[cfg(feature = "threads")]
+            #[cfg(wz_tx_coalesce)]
             waiting: NonNull::from(&waiting),
         };
         assert_eq!(
@@ -16599,7 +16601,7 @@ mod row_wake_tests {
     /// is no longer counted. The CONTROL is the count before any wait. Turned red by a count the
     /// wait leaves behind (`WakeWait`'s drop), or a wake that reads another word
     /// (`RowWake::reader_waits`).
-    #[cfg(feature = "threads")]
+    #[cfg(wz_tx_coalesce)]
     #[test]
     fn a_rows_wake_reads_a_reader_waiting_only_while_it_waits() {
         let bound = SessionTimers::<ReadWord>::new();
