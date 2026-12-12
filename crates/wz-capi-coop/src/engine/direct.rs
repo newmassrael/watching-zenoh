@@ -14416,6 +14416,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.seat_waiting.load(Ordering::SeqCst)
     }
 
+    /// Wake the session's reads as a change of its own would (`Session::reader_wake`): the read
+    /// that waits in its pass ends its wait, and a test whose reads wait for input past its end
+    /// ends them so.
+    #[cfg(all(test, wz_leaders, any(feature = "listen", feature = "group")))]
+    pub(crate) fn wake_reads(&self) {
+        if let Some(waker) = &self.reader_wake {
+            waker.wake_by_ref();
+        }
+    }
+
     /// How many faces are quiet (`Self::face_quiet`).
     #[cfg(all(
         test,

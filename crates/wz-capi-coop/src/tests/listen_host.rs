@@ -1997,6 +1997,15 @@ fn two_faces_are_processed_in_parallel() {
                 ended.fetch_add(1, Ordering::SeqCst);
             });
         }
+        // Whatever ends the test, the reads, which wait for input past the test, are woken until
+        // both are out of their loops, once the peers closed.
+        let _ending = EndReads {
+            stop: &stop,
+            released: &released,
+            ended: &ended,
+            reads: 2,
+            session: &*listener,
+        };
         let peers = [0xc1, 0xc2].map(|id| {
             Stepped::new(open_with(CoopConfig {
                 endpoints: vec![endpoint.clone()],
@@ -2005,15 +2014,8 @@ fn two_faces_are_processed_in_parallel() {
                 ..client_config()
             }))
         });
-        // Whatever ends the test, the first callback is let go and the reads, which wait for input
-        // past the test, are woken by puts until both are out of their loops.
-        let _ending = EndReads {
-            stop: &stop,
-            released: &released,
-            ended: &ended,
-            reads: 2,
-            peer: &*peers[0],
-        };
+        // A test that failed lets the first callback go before the peers close.
+        let _releasing = StopOnDrop(&released);
         for peer in &peers {
             let _kept = known_kept_on(peer, QUIET);
         }
@@ -2038,6 +2040,9 @@ fn two_faces_are_processed_in_parallel() {
         until_reporting("both puts heard", &sides, || {
             heard.load(Ordering::SeqCst) == 2
         });
+        // The peers close while the listener's reads still read their Closes, which their own
+        // closes wait for.
+        drop(peers);
     });
     SessionDrive::close(&*listener);
     assert_eq!(heard.load(Ordering::SeqCst), 2, "CONTROL: both puts heard");
@@ -2126,8 +2131,9 @@ fn a_read_with_none_waiting_for_the_seat_claims_every_face_owed() {
         until_reporting("both puts heard", &sides, || {
             heard.load(Ordering::SeqCst) == 2
         });
-        drop(stopping);
+        // The peers close while the listener's read still reads their Closes.
         drop(peers);
+        drop(stopping);
     });
     SessionDrive::close(&*listener);
     assert_eq!(heard.load(Ordering::SeqCst), 2, "CONTROL: both puts heard");
@@ -2143,14 +2149,15 @@ fn a_read_with_none_waiting_for_the_seat_claims_every_face_owed() {
 }
 
 /// Ends a test's reads that wait for input past the test: the callback that waits for a second
-/// one let go, the reads' loops told to stop, and a put sent until every read is out of its loop.
+/// one let go, the reads' loops told to stop, and the session's reads woken until every read is
+/// out of its loop.
 #[cfg(wz_leaders)]
 struct EndReads<'a> {
     stop: &'a std::sync::atomic::AtomicBool,
     released: &'a std::sync::atomic::AtomicBool,
     ended: &'a AtomicUsize,
     reads: usize,
-    peer: &'a Engine,
+    session: &'a Engine,
 }
 
 #[cfg(wz_leaders)]
@@ -2159,7 +2166,7 @@ impl Drop for EndReads<'_> {
         self.released.store(true, Ordering::SeqCst);
         self.stop.store(true, Ordering::SeqCst);
         while self.ended.load(Ordering::SeqCst) < self.reads {
-            put(self.peer);
+            self.session.wake_reads();
             std::thread::sleep(Duration::from_millis(5));
         }
     }
