@@ -626,9 +626,6 @@ BOARDS: dict[str, Board] = {board.name: board for board in (
     Board("c", RATIO, "pico-parity-c", read_parity,
           ("scripts/pico-compare.sh", "scripts/host-bench/parity.py", "scripts/host-bench/rtt_clock.c",
            "scripts/lib/kit_compare.py"), sampled=True, timeout="12h", artifacts=(PARITY_C_LAST,)),
-    Board("c-engines", RATIO, "pico-parity-c-engines", read_swap,
-          ("scripts/pico-compare.sh", "scripts/host-bench/parity.py", "scripts/lib/engine_swap_perf_gate.py",
-           "scripts/lib/kit_compare.py"), sampled=True, timeout="8h", goals=ENGINE_SWAP_GOALS),
     Board("rust-engines", RATIO, "fanin-engines", read_swap,
           ("scripts/pico-compare.sh", "scripts/host-bench/fanin.py", "scripts/lib/engine_swap_perf_gate.py",
            "scripts/lib/kit_compare.py"), sampled=True, artifacts=(FANIN_LAST,), goals=ENGINE_SWAP_GOALS),
@@ -1760,7 +1757,7 @@ def selftest() -> int:
                and abs(parred["wz-c/throughput_nodrop_8B"].lo - 1 / 1.4) < 1e-9
                and parred["wz-c/rss_kib_rtt"].state == "too-few" and "wz/text" not in parred, parred)
         refused = [unread(lambda: read_parity("", files, "b" * 40))]
-        for shape in ({"family": "c-engines"}, {"rows_text": "{"}, {"rows_text": "{}"}):
+        for shape in ({"family": "pico"}, {"rows_text": "{"}, {"rows_text": "{}"}):
             parity_run(**shape)
             refused.append(unread(lambda: read_parity("", files, "a" * 40)))
         expect("a parity run of another tree or another family, or with no rows that read, is unread",
