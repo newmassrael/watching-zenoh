@@ -22802,6 +22802,14 @@ PY
         cargo test -p wz-runtime-tokio \
         --features transport-multicast,locator-iface \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
+    # The pico ABI's session in two groups (`tests/it/files/session_groups_sockets.rs`, a module
+    # of the merged target `it`, which needs `object-pool`): the groups a config's rows name are
+    # joined beside the key's, and each hears its own datagram and not the other's. `#[ignore]`
+    # for the multicast route it needs, so no leg of the non-default table runs it.
+    wz_test_args wz-capi-pico session_groups_sockets
+    _runci_leg pico-session-groups -- _runci_guarded_test "M pico session groups" \
+        cargo test -p wz-capi-pico --features session-groups,object-pool \
+        "${WZ_TEST_ARGS[@]}" -- --ignored
     # R311y428 — ACTIVE SCOUTING cross-impl: a wz `--scout` discovers a
     # multicast-scouting zenohd on 224.0.0.224:7446 and opens a session on the
     # locator that router's HELLO advertised. The first cross-impl witness for
