@@ -13945,6 +13945,21 @@
       "carry_forward_bullets": [
         "Admin publishers view of kept client Interests; remote declarations past the table limit."
       ]
+    },
+    "Round 5505": {
+      "decision_summary": "Pass no own space by reference at every caller, so main compiles in its multicast and declare forms.",
+      "changes_bullets": [
+        "fix(session-core): Pass no own space by reference at every caller."
+      ],
+      "verification_bullets": [
+        "cherry-picked from the router lane (Change-Id kept, its lane-only test helpers left out); clippy wz-capi-core routing-namespace rc0; check wz-session-core session-multicast and codec-declare --all-targets rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
