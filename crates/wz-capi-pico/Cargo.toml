@@ -180,6 +180,9 @@ os-host = [
     "dep:wz-capi-coop",
     "dep:wz-cdylib-runtime",
     "dep:wz-host-sync",
+    # A thread the library starts on the host keeps its record in a block of the heap its last end
+    # gives back (`wz-host-sync`'s `spawn_fn`).
+    "wz-host-sync/alloc",
     "dep:wz-runtime-posix",
     # zenoh-pico's put, delete and publisher write the Push.
     "wz-capi-coop/push",
