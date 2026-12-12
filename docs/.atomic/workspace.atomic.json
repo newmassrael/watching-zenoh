@@ -13048,6 +13048,28 @@
       "carry_forward_bullets": [
         "C1nh AcceptPast close stall: table of waits with deadline and waker."
       ]
+    },
+    "Round 5458": {
+      "decision_summary": "Repay interop zenohd, capi-pico batch-width test premises and the stack contract library pin on their own seams.",
+      "changes_bullets": [
+        "fix(ci): Name the carried zenohd to the Qa, Qza and Qzp lanes.",
+        "test(capi-pico): Tell the link rows apart below the widest batch.",
+        "test(capi-pico): Size the cut chain past what one put places.",
+        "test(capi-pico): Hold a dial beside a link up to its crossing-links.",
+        "test(capi-pico): Put a chain past the link's bound again after turns.",
+        "test(capi-pico): Fill a batch of the pair's size with the burst.",
+        "fix(stack): Claim the canonizer's calls to the writer it is handed.",
+        "fix(stack): Pin the library rules to rust 1.100.0's library."
+      ],
+      "verification_bullets": [
+        "size-verdict vs 07528b356f: nostd +0, pdef +0, api +0; named tests x86_64 and i686 pass; clippy wz-capi-pico and wz-capi-coop rc0; stack_bound_gate --contract OK 161 rules"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Q, Qa, Qzb, Qzk lane logs to the platform agent after landing."
+      ]
     }
   },
   "inventory_entries": {
