@@ -22,6 +22,14 @@
 //! Apple one is told to (`-undefined dynamic_lookup`).
 
 fn main() {
+    // The core's features the transfer endpoint's binding to a session is compiled under
+    // (`crates/wz-capi-pico/src/transfer_endpoint.rs`), which this library does not offer: the
+    // binding calls doors of the core this library's view does not import and keeps the core's
+    // time base by its Rust type, so its doors are the core library's alone. Named here so the
+    // shared file's `cfg` reads as off, not as a name nothing declares.
+    println!(
+        "cargo:rustc-check-cfg=cfg(feature, values(\"publication-options\", \"link-peer\", \"connectivity\"))"
+    );
     let core = wz_cdylib_build::emit_pico_ext_library("zext_pico");
     println!("cargo:rerun-if-env-changed=WZ_CAPI_PICO_CORE_DIR");
     // The target's, not this build script's host: a cross build reads the target's environment.
