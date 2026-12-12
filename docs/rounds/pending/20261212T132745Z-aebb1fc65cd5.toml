@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Hold a closing stream link open past its last write for the keep-alive or the linger, whichever is longer, so the peer reads every byte.
+'''
+changes = '''
+- build(config): Pack the names of the build's constants as capacities'.
+- refactor(coop): End a link through one body out of line.
+- refactor(coop): Start a close's linger where its due is set.
+- refactor(coop): End a close's sending half at one place.
+- fix(coop): Fold the close's linger into its one due and one end.
+- build(fixtures): Write the package fixtures with the close's linger.
+- feat(config): Declare a limit that is a constant of the build.
+- fix(coop): Hold the close's linger as a limit of the build.
+- fix(package): Hold each cargo metadata reading to its lock.
+- fix(coop): Read a slow peer to its end within the close's linger.
+'''
+verification = '''
+- size verdict nostd/pdef/api -31/-90/-90; clippy runtime-coop (default and switchboard,held-sessions,codec-close), runtime-posix, session-core rc0; 16 close tests and the posix byte test pass; wz_config --selftest 921/921 and --check rc0; prose_feature_gate, facade_forward_gate --check rc0
+'''
+carry = '''
+- none
+'''
