@@ -991,6 +991,11 @@ impl Link {
         if widest.is_none() {
             self.rx.grow_for(stored);
         }
+        // A bounded link's storage takes the widest item whole, so this refuses only a link whose
+        // storage went back with its session's rows (`AppLinkTable::withdraw`).
+        if stored > self.rx.capacity() {
+            return Err(InboundRefusal::TooLarge);
+        }
         if !self.rx.is_empty()
             && (!self.admits(self.queued().saturating_add(len)) || stored > self.rx.free())
         {
@@ -3941,10 +3946,11 @@ mod tests {
 
     /// A table told the rows of a session's links and ports at its open takes their room once:
     /// neither the lent rows of the session's links and group, nor a listener's row of its own,
-    /// nor the links accepted on the listener grow it, and a session opened again over it counts
-    /// the rows of the heap left free and takes no more. A table told no row takes no room. Turned
-    /// red by a count that takes no room (`AppLinkTable::count_rows` reserving nothing) or that
-    /// leaves the ports out, which the listener's row then grows past.
+    /// nor the links accepted on the listener grow it, and once the session gives its rows back a
+    /// session opened again over it takes the room they left. A table told no row takes no room.
+    /// Turned red by a count that takes no room (`AppLinkTable::count_rows` reserving nothing),
+    /// one that leaves the ports out, which the listener's row then grows past, or a withdraw that
+    /// keeps the free rows it gave back.
     #[test]
     fn rows_counted_at_the_open_take_their_room_once() {
         let mut idle = AppLinkTable::new();
@@ -3978,11 +3984,13 @@ mod tests {
             let _ = perform(&mut table, effects);
             let _ = table.close_done(link);
         }
+        table.withdraw(lender);
+        assert_eq!(rows(&table), 2, "the listener's and the group's rows stay");
         table.count_rows(2, 0);
         assert_eq!(
             table.room(),
             room,
-            "a session opened again counts the rows left free"
+            "a session opened again takes the room the rows given back left"
         );
     }
 
