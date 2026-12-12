@@ -396,7 +396,6 @@ wz-ext-pubsub:*:0a162c36 13  # wz-ext-pubsub --features <8> <whole crate>
 wz-ext-pubsub:*:5baa0dc0 0  # wz-ext-pubsub --features <9> <whole crate>
 wz-ext-pubsub:advanced_subscriber::host::tests:::0a162c36 0  # wz-ext-pubsub --features <8> advanced_subscriber::host::tests::
 wz-host-net:*:a358969b 0  # wz-host-net --features <1> <whole crate>
-wz-host-sync:*:2d3220c0 2  # wz-host-sync --features <1> <whole crate>
 wz-host-sync:tests::one_thread:::064cf814 0  # wz-host-sync --features <1> tests::one_thread::
 wz-link-lwip:--test=link_storage_allocations:0b7f5cf9 0  # wz-link-lwip --features <1> --test=link_storage_allocations
 wz-link-lwip:--test=link_storage_allocations:b85b4a29 0  # wz-link-lwip --features <2> --test=link_storage_allocations

@@ -372,6 +372,8 @@ ext-pubsub-advanced-cache = ["query-queryable", "codec-response-final", "pubsub-
 # @adv liveliness token (liveliness-token), and owns the cache
 # (ext-pubsub-advanced-cache).
 ext-pubsub-advanced-publisher = [
+    # Its block declares a publisher, a queryable and a token on a unicast session.
+    "transport-unicast",
     "wz-shm-host?/advanced-publisher",
     "ext-pubsub-advanced-cache",
     "pubsub-put",
@@ -437,6 +439,8 @@ ext-pubsub-advanced-subscriber = [
 # ext-pubsub-sample-miss-detection atom.
 ext-pubsub-advanced-recovery = [
     "ext-pubsub-advanced-subscriber",
+    # Its recovery GET is a query of a unicast session.
+    "transport-unicast",
     "wz-ext-pubsub/advanced-recovery",
     # The sweep of the sources that went away, which this runtime's subscriber runs whatever its
     # build names (the pico ABI's `advanced-source-retention` is the switch of its other engine).

@@ -3,11 +3,11 @@
 
 //! R311y69 — `ext-pubsub-advanced-publisher` (§5.25): a publisher that
 //! stamps a per-sample `SourceInfo` sequence number, retains its samples
-//! in a [`CacheStore`] for recovery, and announces its existence with
+//! in a `CacheStore` for recovery, and announces its existence with
 //! an `@adv` liveliness token.
 //!
 //! The wz mirror of zenoh-ext `advanced_publisher.rs`. On each
-//! [`PublisherBlock::put_with`] it (1) reads-and-increments a per-publisher
+//! `PublisherBlock::put_with` it (1) reads-and-increments a per-publisher
 //! sequence counter and stamps it onto the wire sample's `SourceInfo`
 //! (`(zid, eid, sn)`), (2) stamps a timestamp, (3) publishes, and (4)
 //! pushes the sample into its cache ring. A subscriber detects the
@@ -18,7 +18,7 @@
 //!
 //! An advanced publisher is its host's plain publisher and a block of data beside it: what is
 //! refused before anything is declared ([`PublisherPlan`]), and what every sample stamps and keeps
-//! and what a beacon says ([`PublisherBlock`]), are written once, here. Each host declares the
+//! and what a beacon says (`PublisherBlock`), are written once, here. Each host declares the
 //! entities the plan asks for on its own session, as its own plain doors declare them (the Rust
 //! API's session, the zenoh-c ABI's session or node, the pico ABI's block over its arena), and
 //! sends each sample through its own publisher. Nothing here spawns a task, reads a clock or holds
@@ -90,7 +90,7 @@ impl MissDetectionConfig {
     }
 }
 
-/// R311y562 — per-put value metadata for [`PublisherBlock::put_with`].
+/// R311y562 — per-put value metadata for `PublisherBlock::put_with`.
 ///
 /// The fields upstream lets a caller set on an advanced put: the encoding, the attachment and,
 /// for a host whose contract keeps it, the timestamp. zenoh's publisher stamps the put's builder
@@ -692,7 +692,7 @@ impl NumberOrder {
 
 /// Where a publisher's samples are kept, as the one put body asks it: the room a sample will be
 /// kept in, before it takes a time or a number, and the sample with the stamps it went out with,
-/// in that room, once it was sent. A cache on the heap is one ([`CacheStore`]), and a cache in a
+/// in that room, once it was sent. A cache on the heap is one (`CacheStore`), and a cache in a
 /// memory of chunks another ([`CacheIn`]).
 pub trait SampleKeep {
     /// Admit `body`: the room the cache will keep it in, or the refusal of a cache that cannot.

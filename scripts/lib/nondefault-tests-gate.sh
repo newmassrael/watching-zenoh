@@ -255,8 +255,6 @@ a memory leg of Layer S, run by it with --ignored on each engine (10 passed guar
 a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
     "wz-capi-pico|the_left_behind_reading_counts_the_blocks_a_window_made_and_kept|\
 a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
-    "wz-capi-pico|a_declaration_that_meets_a_failed_allocation_leaves_none_of_its_blocks|\
-a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
     # The pico C ABI's sessions under the model checker (`tests/model_sessions.rs`, behind `model`),
     # the reply channel's waits and the session's time under it, the instruments of the observation
     # plane on its clock, the stream supervisor's task and the doors of the program's transport

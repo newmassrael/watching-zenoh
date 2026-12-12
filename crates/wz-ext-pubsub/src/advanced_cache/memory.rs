@@ -236,7 +236,7 @@ impl CacheIn {
     }
 
     /// Answer one query out of the cache's samples, every one on its publisher's key `keyexpr`, as
-    /// a store's handler does ([`super::CacheStore::query_handler_reading`]): `now_ntp64` is the
+    /// a store's handler does (`super::CacheStore::query_handler_reading`): `now_ntp64` is the
     /// wall clock's reading the `_time` filter resolves against, and `filter` reads a `_time`
     /// selector. A cache whose memory let its chunks go answers nothing.
     pub fn answer<F: TimeFilter>(

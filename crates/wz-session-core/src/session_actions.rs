@@ -15636,7 +15636,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// | `0`          | `None`           | `Err(MissingKeyexpr)`     |
     /// | `0`          | `Some(s)`        | `Ok(s.to_string())`       |
     /// | `id != 0`    | `None`           | `Ok(prefix.clone())` or `Err(UnknownMappingId(id))` |
-    /// | `id != 0`    | `Some(tail)`     | `Ok(prefix || tail)` or `Err(UnknownMappingId(id))` |
+    /// | `id != 0`    | `Some(tail)`     | `Ok(prefix \|\| tail)` or `Err(UnknownMappingId(id))` |
     ///
     /// The composite-mode concatenation is a plain `String::push_str`
     /// (no `/` separator inserted) because the wire spec embeds the

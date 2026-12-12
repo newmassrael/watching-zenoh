@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay C1bnl, C1cn, C1ce and C1bzr reds on their own seams.
+'''
+changes = '''
+- fix(ci): Drop the host locks' leg of a feature the crate no longer has.
+- fix(ci): Drop the excuse of a pico allocation test that is gone.
+- fix(wz-verify): Read zenoh-c's opaque types where the install puts them.
+- fix(capi-coop): Build the held-face walk only where a send waits on it.
+- docs(crates): Keep doc links resolvable in each reduced doc build.
+- build(runtime-tokio): Make advanced publish and recovery imply unicast.
+'''
+verification = '''
+- size-verdict: no image grows; named tests and check per form rc0; wz-verify capi_c_abi_provenance 7 passed
+'''
+carry = '''
+- C1ef single-feature builds and C1cn unclaimed tests next.
+'''

@@ -6,8 +6,8 @@
 //!
 //! The table is data ([`Layout`]), read once from a document or linked as a constant. Reading and
 //! writing by the same table is what keeps a node that sends a message and a tool that reads it
-//! from meaning different bytes by one name: what [`write`] wrote, [`read`] reads back, and a
-//! record's header read is written back as it was.
+//! from meaning different bytes by one name: what [`write`](fn@write) wrote, [`read`] reads back,
+//! and a record's header read is written back as it was.
 
 pub use wz_app_schema::layout_table::*;
 #[cfg(feature = "alloc")]
@@ -147,7 +147,7 @@ pub fn write(layout: Layout<'_>, values: &Values, out: &mut [u8]) -> Option<usiz
     }
 }
 
-/// The most bytes [`write`] writes by `layout`.
+/// The most bytes [`write`](fn@write) writes by `layout`.
 pub fn written_max(layout: Layout<'_>) -> usize {
     match layout {
         Layout::Record { header_bytes, .. } => header_bytes,
