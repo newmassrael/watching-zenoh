@@ -18,7 +18,7 @@
 # matters as this directory grows -- a second oracle linking the same pinned
 # zenoh REUSES those compiled artifacts instead of paying its own cold build.
 #
-# ⛔ NOT related to `crates/Cargo.toml`, which is wz's own workspace. These
+# ⛔ NOT related to the root `Cargo.toml`, which is wz's own workspace. These
 # members depend on the pinned UPSTREAM; keeping the two workspaces separate is
 # what keeps zenoh out of wz's dependency graph, so "wz is written from
 # scratch, nothing here is a cargo dep of this workspace" stays literally
