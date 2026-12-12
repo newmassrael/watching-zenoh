@@ -105,6 +105,13 @@ pub(crate) trait SeatMonitor {
     /// before that hold lets the lock go.
     #[cfg(feature = "threads")]
     fn tell(&self, held: &Self::Held<'_>);
+
+    /// Note `waiting`, how many readers wait for the seat now, by the hold that changed it: what a
+    /// reader in the seat reads with no lock where it decides whether a face is left to the reader
+    /// that leads next. A lock that reads nothing of it notes nothing.
+    #[cfg(feature = "threads")]
+    #[inline(always)]
+    fn note_waiting(&self, _waiting: u32) {}
 }
 
 /// Tell the readers that wait for the seat that the reason one of them waits for may have ended
@@ -269,8 +276,10 @@ impl<T> ReaderSeat<T> {
         let mut mark = monitor.hold();
         while mark.seated && keep() {
             mark.waiting = mark.waiting.saturating_add(1);
+            monitor.note_waiting(mark.waiting);
             mark = monitor.wait(mark);
             mark.waiting = mark.waiting.saturating_sub(1);
+            monitor.note_waiting(mark.waiting);
         }
         if mark.seated {
             return None;
