@@ -179,7 +179,8 @@ fn a_put_prepared_before_the_router_is_made_is_left_to_the_router() {
         let (hub, hub_at) = hub(&sim);
         let c = client(&sim, 4, 0xc3, &hub_at);
         sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
-        let at_c = hearing(&c, KEY);
+        // C's subscriber opens the hub's filter.
+        hearing(&c, KEY);
         let params = PublishOptions::put()
             .plain_put_params()
             .expect("a plain put");
