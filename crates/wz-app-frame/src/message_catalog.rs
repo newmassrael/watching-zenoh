@@ -125,6 +125,8 @@ pub enum HandleError {
     Receiver(NewError),
 }
 
+wz_session_core::nested_pieces!(HandleError);
+
 impl Pieces for HandleError {
     fn put_to(&self, out: &mut dyn PieceOut) {
         match self {
