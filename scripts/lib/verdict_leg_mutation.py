@@ -1522,6 +1522,35 @@ def selftest() -> int:
     if killers_from([kill_line("X", "sever", "failures:\n    t\n\n", ["a"], None, False, "")]):
         failures.append("  killers: a kill with no rerun words recorded a killer")
 
+    # A suite that is not green is named in cargo's words, not by the output's tail: cargo prints
+    # the cached warnings of every crate it built after the test report, and a red baseline was
+    # once reported as 4000 characters of a vendored crate's lints with no test named.
+    lints = "warning: hidden lifetime\n  --> third-party/x.rs:1:1\n\n" * 200
+    red_run = (
+        "running 2 tests\ntest a::kept ... ok\ntest a::broke ... FAILED\n\nfailures:\n\n"
+        "---- a::broke stdout ----\n\nthread 'a::broke' panicked at src/a.rs:9:5:\nthe pin moved\n\n"
+        "failures:\n    a::broke\n\ntest result: FAILED. 1 passed; 1 failed\n\n"
+        + lints
+        + "error: test failed, to rerun pass `-p wz-capture --lib`\n"
+    )
+    told = why_not_green("red", red_run)
+    for want in ("failing test(s): a::broke", "the pin moved", "to rerun pass `-p wz-capture --lib`"):
+        if want not in told:
+            failures.append(f"  account of a red suite: {want!r} not in {told[:300]!r}")
+    if "hidden lifetime" in told:
+        failures.append("  account of a red suite: carries the lints cargo printed after it")
+    broken_build = lints + "error[E0308]: mismatched types\n --> src/a.rs:3:9\n  |\n3 | x\n\n" + lints
+    told = why_not_green("uncompilable", broken_build, 1500)
+    if not told.startswith("error[E0308]: mismatched types") or "hidden lifetime" in told:
+        failures.append(f"  account of a failed build: {told[:300]!r}")
+    if why_not_green("hung", "no result within 9s") != "no result within 9s":
+        failures.append("  account of a hung suite: not its own words")
+    if why_not_green("unrun", "x" * 50 + "the end", 10) != "xxxthe end":
+        failures.append("  account with no error named: not the output's tail")
+    told = why_not_green("red", red_run.replace("the pin moved", "y" * 5000), 200)
+    if not told.startswith("failing test(s): a::broke") or not told.endswith("more characters of cargo's account]"):
+        failures.append(f"  account past its room: the names are not kept first ({told[:80]!r})")
+
     if failures:
         print("verdict-leg mutation selftest: FAIL", file=sys.stderr)
         for f in failures:
@@ -1538,7 +1567,8 @@ def selftest() -> int:
         f"{len(_encoders)} encoder(s), so no guard can read a name nothing writes; "
         f"and {len(narrowing)} accessor-type narrowing case(s); and "
         f"{len(interrupt_arms)} signal arm(s), the unguarded one leaving its mutant; "
-        "and the prior-killer table read, written and asked"
+        "and the prior-killer table read, written and asked; and a suite that is not green "
+        "named in cargo's words, its lints left out"
     )
     return 0
 
@@ -1781,6 +1811,38 @@ def replay_args(rerun: str) -> tuple[str, list[str]] | None:
         else:
             return None
     return (package, selection) if package and selection else None
+
+
+# A failing test's own report, as libtest prints it before the list of names: its header and what
+# the test wrote, up to the next report or the list.
+FAILURE_REPORT = re.compile(r"(?ms)^---- (?P<name>\S+) stdout ----\n.*?(?=^---- |^failures:$|\Z)")
+# One of rustc's or cargo's errors, through the blank line that ends it.
+ERROR_REPORT = re.compile(r"(?ms)^error(?:\[E\d+\])?: .*?(?=\n\n|\Z)")
+
+
+def why_not_green(verdict: str, output: str, room: int = 4000) -> str:
+    """What cargo said about a suite that did not pass, at most `room` characters, the names first.
+
+    Not the output's tail: cargo replays every cached warning of every crate it builds on each call,
+    after the test report, so a tail of a red run is lints of crates the sweep never mutated, and
+    the failing test it should have named is attributed to nothing. A red names its failing tests,
+    cargo's rerun words and each test's report; a build that failed names its errors; anything else,
+    or a run in which none of those is found, keeps the tail."""
+    if verdict == "red":
+        names = failing_tests(output)
+        parts = [f"failing test(s): {', '.join(names) if names else 'none listed under failures:'}"]
+        parts += [f"cargo: to rerun pass `{args}`" for args in RERUN.findall(output)]
+        parts += [report.group(0).rstrip() for report in FAILURE_REPORT.finditer(output)]
+        if not names and len(parts) == 1:
+            parts.append(output[-room:])
+    elif verdict in ("uncompilable", "unrun"):
+        parts = [report.group(0).rstrip() for report in ERROR_REPORT.finditer(output)] or [output[-room:]]
+    else:
+        parts = [output[-room:]]
+    text = "\n".join(parts)
+    if len(text) <= room:
+        return text
+    return text[:room] + f"\n[{len(text) - room} more characters of cargo's account]"
 
 
 def first_ask(
@@ -2179,7 +2241,7 @@ def main() -> int:
                 "verdict-leg mutation: FAIL — the UNMUTATED tree is not green "
                 f"({verdict}). Over a red tree every mutant is red and this "
                 "sweep would report every leg load-bearing while measuring "
-                "nothing.\n" + output[-4000:],
+                "nothing.\n" + why_not_green(verdict, output),
                 file=sys.stderr,
             )
             return 1
@@ -2244,11 +2306,11 @@ def main() -> int:
                         (
                             variant,
                             op_name,
-                            f"the mutant does not compile\n{output[-1500:]}",
+                            f"the mutant does not compile\n{why_not_green(verdict, output, 1500)}",
                         )
                     )
                 elif verdict in ("hung", "unrun"):
-                    broken.append((variant, op_name, f"{verdict}: {output[-1500:]}"))
+                    broken.append((variant, op_name, f"{verdict}: {why_not_green(verdict, output, 1500)}"))
                 elif verdict == "green":
                     survivors.append((variant, op_name, survived_means))
                     print(f"  {variant} [{op_name}]: SURVIVED", flush=True)
@@ -2323,10 +2385,10 @@ def main() -> int:
             at.write_text(base, encoding="utf-8")
             if verdict == "uncompilable":
                 broken.append(
-                    (label, "predicate", f"the mutant does not compile\n{output[-1500:]}")
+                    (label, "predicate", f"the mutant does not compile\n{why_not_green(verdict, output, 1500)}")
                 )
             elif verdict in ("hung", "unrun"):
-                broken.append((label, "predicate", f"{verdict}: {output[-1500:]}"))
+                broken.append((label, "predicate", f"{verdict}: {why_not_green(verdict, output, 1500)}"))
             elif verdict == "green":
                 if label in UNWITNESSED:
                     registered.append((label, UNWITNESSED[label]))
