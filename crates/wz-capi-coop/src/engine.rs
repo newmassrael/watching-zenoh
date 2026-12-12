@@ -17942,12 +17942,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(fresh) = Fresh::live(self) else {
             return self.closed_answer(put);
         };
-        match Self::decide_put(
-            fresh.state(),
-            put,
-            #[cfg(feature = "publish-targets")]
-            self.own_node(),
-        ) {
+        // Held until the answer is returned, as the take it was decided under.
+        let (_core, goes) = fresh.decide(|state| {
+            Self::decide_put(
+                state,
+                put,
+                #[cfg(feature = "publish-targets")]
+                self.own_node(),
+            )
+        });
+        match goes {
             PutGoes::Unsent(answer) => answer,
             PutGoes::Sent(sent) => Answer::Through(sent.put.keyexpr),
         }
@@ -18243,19 +18247,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The first leg alone plans the put's way: a leg after it that found no plan was sent as
         // the first was named, and asks the links nothing again.
         let first = asked.first();
-        let decided = match Self::decide_put(
-            fresh.state(),
-            put,
-            #[cfg(feature = "publish-targets")]
-            self.own_node(),
-        ) {
+        let (core, goes) = fresh.decide(|state| {
+            Self::decide_put(
+                state,
+                put,
+                #[cfg(feature = "publish-targets")]
+                self.own_node(),
+            )
+        });
+        let decided = match goes {
             PutGoes::Unsent(answer) => {
                 asked.answer_first(answer);
                 return Ok(0);
             }
             PutGoes::Sent(decided) => decided,
         };
-        let core = fresh.decided();
         // Named in the session's tables by a face's leg alone (`publish_through`), a plain put that
         // reaches a face up is counted for the tests, as the face places' leg counts one.
         #[cfg(test)]
@@ -18616,16 +18622,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
             }
         };
-        let decided = match Self::decide_put(
-            fresh.state(),
-            put,
-            #[cfg(feature = "publish-targets")]
-            self.own_node(),
-        ) {
+        let (core, goes) = fresh.decide(|state| {
+            Self::decide_put(
+                state,
+                put,
+                #[cfg(feature = "publish-targets")]
+                self.own_node(),
+            )
+        });
+        let decided = match goes {
             PutGoes::Unsent(answer) => return (Some(answer), Ok(0)),
             PutGoes::Sent(decided) => decided,
         };
-        let core = fresh.decided();
         // Named in the session's tables only for a face's leg (`Self::leg_of`), a plain put is
         // counted for the tests.
         #[cfg(test)]
@@ -18888,16 +18896,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
             }
         };
-        let decided = match Self::decide_put(
-            fresh.state(),
-            put,
-            #[cfg(feature = "publish-targets")]
-            self.own_node(),
-        ) {
+        let (core, goes) = fresh.decide(|state| {
+            Self::decide_put(
+                state,
+                put,
+                #[cfg(feature = "publish-targets")]
+                self.own_node(),
+            )
+        });
+        let decided = match goes {
             PutGoes::Unsent(answer) => return (Some(answer), Ok(0)),
             PutGoes::Sent(decided) => decided,
         };
-        let core = fresh.decided();
         // Named in the session's tables only for a face's leg (`Self::leg_of`), a plain put is
         // counted for the tests.
         #[cfg(test)]

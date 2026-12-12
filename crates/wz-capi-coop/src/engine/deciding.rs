@@ -10,7 +10,7 @@
 //! that let-go. So a put is decided at the start of its take, before anything of the session is
 //! read or written under it, and this module holds that by the types: a [`Fresh`] is made only by
 //! a take of its own here and hands nothing of the session out but to the decision, which gives
-//! the take back once the put is decided ([`Fresh::decided`]). No code outside this module can
+//! the take back once the put is decided ([`Fresh::decide`]). No code outside this module can
 //! make one of a take it already holds, so a write and then a decision under one hold does not
 //! compile: the write needs the take, and the take is the decision's until it is decided.
 
@@ -47,22 +47,22 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         session.live_to_publish(droppable, leg, Self)
     }
 
-    /// The session's state for the decision, which borrows the take while it decides: nothing
-    /// reads or writes the take until the decision is done.
+    /// The put decided by `decide`, which reads the session's state through this take alone, and
+    /// the take handed back with the decision: read and written from there as any take is. The
+    /// take is the decision's until it returns, so nothing of the session is read or written
+    /// under the take before the put is decided, and a take is decided once.
     #[inline(always)]
-    pub(super) fn state(&self) -> FreshState<'_, L, C, Abi> {
-        FreshState(&self.0 .0)
-    }
-
-    /// The take once its put is decided: read and written from here as any take is.
-    #[inline(always)]
-    pub(super) fn decided(self) -> LiveCore<'a, L, C, Abi> {
-        self.0
+    pub(super) fn decide<R>(
+        self,
+        decide: impl FnOnce(FreshState<'_, L, C, Abi>) -> R,
+    ) -> (LiveCore<'a, L, C, Abi>, R) {
+        let goes = decide(FreshState(&self.0 .0));
+        (self.0, goes)
     }
 }
 
 /// The session's state as a [`Fresh`] take holds it, lent to the decision alone
-/// ([`Fresh::state`]): one word, passed as the state itself is, and made of nothing but a fresh
+/// ([`Fresh::decide`]): one word, passed as the state itself is, and made of nothing but a fresh
 /// take.
 pub(super) struct FreshState<
     'f,
