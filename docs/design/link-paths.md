@@ -55,8 +55,16 @@ names, and every node, before anything is bound or dialled.
 
 A node's statement is a link's: no carrier (the stack is chosen before the node is known), no
 beacon interval and no member cap. A crossing pair is one dialled link and one taken link; the
-pair is judged by the crossing its dialled link reads, the one the configuration names the peer
-by.
+two are judged against each other only where each reads `tie-by-zid`, its own statement or the
+session's: a link that reads `keep-each` judges no other link and is the rival of none. Both
+ends of a pair then decide alike where they state alike, as the session-wide rule already asks
+of them; a rule that judged the pair by one side's statement alone would let the two ends read
+the pair by different links' statements.
+
+The bound of a dial is read when the dial is asked for (`FaceIo::dial_bound_ms`): each dial of
+a walk over several endpoints carries its own endpoint's bound, and the handshake machine of the
+link is held to the same bound in either role (`SessionTimeouts::opening_ms` and
+`accepting_inactivity_ms`), so the life and the machine never disagree on when it is over.
 
 ## 4. Paths
 

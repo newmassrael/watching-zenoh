@@ -816,6 +816,14 @@ impl<T: TransportFaces> TransportState<T> {
             .of(endpoint.map(|endpoint| endpoint.text(&self.endpoints)))
     }
 
+    /// The bound, in milliseconds, the dial of a link to `endpoint`, as the config writes it, and
+    /// its handshake, or the handshake of a link taken on it, are given where its statement states
+    /// one apart from the session's (`link-settings`); `None` for the session's.
+    #[cfg(feature = "link-settings")]
+    pub fn handshake_bound_ms(&self, endpoint: &str) -> Option<u64> {
+        self.link_settings.of(Some(endpoint))?.handshake_ms
+    }
+
     /// The stack the link to `endpoint`, as the config writes it, rides: its statement's, or the
     /// config's where it has none (`link-settings`).
     #[cfg(feature = "link-settings")]
@@ -1076,6 +1084,17 @@ impl<T: TransportFaces> TransportState<T> {
         // the Open's origin is decided. The open judged the batch at most the session's.
         #[cfg(feature = "link-settings")]
         let stated = self.link_settings_of(endpoint);
+        // A handshake bound stated for the endpoint holds the link's handshake to it in either
+        // role, as the life of its face holds its dial and its handshake to it.
+        #[cfg(feature = "link-settings")]
+        let timeouts = match stated.and_then(|stated| stated.handshake_ms) {
+            Some(ms) => SessionTimeouts {
+                opening_ms: ms,
+                accepting_inactivity_ms: ms,
+                ..timeouts
+            },
+            None => timeouts,
+        };
         #[cfg(feature = "link-settings")]
         let params = match stated {
             Some(stated) => SessionInitParams {
@@ -1104,9 +1123,16 @@ impl<T: TransportFaces> TransportState<T> {
         // whose retire reads the gate, and both before what was written in the row goes.
         let PlacedActions { held, actions } =
             self.place_actions(sink, params, clock.clone(), role, row);
+        // The rule a second link to the node, gone the other way, is judged by, where the endpoint
+        // states one, is read back by the supervisor as the link reaches its node.
         #[cfg(feature = "link-settings")]
-        if let Some(origin) = stated.and_then(|stated| stated.initial_sn) {
-            actions.state_initial_sn(origin);
+        if let Some(stated) = stated {
+            if let Some(origin) = stated.initial_sn {
+                actions.state_initial_sn(origin);
+            }
+            if let Some(crossing) = stated.crossing {
+                actions.state_crossing(crossing);
+            }
         }
         if let Some(node) = node {
             actions.expect_peer_zid(node);

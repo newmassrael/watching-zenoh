@@ -6621,6 +6621,30 @@ mod facts_lock {
         }
     }
 
+    /// A crossing rule stated for the link is read back as stated, none read as the session's,
+    /// and a reopen keeps it, as it keeps a stated origin. Turned red by a reader of another slot,
+    /// or a reopen that clears it.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-open-body",
+        feature = "link-settings"
+    ))]
+    #[test]
+    fn a_stated_crossing_is_read_back_and_kept_by_a_reopen() {
+        use crate::policy::CrossingLinks;
+        let (actions, _link) = bundle();
+        assert_eq!(actions.stated_crossing(), None, "the session's");
+        actions.state_crossing(CrossingLinks::KeepEach);
+        assert_eq!(actions.stated_crossing(), Some(CrossingLinks::KeepEach));
+        actions.state_crossing(CrossingLinks::TieByZid);
+        assert_eq!(actions.stated_crossing(), Some(CrossingLinks::TieByZid));
+        #[cfg(feature = "session-reconnect")]
+        {
+            actions.reset_for_reopen();
+            assert_eq!(actions.stated_crossing(), Some(CrossingLinks::TieByZid));
+        }
+    }
+
     /// An admitted OpenSyn spends the nonce that admitted it and takes the peer's lease.
     #[cfg(all(feature = "codec-open-body", feature = "session-unicast-accept"))]
     #[test]

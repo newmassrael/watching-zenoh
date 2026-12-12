@@ -8690,6 +8690,12 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
         self.actions.multilink_negotiated()
     }
 
+    // What the link's endpoint stated, written on its actions as the link was made.
+    #[cfg(all(feature = "listen", feature = "link-settings"))]
+    fn crossing(&self) -> Option<wz_session_core::policy::CrossingLinks> {
+        self.actions.stated_crossing()
+    }
+
     fn end(&self) {
         self.actions.end_link(CloseReason::Generic);
     }

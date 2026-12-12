@@ -22,7 +22,7 @@ use core::mem::size_of;
 use wz_session_core::link_settings::{
     LinkCarrier, LinkSettings, LinkSettingsRefused, LinkStatements,
 };
-use wz_session_core::policy::SnResolution;
+use wz_session_core::policy::{CrossingLinks, SnResolution};
 
 use crate::abi::z_loaned_config_t;
 use crate::config::ConfigState;
@@ -56,6 +56,16 @@ pub const ZEXT_LINK_CARRIER_CONFIG: zext_link_carrier_t = 0;
 pub const ZEXT_LINK_CARRIER_SYSTEM: zext_link_carrier_t = 1;
 /// The program's transport (`zext_config_set_transport`).
 pub const ZEXT_LINK_CARRIER_PROGRAM: zext_link_carrier_t = 2;
+
+/// How a second link to a link's node, gone the other way, is judged against it
+/// (`ZEXT_LINK_CROSSING_*`).
+pub type zext_link_crossing_t = u8;
+/// The session's: its `crossing-links` policy.
+pub const ZEXT_LINK_CROSSING_SESSION: zext_link_crossing_t = 0;
+/// The link the lower zid dialled is kept, as zenoh's transport keeps one link to a node.
+pub const ZEXT_LINK_CROSSING_TIE_BY_ZID: zext_link_crossing_t = 1;
+/// Each link is a face of its own, as each link zenoh-pico's peer is dialled over is a peer.
+pub const ZEXT_LINK_CROSSING_KEEP_EACH: zext_link_crossing_t = 2;
 
 /// What one link is opened with apart from the session's, sized by the program
 /// (`crate::sized_in`). Zero is every member's default: the session's width, the config's
@@ -94,6 +104,14 @@ pub struct zext_link_settings_t {
     pub max_members: u32,
     /// Zero.
     pub reserved_group: u32,
+    /// The bound of the link's dial and handshake, or of the handshake of a link taken on the
+    /// endpoint, in milliseconds; 0 for the session's. A link's alone.
+    pub handshake_ms: u64,
+    /// How a second link to the link's node, gone the other way, is judged against it
+    /// (`ZEXT_LINK_CROSSING_*`). A link's alone.
+    pub crossing: zext_link_crossing_t,
+    /// Zero.
+    pub reserved_link: [u8; 7],
 }
 
 // The tests' statements start from it; the door writes its defaults row by row.
@@ -115,6 +133,9 @@ impl zext_link_settings_t {
         join_interval_ms: 0,
         max_members: 0,
         reserved_group: 0,
+        handshake_ms: 0,
+        crossing: ZEXT_LINK_CROSSING_SESSION,
+        reserved_link: [0; 7],
     };
 }
 
@@ -132,7 +153,10 @@ const _: () = {
     assert!(core::mem::offset_of!(zext_link_settings_t, join_interval_ms) == 40);
     assert!(core::mem::offset_of!(zext_link_settings_t, max_members) == 48);
     assert!(core::mem::offset_of!(zext_link_settings_t, reserved_group) == 52);
-    assert!(size_of::<zext_link_settings_t>() == 56);
+    assert!(core::mem::offset_of!(zext_link_settings_t, handshake_ms) == 56);
+    assert!(core::mem::offset_of!(zext_link_settings_t, crossing) == 64);
+    assert!(core::mem::offset_of!(zext_link_settings_t, reserved_link) == 65);
+    assert!(size_of::<zext_link_settings_t>() == 72);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
@@ -167,6 +191,16 @@ fn carrier_of(code: zext_link_carrier_t) -> Result<LinkCarrier, ZResult> {
     }
 }
 
+/// The crossing a code names: `None` for the session's, an `Err` for a code no constant names.
+fn crossing_of(code: zext_link_crossing_t) -> Result<Option<CrossingLinks>, ZResult> {
+    match code {
+        ZEXT_LINK_CROSSING_SESSION => Ok(None),
+        ZEXT_LINK_CROSSING_TIE_BY_ZID => Ok(Some(CrossingLinks::TieByZid)),
+        ZEXT_LINK_CROSSING_KEEP_EACH => Ok(Some(CrossingLinks::KeepEach)),
+        _ => Err(Z_EINVAL),
+    }
+}
+
 /// The statement the program's struct makes, every member checked: the codes the constants name,
 /// a stated flag of 0 or 1, the reserved bytes zero, a count or a span of 0 the session's. What
 /// the session core judges of it (the domain, the ring, the layer outside it) is judged as the
@@ -177,6 +211,7 @@ fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
         || raw.reserved_size.iter().any(|byte| *byte != 0)
         || raw.reserved_pace != [0; 2]
         || raw.reserved_group != 0
+        || raw.reserved_link != [0; 7]
     {
         return Err(Z_EINVAL);
     }
@@ -199,8 +234,8 @@ fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
         keep_alive: (raw.keep_alive != 0).then_some(raw.keep_alive),
         join_interval_ms: (raw.join_interval_ms != 0).then_some(raw.join_interval_ms),
         max_members,
-        handshake_ms: None,
-        crossing: None,
+        handshake_ms: (raw.handshake_ms != 0).then_some(raw.handshake_ms),
+        crossing: crossing_of(raw.crossing)?,
     })
 }
 
@@ -246,11 +281,12 @@ pub unsafe extern "C" fn zext_link_settings_default(settings: *mut zext_link_set
 /// `Z_OK`; `Z_ERR_NULL` for a NULL config, locator or settings; `Z_EINVAL` for a `struct_size`
 /// under the struct; `ZEXT_ERR_UNSUPPORTED` for a longer one with a byte set past this library's,
 /// and for `ZEXT_LINK_CARRIER_PROGRAM` in a build without the program's transport;
-/// `Z_EINVAL` for a locator that is empty or not UTF-8, a width or carrier code no constant
-/// names, an `initial_sn_stated` other than 0 or 1, a reserved byte set, and an origin past the
-/// ring of the width the same statement states; a batch, lease, keep-alive, beacon interval or
-/// member cap of 0 is the session's; `ZEXT_ERR_POLICY_OFF` for a width the build's
-/// `sn-resolution` domain leaves out; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room
+/// `Z_EINVAL` for a locator that is empty or not UTF-8, a width, carrier or crossing code no
+/// constant names, an `initial_sn_stated` other than 0 or 1, a reserved byte set, and an origin
+/// past the ring of the width the same statement states; a batch, lease, keep-alive, beacon
+/// interval, member cap or handshake bound of 0 is the session's; `ZEXT_ERR_POLICY_OFF` for a
+/// width the build's `sn-resolution` domain leaves out, and a crossing its `crossing-links`
+/// domain leaves out; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room
 /// for a new endpoint. A refused call leaves the config as it was, the earlier statement included.
 ///
 /// # Safety
@@ -816,6 +852,103 @@ mod tests {
                 wz_session_core::link_settings::LinkMember::Lease
             )),
             Z_EINVAL
+        );
+    }
+
+    /// The handshake bound and the crossing are read as stated, 0 and `ZEXT_LINK_CROSSING_SESSION`
+    /// as the session's; a crossing code no constant names and a reserved byte set are refused, a
+    /// crossing the build's `crossing-links` domain leaves out is refused as a width outside the
+    /// domain is, and a program built before them hands a struct that ends at the group's members,
+    /// which states neither. Turned red by a member read off another's bytes, a 0 read as a bound,
+    /// a code read as another, or a base past the group's members.
+    #[test]
+    fn the_handshake_bound_and_the_crossing_are_read_and_zero_is_the_sessions() {
+        use wz_session_core::policy_binding::PolicyValue;
+        let mut cfg = config(false);
+        let raw = zext_link_settings_t {
+            handshake_ms: 250,
+            crossing: ZEXT_LINK_CROSSING_TIE_BY_ZID,
+            ..zext_link_settings_t::DEFAULT
+        };
+        let tie_allowed = <CrossingLinks as PolicyValue>::DOMAIN.contains(CrossingLinks::TieByZid);
+        assert_eq!(
+            state(&mut cfg, DIAL, &raw),
+            if tie_allowed {
+                Z_OK
+            } else {
+                ZEXT_ERR_POLICY_OFF
+            }
+        );
+        if tie_allowed {
+            assert_eq!(
+                held(&cfg, DIAL),
+                Some(LinkSettings {
+                    handshake_ms: Some(250),
+                    crossing: Some(CrossingLinks::TieByZid),
+                    ..LinkSettings::default()
+                })
+            );
+        }
+        let keep = zext_link_settings_t {
+            crossing: ZEXT_LINK_CROSSING_KEEP_EACH,
+            ..zext_link_settings_t::DEFAULT
+        };
+        let keep_allowed = <CrossingLinks as PolicyValue>::DOMAIN.contains(CrossingLinks::KeepEach);
+        let mut cfg = config(false);
+        assert_eq!(
+            state(&mut cfg, DIAL, &keep),
+            if keep_allowed {
+                Z_OK
+            } else {
+                ZEXT_ERR_POLICY_OFF
+            }
+        );
+        assert_eq!(
+            held(&cfg, DIAL).map(|held| held.crossing),
+            keep_allowed.then_some(Some(CrossingLinks::KeepEach))
+        );
+        let mut cfg = config(false);
+        assert_eq!(state(&mut cfg, DIAL, &zext_link_settings_t::DEFAULT), Z_OK);
+        assert_eq!(
+            held(&cfg, DIAL),
+            Some(LinkSettings::default()),
+            "0 is the session's"
+        );
+        for raw in [
+            zext_link_settings_t {
+                crossing: 3,
+                ..zext_link_settings_t::DEFAULT
+            },
+            zext_link_settings_t {
+                reserved_link: [0, 0, 0, 0, 0, 0, 1],
+                ..zext_link_settings_t::DEFAULT
+            },
+        ] {
+            assert_eq!(state(&mut cfg, DIAL, &raw), Z_EINVAL, "{raw:?}");
+        }
+        assert_eq!(held(&cfg, DIAL), Some(LinkSettings::default()));
+        // The struct of a program built before them: it ends at the group's members.
+        let earlier = zext_link_settings_t {
+            struct_size: core::mem::offset_of!(zext_link_settings_t, handshake_ms),
+            handshake_ms: 9,
+            crossing: 7,
+            lease_ms: 1_500,
+            ..zext_link_settings_t::DEFAULT
+        };
+        assert_eq!(state(&mut cfg, DIAL, &earlier), Z_OK);
+        assert_eq!(
+            held(&cfg, DIAL),
+            Some(LinkSettings {
+                lease_ms: Some(1_500),
+                ..LinkSettings::default()
+            }),
+            "no byte past its size is read"
+        );
+        assert_eq!(
+            refusal_code(LinkSettingsRefused::CrossingOutsideDomain {
+                crossing: CrossingLinks::KeepEach
+            }),
+            ZEXT_ERR_POLICY_OFF
         );
     }
 

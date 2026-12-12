@@ -1327,6 +1327,12 @@ pub struct HandshakeFacts {
     /// so a re-handshake does not reset it: a redial announces the same origin.
     #[cfg(feature = "link-settings")]
     pub(crate) stated_initial_sn: Option<u64>,
+    /// How a second link to this link's node, gone the other way, is judged against it, stated
+    /// for the link's endpoint in place of the session's `crossing-links`
+    /// ([`SessionLinkActions::state_crossing`]); `None` for the session's. An input of the link,
+    /// as `stated_initial_sn` is, so a re-handshake does not reset it.
+    #[cfg(feature = "link-settings")]
+    pub(crate) stated_crossing: Option<crate::policy::CrossingLinks>,
     /// R311td — the remote peer's WhatAmI role as the 2-bit INIT wire form
     /// (`InitBody::whatami()` = `cbyte & 0x03`: 0 Router, 1 Peer, 2 Client),
     /// captured at handshake from BOTH the inbound InitSyn (Accepting side) and
@@ -4237,6 +4243,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         expected_peer_zid: None,
                         #[cfg(feature = "link-settings")]
                         stated_initial_sn: None,
+                        #[cfg(feature = "link-settings")]
+                        stated_crossing: None,
                     },
                     #[cfg(feature = "action-trace")]
                     trace: ActionTrace::default(),
@@ -10396,6 +10404,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "link-settings")]
     pub fn state_initial_sn(&self, initial_sn: u64) {
         self.with_facts(|facts| facts.handshake.stated_initial_sn = Some(initial_sn));
+    }
+
+    /// States how a second link to this link's node, gone the other way, is judged against it,
+    /// in place of the session's `crossing-links`: the engine that makes the link calls it before
+    /// the handshake starts, for a link whose endpoint states one, and its supervisor reads it
+    /// back ([`Self::stated_crossing`]) as the link reaches its node.
+    #[cfg(feature = "link-settings")]
+    pub fn state_crossing(&self, crossing: crate::policy::CrossingLinks) {
+        self.with_facts(|facts| facts.handshake.stated_crossing = Some(crossing));
+    }
+
+    /// The crossing rule stated for this link ([`Self::state_crossing`]); `None` for the
+    /// session's.
+    #[cfg(feature = "link-settings")]
+    pub fn stated_crossing(&self) -> Option<crate::policy::CrossingLinks> {
+        self.with_facts(|facts| facts.handshake.stated_crossing)
     }
 
     /// Initiator-side InitAck identity admission, the dispatcher pre-classify
