@@ -7066,8 +7066,11 @@ layer_c0i_impact_ref_gate() {
     done
     local head_id new_range new_base
     head_id="$(git rev-parse HEAD)"
-    if [[ "$(wz_queue_push_range queue-items "$zero40" tip "$zero40" origin/main)" != "origin/main..tip" \
-        || "$(wz_queue_push_range queue-log "$head_id" tip "$zero40" origin/main)" != "$head_id..tip" ]]; then
+    # An item's range starts at the commit it shares with the branch (here the branch is the
+    # item itself); one that shares none with it, or names no commit, has no range.
+    if [[ "$(wz_queue_push_range queue-items "$zero40" "$head_id" "$zero40" "$head_id")" != "$head_id..$head_id" \
+        || "$(wz_queue_push_range queue-log "$head_id" tip "$zero40" origin/main)" != "$head_id..tip" ]] \
+        || wz_queue_push_range queue-items "$zero40" "$(printf '%040d' 7)" "$zero40" "$head_id" >/dev/null; then
         echo "  Layer C0i FAIL: a queue ref's range is not the one it adds" >&2
         return 1
     fi
