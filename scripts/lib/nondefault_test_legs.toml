@@ -686,8 +686,8 @@
 "wz-capi-c:time_base:0a17fd74 time-base" = ""
 
 # The key ids the build is made with (`static-key-ids`): the whole crate, so every test runs with
-# a put's key asked of the build's table on each link and each face's agreement stamped at its
-# handshake. A test build is given no list, so the table is empty and no link agrees it: what this
+# a put's key asked of the build's table on each link and each face's tables told the link's
+# reading after each handshake message. A test build is given no list, so the table is empty and no link agrees it: what this
 # leg holds is that the engine is unchanged by the switch; the table, its negotiation and the keys
 # it names are the session core's legs'.
 "wz-capi-coop:*:65147ded" = "wz-capi-coop|hook||"
@@ -2275,6 +2275,14 @@
 "wz-capi-coop:tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other:95cd6010" = "wz-capi-coop|hook|tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other|"
 "wz-capi-coop:tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other:95cd6010 resource-snapshot" = ""
 "wz-capi-coop:tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other:95cd6010 router" = ""
+
+# The router role (`router`) given the same fixture table (`static-key-ids`): a put a client
+# names by the table's id is read by the hub's router as its face's link agreed it, and routed to
+# the other client (`tests::router_role::a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed`).
+"wz-capi-coop:tests::router_role::a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed:55f621ec" = "wz-capi-coop|hook|tests::router_role::a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed|"
+"wz-capi-coop:tests::router_role::a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed:55f621ec @env:WZ_STATIC_KEY_IDS=src/static_key_ids/fixture_generated.rs" = ""
+"wz-capi-coop:tests::router_role::a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed:55f621ec router" = ""
+"wz-capi-coop:tests::router_role::a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed:55f621ec static-key-ids" = ""
 
 # A routing session's get refuses a report of its links by name (`link-report` with `router`).
 "wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55" = "wz-capi-coop|hook|tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links|"
