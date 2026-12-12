@@ -48,10 +48,12 @@ the id the Push names and carries it out. The data plane decides nothing and mat
 
 ### The plan
 
-A face keeps one plan beside each id its peer declared a key expression under (the sender's
-space), in the row of the peer's naming table that holds the id (`id_map`), whose rows are fixed
-when the build is made (`MAX_PEER_KEYEXPR_ALIASES`, 16 by default), so the plans take no memory of
-their own to grow:
+The session's tables keep one plan for each key a peer declared (the sender's space), in a table
+of their own (`session_tables/plans.rs`) of `SESSION_MAX_PEER_KEYEXPR_ALIASES` rows, the most
+keys the faces' peers may hold declared at once, taken when the tables are made, so the plans take
+no memory of their own to grow. The row of the peer's naming table that holds the id (`id_map`,
+`AliasRow`) names the plan, so the scan that finds the id's key finds its plan. A plan keeps its
+key in the tables' own key space, so the doors below compile it again from what the tables hold:
 
 | part of the plan | what it answers | compiled from |
 |---|---|---|
@@ -67,6 +69,12 @@ each row's latch as every hand-out does. A Push that names its key by a string, 
 suffix, or by an id the table has no room for is read as it is now (the pin under the session's
 hold): the slow path is the undeclared key, not the cold cache.
 
+Plans are kept on every storage policy whose key is a handle of a key space or a text kept apart
+from the row (`Storage::PlanPresence`). The static policy keeps its key's whole buffer in the row,
+so a plan there would hold a second buffer for each key: it keeps none, and its peers' messages
+walk the rows as before. A key declared while the plans' table is full gets no plan and walks;
+the session counts each (`Session::unplanned_keys`).
+
 ### The control plane compiles, through one door
 
 Every write that can change a plan goes through a door that recompiles what it changed, so no
@@ -77,8 +85,9 @@ writer can change the routing state and leave a plan standing on the old one:
 | a subscriber's row written | `RowsDoor::written` | the bit of that row in each plan whose key the row's key meets |
 | a subscriber's row going | `RowsDoor::going` | the bit of that row, cleared in every plan, before the row's slot is touched |
 | the key gate replaced | `RowsDoor::gated` | the gate of every plan |
-| the peer declares or undeclares an id | the face's naming table | that id's plan |
-| the face's link comes up or goes | the face's events | the face's table, emptied |
+| the peer declares or undeclares an id | the side's one door to its naming table (`SubscriberPeer::change_alias`, through `PlanDoor`) | that id's plan, bound once the alias stands, let go with it |
+| the face's link is named | the face's events (`restate_plans`) | the face's plans, for the link it is now |
+| the face goes | `SessionTables::forget_face_plans` | the face's plans, let go |
 
 Each change costs the control plane a bounded walk (the plans of the face, or the rows of the
 session), with the session's lock held, as a declaration costs now. The data plane's cost per
@@ -99,19 +108,13 @@ place, one copy, as the tables are.
 
 ### What the plans cost in memory
 
-A plan is the rows' bits, one word of 64 bits for each 64 places of the table of entities
-(`MAX_SUBSCRIPTIONS`, 100 by default: two words, 16 bytes), and the gate's verdict; its key is the
-naming row's own. Written per face as `P` plans (`MAX_PEER_KEYEXPR_ALIASES`, 16 by default):
-
-| form | copies | a plan | a face, at the defaults |
-|---|---|---|---|
-| one copy, read in place (the one-lock form, one thread, every `nostd` image) | 1 | the bits and the gate beside the naming row: 24 bytes | 16 x 24 = 384 bytes |
-| read apart (a read task, a read team) | 2 | the id, the key's address and length in the key arena, the bits and the gate: 48 bytes | 2 x 16 x 48 = 1,536 bytes, and the face's class, link and far node once a copy |
-
-The key a copy names stands as the rows do: the peer's undeclaration clears the id's plan in both
-copies, and returns once no reader holds one that names it, before the key's row of the arena is
-let go. An MCU build that states one subscriber (`WZ_LIMIT_MAX_SUBSCRIPTIONS=1`) keeps one word of
-bits a plan. Every figure is held by a test of `size_of` in the commit that makes the type.
+A plan is its key (the policy's key: a handle of the session's key arena on the lent and region
+policies), its face (the face's place, its class and its link), the key's facts, and its answer:
+a bit for each place of the one table of entities (`PlannedRows`, `SUBSCRIBER_ROWS` rounded up
+to a word of 64), or the counter of the gate's refusal. The tables keep `SESSION_MAX_PEER_KEYEXPR_ALIASES`
+of them, laid out with the tables' other rows (`RowCount::Plans`); a build that states fewer
+subscribers keeps fewer words a plan. The test `a_plan_row_is_its_key_face_facts_and_answer` holds
+a plan to the sum of its parts; what the images carry is read off the size verdict.
 
 ### Why compiled, and not a cache of what was seen
 
@@ -146,8 +149,19 @@ table, so the joined links' Pushes are planned as the first's.
 
 The caches are host forms': the MCU images must not grow, which each step's reading of the three
 images (`size_verdict`) says. P1 is the common code's and is weighed there; P2 and P3 are the
-form's whose faces each keep a place to send under. The receive's plans are every form's: their code
-replaces the matcher's walk on a declared key, and their memory is the table above.
+form's whose faces each keep a place to send under. The receive's plans are every form's but the
+static policy's: their code replaces the matcher's walk on a declared key, and their memory is the
+plans' table above.
+
+## What is left
+
+- The static policy walks the rows for every Push (`Storage::PlanPresence` is `Absent` there).
+  Once the MCU receive cell is measured against zenoh-pico, a loss there is answered by a plan
+  designed for the static policy, one that does not keep a second key buffer.
+- The per-link keeping of repeated Pushes (`engine/repeats.rs`) still stands beside the plans;
+  it goes as "What goes" says, in a change of its own.
+- The plans are read in place, one copy, under the session's hold; the two copies for readers
+  apart from the control plane are not built yet.
 
 ## What is not this document's
 
