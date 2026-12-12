@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read scouting Hellos in place over lent bytes whose head holds the table's marks, one step per datagram with a taker body instead of a closure, and file a size step's landing in the landing's derive.
+'''
+changes = '''
+- refactor(scouting): Read a scout's datagrams in one step again.
+- build(size): File D8-left and irb-R1 and open the rows they leave.
+- build(size): File the landed steps the register still said were open.
+- build(size): File a size step's landing in the landing's derive.
+- docs(size): Record the scout's stack for flash trade as a step.
+- refactor(scouting): Keep a scout table's marks in the bytes it is lent.
+- refactor(scouting): Keep a scout's shared read out of line.
+- refactor(scouting): Read a scout's datagrams one a call, no trait.
+- test(scouting): Write over a Hello's bytes before its clone is read.
+- feat(scouting): Read each datagram into the table's own free bytes.
+- build(config): Size a scout's record by a limit that follows the batch.
+'''
+verification = '''
+- coop scout_port/look_up/scout_datagram/scout 36, session-core scouting_host 38 (two named reds); clippy coop two forms, session-core; static gates 14; size_register_gate and derive_outputs_gate check and selftest; agent size-verdict vs fdc3a068d0 nostd 0 pdef -232 api -216
+'''
+carry = '''
+- none
+'''
