@@ -385,7 +385,8 @@ pub fn render(plan: &Plan) -> String {
         // not ask for capture timing gets no new words on any row.
         let note = timing_note(emission.timing);
         if !note.is_empty() {
-            out.pop();
+            let newline = out.pop();
+            debug_assert_eq!(newline, Some('\n'), "every emission line ends in a newline");
             out.push_str(note);
             out.push('\n');
         }
