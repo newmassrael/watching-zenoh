@@ -162,6 +162,67 @@ fn a_routing_sessions_write_goes_to_the_router_before_its_filter_is_answered() {
     });
 }
 
+/// A bare put the hub's take prepared before its router is made is sent as prepared no more once
+/// the router speaks for the session: the make of the router forgets it as its hold lets go, and
+/// the router routes each of the session's puts by its own tables (`Session::route_own_put`), so
+/// the put goes the general way and reaches C through the router. CONTROL: before the router is
+/// made, a bare put after the first two is sent as prepared. Turned red by a make of the router
+/// whose let-go leaves the put kept (`Declarations::publish_verdicts_at` and the inputs' `speaks`),
+/// or by a prepared put read before the router's case (`Session::put_on_links`).
+#[cfg(wz_prepared_puts)]
+#[test]
+fn a_put_prepared_before_the_router_is_made_goes_through_the_router() {
+    use std::sync::atomic::Ordering;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+        let at_c = hearing(&c, KEY);
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        let (_hold, filter) = super::plain_put::way_with(&*hub, KEY, params, |filter| {
+            sim.turns_until("C's subscriber to open the hub's filter", || {
+                !hub.write_filter_active(filter)
+            });
+        });
+        let prepared = || hub.takes.prepared.load(Ordering::SeqCst);
+        let bare_put = |payload: &[u8]| {
+            assert!(matches!(
+                hub.publish_filtered(filter, payload, super::bare()),
+                FilteredPut::Sent(Ok(_))
+            ));
+        };
+        for _ in 0..3 {
+            bare_put(b"before");
+        }
+        let ready = prepared();
+        bare_put(b"before");
+        assert_eq!(
+            prepared() - ready,
+            1,
+            "CONTROL: a bare put before the router is made is sent as prepared"
+        );
+        assert_eq!(hub.route_faces(), 1, "the router holds the face");
+        assert!(
+            !hub.prepared_stands(filter),
+            "the make of the router forgot the prepared put"
+        );
+        let ready = prepared();
+        bare_put(b"routed");
+        assert_eq!(
+            prepared(),
+            ready,
+            "the put after it is not sent as prepared"
+        );
+        sim.turns_until("C to hear the routed put", || {
+            heard(&at_c).iter().any(|got| got == b"routed")
+        });
+    });
+}
+
 /// The key the routing session's matching listener watches.
 #[cfg(feature = "key-matching-listener")]
 const MATCHED: &str = "demo/matched/**";
