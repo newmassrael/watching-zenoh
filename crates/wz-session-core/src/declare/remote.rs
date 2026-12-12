@@ -198,7 +198,9 @@ impl<T> ByTabled<T> {
         }
     }
 
-    /// What is kept for `kind`, to change.
+    /// What is kept for `kind`, to change: the repeats a declaration records (`alloc`) and the
+    /// unknown retractions a dispatch counts (`codec-declare`).
+    #[cfg(any(feature = "alloc", feature = "codec-declare"))]
     fn of_mut(&mut self, kind: Tabled) -> &mut T {
         match kind {
             Tabled::Subscriber => &mut self.subscriber,
@@ -420,12 +422,12 @@ pub struct RemoteDeclPeer<P: Storage = Profile> {
     /// ([`Self::unknown_undeclares`]).
     #[cfg(feature = "storage-profile")]
     unknown_undeclares: ByTabled<u32>,
-    /// Whether the peer declared an entity of each tabled kind that its rows do not hold since
-    /// the link came up ([`Self::misses`]): one refused past their room, their quota or a row's
-    /// text, or one whose key did not resolve. Kept until the rows are forgotten, as no retraction
-    /// names which entity was missed.
+    /// Whether the peer declared an entity of each kind that its rows do not hold since the link
+    /// came up ([`Self::misses`]): one refused past their room, their quota or a row's text, or
+    /// one whose key did not resolve. Kept until the rows are forgotten, as no retraction names
+    /// which entity was missed.
     #[cfg(feature = "storage-profile")]
-    missing: ByTabled<bool>,
+    missing: ByKind<bool>,
     /// Moves after every change to a tabled kind's rows, one for each such kind: a shared counter
     /// on a policy that can share one ([`crate::declare::DeclEpoch`]), nothing on one that cannot.
     #[cfg(feature = "storage-profile")]
@@ -480,7 +482,7 @@ impl<P: Storage> Default for RemoteDeclPeer<P> {
             #[cfg(feature = "storage-profile")]
             unknown_undeclares: ByTabled::each(0),
             #[cfg(feature = "storage-profile")]
-            missing: ByTabled::each(false),
+            missing: ByKind::each(false),
             #[cfg(feature = "storage-profile")]
             epoch: ByTabled::from_fn(<P::Epoch as Default>::default),
             #[cfg(feature = "alloc")]
@@ -523,7 +525,7 @@ impl RemoteDeclPeer<Static> {
             #[cfg(feature = "storage-profile")]
             unknown_undeclares: ByTabled::each(0),
             #[cfg(feature = "storage-profile")]
-            missing: ByTabled::each(false),
+            missing: ByKind::each(false),
             #[cfg(feature = "storage-profile")]
             epoch: ByTabled::each(()),
             #[cfg(feature = "alloc")]
@@ -749,27 +751,34 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// heap (`vendor/zenoh-pico/src/session/interest.c` @
     /// `zn->_remote_declares = _z_declare_data_slist_push_empty(zn->_remote_declares);`), and
     /// hands each to its write filters (`vendor/zenoh-pico/src/net/filtering.c` @
-    /// `_z_write_filter_push_target(ctx, peer, msg->id);`). None for a token, whose rows answer
-    /// no write.
+    /// `_z_write_filter_push_target(ctx, peer, msg->id);`). A token's rows answer no write: one
+    /// they miss is reported to the reader of the tokens (`RemoteTokens::misses`) and told to no
+    /// subscriber, as a router retracts a token by its id alone
+    /// (`zenoh/src/net/routing/hat/client/token.rs` @ `ext_wire_expr: WireExprType::null(),`),
+    /// so one told without its row could never be told gone.
     #[cfg(feature = "storage-profile")]
     pub(crate) fn misses(&self, kind: DeclKind) -> bool {
-        kind.tabled().is_some_and(|at| *self.missing.of(at))
+        *self.missing.of(kind)
     }
 
     /// A declaration of `kind` the rows do not hold: whether it is the first since the link came
     /// up, which changes what every reach of the kind answers, and so moves its counter.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn missed(&mut self, kind: DeclKind) -> bool {
-        let Some(at) = kind.tabled() else {
-            return false;
-        };
-        let missing = self.missing.of_mut(at);
+    pub(super) fn missed(&mut self, kind: DeclKind) -> bool {
+        let missing = self.missing.of_mut(kind);
         if *missing {
             return false;
         }
         *missing = true;
         self.changed(kind);
         true
+    }
+
+    /// The rows of `kind` miss nothing again: the link they were declared over is gone, and so is
+    /// every entity they missed.
+    #[cfg(feature = "storage-profile")]
+    pub(super) fn found_all(&mut self, kind: DeclKind) {
+        *self.missing.of_mut(kind) = false;
     }
 
     /// Whether a declaration of `kind` reaches an entity on `keyexpr` that admits peers as
@@ -815,9 +824,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
         if let Some(mut aliases) = Self::aliases_mut(&mut self.aliases, keys, kind) {
             aliases.clear();
         }
-        if let Some(at) = kind.tabled() {
-            *self.missing.of_mut(at) = false;
-        }
+        self.found_all(kind);
         self.changed(kind);
         dropped
     }

@@ -647,6 +647,14 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
         table.refusals(keys)
     }
 
+    /// Whether the peer declared a token this table does not hold since its link came up
+    /// (`RemoteTokens::misses`): what it lists ([`Self::iter`]) is then not all the peer holds.
+    #[cfg(feature = "storage-profile")]
+    pub fn misses(self) -> bool {
+        let (table, _) = self.parts();
+        table.misses()
+    }
+
     /// The peer tokens this session currently knows, as `(decl id, keyexpr)`: the liveliness
     /// twin of `RemoteSubscriberRegistry::iter_declared`, and what the pure-Session admin host's
     /// `token/**` leg folds (§5.23). The insert runs before the callback fan and is not
@@ -833,6 +841,14 @@ impl<P: Storage> RemoteTokens<P> {
     #[cfg(feature = "storage-profile")]
     pub(crate) fn refusals(&self, keys: &P::Keys) -> u32 {
         self.0.refusals(keys, TOKEN)
+    }
+
+    /// Whether the peer declared a token this table does not hold since its link came up: one
+    /// refused, or one whose key did not resolve. The tokens it lists are then not all the peer
+    /// holds, until the link is lost.
+    #[cfg(feature = "storage-profile")]
+    pub(crate) fn misses(&self) -> bool {
+        self.0.misses(TOKEN)
     }
 
     /// The peer tokens this session currently knows, as `(decl id, keyexpr)`: the liveliness
@@ -2207,9 +2223,13 @@ impl<P: Storage> RemoteTokens<P> {
                 match resolve_wireexpr_viewed(&decl.keyexpr.body, peer_keyexpr_table, &mut composed)
                 {
                     Ok(Some(resolved)) => self.told_declared(keys, decl.id, resolved, told),
-                    Ok(None) => false,
+                    Ok(None) => {
+                        self.0.missed(TOKEN);
+                        false
+                    }
                     Err(_) => {
                         self.0.count_oversize(TOKEN);
+                        self.0.missed(TOKEN);
                         false
                     }
                 }
@@ -2245,9 +2265,13 @@ impl<P: Storage> RemoteTokens<P> {
                 let mut composed = KeyexprBuf::new();
                 match resolve_wireexpr_into(&decl.keyexpr.body, peer_keyexpr_table, &mut composed) {
                     Ok(Some(resolved)) => self.told_declared(keys, decl.id, resolved, told),
-                    Ok(None) => false,
+                    Ok(None) => {
+                        self.0.missed(TOKEN);
+                        false
+                    }
                     Err(_) => {
                         self.0.count_oversize(TOKEN);
+                        self.0.missed(TOKEN);
                         false
                     }
                 }
@@ -2276,9 +2300,14 @@ impl<P: Storage> RemoteTokens<P> {
         // S9a — a token the table has no room for, or none under the quota its creator stated
         // (or whose keyexpr is longer than a row's text, or whose key finds no room), is REFUSED
         // and counted, and is not announced to the subscribers: what they are told is what the
-        // table holds, so a later `UndeclToken` can name it. A token answers for nothing beyond
-        // itself, so its row's completeness is `false`.
+        // table holds, so a later `UndeclToken` can name it. The rows then miss it
+        // (`RemoteDeclPeer::misses`); a repeat, which binds nothing either, refuses nothing. A
+        // token answers for nothing beyond itself, so its row's completeness is `false`.
+        let refused = self.0.refusals(keys, TOKEN);
         let Some(id) = self.0.bind(keys, TOKEN, id, resolved, false) else {
+            if self.0.refusals(keys, TOKEN) != refused {
+                self.0.missed(TOKEN);
+            }
             return false;
         };
         // The row now holds the key, which a context that keeps the sample may hold too.
@@ -2338,6 +2367,7 @@ impl<P: Storage> RemoteTokens<P> {
                 return true;
             }
         }
+        self.0.found_all(TOKEN);
         false
     }
 
@@ -2393,6 +2423,7 @@ impl<P: Storage> RemoteTokens<P> {
                 );
                 flushed = flushed.saturating_add(1);
             }
+            self.0.found_all(TOKEN);
             (flushed, true)
         }
         #[cfg(not(feature = "storage-profile"))]
@@ -2776,6 +2807,62 @@ mod tests {
     use crate::transport_profile::owned::DeclareOwnedVariant;
     use hashbrown::HashMap;
     use wz_codecs::lent::{Interest, InterestBody, Wireexpr, WireexprLocal, WireexprVariant};
+
+    /// A token the peer's rows refuse past their quota leaves them missing it, which the tokens'
+    /// view reports, until the link's loss flushes them; a repeat of a held id is no refusal and
+    /// misses nothing. The refused token is told to no subscriber: a router retracts a token by
+    /// its id alone (`zenoh/src/net/routing/hat/client/token.rs` @
+    /// `ext_wire_expr: WireExprType::null(),`), so one told without its row could never be told
+    /// gone. The CONTROL is the rows before the refusal, the repeat among them. Turned red by a
+    /// refusal that leaves the rows read as whole (`RemoteTokens::told_declared`), a repeat read
+    /// as a miss, or a flush that keeps the miss (`RemoteTokens::flush_on_link_loss_while`).
+    #[cfg(all(feature = "storage-profile", feature = "alloc"))]
+    #[test]
+    fn a_token_refused_past_the_quota_is_missed_until_the_link_is_lost() {
+        use crate::limit_binding::Quota;
+        use crate::limits::SessionLimits;
+        let mut limits = SessionLimits::defaults();
+        if limits.select_max_remote_decls(Quota::at_most(1)).is_err() {
+            // A build whose domain is one value states no lower quota.
+            return;
+        }
+        let mut reg = LivelinessSubscriberRegistry::new();
+        reg.limit_peer_to(limits.max_remote_decls_held());
+        let told: Arc<Mutex<Vec<_>>> = Arc::new(Mutex::new(Vec::new()));
+        reg.register(1, "liveliness/**", false, make_subscriber(told.clone()))
+            .expect("room for one subscriber");
+        let declare = |reg: &mut LivelinessSubscriberRegistry<BoxedLivelinessSampleSink>,
+                       id: u64,
+                       keyexpr: &str| {
+            reg.dispatch_declare(
+                &DeclareOwnedVariant::CodecZenohDeclToken(decl_token(id, 0, Some(keyexpr))),
+                &HashMap::new(),
+            );
+        };
+        declare(&mut reg, 1, "liveliness/held");
+        declare(&mut reg, 1, "liveliness/again");
+        assert!(
+            !reg.peer().misses(),
+            "CONTROL: a held token and a repeat of its id miss nothing"
+        );
+        declare(&mut reg, 2, "liveliness/refused");
+        assert_eq!(
+            (reg.peer_token_count(), reg.peer_token_refusals()),
+            (1, 1),
+            "(tokens held, refusals)"
+        );
+        assert!(reg.peer().misses(), "the refused token is missed");
+        assert_eq!(
+            *told.lock().unwrap(),
+            [(LivelinessSampleKind::Put, "liveliness/held".to_string(), 1)],
+            "the held token alone is told"
+        );
+        assert_eq!(reg.flush_peer_tokens_on_link_loss(), 1);
+        assert!(
+            !reg.peer().misses(),
+            "the link's loss leaves the rows missing nothing"
+        );
+    }
 
     /// A token a peer declares by its keyexpr is held under an id past every such id held; once
     /// the greatest id there is is held, none is left past it, and the token is refused rather
