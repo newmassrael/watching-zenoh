@@ -17,23 +17,29 @@
 //! and a delivery hands on what the ring held when it began, so a record written from inside the
 //! program's `write` waits for the next.
 //!
-//! The ring and the sink are statics: nothing is allocated once the program set its sink. A full
-//! ring drops the newest record and counts it, and the next delivery first hands on one record
-//! that says how many; a message longer than `LOG_MESSAGE_BYTES` is cut at its last whole
-//! character and marked.
+//! The ring, the sink and the marks that let one thread deliver at a time lie in the library's
+//! context (`crate::process_pool`), laid with it ([`Log`]): the process keeps of the log a
+//! pointer to it, a count of the threads reaching it ([`ATTACHED`]) and the level. The context is
+//! reserved by the program's first object or by the setting of its first sink, whichever comes
+//! first, and is not let go of while a sink is set or a thread reaches the log. Nothing is
+//! allocated once the program set its sink. A full ring drops the newest record and counts it, and
+//! the next delivery first hands on one record that says how many; a message longer than
+//! `LOG_MESSAGE_BYTES` is cut at its last whole character and marked.
 
 use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_void};
 use core::fmt::{self, Write as _};
 use core::mem::size_of;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
+use core::ptr::NonNull;
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 
 use wz_session_core::caps::{LOG_MESSAGE_BYTES, LOG_RECORDS_HELD};
 use wz_session_core::diag::{self, Level, Logger, Sink};
 
 use crate::ffi::guarded;
 use crate::result::{
-    ZResult, ZEXT_ERR_LOG_REENTERED, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK,
+    ZResult, ZEXT_ERR_LOG_REENTERED, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL,
+    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::sized_in::{read_in, SizedIn};
 
@@ -154,6 +160,8 @@ struct Body {
 }
 
 impl Body {
+    /// An empty place's record, as a ring laid over zeroes holds it.
+    #[cfg(test)]
     const fn new() -> Self {
         Self {
             level: 0,
@@ -248,6 +256,8 @@ struct Place {
 }
 
 impl Place {
+    /// A place laid over zeroes, as a ring is laid ([`Log::lay`]).
+    #[cfg(test)]
     const fn new() -> Self {
         Self {
             turn: AtomicUsize::new(0),
@@ -273,6 +283,8 @@ struct Ring {
 unsafe impl Sync for Ring {}
 
 impl Ring {
+    /// A ring laid over zeroes, as a log lays its own ([`Log::lay`]).
+    #[cfg(test)]
     const fn new() -> Self {
         Self {
             places: [const { Place::new() }; LOG_RECORDS_HELD],
@@ -384,24 +396,161 @@ fn hand_on_drops(sink: Held, dropped: u32) {
     unsafe { (sink.write)(sink.context, &record) };
 }
 
-/// The ring of the process.
-static RING: Ring = Ring::new();
+/// What the library's context holds of its log: the ring, the sink the program set, and the marks
+/// that let one thread at a time deliver. Laid in place with the context (`crate::process_pool`),
+/// and reached by the threads that write and deliver records through [`ATTACHED`], never under
+/// the context's lock: a record is written under whatever its thread holds.
+pub(crate) struct Log {
+    ring: Ring,
+    /// The sink the program set, read and written by the thread whose turn it is alone ([`Turn`]).
+    sink: UnsafeCell<Option<Held>>,
+    /// Whether a thread delivers, or sets the sink or follows the level: one at a time.
+    turn: AtomicBool,
+    /// The thread calling the program's `write` or `drop` now, `0` for none
+    /// (`wz_platform::os::current_word`, never `0`).
+    in_sink: AtomicUsize,
+}
 
-/// The sink the program set, read and written by the thread whose turn it is alone ([`Turn`]).
-struct SinkCell(UnsafeCell<Option<Held>>);
+// SAFETY: the ring is shared by its own rule ([`Ring`]); the sink is reached under the turn alone,
+// and the program's context is the program's to share between the threads that deliver.
+unsafe impl Sync for Log {}
 
-// SAFETY: the cell is reached under the turn alone; the program's context is the program's to
-// share between the threads that deliver.
-unsafe impl Sync for SinkCell {}
+impl Log {
+    /// Lay at `at` a log that holds no record and no sink, over memory said `zeroed` or not.
+    ///
+    /// # Safety
+    /// `at` is aligned for a log, its bytes writable, used by nothing else while it lives, and
+    /// zero where `zeroed` says so.
+    pub(crate) unsafe fn lay(at: NonNull<Self>, zeroed: bool) {
+        let at = at.as_ptr();
+        // The ring is laid by its bytes, as what it fills is too large to be made aside and copied
+        // in: each of its fields is an integer, an atomic integer, a bool or an array of bytes,
+        // whose zero is its value in a new ring (`Ring::new`, which the tests make). Memory said
+        // zero holds it already, and a host's fresh pages stay untouched until a record is written.
+        if !zeroed {
+            // SAFETY: the caller's: the ring's bytes are writable.
+            unsafe { core::ptr::addr_of_mut!((*at).ring).write_bytes(0, 1) };
+        }
+        // SAFETY: the caller's: the fields lie in the log's writable bytes.
+        unsafe {
+            core::ptr::addr_of_mut!((*at).sink).write(UnsafeCell::new(None));
+            core::ptr::addr_of_mut!((*at).turn).write(AtomicBool::new(false));
+            core::ptr::addr_of_mut!((*at).in_sink).write(AtomicUsize::new(0));
+        }
+    }
 
-static SINK: SinkCell = SinkCell(UnsafeCell::new(None));
+    /// Whether the calling thread is inside the program's `write` or `drop`.
+    fn in_sink(&self) -> bool {
+        self.in_sink.load(Ordering::Acquire) == wz_platform::os::current_word()
+    }
 
-/// Whether a thread delivers, or sets the sink or the level: one at a time.
-static TURN: AtomicBool = AtomicBool::new(false);
+    /// Set on the log a sink that keeps nothing, or none: a test's, under the log's turn.
+    #[cfg(all(test, feature = "object-pool"))]
+    pub(crate) fn set_test_sink(&self, set: bool) {
+        unsafe extern "C" fn nothing(_context: *mut c_void, _record: *const zext_log_record_t) {}
+        let _turn = Turn::take(&self.turn);
+        let sink = set.then_some(Held {
+            context: core::ptr::null_mut(),
+            write: nothing,
+            drop: None,
+        });
+        // SAFETY: the turn is held.
+        unsafe { *self.sink.get() = sink };
+    }
 
-/// The thread calling the program's `write` or `drop` now, `0` for none
-/// (`wz_platform::os::current_word`, never `0`).
-static IN_SINK: AtomicUsize = AtomicUsize::new(0);
+    /// Whether a sink is set, read under the turn `_turn` of this log.
+    fn sink_set(&self, _turn: &Turn<'_>) -> bool {
+        // SAFETY: the turn is held.
+        unsafe { (*self.sink.get()).is_some() }
+    }
+}
+
+/// The log a sink was set on, as the threads that write and deliver records reach it: a pointer
+/// into the library's context, and how many threads are reaching it now, so the context is not
+/// let go of under them ([`Self::detach`]).
+pub(crate) struct Attached {
+    log: AtomicPtr<Log>,
+    users: AtomicUsize,
+}
+
+impl Attached {
+    /// No log reached.
+    pub(crate) const fn new() -> Self {
+        Self {
+            log: AtomicPtr::new(core::ptr::null_mut()),
+            users: AtomicUsize::new(0),
+        }
+    }
+
+    /// Reach the log, which stays laid while the pin lives.
+    pub(crate) fn pin(&self) -> Pin<'_> {
+        self.users.fetch_add(1, Ordering::SeqCst);
+        Pin(self)
+    }
+
+    /// Make `log` the one the threads reach: called under the lock of the context it lies in.
+    pub(crate) fn publish(&self, log: NonNull<Log>) {
+        self.log.store(log.as_ptr(), Ordering::SeqCst);
+    }
+
+    /// Stop the threads reaching `log`, the log of a context about to be let go of: `Some(true)`
+    /// when it was reached and is no longer, `Some(false)` when it was not reached; `None`, and it
+    /// is reached as before, while a sink is set on it, a thread holds its turn, or a thread
+    /// reaches it. The count is read after the pointer is taken away, and a pin counts itself
+    /// before it reads the pointer, so of the two one sees the other.
+    ///
+    /// # Safety
+    /// `log` is laid, in the context held under the lock the caller holds, which keeps it laid
+    /// for the call.
+    #[cfg(any(test, feature = "object-pool"))]
+    pub(crate) unsafe fn detach(&self, log: NonNull<Log>) -> Option<bool> {
+        if self.log.load(Ordering::SeqCst).is_null() {
+            return Some(false);
+        }
+        // SAFETY: the caller's.
+        let laid = unsafe { log.as_ref() };
+        let turn = Turn::try_take(&laid.turn)?;
+        if laid.sink_set(&turn) {
+            return None;
+        }
+        self.log.store(core::ptr::null_mut(), Ordering::SeqCst);
+        if self.users.load(Ordering::SeqCst) > 0 {
+            self.publish(log);
+            return None;
+        }
+        Some(true)
+    }
+
+    /// The log reached now, or `None`.
+    #[cfg(test)]
+    pub(crate) fn reached(&self) -> Option<NonNull<Log>> {
+        NonNull::new(self.log.load(Ordering::SeqCst))
+    }
+}
+
+/// A thread reaching the log of [`Attached`]: the context it lies in is not let go of while this
+/// lives.
+pub(crate) struct Pin<'a>(&'a Attached);
+
+impl Pin<'_> {
+    /// The log reached now, or `None`.
+    fn log(&self) -> Option<&Log> {
+        let log = NonNull::new(self.0.log.load(Ordering::SeqCst))?;
+        // SAFETY: a log published is laid until its context is let go of, which a detach that
+        // finds this pin counted refuses, and a detach that ran before it was counted left the
+        // pointer null or another context's.
+        Some(unsafe { log.as_ref() })
+    }
+}
+
+impl Drop for Pin<'_> {
+    fn drop(&mut self) {
+        self.0.users.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// The log of the process's library context a sink was set on.
+pub(crate) static ATTACHED: Attached = Attached::new();
 
 /// The level the program set, which the session core's level follows while a sink is set.
 static LEVEL: AtomicU8 = AtomicU8::new(LEVEL_AT_START);
@@ -409,67 +558,67 @@ static LEVEL: AtomicU8 = AtomicU8::new(LEVEL_AT_START);
 /// Whether this module's logger is the process's.
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
-/// The turn held: let go of when dropped.
-struct Turn;
+/// A log's turn held: let go of when dropped.
+struct Turn<'a>(&'a AtomicBool);
 
-impl Turn {
+impl<'a> Turn<'a> {
     /// The turn, if no thread holds it.
-    fn try_take() -> Option<Self> {
-        TURN.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+    fn try_take(turn: &'a AtomicBool) -> Option<Self> {
+        turn.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .ok()
-            .map(|_| Self)
+            .map(|_| Self(turn))
     }
 
     /// The turn, once the thread that holds it let it go: a delivery under way finishes first.
-    fn take() -> Self {
+    fn take(turn: &'a AtomicBool) -> Self {
         loop {
-            if let Some(turn) = Self::try_take() {
-                return turn;
+            if let Some(taken) = Self::try_take(turn) {
+                return taken;
             }
             core::hint::spin_loop();
         }
     }
 }
 
-impl Drop for Turn {
+impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        TURN.store(false, Ordering::Release);
+        self.0.store(false, Ordering::Release);
     }
 }
 
 /// The calling thread marked as inside the program's sink while it lives.
-struct Inside;
+struct Inside<'a>(&'a AtomicUsize);
 
-impl Inside {
-    fn enter() -> Self {
-        IN_SINK.store(wz_platform::os::current_word(), Ordering::Release);
-        Self
+impl<'a> Inside<'a> {
+    fn enter(log: &'a Log) -> Self {
+        log.in_sink
+            .store(wz_platform::os::current_word(), Ordering::Release);
+        Self(&log.in_sink)
     }
 }
 
-impl Drop for Inside {
+impl Drop for Inside<'_> {
     fn drop(&mut self) {
-        IN_SINK.store(0, Ordering::Release);
+        self.0.store(0, Ordering::Release);
     }
-}
-
-/// Whether the calling thread is inside the program's `write` or `drop`.
-fn in_sink() -> bool {
-    IN_SINK.load(Ordering::Acquire) == wz_platform::os::current_word()
 }
 
 /// Hand the program's sink what the ring holds: nothing when another thread delivers, from inside
 /// the sink, or with no sink set.
 fn deliver() {
-    let Some(_turn) = Turn::try_take() else {
+    let pin = ATTACHED.pin();
+    let Some(log) = pin.log() else {
+        return;
+    };
+    let Some(_turn) = Turn::try_take(&log.turn) else {
         return;
     };
     // SAFETY: the turn is held.
-    let Some(sink) = (unsafe { *SINK.0.get() }) else {
+    let Some(sink) = (unsafe { *log.sink.get() }) else {
         return;
     };
-    let _inside = Inside::enter();
-    RING.hand_on(sink);
+    let _inside = Inside::enter(log);
+    log.ring.hand_on(sink);
 }
 
 /// The session core's sink: a record into the ring, a flush a delivery.
@@ -477,7 +626,10 @@ struct ToRing;
 
 impl Sink for ToRing {
     fn write(&self, level: Level, target: &str, args: fmt::Arguments<'_>) {
-        RING.push(level, target, args);
+        let pin = ATTACHED.pin();
+        if let Some(log) = pin.log() {
+            log.ring.push(level, target, args);
+        }
     }
 
     fn flush(&self) {
@@ -509,11 +661,11 @@ fn level_of(level: zext_log_level_t) -> Option<Level> {
     }
 }
 
-/// The session core's level, under the turn: the program's while a sink is set, none otherwise, so
-/// no record is formatted that no sink would take.
+/// The session core's level, under the log's turn: the program's while a sink is set, none
+/// otherwise, so no record is formatted that no sink would take.
 fn follow_level(sink_set: bool) {
     diag::set_level(if sink_set {
-        level_of(LEVEL.load(Ordering::Relaxed))
+        level_of(LEVEL.load(Ordering::SeqCst))
     } else {
         None
     });
@@ -521,12 +673,16 @@ fn follow_level(sink_set: bool) {
 
 /// Set the sink the library's log is handed to, or none with NULL; its members are copied. The
 /// sink it replaces is handed nothing more, and its `drop` runs once before this returns. A call
-/// made while another thread hands a record to the sink waits for that delivery to end.
+/// made while another thread hands a record to the sink waits for that delivery to end. A sink
+/// reserves the library's context when no object has: a program that hands its block over
+/// (`zext_object_pool_place`) does so before it sets a sink.
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a table with no `write`; `Z_EINVAL` for a `struct_size` short of
 /// `write`'s end; `ZEXT_ERR_UNSUPPORTED` for a `struct_size` past this library's table whose
 /// bytes past it are not all zero, or when the process's log was taken by another logger;
-/// `ZEXT_ERR_LOG_REENTERED` from inside the sink's `write` or `drop`. Nothing changed on an error.
+/// `Z_ERR_SYSTEM_OUT_OF_MEMORY` when no context is reserved and its memory has none to give;
+/// `ZEXT_ERR_LOG_REENTERED` from inside the sink's `write` or `drop`. Nothing changed on an
+/// error but the context's reservation.
 ///
 /// # Safety
 /// `sink` is null or a table of its `struct_size` readable bytes, whose `write` and `drop` may be
@@ -534,7 +690,8 @@ fn follow_level(sink_set: bool) {
 #[no_mangle]
 pub unsafe extern "C" fn zext_log_set_callback(sink: *const zext_log_sink_t) -> ZResult {
     guarded(|| {
-        if in_sink() {
+        let pin = ATTACHED.pin();
+        if pin.log().is_some_and(Log::in_sink) {
             return ZEXT_ERR_LOG_REENTERED;
         }
         // SAFETY: the caller's.
@@ -542,12 +699,26 @@ pub unsafe extern "C" fn zext_log_set_callback(sink: *const zext_log_sink_t) -> 
             Ok(next) => next,
             Err(code) => return code,
         };
-        let _turn = Turn::take();
+        let log = match pin.log() {
+            Some(log) => log,
+            // No sink was set on a log reached, so there is none to replace.
+            None if next.is_none() => return Z_OK,
+            None => {
+                if !crate::process_pool::attach_log() {
+                    return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+                }
+                match pin.log() {
+                    Some(log) => log,
+                    None => return Z_ERR_SYSTEM_OUT_OF_MEMORY,
+                }
+            }
+        };
+        let _turn = Turn::take(&log.turn);
         if next.is_some() && !installed() {
             return ZEXT_ERR_UNSUPPORTED;
         }
         // SAFETY: the turn is held.
-        let previous = unsafe { core::mem::replace(&mut *SINK.0.get(), next) };
+        let previous = unsafe { core::mem::replace(&mut *log.sink.get(), next) };
         follow_level(next.is_some());
         if let Some(Held {
             context,
@@ -555,7 +726,7 @@ pub unsafe extern "C" fn zext_log_set_callback(sink: *const zext_log_sink_t) -> 
             ..
         }) = previous
         {
-            let _inside = Inside::enter();
+            let _inside = Inside::enter(log);
             // SAFETY: the program's call with its context, once: the sink is no longer held.
             unsafe { release(context) };
         }
@@ -572,16 +743,20 @@ pub unsafe extern "C" fn zext_log_set_callback(sink: *const zext_log_sink_t) -> 
 #[no_mangle]
 pub extern "C" fn zext_log_set_level(level: zext_log_level_t) -> ZResult {
     guarded(|| {
-        if in_sink() {
+        let pin = ATTACHED.pin();
+        if pin.log().is_some_and(Log::in_sink) {
             return ZEXT_ERR_LOG_REENTERED;
         }
         if level > ZEXT_LOG_LEVEL_TRACE {
             return Z_EINVAL;
         }
-        let _turn = Turn::take();
-        LEVEL.store(level, Ordering::Relaxed);
-        // SAFETY: the turn is held.
-        follow_level(unsafe { (*SINK.0.get()).is_some() });
+        // Stored before the log is looked for, as a sink is set after its log is reached: a sink
+        // set meanwhile reads this level, or its log is found here and follows it.
+        LEVEL.store(level, Ordering::SeqCst);
+        if let Some(log) = pin.log() {
+            let turn = Turn::take(&log.turn);
+            follow_level(log.sink_set(&turn));
+        }
         Z_OK
     })
 }
@@ -779,13 +954,33 @@ mod tests {
         assert!(matches!(unsafe { sink_of(core::ptr::null()) }, Ok(None)));
     }
 
-    /// The doors are refused from inside the sink, the level stays, and a level past the last is
-    /// refused. Turned red by a sink or a level changed from inside a delivery, or an unchecked
-    /// level.
+    /// A log laid at the head of a box's memory, and the log itself.
+    fn laid(memory: &mut Box<core::mem::MaybeUninit<Log>>, zeroed: bool) -> NonNull<Log> {
+        let at = NonNull::new(memory.as_mut_ptr()).expect("a box");
+        // SAFETY: the box's memory, aligned for a log and no one else's, zero where said so.
+        unsafe { Log::lay(at, zeroed) };
+        at
+    }
+
+    /// The doors are refused from inside the sink of the log reached, the level stays, and a level
+    /// past the last is refused; unsetting a sink where no log is reached reaches none. Turned red
+    /// by a sink or a level changed from inside a delivery, an unchecked level, or a log reserved
+    /// for no sink.
     #[test]
     fn the_doors_are_refused_from_inside_the_sink() {
         assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_TRACE + 1), Z_EINVAL);
-        let _inside = Inside::enter();
+        // SAFETY: null is no sink.
+        assert_eq!(unsafe { zext_log_set_callback(core::ptr::null()) }, Z_OK);
+        assert!(
+            ATTACHED.reached().is_none(),
+            "unsetting no sink reaches no log"
+        );
+        let mut memory = Box::new_uninit();
+        let at = laid(&mut memory, false);
+        // SAFETY: laid just now.
+        let log = unsafe { at.as_ref() };
+        ATTACHED.publish(at);
+        let inside = Inside::enter(log);
         assert_eq!(
             zext_log_set_level(ZEXT_LOG_LEVEL_DEBUG),
             ZEXT_ERR_LOG_REENTERED
@@ -795,7 +990,101 @@ mod tests {
             unsafe { zext_log_set_callback(core::ptr::null()) },
             ZEXT_ERR_LOG_REENTERED
         );
-        assert_eq!(LEVEL.load(Ordering::Relaxed), LEVEL_AT_START);
+        assert_eq!(LEVEL.load(Ordering::SeqCst), LEVEL_AT_START);
+        drop(inside);
+        // Another test's door may reach the log a moment: it is detached once none does, before
+        // its memory goes.
+        // SAFETY: laid, and living while the box does.
+        while unsafe { ATTACHED.detach(at) }.is_none() {
+            core::hint::spin_loop();
+        }
+        assert!(ATTACHED.reached().is_none());
+    }
+
+    /// A log laid over memory not said zero holds no record, no sink, no turn taken and no thread
+    /// inside its sink, and takes and hands on a record as a new one does. Turned red by a lay
+    /// that leaves the ring's bytes as it found them.
+    #[test]
+    fn a_log_laid_over_memory_not_zero_is_a_new_one() {
+        let mut memory = Box::<Log>::new_uninit();
+        // SAFETY: the box's bytes, written whole.
+        unsafe {
+            memory
+                .as_mut_ptr()
+                .cast::<u8>()
+                .write_bytes(0xA5, size_of::<Log>())
+        };
+        let at = laid(&mut memory, false);
+        // SAFETY: laid just now.
+        let log = unsafe { at.as_ref() };
+        let ring = &log.ring;
+        assert_eq!(
+            (
+                ring.tail.load(Ordering::Relaxed),
+                ring.head.load(Ordering::Relaxed),
+                ring.dropped.load(Ordering::Relaxed)
+            ),
+            (0, 0, 0)
+        );
+        assert!(ring
+            .places
+            .iter()
+            .all(|place| place.turn.load(Ordering::Relaxed) == 0));
+        assert!(!log.in_sink());
+        let turn = Turn::try_take(&log.turn).expect("no turn taken");
+        assert!(!log.sink_set(&turn));
+        drop(turn);
+        ring.push(Level::Warn, "wz::test", format_args!("laid"));
+        let seen = Seen::default();
+        ring.hand_on(held(&seen));
+        assert_eq!(
+            *seen.records.borrow(),
+            [copied(ZEXT_LOG_LEVEL_WARN, "wz::test", "laid", 0)]
+        );
+    }
+
+    /// A log is detached only when no sink is set on it, no thread holds its turn and none reaches
+    /// it, and one refused is reached as before; one never reached is detached at once. Turned red
+    /// by a detach that lets the context go under a sink, a delivery or a thread writing a record.
+    #[test]
+    fn a_log_is_detached_only_when_no_sink_turn_or_thread_holds_it() {
+        let mut memory = Box::new_uninit();
+        let at = laid(&mut memory, false);
+        // SAFETY: laid just now.
+        let log = unsafe { at.as_ref() };
+        let attached = Attached::new();
+        // SAFETY (each detach below): the log is laid, and lives while the box does.
+        assert_eq!(unsafe { attached.detach(at) }, Some(false), "never reached");
+        attached.publish(at);
+        let seen = Seen::default();
+        let turn = Turn::take(&log.turn);
+        // SAFETY: the turn is held.
+        unsafe { *log.sink.get() = Some(held(&seen)) };
+        drop(turn);
+        // SAFETY: as above.
+        assert_eq!(unsafe { attached.detach(at) }, None, "a sink is set");
+        let turn = Turn::take(&log.turn);
+        // SAFETY: the turn is held.
+        unsafe { *log.sink.get() = None };
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { attached.detach(at) },
+            None,
+            "a thread holds its turn"
+        );
+        drop(turn);
+        let pin = attached.pin();
+        // SAFETY: as above.
+        assert_eq!(unsafe { attached.detach(at) }, None, "a thread reaches it");
+        assert_eq!(
+            pin.log().map(core::ptr::from_ref),
+            Some(at.as_ptr().cast_const()),
+            "reached as before"
+        );
+        drop(pin);
+        // SAFETY: as above.
+        assert_eq!(unsafe { attached.detach(at) }, Some(true));
+        assert!(attached.pin().log().is_none(), "reached no more");
     }
 
     /// Each level of the door is the session core's of the same name, and off is none. Turned red

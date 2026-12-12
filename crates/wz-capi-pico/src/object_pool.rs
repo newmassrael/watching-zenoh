@@ -52,10 +52,11 @@
 //!
 //! # Releasing
 //!
-//! `zext_object_pool_release` gives the pools up when no object is held in them and no session is
-//! open: the memory the library reserved is given back where it came from (the heap's, or the
-//! build's pools' own, a host's pages) and the program's is the program's again, and the count of
-//! sessions they were reserved with bounds the opens no more. The next object reserves the build's
+//! `zext_object_pool_release` gives the pools up when no object is held in them, no session is
+//! open, and no sink is set on the library's log their block's head holds (`log-sink`): the
+//! memory the library reserved is given back where it came from (the heap's, or the build's pools'
+//! own, a host's pages) and the program's is the program's again, and the count of sessions they
+//! were reserved with bounds the opens no more. The next object reserves the build's
 //! pools again, unless the program reserves its own first.
 
 #[cfg(feature = "object-pool-region")]
@@ -599,7 +600,8 @@ pub unsafe extern "C" fn zext_object_pool_get_kind(
 /// reserved is given back where it came from (the heap's, or the build's pools' own, a host's
 /// pages), a program's is the program's again, and the count of sessions they were reserved with
 /// no longer bounds the opens. `Z_OK`, also when none are reserved; `Z_EINVAL` while an object is
-/// held in them or a session is open, which keeps them.
+/// held in them or a session is open, or while a sink is set on the library's log their block's
+/// head holds or a thread writes a record into it (`log-sink`), which keeps them.
 #[no_mangle]
 pub extern "C" fn zext_object_pool_release() -> ZResult {
     guarded(|| {
