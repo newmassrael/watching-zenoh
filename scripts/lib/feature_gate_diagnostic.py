@@ -290,6 +290,10 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # their transitions (`sources/session/unicast_link.scxml`): variants and match arms
             # of the generated module, none an item with a path of its own.
             "link-dial-walk",
+            # `group-role` gates a multicast group's face in the link life (`link_life.rs`): the
+            # variant `LinkRole::Group`, the arms that read it and the private fn that backs a lost
+            # group off to the redial, none an item with a path of its own.
+            "group-role",
             # `lease-expiry-close` gates the Close(EXPIRED) the session machine sends before it lets
             # an expired link go (`sources/session/session_fsm_unicast.scxml`): a transition and its
             # action in the generated module, none an item with a path of its own.
