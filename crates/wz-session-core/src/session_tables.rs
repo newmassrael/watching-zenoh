@@ -78,9 +78,8 @@ use crate::link_restriction::{FaceLink, RowLinks};
 use crate::locality::Locality;
 use crate::named_key::{NamedKey, Prefix};
 use crate::pubsub::{
-    admit_from_peer, any_local_match, fire_into_memoized, fire_into_planned, past_matcher_depth,
-    row_hears, row_reaches, scan_subscribers, Admission, HeardFrom, MatchMemo, RowRef,
-    SubscriberRows, SubscriberRowsView,
+    any_local_match, fire_into_planned, past_matcher_depth, peer_admission, row_hears, HeardFrom,
+    RowRef, SubscriberRows, SubscriberRowsView,
 };
 #[cfg(all(
     feature = "alloc",
@@ -4050,15 +4049,12 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// What the session's policies rule of its own declarations ([`Self::rule_declarations`]).
     declare_rules: own_key::DeclareRules,
     /// Moves after every subscriber declared or undeclared, and when the key gate is replaced
-    /// ([`crate::pubsub::LocalSubscribers::epoch`]): a plan compiled at another is compiled again
-    /// where it is read.
+    /// ([`crate::pubsub::LocalSubscribers::epoch`]): what a side's answer kept for a key was read
+    /// at.
     subscriber_epoch: u64,
     /// Moves after every row of the one table of entities or of the write filters declared or
     /// undeclared ([`Self::declared_epoch`]).
     declared_epoch: u64,
-    /// Which subscribers the keys delivered lately reached, valid at one `subscriber_epoch`: the
-    /// subscriber table's receive match cache, over these rows' places.
-    memo: MatchMemo<P>,
     /// What decides which keys a peer's message may be on, asked before any subscriber is looked
     /// up ([`Self::set_key_gate`]).
     key_gate: KeyGate<'static>,
@@ -4128,15 +4124,6 @@ fn reach_of<Key: KeyBacking, Cb>(row: &SubscriberRow<Key, Cb>) -> RowRef<'_> {
         origin: row.origin,
         links: row.links,
     }
-}
-
-/// The rows of `rows` a sample is handed, each at its place in the one table of entities, as the
-/// matcher reads it: what a plan is compiled against.
-fn sample_rows<'r, F: RowCallbacks + 'r, P: Storage + 'r>(
-    rows: impl Iterator<Item = (SubscriberHandle, &'r Subscriber<F, P>)>,
-) -> impl Iterator<Item = (usize, RowRef<'r>)> {
-    rows.filter(|(_, row)| handed(row, KindRecord::Sample))
-        .map(|(handle, row)| (handle.place(), reach_of(row)))
 }
 
 /// The text of a key a row keeps.
@@ -4946,8 +4933,9 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
         // SAFETY: `row` is the row `write` placed in its slot just now, and nothing of the table
         // has moved since.
         let placed = unsafe { row.as_ref() };
-        let sample = handed(placed, KindRecord::Sample).then(|| reach_of(placed));
-        plans.entity_written(plans_lend, written.handle.place(), sample);
+        plans.entity_written(plans_lend, written.handle.place(), |key| {
+            pattern_meets(placed, key, KeyFacts::of(key))
+        });
         if kind == ListenerKind::Samples {
             *epoch = epoch.wrapping_add(1);
             if <F::Published<Subscriber<F, P>> as RowsPublished<_>>::TOLD {
@@ -4995,17 +4983,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// session holds lends its tables theirs by a walk of their description
     /// ([`SessionTables::places`]).
     pub fn new() -> Self {
-        Self::of(
-            Default::default(),
-            MatchMemo::new(
-                <crate::limits::MatchMemoSlots as crate::limit_binding::LimitSpec>::DEFAULT,
-            ),
-        )
+        Self::of(Default::default())
     }
 
-    /// Tables of no rows, each holding at most the build's bound, their keys kept in `keys` and the
-    /// subscribers' receive match cache `memo`.
-    fn of(keys: P::Keys, memo: MatchMemo<P>) -> Self {
+    /// Tables of no rows, each holding at most the build's bound, their keys kept in `keys`.
+    fn of(keys: P::Keys) -> Self {
         Self {
             told: Default::default(),
             keys,
@@ -5015,7 +4997,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             declare_rules: own_key::DeclareRules::default(),
             subscriber_epoch: 0,
             declared_epoch: 0,
-            memo,
             key_gate: KeyGate::of_build(),
             published: Default::default(),
             plans: plans::PlanTable::new(),
@@ -5038,19 +5019,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// Size the subscribers' receive match cache to the `MATCH_MEMO_SLOTS` the session's open
-    /// resolved, `0` leaving it out, as [`crate::pubsub::SubscriberTable::limit_memo_to`] does: the
-    /// keys it remembered are forgotten, and a table of the fixed policy keeps the build's
-    /// `MATCH_MEMO_FIXED_SLOTS`.
+    /// Keep the plans of keys seen on messages in the rows the `MATCH_MEMO_SLOTS` the session's
+    /// open resolved gives them, `0` keeping none, as
+    /// [`crate::pubsub::SubscriberTable::limit_memo_to`] sizes its cache: the plans kept are let
+    /// go, a table of the fixed policy keeps the build's `MATCH_MEMO_FIXED_SLOTS`, and one whose
+    /// rows are lent at open none ([`plans::seen_rows`]).
     pub fn limit_memo_to(&mut self, slots: usize) {
-        if !P::ENFORCES_CAPACITY {
-            self.memo = MatchMemo::new(slots);
-        }
+        let plans = self.plans_lend();
+        self.plans.limit_seen_to(plans, slots);
     }
 
-    /// How many distinct keys the subscribers' receive match cache remembers at once.
+    /// How many plans of keys seen on messages the tables keep at once.
     pub fn memo_slot_count(&self) -> usize {
-        self.memo.slot_count()
+        self.plans.seen_rows()
     }
 
     /// Replace the gate that decides which keys a message from a peer may be on, which starts as
@@ -5083,9 +5064,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if !<P::PlanPresence as Presence>::KEPT {
             return Ok(None);
         }
+        let rows = self.compiled(key);
         let key = KeyMaker::key(&self.keys, key).map_err(|_| PlansExhausted)?;
-        let (plans, entities) = (self.plans_lend(), self.subscribers_lend());
-        let rows = sample_rows::<F, P>(self.subscribers.iter_in(entities));
+        let plans = self.plans_lend();
         self.plans.bind(plans, owner, key, rows)
     }
 
@@ -5109,7 +5090,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub(crate) fn plan(&mut self, plan: PlanHandle, class: Option<ClassId>) -> Option<Planned<'_>> {
         let plans = self.plans_lend();
         let gate = self.key_gate;
-        self.plans.answer(plans, plan, class, gate)
+        self.plans.read(plans, plan, Some((class, gate)))
     }
 
     /// Whether the plan `plan` names stands.
@@ -5127,6 +5108,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// life. None on a policy that keeps no plan.
     pub fn unplanned_keys(&self) -> u32 {
         self.plans.refused()
+    }
+
+    /// The messages, tokens and queries delivered on a key no plan held, each delivered by a plan
+    /// compiled for it, over the tables' life: on a policy that keeps no plan of a seen key, every
+    /// one named by no alias ([`plans::seen_rows`]).
+    pub fn plan_misses(&self) -> u32 {
+        self.plans.missed().0
+    }
+
+    /// The plans of keys seen on messages let go to make room for the plan of another, over the
+    /// tables' life.
+    pub fn plan_evictions(&self) -> u32 {
+        self.plans.missed().1
     }
 
     /// Tell `to` of every subscriber's row the tables hold and of their key gate, and from here on
@@ -8043,101 +8037,117 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Every row `reach` reaches from its place on, each with a call begun on its row's callback
     /// by `begin`, in one hold of the tables: the calls put in `calls` (any room a pin takes,
     /// `bounded::PinRoom`) in the table's order. The one pin of the one table of entities,
-    /// whatever its record: a row is taken only when its kind's calls are handed the record
-    /// `reach` pins for ([`KindFacts::record`]), and then only when the rule every walk of that
-    /// record keeps matches it: a message's fan reaches the subscribers by `row_reaches`, a peer's
-    /// message put to the key gate once, at the walk's first pin, by the rule
-    /// [`crate::pubsub::LocalSubscribers::deliver_from_peer`] keeps; a peer token's fan
-    /// ([`PinnedFanOut::token`]) reaches the liveliness subscribers by `token_reaches`; a peer's
-    /// query reaches the queryables by the rule of every fan-out of a peer's query; a verdict's
-    /// reach takes one matching listener a pin, the first owed its filter's status
-    /// (`Self::owed_status`), recorded as told as it is taken. One walk of
-    /// the one table serves them all, as zenoh-pico's one trigger of its subscriptions takes the
-    /// kind as data (`vendor/zenoh-pico/src/session/subscription.c` @
+    /// whatever its record. A message's, a peer token's and a query's reach is read off the plan of
+    /// its key ([`Self::plan_for`]): each row the plan names is taken where it is of a kind whose
+    /// calls are handed the record ([`KindFacts::record`]) and hears it, by what the row alone
+    /// decides (its locality and its links; a liveliness subscriber's asking for history; a
+    /// queryable's completeness), and no row's pattern is matched. A verdict's reach takes one
+    /// matching listener a pin, the first owed its filter's status (`Self::owed_status`),
+    /// recorded as told as it is taken. One pin of the one table serves them all, as zenoh-pico's
+    /// one trigger of its subscriptions takes the kind as data
+    /// (`vendor/zenoh-pico/src/session/subscription.c` @
     /// `z_result_t _z_trigger_subscriptions_impl(_z_session_t *zn, _z_subscriber_kind_t sub_kind`).
-    /// `begin` answers none for a row it passes. Whether the walk reached the table's end;
-    /// `false` when `calls` had no room for a row reached, where `reach` is left so that the
-    /// next pin begins with that row, or when a verdict's listener was taken (`PinReach::whole`). The calls are what the record is handed to once the
-    /// tables are let go: a row declared after this pin is not among them, and a row undeclared
-    /// after it keeps its slot until its call here has ended. End each call with
-    /// [`RowCall::end`]; when it was the last call of a row undeclared meanwhile, let the row
+    /// `begin` answers none for a row it passes. Whether the pin reached the table's end; `false`
+    /// when `calls` had no room for a row reached, where `reach` is left so that the next pin
+    /// begins with that row, or when a verdict's listener was taken. The calls are what the record
+    /// is handed to once the tables are let go: a row declared after this pin is not among them,
+    /// and a row undeclared after it keeps its slot until its call here has ended. End each call
+    /// with [`RowCall::end`]; when it was the last call of a row undeclared meanwhile, let the row
     /// go with [`Self::release_entity_over`].
     pub fn pin<C>(
         &mut self,
-        mut reach: PinReach<'_, '_>,
+        reach: PinReach<'_, '_>,
         calls: &mut impl crate::bounded::PinRoom<C>,
-        mut begin: impl FnMut(&SubscriberCallback<F>) -> Option<C>,
+        begin: impl FnMut(&SubscriberCallback<F>) -> Option<C>,
     ) -> bool {
         const {
             assert!(row_may_lie_in::<P>(SubscriberCallback::<F>::READS_ROW_IN_PLACE), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
-        if let PinReach::Fan(fan) = &mut reach {
-            if let FanReach::Planned { plan } = fan.reach {
-                return self.pin_planned(fan, plan, calls, begin);
-            }
-        }
-        if !self.reach_admitted(&mut reach) {
-            return true;
-        }
-        let mut cursor = reach.next();
-        loop {
-            let place = cursor;
-            let Some((_, row)) = self.next_entity(&mut cursor) else {
-                reach.resume_at(cursor);
-                return reach.whole();
-            };
-            if !reach.reaches(self, row) {
-                continue;
-            }
-            if calls.room_left() == 0 {
-                reach.resume_at(place);
-                return false;
-            }
-            if let Some(call) = begin(&row.callback) {
-                let kept = calls.put(call).is_ok();
-                debug_assert!(kept, "room for the call was found before it began");
-            }
+        match reach {
+            PinReach::Fan(fan) => self.pin_fan(fan, calls, begin),
+            #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+            PinReach::Query(query) => self.pin_query(query, calls, begin),
+            PinReach::Verdict { now } => self.pin_verdict(now, calls, begin),
         }
     }
 
-    /// [`Self::pin`] of a peer's message on a key its peer declared, read off the key's plan
-    /// `plan`: one read of the plan answers it, the rows it names or the gate's refusal, and each
-    /// row named is taken where it hears the message's face. No row is matched.
-    fn pin_planned<C>(
+    /// [`Self::pin`] of a message's or a peer token's fan: the rows its key's plan names that
+    /// are handed its record and hear it ([`FanReach::hears`]). A peer's message is put to the
+    /// key gate as the plan is read, its refusal counted at the walk's first pin alone.
+    fn pin_fan<C>(
         &mut self,
         fan: &mut PinnedFanOut<'_>,
-        plan: PlanHandle,
+        calls: &mut impl crate::bounded::PinRoom<C>,
+        begin: impl FnMut(&SubscriberCallback<F>) -> Option<C>,
+    ) -> bool {
+        if fan.reaches_none {
+            return true;
+        }
+        let gate = fan.reach.gated().then_some((fan.class, fan.ungated));
+        let Some(rows) = self.plan_for(fan.key, &mut fan.plan, gate, true) else {
+            fan.reaches_none = true;
+            return true;
+        };
+        fan.ungated = false;
+        let (reach, face) = (fan.reach, fan.face);
+        self.pin_rows(
+            &rows,
+            &mut fan.next,
+            |row| reach.hears(face, row),
+            calls,
+            begin,
+        )
+    }
+
+    /// [`Self::pin`] of a peer's query: the queryables its key's plan names that hear it
+    /// ([`crate::query::pinned::PinnedQuery::hears`]). No query is put to the key gate.
+    #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+    fn pin_query<C>(
+        &mut self,
+        query: &mut crate::query::pinned::PinnedQuery<'_>,
+        calls: &mut impl crate::bounded::PinRoom<C>,
+        begin: impl FnMut(&SubscriberCallback<F>) -> Option<C>,
+    ) -> bool {
+        if !Self::QUERYABLE_ROWS {
+            return true;
+        }
+        let (key, plan) = query.planned();
+        let Some(rows) = self.plan_for(key, plan, None, true) else {
+            return true;
+        };
+        let mut next = query.reached_from();
+        let whole = self.pin_rows(
+            &rows,
+            &mut next,
+            |row| handed(row, KindRecord::Query) && query.hears(queryable_ref(row)),
+            calls,
+            begin,
+        );
+        query.resume_at(next);
+        whole
+    }
+
+    /// Pin the rows at the places `rows` names from `next` on that `hears` takes, each with a
+    /// call begun by `begin`, as [`Self::pin`] does: `next` is left at the row `calls` had no
+    /// room for, `false`, or past the last place, `true`. A place whose row went is passed.
+    fn pin_rows<C>(
+        &self,
+        rows: &PlannedRows,
+        next: &mut usize,
+        hears: impl Fn(&Subscriber<F, P>) -> bool,
         calls: &mut impl crate::bounded::PinRoom<C>,
         mut begin: impl FnMut(&SubscriberCallback<F>) -> Option<C>,
     ) -> bool {
-        let plans = self.plans_lend();
-        let rows = match self.plans.answer(plans, plan, fan.class, self.key_gate) {
-            Some(Planned::Reaches(rows)) => *rows,
-            Some(Planned::Refused(counter)) => {
-                if fan.ungated {
-                    fan.ungated = false;
-                    self.key_gate.count_refusal(counter);
-                }
-                return true;
-            }
-            // A plan let go names no row: its key went with it.
-            None => return true,
-        };
-        fan.ungated = false;
-        let lend = self.subscribers_lend();
-        #[cfg(debug_assertions)]
-        Self::hold_to_walk(&self.subscribers, lend, fan.key, &rows);
-        let entities = self.subscribers.lend_ref(lend);
-        let heard = HeardFrom::Peer(fan.face);
-        for place in rows.places().skip_while(|place| *place < fan.next) {
+        let entities = self.subscribers.lend_ref(self.subscribers_lend());
+        for place in rows.places().skip_while(|place| *place < *next) {
             let Some((_, row)) = entities.live_handle_at(place) else {
                 continue;
             };
-            if !row_hears(row.origin, row.links, heard) {
+            if !hears(row) {
                 continue;
             }
             if calls.room_left() == 0 {
-                fan.next = place;
+                *next = place;
                 return false;
             }
             if let Some(call) = begin(&row.callback) {
@@ -8145,8 +8155,146 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 debug_assert!(kept, "room for the call was found before it began");
             }
         }
-        fan.next = PlannedRows::WIDTH;
+        *next = PlannedRows::WIDTH;
         true
+    }
+
+    /// [`Self::pin`] of the verdicts the matching listeners are owed: the first listener owed
+    /// its filter's status, told it as it is taken, its status written to `now` for its call;
+    /// `false` once one was taken, so the next pin looks for the next listener owed from the
+    /// table's first row, a listener owed again while its call ran being found once it ended.
+    fn pin_verdict<C>(
+        &mut self,
+        now: &mut bool,
+        calls: &mut impl crate::bounded::PinRoom<C>,
+        mut begin: impl FnMut(&SubscriberCallback<F>) -> Option<C>,
+    ) -> bool {
+        if self.write_filters_table().is_none() {
+            return true;
+        }
+        let mut cursor = 0;
+        while let Some((_, row)) = self.next_entity(&mut cursor) {
+            let Some((listener, owed)) = self.owed_status(row) else {
+                continue;
+            };
+            if calls.room_left() == 0 {
+                return false;
+            }
+            listener.told.set(owed);
+            *now = owed;
+            if let Some(call) = begin(&row.callback) {
+                let kept = calls.put(call).is_ok();
+                debug_assert!(kept, "room for the call was found before it began");
+            }
+            return false;
+        }
+        true
+    }
+
+    /// The rows of the one table of entities whose patterns meet `key`, read off the plan of the
+    /// key, for a message, a token or a query on it: the plan `plan` names while it stands, else
+    /// the plan kept of the key, else a plan compiled now, by the control plane the message calls
+    /// into, and kept where a row is left for it, `plan` naming the plan read. A key no plan
+    /// holds and no row is left for is delivered by the plan compiled for it, kept nowhere: no
+    /// message goes undelivered for want of a row. `gate`, the class of a peer's message's face
+    /// and whether a refusal is still to be counted, puts the key to the key gate, as a kept plan
+    /// remembers it was answered; `None`, with the key gate refusing it, the refusal counted
+    /// where `gate` says so. A plan compiled is kept only where `keep`: a delivery that may not
+    /// allocate keeps none, a seen key's being allocated on the growing policy.
+    fn plan_for(
+        &mut self,
+        key: &str,
+        plan: &mut Option<PlanHandle>,
+        gate: Option<(Option<ClassId>, bool)>,
+        keep: bool,
+    ) -> Option<PlannedRows> {
+        let lend = self.plans_lend();
+        let asked = gate.map(|(class, _)| (class, self.key_gate));
+        let count = gate.is_some_and(|(_, count)| count);
+        // The plan named first; one whose key's alias went, or whose row was let go for another
+        // key, is looked for again by its key.
+        for handle in [plan.take(), None] {
+            let Some(handle) = handle.or_else(|| self.plans.find_seen(lend, key)) else {
+                break;
+            };
+            if let Some(read) = self.plans.read(lend, handle, asked) {
+                *plan = Some(handle);
+                let rows = settled(read, &mut self.key_gate, count);
+                #[cfg(debug_assertions)]
+                if let Some(rows) = &rows {
+                    self.hold_to_walk(key, rows);
+                }
+                return rows;
+            }
+        }
+        self.plans.miss();
+        let rows = self.compiled(key);
+        if plans::PlanTable::<P>::KEEPS_SEEN && keep && self.plans.seen_rows() > 0 {
+            if let Ok(made) = KeyMaker::key(&self.keys, key) {
+                *plan = self.plans.keep_seen(lend, made, rows);
+            }
+        }
+        match asked {
+            None => Some(rows),
+            Some((class, mut asked)) => match peer_admission(&mut asked, key, class) {
+                Ok(_) => Some(rows),
+                Err(refusal) => {
+                    if count {
+                        self.key_gate.count_refusal(refusal.counter());
+                    }
+                    None
+                }
+            },
+        }
+    }
+
+    /// The places of the one table of entities whose rows' patterns meet `key`, each by the rule
+    /// of the record its kind is handed ([`pattern_meets`]): the plan of the key, compiled. Out
+    /// of line: one body for every key planned, declared or seen.
+    #[inline(never)]
+    fn compiled(&self, key: &str) -> PlannedRows {
+        #[cfg(test)]
+        plans::COMPILES.with(|count| count.set(count.get() + 1));
+        let facts = KeyFacts::of(key);
+        let mut rows = PlannedRows::EMPTY;
+        for (handle, row) in self.entity_rows() {
+            if pattern_meets(row, key, facts) {
+                let held = rows.insert(handle.place());
+                debug_assert!(held, "a plan has a bit for every place of the table");
+            }
+        }
+        rows
+    }
+
+    /// Hand a message on `key` heard from `heard` to each subscriber its key's plan names that
+    /// hears it ([`Self::plan_for`], `plan`, `gate` and `keep` as it reads them), in the table's order,
+    /// with the tables held: the deliveries of the tables' own receive. How many were handed it.
+    fn deliver_planned<D: FnMut(SubscriberHandle, RowAccess<'_, F::Subscriber>)>(
+        &mut self,
+        key: &str,
+        plan: &mut Option<PlanHandle>,
+        gate: Option<(Option<ClassId>, bool)>,
+        keep: bool,
+        heard: HeardFrom,
+        deliver: D,
+    ) -> usize {
+        let Some(rows) = self.plan_for(key, plan, gate, keep) else {
+            return 0;
+        };
+        // The rows named that do not hear the message are left out before any is handed it; a row
+        // of another kind is handed no sample (`SubscriberRows::sink_at`).
+        let lend = self.subscribers_lend();
+        let entities = self.subscribers.lend_ref(lend);
+        let mut handed_rows = rows;
+        for place in rows.places() {
+            let hears = entities
+                .live_handle_at(place)
+                .is_some_and(|(_, row)| row_hears(row.origin, row.links, heard));
+            if !hears {
+                handed_rows.remove(place);
+            }
+        }
+        fire_into_planned(&mut self.subscribers.lend(lend), &handed_rows, deliver)
     }
 
     /// [`Self::pin`] of a message's or a peer token's fan, each row's call begun by its own
@@ -8160,72 +8308,29 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Whether a sample of the session's own on `key` reaches some subscriber of these tables, by
-    /// the rule a pin of its fan walks them by ([`PinnedFanOut::local`], [`Self::pin_subscribers`]),
+    /// the rule a pin of its fan takes them by ([`PinnedFanOut::local`], [`Self::pin_subscribers`]),
     /// read without pinning a row: what a put asks of its own subscribers before its first leg,
     /// when the legs to its peers and the one to the session's own subscribers share what it sends.
     pub fn own_sample_reaches_any(&self, key: &str) -> bool {
-        let fan = PinnedFanOut::local(key);
-        !fan.reaches_none && self.entity_rows().any(|(_, row)| fan_reaches(&fan, row))
-    }
-
-    /// Whether `reach` may reach a row at all: a peer's message is put to the key gate once, at
-    /// its walk's first pin ([`Self::fan_admitted`]); a query reaches none in tables that keep
-    /// no queryable, and a verdict none in tables that keep no write filter, which keep no
-    /// matching listener.
-    fn reach_admitted(&mut self, reach: &mut PinReach<'_, '_>) -> bool {
-        match reach {
-            PinReach::Fan(fan) => self.fan_admitted(fan),
-            #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-            PinReach::Query(_) => Self::QUERYABLE_ROWS,
-            PinReach::Verdict { .. } => self.write_filters_table().is_some(),
-        }
-    }
-
-    /// Put a peer's message `fan` walks to the key gate, once, at its walk's first pin, by the
-    /// rule [`crate::pubsub::LocalSubscribers::deliver_from_peer`] keeps: whether the message may
-    /// reach a row. A refused one, or one deeper than the matcher's bound, reaches none.
-    fn fan_admitted(&mut self, fan: &mut PinnedFanOut<'_>) -> bool {
-        if fan.ungated {
-            fan.ungated = false;
-            if matches!(
-                admit_from_peer(&mut self.key_gate, fan.key, fan.class),
-                Admission::Refused
-            ) {
-                fan.reaches_none = true;
-            }
-        }
-        !fan.reaches_none
-    }
-
-    /// Hold `rows`, the rows a plan names for a message on `key`, to the rows of `entities` a
-    /// sample is handed whose patterns meet the key ([`key_reaches`]): a plan that differs is one
-    /// a write of a row reached without its door. A place whose row went is not read: no message
-    /// reads it.
-    #[cfg(debug_assertions)]
-    fn hold_to_walk(
-        subscribers: &Subscribers<F, P>,
-        lend: SlotsLend<Subscriber<F, P>, SUBSCRIBER_ROWS, P>,
-        key: &str,
-        rows: &PlannedRows,
-    ) {
         let facts = KeyFacts::of(key);
-        let deep = past_matcher_depth(key, facts);
-        for (place, row) in sample_rows::<F, P>(subscribers.iter_in(lend)) {
-            let reaches = !deep && crate::pubsub::key_reaches(&row, key, facts);
+        let own = FanReach::Samples { remote: false };
+        self.entity_rows()
+            .any(|(_, row)| own.hears(FaceLink::UNNAMED, row) && pattern_meets(row, key, facts))
+    }
+
+    /// Hold `rows`, the rows a plan names for a message on `key`, to the rows of the one table of
+    /// entities whose patterns meet the key ([`pattern_meets`]): a plan that differs is one a
+    /// write of a row reached without its door.
+    #[cfg(debug_assertions)]
+    fn hold_to_walk(&self, key: &str, rows: &PlannedRows) {
+        let facts = KeyFacts::of(key);
+        for (handle, row) in self.entity_rows() {
             debug_assert_eq!(
-                rows.contains(place),
-                reaches,
-                "the plan of {key:?} is what a walk finds at {place}"
+                rows.contains(handle.place()),
+                pattern_meets(row, key, facts),
+                "the plan of {key:?} is what a walk finds at {}",
+                handle.place()
             );
-        }
-        let entities = subscribers.lend_ref(lend);
-        for place in rows.places() {
-            if let Some((_, row)) = entities.live_handle_at(place) {
-                debug_assert!(
-                    handed(row, KindRecord::Sample),
-                    "a plan names only rows a sample is handed"
-                );
-            }
         }
     }
 
@@ -8729,9 +8834,6 @@ impl<F: RowCallbacks> SessionTables<F, crate::bounded::OnUse> {
     /// image is taken zero writes, the build's bound being every count's zero.
     pub fn count_to(&mut self, keys: crate::on_use::BudgetKeys, rows: &TableRows) {
         self.keys = keys;
-        // The memory a table of fixed size keeps (`memo_slots`): the build's
-        // `MATCH_MEMO_FIXED_SLOTS`, none unless the image asks for them.
-        self.memo.make_slots(0);
         self.key_gate = KeyGate::of_build();
         self.published.gated(!self.key_gate.is_closed());
         self.plans.count_to(rows.plans);
@@ -9103,19 +9205,11 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
         &mut self,
         key: &str,
         local: bool,
-        repeats_previous: bool,
+        _repeats_previous: bool,
         deliver: D,
     ) -> usize {
-        let lend = self.subscribers_lend();
-        fire_into_memoized(
-            &mut self.subscribers.lend(lend),
-            &mut self.memo,
-            self.subscriber_epoch,
-            key,
-            HeardFrom::remote_through(!local, FaceLink::UNNAMED),
-            repeats_previous,
-            deliver,
-        )
+        let heard = HeardFrom::remote_through(!local, FaceLink::UNNAMED);
+        self.deliver_planned(key, &mut None, None, true, heard, deliver)
     }
 
     /// A key of a closed set is matched by its pattern like any other: the rows hold no entity of
@@ -9127,27 +9221,9 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
         how: crate::pubsub::PeerDelivery,
         deliver: D,
     ) -> usize {
-        if matches!(
-            admit_from_peer(&mut self.key_gate, key, class),
-            Admission::Refused
-        ) {
-            return 0;
-        }
         let heard = HeardFrom::Peer(how.face);
-        if how.no_allocation && !P::ENFORCES_CAPACITY {
-            return scan_subscribers(&mut self.subscribers_mut(), key, heard, deliver, |_| {})
-                .unwrap_or(0);
-        }
-        let lend = self.subscribers_lend();
-        fire_into_memoized(
-            &mut self.subscribers.lend(lend),
-            &mut self.memo,
-            self.subscriber_epoch,
-            key,
-            heard,
-            how.repeats_previous,
-            deliver,
-        )
+        let keep = !how.no_allocation;
+        self.deliver_planned(key, &mut None, Some((class, true)), keep, heard, deliver)
     }
 
     #[inline]
@@ -9159,33 +9235,16 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
         plan: PlanHandle,
         deliver: D,
     ) -> usize {
-        let plans = self.plans_lend();
-        let rows = match self.plans.answer(plans, plan, class, self.key_gate) {
-            Some(Planned::Reaches(rows)) => *rows,
-            Some(Planned::Refused(counter)) => {
-                self.key_gate.count_refusal(counter);
-                return 0;
-            }
-            // A plan let go names no row: its key went with it.
-            None => return 0,
-        };
-        let lend = self.subscribers_lend();
-        #[cfg(debug_assertions)]
-        Self::hold_to_walk(&self.subscribers, lend, key, &rows);
-        #[cfg(not(debug_assertions))]
-        let _ = key;
-        // The rows named that do not hear the face are left out before any is handed it.
-        let mut heard = rows;
-        let entities = self.subscribers.lend_ref(lend);
-        for place in rows.places() {
-            let hears = entities
-                .live_handle_at(place)
-                .is_some_and(|(_, row)| row_hears(row.origin, row.links, HeardFrom::Peer(face)));
-            if !hears {
-                heard.remove(place);
-            }
-        }
-        fire_into_planned(&mut self.subscribers.lend(lend), &heard, deliver)
+        let heard = HeardFrom::Peer(face);
+        // A message read in place: what its plan's key no longer names is compiled for it alone.
+        self.deliver_planned(
+            key,
+            &mut Some(plan),
+            Some((class, true)),
+            false,
+            heard,
+            deliver,
+        )
     }
 
     #[cfg(feature = "alloc")]
@@ -9212,21 +9271,25 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
     }
 }
 
-/// A walk of the rows of the subscribers' one table a message or a peer token reaches
-/// ([`SessionTables::pin_subscribers`]): the key, read once, the kind of row it reaches and what
-/// that kind's rule reads, and the place the next row is looked for from. Held by whoever delivers
-/// the message or the token, beside the key, across the calls it makes with the tables let go, so
-/// the tables keep nothing of a delivery under way.
+/// A walk of the rows of the one table of entities a message or a peer token reaches
+/// ([`SessionTables::pin_subscribers`]): the key, the plan of the key once a pin read it, the kind
+/// of row it reaches and what that kind's rule reads, and the place the next row is looked for
+/// from. Held by whoever delivers the message or the token, beside the key, across the calls it
+/// makes with the tables let go, so the tables keep nothing of a delivery under way.
 pub struct PinnedFanOut<'k> {
     key: &'k str,
+    /// The plan of the key the walk reads ([`SessionTables::plan_for`]): the one its peer's alias
+    /// names where it named the key by one, else the one the first pin found or compiled.
+    plan: Option<PlanHandle>,
     /// The kind of row the walk reaches, and what its rule reads.
     reach: FanReach,
     /// The row of the image's allowance the session found for the peer the message came from.
     class: Option<ClassId>,
-    /// A peer's message the key gate has not been asked of yet: asked at the first pin, so that a
-    /// refusal is counted once for the message and not once for each row.
+    /// A peer's message whose refusal by the key gate is not counted yet: counted at the first
+    /// pin, so that a refusal is counted once for the message and not once for each row.
     ungated: bool,
-    /// Deeper than the matcher's bound, or refused by the key gate: the message reaches no row.
+    /// Refused by the key gate, or, walked apart from the tables, deeper than the matcher's bound:
+    /// the message reaches no row.
     reaches_none: bool,
     /// The link of the face a peer's message or token came over, which a row hears it through
     /// only when its links admit it ([`RowLinks::admits`]); unnamed until it is said
@@ -9285,29 +9348,95 @@ fn token_reaches<Key: KeyBacking, Cb>(
     (!historical || row.history) && keyexpr_intersects(text(&row.key.key), key)
 }
 
+/// Whether the pattern of `row` meets `key`, read as `facts`, by the rule of the record its
+/// kind is handed: a subscriber's as a message's match reads it, none for a key deeper than the
+/// matcher's bound; a liveliness subscriber's as a token's; a queryable's as a query's. A row of
+/// a kind handed no message, token or query meets no key. What a plan of the key holds for the
+/// row, whoever named the key and from whichever face.
+fn pattern_meets<Key: KeyBacking, S, L, T, Q, M, Lt>(
+    row: &KindsRow<Key, S, L, T, Q, M, Lt>,
+    key: &str,
+    facts: KeyFacts,
+) -> bool {
+    match row.callback.kind().facts().record {
+        KindRecord::Sample => {
+            !past_matcher_depth(key, facts)
+                && crate::pubsub::key_reaches(&reach_of(row), key, facts)
+        }
+        KindRecord::Token => keyexpr_intersects(text(&row.key.key), key),
+        KindRecord::Query => crate::keyexpr_match::keyexpr_intersects_text_with(
+            text(&row.key.key),
+            row.facts,
+            key,
+            facts,
+        ),
+        KindRecord::Verdict | KindRecord::Nothing => false,
+    }
+}
+
+/// The rows a plan's answer `read` names, the key gate `gate` counting the refusal it is where
+/// `count` says the message's refusal is not counted yet: `None` for a refused key.
+fn settled(read: Planned<'_>, gate: &mut KeyGate<'static>, count: bool) -> Option<PlannedRows> {
+    match read {
+        Planned::Reaches(rows) => Some(*rows),
+        Planned::Refused(counter) => {
+            if count {
+                gate.count_refusal(counter);
+            }
+            None
+        }
+    }
+}
+
 /// The kind of row a [`PinnedFanOut`] reaches: the subscribers, for a message, or the liveliness
 /// subscribers, for a peer token.
 #[derive(Clone, Copy, Debug)]
 enum FanReach {
     /// A message: `remote` when it is a peer's, not the session's own, which reads which origins
-    /// of the rows admit it, and what [`KeyFacts`] read of its key, which the rows' patterns are
-    /// matched with. A token's rule reads no facts, so its fan reads none of its key.
-    Samples { remote: bool, facts: KeyFacts },
-    /// A peer's message on a key the peer declared, read off the key's delivery plan `plan`
-    /// ([`SessionTables::bind_plan`]): the rows it reaches are the plan's, so neither its key's
-    /// facts are read nor a row matched.
-    Planned { plan: PlanHandle },
+    /// of the rows admit it, and which is put to the key gate.
+    Samples { remote: bool },
     /// A peer token, `historical` when it answers a CURRENT interest, which reaches only the rows
     /// that asked for history.
     Tokens { historical: bool },
 }
 
+impl FanReach {
+    /// Whether a fan of this reach is put to the key gate: a peer's message alone.
+    const fn gated(self) -> bool {
+        matches!(self, Self::Samples { remote: true })
+    }
+
+    /// Whether `row`, whose pattern meets the key, takes a record of this reach that came over the
+    /// face of `face`: a row of the kind the record is handed to ([`handed`]) that hears it by
+    /// what the row alone decides, its locality and its links of a message, its links and its
+    /// asking for history of a token.
+    fn hears<Key: KeyBacking, S, L, T, Q, M, Lt>(
+        self,
+        face: FaceLink,
+        row: &KindsRow<Key, S, L, T, Q, M, Lt>,
+    ) -> bool {
+        match self {
+            Self::Samples { remote } => {
+                handed(row, KindRecord::Sample)
+                    && row_hears(
+                        row.origin,
+                        row.links,
+                        HeardFrom::remote_through(remote, face),
+                    )
+            }
+            Self::Tokens { historical } => {
+                handed(row, KindRecord::Token)
+                    && row.links.admits(face)
+                    && (!historical || row.history)
+            }
+        }
+    }
+}
+
 /// A row of the one table of entities, over its kinds' callbacks and the latch of their form.
 type KindsRow<Key, S, L, T, Q, M, Lt> = SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>, Lt>>;
 
-/// Whether `row` is of a kind whose calls are handed `record` ([`KindFacts::record`]). Each
-/// reach asks it in the arm that names its record, not once before the walk: a record read ahead
-/// of the walk is a loop invariant the walk would be compiled again for, once per record.
+/// Whether `row` is of a kind whose calls are handed `record` ([`KindFacts::record`]).
 fn handed<Key: KeyBacking, S, L, T, Q, M, Lt>(
     row: &KindsRow<Key, S, L, T, Q, M, Lt>,
     record: KindRecord,
@@ -9315,53 +9444,11 @@ fn handed<Key: KeyBacking, S, L, T, Q, M, Lt>(
     row.callback.kind().facts().record == record
 }
 
-/// Whether `fan` reaches `row`: a row of the kind its record is handed to ([`handed`]), matched
-/// by the rule every walk of that kind keeps (`row_reaches` for a message, `token_reaches` for a
-/// peer token).
-fn fan_reaches<Key: KeyBacking, S, L, T, Q, M, Lt>(
-    fan: &PinnedFanOut<'_>,
-    row: &KindsRow<Key, S, L, T, Q, M, Lt>,
-) -> bool {
-    match fan.reach {
-        FanReach::Samples { remote, facts } => sample_reaches(fan, row, remote, facts),
-        // A pin reads a planned fan's plan and takes the places it names
-        // (`SessionTables::pin_planned`), and a reader apart from the tables walks no planned fan
-        // (`PinnedFanOut::pin_published`): no walk of the rows asks this of one.
-        FanReach::Planned { .. } => false,
-        FanReach::Tokens { historical } => {
-            handed(row, KindRecord::Token)
-                && row.links.admits(fan.face)
-                && token_reaches(row, fan.key, historical)
-        }
-    }
-}
-
-/// Whether a message of `fan`, `remote` when a peer's and its key read as `facts`, reaches
-/// `row`: a subscriber's row `row_reaches` admits.
-fn sample_reaches<Key: KeyBacking, S, L, T, Q, M, Lt>(
-    fan: &PinnedFanOut<'_>,
-    row: &KindsRow<Key, S, L, T, Q, M, Lt>,
-    remote: bool,
-    facts: KeyFacts,
-) -> bool {
-    handed(row, KindRecord::Sample)
-        && row_reaches(
-            &RowRef {
-                pattern: text(&row.key.key),
-                facts: row.facts,
-                origin: row.origin,
-                links: row.links,
-            },
-            fan.key,
-            facts,
-            HeardFrom::remote_through(remote, fan.face),
-        )
-}
-
 /// What one pin of the one table of entities walks for ([`SessionTables::pin`]): a message's or
-/// a peer token's fan, a peer's query, or the verdicts the matching listeners are owed. Each says the record its rows' calls are handed
-/// ([`KindRecord`]), the rule a row of that record is matched by, and the place the next row is
-/// looked for from, which it keeps across the pins of one walk.
+/// a peer token's fan, a peer's query, or the verdicts the matching listeners are owed. Each says
+/// the record its rows' calls are handed ([`KindRecord`]) and the rule a row of that record
+/// hears it by; a fan and a query keep the place the next row is looked for from across the pins
+/// of one walk.
 pub enum PinReach<'w, 'k> {
     /// A message's or a peer token's fan.
     Fan(&'w mut PinnedFanOut<'k>),
@@ -9370,75 +9457,11 @@ pub enum PinReach<'w, 'k> {
     Query(&'w mut crate::query::pinned::PinnedQuery<'k>),
     /// The verdicts the matching listeners are owed, one listener a pin, so each call is told the
     /// status its own pin found: `now`, the status the listener taken is owed, which its call is
-    /// told; `taken`, whether this pin took one, `false` as each pin begins.
+    /// told.
     Verdict {
         /// The status the listener taken is owed.
         now: &'w mut bool,
-        /// Whether this pin took a listener.
-        taken: bool,
     },
-}
-
-impl PinReach<'_, '_> {
-    /// The place the next row is looked for from. A verdict's walk looks from the table's first
-    /// row at every pin, so a listener owed again while its call ran is found once it ended.
-    fn next(&self) -> usize {
-        match self {
-            Self::Fan(fan) => fan.next,
-            #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-            Self::Query(query) => query.reached_from(),
-            Self::Verdict { .. } => 0,
-        }
-    }
-
-    /// The walk goes on from `place`.
-    fn resume_at(&mut self, place: usize) {
-        match self {
-            Self::Fan(fan) => fan.next = place,
-            #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-            Self::Query(query) => query.resume_at(place),
-            Self::Verdict { .. } => {}
-        }
-    }
-
-    /// Whether a pin that walked to the table's end leaves nothing to pin: a verdict's that took a
-    /// listener is pinned again, for the next listener owed.
-    fn whole(&self) -> bool {
-        !matches!(self, Self::Verdict { taken: true, .. })
-    }
-
-    /// Whether the walk reaches `row` of `tables`: a row of the kind its record is handed to
-    /// ([`handed`]), matched by its record's rule; a verdict's reaches the first listener owed a
-    /// status and no row after it, the status recorded as told as the listener is taken, as its
-    /// call is told it.
-    // Out of line: inlined, the walk's loop is compiled again for each kind of reach, its kind
-    // being the same at every row.
-    #[inline(never)]
-    fn reaches<F: RowCallbacks, P: Storage>(
-        &mut self,
-        tables: &SessionTables<F, P>,
-        row: &Subscriber<F, P>,
-    ) -> bool {
-        match self {
-            Self::Fan(fan) => fan_reaches(fan, row),
-            #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-            Self::Query(query) => {
-                handed(row, KindRecord::Query) && query.reaches(queryable_ref(row))
-            }
-            Self::Verdict { now, taken } => {
-                if *taken {
-                    return false;
-                }
-                let Some((listener, owed)) = tables.owed_status(row) else {
-                    return false;
-                };
-                listener.told.set(owed);
-                **now = owed;
-                *taken = true;
-                true
-            }
-        }
-    }
 }
 
 impl<'k> PinnedFanOut<'k> {
@@ -9446,46 +9469,29 @@ impl<'k> PinnedFanOut<'k> {
     /// `class` is the row of the image's allowance the session found for the peer, which the key
     /// gate is asked with.
     pub fn new(key: &'k str, class: Option<ClassId>) -> Self {
-        Self::from_origin(key, true, class)
+        Self::reaching(key, FanReach::Samples { remote: true }, class)
     }
 
     /// The walk of the subscribers a message the session itself published on `key` reaches, from
     /// the table's first row: the rows whose origin admits the session's own messages. The
     /// application's own message is not put to the key gate.
     pub fn local(key: &'k str) -> Self {
-        Self::from_origin(key, false, None)
+        Self::reaching(key, FanReach::Samples { remote: false }, None)
     }
 
     /// The walk of the liveliness subscribers a peer token on `key` reaches, from the table's first
     /// row, `historical` when it answers a CURRENT interest. A token is put to no key gate.
     pub fn token(key: &'k str, historical: bool) -> Self {
-        Self {
-            key,
-            reach: FanReach::Tokens { historical },
-            class: None,
-            ungated: false,
-            reaches_none: false,
-            face: FaceLink::UNNAMED,
-            next: 0,
-        }
+        Self::reaching(key, FanReach::Tokens { historical }, None)
     }
 
     /// The walk of the subscribers a peer's message on `key` reaches, as [`Self::new`], read
     /// off the key's delivery plan `plan` where the peer named a key it declared and the tables
-    /// planned it: the rows the plan names are pinned, the key's facts not read, no row matched,
-    /// and the key gate not asked again. `None` is [`Self::new`]'s walk.
+    /// planned it, so the plan is not looked for by the key. `None` is [`Self::new`]'s walk.
     pub fn of_peer(key: &'k str, class: Option<ClassId>, plan: Option<PlanHandle>) -> Self {
-        match plan {
-            Some(plan) => Self {
-                key,
-                reach: FanReach::Planned { plan },
-                class,
-                ungated: true,
-                reaches_none: false,
-                face: FaceLink::UNNAMED,
-                next: 0,
-            },
-            None => Self::new(key, class),
+        Self {
+            plan,
+            ..Self::new(key, class)
         }
     }
 
@@ -9501,9 +9507,9 @@ impl<'k> PinnedFanOut<'k> {
     /// withdrawn, with its place, in the order of their places, and `gate_open` what the tables
     /// told of their key gate. Whether the walk reached the last row, as a pin says; `None`, with
     /// nothing of the walk moved, for a fan this does not walk: a peer token's, whose rows are not
-    /// told, and a peer's message not put to the gate yet where the gate asks something of it,
-    /// since asking counts on the gate, which only the tables' holder writes. The caller pins those
-    /// with the tables held.
+    /// told, one read off its key's plan, which the tables hold, and a peer's message not put to
+    /// the gate yet where the gate asks something of it, since asking counts on the gate, which
+    /// only the tables' holder writes. The caller pins those with the tables held.
     pub fn pin_published<'r, Key, S, L, T, Q, M, Lt, C>(
         &mut self,
         gate_open: bool,
@@ -9528,17 +9534,25 @@ impl<'k> PinnedFanOut<'k> {
         if !matches!(self.reach, FanReach::Samples { .. }) {
             return None;
         }
+        if self.plan.is_some() {
+            return None;
+        }
         if self.ungated {
             if !gate_open {
                 return None;
             }
             self.ungated = false;
         }
-        if self.reaches_none {
+        let facts = KeyFacts::of(self.key);
+        if self.reaches_none || past_matcher_depth(self.key, facts) {
+            self.reaches_none = true;
             return Some(true);
         }
         for (place, row) in rows {
-            if place < self.next || !fan_reaches(self, row) {
+            if place < self.next
+                || !self.reach.hears(self.face, row)
+                || !crate::pubsub::key_reaches(&reach_of(row), self.key, facts)
+            {
                 continue;
             }
             if calls.room_left() == 0 {
@@ -9554,14 +9568,14 @@ impl<'k> PinnedFanOut<'k> {
         Some(true)
     }
 
-    fn from_origin(key: &'k str, remote: bool, class: Option<ClassId>) -> Self {
-        let facts = KeyFacts::of(key);
+    fn reaching(key: &'k str, reach: FanReach, class: Option<ClassId>) -> Self {
         Self {
             key,
-            reach: FanReach::Samples { remote, facts },
+            plan: None,
+            reach,
             class,
-            ungated: remote,
-            reaches_none: past_matcher_depth(key, facts),
+            ungated: reach.gated(),
+            reaches_none: false,
             face: FaceLink::UNNAMED,
             next: 0,
         }

@@ -1,18 +1,26 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The delivery plan of each key a peer declared: which subscribers a message from that peer on
-//! the key reaches, compiled where what decides it changes and read, never worked out, where the
-//! message arrives. The receive is a control plane that writes the session's routing state and a
+//! The delivery plan of each key a message is delivered on: which rows of the one table of
+//! entities a message, a token or a query on the key reaches, compiled where what decides it
+//! changes and read, never worked out, where the message arrives. The receive is a control plane that writes the session's routing state and a
 //! data plane that carries out what it compiled, as a forwarding element's RIB compiles its FIB
 //! (RFC 3746, the ForCES framework): no message pays for a match, and none pays more for its
 //! traffic's shape (`docs/design/one-message-paths.md`, Receive).
 //!
 //! A plan holds the rows whose patterns meet its key, which is all a key decides: what a row decides
-//! alone (whom it hears from, through which faces) is read off each row a plan names, so one plan
-//! answers a message from any face. It is compiled when its key is bound, and kept as the rows
-//! move by the declaration that moves them ([`PlanTable::entity_written`],
-//! [`PlanTable::entity_gone`]): no message compiles a plan, and none matches a row.
+//! alone (whom it hears from, through which faces, what it is handed) is read off each row a plan
+//! names, so one plan answers every message on its key from any face. It is compiled when its key
+//! is bound, and kept as the rows move by the declaration that moves them
+//! ([`PlanTable::entity_written`], [`PlanTable::entity_gone`]): no message matches a row.
+//!
+//! The keys planned are the keys a peer declared, each bound with its alias and let go with it,
+//! and the keys messages were seen on, kept in the rows left for them
+//! ([`PlanTable::keep_seen`]): a key no plan holds is a miss, compiled by the control plane the
+//! message calls into, kept where a row is left and delivered by the plan it compiled either way.
+//! A seen key's plan goes to make room for another by the clock's second chance (Corbato, "A
+//! Paging Experiment with the Multics System", 1968): a plan read since the hand last passed it
+//! is passed once more.
 
 use core::num::NonZeroU8;
 
@@ -20,14 +28,41 @@ use super::Presence;
 use crate::bounded::{Described, KeyBacking, SeqPlace, Storage};
 use crate::caps;
 use crate::key_gate::{ClassId, KeyGate};
-use crate::keyexpr_match::KeyFacts;
 use crate::match_set::PlaceSet;
-use crate::pubsub::{key_reaches, past_matcher_depth, peer_admission, RowRef};
-use crate::slot_map::{SlotMap, SlotsLend};
+use crate::pubsub::peer_admission;
+use crate::slot_map::{SlotMap, SlotsLend, SlotsMut};
+
+/// The build's bound of the plans of keys seen on messages: as many as the receive match cache
+/// remembers keys, the larger of its two counts.
+pub const SEEN_PLAN_ROWS: usize = if caps::MATCH_MEMO_SLOTS > caps::MATCH_MEMO_FIXED_SLOTS {
+    caps::MATCH_MEMO_SLOTS
+} else {
+    caps::MATCH_MEMO_FIXED_SLOTS
+};
 
 /// The build's bound of the plans: one for each key the peers of a session may hold declared to
-/// it at once.
-pub const PLAN_ROWS: usize = caps::SESSION_MAX_PEER_KEYEXPR_ALIASES;
+/// it at once, and the plans of keys seen beside them, so a row is never short for either.
+pub const PLAN_ROWS: usize = caps::SESSION_MAX_PEER_KEYEXPR_ALIASES + SEEN_PLAN_ROWS;
+
+/// The plans of keys seen on messages a table of policy `P` keeps, the session stating
+/// `stated` (`MATCH_MEMO_SLOTS`): a table that grows with the allocator keeps the stated count, a
+/// table of fixed size the build's `MATCH_MEMO_FIXED_SLOTS`, and a table whose rows are lent at
+/// open none, its plans' rows being the aliases' alone. A message on a key no plan holds is then
+/// delivered by a plan compiled for it alone.
+pub(crate) const fn seen_rows<P: Storage>(stated: usize) -> usize {
+    let rows = if P::LENT_AT_OPEN {
+        0
+    } else if P::ENFORCES_CAPACITY {
+        caps::MATCH_MEMO_FIXED_SLOTS
+    } else {
+        stated
+    };
+    if rows < SEEN_PLAN_ROWS {
+        rows
+    } else {
+        SEEN_PLAN_ROWS
+    }
+}
 
 /// The plans' table.
 type Plans<P> = SlotMap<super::kind::Plan, PlanRow<<P as Storage>::Key>, PLAN_ROWS, P>;
@@ -38,53 +73,110 @@ type PlansKept<P> = <<P as Storage>::PlanPresence as Presence>::Table<Plans<P>>;
 /// What the tables' set lends the plans' table.
 pub(super) type PlansLend<P> = SlotsLend<PlanRow<<P as Storage>::Key>, PLAN_ROWS, P>;
 
+/// The plans' table, lent.
+type PlansMut<'a, P> =
+    SlotsMut<'a, super::kind::Plan, PlanRow<<P as Storage>::Key>, <P as Storage>::Layout>;
+
 /// A key the plans' table has no row for: the declaration that would have bound it is refused, as
 /// a declaration past its table's bound is, so no message is ever left without a plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlansExhausted;
 
-/// The plan of each key a peer declared, and the keys left with none.
+/// The plan of each key a peer declared and of the keys seen on messages, and what the table
+/// counts of them.
 pub(super) struct PlanTable<P: Storage> {
-    /// The plans: none on a policy that keeps no plan, whose peers' messages walk the rows.
+    /// The plans: none on a policy that keeps no plan, every message of which is delivered by a
+    /// plan compiled for it alone.
     plans: PlansKept<P>,
+    /// The rows the aliases' plans may take ([`Self::limit_to`]), and how many they take.
+    alias_rows: usize,
+    aliases: usize,
+    /// The plans of keys seen on messages, and what the clock reads of them.
+    seen: SeenPlans,
     /// The keys a peer declared that were refused for want of a plan's row, over the table's life.
     refused: u32,
 }
 
+/// The plans of keys seen on messages the table keeps: a handle for each of its rows, looked
+/// through for a key no alias names and passed by the clock's hand for one to let go.
+struct SeenPlans {
+    /// The plans kept, at most `rows` of them.
+    kept: [Option<super::PlanHandle>; SEEN_PLAN_ROWS],
+    /// The rows the table keeps seen plans in ([`seen_rows`]).
+    rows: usize,
+    /// The row the clock's hand stands at.
+    hand: usize,
+    /// The messages delivered on a key no plan held, and the seen plans let go to make room for
+    /// another, over the table's life.
+    missed: u32,
+    evicted: u32,
+}
+
 impl<P: Storage> PlanTable<P> {
-    /// No plan.
+    /// Whether a table of the policy may keep a plan of a key seen on a message: a policy whose
+    /// rows are lent at open, or whose build keeps no row for them, keeps none, and its messages
+    /// on a key no alias names are each delivered by a plan compiled for it.
+    pub(super) const KEEPS_SEEN: bool = <P::PlanPresence as Presence>::KEPT
+        && SEEN_PLAN_ROWS > 0
+        && !P::LENT_AT_OPEN
+        && !(P::ENFORCES_CAPACITY && caps::MATCH_MEMO_FIXED_SLOTS == 0);
+
+    /// No plan, room kept for the seen keys the build's default states.
     pub(super) fn new() -> Self {
         Self {
             plans: <P::PlanPresence as Presence>::empty(),
+            alias_rows: caps::SESSION_MAX_PEER_KEYEXPR_ALIASES,
+            aliases: 0,
+            seen: SeenPlans {
+                kept: [None; SEEN_PLAN_ROWS],
+                rows: seen_rows::<P>(
+                    <crate::limits::MatchMemoSlots as crate::limit_binding::LimitSpec>::DEFAULT,
+                ),
+                hand: 0,
+                missed: 0,
+                evicted: 0,
+            },
             refused: 0,
         }
     }
 
-    /// Plan `key`, which the peer of the face at `owner` declared, against the rows `rows` gives:
-    /// the plan's handle. `Ok(None)`, and nothing planned, on a policy that keeps no plan;
+    /// Plan `key`, which the peer of the face at `owner` declared, reaching `rows`: the plan's
+    /// handle. `Ok(None)`, and nothing planned, on a policy that keeps no plan;
     /// [`PlansExhausted`], counted, where the table has no row for it.
-    pub(super) fn bind<'r>(
+    pub(super) fn bind(
         &mut self,
         lend: PlansLend<P>,
         owner: u32,
         key: P::Key,
-        rows: impl Iterator<Item = (usize, RowRef<'r>)>,
+        rows: PlannedRows,
     ) -> Result<Option<super::PlanHandle>, PlansExhausted> {
         let Some(plans) = <P::PlanPresence as Presence>::get_mut(&mut self.plans) else {
             return Ok(None);
         };
-        let Some(vacant) = plans.vacant_in(lend) else {
+        // The seen keys' rows are theirs alone: an alias takes none of them.
+        let vacant = if self.aliases < self.alias_rows {
+            plans.vacant_in(lend)
+        } else {
+            None
+        };
+        let Some(vacant) = vacant else {
             self.refused = self.refused.saturating_add(1);
             return Err(PlansExhausted);
         };
-        let rows = compiled(key.as_str(), rows);
-        Ok(Some(vacant.insert(PlanRow::bound(owner, key, rows)).0))
+        self.aliases = self.aliases.saturating_add(1);
+        Ok(Some(
+            vacant
+                .insert(PlanRow::new(PlanOf::Alias { owner }, key, rows))
+                .0,
+        ))
     }
 
-    /// Let the plan `handle` names go.
+    /// Let the plan of an alias `handle` names go.
     pub(super) fn unbind(&mut self, lend: PlansLend<P>, handle: super::PlanHandle) {
         if let Some(plans) = <P::PlanPresence as Presence>::get_mut(&mut self.plans) {
-            let _ = plans.lend(lend).discard(handle);
+            if plans.lend(lend).discard(handle).is_some() {
+                self.aliases = self.aliases.saturating_sub(1);
+            }
         }
     }
 
@@ -99,44 +191,91 @@ impl<P: Storage> PlanTable<P> {
             .next_from(&mut cursor)
             .map(|(handle, plan)| (handle, plan.owned_by(owner)))
         {
-            if owned {
-                let _ = plans.discard(handle);
+            if owned && plans.discard(handle).is_some() {
+                self.aliases = self.aliases.saturating_sub(1);
             }
         }
     }
 
-    /// What the plan `handle` names answers a message on its key from a face of `class`, the key
-    /// gate being `gate` ([`PlanRow::answer`]); `None` for a plan let go.
+    /// The plan the table keeps of `key`, seen on a message that named it by no alias: its
+    /// handle, the plan marked read so the clock passes it once more. `None` where none is kept.
+    pub(super) fn find_seen(&mut self, lend: PlansLend<P>, key: &str) -> Option<super::PlanHandle> {
+        if !Self::KEEPS_SEEN {
+            return None;
+        }
+        let plans = <P::PlanPresence as Presence>::get_mut(&mut self.plans)?;
+        let mut plans = plans.lend(lend);
+        let kept = self.seen.kept.get(..self.seen.rows).unwrap_or(&[]);
+        kept.iter().flatten().copied().find(|handle| {
+            plans.get_mut(*handle).is_some_and(|plan| {
+                let found = plan.key.as_str() == key;
+                if found {
+                    plan.of = PlanOf::Seen { read: true };
+                }
+                found
+            })
+        })
+    }
+
+    /// Count a message delivered on a key no plan held: what the plans kept missed.
+    pub(super) fn miss(&mut self) {
+        self.seen.missed = self.seen.missed.saturating_add(1);
+    }
+
+    /// Keep the plan of `key`, seen on a message no plan held, reaching `rows`: its handle, the
+    /// plan the clock's hand passes unread let go where the seen plans' rows are all taken.
+    /// `None`, nothing kept, where the table keeps no plan of a seen key.
+    pub(super) fn keep_seen(
+        &mut self,
+        lend: PlansLend<P>,
+        key: P::Key,
+        rows: PlannedRows,
+    ) -> Option<super::PlanHandle> {
+        if !Self::KEEPS_SEEN || self.seen.rows == 0 {
+            return None;
+        }
+        let plans = <P::PlanPresence as Presence>::get_mut(&mut self.plans)?;
+        let row = self.seen.row_for::<P>(&mut plans.lend(lend))?;
+        let (handle, _) =
+            plans
+                .vacant_in(lend)?
+                .insert(PlanRow::new(PlanOf::Seen { read: false }, key, rows));
+        *self.seen.kept.get_mut(row)? = Some(handle);
+        Some(handle)
+    }
+
+    /// What the plan `handle` names answers a message on its key, the plan marked read: the
+    /// rows it names where `gate` is `None`, the message put to no key gate, else what the key
+    /// gate answers a face of the class it holds ([`PlanRow::answer`]). `None` for a plan let go.
     #[inline]
-    pub(super) fn answer(
+    pub(super) fn read(
         &mut self,
         lend: PlansLend<P>,
         handle: super::PlanHandle,
-        class: Option<ClassId>,
-        gate: KeyGate<'_>,
+        gate: Option<(Option<ClassId>, KeyGate<'_>)>,
     ) -> Option<Planned<'_>> {
-        <P::PlanPresence as Presence>::get_mut(&mut self.plans)?
-            .get_mut_in(lend, handle)
-            .map(|plan| plan.answer(class, gate))
+        let plan =
+            <P::PlanPresence as Presence>::get_mut(&mut self.plans)?.get_mut_in(lend, handle)?;
+        if let PlanOf::Seen { read } = &mut plan.of {
+            *read = true;
+        }
+        Some(match gate {
+            Some((class, gate)) => plan.answer(class, gate),
+            None => Planned::Reaches(&plan.rows),
+        })
     }
 
-    /// Hold every plan to the row written at `place` of the one table of entities: `sample`, the
-    /// row as a message's match reads it, where it is one a sample is handed, `None` for a row
-    /// of another kind. A plan whose key the row's pattern meets names the place, and every other
-    /// plan does not, whatever the row at the place was before.
+    /// Hold every plan to the row written at `place` of the one table of entities: a plan whose
+    /// key the row's pattern `meets` names the place, and every other plan does not, whatever
+    /// the row at the place was before.
     pub(super) fn entity_written(
         &mut self,
         lend: PlansLend<P>,
         place: usize,
-        sample: Option<RowRef<'_>>,
+        meets: impl Fn(&str) -> bool,
     ) {
         self.each_plan(lend, |plan| {
-            let key = plan.key.as_str();
-            let facts = KeyFacts::of(key);
-            let reaches = sample
-                .as_ref()
-                .is_some_and(|row| !past_matcher_depth(key, facts) && key_reaches(row, key, facts));
-            if reaches {
+            if meets(plan.key.as_str()) {
                 plan.rows.insert(place);
             } else {
                 plan.rows.remove(place);
@@ -185,10 +324,92 @@ impl<P: Storage> PlanTable<P> {
         self.refused
     }
 
-    /// Hold at most `rows` plans from here on, under the build's bound.
+    /// The messages delivered on a key no plan held, and the seen keys' plans let go to make room
+    /// for another, over the table's life.
+    pub(super) const fn missed(&self) -> (u32, u32) {
+        (self.seen.missed, self.seen.evicted)
+    }
+
+    /// The rows the table keeps plans of seen keys in.
+    pub(super) const fn seen_rows(&self) -> usize {
+        self.seen.rows
+    }
+
+    /// Hold the aliases' plans to at most `rows` from here on, under the build's bound, and the
+    /// seen keys' to theirs beside them.
     pub(super) fn limit_to(&mut self, rows: usize) {
+        self.alias_rows = rows;
         if let Some(plans) = <P::PlanPresence as Presence>::get_mut(&mut self.plans) {
-            plans.limit_to(rows);
+            plans.limit_to(rows.saturating_add(self.seen.rows));
+        }
+    }
+
+    /// Keep plans of seen keys in the rows a session stating `stated` (`MATCH_MEMO_SLOTS`) is
+    /// given ([`seen_rows`]), letting go of every one kept so far.
+    pub(super) fn limit_seen_to(&mut self, lend: PlansLend<P>, stated: usize) {
+        if let Some(plans) = <P::PlanPresence as Presence>::get_mut(&mut self.plans) {
+            let mut kept = plans.lend(lend);
+            for handle in self.seen.kept.iter_mut().filter_map(Option::take) {
+                let _ = kept.discard(handle);
+            }
+        }
+        self.seen.rows = seen_rows::<P>(stated);
+        self.seen.hand = 0;
+        let aliases = self.alias_rows;
+        self.limit_to(aliases);
+    }
+}
+
+impl SeenPlans {
+    /// The row of the seen plans a new one is kept in: the first free, else the row of the plan
+    /// the clock's hand finds unread since it last passed, let go of, the read ones it passes
+    /// marked unread. A plan let go elsewhere leaves its row as free as one never taken. `None`
+    /// where no row is kept.
+    fn row_for<P: Storage>(&mut self, plans: &mut PlansMut<'_, P>) -> Option<usize> {
+        let kept = self.kept.get_mut(..self.rows)?;
+        if let Some(free) = kept
+            .iter()
+            .position(|kept| kept.is_none_or(|handle| plans.get_mut(handle).is_none()))
+        {
+            return Some(free);
+        }
+        // Every row holds a plan: two turns of the hand find one, the first marking unread every
+        // plan it passes. No row kept ends the walk at its first step.
+        loop {
+            let at = self.hand;
+            let rows = kept.len();
+            let slot = kept.get_mut(at)?;
+            self.hand = at.checked_add(1).filter(|next| *next < rows).unwrap_or(0);
+            let Some(handle) = *slot else {
+                return Some(at);
+            };
+            match plans.get_mut(handle) {
+                Some(PlanRow {
+                    of: PlanOf::Seen { read },
+                    ..
+                }) if *read => *read = false,
+                _ => {
+                    let _ = plans.discard(handle);
+                    *slot = None;
+                    self.evicted = self.evicted.saturating_add(1);
+                    return Some(at);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl PlanTable<crate::bounded::OnUse> {
+    /// Hold the plans' table of all zero bytes to `rows` rows of the aliases' plans and the seen
+    /// keys' the build keeps beside them ([`SlotMap::count_to`]).
+    pub(super) fn count_to(&mut self, rows: usize) {
+        self.alias_rows = rows;
+        self.seen.rows = seen_rows::<crate::bounded::OnUse>(0);
+        if let Some(plans) =
+            <<crate::bounded::OnUse as Storage>::PlanPresence as Presence>::get_mut(&mut self.plans)
+        {
+            plans.count_to(rows.saturating_add(self.seen.rows));
         }
     }
 }
@@ -206,18 +427,6 @@ impl<P: Described> PlanTable<P> {
     }
 }
 
-#[cfg(feature = "alloc")]
-impl PlanTable<crate::bounded::OnUse> {
-    /// Hold the plans' table of all zero bytes to `rows` rows ([`SlotMap::count_to`]).
-    pub(super) fn count_to(&mut self, rows: usize) {
-        if let Some(plans) =
-            <<crate::bounded::OnUse as Storage>::PlanPresence as Presence>::get_mut(&mut self.plans)
-        {
-            plans.count_to(rows);
-        }
-    }
-}
-
 /// The places of the one table of entities a plan reaches: a bit for every place the table has at
 /// the build's bound, so a plan of a table held to that bound names every row its key reaches,
 /// whatever place the row took.
@@ -226,8 +435,9 @@ pub type PlannedRows = PlaceSet<{ super::SUBSCRIBER_ROWS.div_ceil(64) }>;
 /// What a plan answers a message on its key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Planned<'a> {
-    /// Hand it to the subscribers' rows at these places of the one table of entities, in their
-    /// order, each that hears the message's face: the key gate admitted the key.
+    /// Hand it to the rows at these places of the one table of entities, in their order, each
+    /// that is handed the message's record and hears it: the key gate admitted the key, or the
+    /// message was put to none.
     Reaches(&'a PlannedRows),
     /// The key gate refused the key: count the refusal in this counter
     /// ([`KeyGate::count_refusal`]), and reach no row.
@@ -245,25 +455,33 @@ enum GateAnswer {
     },
 }
 
-/// A row of the plans' table: the face whose peer declared a key, the key, the rows whose
-/// patterns meet it, and what the key gate answered for it.
+/// Who named a plan's key: the peer of a face, by an alias the plan goes with, or a message that
+/// named it by no alias, whose plan is `read` since the clock's hand last passed it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlanOf {
+    Alias { owner: u32 },
+    Seen { read: bool },
+}
+
+/// A row of the plans' table: who named a key, the key, the rows whose patterns meet it, and what
+/// the key gate answered for it.
 ///
-/// The rows are compiled when the key is bound and kept by every declaration and undeclaration of
-/// a row after it; the gate is asked at the first message from a face of a class it was not asked
-/// for, and again after it is replaced. No message on the key matches a row.
+/// The rows are compiled when the key is planned and kept by every declaration and undeclaration
+/// of a row after it; the gate is asked at the first message from a face of a class it was not
+/// asked for, and again after it is replaced. No message on the key matches a row.
 #[derive(Debug)]
 pub struct PlanRow<K> {
-    owner: u32,
+    of: PlanOf,
     key: K,
     rows: PlannedRows,
     gate: GateAnswer,
 }
 
 impl<K: KeyBacking> PlanRow<K> {
-    /// The plan of `key`, which the peer of the face at `owner` declared, reaching `rows`.
-    const fn bound(owner: u32, key: K, rows: PlannedRows) -> Self {
+    /// The plan of `key`, named as `of` says, reaching `rows`.
+    const fn new(of: PlanOf, key: K, rows: PlannedRows) -> Self {
         Self {
-            owner,
+            of,
             key,
             rows,
             gate: GateAnswer::Unasked,
@@ -296,28 +514,8 @@ impl<K: KeyBacking> PlanRow<K> {
 
     /// Whether the plan is of a key the peer of the face at `owner` declared.
     const fn owned_by(&self, owner: u32) -> bool {
-        self.owner == owner
+        matches!(self.of, PlanOf::Alias { owner: of } if of == owner)
     }
-}
-
-/// The rows of `rows` whose patterns meet `key` ([`key_reaches`]), none for a key deeper than
-/// the matcher's bound. Out of line: one body for every binding of a plan.
-#[inline(never)]
-fn compiled<'r>(key: &str, rows: impl Iterator<Item = (usize, RowRef<'r>)>) -> PlannedRows {
-    #[cfg(test)]
-    COMPILES.with(|count| count.set(count.get() + 1));
-    let facts = KeyFacts::of(key);
-    let mut set = PlannedRows::EMPTY;
-    if past_matcher_depth(key, facts) {
-        return set;
-    }
-    for (place, row) in rows {
-        if key_reaches(&row, key, facts) {
-            let held = set.insert(place);
-            debug_assert!(held, "a plan has a bit for every place of the table");
-        }
-    }
-    set
 }
 
 // How many plans were compiled on this thread: a test reads the difference.
@@ -331,13 +529,13 @@ mod tests {
     use super::*;
     use core::mem::{align_of, size_of};
 
-    /// A plan is its owner, its key, its rows and the gate's answer, and nothing beside: the sum
-    /// of the parts, rounded up to the row's alignment. Turned red by a field added to a plan,
-    /// which every row of the plans' table would carry.
+    /// A plan is who named its key, its key, its rows and the gate's answer, and nothing beside:
+    /// the sum of the parts, rounded up to the row's alignment. Turned red by a field added to a
+    /// plan, which every row of the plans' table would carry.
     #[test]
-    fn a_plan_row_is_its_owner_key_rows_and_gate() {
+    fn a_plan_row_is_its_naming_key_rows_and_gate() {
         type Key = <crate::bounded::Static as Storage>::Key;
-        let parts = size_of::<u32>()
+        let parts = size_of::<PlanOf>()
             + size_of::<Key>()
             + size_of::<PlannedRows>()
             + size_of::<GateAnswer>();
@@ -352,5 +550,32 @@ mod tests {
             super::super::SUBSCRIBER_ROWS.div_ceil(64) * 8,
             "a plan's rows are a word of bits for each 64 places of the table of entities"
         );
+        assert!(
+            size_of::<PlanOf>() <= 2 * size_of::<u32>(),
+            "who named a key is an owner's place or a mark"
+        );
+    }
+
+    /// A table whose rows are lent at open keeps no seen plan, a table of fixed size the build's
+    /// fixed count and a growing one the count stated, none past the build's bound. Turned red by
+    /// `seen_rows` reading the stated count for a lent policy.
+    #[test]
+    fn the_seen_plans_kept_follow_the_policy_and_the_build() {
+        assert_eq!(seen_rows::<crate::bounded::Region>(8), 0);
+        assert_eq!(seen_rows::<crate::bounded::Lent>(8), 0);
+        assert_eq!(
+            seen_rows::<crate::bounded::Static>(8),
+            caps::MATCH_MEMO_FIXED_SLOTS,
+            "the seen rows' bound is at least the fixed count"
+        );
+        #[cfg(feature = "alloc")]
+        {
+            assert_eq!(seen_rows::<crate::bounded::Heap>(1), 1.min(SEEN_PLAN_ROWS));
+            assert_eq!(
+                seen_rows::<crate::bounded::Heap>(usize::MAX),
+                SEEN_PLAN_ROWS,
+                "never past the build's bound"
+            );
+        }
     }
 }

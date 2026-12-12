@@ -404,7 +404,7 @@ impl QueryPeer {
             qos,
             requester: self.requester(),
             keyexpr,
-            facts: crate::keyexpr_match::KeyFacts::of(keyexpr),
+            plan: None,
             parameters: projection.parameters,
             attachment: projection.attachment,
             source_info: projection.source_info,

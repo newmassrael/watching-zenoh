@@ -23,7 +23,6 @@
 //!
 //! [`PinnedQuery`]: crate::query::pinned::PinnedQuery
 
-use crate::keyexpr_match::KeyFacts;
 use crate::query_mode::QueryTarget;
 use crate::query_sink::QueryRef;
 use crate::sample::{QosLevel, SourceInfo};
@@ -56,7 +55,9 @@ pub struct PinnedQuery<'q> {
     pub(super) requester: Option<[u8; 16]>,
     /// The key, where it lies: the frame, the peer's literal, or the walk's buffer.
     pub(super) keyexpr: &'q str,
-    pub(super) facts: KeyFacts,
+    /// The plan of the key the walk reads, once its first pin found or compiled it
+    /// (`SessionTables::plan_for`).
+    pub(super) plan: Option<crate::session_tables::PlanHandle>,
     pub(super) parameters: Option<&'q [u8]>,
     pub(super) attachment: Option<&'q [u8]>,
     pub(super) source_info: Option<SourceInfo>,
@@ -82,7 +83,7 @@ pub struct PinnedQuery<'q> {
     pub(super) next: usize,
 }
 
-impl PinnedQuery<'_> {
+impl<'q> PinnedQuery<'q> {
     /// The query's request id.
     pub fn rid(&self) -> RequestId {
         self.rid
@@ -98,11 +99,16 @@ impl PinnedQuery<'_> {
         self.next
     }
 
-    /// Whether the query reaches `row`, by the rule of every fan-out of a peer's query, through
-    /// the face it came over.
-    pub(crate) fn reaches(&self, row: QueryableRef<'_>) -> bool {
-        let heard = crate::pubsub::HeardFrom::Peer(self.face);
-        row.reaches(self.keyexpr, self.facts, heard, self.target)
+    /// Whether the queryable `row`, whose pattern meets the query's key, hears the query by the
+    /// rule of every fan-out of a peer's query: through the face it came over, and as complete as
+    /// its target asks ([`QueryableRef::hears`]).
+    pub(crate) fn hears(&self, row: QueryableRef<'_>) -> bool {
+        row.hears(crate::pubsub::HeardFrom::Peer(self.face), self.target)
+    }
+
+    /// The query's key, and the plan of it the walk reads.
+    pub(crate) fn planned(&mut self) -> (&'q str, &mut Option<crate::session_tables::PlanHandle>) {
+        (self.keyexpr, &mut self.plan)
     }
 
     /// The walk goes on from `place` of the queryables' table.
@@ -275,7 +281,7 @@ impl QueryPeer {
             qos,
             requester: self.requester(),
             keyexpr,
-            facts: crate::keyexpr_match::KeyFacts::of(keyexpr),
+            plan: None,
             parameters: projection.parameters,
             attachment: projection.attachment,
             source_info: projection.source_info,

@@ -1219,7 +1219,7 @@ fn a_face_gone_lets_go_its_own_plans_alone() {
 /// message read through it is handed to the rows its face's link admits alone. The CONTROL is the
 /// message through the link of the limited row's own set, which reaches both. Turned red by a plan
 /// that names the rows of one link (`compiled`), or a planned delivery that hands a row a face its
-/// links do not admit (`SessionTables::pin_planned`).
+/// links do not admit (`FanReach::hears`).
 #[cfg(all(feature = "link-sets", not(feature = "key-set-closed")))]
 #[test]
 fn a_plan_names_every_link_and_a_message_reaches_the_rows_its_face_hears() {
@@ -1264,7 +1264,7 @@ fn a_plan_names_every_link_and_a_message_reaches_the_rows_its_face_hears() {
 /// A plan is compiled once, when its key is bound, and by nothing after: rows written and
 /// undeclared, a gate replaced and every message read through it leave it to the doors that keep
 /// it, and each message reaches the rows a walk would. Turned red by a message, a move of the rows
-/// or a gate that compiles a plan (`PlanTable::answer`, `write_listener`, `set_key_gate`).
+/// or a gate that compiles a plan (`PlanTable::read`, `write_listener`, `set_key_gate`).
 #[cfg(not(feature = "key-set-closed"))]
 #[test]
 fn a_plan_is_compiled_when_its_key_is_bound_and_never_again() {
@@ -1310,9 +1310,9 @@ fn a_plan_is_compiled_when_its_key_is_bound_and_never_again() {
     );
 }
 
-/// A key named by its text alone, past as many other keys as the subscribers' match memory
-/// keeps, still reaches its subscriber: what the memory forgot is matched again. Turned red by a
-/// miss of the memory taken as a key that reaches nobody.
+/// A key named by its text alone, past as many other keys as the tables keep seen keys' plans
+/// for, still reaches its subscriber: a plan let go is compiled again. Turned red by a key whose
+/// plan was let go taken as a key that reaches nobody.
 #[cfg(not(feature = "key-set-closed"))]
 #[test]
 fn a_key_past_the_memorys_entries_still_reaches_its_subscriber() {
@@ -2890,9 +2890,9 @@ fn a_matching_verdict_is_recorded_through_shared_tables() {
 /// A listener's callback is handed each verdict it is owed once, is owed nothing for a change
 /// undone before it was handed, and stays owed while a call of it runs, so two calls of one
 /// listener never overlap. Its verdict is taken by the one pin of the one table of entities, one
-/// listener a pin. Turned red by a walk that hands a verdict twice (`PinReach::reaches` recording
-/// no `told`), that hands a change undone before it was handed, or that begins a call beside one
-/// that runs (`SessionTables::owed_status` reading no `running`).
+/// listener a pin. Turned red by a pin that hands a verdict twice (`SessionTables::pin_verdict`
+/// recording no `told`), that hands a change undone before it was handed, or that begins a call
+/// beside one that runs (`SessionTables::owed_status` reading no `running`).
 #[test]
 fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
     let mut tables = latched_tables();
@@ -2906,10 +2906,7 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
     let owed = |tables: &mut LatchedTables| {
         let mut matching = false;
         let mut calls = BoundedVec::<_, 8, Static>::new_static();
-        let reach = PinReach::Verdict {
-            now: &mut matching,
-            taken: false,
-        };
+        let reach = PinReach::Verdict { now: &mut matching };
         let whole = tables.pin(reach, &mut calls, |callback| callback.begin());
         assert!(
             calls
@@ -7000,15 +6997,17 @@ fn a_pair_reads_each_half_under_the_policy_that_keeps_it() {
     );
 }
 
-/// A key delivered again at the same epoch is answered from the match cache, the same function
-/// the subscriber table delivers through; a subscriber declared in the place an undeclared one
-/// left is reached, and the cache answers nothing it remembered from before.
+/// A key delivered again is answered from the plan its first delivery compiled and kept, the
+/// plan kept as the rows move: a subscriber declared in the place an undeclared one left is
+/// reached with no plan compiled again. With no row kept for a seen key's plan every delivery
+/// compiles its own. Turned red by a seen key's plan not kept (`PlanTable::keep_seen`), or a kept
+/// one not written as a row is (`PlanTable::entity_written`).
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
-fn a_key_delivered_again_is_answered_from_the_match_cache_until_the_subscribers_change() {
+fn a_key_delivered_again_is_answered_from_its_kept_plan_as_the_subscribers_change() {
     use crate::bounded::Heap;
-    use crate::pubsub::{LocalSubscribers, MATCH_SCANS};
-    let scans = || MATCH_SCANS.with(|count| count.get());
+    use crate::pubsub::LocalSubscribers;
+    let compiles = || crate::session_tables::plans::COMPILES.with(core::cell::Cell::get);
     let count = |_, row: RowAccess<'_, Counted>| row.row().hear();
     let mut tables = SessionTables::<Sinks, Heap>::new();
     tables.limit_memo_to(4);
@@ -7016,15 +7015,16 @@ fn a_key_delivered_again_is_answered_from_the_match_cache_until_the_subscribers_
     let first = tables
         .declare_subscriber("a/x", Locality::Any, KeyForm::default(), Counted::default())
         .unwrap();
-    let start = scans();
+    let start = compiles();
     for _ in 0..3 {
         assert_eq!(tables.fire_matching("a/x", false, false, count), 1);
     }
     assert_eq!(
-        scans() - start,
+        compiles() - start,
         1,
-        "matched once, then answered from the cache"
+        "compiled once, then read off its plan"
     );
+    assert_eq!(tables.plan_misses(), 1);
     let gone = tables.undeclare_subscriber(first.handle).unwrap();
     assert_eq!(gone.taken.unwrap().0.get(), 3);
     let second = tables
@@ -7035,13 +7035,9 @@ fn a_key_delivered_again_is_answered_from_the_match_cache_until_the_subscribers_
         first.handle.to_bits().get() & 0xFFFF,
         "the second subscriber takes the place the first left"
     );
-    let start = scans();
+    let start = compiles();
     assert_eq!(tables.fire_matching("a/x", false, false, count), 1);
-    assert_eq!(
-        scans() - start,
-        1,
-        "the subscribers changed: matched afresh"
-    );
+    assert_eq!(compiles() - start, 0, "the plan was kept as the rows moved");
     assert_eq!(
         tables
             .subscribers()
@@ -7056,10 +7052,67 @@ fn a_key_delivered_again_is_answered_from_the_match_cache_until_the_subscribers_
     );
     tables.limit_memo_to(0);
     assert_eq!(tables.memo_slot_count(), 0);
-    let start = scans();
+    let start = compiles();
     assert_eq!(tables.fire_matching("a/x", false, false, count), 1);
     assert_eq!(tables.fire_matching("a/x", false, false, count), 1);
-    assert_eq!(scans() - start, 2, "no cache: every key is matched");
+    assert_eq!(
+        compiles() - start,
+        2,
+        "no plan kept: each delivery compiles its own"
+    );
+    assert_eq!(tables.plan_count(), 0, "and keeps none");
+}
+
+/// A seen key's plan is kept until the clock's hand finds it unread: a key read since the hand
+/// last passed it is passed once more, so the key read last stays and the other goes. Each plan let
+/// go is counted, and its key is compiled again at its next message. Turned red by a hand that
+/// lets a read plan go (`SeenPlans::row_for`), or a seen key not found by its text
+/// (`PlanTable::find_seen`).
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
+#[test]
+fn a_seen_keys_plan_is_let_go_only_once_the_clock_finds_it_unread() {
+    use crate::bounded::Heap;
+    use crate::pubsub::LocalSubscribers;
+    let compiles = || crate::session_tables::plans::COMPILES.with(core::cell::Cell::get);
+    let count = |_, row: RowAccess<'_, Counted>| row.row().hear();
+    let mut tables = SessionTables::<Sinks, Heap>::new();
+    tables.limit_memo_to(2);
+    tables
+        .declare_subscriber(
+            "k/**",
+            Locality::Any,
+            KeyForm::default(),
+            Counted::default(),
+        )
+        .unwrap();
+    let deliver = |tables: &mut SessionTables<Sinks, Heap>, key: &str| {
+        let start = compiles();
+        assert_eq!(tables.fire_matching(key, false, false, count), 1, "{key}");
+        compiles() - start
+    };
+    assert_eq!(deliver(&mut tables, "k/1"), 1);
+    assert_eq!(deliver(&mut tables, "k/2"), 1);
+    assert_eq!(deliver(&mut tables, "k/1"), 0, "kept, and read again");
+    assert_eq!(tables.plan_evictions(), 0);
+    assert_eq!(deliver(&mut tables, "k/3"), 1, "both rows taken");
+    assert_eq!(tables.plan_evictions(), 1);
+    assert_eq!(
+        deliver(&mut tables, "k/1"),
+        0,
+        "read since the hand passed: kept"
+    );
+    assert_eq!(
+        deliver(&mut tables, "k/2"),
+        1,
+        "unread when the hand passed: let go"
+    );
+    assert_eq!(tables.plan_evictions(), 2);
+    assert_eq!(tables.plan_misses(), 4);
+    assert_eq!(
+        tables.plan_count(),
+        2,
+        "no more plans than the rows kept for them"
+    );
 }
 
 /// A subscriber undeclared while a call of its callback runs leaves every delivery at once, the
@@ -7095,14 +7148,16 @@ fn a_retired_subscriber_is_neither_delivered_to_nor_counted_as_matching() {
     );
 }
 
-/// A peer's message is matched afresh where the delivery may not allocate (the in-place receive
-/// path), through the cache otherwise, and reaches only the subscribers that hear peers.
+/// A peer's message is delivered by a plan compiled for it alone where the delivery may not
+/// allocate (the in-place receive path), which keeps no seen key's plan, through the plan it kept
+/// otherwise, and reaches only the subscribers that hear peers. Turned red by a seen key's plan
+/// kept where its key would be allocated in the receive path.
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
-fn a_peers_message_is_matched_afresh_where_it_may_not_allocate() {
+fn a_peers_message_is_planned_afresh_where_it_may_not_allocate() {
     use crate::bounded::Heap;
-    use crate::pubsub::{LocalSubscribers, PeerDelivery, MATCH_SCANS};
-    let scans = || MATCH_SCANS.with(|count| count.get());
+    use crate::pubsub::{LocalSubscribers, PeerDelivery};
+    let compiles = || crate::session_tables::plans::COMPILES.with(core::cell::Cell::get);
     let count = |_, row: RowAccess<'_, Counted>| row.row().hear();
     let mut tables = SessionTables::<Sinks, Heap>::new();
     tables.limit_memo_to(4);
@@ -7126,19 +7181,20 @@ fn a_peers_message_is_matched_afresh_where_it_may_not_allocate() {
         no_allocation: true,
         ..PeerDelivery::default()
     };
-    let start = scans();
+    let start = compiles();
     for _ in 0..2 {
         assert_eq!(tables.deliver_from_peer("a/x", None, lent, count), 1);
     }
-    assert_eq!(scans() - start, 2, "no cache slot is taken");
-    let start = scans();
+    assert_eq!(compiles() - start, 2, "no plan is kept");
+    assert_eq!(tables.plan_count(), 0);
+    let start = compiles();
     for _ in 0..2 {
         assert_eq!(
             tables.deliver_from_peer("a/x", None, PeerDelivery::default(), count),
             1
         );
     }
-    assert_eq!(scans() - start, 1, "the cache answers the second");
+    assert_eq!(compiles() - start, 1, "the plan kept answers the second");
     assert_eq!(
         tables
             .subscribers()
@@ -9459,13 +9515,14 @@ fn pinned_in_turn(tables: &mut LatchedTables, fan: &mut PinnedFanOut<'_>) -> Vec
 }
 
 /// A peer's message on a planned key pins the rows its plan names that hear a peer, one pin at a
-/// time: the rows a walk of the same message pins, in the same order. A plan let go reaches no
-/// row: its key went with it. The CONTROL is the walk of the message with no plan. Turned red by
-/// a pin that does not go on from the row it stopped at, a row named that hears no peer taken
-/// (`SessionTables::pin_planned`), or a plan gone read as one that stands.
+/// time: the rows a message named by its text pins, in the same order. A message whose plan went,
+/// its alias let go between two of its pins, is delivered by its key all the same, from the row it
+/// stopped at. The CONTROL is the message named by its text. Turned red by a pin that does not go
+/// on from the row it stopped at, a row named that hears no peer taken (`FanReach::hears`), or a
+/// plan gone read as one that reaches no row (`SessionTables::plan_for`).
 #[cfg(not(feature = "key-set-closed"))]
 #[test]
-fn a_planned_fan_pins_the_rows_its_plan_names_and_none_once_it_went() {
+fn a_planned_fan_pins_the_rows_its_plan_names_and_its_key_once_the_plan_went() {
     let mut tables = latched_tables();
     for (n, key, origin) in [
         (1, "a/b", Locality::Any),
@@ -9490,10 +9547,20 @@ fn a_planned_fan_pins_the_rows_its_plan_names_and_none_once_it_went() {
         pinned_in_turn(tables, &mut PinnedFanOut::of_peer("a/b", None, Some(plan)))
     };
     assert_eq!(planned(&mut tables), std::vec![1, 4]);
+    let mut fan = PinnedFanOut::of_peer("a/b", None, Some(plan));
+    let first = pin_one(&mut tables, &mut fan).expect("the first row the plan names");
+    assert_eq!(first.call(), 1);
+    assert!(!ended(first), "a live row's call marks nothing");
     tables.unbind_plan(plan);
-    assert!(
-        planned(&mut tables).is_empty(),
-        "a plan gone reaches no row"
+    assert_eq!(
+        pinned_in_turn(&mut tables, &mut fan),
+        std::vec![4],
+        "the rest of the walk, by its key"
+    );
+    assert_eq!(
+        planned(&mut tables),
+        std::vec![1, 4],
+        "a plan gone: the message is delivered by its key"
     );
 }
 
@@ -10198,7 +10265,7 @@ fn a_closed_key_set_drops_from_the_pinned_walk_what_the_peers_row_does_not_allow
 /// token's fan the liveliness subscriber alone, though each other row's pattern meets the key and
 /// its origin admits the record. The CONTROL is every kind's row standing in the one table.
 /// Turned red by a reach that matches a row by its pattern alone (`handed` dropped from the arm
-/// of `fan_reaches` that reads `KindRecord::Sample`).
+/// of `FanReach::hears` that reads `KindRecord::Sample`).
 #[test]
 fn one_pin_takes_the_rows_of_its_records_kind_alone() {
     use crate::row_callback::ListenerKind;
@@ -10249,7 +10316,7 @@ fn one_pin_takes_the_rows_of_its_records_kind_alone() {
 /// slot until its pinned call ended; a row declared after the pin is not among its calls. The
 /// CONTROL is the message's fan on the key, which pins the subscriber's row alone. Turned red by
 /// a token fan that matches by another rule than `token_reaches`, pins the other kind
-/// (`fan_reaches`), or pins a row at a time so that a row declared meanwhile is reached.
+/// (`FanReach::hears`), or pins a row at a time so that a row declared meanwhile is reached.
 // Its rows' patterns read `*` and `**` as wildcards, which a build without them matches as text.
 #[cfg(all(
     feature = "keyexpr-wildcard-single",
@@ -11868,7 +11935,7 @@ fn a_key_declared_on_a_set_is_apart_from_the_same_key_on_another_set_or_on_none(
 /// set and not through another one, nor through a face no slot names; one declared on every link
 /// is reached through each. The CONTROL is the unrestricted row, reached through every face.
 /// Turned red by a pinned walk that reads no face (`PinnedFanOut::through`), or by a row that
-/// keeps no links (`declare_entity_on`, `fan_reaches`).
+/// keeps no links (`declare_entity_on`, `FanReach::hears`).
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_row_declared_on_a_set_is_reached_through_the_faces_of_its_set_alone() {
@@ -11912,7 +11979,7 @@ fn a_row_declared_on_a_set_is_reached_through_the_faces_of_its_set_alone() {
 
 /// A liveliness subscriber declared on a set hears a token that came over a face of its set
 /// alone. The CONTROL is the same token through the face of its set. Turned red by a token's
-/// fan that reads no face (`fan_reaches`).
+/// fan that reads no face (`FanReach::hears`).
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_liveliness_subscriber_on_a_set_hears_the_tokens_of_its_faces_alone() {
