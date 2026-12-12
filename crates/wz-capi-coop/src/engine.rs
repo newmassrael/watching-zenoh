@@ -2225,6 +2225,80 @@ fn admit_node_groups(config: &CoopConfig<Counted>) -> Result<(), OpenError> {
     Ok(())
 }
 
+/// What an open reads of its config alone, decided before it takes anything ([`plan_session`]):
+/// the shape its region admits it by, or its rows are laid out by, and the counts it reserves by.
+pub(crate) struct SessionPlan {
+    /// The config's shape over the session's links ([`crate::arena::PlanShape::over_streams`]).
+    pub(crate) shape: crate::arena::PlanShape,
+    /// The waits a read makes at once ([`read_wait_room`]).
+    pub(crate) wait_room: usize,
+    /// The handles the session's links may hold at once ([`crate::arena::handles_of`]).
+    pub(crate) handles: usize,
+    /// The rows of the groups the open makes a place for ([`crate::arena::group_rows`]).
+    #[cfg(feature = "group")]
+    pub(crate) group_rows: usize,
+    /// The forms the session's keys take on its links, as its key ids admit them.
+    #[cfg(feature = "key-wire-forms")]
+    pub(crate) key_forms: LinkKeyForms,
+}
+
+/// The plan of an open of `config` under `policy`: every refusal of the config that costs
+/// nothing, in the order the open has always asked them, then its shape over links that open a
+/// stream where `streams` says so, and the counts the open reserves by. Of no type of the engine's,
+/// so an image holds one body of it however many engines it builds; out of line, so the open's
+/// frame holds none of it.
+#[inline(never)]
+pub(crate) fn plan_session(
+    config: &CoopConfig<Counted>,
+    policy: &SessionPolicy,
+    key_ids: &OpenKeyIds,
+    #[cfg(feature = "link-settings")]
+    link_settings: &wz_session_core::link_settings::LinkStatements,
+    streams: bool,
+) -> Result<SessionPlan, OpenError> {
+    admit_sn_widths(config)?;
+    #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
+    admit_transport_mode(config.transport_mode)?;
+    #[cfg(all(feature = "transport-compression", feature = "tx-lend-only"))]
+    if config.compression.is_some() || config.groups.iter().any(|group| group.profile.compression) {
+        return Err(OpenError::CompressionLendOnly);
+    }
+    #[cfg(feature = "link-settings")]
+    link_settings
+        .admit_under(|endpoint| outer_layer_of(config, endpoint))
+        .map_err(|(_, refused)| OpenError::LinkSettings(refused))?;
+    #[cfg(feature = "routing-namespace")]
+    if config.namespace.is_some() && !config.groups.is_empty() {
+        return Err(OpenError::GroupNamespace);
+    }
+    #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
+    if config.namespace.is_some() && key_ids.holds_dictionary() {
+        return Err(OpenError::NamespaceKeyIds);
+    }
+    #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+    admit_carrier(config)?;
+    #[cfg(all(
+        feature = "router",
+        feature = "group",
+        feature = "multicast-beside-unicast"
+    ))]
+    admit_node_groups(config)?;
+    #[cfg(feature = "key-wire-forms")]
+    let key_forms = key_ids.admit(policy, resolve_limits(config))?;
+    #[cfg(not(feature = "key-wire-forms"))]
+    key_ids.admit(policy)?;
+    Ok(SessionPlan {
+        shape: crate::arena::PlanShape::of(config).over_streams(streams),
+        wait_room: read_wait_room(config),
+        handles: crate::arena::handles_of(config)
+            .ok_or(OpenError::Arena(ArenaRefused::TooLarge))?,
+        #[cfg(feature = "group")]
+        group_rows: crate::arena::group_rows(config.groups.len()),
+        #[cfg(feature = "key-wire-forms")]
+        key_forms,
+    })
+}
+
 /// The session limits a session `Session::open` opens from `config` holds its tables to: the
 /// snapshot the ABI resolved and states in the config ([`CoopConfig::limits`]), as it is, read
 /// where the config holds it: only a value that owns limits of its own (a link's parameters, a
@@ -9816,8 +9890,10 @@ pub(crate) struct OpenHolds {
 enum OpenFrom<'h> {
     /// A region whose admission of the config the open asked as it chose it.
     Region(&'h ShapeRegion),
+    /// The holds the open's engine names, and the config's shape over the session's links
+    /// (`SessionPlan::shape`), which the rows are laid out by.
     #[cfg(any(feature = "runtime-plan", test))]
-    Config(OpenHolds),
+    Config(OpenHolds, crate::arena::PlanShape),
 }
 
 impl OpenFrom<'_> {
@@ -9827,7 +9903,7 @@ impl OpenFrom<'_> {
         match self {
             Self::Region(region) => region.runtime_bytes(),
             #[cfg(any(feature = "runtime-plan", test))]
-            Self::Config(holds) => holds.runtime,
+            Self::Config(holds, _) => holds.runtime,
         }
     }
 }
@@ -13814,6 +13890,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_on_use))] links: &L,
         #[cfg(feature = "lookup-walk")] lookup: Option<core::alloc::Layout>,
         #[cfg(not(wz_on_use))] tables: RuntimeTables,
+        shape: crate::arena::PlanShape,
     ) -> Result<OpenFrom<'h>, OpenError> {
         #[cfg(not(wz_on_use))]
         let holds = Self::open_holds(
@@ -13831,7 +13908,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // states it.
         #[cfg(feature = "lookup-walk")]
         let holds = OpenHolds { lookup, ..holds };
-        Ok(OpenFrom::Config(holds))
+        Ok(OpenFrom::Config(holds, shape))
     }
 
     /// `Self::open_in` (a build with `runtime-plan`), its config read from `source` inside the
@@ -14011,15 +14088,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         owners::PROCESS
             .configure_from_environment()
             .map_err(OpenError::RuntimeVariable)?;
-        admit_sn_widths(&config)?;
-        #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
-        admit_transport_mode(config.transport_mode)?;
-        #[cfg(all(feature = "transport-compression", feature = "tx-lend-only"))]
-        if config.compression.is_some()
-            || config.groups.iter().any(|group| group.profile.compression)
-        {
-            return Err(OpenError::CompressionLendOnly);
-        }
+        // What the open reads of its config alone, every refusal of it that costs nothing among
+        // it, decided in one body of no type of the engine's before anything is taken.
+        let planned = plan_session(
+            &config,
+            &policy,
+            &key_ids,
+            #[cfg(feature = "link-settings")]
+            &link_settings,
+            crate::arena::links_open_streams::<L>(),
+        )?;
+        #[cfg(feature = "key-wire-forms")]
+        let key_forms = planned.key_forms;
         #[cfg(any(
             feature = "transport-qos",
             feature = "transport-lowlatency",
@@ -14028,36 +14108,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ))]
         let offer = session_offer(&config);
         #[cfg(feature = "link-settings")]
-        link_settings
-            .admit_under(|endpoint| outer_layer_of(&config, endpoint))
-            .map_err(|(_, refused)| OpenError::LinkSettings(refused))?;
-        #[cfg(feature = "link-settings")]
         admit_path_tasks(&link_settings, &policy).map_err(OpenError::PathTasks)?;
         // A lane's area is as long as its path's statement names, which no build bounds: made
         // here, where the open may still refuse the heap's answer.
         #[cfg(feature = "link-dispatch")]
         let dispatch_lanes = path_tasks::DispatchLanes::of(&link_settings, resolve_limits(&config))
             .ok_or(OpenError::HeapRefused)?;
-        #[cfg(feature = "routing-namespace")]
-        if config.namespace.is_some() && !config.groups.is_empty() {
-            return Err(OpenError::GroupNamespace);
-        }
-        #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
-        if config.namespace.is_some() && key_ids.holds_dictionary() {
-            return Err(OpenError::NamespaceKeyIds);
-        }
-        #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-        admit_carrier(&config)?;
-        #[cfg(all(
-            feature = "router",
-            feature = "group",
-            feature = "multicast-beside-unicast"
-        ))]
-        admit_node_groups(&config)?;
-        #[cfg(feature = "key-wire-forms")]
-        let key_forms = key_ids.admit(&policy, resolve_limits(&config))?;
-        #[cfg(not(feature = "key-wire-forms"))]
-        key_ids.admit(&policy)?;
         // The session's multilink key, made after every refusal that costs nothing, as it costs a
         // key's generation.
         #[cfg(feature = "transport-multilink")]
@@ -14106,10 +14162,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // read over the links it opens on: a stack of datagrams alone opens no stream its
             // config names.
             PlanFrom::Regions(regions) => Self::by_region(
-                regions.region_of(
-                    crate::arena::PlanShape::of(&config).over::<L>(),
-                    &config.limits,
-                )?,
+                regions.region_of(planned.shape, &config.limits)?,
                 #[cfg(not(wz_on_use))]
                 &links,
             ),
@@ -14123,6 +14176,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .map(|ask| crate::look_up::lookup_place(ask.port)),
                 #[cfg(not(wz_on_use))]
                 tables,
+                planned.shape,
             )?,
         };
         #[cfg(feature = "udp-listen")]
@@ -14241,15 +14295,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // each made where it lies and kept there for the session's life: the arena's, or, where the
         // tables take their memory on use, the allocator's, taken now.
         #[cfg(feature = "group")]
-        let group_rows =
-            held.group_table(crate::arena::group_rows(config.groups.len()), member_keys);
+        let group_rows = held.group_table(planned.group_rows, member_keys);
         #[cfg(all(feature = "group", wz_on_use))]
         let group_rows = group_rows?;
         // The rows of the ports the config lists, kept there for the session's life: the arena's,
         // or, where the tables take their memory on use, the allocator's, taken at the first.
         #[cfg(feature = "listen")]
         let port_rows = held.listen_rows()?;
-        let wait_room = read_wait_room(&config);
+        let wait_room = planned.wait_room;
         // The session's waits, taken once for its life (`SessionLinks::waits`): its wake is made of
         // them, and its rooms wait with them, so a stack whose waits are made anew at each ask
         // (a port of the session's own) wakes the waits the reader waits on.
@@ -14257,13 +14310,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the stack's waits keep for each handle the session's links may hold at once, kept
         // now: a link placed, accepted or dialled after the open takes nothing of the heap for its
         // wait.
-        waits
-            .hold_links(crate::arena::handles_of(&config).ok_or(ArenaRefused::TooLarge)?)
-            .map_err(
-                |wz_runtime_coop::session_drive::LinksRefused::NoMemory { bytes }| {
-                    ArenaRefused::NoMemory { bytes }
-                },
-            )?;
+        waits.hold_links(planned.handles).map_err(
+            |wz_runtime_coop::session_drive::LinksRefused::NoMemory { bytes }| {
+                ArenaRefused::NoMemory { bytes }
+            },
+        )?;
         // The session's one wake (`EngineHalf::wake`), the one its reader's seat waits on, made with the
         // session's other holds wherever another thread can cause the session work: a get asked
         // from another thread wakes its wait through the ledger, and a clock the program moves

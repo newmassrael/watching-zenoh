@@ -3958,7 +3958,13 @@ impl PlanShape {
     /// refused by those links before any buffer is claimed; otherwise this one. What an open reads
     /// its config's shape by, and a build lays its regions out by, so the two agree.
     pub const fn over<L: crate::CoopLinks + ?Sized>(self) -> Self {
-        if links_open_streams::<L>() {
+        self.over_streams(links_open_streams::<L>())
+    }
+
+    /// This session over links that open a stream where `streams` says so, as [`Self::over`]
+    /// reads it of the links' type.
+    pub const fn over_streams(self, streams: bool) -> Self {
+        if streams {
             self
         } else {
             self.datagrams_only()

@@ -31,7 +31,7 @@ use super::sim::{each_seed, SetClock, Sim, SimEngine, SimLinks, STAND_IN_AT};
 use super::{client_config, CatchAll, Command};
 #[cfg(not(wz_on_use))]
 use crate::arena::SessionArena;
-use crate::arena::{AllocatorMemory, ArenaLimit, ArenaMemory, ArenaPlan, ArenaRefused};
+use crate::arena::{AllocatorMemory, ArenaLimit, ArenaMemory, ArenaPlan, ArenaRefused, PlanShape};
 use crate::{ClockSource, CoopConfig, CoopLinks, EngineHold, OpenError};
 
 /// An address on the world's network nobody is bound at: an open that dialled it is told by the
@@ -4614,4 +4614,52 @@ fn a_plan_counts_the_bytes_of_the_sessions_advanced_caches_and_lays_none_out() {
     assert!(plan
         .rows()
         .all(|row| !row.basis().contains("ADVANCED_CACHE_BYTES")));
+}
+
+/// The plan of an open of a config reads the counts the open reserves by and the config's shape
+/// over the links it opens on, a stream's or a datagram's alone, of the config and nothing else;
+/// a config whose links' handles are past the address space is refused by the plan, before
+/// anything is taken. Turned red by a plan that counts other than the reads the open made of the
+/// config (`crate::engine::plan_session`), or by a shape not read over the links' streams.
+#[test]
+fn the_plan_of_an_open_reads_its_counts_and_its_shape_of_the_config() {
+    let plan_of = |config: &CoopConfig<crate::open_source::Counted>, streams: bool| {
+        crate::engine::plan_session(
+            config,
+            &SessionPolicy::defaults(),
+            &crate::OpenKeyIds::none(),
+            #[cfg(feature = "link-settings")]
+            &wz_session_core::link_settings::LinkStatements::new(),
+            streams,
+        )
+    };
+    let (config, _, _) = super::client_config().counted();
+    let plan = plan_of(&config, true).expect("a client's config is admitted");
+    assert_eq!(plan.wait_room, crate::engine::read_wait_room(&config));
+    assert_eq!(Some(plan.handles), crate::arena::handles_of(&config));
+    #[cfg(feature = "group")]
+    assert_eq!(
+        plan.group_rows,
+        crate::arena::group_rows(config.groups.len())
+    );
+    assert_eq!(
+        plan.shape,
+        PlanShape::of(&config),
+        "CONTROL: links that open a stream"
+    );
+    let datagrams = plan_of(&config, false).expect("a client's config is admitted");
+    assert_eq!(datagrams.shape, PlanShape::of(&config).datagrams_only());
+
+    let (past, _, _) = CoopConfig {
+        listen: std::vec![std::string::String::from("tcp/127.0.0.1:0")],
+        max_faces: usize::MAX,
+        ..super::client_config()
+    }
+    .counted();
+    assert!(matches!(
+        plan_of(&past, true),
+        Err(crate::OpenError::Arena(
+            crate::arena::ArenaRefused::TooLarge
+        ))
+    ));
 }
