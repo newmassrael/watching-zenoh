@@ -197,6 +197,21 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "run by hand after a capture is added to captures/corpus/",
     ),
     (
+        "scripts/build-codec-gen.sh",
+        "builds the codec generator of the SCE pin once per key for scripts/regen-codegen.sh, which writes the committed out/ tree a lane must not write; Layer B2 checks that the committed tree is current",
+        "run by scripts/regen-codegen.sh, which the main session runs as the regen-codegen action (bx.toml)",
+    ),
+    (
+        "scripts/formal/formal-units.sh",
+        "writes the units of Layer FM with the judge of the pinned SCE revision, a product bx makes once for what it reads; its reader formal_units.py runs in the lane that judges the units",
+        "run by bx as the formal-units product action (bx.toml), which a planner asks for each commit whose units it needs",
+    ),
+    (
+        "scripts/formal/regen-transport-models.sh",
+        "writes the transport chart's TLA+ modules under docs/formal/transport, which a lane must not write; the judge refuses a module written at another SCE revision",
+        "run by the main session as the formal-transport-models action (bx.toml), in the commit that moves the SCE pin",
+    ),
+    (
         "scripts/regen-codegen.sh",
         "regenerates the committed out/ tree, which a lane must not write; Layer B2 checks that the committed tree is current",
         "run by the main session as the regen-codegen action (bx.toml)",
