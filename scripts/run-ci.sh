@@ -13727,6 +13727,22 @@ layer_c1tw_twin_jobs() {
     _runci_legs_close
 }
 
+# ─── Layer C1uw — the frames of the release library, read from its debug file ──────
+#
+# The C library's release form loads no unwind table: its link routes them into a section that is
+# not loaded, and the package moves that into the debug file as its `.debug_frame`
+# (scripts/lib/unwind_debug_frame.py, wz_package.strip_debug). This lane proves a debugger reads
+# what the package writes: a probe library linked in that form by GNU ld and by the toolchain's
+# lld, packaged as the library is, held to the contract the package holds the library to, and
+# walked by GDB from a stop to `main` with its debug file found by its build id, and, the
+# control, not past the stop without it.
+layer_c1uw_unwind_frames_in_the_debug_file() {
+    _runci_legs_open C1uw || return 1
+    _runci_leg unwind_debug_frame.selftest -- python3 scripts/lib/unwind_debug_frame.py --selftest
+    _runci_leg prove-debugger --after unwind_debug_frame.selftest -- python3 scripts/lib/unwind_debug_frame.py --prove-debugger
+    _runci_legs_close
+}
+
 # ─── Layer C1pl — a pinning repository's C library, built by reference ──────
 #
 # A repository that pins wz ships the pico C library under its own name by naming wz's build, not by
@@ -30597,6 +30613,7 @@ run_layer C1cf layer_c1cf_reduced_features || overall=1
 run_layer C1ef layer_c1ef_each_feature || overall=1
 run_layer C1cs layer_c1cs_capability_cost || overall=1
 run_layer C1tw layer_c1tw_twin_jobs || overall=1
+run_layer C1uw layer_c1uw_unwind_frames_in_the_debug_file || overall=1
 run_layer C1pl layer_c1pl_pinned_library || overall=1
 run_layer Z8 layer_z8_upstream_suite || overall=1
 run_layer Zpu layer_zpu_pico_upstream_linux || overall=1
