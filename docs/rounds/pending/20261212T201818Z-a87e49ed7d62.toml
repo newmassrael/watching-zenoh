@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two default-off pico switches: close-tells-peers writes a Close on each link at z_close as upstream's universal transport does, and initial-final-every-peer-link ends initial declarations on every peer link with the C library's policy value.
+'''
+changes = '''
+- feat(capi-pico): Add the close-tells-peers and Final-rule switches.
+'''
+verification = '''
+- it close_tells_peers on/off 1+1, decl_watch_doors dial-only on/off 1+1, build_numbers 1 (sim); clippy pico three forms, coop, core, conformance-build; static gates; size-verdict on one fingerprint vs 4d4e1e1afb nostd -8 pdef -16 api 0
+'''
+carry = '''
+- none
+'''
