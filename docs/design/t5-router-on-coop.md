@@ -471,16 +471,17 @@ host, the sides placed by `scripts/host-bench/cpu_layout.py`'s plan `routed`):
 |---|---|---|
 | fan-out to 1 subscriber, router 8 B, multi-hop | won (pc5, 5 repetitions) | the plan's smallest tier: client, server and router a core each, beside the system's core |
 | heap peak | won (pc5) | the same |
-| core scaling, 1 core | not read | the same; it is read with the others, since a cell neither read nor marked fails the move |
-| fan-out to 16 subscribers, throughput and CPU per message | unread | the subscribers' side 3 CPUs at the least, in whole cores (`fanout_floor(16)`): 5 physical cores with two threads a core (system 1, client 1, server 2, router 1), 8 without SMT |
-| core scaling, 2 cores | unread | a router side of 2 physical cores (`scaling_cpus`, one CPU a core): 5 physical cores with SMT, 7 without (a role of one thread takes a second core, `MIN_ROLE_CPUS`) |
-| core scaling, 4 cores | unread | the tier `(2, 2, 4)`: 9 physical cores |
-| core scaling, 8 cores | unread | the tier `(2, 2, 8)`: 13 physical cores, the system's among them |
+| core scaling, 1 core | not read | the same |
+| fan-out to 16 subscribers, throughput and CPU per message | not read | the subscribers' side 3 CPUs at the least, in whole cores (`fanout_floor(16)`): 5 physical cores with two threads a core (system 1, client 1, server 2, router 1), 8 without SMT |
+| core scaling, 2 cores | not read | a router side of 2 physical cores (`scaling_cpus`, one CPU a core): 5 physical cores with SMT, 7 without (a role of one thread takes a second core, `MIN_ROLE_CPUS`) |
+| core scaling, 4 cores | not read | the tier `(2, 2, 4)`: 9 physical cores |
+| core scaling, 8 cores | not read | the tier `(2, 2, 8)`: 13 physical cores, the system's among them |
 
 So one run reads every cell on a host of 13 physical cores or more (a fan-out cell is placed on
 its own, in the first tier that holds its floor), none of them busy with another run, under the
 command's `only_on = ["measure"]` and `quiet-measurement`. The hosts that measured the first
-reading gave the router's side one physical core, so they read the first three rows alone. Cells may come from different runs, each on one host with its layout
+reading gave the router's side one physical core, so they read the first three rows alone. Each
+cell not read is marked `unmeasured` in the table with why, so the swap does not move before it is. Cells may come from different runs, each on one host with its layout
 recorded; a scaling cell of `N` cores from a host of fewer is skipped, never read short.
 
 The cooperative router reads its faces on the pool of owners (decision 6), whose width is the CPUs

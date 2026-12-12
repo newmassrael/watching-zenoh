@@ -142,8 +142,8 @@
           "interval": null,
           "boots": null,
           "run": null,
-          "unread": {
-            "why": "no machine that holds a measurement still has the cores the subscribers of a fan-out to 16 are given (scripts/host-bench/cpu_layout.py, fanout_floor)"
+          "unmeasured": {
+            "why": "a machine with the cores the cell asks stands in the fleet (physical cores past the routed plan's 13), and none of them is held for a quiet measurement (`quiet-measurement`, `only_on = [\"measure\"]`), which waits for the owner's decision; until it is read the router's swap does not move"
           }
         },
         "fan-out-16-subscribers-cpu-per-message": {
@@ -157,8 +157,8 @@
           "interval": null,
           "boots": null,
           "run": null,
-          "unread": {
-            "why": "no machine that holds a measurement still has the cores the subscribers of a fan-out to 16 are given (scripts/host-bench/cpu_layout.py, fanout_floor)"
+          "unmeasured": {
+            "why": "a machine with the cores the cell asks stands in the fleet (physical cores past the routed plan's 13), and none of them is held for a quiet measurement (`quiet-measurement`, `only_on = [\"measure\"]`), which waits for the owner's decision; until it is read the router's swap does not move"
           }
         },
         "fan-out-1-subscriber-throughput": {
@@ -241,8 +241,8 @@
           "interval": null,
           "boots": null,
           "run": null,
-          "unread": {
-            "why": "the machines that hold a measurement still give the router's side of a routed cell one physical core, and the cell asks 2 (scripts/host-bench/ap_matrix.py, scaling_cpus)"
+          "unmeasured": {
+            "why": "a machine with the cores the cell asks stands in the fleet (physical cores past the routed plan's 13), and none of them is held for a quiet measurement (`quiet-measurement`, `only_on = [\"measure\"]`), which waits for the owner's decision; until it is read the router's swap does not move"
           }
         },
         "core-scaling-4-cores": {
@@ -256,8 +256,8 @@
           "interval": null,
           "boots": null,
           "run": null,
-          "unread": {
-            "why": "the machines that hold a measurement still give the router's side of a routed cell one physical core, and the cell asks 4 (scripts/host-bench/ap_matrix.py, scaling_cpus)"
+          "unmeasured": {
+            "why": "a machine with the cores the cell asks stands in the fleet (physical cores past the routed plan's 13), and none of them is held for a quiet measurement (`quiet-measurement`, `only_on = [\"measure\"]`), which waits for the owner's decision; until it is read the router's swap does not move"
           }
         },
         "core-scaling-8-cores": {
@@ -271,8 +271,8 @@
           "interval": null,
           "boots": null,
           "run": null,
-          "unread": {
-            "why": "the machines that hold a measurement still give the router's side of a routed cell one physical core, and the cell asks 8 (scripts/host-bench/ap_matrix.py, scaling_cpus)"
+          "unmeasured": {
+            "why": "a machine with the cores the cell asks stands in the fleet (physical cores past the routed plan's 13), and none of them is held for a quiet measurement (`quiet-measurement`, `only_on = [\"measure\"]`), which waits for the owner's decision; until it is read the router's swap does not move"
           }
         },
         "heap-peak": {
