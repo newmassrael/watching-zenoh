@@ -335,7 +335,7 @@ pub struct SubscriberTable<C, P: Storage = Profile, I = OwnEntityIds> {
     /// it learns that the table moved without the table having to know the
     /// session: that is what lets one table serve many peers. It only rises, so a reader that sums
     /// it with other such counts reads an equal sum as equal counts.
-    epoch: crate::lane_epoch::RisingCount,
+    epoch: crate::rising_count::RisingCount,
     /// How many subscribers a publish from this process can reach (those whose locality
     /// allows a local origin), readable without the lock that guards this table. A publisher
     /// asks whether anything in its own process wants a message once per message, and the
@@ -1001,7 +1001,7 @@ impl<C, P: Storage, I> SubscriberTable<C, P, I> {
             quota: Default::default(),
             key_quota: Default::default(),
             ids,
-            epoch: crate::lane_epoch::RisingCount::default(),
+            epoch: crate::rising_count::RisingCount::default(),
             #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
             local_live: alloc::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0)),
             memo: MatchMemo::new(

@@ -143,6 +143,23 @@ impl Places {
             word.store(if member { was | bit } else { was & !bit }, order);
         }
     }
+
+    /// Each place in the set, in order, the set left empty. By the set's one writer.
+    fn drain(&self, mut each: impl FnMut(usize)) {
+        let mut base = 0usize;
+        for word in &self.0 {
+            let mut left = word.load(Ordering::Relaxed);
+            if left != 0 {
+                word.store(0, Ordering::Relaxed);
+            }
+            while left != 0 {
+                each(base.wrapping_add(left.trailing_zeros() as usize));
+                // The lowest bit set, cleared.
+                left &= left.wrapping_sub(1);
+            }
+            base = base.wrapping_add(32);
+        }
+    }
 }
 
 /// The word of each row of `rows` at its place, `write` making it of the row's handle and the
@@ -491,7 +508,6 @@ mod prepared {
     use super::ways::{way_of, way_word};
     use super::*;
     use crate::handed::FaceSlots;
-    use crate::lane_epoch::LaneEpoch;
     use crate::lent_push::PutHead;
     use crate::named_key::NamedKey;
     use crate::publish_options::PlainPutParams;
@@ -520,9 +536,6 @@ mod prepared {
         /// Zero for a put of the faces, written from the head; for a put of the groups,
         /// [`GROUP_KEPT`] and the declaration the key is named by, the head's words unread.
         group: AtomicU32,
-        /// The lane's word the put was kept at ([`LaneEpoch::now`]), its low half first: the put
-        /// stands while the word does.
-        lane: [AtomicU32; 2],
     }
 
     /// The mark of a slot that keeps a put of the groups ([`PreparedPuts::keep_group`]).
@@ -554,7 +567,6 @@ mod prepared {
                 key: AtomicPtr::new(core::ptr::null_mut()),
                 key_len: AtomicUsize::new(0),
                 group: AtomicU32::new(0),
-                lane: [const { AtomicU32::new(0) }; 2],
             }
         }
 
@@ -605,9 +617,9 @@ mod prepared {
     }
 
     /// The put each write filter's plan prepared, a slot a row: kept by the take that found the
-    /// plan standing ([`Self::keep`]) at the lane's word it read, and read by the puts after it
-    /// with nothing of the session taken ([`Self::read`]) while that word stands. A write of what
-    /// a put stands on moves the word, so no put is forgotten one by one.
+    /// plan standing ([`Self::keep`]) and read by the puts after it with nothing of the session
+    /// taken ([`Self::read`]), until a hold that writes the verdicts forgets every one
+    /// ([`Self::forget_all`]).
     ///
     /// A slot is made the first time a put is kept in it, not with the puts: a session's open
     /// makes the two sets of places alone, a few words, where the slots are a session's whole
@@ -616,6 +628,8 @@ mod prepared {
         /// The places whose slot was made: a read reads a slot only where its place is here, read
         /// with acquire, after the slot was written whole.
         made: Places,
+        /// The places whose slot keeps a put: the slots a forget clears, and those alone.
+        kept: Places,
         slots: [UnsafeCell<MaybeUninit<Slot<WORDS>>>; FILTER_ROWS],
     }
 
@@ -636,11 +650,12 @@ mod prepared {
         pub const fn new() -> Self {
             Self {
                 made: Places::new(),
+                kept: Places::new(),
                 slots: [const { UnsafeCell::new(MaybeUninit::uninit()) }; FILTER_ROWS],
             }
         }
 
-        /// Make the puts at `at`, none kept: its set of places, and no slot, whatever the
+        /// Make the puts at `at`, none kept: its sets of places, and no slot, whatever the
         /// memory held, so a session made where another was reads none of that one's puts.
         ///
         /// # Safety
@@ -651,6 +666,7 @@ mod prepared {
             // allows.
             unsafe {
                 addr_of_mut!((*at.as_ptr()).made).write(Places::new());
+                addr_of_mut!((*at.as_ptr()).kept).write(Places::new());
             }
         }
 
@@ -680,9 +696,8 @@ mod prepared {
 
         /// Keep the put of write filter `filter`'s plan: on `key`, the text of the filter's key
         /// in the session's key arena, written from `head` and sent from `params`, as the take
-        /// that found the plan standing reached the faces `reached`, which it goes to, at the
-        /// lane's word `lane` that take read. Under the session's lock. Facts a plain way's word
-        /// cannot hold are kept as no put.
+        /// that found the plan standing reached the faces `reached`, which it goes to. Under the
+        /// session's lock. Facts a plain way's word cannot hold are kept as no put.
         pub fn keep(
             &self,
             filter: WriteFilterHandle,
@@ -690,12 +705,13 @@ mod prepared {
             head: PutHead,
             params: PlainPutParams,
             reached: &FaceSlots<WORDS>,
-            lane: u64,
         ) {
-            let Some(slot) = self.make(filter.place()) else {
+            let place = filter.place();
+            let Some(slot) = self.make(place) else {
                 return;
             };
             let way = way_word(&params);
+            self.kept.set(place, way.is_some(), Ordering::Relaxed);
             slot.write(|slot| {
                 let Some(way) = way else {
                     slot.filter.store(0, Ordering::Relaxed);
@@ -720,29 +736,27 @@ mod prepared {
                 slot.key.store(key.as_ptr().cast_mut(), Ordering::Relaxed);
                 slot.key_len.store(key.len(), Ordering::Relaxed);
                 slot.group.store(0, Ordering::Relaxed);
-                for (at, half) in slot.lane.iter().zip(halves(lane)) {
-                    at.store(half, Ordering::Relaxed);
-                }
             });
         }
 
         /// Keep the put of write filter `filter` on a session whose puts go to its groups alone:
         /// on `key`, the text of the filter's key in the session's key arena, named for the
         /// groups by the declaration `mapping_id` (`0` for the literal key) and sent from
-        /// `params`, as a take found it sent to every group, at the lane's word `lane` that take
-        /// read. Under the session's lock. Facts a plain way's word cannot hold are kept as no put.
+        /// `params`, as a take found it sent to every group. Under the session's lock. Facts a
+        /// plain way's word cannot hold are kept as no put.
         pub fn keep_group(
             &self,
             filter: WriteFilterHandle,
             key: &str,
             mapping_id: crate::wire_id::ExprId,
             params: PlainPutParams,
-            lane: u64,
         ) {
-            let Some(slot) = self.make(filter.place()) else {
+            let place = filter.place();
+            let Some(slot) = self.make(place) else {
                 return;
             };
             let way = way_word(&params);
+            self.kept.set(place, way.is_some(), Ordering::Relaxed);
             slot.write(|slot| {
                 let Some(way) = way else {
                     slot.filter.store(0, Ordering::Relaxed);
@@ -754,25 +768,32 @@ mod prepared {
                 slot.key_len.store(key.len(), Ordering::Relaxed);
                 slot.group
                     .store(GROUP_KEPT | u32::from(mapping_id), Ordering::Relaxed);
-                for (at, half) in slot.lane.iter().zip(halves(lane)) {
-                    at.store(half, Ordering::Relaxed);
+            });
+        }
+
+        /// Forget every put kept: what a plan stands on, a row's way or its node, or a verdict
+        /// moved. Under the session's lock, before it is let go of, so a put that finds the
+        /// session held by a later holder reads none of what this hold moved.
+        ///
+        /// The slots that keep a put alone are walked (`kept`), so a forget costs the puts kept,
+        /// as the verdicts' walk costs the rows that stand, and not the table's bound.
+        pub fn forget_all(&self) {
+            self.kept.drain(|at| {
+                if let Some(slot) = self.made(at) {
+                    slot.write(|slot| slot.filter.store(0, Ordering::Relaxed));
                 }
             });
         }
 
         /// The put kept for the row `filter` names, read with nothing of the session taken:
-        /// `None` where none is kept for that row, the lane's word `lane` moved since it was kept
-        /// or a write of what it stands on is under way, or a write of the slot is under way.
+        /// `None` where none is kept for that row, one was forgotten since, or a write of the
+        /// slot is under way.
         ///
         /// # Safety
         /// The row `filter` names stands for `'k`: the text its put was kept on lies in the
         /// session's key arena, unmoved while the row stands. A put of the row's own entity holds
         /// this, as the entity's owner, the one that lets the row go, cannot while its put runs.
-        pub unsafe fn read<'k>(
-            &self,
-            filter: WriteFilterHandle,
-            lane: &LaneEpoch,
-        ) -> Option<PreparedPut<'k, WORDS>> {
+        pub unsafe fn read<'k>(&self, filter: WriteFilterHandle) -> Option<PreparedPut<'k, WORDS>> {
             let slot = self.made(filter.place())?;
             let seq = slot.seq.load(Ordering::Acquire);
             if seq & 1 != 0 {
@@ -795,12 +816,10 @@ mod prepared {
             let key = slot.key.load(Ordering::Relaxed);
             let key_len = slot.key_len.load(Ordering::Relaxed);
             let group = slot.group.load(Ordering::Relaxed);
-            let at = whole(&slot.lane);
             fence(Ordering::Acquire);
             if slot.seq.load(Ordering::Relaxed) != seq
                 || kept != filter.to_bits().get()
                 || group != 0
-                || !lane.stands(at)
             {
                 return None;
             }
@@ -821,15 +840,13 @@ mod prepared {
 
         /// The put of the groups kept for the row `filter` names ([`Self::keep_group`]), read
         /// with nothing of the session taken: `None` where none is kept for that row, the one kept
-        /// is a put of the faces, the lane's word `lane` does not stand where it was kept, or a
-        /// write of the slot is under way.
+        /// is a put of the faces, one was forgotten since, or a write of the slot is under way.
         ///
         /// # Safety
         /// As for [`Self::read`].
         pub unsafe fn read_group<'k>(
             &self,
             filter: WriteFilterHandle,
-            lane: &LaneEpoch,
         ) -> Option<PreparedGroupPut<'k>> {
             let slot = self.made(filter.place())?;
             let seq = slot.seq.load(Ordering::Acquire);
@@ -841,12 +858,10 @@ mod prepared {
             let key = slot.key.load(Ordering::Relaxed);
             let key_len = slot.key_len.load(Ordering::Relaxed);
             let group = slot.group.load(Ordering::Relaxed);
-            let at = whole(&slot.lane);
             fence(Ordering::Acquire);
             if slot.seq.load(Ordering::Relaxed) != seq
                 || kept != filter.to_bits().get()
                 || group & GROUP_KEPT == 0
-                || !lane.stands(at)
             {
                 return None;
             }
@@ -955,22 +970,21 @@ mod prepared {
         /// A kept put is read back through its row's handle as the take kept it: its key's text
         /// named by the head's declaration, the head, the facts and the faces the take reached,
         /// their mark and their places of either word. A handle of the slot's other generation
-        /// reads none, nor does any once the lane's word moved, until a take keeps one again at
-        /// the word then; facts a way's word cannot hold are kept as none. Turned red by a read
-        /// that does not compare the row's handle or the word it was kept at, or a field read back
-        /// from another's word.
+        /// reads none, nor does any after every put was forgotten, until a take keeps one again;
+        /// facts a way's word cannot hold are kept as none. Turned red by a read that does not
+        /// compare the row's handle, a forget that leaves a slot, or a field read back from
+        /// another's word.
         #[test]
-        fn a_kept_put_is_read_through_its_own_handle_while_its_word_stands() {
+        fn a_kept_put_is_read_through_its_own_handle_until_forgotten() {
             let puts = PreparedPuts::<WORDS>::new();
-            let lane = LaneEpoch::new();
             let row = handle(3);
             let key = "demo/prepared";
             // SAFETY: `key` outlives every read.
-            let read = |filter| unsafe { puts.read(filter, &lane) };
+            let read = |filter| unsafe { puts.read(filter) };
             assert!(read(row).is_none(), "nothing kept yet");
 
             let faces = reached((5u64 << 32) | 9, &[0, 64 + 3]);
-            puts.keep(row, key, head(7), params(None), &faces, lane.now());
+            puts.keep(row, key, head(7), params(None), &faces);
             let put = read(row).expect("the put kept");
             assert_eq!(put.key().text(), key);
             assert!(put.head().names(put.key().wire()), "named by the head");
@@ -986,15 +1000,14 @@ mod prepared {
                 "a later row at the same place reads none"
             );
 
-            lane.moved();
-            assert!(read(row).is_none(), "kept at a word that moved");
+            puts.forget_all();
+            assert!(read(row).is_none(), "forgotten");
             puts.keep(
                 row,
                 key,
                 head(9),
                 params(Some(QosLevel::DEFAULT)),
                 &reached(11, &[1]),
-                lane.now(),
             );
             let again = read(row).expect("CONTROL: kept again");
             assert_eq!(again.head(), head(9));
@@ -1009,31 +1022,28 @@ mod prepared {
                 head(7),
                 params(Some(QosLevel::from_raw(0x45))),
                 &reached(12, &[0]),
-                lane.now(),
             );
             assert!(read(row).is_none(), "a way the word cannot hold is no put");
         }
 
         /// A put of the groups is read back through its row's handle as the take kept it: the
         /// key's text, the declaration it is named by and the facts. It is no put of the faces,
-        /// a put of the faces kept after it is none of the groups, and it stands on the lane's
-        /// word as a put of the faces does. Turned red by a read of either form that does not tell
-        /// the forms apart (`PreparedPuts::read`, `PreparedPuts::read_group`), a keep of the
-        /// faces that leaves a group's mark, a read of the groups that does not compare the word,
-        /// or a declaration read back from another word.
+        /// a put of the faces kept after it is none of the groups, and it is forgotten with every
+        /// other. Turned red by a read of either form that does not tell the forms apart
+        /// (`PreparedPuts::read`, `PreparedPuts::read_group`), a keep of the faces that leaves a
+        /// group's mark, or a declaration read back from another word.
         #[test]
-        fn a_kept_group_put_is_read_as_the_groups_alone_while_its_word_stands() {
+        fn a_kept_group_put_is_read_as_the_groups_alone_until_forgotten() {
             let puts = PreparedPuts::<WORDS>::new();
-            let lane = LaneEpoch::new();
             let row = handle(2);
             let key = "demo/group/prepared";
             // SAFETY: `key` outlives every read.
-            let faces = |filter| unsafe { puts.read(filter, &lane) };
+            let faces = |filter| unsafe { puts.read(filter) };
             // SAFETY: as above.
-            let groups = |filter| unsafe { puts.read_group(filter, &lane) };
+            let groups = |filter| unsafe { puts.read_group(filter) };
             assert!(groups(row).is_none(), "nothing kept yet");
 
-            puts.keep_group(row, key, 9, params(None), lane.now());
+            puts.keep_group(row, key, 9, params(None));
             let put = groups(row).expect("the put of the groups kept");
             assert_eq!(
                 (put.key(), put.mapping_id(), put.params()),
@@ -1047,21 +1057,14 @@ mod prepared {
                 groups(handle(3)).is_none(),
                 "a later row at the same place reads none"
             );
-            puts.keep_group(row, key, 0, params(Some(QosLevel::DEFAULT)), lane.now());
+            puts.keep_group(row, key, 0, params(Some(QosLevel::DEFAULT)));
             assert_eq!(
                 groups(row).map(|put| put.mapping_id()),
                 Some(0),
                 "the literal key"
             );
 
-            puts.keep(
-                row,
-                key,
-                head(7),
-                params(None),
-                &reached(3, &[0]),
-                lane.now(),
-            );
+            puts.keep(row, key, head(7), params(None), &reached(3, &[0]));
             assert!(
                 groups(row).is_none(),
                 "a put of the faces is none of the groups"
@@ -1071,16 +1074,10 @@ mod prepared {
                 "CONTROL: the put of the faces is read"
             );
 
-            puts.keep_group(row, key, 9, params(None), lane.now());
-            lane.moved();
-            assert!(groups(row).is_none(), "kept at a word that moved");
-            puts.keep_group(
-                row,
-                key,
-                9,
-                params(Some(QosLevel::from_raw(0x45))),
-                lane.now(),
-            );
+            puts.keep_group(row, key, 9, params(None));
+            puts.forget_all();
+            assert!(groups(row).is_none(), "forgotten");
+            puts.keep_group(row, key, 9, params(Some(QosLevel::from_raw(0x45))));
             assert!(
                 groups(row).is_none(),
                 "a way the word cannot hold is no put"
@@ -1098,93 +1095,78 @@ mod prepared {
             let at = NonNull::new(lay.as_mut_ptr()).expect("a place");
             let key = "demo/made-again";
             let (row, later) = (handle(3), handle(4));
-            let lane = LaneEpoch::new();
             // SAFETY: `at` is a place of a `PreparedPuts`, which nothing reads while it is made.
             unsafe { PreparedPuts::init_at(at) };
             {
                 // SAFETY: made just above, and not made again while this lives.
                 let puts = unsafe { at.as_ref() };
-                puts.keep(
-                    row,
-                    key,
-                    head(7),
-                    params(None),
-                    &reached(1, &[0]),
-                    lane.now(),
-                );
+                puts.keep(row, key, head(7), params(None), &reached(1, &[0]));
                 // SAFETY: `key` outlives every read.
-                assert!(unsafe { puts.read(row, &lane) }.is_some(), "CONTROL: kept");
+                assert!(unsafe { puts.read(row) }.is_some(), "CONTROL: kept");
             }
             // SAFETY: as above; no reference to the puts lives across it.
             unsafe { PreparedPuts::init_at(at) };
             // SAFETY: made just above.
             let puts = unsafe { at.as_ref() };
             // SAFETY: `key` outlives every read.
-            let read = |filter| unsafe { puts.read(filter, &lane) };
+            let read = |filter| unsafe { puts.read(filter) };
             // SAFETY: as above.
-            let groups = |filter| unsafe { puts.read_group(filter, &lane) };
+            let groups = |filter| unsafe { puts.read_group(filter) };
             assert!(read(row).is_none(), "the earlier puts' put is not read");
             assert!(groups(row).is_none(), "nor as a put of the groups");
-            puts.keep(
-                later,
-                key,
-                head(9),
-                params(None),
-                &reached(2, &[1]),
-                lane.now(),
-            );
+            puts.keep(later, key, head(9), params(None), &reached(2, &[1]));
             assert_eq!(read(later).map(|put| put.head()), Some(head(9)));
             assert!(read(row).is_none(), "the row let go of reads none");
         }
 
-        /// A put stands on the version it was kept at, and on nothing else of the slot: read while
-        /// it stands, none once a let-go moved it, and read again once kept at the version now, no
-        /// slot written in between; a put of the groups likewise. Turned red by a read that does not
-        /// ask whether the version stands where the put was kept (`PreparedPuts::read`,
-        /// `LaneEpoch::stands`), or a keep that stores another version.
+        /// A forget clears the slots that keep a put and touches no other: a slot never made is
+        /// left as its bytes lay, and the slot forgotten reads none and is no longer kept. Turned
+        /// red by a forget that walks the table's bound (`PreparedPuts::forget_all` over every
+        /// slot), which writes the words of a slot never made.
         #[test]
-        fn a_put_stands_while_the_lanes_word_it_was_kept_at_does() {
-            let puts = PreparedPuts::<WORDS>::new();
-            let lane = LaneEpoch::new();
+        fn a_forget_clears_the_kept_slots_and_touches_no_other() {
+            let mut lay = MaybeUninit::<PreparedPuts<WORDS>>::uninit();
+            // SAFETY: the bytes of the place, written whole, as a slot never made is to be left.
+            unsafe {
+                lay.as_mut_ptr()
+                    .cast::<u8>()
+                    .write_bytes(0xA5, core::mem::size_of::<PreparedPuts<WORDS>>());
+            }
+            let at = NonNull::new(lay.as_mut_ptr()).expect("a place");
+            // SAFETY: `at` is a place of a `PreparedPuts`, which nothing reads while it is made.
+            unsafe { PreparedPuts::init_at(at) };
+            // SAFETY: made just above.
+            let puts = unsafe { at.as_ref() };
             let row = handle(3);
-            let key = "demo/lane";
-            // SAFETY: `key` outlives every read.
-            let read = |filter| unsafe { puts.read(filter, &lane) };
-            let before = lane.now();
-            puts.keep(row, key, head(7), params(None), &reached(1, &[0]), before);
-            assert!(read(row).is_some(), "CONTROL: kept at the version now");
-            lane.moved();
-            assert!(read(row).is_none(), "the version moved");
-            puts.keep(row, key, head(7), params(None), &reached(1, &[0]), before);
+            let place = row.place();
+            puts.keep(row, "demo/forget", head(7), params(None), &reached(1, &[0]));
             assert!(
-                read(row).is_none(),
-                "kept at a version moved before the keep"
+                puts.kept.contains(place, Ordering::Relaxed),
+                "CONTROL: kept"
             );
-            let after = lane.now();
-            puts.keep(row, key, head(9), params(None), &reached(2, &[1]), after);
-            assert_eq!(
-                read(row).map(|put| put.head()),
-                Some(head(9)),
-                "kept at the version after the move"
-            );
-            puts.keep_group(row, key, 9, params(None), lane.now());
-            // SAFETY: as above.
-            let group = unsafe { puts.read_group(row, &lane) };
-            assert!(
-                group.is_some(),
-                "CONTROL: a put of the groups at the version now"
-            );
-            lane.moved();
-            // SAFETY: as above.
-            let group = unsafe { puts.read_group(row, &lane) };
-            assert!(
-                group.is_none(),
-                "a put of the groups once the version moved"
-            );
+            puts.forget_all();
+            // SAFETY: the key is a literal.
+            assert!(unsafe { puts.read(row) }.is_none(), "forgotten");
+            assert!(!puts.kept.contains(place, Ordering::Relaxed), "none kept");
+            for other in (0..3).filter(|at| *at != place) {
+                let cell = puts.slots.get(other).expect("a place of the table");
+                // SAFETY: the slot's bytes were written above and never made since, so nothing
+                // writes them while they are read.
+                let bytes = unsafe {
+                    core::slice::from_raw_parts(
+                        cell.get().cast::<u8>(),
+                        core::mem::size_of::<Slot<WORDS>>(),
+                    )
+                };
+                assert!(
+                    bytes.iter().all(|byte| *byte == 0xA5),
+                    "slot {other} untouched"
+                );
+            }
         }
 
         /// A reader on another thread that reads a row's put while the lock's holder keeps a second
-        /// put and moves the lane's word reads one write's head and faces together, or none, never a head of
+        /// put and forgets it reads one write's head and faces together, or none, never a head of
         /// one with the faces of the other, under the memory model: each word it reads may be of
         /// either write where the orders let it. The words read are many, so the schedules and the
         /// stores each read may take are more than a bounded search makes: they are sampled, from a
@@ -1214,19 +1196,17 @@ mod prepared {
             };
             let runs = check_with(search, move || {
                 let puts = Arc::new(PreparedPuts::<WORDS>::new());
-                let lane = Arc::new(LaneEpoch::new());
                 let row = handle(1);
                 // Shared, as a thread's body holds few bytes.
                 let writes = Arc::new([(7, reached(1u64 << 40, &[1])), (9, reached(3, &[64 + 2]))]);
                 let [first, second] = &*writes;
-                puts.keep(row, KEY, head(first.0), params(None), &first.1, lane.now());
+                puts.keep(row, KEY, head(first.0), params(None), &first.1);
                 let reader = {
                     let (puts, seen) = (Arc::clone(&puts), Arc::clone(&counted));
-                    let lane = Arc::clone(&lane);
                     let writes = Arc::clone(&writes);
                     wz_host_sync::spawn_fn(move || {
                         // SAFETY: `KEY` is static.
-                        let read = unsafe { puts.read(row, &lane) }.map(|put| {
+                        let read = unsafe { puts.read(row) }.map(|put| {
                             let (id, faces) = (put.head().id(), *put.reached());
                             assert!(
                                 writes.contains(&(id, faces)),
@@ -1238,15 +1218,8 @@ mod prepared {
                     })
                     .expect("a thread of the model")
                 };
-                puts.keep(
-                    row,
-                    KEY,
-                    head(second.0),
-                    params(None),
-                    &second.1,
-                    lane.now(),
-                );
-                lane.moved();
+                puts.keep(row, KEY, head(second.0), params(None), &second.1);
+                puts.forget_all();
                 reader.join();
             });
             assert_eq!(runs, RUNS, "the sampled runs alone");

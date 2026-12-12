@@ -22,8 +22,8 @@ use core::cell::Cell;
 use crate::bounded::Storage;
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 use crate::face_plane::{FaceReports, Untold};
-use crate::lane_epoch::RisingCount;
 use crate::replay_pacing::ReplayPacing;
+use crate::rising_count::RisingCount;
 use crate::session_tables::{KeyForm, KeyexprRef, Retraction, RowCallbacks, SessionTables};
 use crate::wire_id::{EntityId, RequestId};
 

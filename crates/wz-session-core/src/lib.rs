@@ -1471,10 +1471,9 @@ pub mod atomic64;
 // no_std and no_alloc, as the words it is made of are.
 pub mod row_link;
 
-// The version a put's lane is kept at with nothing held, and the counts, which only rise, that a
-// lane is checked against under the lock. Unconditional, no_std and no_alloc, as the 64-bit word
-// it is made of is.
-pub mod lane_epoch;
+// The counts, which only rise, that a put's plan is checked against under the lock.
+// Unconditional, no_std and no_alloc.
+pub mod rising_count;
 
 // The bodies of the proposed transport machine's two seams, over the interfaces SCE generates
 // from their documents, each proved by `sce-codegen formal seams`

@@ -798,12 +798,12 @@ where
 /// the bare puts of a publisher after the first two are sent as the take of the second prepared
 /// them, with nothing of the session taken but the place they are sent under: the first plans
 /// its way under a take, the second is written from the plan under a take and prepares it, and
-/// each after it takes nothing and still reaches the router. A way stated again moves the lane's
-/// word the prepared put stands on as its hold lets go, so the next two bare puts take the session
-/// again. CONTROL: a put that brings its own facts takes the session at each put and is never sent
-/// as prepared. Turned red by a prepared put sent under a take (`Session::put_prepared`), by one
-/// read past a hold that moved its way (`Declarations::publish_verdicts_at`, `PreparedPuts::read`),
-/// or by one never kept (`Session::put_on_faces`, `Session::put_leg`).
+/// each after it takes nothing and still reaches the router. A way stated again forgets what was
+/// prepared as its hold lets go, so the next two bare puts take the session again. CONTROL: a put
+/// that brings its own facts takes the session at each put and is never sent as prepared. Turned
+/// red by a prepared put sent under a take (`Session::put_prepared`), by one kept past a hold that
+/// moved its way (`PreparedPuts::forget_all`), or by one never kept (`Session::put_on_faces`,
+/// `Session::put_leg`).
 #[cfg(wz_prepared_puts)]
 #[test]
 fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
@@ -874,13 +874,12 @@ fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
     });
 }
 
-/// Every write of a table a prepared put reads makes the put kept before it stale: the version it
-/// was kept at does not stand once the hold that wrote lets go, and the next bare put is not sent as
-/// prepared but takes the session. One row a kind of write, each made through the engine as a
-/// program makes it. Turned red by a kind whose write moves none of the counts a plan stands on
-/// (`PlanInputs`: the faces' links, their peers' declarations, the session's own subscribers), or
-/// by a let-go of such a hold that leaves the version where it was
-/// (`Declarations::publish_verdicts_at`).
+/// Every write of a table a prepared put reads makes the put kept before it stale: the hold that
+/// wrote forgets it as it lets go, and the next bare put is not sent as prepared but takes the
+/// session. One row a kind of write, each made through the engine as a program makes it. Turned
+/// red by a kind whose write moves none of the counts a plan stands on (`PlanInputs`: the faces'
+/// links, their peers' declarations, the session's own subscribers), or by a let-go of such a hold
+/// that leaves the prepared puts kept (`Declarations::publish_verdicts_at`).
 #[cfg(wz_prepared_puts)]
 #[test]
 fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
@@ -953,9 +952,8 @@ fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
             for _ in 0..3 {
                 bare_put();
             }
-            let at = engine.lane_at();
             assert!(
-                engine.lane_stands(at),
+                engine.prepared_stands(filter),
                 "CONTROL: {what}: nothing written yet"
             );
             let ready = prepared(&engine);
@@ -966,7 +964,7 @@ fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
                 "CONTROL: {what}: a put before the write is sent as prepared"
             );
             write();
-            assert!(!engine.lane_stands(at), "{what}: the word moved");
+            assert!(!engine.prepared_stands(filter), "{what}: the put forgotten");
             let ready = prepared(&engine);
             bare_put();
             assert_eq!(
@@ -979,11 +977,11 @@ fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
 }
 
 /// A hold that writes what a plan stands on leaves no plan for the put after it: the plan is
-/// forgotten and the version the prepared puts stand on moves as that hold lets go, so the next
-/// bare put is neither sent as prepared nor from the plan. A put decided under the same hold after
-/// the write does not compile: a decision reads only a take that has read and written nothing
-/// (`Fresh`). Turned red by a let-go of a hold that wrote that leaves the plan
-/// (`Declarations::publish_verdicts_at`'s `forget`) or the version where it was.
+/// forgotten with the put prepared from it as that hold lets go, so the next bare put is neither
+/// sent as prepared nor from the plan. A put decided under the same hold after the write does not
+/// compile: a decision reads only a take that has read and written nothing (`Fresh`). Turned red
+/// by a let-go of a hold that wrote that leaves the plan (`Declarations::publish_verdicts_at`'s
+/// `forget`) or the prepared put (`PreparedPuts::forget_all`).
 #[cfg(wz_prepared_puts)]
 #[test]
 fn a_write_in_a_hold_leaves_no_plan_for_the_put_after_it() {
@@ -1008,15 +1006,17 @@ fn a_write_in_a_hold_leaves_no_plan_for_the_put_after_it() {
             1,
             "CONTROL: a put before the hold is sent as prepared"
         );
-        let (stood, at) = engine.write_a_plan_stands_on(filter);
-        assert!(stood, "CONTROL: the plan stands before the write");
+        assert!(
+            engine.write_a_plan_stands_on(filter),
+            "CONTROL: the plan stands before the write"
+        );
         assert!(
             !engine.plan_state(filter).1,
             "the hold that wrote forgot the plan as it let go"
         );
         assert!(
-            !engine.lane_stands(at),
-            "the hold moved the version as it let go"
+            !engine.prepared_stands(filter),
+            "the hold forgot the prepared put as it let go"
         );
         let ready = prepared(&engine);
         bare_put();
@@ -1028,10 +1028,10 @@ fn a_write_in_a_hold_leaves_no_plan_for_the_put_after_it() {
     });
 }
 
-/// A put after another thread's hold that wrote: that hold moved the version as it let go, before
-/// it let the lock go, so the put, which loads the version after, finds it moved and takes the
-/// session rather than send what was prepared before the write. Turned red by a version moved
-/// after the lock is let go of, or not at all, by a hold of another thread
+/// A put after another thread's hold that wrote: that hold forgot the prepared put as it let go,
+/// before it let the lock go, so the put, which reads the slot after, finds none and takes the
+/// session rather than send what was prepared before the write. Turned red by a prepared put
+/// forgotten after the lock is let go of, or not at all, by a hold of another thread
 /// (`Declarations::publish_verdicts_at`).
 #[cfg(wz_prepared_puts)]
 #[test]
@@ -1050,7 +1050,6 @@ fn a_put_after_another_threads_hold_that_wrote_takes_the_session() {
         for _ in 0..3 {
             bare_put();
         }
-        let at = engine.lane_at();
         let ready = prepared(&engine);
         bare_put();
         assert_eq!(
@@ -1078,8 +1077,8 @@ fn a_put_after_another_threads_hold_that_wrote_takes_the_session() {
                 .expect("the other thread declares");
         });
         assert!(
-            !engine.lane_stands(at),
-            "the other thread's hold moved the version"
+            !engine.prepared_stands(filter),
+            "the other thread's hold forgot the prepared put"
         );
         let ready = prepared(&engine);
         bare_put();

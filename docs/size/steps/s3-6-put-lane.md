@@ -63,14 +63,14 @@ row table of the session's region.
 
 ### 2.2 What a lane stands on: inputs checked where they move
 
-Built (`crates/wz-session-core/src/lane_epoch.rs`, `crates/wz-capi-coop/src/engine/deciding.rs`):
+Built (`crates/wz-session-core/src/rising_count.rs`, `crates/wz-capi-coop/src/engine/deciding.rs`):
 a lane is invalidated where what it stands on moves, once, by the hold that moved it, and not
 checked at each put.
 
 | lane | stands on | made stale by |
 |---|---|---|
 | a write filter's plan, read under the session's lock (`decide_put`) | the faces' links (`LinkSupervisor::generation`), their peers' declarations (`MatchingRead::written`), the session's own subscribers (`LocalSubscribers::epoch`) | the let-go of a hold that moved one of them, which forgets every plan in the verdicts' walk (`publish_verdicts_at`) |
-| a prepared put, read with nothing held (`Session::put_prepared`) | one version (`LaneEpoch`) | the same let-go, which moves the version with release before the lock is let go of |
+| a prepared put, read with nothing held (`Session::put_prepared`) | being kept in its row's slot | the same let-go, which forgets every prepared put kept (`PreparedPuts::forget_all`, a walk of the kept slots alone) before the lock is let go of |
 
 Each count is a `RisingCount`: made at zero, moved only by `wrote`, which adds one (a `u64` that
 does not come back to zero in a session's life; a debug build asserts it), so a count read equal
@@ -83,12 +83,11 @@ hold this: the decision reads only a `Fresh` take, which only a take of its own 
 hands nothing of the session out until the put is decided, so a write and then a decision under
 one hold does not compile.
 
-A put kept at a version stands until a let-go after it moves it, so a put that finds its version
-is ordered before every hold that moved what it stands on: the linearization point of the lane is
-the release of the hold that built it. The lock is not reentrant and no callback runs under it, so
-no put reads the version on a thread that holds the session (a debug assertion says so).
-
-This replaces the forgetting of every prepared put at each let-go (`forget_all`).
+A prepared put is read under its slot's sequence word, so a put that reads one the let-go has not
+forgotten yet is ordered before that let-go: the linearization point of the lane is the release of
+the hold that built it. The forgetting costs the let-go the puts kept and costs a put nothing. The
+lock is not reentrant and no callback runs under it, so no put reads a slot on a thread that holds
+the session (a debug assertion says so).
 
 ### 2.3 One write body
 
@@ -127,7 +126,7 @@ Read against `docs/c-abi-architecture.md` section 5 item 6:
 | part | owner | crate today | there |
 |---|---|---|---|
 | the lane (which faces, the head, the key, local subscribers) | L3 | `wz-session-core` `filter_verdicts` | "which faces a publish goes to" |
-| the counts and the version (`lane_epoch`) | L3, counted by L2 and L3 where each table is written | `wz-session-core` | the routing facts are L3's |
+| the counts (`rising_count`) | L3, counted by L2 and L3 where each table is written | `wz-session-core` | the routing facts are L3's |
 | the dispatch plan and `write_lane`'s frame | L2 | `wz-session-core` `transport_tx`, `send_place` | "a face's send state" |
 | deciding a stale lane (the session's take) | L3 | `wz-capi-coop` engine, moving with phase 4 | 6c: L3's routing names the faces |
 | the place's hold, the waiter lines | L0 | `wz-capi-coop` engine (`LinkRooms`) | "the waits of `LinkRooms`" |
@@ -142,8 +141,6 @@ Read against `docs/c-abi-architecture.md` section 5 item 6:
   it (`a_write_in_a_hold_leaves_no_plan_for_the_put_after_it`; a decision after a write in the
   same hold does not compile), and a put after another thread's hold that wrote
   (`a_put_after_another_threads_hold_that_wrote_takes_the_session`).
-- **The interpreter.** The version read by a thread that holds nothing while another holds the
-  state whose counts move it, under Miri (`scripts/lib/verify_plan.py`, the unit `lane-word`).
 - **The kinds of write.** On that, one test a kind: a face up, down and let go; a link given to a
   place; a filter's way and verdict; a declaration owed; a subscriber of the session; a waiter
   standing in and leaving a line; a conduit's drop flag.
@@ -155,10 +152,10 @@ Read against `docs/c-abi-architecture.md` section 5 item 6:
 Each lands alone, with its images at or under base, and is measured on pc5: put, receive and
 multicast put, so no other cell moves.
 
-1. **1a.** The counts and the version of 2.2; `VerdictInputs` moves the version, and
-   `forget_all` leaves. No put changes. The table test.
-2. **1b.** The lane in the row: `PreparedPuts` keeps the epoch and the faces' places; a put checks
-   the epoch and calls `write_lane`, which is the walk's write today (`legs_after_take`'s send)
+1. **1a.** The counts of 2.2 and the decision of a fresh take; `forget_all` stays. No put
+   changes. The table test.
+2. **1b.** The lane in the row: `PreparedPuts` keeps the epoch, a version the let-go moves in
+   place of `forget_all`, and the faces' places; a put checks the epoch and calls `write_lane`, which is the walk's write today (`legs_after_take`'s send)
    with its checks moved to the building of the lane.
 3. **1c.** Every put through `write_lane`: the take builds a lane and calls it; the passes call
    it. The general walk's other bodies leave.
@@ -177,6 +174,10 @@ and encoding from 1,270 toward 800 (2), the link from 288 toward 190 (3): a put 
   makes.
 - **A check of the counts at each put under the lock**: three loads and a compare at every put
   (+12 Ir a put measured on pc5) for what the let-go already compares once.
+- **The version alone in 1a**, a word the let-go moves in place of `forget_all` and a prepared put
+  compares with the one its slot was kept at: two loads and a compare at every put (+12 Ir a put
+  measured on pc5) where the walk of the kept slots costs a put nothing. It comes with the lane
+  (1b), whose read of it replaces the walk's checks.
 - **A lane laid beside the walk**, a fast body and the general one: two write bodies, and an image
   that grows by the second; refused in S3-5 too.
 - **Diets of the checks one at a time**: each put would still decide again; the gap is the

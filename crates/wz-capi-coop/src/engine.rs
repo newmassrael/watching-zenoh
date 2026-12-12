@@ -80,8 +80,6 @@ use wz_session_core::key_arena::{KeySpace, KeysLocked};
 use wz_session_core::key_catalogue::KeyCatalogue;
 #[cfg(feature = "key-set-closed")]
 use wz_session_core::key_gate::KeyGate;
-#[cfg(wz_prepared_puts)]
-use wz_session_core::lane_epoch::LaneEpoch;
 #[cfg(feature = "publish-targets")]
 use wz_session_core::peer_target::OwnNode;
 #[cfg(any(not(wz_on_use), wz_state_planes))]
@@ -2407,17 +2405,11 @@ pub struct Session<
     reader_wake: Option<core::task::Waker>,
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     ways: FilterWays,
-    /// The put each write filter's plan prepared: kept by the take that finds the plan standing at
-    /// the version (`Self::lane`) that take read, and read by a bare put with nothing of the session held but
-    /// the place it is sent under while that version stands (`Session::put_prepared`).
+    /// The put each write filter's plan prepared: kept by the take that finds the plan standing,
+    /// forgotten by every hold that writes the verdicts, and read by a bare put with nothing of
+    /// the session held but the place it is sent under (`Session::put_prepared`).
     #[cfg(wz_prepared_puts)]
     prepared: PreparedPuts,
-    /// The version the puts kept in `prepared` stand on (`wz_session_core::lane_epoch`): moved,
-    /// with release, by a hold that moved what they stand on as it lets go, before the lock is let
-    /// go of (`Declarations::publish_verdicts_at`), and read with acquire by a put that holds
-    /// nothing. Apart from the state, which a holder borrows mutably while a put reads this.
-    #[cfg(wz_prepared_puts)]
-    lane: LaneEpoch,
     /// Where a read task reads the faces on the kept set of its waits, the session's own due
     /// (`direct::SessionDue`): one word as a face row's due is, which every hold writes as it lets
     /// go and the read task reads with nothing of the session held.
@@ -3609,8 +3601,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PreparedPuts::init_at(NonNull::new_unchecked(addr_of_mut!(
                 (*at.as_ptr()).prepared
             )));
-            #[cfg(wz_prepared_puts)]
-            addr_of_mut!((*at.as_ptr()).lane).write(LaneEpoch::new());
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at.as_ptr()).ways).write(FilterWays::new());
             #[cfg(test)]
@@ -3702,7 +3692,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Published {
             verdicts: &self.verdicts,
             #[cfg(wz_prepared_puts)]
-            lane: &self.lane,
+            prepared: &self.prepared,
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             ways: &self.ways,
         }
@@ -3760,9 +3750,8 @@ fn session_held_here(lock: *const ()) -> bool {
 #[derive(Clone, Copy)]
 struct Published<'a> {
     verdicts: &'a FilterVerdicts,
-    /// The word the prepared puts stand on, moved where the verdicts move.
     #[cfg(wz_prepared_puts)]
-    lane: &'a LaneEpoch,
+    prepared: &'a PreparedPuts,
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     ways: &'a FilterWays,
 }
@@ -12401,15 +12390,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         let tables = tables(&self.app);
         let plans = inputs.plans;
         // A prepared put stands on what a plan and a verdict do, and on its row's way and node,
-        // which a hold that moved one of them writes through here: the version moves on, with
-        // release, while the lock is still held, and a put that loads it with acquire after reads
-        // none of the puts kept before (`Session::put_prepared`). The next take of each plan's put
-        // prepares it again.
+        // which a hold that moved one of them writes through here too: every one is forgotten, and
+        // the next take of each plan's put prepares it again (`Session::put_prepared`).
         #[cfg(wz_prepared_puts)]
-        published.lane.moved();
+        published.prepared.forget_all();
         // A plan made under a hold that moved what it stands on is forgotten as that hold lets go,
         // before any put of a later hold reads it: a put decides at the start of its take, where
-        // the session is as the last hold left it, which the take's type holds (`Deciding`).
+        // the session is as the last hold left it, which the take's type holds (`deciding::Fresh`).
         let forget = self.engine.plans_at.replace(Some(plans)) != Some(plans);
         // What the faces' peers declare reaches the router and not the session once the router
         // speaks for it: the router routes each write by its own tables, and no filter holds
@@ -15623,8 +15610,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     ways: _,
                 #[cfg(wz_prepared_puts)]
                     prepared: _,
-                #[cfg(wz_prepared_puts)]
-                    lane: _,
                 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
                     due: _,
                 #[cfg(test)]
@@ -16327,30 +16312,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
-    /// The version a prepared put is kept at now, for a test of which writes move it.
+    /// Whether a put is kept for write filter `filter`'s entity, read as a bare put of it reads
+    /// one with nothing of the session held, for a test of which writes forget it.
     #[cfg(all(test, wz_prepared_puts))]
-    pub(crate) fn lane_at(&self) -> u64 {
-        self.lane.now()
-    }
-
-    /// Whether a put kept at the version `at` stands now.
-    #[cfg(all(test, wz_prepared_puts))]
-    pub(crate) fn lane_stands(&self, at: u64) -> bool {
-        self.lane.stands(at)
+    pub(crate) fn prepared_stands(&self, filter: FilterId) -> bool {
+        // SAFETY: the test holds the filter's entity across the read, as a put of it does.
+        row_of(filter).is_some_and(|row| unsafe { self.prepared.read(row) }.is_some())
     }
 
     /// A hold of the session that writes the faces' peer tables, which the plan of write filter
-    /// `filter` stands on: whether the plan stood as the hold was taken, and the version a put
-    /// prepared before the hold is kept at. The hold lets go on return.
+    /// `filter` stands on: whether the plan stood as the hold was taken. The hold lets go on
+    /// return.
     #[cfg(all(test, wz_prepared_puts))]
-    pub(crate) fn write_a_plan_stands_on(&self, filter: FilterId) -> (bool, u64) {
-        let at = self.lane.now();
+    pub(crate) fn write_a_plan_stands_on(&self, filter: FilterId) -> bool {
         let core = self.lock();
         let stood = row_of(filter)
             .and_then(|handle| tables(&core.0.app).write_filter(handle))
             .is_some_and(|row| row.planned_put(row.key()).is_some());
         core.0.matching.wrote();
-        (stood, at)
+        stood
     }
 
     /// Whether the second of two let-goes under one hold, with `between` done between them, wrote
@@ -18400,11 +18380,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// its faces those it reached, sent as the form of the send places sends a take's legs
     /// (`Self::send_prepared`), as zenoh-pico's put takes no lock but its transmit lock. What a
     /// plan stands on, a row's way and node and the verdicts move only under the session's lock,
-    /// whose hold moves the version the prepared puts stand on, with release, before it lets go
-    /// (`Declarations::publish_verdicts_at`), and this put loads it with acquire after the slot it
-    /// reads: one that finds the version its put was kept at is ordered before every hold that
-    /// moved what the put stands on, and sent as a take begun then would have sent it. `None`
-    /// where none stands: a put by options, one that brings its facts, one of a session that joins a group,
+    /// whose hold forgets every prepared put before it lets go (`Declarations::publish_verdicts`),
+    /// so a put that reads one is sent as a take begun then would have sent it. `None` where none
+    /// stands: a put by options, one that brings its facts, one of a session that joins a group,
     /// whose bare puts no plan writes (`Self::put_prepared_group` sends those that go to its
     /// groups alone where each face's leg is sent apart), one whose plan no take found standing
     /// since the last hold that moved what it stands on, and one its form's place refuses now; a
@@ -18424,9 +18402,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         }
         let filter = row_of(put.filter()?)?;
-        // The version moves only as a hold lets go, so a put on a thread that held the session would
-        // read a put kept before a write of that same hold standing. The lock is not reentrant and
-        // no callback runs under it, so none does.
+        // A prepared put is forgotten only as a hold lets go, so a put on a thread that held the
+        // session would read one kept before a write of that same hold standing. The lock is not
+        // reentrant and no callback runs under it, so none does.
         debug_assert_ne!(
             wz_platform::sync::SessionHeld::held_on_this_thread(core::ptr::from_ref(self).cast()),
             Some(true),
@@ -18434,7 +18412,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         // SAFETY: the filter stands across its entity's put, as a take's read of its key relies on
         // (`Self::row_key`): its owner, the one that lets it go, cannot while the put runs.
-        let prepared = unsafe { self.prepared.read(filter, &self.lane) }?;
+        let prepared = unsafe { self.prepared.read(filter) }?;
         let params = prepared.params();
         let body = PutBody {
             payload: put.payload,
@@ -18542,7 +18520,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let filter = row_of(put.filter()?)?;
         // SAFETY: as in `Self::put_prepared`: the filter stands across its entity's put.
-        let prepared = unsafe { self.prepared.read_group(filter, &self.lane) }?;
+        let prepared = unsafe { self.prepared.read_group(filter) }?;
         #[cfg(test)]
         self.takes.prepared.fetch_add(1, Ordering::Relaxed);
         let params = prepared.params();
@@ -18636,9 +18614,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
             }
         };
-        // The version the take decides at, which no other holder moves while it holds the lock:
-        // what a put it prepares is kept at.
-        let lane = self.lane.now();
         let decided = match Self::decide_put(
             &fresh,
             put,
@@ -18726,7 +18701,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let (mapping_id, rest) = group_put.wire.names_in(keyexpr);
                 if mapping_id == 0 || rest.is_none() {
                     self.prepared
-                        .keep_group(filter, keyexpr, mapping_id, params, lane);
+                        .keep_group(filter, keyexpr, mapping_id, params);
                 }
             }
             drop(core);
@@ -18779,14 +18754,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A put its plan wrote is prepared for the puts after it, which read it with nothing taken
         // and go to the faces this take reached (`Self::put_prepared`).
         if let (Some(planned), Some(filter)) = (planned, put.filter().and_then(row_of)) {
-            self.prepared.keep(
-                filter,
-                keyexpr,
-                planned.head(),
-                planned.params(),
-                &reached,
-                lane,
-            );
+            self.prepared
+                .keep(filter, keyexpr, planned.head(), planned.params(), &reached);
         }
         if plans {
             Self::keep_plan(&core.0, put, leg.named, deciding);
@@ -18917,9 +18886,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
             }
         };
-        // The version the take decides at, which no other holder moves while it holds the lock:
-        // what a put it prepares is kept at.
-        let lane = self.lane.now();
         let decided = match Self::decide_put(
             &fresh,
             put,
@@ -18979,14 +18945,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A put its plan wrote is prepared for the puts after it, which read it under the send lock
         // alone and go to the faces this take reached (`Self::put_prepared`).
         if let (Some(planned), Some(filter)) = (planned, put.filter().and_then(row_of)) {
-            self.prepared.keep(
-                filter,
-                keyexpr,
-                planned.head(),
-                planned.params(),
-                &reached,
-                lane,
-            );
+            self.prepared
+                .keep(filter, keyexpr, planned.head(), planned.params(), &reached);
         }
         // A planned put is sent on its plan's key; any other is named in the session's tables, and
         // an empty key names nothing a link carries.
