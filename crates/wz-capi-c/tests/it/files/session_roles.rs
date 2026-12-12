@@ -281,8 +281,8 @@ fn a_peer_or_router_with_no_endpoint_opens_alone_and_hears_itself() {
 }
 
 /// A build without `router-node` has no router to open: `mode: "router"` is refused as a role the
-/// build does not carry (`Z_EINVAL`), on either engine, and is not opened as a session that
-/// announces the role and forwards nothing. A peer of the same document opens. Turned red by a
+/// build does not carry (`Z_EINVAL`), and is not opened as a session that announces the role and
+/// forwards nothing. Only a cooperative build lacks the node: the tokio engine runs it alone. A peer of the same document opens. Turned red by a
 /// router's open that returns `Z_OK`.
 #[cfg(not(feature = "router-node"))]
 #[test]
