@@ -28,7 +28,8 @@ out by its provider. A digest does not move.
 
 ## What it holds
 
-Stage 1 holds build tools only (`scripts/image/packages.list` and `scripts/image/Containerfile`):
+The build variant (below) holds build tools only (`scripts/image/build/packages.list` and
+`scripts/image/build/Containerfile`):
 
 - the Rust toolchain of `rust-toolchain.toml` with all of its components and targets;
 - gcc and g++ with the 32-bit mode (`gcc-multilib`), clang and libclang (bindgen), binutils, mold;
@@ -44,8 +45,8 @@ It does not hold the oracles (zenohd, zenoh-c, the zenoh-pico CLI, the Zephyr SD
 `bx.toml` `[tools.*]` and provisioned by the repository's own scripts, and a unit that needs one runs on
 the machine (`image = "none"`).
 
-**The list is held, both ways.** `scripts/lib/image_lock.py --check` (Layer C0) compares the image's
-packages with every package a lane names: each hosted job's list under `.github/apt-packages/`, the
+**The list is held, both ways.** `scripts/lib/image_lock.py --check` (Layer C0) compares the build
+variant's packages with every package a lane names: each hosted job's list under `.github/apt-packages/`, the
 lane tables of `scripts/lib/runci_plan.py` (`LANE_PACKAGES`, and the package that provides each
 program of `LANE_COMMANDS`). A package a lane names is in the image or left out by name with the
 reason (`NOT_IN_IMAGE`); a package of the image is named by a lane or has a reason of its own
@@ -72,30 +73,37 @@ used at all, not a nicety. What could make two builds differ, and what fixes it:
 | the build context | only the files the Containerfile copies, copied with a fixed mode |
 
 `bash scripts/image/build.sh --twice` builds twice from an emptied builder and fails when the digests
-differ, naming the blobs that do.
+differ, naming the blobs that do; `--variant <name>` builds another variant than the build one.
 
 Stage 1 is `linux/amd64` only. An index with an `arm64` manifest beside it is the same lock line
 with a different digest; rustup-init and the lint binaries then need a digest per architecture.
 
 ## The lock
 
-`scripts/image/image.lock` is the lock bx RFC 0034 (4.1.1) reads, in the format that RFC states:
+`scripts/image/image.lock` is the lock bx RFC 0034 (4.1.1) reads, in the format that RFC states,
+one line a variant:
 
     noble build <recipe sha256> sha256:<OCI image index digest>
 
 `bx.toml` declares it (`[image] lock`, `select = ["noble", "build"]`, `repository = "images/watching-zenoh"`).
-The middle column is the **recipe hash**: the sha256 of a manifest of the recipe's inputs, defined
-by `image_lock.py --recipe-manifest` and never by hand. The inputs are `rust-toolchain.toml`, the
-Containerfile, `build.sh` (it holds the BuildKit pin and the export options), `packages.list`, and the
-values of the two lint pins in `nightly.yml` (the values, not the file, which changes daily). Every
-tracked file under `scripts/image/` is a recipe input or the lock; Layer C0 fails an unclassified one.
+The middle column is the **recipe hash** of the line's variant: the sha256 of a manifest of that
+variant's inputs, defined by `image_lock.py --recipe-manifest --variant <name>` and never by hand.
 
-A lock with no line for the selection is no image: bx runs every unit and action on the machine,
-hosted CI runs every job on its runner, and each says so. That is the state until the first image is
-built and the record store holds it.
+**Variants.** The variants are `VARIANTS` of `scripts/lib/image_lock.py`, each with a directory of
+its own under `scripts/image/` (its `Containerfile` and `packages.list`) and the files it shares:
+`build.sh`, which builds every variant (it holds the BuildKit pin and the export options), is an
+input of each. The build variant (`noble build`) also takes `rust-toolchain.toml` and the values of
+the two lint pins in `nightly.yml` (the values, not the file, which changes daily). A variant's hash
+is taken over its own inputs alone, so a change to one variant's recipe moves that variant's line
+and no other, and a change to a shared file moves every variant that shares it. Every tracked file
+under `scripts/image/` is an input of a variant or the lock; Layer C0 fails an unclassified one, a
+line for no variant, and two lines for one.
 
-Layer C0 fails a line whose recipe column is not the tree's recipe: a change to any input writes the
-new line in the same commit.
+A lock with no line for the selection is no image: what names it runs on the machine or the runner,
+and says so. That is the state until the first image is built and the record store holds it.
+
+Layer C0 fails a line whose recipe column is not its variant's recipe: a change to a variant's input
+writes that variant's new line in the same commit.
 
 ## Where it is used
 
@@ -144,9 +152,11 @@ both places at once, and the plan line of every other unit is what it was.
 ## Changing the image
 
 1. Change the recipe: `scripts/image/`, `rust-toolchain.toml`, or a lint pin in `nightly.yml`.
-2. Build it with the script on a build machine:
-   `bash scripts/image/build.sh --twice --print-lock-line`. It fails unless the two builds agree.
-3. Commit the line it prints into `scripts/image/image.lock` with the change. Layer C0 fails the change
+2. Build each variant whose recipe moved with the script on a build machine:
+   `bash scripts/image/build.sh --variant <name> --twice --print-lock-line`. It fails unless the two
+   builds agree.
+3. Commit the line it prints into `scripts/image/image.lock` with the change, in place of that
+   variant's line. Layer C0 fails the change
    until the line is the recipe's.
 4. Once it lands, dispatch `.github/workflows/image.yml` on main (`gh workflow run image.yml --ref
    main`; a push does not start it, since two builds hold a runner longer than a push run may). It

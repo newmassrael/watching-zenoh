@@ -1,14 +1,15 @@
 # The build image this tree's builds run in (docs/build-image.md), read by bx through bx.toml's
 # [image] (bx RFC 0034, 4.1.1) and by scripts/lib/image_lock.py, the tree's one reader of it.
 #
-# One image a line, columns split by blanks:
+# One image a line, a line for each variant (scripts/lib/image_lock.py VARIANTS), columns split by
+# blanks:
 #
 #     <distribution> <variant> <recipe sha256> sha256:<OCI image index digest>
 #
 # bx.toml's [image] select picks the line by its first two columns. The recipe column is what
-# `python3 scripts/lib/image_lock.py --recipe-hash` printed when the line was written, and Layer C0
-# fails a line another recipe wrote. A line is written by
-# `bash scripts/image/build.sh --twice --print-lock-line`, never by hand.
+# `python3 scripts/lib/image_lock.py --recipe-hash --variant <variant>` printed when the line was
+# written, and Layer C0 fails a line another recipe wrote. A line is written by
+# `bash scripts/image/build.sh --variant <variant> --twice --print-lock-line`, never by hand.
 #
 # No line yet: the image has not been built, so bx runs every build on the machine and hosted CI
 # runs every job on the runner, each saying why.
