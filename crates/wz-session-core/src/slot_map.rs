@@ -93,6 +93,14 @@ fn linked(link: u16) -> Option<usize> {
 /// makes a handle.
 #[inline(never)]
 fn index_at(at: usize) -> Option<NonZeroU16> {
+    index_of(at)
+}
+
+/// The work of [`index_at`], held in the one walk every table shares ([`next_row`]): a call there
+/// keeps the walk's places in registers its callee saves, so each step, the one past a table's last
+/// row among them, began by saving them and ended by restoring them.
+#[inline(always)]
+fn index_of(at: usize) -> Option<NonZeroU16> {
     NonZeroU16::new(u16::try_from(at.checked_add(1)?).ok()?)
 }
 
@@ -108,6 +116,16 @@ impl<K> Handle<K> {
     pub(crate) fn at(at: usize, generation: u16) -> Option<Self> {
         Some(Self {
             index: index_at(at)?,
+            generation,
+            kind: PhantomData,
+        })
+    }
+
+    /// [`Self::at`] as the walk every table shares makes it ([`next_row`]), with no call.
+    #[inline(always)]
+    fn in_walk(at: usize, generation: u16) -> Option<Self> {
+        Some(Self {
+            index: index_of(at)?,
             generation,
             kind: PhantomData,
         })
@@ -1113,7 +1131,7 @@ fn next_in_slots<L: RowLayout>(
         if slot.state != state {
             continue;
         }
-        if let Some(handle) = RawHandle::at(at, slot.generation) {
+        if let Some(handle) = RawHandle::in_walk(at, slot.generation) {
             // SAFETY: `at` is a slot of the metadata column, and the rows' column is at least as
             // long (a slot is added to the rows' column first).
             return Some((handle.to_bits(), unsafe { rows.row(at, stride) }));
