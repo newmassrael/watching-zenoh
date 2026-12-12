@@ -2789,6 +2789,11 @@ pub struct Session<
     /// (`direct::WakeWait`).
     #[cfg(all(feature = "threads", feature = "group"))]
     readers_waiting: crate::atomic::AtomicUsize,
+    /// Whether the session's groups leave a put's frame open for a waiting read's step
+    /// (`group-tx-coalesce` at `until-drive`), whose hold of a group's row's place a droppable
+    /// put waits for (`direct::Session::waits_for_group_place`).
+    #[cfg(all(wz_face_places, feature = "threads", feature = "group"))]
+    coalesces_groups: bool,
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     ways: FilterWays,
     /// The put each write filter's plan prepared: kept by the take that finds the plan standing,
@@ -15047,6 +15052,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             dispatch_lanes,
         );
         let wait_before_drop_us = core.engine.config.tx_queue.wait_before_drop_us;
+        #[cfg(all(wz_face_places, feature = "threads", feature = "group"))]
+        let coalesces_groups = core.engine.policy.group_tx_coalesce()
+            == wz_session_core::policy::GroupTxCoalesce::UntilDrive;
         #[cfg(feature = "queryable")]
         let owed_wait_us = blocking_wait_us(
             core.engine.config.tx_queue.wait_before_close_us,
@@ -15193,6 +15201,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).reader_wake).write(reader_wake);
             #[cfg(all(feature = "threads", feature = "group"))]
             addr_of_mut!((*at).readers_waiting).write(crate::atomic::AtomicUsize::new(0));
+            #[cfg(all(wz_face_places, feature = "threads", feature = "group"))]
+            addr_of_mut!((*at).coalesces_groups).write(coalesces_groups);
             #[cfg(wz_leaders)]
             addr_of_mut!((*at).returned).write(leader_seat::ReturnedRows::new());
             #[cfg(wz_leaders)]
@@ -15346,6 +15356,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     reader_wake: _,
                 #[cfg(all(feature = "threads", feature = "group"))]
                     readers_waiting: _,
+                #[cfg(all(wz_face_places, feature = "threads", feature = "group"))]
+                    coalesces_groups: _,
                 #[cfg(wz_leaders)]
                     returned: _,
                 #[cfg(wz_leaders)]

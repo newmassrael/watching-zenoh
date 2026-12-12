@@ -10569,9 +10569,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // other thread nothing else reaches them meanwhile, and nothing is held.
         // The sink holds the lock where it is held from its making, and lets it go once the step
         // is made, before the drains its Pushes put off, which take it themselves.
-        // So does a step that owes the frame a message left open (`group::GroupTx::push`): the
-        // place is waited for, so a step that meets the sender's hold still sends it.
-        let owes = pump.owes_sends(now_us) || pump.owes_drive();
+        // A step that owes only the frame a message left open (`group::GroupTx::push`) tries the
+        // place, as a step before the due does: a droppable put that meets its hold waits for it
+        // (`Self::group_leg`), and a try that meets a sender's hold leaves the frame owed, the
+        // group due again within its tick (`GroupFace::due_us`).
+        let owes = pump.owes_sends(now_us);
         #[cfg(test)]
         if owes {
             self.takes.group_step_waits.fetch_add(1, Ordering::Relaxed);
@@ -14436,6 +14438,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<GroupsSent> {
         // A place another thread holds is held only where there are other threads.
         if droppable && <CoopForm as ThreadForm>::OTHER_THREADS {
+            #[cfg(feature = "threads")]
+            let mut held_since_ns = None;
             loop {
                 let lent = row.site.try_lend(|parts| {
                     // SAFETY: as below: a shared borrow of the lend, which ends before it.
@@ -14446,6 +14450,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Lend::Lent(sent) => return sent,
                     Lend::Empty => return None,
                     Lend::Held => {}
+                }
+                #[cfg(feature = "threads")]
+                if self.waits_for_group_place(&mut held_since_ns) {
+                    wz_host_sync::yield_now();
+                    continue;
                 }
                 match self.behind_held_place(at) {
                     Behind::TryAgain => wz_host_sync::spin_loop(),
@@ -14461,6 +14470,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut send = unsafe { row.site.hold_send() }?;
         let group = send.tx()?.group()?;
         Some(self.group_leg_held(group, at, put))
+    }
+
+    /// Whether a droppable put on a group whose row's place another holder has tries the place
+    /// again rather than be answered by the queue profile (`Self::behind_held_place`): where the
+    /// session's groups leave a put's frame open for a waiting read's step (`group-tx-coalesce` at
+    /// `until-drive`), that step holds the place to send it, a hold the session made itself and
+    /// no congestion of the group, so the put waits for it, for at most the queue's
+    /// `wait_before_drop` from its first look (`held_since_ns`, on the host's monotonic clock,
+    /// which moves where a session's own clock may stand still).
+    #[cfg(all(wz_face_places, feature = "group", feature = "threads"))]
+    fn waits_for_group_place(&self, held_since_ns: &mut Option<u64>) -> bool {
+        if !self.coalesces_groups {
+            return false;
+        }
+        let now_ns = wz_host_sync::monotonic_ns();
+        let since_ns = *held_since_ns.get_or_insert(now_ns);
+        now_ns.saturating_sub(since_ns) < self.wait_before_drop_us.saturating_mul(1_000)
     }
 
     /// `put` sent through `group`, the send part of the group row at place `at`, whose place

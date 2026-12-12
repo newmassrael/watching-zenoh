@@ -737,9 +737,9 @@ pub(super) struct RowCells {
     /// of the row's send place, so a word another thread may write while the session steps.
     join_asked: AtomicBool,
     /// Whether a message left the group's frame open for the messages after it
-    /// ([`GroupTx::push`]), which the session's next step sends, the row's send place held for it
-    /// (`Session::step_group`): written by holders of that place, so a word another thread may
-    /// write while the session steps.
+    /// ([`GroupTx::push`]), which the session's next step sends where its try of the row's send
+    /// place takes it (`RowSends::lend`): written by holders of that place, so a word another
+    /// thread may write while the session steps.
     #[cfg(feature = "threads")]
     drive_owed: AtomicBool,
     /// The spacing of the transport messages the session receives (`resource-snapshot`), retired
@@ -2367,10 +2367,11 @@ impl<
     /// it has not stepped yet, or when it ended and its end is still to be read; no later than its
     /// tick while its driver holds a frame the socket refused, as the task's own sweep tick offers
     /// it again, or, where `owes_answer`, while the group owes a member the rest of an answer
-    /// (`RowCells::owed`), which the row's next walk goes on with. `None`: nothing is due, as
-    /// once its end was read, when the row's life says when it is joined again, and while the
-    /// stack has not said whether it joined (`Self::join_under_way`): what it says reaches the
-    /// session with the step that follows it.
+    /// (`RowCells::owed`), which the row's next walk goes on with, or while a frame a message left
+    /// open is owed a step whose try of the row's place found it held (`Self::drive_owed`).
+    /// `None`: nothing is due, as once its end was read, when the row's life says when it is
+    /// joined again, and while the stack has not said whether it joined (`Self::join_under_way`):
+    /// what it says reaches the session with the step that follows it.
     // Out of line: the read's wait and the turn of the group's row read it alike.
     #[inline(never)]
     pub(super) fn due_us(&self, owes_answer: bool) -> Option<u64> {
@@ -2379,7 +2380,7 @@ impl<
         }
         match self.finished() {
             Some(true) => Some(0),
-            Some(false) if self.counts().holds() || owes_answer => {
+            Some(false) if self.counts().holds() || owes_answer || self.drive_owed() => {
                 let tick_us = self.pace.now_us().saturating_add(GROUP_TICK_US);
                 Some(
                     self.session_due_us()
@@ -2388,6 +2389,20 @@ impl<
             }
             Some(false) => Some(self.session_due_us().unwrap_or(0)),
             None => None,
+        }
+    }
+
+    /// Whether the session's next step owes the socket a frame a message left open
+    /// (`GroupTx::push`): a step that tried the row's place and found a sender's hold left it,
+    /// so the group is due again within its tick, as while it holds a datagram.
+    fn drive_owed(&self) -> bool {
+        #[cfg(feature = "threads")]
+        {
+            self.cells().owes_drive()
+        }
+        #[cfg(not(feature = "threads"))]
+        {
+            false
         }
     }
 
@@ -4233,20 +4248,6 @@ impl<
                 .as_ref()
                 .is_some_and(|step| step.owes_sends(now_ms))
         })
-    }
-
-    /// Whether a message left the group's frame open for the session's next step to send
-    /// (`GroupTx::push`), which the read holds the group's row's send place for, as for the
-    /// session's own sends (`Session::step_group`).
-    pub(super) fn owes_drive(&self) -> bool {
-        #[cfg(feature = "threads")]
-        {
-            self.row.slot.row().cells().owes_drive()
-        }
-        #[cfg(not(feature = "threads"))]
-        {
-            false
-        }
     }
 
     /// Let go of the session, which ended: its transport goes now, so the group's next join finds

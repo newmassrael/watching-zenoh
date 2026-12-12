@@ -1380,6 +1380,19 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
         );
     }
 
+    // Each declaration of the session's own leaves a frame open that the read task's step holds the
+    // group's place to send: no droppable put of a run made behind those holds is dropped.
+    for made in 0..64 {
+        if made % 4 == 0 {
+            let _ = subscriber(&first, &format!("other/run/{made}/**"));
+        }
+        assert_eq!(
+            bare_put(),
+            FilteredPut::Sent(Ok(0)),
+            "put {made} of a run behind the session's own declarations"
+        );
+    }
+
     // A member that joins writes the groups' member table alone.
     kept_now("a third member joined");
     let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
@@ -4868,6 +4881,7 @@ mod cut {
 mod woken {
     use wz_capi_port::SessionApi;
     use wz_runtime_coop::ClockSource;
+    use wz_session_core::policy::{GroupTxCoalesce, SessionPolicy};
 
     use super::*;
 
@@ -4924,6 +4938,20 @@ mod woken {
         Arc<Alone>,
         Arc<AppTransport>,
     ) {
+        open_alone_under(clock, idle_wait_ms, None)
+    }
+
+    /// [`open_alone`], its session under the policies its config resolves to, or, where
+    /// `coalesce` names one, under the default policies with that `group-tx-coalesce`.
+    fn open_alone_under<C: ClockSource + Clone + 'static>(
+        clock: C,
+        idle_wait_ms: u32,
+        coalesce: Option<GroupTxCoalesce>,
+    ) -> (
+        EngineHold<Session<AppLinks, C>>,
+        Arc<Alone>,
+        Arc<AppTransport>,
+    ) {
         let mut config = member_config(1, GROUP);
         config.groups[0].profile.lease_ms = 180_000;
         config.groups[0].profile.join_interval_ms = 60_000;
@@ -4933,15 +4961,20 @@ mod woken {
             Box::new(Table(Mutex::new(AppLinkTable::new()))),
             Box::new(AlonePort(Arc::clone(&stack))),
         ));
-        let engine = Session::open(
-            app_links(SessionTransport::new(
-                Arc::clone(&transport),
-                &config.limits,
-            )),
-            clock,
-            host::Entropy,
-            config,
-        )
+        let links = app_links(SessionTransport::new(
+            Arc::clone(&transport),
+            &config.limits,
+        ));
+        let engine = match coalesce {
+            None => Session::open(links, clock, host::Entropy, config),
+            Some(coalesce) => {
+                let mut policy = SessionPolicy::defaults();
+                policy
+                    .select_group_tx_coalesce(coalesce)
+                    .expect("the test build keeps every value of group-tx-coalesce in its domain");
+                Session::open_with_policy(links, clock, host::Entropy, config, policy)
+            }
+        }
         .expect("the member joins");
         (engine, stack, transport)
     }
@@ -5168,12 +5201,13 @@ mod woken {
         SessionDrive::close(&*member);
     }
 
-    /// A put made while a read waits on the group's socket is written by the putting thread before
-    /// the put returns: the read, on a thread of its own, has no part in it, and the datagram it
-    /// waits for ends its wait after.
+    /// Under `per-put`, a put made while a read waits on the group's socket is written by the
+    /// putting thread before the put returns: the read, on a thread of its own, has no part in it,
+    /// and the datagram it waits for ends its wait after.
     #[test]
     fn a_put_made_while_a_read_waits_is_written_by_the_putting_thread() {
-        let (member, stack, transport) = open_alone(host::Clock, 5_000);
+        let (member, stack, transport) =
+            open_alone_under(host::Clock, 5_000, Some(GroupTxCoalesce::PerPut));
         let link = stack.link.lock().unwrap().expect("the group was joined");
         let reading = {
             let member = member.clone();
@@ -5202,6 +5236,45 @@ mod woken {
         assert!(
             took < Duration::from_millis(1_000),
             "the put took {took:?}, as long as a read's wait"
+        );
+        transport
+            .received(link, &[0u8; 4], Some(source(9).as_str()))
+            .expect("handed in");
+        reading.join().expect("the read");
+        SessionDrive::close(&*member);
+    }
+
+    /// Under `until-drive`, a put made while a read waits leaves its frame open for that read,
+    /// whose next step, which the frame's wake asks for, writes it: the datagram is written by the
+    /// read's thread, after the put returned. Turned red by a put that sends its own frame while a
+    /// read waits (`GroupTx::coalesces`), or a frame left open that no step of the read sends
+    /// (`RowWake::arm`, `RowSends::lend`).
+    #[test]
+    fn under_until_drive_a_put_made_while_a_read_waits_is_written_by_the_read() {
+        let (member, stack, transport) =
+            open_alone_under(host::Clock, 5_000, Some(GroupTxCoalesce::UntilDrive));
+        let link = stack.link.lock().unwrap().expect("the group was joined");
+        let reading = {
+            let member = member.clone();
+            std::thread::spawn(move || {
+                SessionDrive::read(&*member, false).expect("the session is open");
+            })
+        };
+        let reader = reading.thread().id();
+        std::thread::sleep(Duration::from_millis(300));
+        put(&member, "demo/group/now", b"left-for-the-read");
+        eventually("the read to write the put", || {
+            stack
+                .sent
+                .lock()
+                .unwrap()
+                .last()
+                .is_some_and(|datagram| datagram.ends_with(b"left-for-the-read"))
+        });
+        assert_eq!(
+            stack.threads.lock().unwrap().last(),
+            Some(&reader),
+            "by the read's thread"
         );
         transport
             .received(link, &[0u8; 4], Some(source(9).as_str()))
@@ -8354,7 +8427,7 @@ mod tx_coalesce {
     /// leave at the step of the read the first one woke, which a group whose own cadence is
     /// seconds apart meets only so. The CONTROL is `per-put`. Turned red by a frame left open
     /// that wakes no read (`RowWake::arm` from `GroupTx::push`), a step that does not send it
-    /// (`GroupTxCore::offer_held`, the step's hold in `Session::step_group`), or puts reordered.
+    /// (`GroupTxCore::offer_held`, the step's try in `RowSends::lend`), or puts reordered.
     #[test]
     fn puts_made_while_the_read_waits_leave_in_order_at_its_next_step() {
         for coalesce in [GroupTxCoalesce::PerPut, GroupTxCoalesce::UntilDrive] {
