@@ -266,8 +266,11 @@ impl PlannedOpen {
         // A session that looked its node up dials it no more after a loss, as zenoh's client
         // redials only the endpoints its config states
         // (`zenoh/src/net/runtime/orchestrator.rs` @ `pub(super) fn closed_session(session: &RuntimeSession) {`),
-        // unless it looks again under the session's `lookup-after-loss` policy.
-        let redials = lookup_of(&plan).is_none() || plan.session_policy.lookup_after_loss();
+        // unless it looks again under the session's `lookup-after-loss` policy. A peer or a
+        // router re-dials a lost session's endpoints as zenoh's does, unless its
+        // `peer-no-redial` policy drops a lost peer as zenoh-pico's lease task does.
+        let redials = (lookup_of(&plan).is_none() || plan.session_policy.lookup_after_loss())
+            && (plan.role == WhatAmI::Client || !plan.session_policy.peer_no_redial());
         let dial_set = dial_set(plan.role);
         let max_faces = faces_beside_dial_role(&plan, dial_set)?;
         let accept_pending = accept_pending_of(&plan)?;
@@ -1246,6 +1249,42 @@ mod tests {
             .config;
         assert!(matches!(config.dial_from, crate::DialFrom::Listed));
         assert!(config.redial_ms.is_some(), "a client redials its endpoints");
+    }
+
+    /// A peer and a router dial the endpoints they state again after a loss, as zenoh's do, and
+    /// dial a lost one no more under `peer-no-redial`, which leaves a client's redial as it is.
+    /// The CONTROL is the client under the policy. Turned red by the policy left unread for a
+    /// peer, or read for a client.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_peer_redials_its_endpoints_unless_peer_no_redial_drops_them() {
+        let redial_ms = |document: &str, mode: &str| {
+            let plan = plan(document, Some(mode), ROUTER).expect("a document this engine reads");
+            PlannedOpen::of(plan, choices())
+                .expect("a plan this engine opens")
+                .config
+                .redial_ms
+        };
+        let dropped = r#"zext: { policies: { "peer-no-redial": "on" } }"#;
+        assert!(
+            redial_ms(r#"{ mode: "peer" }"#, "peer").is_some(),
+            "a peer redials what it states"
+        );
+        assert_eq!(
+            redial_ms(&format!(r#"{{ mode: "peer", {dropped} }}"#), "peer"),
+            None,
+            "a peer under the policy dials a lost endpoint no more"
+        );
+        #[cfg(feature = "router")]
+        {
+            let router = |extra: &str| redial_ms(&alone("router", extra), "router");
+            assert!(router("").is_some(), "a router redials what it states");
+            assert_eq!(router(dropped), None, "and dials no more under the policy");
+        }
+        assert!(
+            redial_ms(&format!(r#"{{ mode: "client", {dropped} }}"#), "client").is_some(),
+            "CONTROL: a client redials under the policy"
+        );
     }
 
     /// A client that states no endpoint and scouts looks its node up in its dial walk: zenoh's

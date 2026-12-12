@@ -708,6 +708,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "timing"
             },
+            "peer-no-redial": {
+              "description": "What a peer or a router does once its link to an endpoint its config connects to is lost.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
+            },
             "listen-in-background": {
               "description": "Whether the open waits for a listen locator it does not require.",
               "enum": [
