@@ -13070,6 +13070,23 @@
       "carry_forward_bullets": [
         "Q, Qa, Qzb, Qzk lane logs to the platform agent after landing."
       ]
+    },
+    "Round 5459": {
+      "decision_summary": "Repay the Windows tee, the two Z8 SHM rows the upstream cannot run on Linux and the Z8 view_size arguments.",
+      "changes_bullets": [
+        "fix(test-legs): Stream a guarded leg onto fd 2, not /dev/stderr.",
+        "fix(z8): Keep upstream's two small SHM providers out of the Linux lane.",
+        "fix(z8): Keep the standing group member alive while the other joins."
+      ],
+      "verification_bullets": [
+        "static gates 14 rc0; z8 table parses 31 rows; ci and test files only, no product code"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Zpu advanced pubsub retransmission: a one-program selector, then a three-commit bisect."
+      ]
     }
   },
   "inventory_entries": {
