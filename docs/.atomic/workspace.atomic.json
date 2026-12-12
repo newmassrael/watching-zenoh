@@ -13689,6 +13689,174 @@
       "carry_forward_bullets": [
         "the package builds and verifies the i686 twin."
       ]
+    },
+    "Round 5491": {
+      "decision_summary": "Keep the lock check alive when cargo fails offline.",
+      "changes_bullets": [
+        "fix(githooks): Keep the lock check alive when cargo fails."
+      ],
+      "verification_bullets": [
+        "lock-offline-grade --selftest 11/11; the pre-commit hook on the returned item 1897 merged with this fix runs to the end rc0 (it died silently with rc 101 before); static gates 14 rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "resubmit item 1897 and the merge-landed items after this lands."
+      ]
+    },
+    "Round 5492": {
+      "decision_summary": "Read a lane's pass as a verdict only with its tests, and judge an older pin again before comparing.",
+      "changes_bullets": [
+        "fix(verify): read a lane's pass as a verdict only with its tests.",
+        "fix(ci): hand a layer's test record to the scripts it runs.",
+        "fix(dll-lanes): judge an older-schema pass again before comparing."
+      ],
+      "verification_bullets": [
+        "bash -n run-ci.sh rc0; postsubmit --selftest rc0; dll_lanes --check rc0; lane_digest --check rc0; selftests gate_ledger, dll_lanes 85, test_sets 57, verdict_ledger ok; test_sets --check pass"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "refill receipts by dll-judge for the pin and main, then (a) records with the pending names."
+      ]
+    },
+    "Round 5493": {
+      "decision_summary": "Dial a lost endpoint again from a peer by default, at the preset's pace.",
+      "changes_bullets": [
+        "test(capi-pico): Show a lost stream dialled again in the sim world.",
+        "fix(capi-pico): Dial a lost endpoint again from a peer by default.",
+        "docs(census): Place the sim world's redial tests as test-only.",
+        "docs(abi): Record that a peer dials a lost endpoint again.",
+        "fix(capi-pico): Choose the redial by the no-redial policy alone.",
+        "refactor(coop): Hold the redial wait in a NonZeroU64.",
+        "fix(session-core): Keep a link life's waits in the row's layout.",
+        "test(capi-pico): Time a lost stream's dials against the reopen period."
+      ],
+      "verification_bullets": [
+        "size-verdict -21 / -110 / -126; redial_world 4 passed incl. the dial timing test; pico redial 5 and 2, entropy 5, coop redial 26, link_life 48, statement vector digest 1 passed; wz_config --check rc0; clippy pico forms rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5494": {
+      "decision_summary": "Lend our key space to the resolver by reference, so no call site copies it.",
+      "changes_bullets": [
+        "refactor(session-core): Lend the resolver the spaces where they lie.",
+        "refactor(session-core): Lend each space from a place of its own.",
+        "refactor(session-core): Lend the resolver the whole pair as it lies.",
+        "refactor(session-core): Lend the space given apart where it lies.",
+        "refactor(session-core): Take our own space lent by the caller."
+      ],
+      "verification_bullets": [
+        "size-verdict -101 / -220 / -878; pc5 receive per 3809.7 (main 3808.1), put op 2843.9 (main 2843.9); clippy session-core two forms rc0; wireexpr_resolve tests 23 passed in two forms"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5495": {
+      "decision_summary": "Plan census shards from each unit's measured cost and derive their count in one place.",
+      "changes_bullets": [
+        "fix(capi-pico): Keep a filtered-entity test to link-tcp builds.",
+        "fix(capi-pico): Compile claim_object for every test that reads it.",
+        "test(session-core): Keep ACCEPTS to the InitSyn test that reads it.",
+        "test(ci): Run the pico session-groups test in Layer M.",
+        "test(ci): Give every non-default test a leg or a lane that runs it.",
+        "fix(session-core): Build TxRoute::join only where its caller is.",
+        "fix(runtime-coop): Put a moved test's doc and cfg back on that test.",
+        "fix(capi-coop): Build hold_input_at where its callers are built.",
+        "test(ci): Build the zenoh doors leg with what its plugins need.",
+        "fix(census): weigh an unmeasured unit as its heaviest kin.",
+        "fix(test-sets): take the timings a cancelled or failed job printed.",
+        "fix(census): derive the census's count of jobs from its record."
+      ],
+      "verification_bullets": [
+        "size-verdict +0 / +0 / +0 (base 32e73757bd); test_sets --census-shards --write leaves no change; test_sets --check, derive_outputs --check, nondefault legs --check rc0; census_shard_plan selftest rc0; lane_digest --check rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C1bnl after the next nightly; E6f under deterministic search."
+      ]
+    },
+    "Round 5496": {
+      "decision_summary": "Leave a pass's other faces to a read waiting for the seat, and judge parallel reads by order.",
+      "changes_bullets": [
+        "test(capi-coop): Judge two faces' parallel reads by order, no deadline.",
+        "fix(coop): Leave a pass's other faces to a read waiting for the seat.",
+        "test(coop): Close the peers while the listener's reads still run.",
+        "test(coop): Hold the first put's pass until the other read waits.",
+        "fix(coop): Build the seat test helpers only beside their tests."
+      ],
+      "verification_bullets": [
+        "size-verdict +0 / +0 / +0; pc5 receive per 3807.7 (main 3808.1), put op 2843.9 (main 2843.9); leaders form 2 passed, read-team+query 4 passed after the merge; the parallel test stalls red with follows() ignoring waiting reads; clippy four forms rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5497": {
+      "decision_summary": "Build a read profile's CRC table once where it rests, and record the RSS open chain.",
+      "changes_bullets": [
+        "refactor(capi-pico): Stack an open's links in a stage of its own.",
+        "docs(rss): Read the release library's open, tables and arena.",
+        "docs(rss): Read the staged open and leave the key store as it is.",
+        "refactor(app-schema): Keep a read profile's CRC table where it rests.",
+        "docs(rss): Ground the CRC table's place on the profile's heap block."
+      ],
+      "verification_bullets": [
+        "size-verdict +0 / +0 / +0 (base 42a6d9b08a merged); crc_table tests ran=2 (boxed equals new, boxed refusal equals new refusal); clippy wz-app-schema default and no-default rc0; check wz-app-frame --all-targets rc0; static gates rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "POLICIES as a generated closed enum dispatch; read the SessionE2e chain after the CRC move."
+      ]
+    },
+    "Round 5498": {
+      "decision_summary": "Write nothing into the checkout when a package is built under an artifact root.",
+      "changes_bullets": [
+        "fix(wz-package): Write nothing into the checkout under an artifact root."
+      ],
+      "verification_bullets": [
+        "wz_package --selftest rc0; build_normalization --selftest 94/94; a real linux-x86_64-glibc capi-pico package under WZ_ARTIFACT_ROOT with no CARGO_TARGET_DIR: rc0, manifest verified, git status --ignored identical before and after; three mutations turn the selftest red"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The rendered-dir and capability ship-args writes, and --locked on the package path, under the same contract."
+      ]
+    },
+    "Round 5499": {
+      "decision_summary": "Hold package builds to their lock and render libraries under the artifact root.",
+      "changes_bullets": [
+        "fix(wz-package): Hold the package builds to their lock.",
+        "fix(capi-library-build): Build and render under the artifact root."
+      ],
+      "verification_bullets": [
+        "capi_library_build --selftest 53/53 and --check rc0; build_normalization 95/95; wz_package --selftest rc0; a real linux-x86_64-glibc capi-pico package under WZ_ARTIFACT_ROOT with --locked builds: rc0, checkout unchanged"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "--locked on the pinned-library and Windows package metadata reads."
+      ]
     }
   },
   "inventory_entries": {

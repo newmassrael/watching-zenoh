@@ -508,18 +508,18 @@ jobs:
   # deal whole members, and run 47633449680 read two of them past what a job
   # holds alone: wz-capi-coop and wz-capi-pico, each the only member of its
   # shard, were cancelled at the timeout after 1,625 s and 1,584 s of census.
-  # Measured there, the census is at least 8,076 s. The count is the least that
-  # keeps the heaviest shard inside the budget on a runner a third slower than
-  # the one measured, once the job's own setup is added (about 270 s, run
-  # 47129797247): 1,147 s of census a shard at most, so eight. Run 48069693628
-  # read eight past it: every shard ran 1,413 to 1,511 s of census and was
-  # cancelled, 356 of the 593 units listed in 11,696 s and 237 never reached;
-  # those are the lightest by the weights each shard was dealt, heaviest first.
-  # Sixteen hold 18,352 s at 1,147 s a shard, about 28 s for each unit not yet
-  # measured past those 11,696. The count is read again from the record's
-  # hosted tier alone (`test_sets.py --timed C1cn --tier hosted-ubuntu22
-  # --same-tier`, deploy/test-sets/times/C1cn.txt), the tier these jobs run
-  # on, once a run of them reached every unit. A shard LISTS its
+  # THE COUNT IS DERIVED, not chosen: deploy/test-sets/shards/C1cn.txt holds
+  # it, and the landing queue's test-sets action writes it again with every
+  # filing of the time record (`test_sets.py`, "The census's jobs"). It is the
+  # least count whose heaviest shard, dealt as the shards deal, fits 1,050 s of
+  # census: the 1800 s timeout less the job's own steps before the census
+  # lists anything (up to 391 s, run 48848967821), on a runner a third slower
+  # than the one measured. A unit no run has timed is planned at the largest
+  # of its kind, so a count read from a run that reached some units only is
+  # not short again: run 48848967821 ran sixteen, two were cancelled at the
+  # timeout, and 489 of the census's keys had no time. `test_sets.py --check`
+  # holds this job's count, its shard list and its timeout to that file;
+  # when it names another count, set both here. A shard LISTS its
   # units and judges nothing, since a member's units may lie in two shards; the
   # verdict is `nondefault-census-join`'s, below.
   #
@@ -530,7 +530,7 @@ jobs:
   # the `c1cn_part_binding` gate holds the join to the shards. Change the list and
   # the count together.
   nondefault:
-    name: non-default feature compile + census (Layer C1cn, shard ${{ matrix.shard }}/16)
+    name: non-default feature compile + census (Layer C1cn, shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'nondefault')) }}
     runs-on: ubuntu-22.04
@@ -538,9 +538,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]
     env:
-      WZ_CENSUS_SHARDS: "16"
+      WZ_CENSUS_SHARDS: "41"
       WZ_CENSUS_SHARD: ${{ matrix.shard }}
       # Where this shard writes the units it lists, handed to the join below.
       WZ_CENSUS_OUT: census-units

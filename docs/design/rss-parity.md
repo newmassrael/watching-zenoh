@@ -395,3 +395,133 @@ were; the count bounds the pages; a refused page leaves the table as it was and 
 refused list or first page keeps only the metadata column it was given; the drop gives back every
 page taken and drops each row once; and each policy reads its tables by the layout its columns lie
 in (`a_tables_rows_are_found_by_its_columns_layout`).
+
+## 9. The release library: the open's frame, the relocated tables, the arena
+
+Sections 1 to 8 read the zenoh-pico preset (arm W). The release library is another build:
+`configs/profiles/host-peer-ext-admin.conf`, every door of wz's own on, tables taken at the open
+(`CONFIG_WZ_TABLE_MEMORY_AT_OPEN`). A program measured over it, small messages, multi-threaded arm,
+read its resident set 4 to 9 percent above the reference library's, in three parts and not in the
+text: the main thread's stack (+24 to 28 KiB), the relocated data (+96 to 100 KiB, with the
+`.bss` the library writes) and the session arena (104 to 188 KiB against 24 to 160 KiB of the
+reference's `.bss`). The parts below are read from that profile's first link at `29748da225`
+(`wz_package.py --platform linux-x86_64-glibc --artifact capi-pico --profile host-peer-ext-admin
+--first-link`, symbols and line tables kept), with `objdump -d`, `readelf -r`, `nm -S` and
+`addr2line -i`.
+
+### 9.1 Readings
+
+**The open's frame.** `open_on_coop` is 16,952 B, `Session::assemble` under it 4,504 and
+`lend_session` 2,488: about 24 KB under `z_open`, every page written by the frames' probes. In the
+preset's library the same open is 1,368 B (`z_open`, everything inlined). The frame is the sum of
+values that live in one 600-line function at once: the stack of links, each wrapper built by
+moving the one before it (`with_tls`, `waited_by_owner`, `placed_in`, `with_ws`, `with_serial`,
+`with_unixpipe`, `with_quic`, then the program's transport, `AppLinks` 2,800 B and the either of
+the two 1,456 and 1,304 B), the engine's config and its input, the session's own state and its
+handle. The moves keep every value's lifetime open across the next, so the compiler's stack
+colouring lays them side by side.
+
+**The relocated data.** 2,744 relative relocations (the reference library: 82), all but 23 in
+`.data.rel.ro` (50,488 B, 13 pages, every one written by the loader in every process):
+
+| what the relocated word points at | words | the largest owners |
+|---|---:|---|
+| code (vtables, function tables) | 1,108 | the policy table's two functions a row (`policy_binding::select_at`, `held_at`, 146), closures 76, SCE's `SceSink` 53, `text_out::Pieces` 50, `BoxedLinkDriver` 46, `AppTransport` 44, drop glue 46, `TxBuf` 33, `EventSink` 29 |
+| a string (`&'static str`) | 1,096 | the app plane's message and key texts (`wz_app_schema` 344, `wz_app_frame` 202, mostly the pieces of formatted messages), the capability names 133, the policy names 73, the limit names 53, the encoding names 53 |
+| a panic location's file | 325 | `wz_app_frame` 186, `wz_app_schema` 36, the compiler's library 54 |
+| another table | 192 | the encoding views 53, the app plane's schema tables |
+
+By bytes of `.data.rel.ro`: the app plane 16.2 KB (4 pages), the vtables about 10 KB, the
+capability names 3.2 KB, the encoding views 3.0 KB, the policy table 2.9 KB.
+
+**The `.bss`.** 84,864 B: PSA Crypto's key slots 57,352 (`MBEDTLS_PSA_KEY_SLOT_COUNT` 1,024,
+written a slot at a time as keys are held, D3), the log sink's ring 10,776, AES's round tables 8,192, the
+host's process record 5,760.
+
+**The arena.** Its pages are mapped fresh and told they are zero (`Arena::over_zeroed`), so a row
+the open does not write is not resident: what is resident is what the open and the run write. Which
+parts those are is read by a run (`PERF_SMAPS=1`, `PICO_CMP_PACKAGE_PROFILE=host-peer-ext-admin`),
+not here.
+
+### 9.2 Decisions and their grounds
+
+**D1, the open in stages.** A value's frame is given back only when the function that holds it
+returns, so the open's stages are functions: the stage that stacks links over the host's sockets
+(`stacked_links`) is out of line (`inline(never)`), takes the host's links and what of the request
+only the stacks read, and returns the one value the engine is assembled over; the wrappers it built
+through are gone before `Session::assemble` runs. The bound of a call graph is the deepest chain of
+frames, not the sum of a function's values, which is the reason a staged construction is the
+textbook answer to a large frame (the Linux kernel's `-Wframe-larger-than` discipline, and the same
+step this note took for the face table's rows in section 3). The stage exists only in a build that
+stacks links (`transport-link-ws`, `transport-link-serial`, `transport-link-unixpipe`,
+`transport-link-quic`, `app-transport`): a build of the host's sockets alone holds one value there,
+a call would cost its text and give no frame back, and the three judged images are such builds, so
+they are the code they were (+0, +0, +0). Set aside: a stage for the session's state and handle as
+well, measured at +193, +227 and +265 B on the three images (the call's moves and a callee the
+inliner then kept out of line) for a frame those images do not have.
+
+**D2, tables without pointers.** A table a shared library holds pointers in is relocated, so
+written, in every process that loads it, whether or not the process reads it; the remedy is a table
+of offsets into one string and a selector in place of a function pointer (Drepper, *How To Write
+Shared Libraries*, 2011, section 2.4.3 on arrays of data pointers and 2.4.4 on arrays of function
+pointers). So: the generated name tables (policies, limits, capabilities, encodings) as one string
+and `u16` ends, read in place; the policy table's two function columns as one generated selector
+over the row's index; a closed set of trait objects (the link drivers the build closes) dispatched by
+an enum over the set, an open extension point left a trait object; the app plane's messages as error
+values rendered in one place, not pieces at each site. Each moves what a process never reads out of
+the written pages; none adds a heap.
+
+**D3, the PSA key store: no change.** The static store's 1,024 slots (57,352 B of `.bss`) are
+virtual size, not resident set. The library writes none at its start (`psa_initialize_key_slots`
+does nothing for a static store: the zeroed `.bss` is the empty state), a key takes the first empty
+slot from the front (`psa_reserve_free_key_slot`), so the pages written are those up to the highest
+slot in use, four keys a held session and four a handshake in flight, 56 B a slot, and wz never
+calls `mbedtls_psa_crypto_free`, whose wipe would write every slot. A read of a slot never written
+maps the zero page, which the resident set does not count. The dynamic store
+(`MBEDTLS_PSA_KEY_STORE_DYNAMIC`) would take its slices from the channel's static arena
+(`HOST_ARENA`, every Mbed TLS allocation of the program, no heap), so it would be resident in the
+same pages, plus its slice code; and the count derived from the sessions the arena holds (4 MiB at
+about 20 KB a session, four keys each, four more a handshake) is the 1,024 the static store has. The
+lever moves no resident page, so it is not pulled.
+
+**D5, a profile's CRC table where it rests.** The deepest chain of direct calls from `z_open` is a
+config's `zext/e2e` read (`SessionE2e::make`, the catalog's `receiver` and `protected`,
+`Profile::from_tree`, `read_crc`, `read_crc_object`, `read_crc_engine`, `Crc::new`): 44,800 B
+statically, every frame 2 to 6.5 KB because each holds and moves the engine, whose 256-entry table is
+2,048 B, inside the value it returns. A table computed when the program is built (`.rodata`, shared,
+no relocation) is the textbook form for a polynomial the program names, and no such table exists in
+wz to reuse: the polynomial here is the caller's, read from the profile at run time (`e2e_crc` keeps
+the mechanism and not a deployment's constants, which is why its tests carry the published sets and
+the code none), and a byte-wise table depends on `width`, `poly` and `refin`, all three read. So
+the table is derived once where it stays: the readers, which link only with `alloc`, take the engine
+from `Crc::boxed`, which derives the table in its heap block, and pass up a pointer; the profile
+already lives on the heap (`Arc<SessionE2e>`), so the session holds no more memory, and the read
+happens at the config, before the open. An image without an allocator links `crc_table` alone and
+keeps `Crc::new`, which derives the table in the value it returns, as it did.
+
+**D4, the arena written as used.** The arena's rows are already untouched until taken; what remains is
+read off a run, part by part, before a structure is chosen (section 5's rule: the verdict is the
+run's).
+
+### 9.3 Steps
+
+| step | what | images (nostd, pdef, api) | read by |
+|---|---|---|---|
+| S1 | D1, the stage of stacked links | +0, +0, +0 | the release library's frames, `objdump -d` of its first link |
+| S1c | D5, the CRC table built where it rests | +0, +0, +0 | the release library's frames on the `zext/e2e` read |
+| S2 | D2, the generated name tables and the policy selector | | |
+| S3 | D2, the closed sets of link drivers | | |
+| S4 | D4 | | `PERF_SMAPS=1` of the release library |
+
+S1 read at `a298443eb5` (the release profile's first link, frames from each function's prologue,
+the deepest chain of direct calls from `z_open` counted statically): `open_on_coop` 17,000 B to
+14,568, `stacked_links` 6,568 beside it and not on the deepest chain (its own deepest is 7,456 under
+the open's 17,472), so the deepest chain through the open 34,480 B to 32,048 (-2,432). What the
+open's frame still holds, by `addr2line -i` of the instructions that address it: the host's links
+and their TLS wrapper, the engine's config and its input, the memory basis, and the session's state
+and handle each moved through by-value builders. Set aside: the state and the handle made whole at
+once (what the state keeps of the config written in place, the handle given its drive thread and
+memory basis as it is made), which grew `z_open` of the api image by 109 B for a reason its symbols
+do not name. The deepest chain from `z_open` statically is not the open's but a config's
+`zext/e2e` read (44,800 B, `SessionE2e::make` to the CRC table), which a run that states none does
+not take.

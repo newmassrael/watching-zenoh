@@ -2250,9 +2250,11 @@ _runci_read_lane() {
 
 # The names each guarded test of a layer ran, in a temporary directory of the layer's own, read
 # when the layer ends (`_runci_guarded_test`, `scripts/lib/test_legs.py`). Not under the cargo
-# target: what a lane writes there is read as a product of the build.
-_RUNCI_TEST_SETS=""
-_RUNCI_TEST_LAYER=""
+# target: what a lane writes there is read as a product of the build. Both are in the environment,
+# so a script the layer runs in a process of its own (`capture_provenance_gate.sh`) leaves the
+# names its guarded legs ran in the layer's record too; outside a layer both are empty.
+export _RUNCI_TEST_SETS=""
+export _RUNCI_TEST_LAYER=""
 
 _runci_test_sets_end() {
     [[ -z "$_RUNCI_TEST_SETS" ]] || rm -rf "$_RUNCI_TEST_SETS"
@@ -4290,6 +4292,8 @@ layer_c0_test_discipline() {
     _runci_leg capture_provenance_gate.selftest -- bash scripts/lib/capture_provenance_gate.sh --selftest
     # The grading Layer 0 and the commit hook share, over a fixture with an `include!` module.
     _runci_leg rust_fmt_scope.selftest -- bash scripts/lib/rust-fmt-scope.sh --selftest
+    # The commit hook's offline lock grading, under errexit, with a cargo stub that fails.
+    _runci_leg lock_offline_grade.selftest -- bash scripts/lib/lock-offline-grade.sh --selftest
     _runci_leg changed_crate_packages.selftest -- python3 scripts/lib/changed_crate_packages.py --selftest
     _runci_leg merge_tests.selftest -- python3 scripts/lib/merge_tests.py --selftest
     # The landing flow's phases and the hooks' sections, read from the queue's log and from bash's
@@ -22723,6 +22727,14 @@ PY
         cargo test -p wz-runtime-tokio \
         --features transport-multicast,locator-iface \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
+    # The pico ABI's session in two groups (`tests/it/files/session_groups_sockets.rs`, a module
+    # of the merged target `it`, which needs `object-pool`): the groups a config's rows name are
+    # joined beside the key's, and each hears its own datagram and not the other's. `#[ignore]`
+    # for the multicast route it needs, so no leg of the non-default table runs it.
+    wz_test_args wz-capi-pico session_groups_sockets
+    _runci_leg pico-session-groups -- _runci_guarded_test "M pico session groups" \
+        cargo test -p wz-capi-pico --features session-groups,object-pool \
+        "${WZ_TEST_ARGS[@]}" -- --ignored
     # R311y428 — ACTIVE SCOUTING cross-impl: a wz `--scout` discovers a
     # multicast-scouting zenohd on 224.0.0.224:7446 and opens a session on the
     # locator that router's HELLO advertised. The first cross-impl witness for

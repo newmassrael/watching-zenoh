@@ -32,7 +32,7 @@ use crate::atomic::{AtomicBool, AtomicU8, Ordering};
 #[cfg(feature = "time-base")]
 use alloc::sync::Arc;
 use core::any::Any;
-use core::num::NonZeroU32;
+use core::num::{NonZeroU32, NonZeroU64};
 use core::ops::{Deref, DerefMut};
 use core::ptr::{addr_of_mut, NonNull};
 // A 64-bit atomic where the target has one, and a critical section where it does not (a
@@ -785,8 +785,9 @@ pub struct CoopConfig<E = Vec<String>> {
     pub open_timeout_ms: u64,
     /// How long a session whose link was lost waits to dial its endpoints again after a round of
     /// them failed, in milliseconds; the first round is dialled as soon as the loss is seen.
-    /// `None` for a session that ends with its link.
-    pub redial_ms: Option<u64>,
+    /// `None` for a session that ends with its link. Never zero, so the wait needs no tag beside
+    /// it: the config's reading raises a schedule that states no wait to the smallest one.
+    pub redial_ms: Option<NonZeroU64>,
     /// Where the dial role's walk takes the endpoints it dials ([`DialFrom`]): those `endpoints`
     /// lists, or those of the node a lookup finds.
     pub dial_from: DialFrom,
@@ -2683,6 +2684,12 @@ pub struct Session<
         any(feature = "listen", feature = "group")
     ))]
     followers: AtomicBool,
+    /// How many reads wait for the reader's seat now, noted under the session's lock by the hold
+    /// that changed the seat's count (`seat::SeatMonitor::note_waiting`): a pass that finds one
+    /// leaves the faces it owes a turn past its first to the read that leads next
+    /// (`Session::follows`). Read with no take of its lock.
+    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+    seat_waiting: crate::atomic::AtomicU32,
     zid: SessionZid,
     closed: AtomicBool,
     /// Whether the program's close has begun: a declaration or a get made from then on is refused
@@ -3045,14 +3052,22 @@ pub(crate) struct Takes {
     /// The steps of a face begun while another thread stepped it.
     #[cfg(wz_leaders)]
     pub(crate) rows_stepped_twice: core::sync::atomic::AtomicUsize,
-    /// The faces a pass owed a turn and left to a read of a team that leads and follows
+    /// The faces a pass owed a turn and left to the read that leads next
     /// (`Session::leaves_to_follower`).
-    #[cfg(all(
-        wz_leaders,
-        feature = "read-team",
-        any(feature = "listen", feature = "group")
-    ))]
+    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
     pub(crate) faces_left_to_followers: core::sync::atomic::AtomicUsize,
+    /// Set by a test so that each pass of a read that leads owes every face it reaches a turn,
+    /// whatever the face holds (`direct`): two faces owed in one pass, made without the timing
+    /// of two peers' sends.
+    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+    pub(crate) owes_every_face: core::sync::atomic::AtomicBool,
+    /// Set by a test so that a read that leads a pass whose wait found a link's input holds it in
+    /// the seat until cleared (`direct`), before the pass claims a face.
+    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+    pub(crate) holds_input_passes: core::sync::atomic::AtomicBool,
+    /// Whether a pass was held so (`Takes::holds_input_passes`).
+    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+    pub(crate) input_pass_held: core::sync::atomic::AtomicBool,
     /// The faces the seat gave to a thread of the read team (`owners`).
     #[cfg(wz_owners)]
     pub(crate) faces_owned: core::sync::atomic::AtomicUsize,
@@ -3799,6 +3814,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "threads")]
     fn tell(&self, _held: &SeatHeld<'_, L, C, Abi>) {
         self.changed.notify_all();
+    }
+
+    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+    #[inline(always)]
+    fn note_waiting(&self, waiting: u32) {
+        self.seat_waiting.store(waiting, Ordering::Relaxed);
     }
 }
 
@@ -11468,7 +11489,7 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
         &mut self,
         at: usize,
         now_us: u64,
-        redial_ms: Option<u64>,
+        redial_ms: Option<NonZeroU64>,
         column: &mut group::GroupColumn<'_, SinkOf<L>, C, GroupOf<L>, Abi>,
     ) where
         C: Clone;
@@ -11798,12 +11819,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         &mut self,
         at: usize,
         now_us: u64,
-        redial_ms: Option<u64>,
+        redial_ms: Option<NonZeroU64>,
         column: &mut group::GroupColumn<'_, SinkOf<L>, C, GroupOf<L>, Abi>,
     ) where
         C: Clone,
     {
-        let again_at = |ms: u64| now_us.saturating_add(ms.saturating_mul(1000));
+        let again_at = |ms: NonZeroU64| now_us.saturating_add(ms.get().saturating_mul(1000));
         let Some(group) = group_at_mut(&self.faces, &mut self.engine.groups, at) else {
             return;
         };
@@ -15694,6 +15715,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 any(feature = "listen", feature = "group")
             ))]
             addr_of_mut!((*at).followers).write(AtomicBool::new(false));
+            #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+            addr_of_mut!((*at).seat_waiting).write(crate::atomic::AtomicU32::new(0));
             #[cfg(all(test, wz_owners))]
             addr_of_mut!((*at).test_pool)
                 .write(core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()));
@@ -15839,6 +15862,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     any(feature = "listen", feature = "group")
                 ))]
                     followers: _,
+                #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+                    seat_waiting: _,
                 #[cfg(all(test, wz_owners))]
                     test_pool: _,
                 #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]

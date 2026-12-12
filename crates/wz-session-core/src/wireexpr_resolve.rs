@@ -325,13 +325,30 @@ pub type SharedOwnMappingSpace = alloc::rc::Rc<dyn OwnMappingSpace>;
 /// built, so a build reads only the policies it keeps. They are two parameters because the
 /// two tables are two values a caller may hold under two policies (a peer's side and a
 /// session's tables).
-pub struct MappingSpaces<'a, P: Storage, O: Storage = P> {
-    peer: PeerSpace<'a, P>,
-    own: Option<OwnSpace<'a, O>>,
-    /// The key ids every node of the deployment shares, when the session holds them
-    /// ([`Self::with_shared`]): read for an id the space its `M` bit names does not hold.
-    #[cfg(feature = "shared-key-ids")]
-    shared: Option<&'a crate::shared_key_ids::KeyIds>,
+#[repr(transparent)]
+pub struct MappingSpaces<'a, P: Storage, O: Storage = P>(
+    PairRows<'a, P, O::Key, O::KeyLen, O::Layout>,
+);
+
+/// A [`MappingSpaces`] apart from the policy of our own space: its row type, as
+/// [`OwnSpaceRepr`] is. The pair is this value itself, so a reader lends the whole pair by one
+/// reference whichever policy keeps our own table.
+struct PairRows<'a, P: Storage, Key, Len, Rows: crate::slot_map::RowLayout> {
+    half: PeerHalf<'a, P>,
+    own: Option<OwnSpaceRepr<'a, Key, Len, Rows>>,
+}
+
+impl<P: Storage, Key, Len, Rows: crate::slot_map::RowLayout> Clone
+    for PairRows<'_, P, Key, Len, Rows>
+{
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<P: Storage, Key, Len, Rows: crate::slot_map::RowLayout> Copy
+    for PairRows<'_, P, Key, Len, Rows>
+{
 }
 
 // By hand rather than derived: a derive would ask the policies themselves to be `Copy`, and
@@ -343,6 +360,50 @@ impl<P: Storage, O: Storage> Clone for MappingSpaces<'_, P, O> {
 }
 
 impl<P: Storage, O: Storage> Copy for MappingSpaces<'_, P, O> {}
+
+/// The peer's half of a [`MappingSpaces`] and the dictionary beside it, over the peer's policy
+/// alone: what the resolver reads in place of the pair, so a pair of any own policy lends it
+/// as it lies.
+struct PeerHalf<'a, P: Storage> {
+    peer: PeerSpace<'a, P>,
+    /// The key ids every node of the deployment shares, when the session holds them
+    /// ([`MappingSpaces::with_shared`]): read for an id the space its `M` bit names does not
+    /// hold.
+    #[cfg(feature = "shared-key-ids")]
+    shared: Option<&'a crate::shared_key_ids::KeyIds>,
+}
+
+impl<P: Storage> Clone for PeerHalf<'_, P> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<P: Storage> Copy for PeerHalf<'_, P> {}
+
+impl<'a, P: Storage> PeerHalf<'a, P> {
+    /// The peer's space with no dictionary beside it.
+    fn of(peer: PeerSpace<'a, P>) -> Self {
+        Self {
+            peer,
+            #[cfg(feature = "shared-key-ids")]
+            shared: None,
+        }
+    }
+
+    /// The key the shared dictionary names `id`, when the half holds one that does.
+    #[cfg(feature = "shared-key-ids")]
+    fn shared_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
+        self.shared.and_then(|ids| ids.key_of(id))
+    }
+
+    /// No dictionary in a build without the shared key ids.
+    #[cfg(not(feature = "shared-key-ids"))]
+    #[inline(always)]
+    fn shared_literal(&self, _id: crate::wire_id::ExprId) -> Option<&'a str> {
+        None
+    }
+}
 
 /// OUR id space as a [`MappingSpaces`] reads it: the session's one table of the key expressions
 /// it declared under the storage policy `P`, read where it lies, or a space a host keeps behind a
@@ -655,7 +716,7 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
     /// sender ([`crate::wire_id::sender_peer_key`]). A pair is built reading sender 0, the one
     /// peer of a table that holds one.
     pub fn from_sender(mut self, sender: u64) -> Self {
-        self.peer.sender = sender;
+        self.0.half.peer.sender = sender;
         self
     }
 
@@ -663,7 +724,10 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
     /// form names its key in the sender's space only (the `ext_keyexpr` of an
     /// undeclaration) and must not be handed an `M=0` half it would silently read.
     pub fn without_own(self) -> Self {
-        Self { own: None, ..self }
+        Self(PairRows {
+            own: None,
+            ..self.0
+        })
     }
 
     /// This pair with the key ids every node of the deployment shares beside it. An id the
@@ -673,56 +737,38 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
     /// two declared spaces are still never read for each other.
     #[cfg(feature = "shared-key-ids")]
     pub fn with_shared(self, ids: &'a crate::shared_key_ids::KeyIds) -> Self {
-        Self {
-            shared: Some(ids),
-            ..self
-        }
+        Self(PairRows {
+            half: PeerHalf {
+                shared: Some(ids),
+                ..self.0.half
+            },
+            ..self.0
+        })
     }
 
     /// The key the shared dictionary names `id`, when the pair holds one that does.
-    #[cfg(feature = "shared-key-ids")]
     fn shared_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
-        self.shared.and_then(|ids| ids.key_of(id))
-    }
-
-    /// No dictionary in a build without the shared key ids.
-    #[cfg(not(feature = "shared-key-ids"))]
-    #[inline(always)]
-    fn shared_literal(&self, _id: crate::wire_id::ExprId) -> Option<&'a str> {
-        None
-    }
-
-    /// This pair's peer half and dictionary, its own space set apart: what a reader that reads its
-    /// own space apart from the pair reads on, over the peer's policy alone.
-    fn peer_half(self) -> MappingSpaces<'a, P> {
-        MappingSpaces {
-            peer: self.peer,
-            own: None,
-            #[cfg(feature = "shared-key-ids")]
-            shared: self.shared,
-        }
+        self.0.half.shared_literal(id)
     }
 
     /// This pair with `own` as its own space, the peer's half unchanged: what a
     /// caller that holds the peer's table through a pair and has an own space of
     /// its own to put beside it needs, without a table type to name.
     pub fn with_own_space(self, own: &'a dyn OwnMappingSpace) -> Self {
-        Self {
-            own: Some(OwnSpace::of_handle(own)),
-            ..self
-        }
+        Self(PairRows {
+            own: Some(OwnSpaceRepr::Handle(own)),
+            ..self.0
+        })
     }
 
     /// The pair over the peer's aliases in the table of its storage policy, beside the keys of the
     /// owner that holds it ([`PairedIds`]), with `own` as our own space: the session's table of
     /// its declarations, or a space a host keeps behind a handle.
     pub(crate) fn of_aliases(peer: AliasesRef<'a, P>, own: Option<OwnSpace<'a, O>>) -> Self {
-        Self {
-            peer: PeerSpace::of_aliases(peer),
-            own,
-            #[cfg(feature = "shared-key-ids")]
-            shared: None,
-        }
+        Self(PairRows {
+            half: PeerHalf::of(PeerSpace::of_aliases(peer)),
+            own: own.map(|own| own.0),
+        })
     }
 
     /// The peer's half as a raw table, for a caller that must INSPECT it rather
@@ -747,7 +793,7 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
     /// growable policy's map is not lent as a `HashMap`, because a pair of the static
     /// policy has none to lend and the answer must not depend on which it holds.
     pub fn peer(&self) -> PeerSpaceView<'a, P> {
-        PeerSpaceView(self.peer)
+        PeerSpaceView(self.0.half.peer)
     }
 
     /// The literal the PEER declared for `id`, and nothing about our own space:
@@ -756,14 +802,14 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
     /// peer's.
     #[cfg(feature = "codec-declare")]
     pub(crate) fn peer_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
-        self.peer.literal(id)
+        self.0.half.peer.literal(id)
     }
 
     /// Whether an `M=0` alias can resolve at all. Diagnostic: it separates
     /// "this node has no own space" from "this node declared no such id",
     /// which the `None` of a resolution cannot.
     pub fn has_own(&self) -> bool {
-        self.own.is_some()
+        self.0.own.is_some()
     }
 }
 
@@ -786,22 +832,18 @@ impl<'a, P: Storage<Keys = InlineKeys>> MappingSpaces<'a, P> {
 impl<'a> MappingSpaces<'a, crate::bounded::Heap> {
     /// Only the peer's space is known. `M=0` aliases refuse.
     pub fn peer_only(peer: &'a HashMap<u64, String>) -> Self {
-        Self {
-            peer: PeerSpace::of_map(peer),
+        Self(PairRows {
+            half: PeerHalf::of(PeerSpace::of_map(peer)),
             own: None,
-            #[cfg(feature = "shared-key-ids")]
-            shared: None,
-        }
+        })
     }
 
     /// Both spaces are known. `M=1` reads the peer's, `M=0` reads ours.
     pub fn with_own(peer: &'a HashMap<u64, String>, own: &'a dyn OwnMappingSpace) -> Self {
-        Self {
-            peer: PeerSpace::of_map(peer),
-            own: Some(OwnSpace::of_handle(own)),
-            #[cfg(feature = "shared-key-ids")]
-            shared: None,
-        }
+        Self(PairRows {
+            half: PeerHalf::of(PeerSpace::of_map(peer)),
+            own: Some(OwnSpaceRepr::Handle(own)),
+        })
     }
 
     /// The pair for a message this node SENDS: its `M=1` names the ids we declared
@@ -811,12 +853,10 @@ impl<'a> MappingSpaces<'a, crate::bounded::Heap> {
         ours: &'a crate::declared_keyexprs::DeclaredKeyexprs<crate::bounded::Heap>,
         theirs: &'a dyn OwnMappingSpace,
     ) -> Self {
-        Self {
-            peer: PeerSpace::of_ours(ours),
-            own: Some(OwnSpace::of_handle(theirs)),
-            #[cfg(feature = "shared-key-ids")]
-            shared: None,
-        }
+        Self(PairRows {
+            half: PeerHalf::of(PeerSpace::of_ours(ours)),
+            own: Some(OwnSpaceRepr::Handle(theirs)),
+        })
     }
 }
 
@@ -894,14 +934,17 @@ pub fn resolve_parts_in<P: Storage, O: Storage>(
     // names the same key in both spaces; never the other declared space.
     let base = if senders {
         spaces
+            .0
+            .half
             .peer
             .literal(id)
             .or_else(|| spaces.shared_literal(id))
             .map(str::to_string)?
     } else {
         spaces
+            .0
             .own
-            .and_then(|own| own.resolve_own_mapping(id))
+            .and_then(|own| OwnSpace::<O>(own).resolve_own_mapping(id))
             .or_else(|| spaces.shared_literal(id).map(str::to_string))?
     };
     Some(match suffix_opt {
@@ -1127,7 +1170,7 @@ pub fn resolve_wireexpr_view<'k, 'f: 'k, D: WireexprLentStorage, P: Storage, O: 
     spaces: MappingSpaces<'k, P, O>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
-    resolve_wireexpr_view_over(body, spaces, None::<OwnSpace<'_, O>>, out)
+    resolve_wireexpr_view_over(body, spaces, None::<&OwnSpace<'_, O>>, out)
 }
 
 /// [`resolve_wireexpr_view`] with our own space given apart from the pair, read where the pair
@@ -1144,7 +1187,7 @@ pub fn resolve_wireexpr_view_over<
 >(
     body: &WireexprVariantIn<Lent<'f, D>>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     let (id, suffix) = id_and_suffix_view(body);
@@ -1170,13 +1213,13 @@ pub fn resolve_wireexpr_view_held_over<
 >(
     body: &WireexprVariantIn<Lent<'f, D>>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<(&'k str, Option<&'k crate::key_arena::KeyRef>)>, KeyexprPastBound> {
     if let WireexprVariantIn::WireexprLocal(_) = body {
         let (id, suffix) = id_and_suffix_view(body);
         if id != 0 && suffix.is_none() {
-            if let Some(found) = spaces.peer.declared(id) {
+            if let Some(found) = spaces.0.half.peer.declared(id) {
                 return Ok(Some(found));
             }
         }
@@ -1209,7 +1252,7 @@ pub fn resolve_wireexpr_viewed<'k, 'f: 'k, P: Storage, O: Storage>(
     spaces: MappingSpaces<'k, P, O>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
-    resolve_wireexpr_viewed_over(body, spaces, None::<OwnSpace<'_, O>>, out)
+    resolve_wireexpr_viewed_over(body, spaces, None::<&OwnSpace<'_, O>>, out)
 }
 
 /// [`resolve_wireexpr_viewed`] with our own space given apart from the pair
@@ -1217,7 +1260,7 @@ pub fn resolve_wireexpr_viewed<'k, 'f: 'k, P: Storage, O: Storage>(
 pub fn resolve_wireexpr_viewed_over<'k, 'f: 'k, P: Storage, O: Storage, T: Storage>(
     body: &wz_codecs::wireexpr::WireexprViewVariant<'f>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     use wz_codecs::wireexpr::WireexprViewVariant as V;
@@ -1236,7 +1279,7 @@ pub fn resolve_wireexpr_viewed_held<'k, 'f: 'k, P: Storage, O: Storage>(
     spaces: MappingSpaces<'k, P, O>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<(&'k str, Option<&'k crate::key_arena::KeyRef>)>, KeyexprPastBound> {
-    resolve_wireexpr_viewed_held_over(body, spaces, None::<OwnSpace<'_, O>>, out)
+    resolve_wireexpr_viewed_held_over(body, spaces, None::<&OwnSpace<'_, O>>, out)
 }
 
 /// [`resolve_wireexpr_viewed_held`] with our own space given apart from the pair
@@ -1249,7 +1292,7 @@ pub fn resolve_wireexpr_viewed_held<'k, 'f: 'k, P: Storage, O: Storage>(
 pub fn resolve_wireexpr_viewed_held_over<'k, 'f: 'k, P: Storage, O: Storage, T: Storage>(
     body: &wz_codecs::wireexpr::WireexprViewVariant<'f>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<(&'k str, Option<&'k crate::key_arena::KeyRef>)>, KeyexprPastBound> {
     resolve_viewed_parts_held_over(&ViewedParts::of(body), spaces, own, out)
@@ -1319,14 +1362,14 @@ impl<'f> ViewedParts<'f> {
 pub fn resolve_viewed_parts_held_over<'k, 'f: 'k, P: Storage, O: Storage, T: Storage>(
     parts: &ViewedParts<'f>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<(&'k str, Option<&'k crate::key_arena::KeyRef>)>, KeyexprPastBound> {
     if parts.id == 0 {
         return Ok(parts.suffix.map(|text| (text, None)));
     }
     if parts.senders && parts.suffix.is_none() {
-        if let Some(found) = spaces.peer.declared(parts.id) {
+        if let Some(found) = spaces.0.half.peer.declared(parts.id) {
             return Ok(Some(found));
         }
     }
@@ -1365,7 +1408,7 @@ pub enum KeyAt<'f> {
 pub fn resolve_viewed_parts_copied<'f, P: Storage, O: Storage, T: Storage>(
     parts: &ViewedParts<'f>,
     spaces: MappingSpaces<'_, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &mut dyn KeyexprOut,
 ) -> Result<Option<KeyAt<'f>>, KeyexprPastBound> {
     if parts.id == 0 {
@@ -1397,7 +1440,7 @@ pub fn resolve_wireexpr_into<'k, S: WireexprStorage, P: Storage, O: Storage>(
     spaces: MappingSpaces<'k, P, O>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
-    resolve_wireexpr_into_over(body, spaces, None::<OwnSpace<'_, O>>, out)
+    resolve_wireexpr_into_over(body, spaces, None::<&OwnSpace<'_, O>>, out)
 }
 
 /// [`resolve_wireexpr_into`] with our own space given apart from the pair
@@ -1405,7 +1448,7 @@ pub fn resolve_wireexpr_into<'k, S: WireexprStorage, P: Storage, O: Storage>(
 pub fn resolve_wireexpr_into_over<'k, S: WireexprStorage, P: Storage, O: Storage, T: Storage>(
     body: &'k WireexprOwnedVariant<S>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     let (id, suffix) = id_and_suffix(body);
@@ -1431,7 +1474,7 @@ pub fn resolve_plain_parts<'k, P: Storage, O: Storage>(
         id,
         suffix,
         spaces,
-        None::<OwnSpace<'_, O>>,
+        None::<&OwnSpace<'_, O>>,
         out,
     )
 }
@@ -1443,7 +1486,7 @@ pub fn resolve_plain_parts_over<'k, P: Storage, O: Storage, T: Storage>(
     id: crate::wire_id::ExprId,
     suffix: Option<&'k str>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     let arm = if sender_mapping {
@@ -1472,46 +1515,20 @@ fn resolve_parts<'k, P: Storage, O: Storage, T: Storage>(
     id: crate::wire_id::ExprId,
     suffix_opt: Option<&'k str>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
     home: KeyHome,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
-    let ours = OwnRows {
-        installed: spaces.own.map(|own| own.0),
-        apart: own.map(|own| own.0),
-    };
-    resolve_rows(arm, id, suffix_opt, spaces.peer_half(), ours, out, home)
+    // The pair is lent whole, as it lies, and not copied into a value of the resolver's: a copy
+    // of both spaces, built again at every caller, was most of each call's cost, and a part of the
+    // pair lent apart from it kept the whole pair rebuilt in a place of the call's own. The space
+    // given apart comes lent from where its caller holds it, for the same reason.
+    let apart = own.map(|own| &own.0);
+    resolve_rows(arm, id, suffix_opt, &spaces.0, apart, out, home)
 }
 
-/// Our own spaces as [`resolve_rows`] reads them, apart from their policies: `installed`, the one
-/// the pair holds, first, then `apart`, the session's tables apart from it.
-struct OwnRows<'a, IK, IL, IR: crate::slot_map::RowLayout, AK, AL, AR: crate::slot_map::RowLayout> {
-    installed: Option<OwnSpaceRepr<'a, IK, IL, IR>>,
-    apart: Option<OwnSpaceRepr<'a, AK, AL, AR>>,
-}
-
-impl<IK, IL, IR: crate::slot_map::RowLayout, AK, AL, AR: crate::slot_map::RowLayout>
-    OwnRows<'_, IK, IL, IR, AK, AL, AR>
-where
-    IK: KeyBacking,
-    IL: crate::bounded::KeyLength,
-    AK: KeyBacking,
-    AL: crate::bounded::KeyLength,
-{
-    /// Our own literal for `id` appended to `out`, as [`OwnMappingSpace::append_own_mapping`].
-    fn append(
-        &self,
-        id: crate::wire_id::ExprId,
-        out: &mut dyn KeyexprOut,
-    ) -> Option<Result<(), crate::bounded::CapacityFull<()>>> {
-        match self.installed {
-            Some(installed) => installed.append(id, out),
-            None => self.apart.and_then(|apart| apart.append(id, out)),
-        }
-    }
-}
-
-/// [`resolve_parts`] over the rows of our own spaces and the peer's half of the pair.
+/// [`resolve_parts`] over the pair's rows and the rows of our own space apart from it:
+/// `installed`, the one the pair holds, read first, then `apart`.
 // The one body every form of a wireexpr and every home of its key is resolved by, out of line and
 // over the rows of our own spaces and not their policies: the policies that keep one row (a lent
 // and a region table) share it.
@@ -1529,8 +1546,8 @@ fn resolve_rows<
     arm: Space,
     id: crate::wire_id::ExprId,
     suffix_opt: Option<&'k str>,
-    spaces: MappingSpaces<'k, P>,
-    own: OwnRows<'_, IK, IL, IR, AK, AL, AR>,
+    pair: &PairRows<'k, P, IK, IL, IR>,
+    apart: Option<&OwnSpaceRepr<'_, AK, AL, AR>>,
     out: &'k mut dyn KeyexprOut,
     home: KeyHome,
 ) -> Result<Option<&'k str>, KeyexprPastBound>
@@ -1548,7 +1565,10 @@ where
     // the own spaces.
     let ours = match arm {
         Space::Peer => None,
-        Space::Own | Space::Declared => own.append(id, out),
+        Space::Own | Space::Declared => match &pair.own {
+            Some(installed) => installed.append(id, out),
+            None => apart.and_then(|apart| apart.append(id, out)),
+        },
     };
     let ours = match ours {
         None => false,
@@ -1558,7 +1578,7 @@ where
     // The peer's literal, lent from its table.
     let peer = match arm {
         Space::Own => None,
-        Space::Peer | Space::Declared => spaces.peer.literal(id),
+        Space::Peer | Space::Declared => pair.half.peer.literal(id),
     };
     if ours {
         // A declared scope the peer holds under another literal is one the wire cannot settle:
@@ -1569,7 +1589,7 @@ where
     } else {
         // The peer's literal alone, or the dictionary's: lent as it is when nothing follows it
         // and the caller lets it lie where its table keeps it.
-        let Some(base) = peer.or_else(|| spaces.shared_literal(id)) else {
+        let Some(base) = peer.or_else(|| pair.half.shared_literal(id)) else {
             return Ok(None);
         };
         if suffix_opt.is_none() && home == KeyHome::Lent {
@@ -1676,8 +1696,11 @@ pub fn resolve_declared_keyexpr<S: WireexprStorage, P: Storage, O: Storage>(
     if id == 0 {
         return suffix_opt.map(str::to_string);
     }
-    let peer_base = spaces.peer.literal(id).map(str::to_string);
-    let own_base = spaces.own.and_then(|own| own.resolve_own_mapping(id));
+    let peer_base = spaces.0.half.peer.literal(id).map(str::to_string);
+    let own_base = spaces
+        .0
+        .own
+        .and_then(|own| OwnSpace::<O>(own).resolve_own_mapping(id));
     let base = match (peer_base, own_base) {
         (Some(peer), Some(own)) if peer == own => peer,
         // Both spaces claim the id under DIFFERENT literals. zenoh would take
@@ -1713,7 +1736,7 @@ pub fn resolve_declared_keyexpr_into<'k, S: WireexprStorage, P: Storage, O: Stor
     spaces: MappingSpaces<'k, P, O>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
-    resolve_declared_keyexpr_into_over(body, spaces, None::<OwnSpace<'_, O>>, out)
+    resolve_declared_keyexpr_into_over(body, spaces, None::<&OwnSpace<'_, O>>, out)
 }
 
 /// [`resolve_declared_keyexpr_into`] with our own space given apart from the pair
@@ -1727,7 +1750,7 @@ pub fn resolve_declared_keyexpr_into_over<
 >(
     body: &'k WireexprOwnedVariant<S>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     let (id, suffix_opt) = id_and_suffix(body);
@@ -1750,7 +1773,7 @@ pub fn resolve_declared_keyexpr_view<'k, 'f: 'k, D: WireexprLentStorage, P: Stor
     spaces: MappingSpaces<'k, P, O>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
-    resolve_declared_keyexpr_view_over(body, spaces, None::<OwnSpace<'_, O>>, out)
+    resolve_declared_keyexpr_view_over(body, spaces, None::<&OwnSpace<'_, O>>, out)
 }
 
 /// [`resolve_declared_keyexpr_view`] with our own space given apart from the pair
@@ -1765,7 +1788,7 @@ pub fn resolve_declared_keyexpr_view_over<
 >(
     body: &WireexprVariantIn<Lent<'f, D>>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     let (id, suffix_opt) = id_and_suffix_view(body);
@@ -1786,7 +1809,7 @@ pub fn resolve_declared_keyexpr_view_over<
 pub fn resolve_declared_keyexpr_viewed_over<'k, 'f: 'k, P: Storage, O: Storage, T: Storage>(
     body: &wz_codecs::wireexpr::WireexprViewVariant<'f>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     use wz_codecs::wireexpr::WireexprViewVariant as V;
@@ -1942,7 +1965,7 @@ mod bounded_space_tests {
         spaces: MappingSpaces<'k, Static>,
         out: &'k mut KeyexprBuf,
     ) -> Result<Option<(&'k str, bool)>, KeyexprPastBound> {
-        resolve_viewed_parts_held_over(&parts, spaces, None::<OwnSpace<'_, Static>>, out)
+        resolve_viewed_parts_held_over(&parts, spaces, None::<&OwnSpace<'_, Static>>, out)
             .map(|found| found.map(|(text, held)| (text, held.is_some())))
     }
 
@@ -2247,7 +2270,7 @@ mod bounded_space_tests {
                 resolve_viewed_parts_copied(
                     &nothing,
                     spaces,
-                    None::<OwnSpace<'_, Static>>,
+                    None::<&OwnSpace<'_, Static>>,
                     &mut out
                 ),
                 Ok(None)
@@ -2319,7 +2342,12 @@ mod bounded_space_tests {
                 senders: true,
             };
             assert_eq!(
-                resolve_viewed_parts_copied(&parts, spaces, None::<OwnSpace<'_, Static>>, &mut out),
+                resolve_viewed_parts_copied(
+                    &parts,
+                    spaces,
+                    None::<&OwnSpace<'_, Static>>,
+                    &mut out
+                ),
                 Err(KeyexprPastBound)
             );
         }
