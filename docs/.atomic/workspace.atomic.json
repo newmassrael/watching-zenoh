@@ -13960,6 +13960,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5506": {
+      "decision_summary": "Copy a received ring's two runs as two blocks, not byte by byte.",
+      "changes_bullets": [
+        "refactor(session-core): Copy a received ring's two runs as two blocks."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api 0/0/0; the lane agent ran the two named tests (2/2) and clippy app-link rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the receive plans follow on rxplan-1212 after their pico comparison."
+      ]
     }
   },
   "inventory_entries": {
