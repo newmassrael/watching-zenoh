@@ -235,8 +235,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_get_class(
  * above), that of zext_object_pool_reserve to the heap, and the program's
  * (zext_object_pool_place) is the program's again; the next object reserves
  * the build's pools again. Z_OK, also when none are reserved; Z_EINVAL while
- * an object is held in them or a session is open, which keeps them.
- * Requires: the object-pool capability. */
+ * an object is held in them or a session is open, or while a sink is set on
+ * the library's log, which their block's head holds (log-sink), or a thread
+ * writes a record into it, which keeps them. Requires: the object-pool
+ * capability. */
 ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
 #endif /* ZEXT_FEATURE_OBJECT_POOL */
 

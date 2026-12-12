@@ -1202,6 +1202,9 @@ struct Context {
     /// Where the block came from, and so what letting it go does with it.
     origin: Origin,
     pools: Pools,
+    /// The library's own log, which a sink the program sets is handed (`log-sink`).
+    #[cfg(feature = "log-sink")]
+    log: crate::log_sink::Log,
 }
 
 impl Context {
@@ -1218,6 +1221,13 @@ impl Context {
         unsafe { context.as_ptr().drop_in_place() };
         // SAFETY: the caller's: the block the context headed, which nothing uses after.
         unsafe { origin.free(context.cast()) }
+    }
+
+    /// The log of the context at `context`.
+    #[cfg(feature = "log-sink")]
+    fn log(context: NonNull<Self>) -> NonNull<crate::log_sink::Log> {
+        // SAFETY: a field of the context, so inside it and not null.
+        unsafe { NonNull::new_unchecked(core::ptr::addr_of_mut!((*context.as_ptr()).log)) }
     }
 }
 
@@ -1244,6 +1254,9 @@ struct Reserved {
     /// The memory a test's region is reserved from.
     #[cfg(test)]
     memory: RegionMemory,
+    /// What reaches a test's context's log, its own rather than the process's.
+    #[cfg(all(test, feature = "log-sink"))]
+    attached: &'static crate::log_sink::Attached,
 }
 
 impl Reserved {
@@ -1255,6 +1268,8 @@ impl Reserved {
         instruments: &wz_node_time::instruments::PROCESS,
         #[cfg(test)]
         memory: build_memory,
+        #[cfg(all(test, feature = "log-sink"))]
+        attached: &crate::log_sink::ATTACHED,
     };
 
     /// None reserved, its region to open instruments of its own rather than the process's: a
@@ -1272,7 +1287,51 @@ impl Reserved {
             #[cfg(any(feature = "event-ring", feature = "clock-source"))]
             instruments: alloc::boxed::Box::leak(alloc::boxed::Box::new(Instruments::new())),
             memory,
+            #[cfg(feature = "log-sink")]
+            attached: alloc::boxed::Box::leak(alloc::boxed::Box::new(
+                crate::log_sink::Attached::new(),
+            )),
         }
+    }
+
+    /// What reaches the log of the context held: the process's, or a test's own.
+    #[cfg(feature = "log-sink")]
+    fn attached(&self) -> &'static crate::log_sink::Attached {
+        #[cfg(test)]
+        {
+            self.attached
+        }
+        #[cfg(not(test))]
+        {
+            &crate::log_sink::ATTACHED
+        }
+    }
+
+    /// Make the log of the context the one the threads that write and deliver records reach
+    /// (`crate::log_sink::Attached`), the context reserved here when none is ([`Self::region`]):
+    /// `false` when none could be, and the next asking asks again.
+    #[cfg(feature = "log-sink")]
+    fn attach_log(&mut self) -> bool {
+        if self.region().is_none() {
+            return false;
+        }
+        let Some(context) = self.context else {
+            return false;
+        };
+        self.attached().publish(Context::log(context));
+        true
+    }
+
+    /// Stop the threads reaching the log of the context held, as its context is about to be let
+    /// go of (`crate::log_sink::Attached::detach`): `Some` with whether it was reached, `None`
+    /// while a sink is set on it or a thread holds or reaches it, which keeps the context.
+    #[cfg(all(feature = "log-sink", feature = "object-pool"))]
+    fn detach_log(&self) -> Option<bool> {
+        let Some(context) = self.context else {
+            return Some(false);
+        };
+        // SAFETY: the context held is laid, and the caller holds the lock it is held behind.
+        unsafe { self.attached().detach(Context::log(context)) }
     }
 
     /// The instruments a region opens over its tail: the process's, or a test's own.
@@ -1358,14 +1417,19 @@ impl Reserved {
         };
         let context = block.cast::<Context>();
         let zeroed = origin.zeroed();
+        let at = context.as_ptr();
         // SAFETY: the caller's: the block's head is writable, aligned for a context (`HEAD`'s
-        // assertion), and no one else's.
+        // assertion), and no one else's. Laid field by field, as the log is too large to be made
+        // aside and copied in.
         unsafe {
-            context.as_ptr().write(Context {
-                origin,
-                pools: Pools::unlaid(),
-            })
-        };
+            core::ptr::addr_of_mut!((*at).origin).write(origin);
+            core::ptr::addr_of_mut!((*at).pools).write(Pools::unlaid());
+        }
+        #[cfg(feature = "log-sink")]
+        {
+            // SAFETY: the caller's: the log's bytes lie in the head, zero where `origin` says so.
+            unsafe { crate::log_sink::Log::lay(Context::log(context), zeroed) };
+        }
         // SAFETY: the caller's: the pools' bytes follow the head inside the block.
         let base = unsafe { block.add(HEAD) };
         // SAFETY: laid just now, and reached by nothing else.
@@ -1468,6 +1532,14 @@ impl Holder for Lock<Reserved> {
 #[inline(always)]
 fn take_in(reserved: &impl Holder, kind: Kind, size: usize) -> Option<NonNull<u8>> {
     reserved.hold(|reserved| reserved.region()?.take(kind, size))
+}
+
+/// Make the log of the library's context the one the threads that write and deliver records
+/// reach, the context reserved here when none is: `false` when none could be. What a sink's
+/// setting asks (`crate::log_sink`).
+#[cfg(feature = "log-sink")]
+pub(crate) fn attach_log() -> bool {
+    RESERVED.with(Reserved::attach_log)
 }
 
 /// Admit an open whose config states `held`: the region, reserved here when none is, holds at
@@ -2169,15 +2241,32 @@ pub(crate) fn kind_report(number: usize) -> Result<ClassReport, KindNotReported>
 }
 
 /// Give the pools up, and the count of sessions they were reserved with, unless they hold an object
-/// or a session is open: `false` then, and both are kept. A session holds a row of its engine's
+/// or a session is open, or a sink is set on the library's log or a thread reaches it
+/// (`log-sink`): `false` then, and all are kept. A session holds a row of its engine's
 /// table and no slot of the pools, so its row is asked (`wz_capi_coop::RowClaim::let_go_of_count`).
 #[cfg(feature = "object-pool")]
 pub(crate) fn release() -> bool {
-    let (released, kept) = RESERVED.with(|reserved| {
+    release_in(&RESERVED, wz_capi_coop::RowClaim::let_go_of_count)
+}
+
+/// [`release`] of the context `reserved` holds, the count of sessions let go of by `rows`, which
+/// answers whether it was: the process's, or a test's own.
+#[cfg(feature = "object-pool")]
+fn release_in(reserved: &impl Holder, rows: impl FnOnce() -> bool) -> bool {
+    let (released, kept) = reserved.hold(|reserved| {
         let holds = reserved.pools().is_some_and(|pools| pools.held() > 0);
-        let holds =
-            holds || (reserved.context.is_some() && !wz_capi_coop::RowClaim::let_go_of_count());
+        // The log is detached before the rows are asked, as a thread may reach it until then, and
+        // reached again when the rows keep the context.
+        #[cfg(feature = "log-sink")]
+        let detached = if holds { None } else { reserved.detach_log() };
+        #[cfg(feature = "log-sink")]
+        let holds = holds || detached.is_none();
+        let holds = holds || (reserved.context.is_some() && !rows());
         if holds {
+            #[cfg(feature = "log-sink")]
+            if let (Some(true), Some(context)) = (detached, reserved.context) {
+                reserved.attached().publish(Context::log(context));
+            }
             (None, true)
         } else {
             // Under the lock: an object that reserves the next region after it finds the
@@ -3361,6 +3450,61 @@ mod tests {
         drop(memory);
     }
 
+    /// A sink's log is laid in the head of the context it reserves when no object has, and is the
+    /// one the threads reach; asked again, the context and its log are found where they are.
+    /// Turned red by a log laid outside the context's head, or a second context reserved for it.
+    #[cfg(feature = "log-sink")]
+    #[test]
+    fn a_sinks_log_lies_in_the_head_of_the_context_it_reserves() {
+        let mut reserved = Reserved::apart();
+        let attached = reserved.attached();
+        assert!(attached.reached().is_none(), "no log before a sink");
+        assert!(reserved.attach_log(), "the test's heap has the memory");
+        let context = reserved.context.expect("reserved for the log");
+        let log = attached.reached().expect("reached");
+        assert_eq!(log, Context::log(context));
+        let (start, at) = (context.as_ptr() as usize, log.as_ptr() as usize);
+        assert!(
+            start <= at && at + size_of::<crate::log_sink::Log>() <= start + HEAD,
+            "in the head"
+        );
+        assert!(reserved.attach_log());
+        assert_eq!(reserved.context, Some(context), "the context found again");
+        assert_eq!(attached.reached(), Some(log));
+    }
+
+    /// A release keeps a context whose log a sink is set on or a thread reaches, its log reached as
+    /// before; one the sessions keep has its log reached again after it was detached; with none of
+    /// them the context is let go of and its log reached no more. Turned red by a release that lets
+    /// a context go under a sink or a writer, or one that leaves the log unreached when the
+    /// sessions keep the context.
+    #[cfg(all(feature = "log-sink", feature = "object-pool"))]
+    #[test]
+    fn a_release_keeps_a_context_whose_log_is_set_or_reached() {
+        use core::cell::RefCell;
+
+        let holder = RefCell::new(Reserved::apart());
+        let attached = holder.borrow().attached();
+        assert!(holder.hold(Reserved::attach_log));
+        let log = attached.reached().expect("reached");
+        // SAFETY: the log of the context the holder holds, laid until the release below.
+        let laid = unsafe { log.as_ref() };
+        laid.set_test_sink(true);
+        assert!(!release_in(&holder, || true), "a sink is set");
+        assert!(holder.borrow().context.is_some());
+        assert_eq!(attached.reached(), Some(log));
+        laid.set_test_sink(false);
+        let pin = attached.pin();
+        assert!(!release_in(&holder, || true), "a thread reaches the log");
+        assert_eq!(attached.reached(), Some(log));
+        drop(pin);
+        assert!(!release_in(&holder, || false), "the sessions keep it");
+        assert_eq!(attached.reached(), Some(log), "reached again");
+        assert!(release_in(&holder, || true));
+        assert!(holder.borrow().context.is_none());
+        assert!(attached.reached().is_none(), "reached no more");
+    }
+
     /// A test's own holder of a reservation, which says whether it is held (`try_borrow_mut`).
     impl Holder for core::cell::RefCell<Reserved> {
         fn hold<R>(&self, f: impl FnOnce(&mut Reserved) -> R) -> R {
@@ -3850,11 +3994,8 @@ mod tests {
         let (at, _) = Tail::taken().placed(pools).expect("a tail");
         assert!(at >= pools, "the tail lies after the pools");
 
-        let mut second = Reserved {
-            context: None,
-            instruments,
-            memory: build_memory,
-        };
+        let mut second = Reserved::apart();
+        second.instruments = instruments;
         assert!(second.region().is_some());
         assert!(
             second.pools().is_some_and(|p| p.instruments.is_none()),
