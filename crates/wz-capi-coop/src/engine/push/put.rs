@@ -1133,6 +1133,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     wz_capi_port::StatementNotHonoured::TargetNodes.into()
                 ));
             }
+            // Nor does it widen a publish to one node beyond its routes: a group sent a copy
+            // beside the router's would hand the node the publish twice.
+            #[cfg(all(feature = "publish-fallback", feature = "router"))]
+            if opts.node_fallback() != wz_session_core::peer_target::NodeFallback::Nothing
+                && self.router().is_some()
+            {
+                return FilteredPut::Sent(Err(
+                    wz_capi_port::StatementNotHonoured::TargetPeer.into()
+                ));
+            }
         }
         // A bare put whose plan a take found standing is sent as that take prepared it, under
         // each face's own place alone (`Self::put_prepared`), asked for before the put's way: one

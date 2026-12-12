@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What a publish states beyond its key and payload: the set of links it goes to, a retry, the
-//! all-or-none form and a target, and which of them this engine refuses by name.
+//! all-or-none form, a target with its fallback and a report of its sends, and which of them this
+//! engine refuses by name.
 
 use super::*;
 use wz_capi_port::StatementNotHonoured;
@@ -40,7 +41,9 @@ pub(in crate::engine) fn of_publish(opts: &PublishOptions<'_>) -> LinkRestrictio
 /// `multi-route-atomic-tx` is off or that joins a group), each asked only of a publish that
 /// states it, a target node in a build without `publish-target`, and a set of nodes in a build
 /// without `publish-targets`, whose options can hold one where another crate of the graph builds
-/// the session core's `publish-targets`. The first statement refused, in
+/// the session core's `publish-targets`; then a target's fallback to its groups in a build without
+/// `publish-fallback` and a report of the sends link by link, each where another crate of the
+/// graph builds the session core's feature of that name. The first statement refused, in
 /// the order [`StatementNotHonoured::of_publish`] names them. A build that reads none of the
 /// statements refuses every statement by that order.
 pub(in crate::engine) fn refused_of_publish(
@@ -78,7 +81,7 @@ pub(in crate::engine) fn refused_of_publish(
         }
         #[cfg(not(feature = "publish-targets"))]
         StatementNotHonoured::of_nodes(opts)?;
-        Ok(())
+        refused_of_fallback_or_report(opts)
     }
     #[cfg(not(any(
         feature = "link-sets",
@@ -90,6 +93,29 @@ pub(in crate::engine) fn refused_of_publish(
         let _ = (refuses_links, refuses_retry, refuses_atomic);
         StatementNotHonoured::of_publish(opts)
     }
+}
+
+/// What this engine refuses of a publish's fallback to its node's groups and of its report of its
+/// sends: the fallback in a build without `publish-fallback`, which sends a write to one node on
+/// its face alone, refused as the address it widens, as a query's is in a build that joins no
+/// group; the report in every build, as no fan-out of a write notes a face or a group. A build
+/// that reads no statement refuses both with the target they state ([`refused_of_publish`]).
+#[cfg(any(
+    feature = "link-sets",
+    feature = "admission-retry",
+    feature = "publish-target",
+    feature = "atomic-tx"
+))]
+fn refused_of_fallback_or_report(opts: &PublishOptions<'_>) -> Result<(), StatementNotHonoured> {
+    if cfg!(not(feature = "publish-fallback"))
+        && opts.node_fallback() != wz_session_core::peer_target::NodeFallback::Nothing
+    {
+        return Err(StatementNotHonoured::TargetPeer);
+    }
+    if opts.states_link_report() {
+        return Err(StatementNotHonoured::LinkReport);
+    }
+    Ok(())
 }
 
 #[cfg(all(test, feature = "link-sets"))]
@@ -235,6 +261,68 @@ mod target_tests {
             refused_of_publish(&PublishOptions::put(), || true, || true, || true),
             Ok(()),
             "CONTROL"
+        );
+    }
+}
+
+/// A publish addressed to one node that falls back to its groups, in every test build: the test
+/// build states the fallback (`wz-session-core`'s `publish-fallback`), and a build that sends none
+/// refuses it.
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+    use wz_session_core::peer_target::NodeFallback;
+
+    /// A fallback is sent where the build carries one (`publish-fallback`) and refused by the
+    /// target it widens where it does not; a fallback with no node is no statement. Turned red by
+    /// a build without `publish-fallback` that lets a fallback through to be sent to the node's
+    /// face alone, or by one with it that refuses it.
+    #[test]
+    fn a_targets_fallback_is_refused_only_where_the_build_sends_none() {
+        let node = wz_session_core::session_zid::SessionZid::new(&[0xc7]).expect("a zid");
+        let fallback = PublishOptions::put()
+            .with_target_peer(node)
+            .with_node_fallback(NodeFallback::Groups);
+        let answer = refused_of_publish(&fallback, || false, || false, || false);
+        if cfg!(feature = "publish-fallback") {
+            assert_eq!(answer, Ok(()));
+        } else {
+            assert_eq!(answer, Err(StatementNotHonoured::TargetPeer));
+        }
+        let unnamed = PublishOptions::put().with_node_fallback(NodeFallback::Groups);
+        assert_eq!(
+            refused_of_publish(&unnamed, || false, || false, || false),
+            Ok(()),
+            "CONTROL: no node, no fallback read"
+        );
+    }
+
+    /// A report of a publish's sends link by link is refused by its name, as no fan-out of a write
+    /// notes a face or a group. Turned red by a report let through to be left empty.
+    #[cfg(feature = "link-report")]
+    #[test]
+    fn a_publishs_report_of_its_sends_is_refused_by_its_name() {
+        use wz_session_core::link_report::{LinkOutcome, LinkReport};
+        use wz_session_core::link_restriction::LinkSlot;
+        use wz_session_core::session_zid::SessionZid;
+
+        #[derive(Debug)]
+        struct Nothing;
+        impl LinkReport for Nothing {
+            fn note(
+                &self,
+                _: Option<LinkSlot>,
+                _: Option<&SessionZid>,
+                _: LinkOutcome,
+            ) -> Option<usize> {
+                None
+            }
+            fn settle(&self, _: usize, _: LinkOutcome) {}
+        }
+        let stated = PublishOptions::put().with_link_report(&Nothing);
+        assert_eq!(
+            refused_of_publish(&stated, || false, || false, || false),
+            Err(StatementNotHonoured::LinkReport)
         );
     }
 }

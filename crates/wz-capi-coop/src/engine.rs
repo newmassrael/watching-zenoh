@@ -11233,10 +11233,49 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         C: Clone,
     {
         let faces = &self.faces;
-        reach.groups(self.engine.groups.joins().map(|group| {
+        let reached = reach.groups(self.engine.groups.joins().map(|group| {
             let row = faces.get(group.at()).map(|place| &*place.row);
             (group.at(), group.declarations(), row)
-        }))
+        }));
+        #[cfg(not(feature = "publish-fallback"))]
+        {
+            reached
+        }
+        // A write to one node that falls back to its groups goes to a face that reaches the node,
+        // read under this take as the faces the write is sent to are (`FaceWires::up_wires_on`),
+        // else to the one group of those it may use that holds the node at the lowest place, so the
+        // node takes it once (`wz_session_core::peer_target::fallback_leg`).
+        #[cfg(feature = "publish-fallback")]
+        {
+            use wz_session_core::peer_target::{fallback_leg, FallbackLeg};
+            let Some(node) = reach.write_fallback_node() else {
+                return reached;
+            };
+            // A face up whose peer declared nothing the write's filter counts still reaches the
+            // node, which then wants no copy: no group is sent one on its behalf.
+            let face_up = self.faces.placed().any(|(_, place)| {
+                reach.uses_link(place.row)
+                    && reach.reaches_peer(|| {
+                        place
+                            .face
+                            .facts(place.row)
+                            .and_then(|facts| facts.peer.as_ref())
+                    })
+                    && place.face.up_wire(place.row).is_some()
+            });
+            let holders = self
+                .engine
+                .groups
+                .joins()
+                .filter(|group| reached.is_none_or(|reached| reached.contains(group.at())))
+                .filter(|group| group.holds_member(&node))
+                .map(|group| group.at());
+            let mut only = filter_scope::GroupPlaces::none(0);
+            if let FallbackLeg::Group(at) = fallback_leg(face_up, holders) {
+                only.insert(at);
+            }
+            Some(only)
+        }
     }
 
     #[cfg(feature = "queryable")]

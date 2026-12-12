@@ -2034,8 +2034,9 @@ impl<
     }
 
     /// Whether a member of the group now is the node `node` names, by the id its JOIN gave: a get
-    /// addressed to that node that no link reaches is asked of such a group alone.
-    #[cfg(feature = "query")]
+    /// addressed to that node that no link reaches is asked of such a group alone, and a write so
+    /// addressed is sent on one such group.
+    #[cfg(any(feature = "query", feature = "publish-fallback"))]
     pub(super) fn holds_member(&self, node: &wz_session_core::session_zid::SessionZid) -> bool {
         !self.has_ended()
             && self.table().is_some_and(|table| {
@@ -2372,7 +2373,7 @@ impl<
 
     /// The group's member table, which this face holds and the group's session is stepped over by
     /// the read; `None` before a session built it.
-    #[cfg(feature = "query")]
+    #[cfg(any(feature = "query", feature = "publish-fallback"))]
     fn table(&self) -> Option<&MemberTable> {
         // SAFETY: a face of the group is read under the session's lock. The read that steps the
         // group's session holds that lock whenever it changes the table's rows, and one that hands

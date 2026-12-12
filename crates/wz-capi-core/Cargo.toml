@@ -1085,6 +1085,12 @@ tokio = { version = "1", features = ["test-util"] }
 # Decision D4 — the InitAck a far end answers a scouted open with, from the one source of
 # synthetic session frames.
 wz-session-wire-fixtures = { path = "../wz-session-wire-fixtures" }
+# A publish's fallback of its node to its groups and its report of its sends, which the tests state
+# so that the fan-out's refusal of both is read; the library takes the session core without them.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = [
+    "publish-fallback",
+    "link-report",
+] }
 
 [lints]
 workspace = true

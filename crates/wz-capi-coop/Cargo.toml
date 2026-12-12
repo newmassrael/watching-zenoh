@@ -622,6 +622,15 @@ atomic-tx = ["wz-session-core/publish-statements", "wz-runtime-coop/room-promise
 # nothing. Without it the engine refuses such a publish by name, and its reach of a put keeps no
 # byte of a target, as the zenoh-pico preset builds it.
 publish-target = ["wz-session-core/publish-statements"]
+# `publish-fallback`: a publish addressed to one node that falls back to its groups (its options'
+# `node_fallback`, `wz-session-core`'s `publish-fallback`) is sent, where no face it may use is up
+# to the node under the take that decides it, on the one group of those it may use whose member
+# table holds the node at the lowest place, which every member of that group takes; where such a
+# face is up, on that face alone, its room or none, so the node never takes the publish twice and
+# never one ahead of an earlier one still queued on its face (`peer_target::fallback_leg`).
+# Without it the engine refuses such a publish by name, as it does in the router role, whose
+# router sends the session's publishes to their nodes by its own routes. Off by default.
+publish-fallback = ["publish-target", "group", "wz-session-core/publish-fallback"]
 # `publish-targets`: a publish addressed to a set of nodes, all of them or none (its options'
 # `target_nodes`, `wz-capi-port`'s `publish-targets`, which turns on the session core's), judged once under the take that decides
 # it: sent to the face of each node it names and to no other face, to no group, and to the
@@ -1603,16 +1612,18 @@ wz-ext-pubsub = { path = "../wz-ext-pubsub", features = ["engine-host", "group-m
 # faces share (`peer-row-pools`), in every test build. The tests select every value of a policy
 # and of a limit, which `policy-selection` and `limit-selection` keep in its domain for the test
 # build alone (the latter in the C library's form), and state each statement of a publish the
-# engine refuses or honours (`publish-statements`, `tests::link_sets`), which a library without
-# them never sees. They read the paths a link's units were read by (`rx-path-counts`), which no
-# library counts. They set the count of moves the delivery plans are read under (`test-doors`), to
-# reach its turn without that many moves.
+# engine refuses or honours (`publish-statements`, `tests::link_sets`), a target's fallback to its
+# groups among them (`publish-fallback`), which a library without them never sees. They read the
+# paths a link's units were read by (`rx-path-counts`), which no library counts. They set the count
+# of moves the delivery plans are read under (`test-doors`), to reach its turn without that many
+# moves.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "limit-selection",
     "test-doors",
     "policy-selection",
     "rx-path-counts",
     "publish-statements",
+    "publish-fallback",
     "pubsub-source-info",
     "peer-row-pools",
     "session-unicast-accept",
