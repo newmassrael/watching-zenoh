@@ -5455,6 +5455,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5546": {
+      "decision_summary": "Read the netlink interface walk into min(page, 8 KiB) as the kernel sizes a dump, with one walk body over a lent buffer.",
+      "changes_bullets": [
+        "refactor(runtime-posix): Read the interface walk into a page, not 8 KiB."
+      ],
+      "verification_bullets": [
+        "runtime-posix interface-list-no-heap netlink tests 3 (each with its red line); clippy; static gates 14; agent size-verdict vs 91c401862f nostd -8 (rodata placement), pdef 0, api 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "frame of each_interface to be read on the pico-peer-all image"
+      ]
     }
   },
   "inventory_entries": {
