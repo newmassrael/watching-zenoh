@@ -61,35 +61,34 @@ stack: one type, so one write body.
 The MCU form keeps the same lane with one face (`WORDS` of its face count), in the same fixed
 row table of the session's region.
 
-### 2.2 One writer point: the epoch
+### 2.2 What a lane is checked against: counts under the lock, a version without it
 
-Every table a lane reads is held in a `Watched<T>`:
+Built (`crates/wz-session-core/src/lane_epoch.rs`), the check is the reader's, in two forms by
+where the reader stands:
 
-| table | written today by | layer |
+| reader | checks | against |
 |---|---|---|
-| the faces and their places (a face up, down, joined, let go; a link given to a place) | the face lifecycle, under the session's lock | L2 |
-| each face's conduits and their send state (drop flag, deferrals, batching) | the link's session and its policy | L2 |
-| the write filters, their ways and verdicts, the routing facts (which faces a key goes to) | the declaration and matching rounds (`publish_verdicts_at`) | L3 |
-| the declarations a face is owed | the replay and the declaration rounds | L3 |
-| the session's own subscribers | the entity tables | L3 |
-| the lines of waiters for room (`LinkRooms`) | a send that stands in or leaves a line | L0 |
+| a take, under the session's lock (`decide_put`'s plan) | the sum of three counts read now | the faces' links (`LinkSupervisor::generation`), their peers' declarations (`MatchingRead::written`), the session's own subscribers (`LocalSubscribers::epoch`) |
+| a bare put with nothing held (`Session::put_prepared`) | one version (`LaneEpoch`) | the version the take that kept the put read |
 
-`Watched<T>` gives shared reads and no `DerefMut`: the only way to a `&mut T` is
-`Watched::write(&mut self, &LaneEpoch) -> WriteGuard<T>`, which makes the epoch odd on entry and
-even again, moved by two, when the guard drops. Nothing outside that function can write a watched
-table, so a new writer cannot forget to make the lanes stale: the type refuses it. The epoch is one
-`AtomicU64` in the session region.
+Each count is a `RisingCount`: made at zero, moved only by `wrote`, which adds one and never
+wraps, so an equal sum of the three is three equal counts and no write of one hides behind another.
+The take reads the sum at its start, under the lock, so a write made earlier in the same hold leaves
+the plan.
 
-A put reads the epoch with acquire under the hold its write takes (the send lock, or the face's
-place) and writes through its lane only where it is even and equal to the lane's. A table whose
-change touches what the write touches (a face's place, a conduit) is written under that same hold,
-so no such change falls between the check and the write. A change of what the session declares
-(a filter, a subscriber) is ordered before or after the put, as it is in zenoh-pico.
+The version lies apart from the state, where a put reads it while another thread holds the state
+mutably. A hold that moved anything a prepared put stands on (the three counts, the declarations'
+epoch, the filters left unasked, the router speaking: `VerdictInputs`) moves it once as it lets
+go, with release, before the lock is let go of (`publish_verdicts_at`); a put loads it with
+acquire after the slot it reads. A put kept at a version stands until a let-go after it moves it,
+so a put that finds its version is ordered before every hold that moved what it stands on: the
+linearization point of the lane is the release of the hold that built it. The lock is not
+reentrant and no callback runs under it, so no put reads the version on a thread that holds the
+session (a debug assertion says so).
 
-This replaces the six inputs compared at each let-go of the session's lock today
-(`VerdictInputs`: the links' generation, the matching written, the subscribers' epoch, the
-declarations' epoch, the filters left unasked, the router speaking) and `forget_all`: they become
-watched tables, and their one word is the epoch.
+This replaces the forgetting of every prepared put at each let-go (`forget_all`) and the plans'
+own copy of the inputs (`plans_at`).
+
 
 ### 2.3 One write body
 
@@ -128,7 +127,7 @@ Read against `docs/c-abi-architecture.md` section 5 item 6:
 | part | owner | crate today | there |
 |---|---|---|---|
 | the lane (which faces, the head, the key, local subscribers) | L3 | `wz-session-core` `filter_verdicts` | "which faces a publish goes to" |
-| `Watched<T>` and the epoch | L3, written by L0, L2 and L3 through the one type | `wz-session-core` | the routing facts are L3's |
+| the counts and the version (`lane_epoch`) | L3, counted by L2 and L3 where each table is written | `wz-session-core` | the routing facts are L3's |
 | the dispatch plan and `write_lane`'s frame | L2 | `wz-session-core` `transport_tx`, `send_place` | "a face's send state" |
 | deciding a stale lane (the session's take) | L3 | `wz-capi-coop` engine, moving with phase 4 | 6c: L3's routing names the faces |
 | the place's hold, the waiter lines | L0 | `wz-capi-coop` engine (`LinkRooms`) | "the waits of `LinkRooms`" |
@@ -136,9 +135,14 @@ Read against `docs/c-abi-architecture.md` section 5 item 6:
 
 ## 4. Tests
 
-- **The table.** One test walks every watched table (the list the `Watched` fields are declared
-  by), writes each through its writer and asserts a lane built before the write is stale after
-  it and a put through it takes the decision again. A table added to the list is in the test.
+- **The table.** One test makes each kind of write a prepared put stands on through the engine
+  and asserts the put kept before it is not sent as prepared after the hold that wrote lets go
+  (`every_write_of_a_table_a_prepared_put_reads_makes_it_stale`).
+- **The two schedules.** A write and a plan's read inside one hold
+  (`a_write_and_a_put_inside_one_hold_read_the_write`), and a put after another thread's hold
+  that wrote (`a_put_after_another_threads_hold_that_wrote_takes_the_session`).
+- **The interpreter.** The version read by a thread that holds nothing while another holds the
+  state whose counts move it, under Miri (`scripts/lib/verify_plan.py`, the unit `lane-word`).
 - **The kinds of write.** On that, one test a kind: a face up, down and let go; a link given to a
   place; a filter's way and verdict; a declaration owed; a subscriber of the session; a waiter
   standing in and leaving a line; a conduit's drop flag.
@@ -150,8 +154,8 @@ Read against `docs/c-abi-architecture.md` section 5 item 6:
 Each lands alone, with its images at or under base, and is measured on pc5: put, receive and
 multicast put, so no other cell moves.
 
-1. **1a.** `Watched<T>` and the epoch around the tables of 2.2; `VerdictInputs` and
-   `forget_all` read the epoch. No put changes. The table test.
+1. **1a.** The counts and the version of 2.2; `VerdictInputs` moves the version, and
+   `forget_all` leaves. No put changes. The table test.
 2. **1b.** The lane in the row: `PreparedPuts` keeps the epoch and the faces' places; a put checks
    the epoch and calls `write_lane`, which is the walk's write today (`legs_after_take`'s send)
    with its checks moved to the building of the lane.
@@ -166,7 +170,10 @@ and encoding from 1,270 toward 800 (2), the link from 288 toward 190 (3): a put 
 ## 6. Rejected
 
 - **A list of reasons a lane goes stale**, each called where its write is: a new writer forgets
-  it, and nothing refuses that. The type does.
+  it, and nothing refuses that. The let-go compares what a lane stands on instead.
+- **A word every write moves as it writes** (a generation over the writes under way, told to each
+  table): a cost at every write of every table, paid in each image for a check only the reader
+  needs; the reader compares counts under the lock and one version without it.
 - **A lane laid beside the walk**, a fast body and the general one: two write bodies, and an image
   that grows by the second; refused in S3-5 too.
 - **Diets of the checks one at a time**: each put would still decide again; the gap is the
