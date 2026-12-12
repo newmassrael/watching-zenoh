@@ -8246,10 +8246,12 @@
 "zenoh:*:bd4b4d4f admission-retry" = ""
 "zenoh:*:bd4b4d4f atomic-publish" = ""
 "zenoh:*:bd4b4d4f declaration-watch" = ""
+"zenoh:*:bd4b4d4f internal" = ""
 "zenoh:*:bd4b4d4f link-restriction" = ""
 "zenoh:*:bd4b4d4f open-policies" = ""
 "zenoh:*:bd4b4d4f storage-placement" = ""
 "zenoh:*:bd4b4d4f targeted-query" = ""
+"zenoh:*:bd4b4d4f unstable" = ""
 
 # The configuration's tests on the cooperative engine, in the build of the session's tests on it
 # (`api::session::tests:::393d45d5`): the four the engine compiles (`wz_engine`) resolve the
