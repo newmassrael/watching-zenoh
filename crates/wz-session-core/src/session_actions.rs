@@ -7018,6 +7018,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // R2780 — the region the peer announced on this InitSyn, admitted
             // (and validated) before the InitAck is minted.
             region: RegionAcceptState::new(self.fact_peer_region(|s| s.clone()).as_ref()),
+            // Whether this InitSyn announced the build's key table, admitted
+            // before the InitAck is minted, as the region is.
+            #[cfg(feature = "static-key-ids")]
+            key_table: crate::accept_state::KeyTableAcceptState(self.key_table_agreed()),
         }
     }
 
@@ -7071,6 +7075,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // node's offer, and before a peer is heard there is none. So the
             // InitAck return-to-offer releases it.
             region: RegionAcceptState::default(),
+            // None: the table is agreed off the PEER's announcement, and before
+            // a peer is heard none is, so the InitAck return-to-offer releases it.
+            #[cfg(feature = "static-key-ids")]
+            key_table: crate::accept_state::KeyTableAcceptState(false),
         }
     }
 
@@ -7141,6 +7149,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // R2779 — the auth challenges, into the methods that issued them.
         #[cfg(feature = "session-extauth")]
         R::with_mutex_mut(&self.auth, |d| d.restore_accept_state(n.auth));
+        // The key table's agreement, which a put reads without the facts' hold.
+        #[cfg(feature = "static-key-ids")]
+        self.key_table_agreed
+            .store(n.key_table.0, core::sync::atomic::Ordering::Release);
     }
 
     /// R2774 — return EVERY negotiated slot to this node's offer: the state a
@@ -18312,10 +18324,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // The next peer has been asked for nothing: the answers owed by the last are not
             // owed to it, and the replay asks again, noting each interest as it does.
             R::with_own_lock(&self.declaration_sync, |sync| sync.clear());
-            // The next peer has announced no key table yet.
-            #[cfg(feature = "static-key-ids")]
-            self.key_table_agreed
-                .store(false, core::sync::atomic::Ordering::Release);
             // What the closed transport's handshake learned of its peer, cleared under one
             // hold of the facts.
             self.with_facts(|f| {

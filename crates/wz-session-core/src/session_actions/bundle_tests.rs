@@ -12507,6 +12507,69 @@ mod key_table_negotiation {
         }
     }
 
+    /// An acceptor holds nothing of the table between its InitAck and the OpenSyn: the agreement
+    /// its InitSyn made rides the cookie it mints, the InitAck lets it go, and the OpenSyn's
+    /// echo of that cookie puts it back. A cookie minted where the peer did not agree, its
+    /// agreement's byte turned to say it did, is refused under the cookie's tag, and the table
+    /// stays unagreed. The CONTROL is the agreement's byte in each cookie. Turned red by a
+    /// cookie that does not carry the agreement (`negotiated_extensions`), by a release that
+    /// keeps it (`offered_extensions`), or by a rebuild that does not restore it
+    /// (`install_negotiated`).
+    #[cfg(all(
+        feature = "session-unicast-accept",
+        feature = "accept-cookie",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn an_acceptor_carries_the_tables_agreement_in_its_cookie_and_refuses_a_forged_one() {
+        use crate::accept_cookie::{encode_accept_cookie, COOKIE_TAG_BYTES};
+        use crate::accept_state::KeyTableAcceptState;
+        let own = OWN_DIGEST.expect("the crate's tests are built with the fixture's keys");
+        let (actions, _link) = super::bundle();
+        let peer = crate::session_zid::SessionZid::from_array([0x0C; 4]);
+        let mint = |actions: &Actions| {
+            let state = actions.accept_cookie_state(peer, 7);
+            let cookie =
+                encode_accept_cookie(actions.params.cookie_signing_key.signing_key(), &state)
+                    .expect("the cookie mints");
+            (state.negotiated.key_table, cookie)
+        };
+        // The agreement is the last byte of the extension states, before the one byte of an
+        // absent multilink member and the tag.
+        let agreement_at = |cookie: &[u8]| cookie.len() - COOKIE_TAG_BYTES - 2;
+        let echo = |actions: &Actions, cookie: Vec<u8>| {
+            actions.fact_inbound_opensyn_cookie(|slot| *slot = Some(cookie));
+            actions.restore_accept_state_from_cookie()
+        };
+
+        actions.admit_peer_key_table(Some(own.wrapping_add(1)));
+        let (carried, cookie) = mint(&actions);
+        assert_eq!(carried, KeyTableAcceptState(false));
+        let at = agreement_at(&cookie);
+        assert_eq!(cookie[at], 0, "CONTROL: the byte of an agreement not made");
+        let mut forged = cookie;
+        forged[at] = 1;
+        assert!(!echo(&actions, forged), "a forged cookie is refused");
+        assert!(!actions.key_table_agreed(), "and agrees nothing");
+
+        actions.admit_peer_key_table(OWN_DIGEST);
+        let (carried, cookie) = mint(&actions);
+        assert_eq!(carried, KeyTableAcceptState(true));
+        assert_eq!(
+            cookie[agreement_at(&cookie)],
+            1,
+            "CONTROL: the byte of the agreement"
+        );
+        actions.install_negotiated(actions.offered_extensions());
+        assert!(
+            !actions.key_table_agreed(),
+            "the InitAck lets the agreement go"
+        );
+        assert!(echo(&actions, cookie), "the cookie it minted is admitted");
+        assert!(actions.key_table_agreed(), "and puts the agreement back");
+    }
+
     /// A reopen forgets the table the last peer agreed: the next peer has announced nothing yet,
     /// so a put names its key whole until that peer's handshake agrees the table again. The
     /// CONTROL is the agreement before the reopen. Turned red by a `reset_for_reopen` that keeps
