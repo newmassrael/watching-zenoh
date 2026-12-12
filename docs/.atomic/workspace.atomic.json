@@ -13535,6 +13535,21 @@
       "carry_forward_bullets": [
         "none."
       ]
+    },
+    "Round 5482": {
+      "decision_summary": "Run the joined-link exclusion test in the two lock forms that take the other exclusion path.",
+      "changes_bullets": [
+        "test(legs): Run the joined-link exclusion test in two more lock forms."
+      ],
+      "verification_bullets": [
+        "the joined-link exclusion test 1 passed in team, one-lock and send-lock forms; a mutation of exclude_refused_now red in both lock forms; clippy both forms rc0; nondefault_legs --check and lane_digest --check rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
     }
   },
   "inventory_entries": {
