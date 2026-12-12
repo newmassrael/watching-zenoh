@@ -64,7 +64,7 @@ const ROUTES: Asker = Asker::Feature(&["CARGO_FEATURE_ROUTER"]);
 /// built for; of the runtime, which items of a face's session and of the transport's state the
 /// engine implements and writes; of the session core, the Interests it answers and keeps; of the
 /// open plan, which capabilities' keys the reader of a document reads.
-pub(crate) const STATEMENTS: [Statement; 50] = [
+pub(crate) const STATEMENTS: [Statement; 51] = [
     // A face's session reads what its link counted, and its parts keep that count, where the
     // runtime asks it of them: another crate of the graph can ask the runtime for it while this
     // crate's `resource-snapshot` is off (`src/engine/direct.rs`, `KernelCount`).
@@ -72,6 +72,14 @@ pub(crate) const STATEMENTS: [Statement; 50] = [
         var: "DEP_WZ_RUNTIME_COOP_RESOURCE_SNAPSHOT",
         cfg: Some("wz_runtime_resource_snapshot"),
         asked_by: Asker::Feature(&["CARGO_FEATURE_RESOURCE_SNAPSHOT"]),
+    },
+    // A link's count reads the link's transport counters where the runtime keeps each link's
+    // totals past its life, which another crate of the graph can ask of it while this crate's
+    // `session-counts` is off (`src/engine/direct.rs`, `KernelCount`).
+    Statement {
+        var: "DEP_WZ_RUNTIME_COOP_LIFETIME_COUNTS",
+        cfg: Some("wz_runtime_lifetime_counts"),
+        asked_by: Asker::Feature(&["CARGO_FEATURE_SESSION_COUNTS"]),
     },
     // The transport's state holds the session's multilink key and its shared-memory segment where
     // the runtime builds them; the open writes each, `None` where this crate makes none.

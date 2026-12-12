@@ -7726,6 +7726,10 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// (`SessionLinkCounts::links_lost`), counted whether or not a watcher of the faces is set.
     #[cfg(feature = "link-facts")]
     links_lost: u64,
+    /// What the joins of the groups had counted when their ends were read or they were let go of
+    /// at the close (`session-counts`), so the session's totals never fall when one ends.
+    #[cfg(all(feature = "session-counts", feature = "group"))]
+    retired_group_totals: wz_runtime_coop::faces::LinkTotals,
     /// The pace every join of a group waits with (its tasks, its clock, its stack's waits), made
     /// once at the open and lying here for the session's life: each join holds a handle on it
     /// (`group::PaceRef`), which counts nothing. Declared after `groups`, so every join, and the
@@ -8491,6 +8495,29 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
 
     fn offer_kept(&self) {
         self.actions.offer_kept();
+    }
+}
+
+/// What a session counted since its open, as the port says it: the transport counters of
+/// `totals` under upstream's names (`commons/zenoh-stats/src/stats.rs` @ `fn init_stats`), each
+/// direction's network messages over every medium, and what the links lost.
+#[cfg(feature = "session-counts")]
+fn session_counts_of(
+    totals: &wz_runtime_coop::faces::LinkTotals,
+    links_lost: u64,
+) -> wz_capi_port::SessionCounts {
+    let wide = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
+    let wz_session_core::stats::TransportStatsReport { tx, rx } = &totals.stats;
+    wz_capi_port::SessionCounts {
+        tx_bytes: wide(tx.bytes),
+        rx_bytes: wide(rx.bytes),
+        tx_n_msgs: wide(tx.n_msgs_total()),
+        rx_n_msgs: wide(rx.n_msgs_total()),
+        tx_n_dropped: wide(tx.n_dropped),
+        rx_n_dropped: wide(rx.n_dropped),
+        messages_lost: totals.lost_messages,
+        frames_lost: totals.lost_frames,
+        links_lost,
     }
 }
 
@@ -11756,6 +11783,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         // places its cells in the group's row, the ended join's own let go of.
         #[cfg(feature = "resource-snapshot")]
         self.engine.retired_groups.retire(&group.ended_reading());
+        #[cfg(feature = "session-counts")]
+        self.engine
+            .retired_group_totals
+            .absorb(&group.ended_totals());
         // The join's transports in the session's registry close with what it last counted,
         // read before a join again places fresh counters in the group's row.
         #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
@@ -15135,6 +15166,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             #[cfg(feature = "link-facts")]
             addr_of_mut!((*at).engine.links_lost).write(0);
+            #[cfg(all(feature = "session-counts", feature = "group"))]
+            addr_of_mut!((*at).engine.retired_group_totals)
+                .write(wz_runtime_coop::faces::LinkTotals::default());
             addr_of_mut!((*at).engine.config).write(config);
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).engine.namespace).write(namespace);
@@ -15276,6 +15310,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             face_stats: _,
                         #[cfg(feature = "link-facts")]
                             links_lost: _,
+                        #[cfg(all(feature = "session-counts", feature = "group"))]
+                            retired_group_totals: _,
                         #[cfg(feature = "group")]
                             group_pace: _,
                         ledger: _,
@@ -24082,6 +24118,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .unwrap_or_default()
     }
 
+    /// The session's [`SessionApi::session_counts`]: what it counted since its open, `None` once
+    /// it closed. Its links' totals, those up and those let go of
+    /// (`LinkSupervisor::link_totals`), and its groups', those joined and those whose joins
+    /// ended (`EngineHalf::retired_group_totals`), are read under the session's lock, the one a
+    /// link or a join is let go of under, so one that goes meanwhile is counted once; to them
+    /// are added the drops the engine counts itself, as [`Self::transport_stats`] adds them.
+    #[cfg(feature = "session-counts")]
+    pub fn session_counts(&self) -> Option<wz_capi_port::SessionCounts> {
+        let (mut totals, links_lost) = {
+            let core = self.live()?;
+            let links = core.0.engine.transport.links.link_totals(&core.0.faces);
+            #[cfg(feature = "group")]
+            let links = {
+                let mut totals = links;
+                totals.absorb(&core.0.engine.retired_group_totals);
+                for group in core.0.engine.groups.joins() {
+                    totals.absorb(&group.totals());
+                }
+                totals
+            };
+            (links, core.0.engine.links_lost)
+        };
+        let unsent = self.unsent_drops.load(Ordering::Relaxed);
+        totals.stats.tx.n_dropped = totals
+            .stats
+            .tx
+            .n_dropped
+            .saturating_add(usize::try_from(unsent).unwrap_or(usize::MAX));
+        let rejoined = self.reassembly_drops.load(Ordering::Relaxed);
+        totals.stats.rx.n_dropped = totals
+            .stats
+            .rx
+            .n_dropped
+            .saturating_add(usize::try_from(rejoined).unwrap_or(usize::MAX));
+        Some(session_counts_of(&totals, links_lost))
+    }
+
     /// What the link whose row names `said` (`FaceLinkRow::said`) said of itself as it came up,
     /// lent to `read`, while the session is open and that link stands: `None`, `read` not
     /// called, once it went or another link came up at its place, for a row that names none, and
@@ -25019,6 +25092,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn session_link_counts(&self) -> wz_capi_port::SessionLinkCounts {
         Session::session_link_counts(self)
+    }
+
+    #[cfg(feature = "session-counts")]
+    #[inline(always)]
+    fn session_counts(&self) -> Option<wz_capi_port::SessionCounts> {
+        Session::session_counts(self)
     }
 
     #[cfg(feature = "connectivity")]

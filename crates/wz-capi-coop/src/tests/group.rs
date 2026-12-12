@@ -2222,6 +2222,61 @@ fn what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_th
     SessionDrive::close(&*first);
 }
 
+/// What a member's group counted is in the session's counts, and stays there when the group's
+/// join is replaced by a join again: the new join counts on from what the ended one had counted.
+/// Turned red by counts of the joins up alone, or by a join whose end was read with its counts
+/// not retired (`EngineHalf::retired_group_totals`), or read again from the join that ended
+/// (the join's totals read for a join whose end was read).
+#[cfg(feature = "session-counts")]
+#[test]
+fn what_a_group_counted_stays_in_the_session_counts_across_a_join_again() {
+    let network = Arc::new(Network::default());
+    let redialling = |member: u8| CoopConfig {
+        redial_ms: core::num::NonZeroU64::new(100),
+        ..member_config(member, GROUP)
+    };
+    let counts = |member: &Session<AppLinks, host::Clock>| {
+        wz_capi_port::SessionApi::session_counts(member).expect("an open member reads its counts")
+    };
+    let first = open_member(&network, 1, redialling(1)).expect("the first joins");
+    let second = open_member(&network, 2, redialling(2)).expect("the second joins");
+    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+    until_members_know_each_other(&first, &second);
+    let heard = subscribe(&second, "demo/group/**");
+    eventually("three puts to cross the group", || {
+        put(&first, "demo/group/counted", b"counted");
+        heard.lock().unwrap().len() >= 3
+    });
+    let before = counts(&second);
+    assert!(
+        before.rx_n_msgs >= 3 && before.rx_bytes > 0,
+        "the first's puts were received on the group and counted: {before:?}"
+    );
+
+    network.cut(2);
+    eventually(
+        "the second member's stack to be asked to join again",
+        || network.joins_of(2) == 2,
+    );
+    until_members_know_each_other(&first, &second);
+    let again = counts(&second);
+    assert!(
+        again.rx_bytes > before.rx_bytes && again.rx_n_msgs >= before.rx_n_msgs,
+        "the join replaced kept its counts, and the new join counted on: {again:?} after \
+         {before:?}"
+    );
+    assert_eq!(again.links_lost, 0, "a group's join is no unicast link");
+
+    SessionDrive::close(&*second);
+    assert_eq!(
+        wz_capi_port::SessionApi::session_counts(&*second),
+        None,
+        "CONTROL: a closed member reads none"
+    );
+    SessionDrive::close(&*first);
+}
+
 /// A subscriber a member declares is announced on the group, as zenoh-pico declares its entities
 /// over a multicast transport (`GroupDeclarations::Entities`), and retracted from it when it is
 /// undeclared: the other member's write filter, which counts what its peers declare, opens on the

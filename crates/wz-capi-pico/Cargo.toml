@@ -1476,6 +1476,12 @@ log-sink = ["unstable-api", "wz-session-core/log"]
 # the end that opened it and whether both ends told each other their declarations. Off by
 # default, as zenoh-pico's link has no room for either.
 link-facts = ["connectivity", "wz-capi-coop?/link-facts"]
+# `session-counts`: `zext_session_get_counts`, what a session counted since it opened, read with no
+# callback: the transport counters of every link it held (upstream's names, which upstream keeps
+# for a transport's life and reads through its admin space) and what its links lost, a link's
+# life resetting none of them. Off by default, as zenoh-pico keeps no such counts; it reads the
+# link facts' losses, so it names `link-facts`.
+session-counts = ["link-facts", "wz-capi-coop?/session-counts"]
 # `link-accessors`: the link accessors zenoh-pico leaves as stubs answer what the session's link
 # said: `z_link_interfaces` the NICs the link's stack named as it came up, `z_link_auth_identifier`
 # the common name of the certificate a `tls/` or `quic/` peer presented and `z_link_priorities` the
@@ -1760,6 +1766,7 @@ pinning-lock = [
     "peer-slots",
     "query-request-id",
     "entity-settings",
+    "session-counts",
     "multicast-transport",
     "multicast-declarations",
     "raweth-transport",

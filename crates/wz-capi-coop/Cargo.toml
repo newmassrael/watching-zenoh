@@ -1255,6 +1255,13 @@ link-facts = [
     "wz-session-mcu/link-loss-count",
     "wz-runtime-coop/link-loss-count",
 ]
+# What a session counted since its open, read with no callback (`Session::session_counts`): the
+# transport counters of every link it held and every join of a group, those up and those let go of
+# (`wz-runtime-coop`'s `lifetime-counts`, a join's retired where its end is read), the messages and
+# frames its links lost in every life, and the links it lost. Upstream keeps a transport's counters
+# for the transport's life and reads them through its admin space; this keeps them for the
+# session's. Off, which is pico's build, the engine answers the port's `None`.
+session-counts = ["link-facts", "transport-stats", "wz-runtime-coop/lifetime-counts"]
 # The process's table of engines (`RowClaim`, `EngineHandle`): a row for each session open at once,
 # which a holder that must not keep its session open reaches the engine through, and which an ABI's
 # pools hold to a count of sessions (`RowClaim::hold_to`). In a build with a reader of it: the

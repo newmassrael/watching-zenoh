@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What a session counted since its open (`wz_capi_port::SessionApi::session_counts`): the
+//! transport counters and the losses of every link it held, kept past each link's life. The two
+//! ends are the engine itself over a stream of the simulated world (`tests::sim`), a listener and
+//! clients that dial it one after another, under each seed of its list.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+use wz_capi_port::{SessionApi, SessionCounts, SessionDrive};
+use wz_session_core::WhatAmI;
+
+use super::sim::{each_seed, HandedSession, Sim, SESSION_HOST};
+use super::{client_config, config_zid};
+use crate::CoopConfig;
+
+/// Where the listener takes its peers.
+const LISTENER_AT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
+
+/// The host each client opens its link from.
+const DIALLER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+
+/// A peer of the world that listens at [`LISTENER_AT`] and dials nothing.
+fn listening(sim: &Sim) -> HandedSession {
+    let config = CoopConfig {
+        whatami: WhatAmI::Peer,
+        zid: config_zid(0xa1),
+        listen: vec![format!("tcp/{LISTENER_AT}")],
+        ..client_config()
+    };
+    sim.open_handed(SESSION_HOST, config)
+}
+
+/// A client of the world that dials the listener as zid `id`.
+fn dialling(sim: &Sim, id: u8) -> HandedSession {
+    let config = CoopConfig {
+        endpoints: vec![format!("tcp/{LISTENER_AT}")],
+        zid: config_zid(id),
+        ..client_config()
+    };
+    sim.open_handed(DIALLER_HOST, config)
+}
+
+/// What `side` counted since its open; the counts of an open session are always read.
+fn counts(side: &HandedSession) -> SessionCounts {
+    SessionApi::session_counts(&**side).expect("an open session reads its counts")
+}
+
+/// Whether `side` holds its one link, its declarations told both ways.
+fn linked(side: &HandedSession) -> bool {
+    side.face_link_facts_at(0)
+        .is_some_and(|(_, _, facts)| facts.declarations_synced)
+}
+
+/// Every count of `later` is at least that of `earlier`.
+fn never_fell(earlier: &SessionCounts, later: &SessionCounts) -> bool {
+    let each = |counts: &SessionCounts| {
+        [
+            counts.tx_bytes,
+            counts.rx_bytes,
+            counts.tx_n_msgs,
+            counts.rx_n_msgs,
+            counts.tx_n_dropped,
+            counts.rx_n_dropped,
+            counts.messages_lost,
+            counts.frames_lost,
+            counts.links_lost,
+        ]
+    };
+    each(earlier)
+        .iter()
+        .zip(each(later))
+        .all(|(earlier, later)| *earlier <= later)
+}
+
+/// The listener's counts keep what each client's link counted once the link went, while the
+/// session's live transport counters, which read the links up alone, lose it; a second client's
+/// link counts on from there, and each departure moves `links_lost`. The CONTROL is the live
+/// report, which falls to no byte received once each link went. Turned red by totals of
+/// the links held alone (a retire left out where the supervisor lets a link go), by a count a
+/// link's life resets, or by a closed session read as open.
+#[test]
+fn a_sessions_counts_keep_what_its_lost_links_counted() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let listener = listening(&sim);
+        assert_eq!(
+            counts(&listener).links_lost,
+            0,
+            "seed {seed:#x}: no link yet, none lost"
+        );
+        let mut before = counts(&listener);
+        for (life, id) in [(1, 0xc1), (2, 0xc3)] {
+            let client = dialling(&sim, id);
+            sim.turns_until("the client's link to come up", || {
+                linked(&listener) && linked(&client)
+            });
+            let up = counts(&listener);
+            assert!(
+                never_fell(&before, &up),
+                "seed {seed:#x}, life {life}: {before:?} then {up:?}"
+            );
+            assert!(
+                up.rx_bytes > before.rx_bytes && up.tx_bytes > before.tx_bytes,
+                "seed {seed:#x}, life {life}: the link's handshake was read, written and counted"
+            );
+            assert_eq!(up.links_lost, life - 1, "seed {seed:#x}, life {life}");
+            SessionDrive::close(&*client);
+            sim.turns_until("the listener to lose the link", || {
+                listener.face_link_facts_at(0).is_none()
+            });
+            let gone = counts(&listener);
+            assert!(
+                never_fell(&up, &gone),
+                "seed {seed:#x}, life {life}: {up:?} then {gone:?}"
+            );
+            assert_eq!(gone.links_lost, life, "seed {seed:#x}, life {life}");
+            assert!(
+                gone.rx_bytes > before.rx_bytes,
+                "seed {seed:#x}, life {life}: what the lost link received stays counted"
+            );
+            assert_eq!(
+                listener.transport_stats().rx.bytes,
+                0,
+                "CONTROL, seed {seed:#x}, life {life}: the live report reads no link up"
+            );
+            before = gone;
+        }
+        SessionDrive::close(&*listener);
+        assert_eq!(
+            SessionApi::session_counts(&*listener),
+            None,
+            "seed {seed:#x}: a closed session reads none"
+        );
+    });
+}

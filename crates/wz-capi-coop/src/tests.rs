@@ -7046,6 +7046,10 @@ mod shared_memory;
 // Two ends over a stream of the simulated world, each handed to it.
 #[cfg(all(feature = "link-facts", feature = "listen"))]
 mod link_facts;
+// What a session counted since its open, over the links of clients that come and go, in the
+// simulated world.
+#[cfg(all(feature = "session-counts", feature = "listen"))]
+mod session_counts;
 // What a link's row names of its face's record, read back while the link stands.
 #[cfg(feature = "link-accessors")]
 mod link_accessors;

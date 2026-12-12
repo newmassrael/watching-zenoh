@@ -4566,6 +4566,13 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> MessageCount for KernelCount
             messages_this_life: tx.messages_lost_this_life(),
         }
     }
+
+    // Asked where the runtime keeps each link's totals, whichever crate of the graph turned
+    // the runtime's on.
+    #[cfg(wz_runtime_lifetime_counts)]
+    fn stats(&self) -> wz_session_core::stats::TransportStatsReport {
+        self.0.stats_report()
+    }
 }
 
 /// A send writes the link's session, through a hold of its place.

@@ -1935,6 +1935,37 @@ impl<
         self.cells().meter().reading()
     }
 
+    /// What this join of the group counted so far (`session-counts`), as
+    /// [`Self::ended_totals`] reads it, and nothing once its end was read, when the session
+    /// retired it.
+    #[cfg(feature = "session-counts")]
+    pub(super) fn totals(&self) -> wz_runtime_coop::faces::LinkTotals {
+        if self.finished().is_none() {
+            return wz_runtime_coop::faces::LinkTotals::default();
+        }
+        self.ended_totals()
+    }
+
+    /// What this join of the group counted, whatever its state: its transport counters with the
+    /// messages its queue dropped charged to the transport's dropped, as the session's transport
+    /// counters charge them (`Session::transport_stats`), and the messages its link lost in the
+    /// join's life. A group's link writes through no transmit half of the session's links, so it
+    /// counts no frame lost. Read as its end is read, for the session to retire, before a join of
+    /// the group again places fresh counters in the group's row.
+    #[cfg(feature = "session-counts")]
+    pub(super) fn ended_totals(&self) -> wz_runtime_coop::faces::LinkTotals {
+        let mut stats = self.stats_report();
+        stats.tx.n_dropped = stats
+            .tx
+            .n_dropped
+            .saturating_add(usize::try_from(self.drops_total()).unwrap_or(usize::MAX));
+        wz_runtime_coop::faces::LinkTotals {
+            lost_frames: 0,
+            lost_messages: u64::from(self.counts().messages_lost_this_life()),
+            stats,
+        }
+    }
+
     /// Whether a Final left in its query's row is still this join's to send:
     /// its query came in under this join's generation, and the join's session has not ended
     /// (`Self::answers_as`).

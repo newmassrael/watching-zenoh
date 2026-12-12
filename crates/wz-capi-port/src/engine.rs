@@ -1160,6 +1160,13 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         crate::SessionLinkCounts::default()
     }
 
+    /// What the session counted since its open, with no callback ([`crate::SessionCounts`]),
+    /// `None` for a closed session. The provided answer is `None`, for an engine that keeps no
+    /// such counts.
+    fn session_counts(&self) -> Option<crate::SessionCounts> {
+        None
+    }
+
     /// Begin a history of the faces for a watcher being registered, and hand `register` the
     /// number its watcher starts at ([`wz_session_core::face::NumberedRow::at`]): the changes
     /// numbered below it were taken out to be told, and the faces as they left them are read with

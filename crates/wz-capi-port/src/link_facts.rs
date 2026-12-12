@@ -88,6 +88,35 @@ pub struct SessionLinkCounts {
     pub groups_messages_lost_this_life: Option<u64>,
 }
 
+/// What a session counted since its open ([`crate::SessionApi::session_counts`]), over every link
+/// it held and every join of a group, those up and those let go of: no link's life resets a count,
+/// and each saturates. The transport counters carry upstream's names and quantities
+/// (`commons/zenoh-stats/src/stats.rs` @ `fn init_stats`), which upstream keeps for a
+/// transport's life alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SessionCounts {
+    /// The bytes written on the links, as they went on the wire.
+    pub tx_bytes: u64,
+    /// The bytes read off the links, as they came off the wire.
+    pub rx_bytes: u64,
+    /// The network messages sent.
+    pub tx_n_msgs: u64,
+    /// The network messages received.
+    pub rx_n_msgs: u64,
+    /// The messages the transport did not put on the wire: those dropped for want of room, and
+    /// the writes a link refused.
+    pub tx_n_dropped: u64,
+    /// The messages received and dropped.
+    pub rx_n_dropped: u64,
+    /// The network messages the session accepted for a link and did not put on the wire, for any
+    /// cause on its own side, summed over every life of every link and every join of a group.
+    pub messages_lost: u64,
+    /// The frames the session handed a link that the link did not write, over every link.
+    pub frames_lost: u64,
+    /// The unicast links of the session that came up and went (`SessionLinkCounts::links_lost`).
+    pub links_lost: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -2130,6 +2130,12 @@
 "wz-capi-coop:tests::group::watched::every_reader_reads_the_members_in_the_order_they_came:7d3386d5 app-transport" = ""
 "wz-capi-coop:tests::group::watched::every_reader_reads_the_members_in_the_order_they_came:7d3386d5 connectivity" = ""
 "wz-capi-coop:tests::group::watched::every_reader_reads_the_members_in_the_order_they_came:7d3386d5 group" = ""
+
+# What a group counted stays in the session's counts across a join again (`session-counts`).
+"wz-capi-coop:tests::group::what_a_group_counted_stays_in_the_session_counts_across_a_join_again:76fc4fcc" = "wz-capi-coop|hook|tests::group::what_a_group_counted_stays_in_the_session_counts_across_a_join_again|"
+"wz-capi-coop:tests::group::what_a_group_counted_stays_in_the_session_counts_across_a_join_again:76fc4fcc app-transport" = ""
+"wz-capi-coop:tests::group::what_a_group_counted_stays_in_the_session_counts_across_a_join_again:76fc4fcc group" = ""
+"wz-capi-coop:tests::group::what_a_group_counted_stays_in_the_session_counts_across_a_join_again:76fc4fcc session-counts" = ""
 "wz-capi-coop:tests::group::what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_the_close:6ad5a2e4" = "wz-capi-coop|hook|tests::group::what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_the_close|"
 "wz-capi-coop:tests::group::what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_the_close:6ad5a2e4 app-transport" = ""
 "wz-capi-coop:tests::group::what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_the_close:6ad5a2e4 group" = ""
@@ -3028,6 +3034,12 @@
 "wz-capi-coop:tests::send_lock::runs:::50e0aac3 queryable" = ""
 "wz-capi-coop:tests::send_lock::runs:::50e0aac3 std" = ""
 "wz-capi-coop:tests::send_lock::runs:::50e0aac3 threads" = ""
+
+# What a session counted since its open, kept past the links of clients that came and went
+# (`session-counts`, `tests::session_counts::`, whose listening end needs `listen`).
+"wz-capi-coop:tests::session_counts:::21c3a5c7" = "wz-capi-coop|hook|tests::session_counts::|"
+"wz-capi-coop:tests::session_counts:::21c3a5c7 listen" = ""
+"wz-capi-coop:tests::session_counts:::21c3a5c7 session-counts" = ""
 
 # The keys a session names by a dictionary it shares with its peers (`tests::shared_key_ids::`,
 # 19), compiled with `shared-key-ids` beside `listen`, `query` and `queryable`, the four the
@@ -5347,6 +5359,15 @@
 "wz-capi-pico:session::static_dispatch_tests:::50997a15" = "wz-capi-pico|hook|session::static_dispatch_tests::|"
 "wz-capi-pico:session::static_dispatch_tests:::50997a15 app-transport" = ""
 
+# What a session counted since it opened (`session-counts`): the door's refusals in its unit
+# tests, and its counts kept past a link that went over the program's transport (`world_tests`).
+"wz-capi-pico:session_counts:::c5a16dbd" = "wz-capi-pico|hook|session_counts::|"
+"wz-capi-pico:session_counts:::c5a16dbd app-transport" = ""
+"wz-capi-pico:session_counts:::c5a16dbd config-drive" = ""
+"wz-capi-pico:session_counts:::c5a16dbd session-counts" = ""
+"wz-capi-pico:session_counts:::c5a16dbd session-step" = ""
+"wz-capi-pico:session_counts:::c5a16dbd time-base" = ""
+
 # The rows of a session in several groups and their join at the open (`session_groups::`,
 # the document's rows behind `config-document` too), in the build that has them.
 "wz-capi-pico:session_groups:::8437c704" = "wz-capi-pico|hook|session_groups::|"
@@ -6240,6 +6261,12 @@
 "wz-runtime-coop:faces::tests::a_port_s_own_timer_bounds_the_read_s_wait:a81e4f24" = "wz-runtime-coop|hook|faces::tests::a_port_s_own_timer_bounds_the_read_s_wait|"
 "wz-runtime-coop:faces::tests::a_port_s_own_timer_bounds_the_read_s_wait:a81e4f24 listen" = ""
 "wz-runtime-coop:faces::tests::a_port_s_own_timer_bounds_the_read_s_wait:a81e4f24 quic" = ""
+
+# The totals of the supervisor's links, kept past each link it let go of (`lifetime-counts`).
+"wz-runtime-coop:faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted:031064eb" = "wz-runtime-coop|hook|faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted|"
+"wz-runtime-coop:faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted:031064eb alloc" = ""
+"wz-runtime-coop:faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted:031064eb lifetime-counts" = ""
+"wz-runtime-coop:faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted:031064eb session-unicast" = ""
 
 # The same build as the leg of `a_crossing_link_beside_one_up_is_refused_and_the_one_up_kept`, for its sibling test.
 "wz-runtime-coop:faces::tests::with_the_admission_a_crossing_link_in_its_handshake_ends_no_link_that_came_up:8cd72ffe" = "wz-runtime-coop|hook|faces::tests::with_the_admission_a_crossing_link_in_its_handshake_ends_no_link_that_came_up|"

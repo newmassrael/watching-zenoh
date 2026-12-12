@@ -1,0 +1,9 @@
+summary = '''
+What a session counted since it opened (the session-counts capability): zext_session_get_counts
+writes the bytes and network messages its links sent and received, the messages they dropped and
+lost, the frames they did not write and the links it lost, over every link it held and every join
+of a group, read with no callback. Off, as in the zenoh-pico preset, the door is not in the
+library.
+'''
+change = "addition"
+adds = ["session-counts"]
