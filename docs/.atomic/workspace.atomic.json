@@ -13975,6 +13975,22 @@
       "carry_forward_bullets": [
         "the receive plans follow on rxplan-1212 after their pico comparison."
       ]
+    },
+    "Round 5507": {
+      "decision_summary": "Lock only the worktree a judging moves, and name the holder to every waiter, so no judging waits silently on another.",
+      "changes_bullets": [
+        "test(dll-lanes): Judge a worktree while a follow holds another.",
+        "fix(dll-lanes): Hold only the worktree a judging moves, and say who."
+      ],
+      "verification_bullets": [
+        "dll_lanes --selftest rc0 (87 cases, one follows a worktree while another is judged); python-only change, no image"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "D2 (the cost of a --check) follows on verdict-cas-d12."
+      ]
     }
   },
   "inventory_entries": {
