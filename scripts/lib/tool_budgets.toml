@@ -351,6 +351,12 @@ where = "local"
 mem_mb = 12288
 where = "local"
 
+# Reads the workflows and the nights' table, and no tree: 32,944 KB at most (/usr/bin/time -v,
+# 2026-12-12), so the floor of a tool's budget.
+[tool."commit_verdict.py --check"]
+mem_mb = 512
+where = "local"
+
 [tool."commit_verdict.py --selftest"]
 mem_mb = 128
 where = "local"
@@ -847,8 +853,10 @@ where = "local"
 mem_mb = 12288
 where = "local"
 
+# Reads each lane's parts through lane_digest: 1,811,908 KB at most with one worker (bx envelope,
+# 2026-12-10), taken twice.
 [tool."lane_verdicts.py --check"]
-mem_mb = 12288
+mem_mb = 3584
 where = "bx"
 
 [tool."lane_verdicts.py --selftest"]
@@ -1194,9 +1202,11 @@ where = "local"
 mem_mb = 12288
 where = "local"
 
+# Reads the red units' table, the lanes' declarations and the workflows, and no tree: 40,796 KB
+# at most (/usr/bin/time -v, 2026-12-12), so the floor of a tool's budget.
 [tool."red_lanes.py --check"]
-mem_mb = 12288
-where = "bx"
+mem_mb = 512
+where = "local"
 
 [tool."red_lanes.py --selftest"]
 mem_mb = 128
