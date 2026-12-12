@@ -30,7 +30,8 @@
 //! the shape of a configuration document's `zext/key-ids` member, refuses what the dictionary's
 //! rules refuse, and writes the table; [`hash`] here and `static_key_hash` there are one
 //! function, which a test of each holds to the same values. The build reads the table the
-//! environment's `WZ_STATIC_KEY_IDS` names, an absolute path, and the empty table
+//! environment's `WZ_STATIC_KEY_IDS` names, a relative path read from this crate's directory,
+//! and the empty table
 //! (`static_key_ids/none_generated.rs`) where it names none (`build.rs`).
 
 use crate::wire_id::ExprId;

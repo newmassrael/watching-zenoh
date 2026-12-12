@@ -862,7 +862,7 @@ config WZ_CAP_STATIC_KEY_IDS
 	bool "static-key-ids"
 	default n
 	help
-	  Key ids the build is made with: a list of key expressions and their ids every node of a deployment is built with (the table scripts/lib/wz_config.py --static-key-ids writes from a list in the shape of the zext/key-ids member, named to the build as WZ_STATIC_KEY_IDS), placed at build time so a key and an id are each found by one probe of read-only data with nothing allocated. A key of the table is named by its id as a declaration every peer already holds, and a received id no declaration names is read in the table.
+	  Key ids the build is made with: a list of key expressions and their ids every node of a deployment is built with (the table scripts/lib/wz_config.py --static-key-ids writes from a list in the shape of the zext/key-ids member, named to the build as WZ_STATIC_KEY_IDS), placed at build time so a key and an id are each found by one probe of read-only data with nothing allocated. Each Init announces the table's digest, and only on a link whose peer announced the same table is a put's key of the table named by its id with nothing declared, and a received id no declaration names read in the table; a link to any other peer names its keys as a build without the table does.
 	  Exported by: pico, c.
 
 config WZ_CAP_LINK_SETTINGS
