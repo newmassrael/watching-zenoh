@@ -137,6 +137,7 @@ asks pkg-config for a library nobody installed.
 
 from __future__ import annotations
 
+import ast
 import functools
 import json
 import re
@@ -1082,6 +1083,60 @@ def code_only(text: str) -> str:
     )
 
 
+# A Python file names a script it RUNS in a string that a command line starts
+# with: an argument list's item (`["bash", "scripts/land.sh"]`), a command text
+# (`"python3 -I -B scripts/lib/x.py --check"`), or a path a call is built from
+# (`f"{root}/scripts/x.sh"`). It also names scripts in docstrings and in the
+# sentences it prints for a person ("run scripts/regen-codegen.sh and stage
+# out/**"), which run nothing. Reading those as calls joined every job that runs
+# a gate quoting `scripts/land.sh` in its prose to the landing queue's own
+# programs, and through them to the `xtask` codegen build, so the shortfall arm
+# demanded `libxml2-dev` of jobs that build nothing of `xtask`. A shell file is
+# still read whole (`code_only`): its calls have too many shapes for one pattern
+# to hold, and erring there only keeps a package.
+SCRIPT_PATH = re.compile(r"scripts/([A-Za-z0-9_./-]+\.(?:sh|py))")
+_COMMAND_START = re.compile(r"(?:^|&&|\|\||[;|(`]|\$\()[ \t]*", re.M)
+_COMMAND_SCRIPT = re.compile(
+    r"(?:[A-Za-z_][A-Za-z0-9_]*=\S*[ \t]+)*"
+    r"(?:(?:bash|sh|source|\.|exec|python3?)(?:[ \t]+-\S+)*[ \t]+)?"
+    r"[\"']?(?:\S*/)?scripts/([A-Za-z0-9_./-]+\.(?:sh|py))"
+)
+
+
+def commanded_scripts(text: str) -> list[str]:
+    """The scripts `text` names where a command line would run them."""
+    got: list[str] = []
+    for start in _COMMAND_START.finditer(text):
+        hit = _COMMAND_SCRIPT.match(text, start.end())
+        if hit:
+            got.append(hit.group(1))
+    return got
+
+
+def followed_scripts(name: str, text: str) -> list[str]:
+    """The scripts a followed file `name`, whose source is `text`, runs.
+
+    A Python file's are read from its string constants, bare string statements
+    (docstrings) left out, each by `commanded_scripts`; one that does not parse
+    is read as a shell file is, which can only keep a package.
+    """
+    if name.endswith(".py"):
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            tree = None
+        if tree is not None:
+            prose = {id(node.value) for node in ast.walk(tree)
+                     if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)}
+            got: list[str] = []
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                        and id(node) not in prose):
+                    got.extend(commanded_scripts(node.value))
+            return got
+    return SCRIPT_PATH.findall(code_only(text))
+
+
 def with_helpers(fn: str) -> str:
     """A layer's body plus every `run-ci.sh` helper it calls, transitively.
 
@@ -1185,7 +1240,7 @@ def job_reachable_text(path: Path | None = None) -> dict[str, str]:
         # R2585 — from the LAYER BODIES too, not only the job's own `run:`
         # lines. Layer C1cf's whole body is one `bash scripts/lib/…` call, and
         # reading scripts from the job text alone never opened it.
-        pending = list(re.findall(r"scripts/([A-Za-z0-9_./-]+\.(?:sh|py))", "\n".join(parts)))
+        pending = SCRIPT_PATH.findall("\n".join(parts))
         while pending:
             rel = pending.pop()
             if rel in seen:
@@ -1194,10 +1249,11 @@ def job_reachable_text(path: Path | None = None) -> dict[str, str]:
             path = ROOT / "scripts" / rel
             if not path.is_file():
                 continue
-            body = code_only(path.read_text())
+            source = path.read_text()
+            body = code_only(source)
             parts.append(body)
             parts.append(resolved_members(body, rel))
-            pending.extend(re.findall(r"scripts/([A-Za-z0-9_./-]+\.(?:sh|py))", body))
+            pending.extend(followed_scripts(rel, source))
         out[j] = "\n".join(parts)
     return out
 
@@ -2125,6 +2181,28 @@ def selftest() -> int:
                 failures.append(f"the {name} list was not refused by its cause: {got!r}")
     if site_packages("cmake clang \\", "j", "fixture") != {"cmake", "clang"}:
         failures.append("an argument site did not read its arguments")
+
+    # A Python file reaches a script it runs, never one its prose names. Red if a
+    # docstring or a printed sentence is followed (the reach that put `xtask` on
+    # jobs that never build it), or if a call's shape is dropped.
+    py = (
+        '"""Mentions scripts/doc.sh, as the docs do."""\n'
+        "import subprocess\n"
+        "def f(root):\n"
+        '    """And scripts/fn-doc.sh."""\n'
+        '    print("  run scripts/said.sh and stage out/**")\n'
+        '    subprocess.run(["bash", "scripts/argv.sh", "--commit"])\n'
+        '    subprocess.run("python3 -I -B scripts/lib/cmd.py --check", shell=True)\n'
+        '    subprocess.run(f"{root}/scripts/built.sh")\n'
+        '    subprocess.run("cd x && WZ=1 bash scripts/chained.sh", shell=True)\n'
+    )
+    got = sorted(followed_scripts("lib/x.py", py))
+    if got != ["argv.sh", "built.sh", "chained.sh", "lib/cmd.py"]:
+        failures.append(f"a Python file's calls read as {got!r}")
+    if followed_scripts("lib/broken.py", "def (:\n  run scripts/kept.sh\n") != ["kept.sh"]:
+        failures.append("a Python file that does not parse was not read whole")
+    if followed_scripts("x.sh", "# scripts/no.sh\necho scripts/yes.sh\n") != ["yes.sh"]:
+        failures.append("a shell file was not read whole, its comments aside")
     failures += _selftest_recorder()
     if failures:
         for f in failures:
@@ -2133,7 +2211,8 @@ def selftest() -> int:
     print("  apt-packages selftest: the bindgen-free arm refuses a covered-layer "
           "gap, an installed package, a compiling line in a layer or script and an "
           "SCE reach, and accepts a clean job, an exempt script and a read-only call; "
-          "the measurement's cargo lets only an exempt script compile")
+          "the measurement's cargo lets only an exempt script compile; a Python file "
+          "reaches the scripts it runs, not those its prose names")
     return 0
 
 
@@ -2195,13 +2274,14 @@ def _selftest_recorder() -> list[str]:
 
 
 def main() -> int:
-    if len(sys.argv) > 1:
+    # `--check` is the census itself, the spelling the tree's other gates take.
+    if len(sys.argv) > 1 and sys.argv[1:] != ["--check"]:
         if sys.argv[1] == "--selftest":
             return selftest()
         if sys.argv[1] == "--measure-bindgen-free":
             return measure_bindgen_free(sys.argv[2] if len(sys.argv) > 2 else "validate-codegen")
         print(f"apt_package_census: unknown argument {sys.argv[1]!r} "
-              f"(--selftest | --measure-bindgen-free [job])", file=sys.stderr)
+              f"(--check | --selftest | --measure-bindgen-free [job])", file=sys.stderr)
         return 2
     try:
         sites = lane_sites()
