@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+L0 and L1 of the library image RAM: the per-process context is reserved once in a region, and a take that arrives while the first reserves finds the lock held; the race test sets the interleaving instead of running threads. A per-thread derivation and a taken default stay refused on one limit.
+'''
+changes = '''
+- test(config): Refuse a taken default beside a derivation per a limit.
+- refactor(capi-pico): Lay the library context at its region's head.
+- docs(census): Cite the sorted-vector tables in slice S3.
+- fix(host-sync): Give a record back whole when no thread started.
+- fix(host-sync): Take a record without masking the pool's bits.
+- refactor(app): Keep the schema and stream tables in sorted vectors.
+- fix(limits): Derive the host's threads from the sessions held.
+- fix(tls): Take PSA key slots from the arena, not a static store.
+- build(tls): Keep AES round tables as constants, not zeroed RAM.
+'''
+verification = '''
+- pico process_pool lib 54, the interleaving test 1; wz_config selftest 958/958 and --check; cargo check pico and session-core; clippy pico; static gates 15/16 (logic census red is on main, owned separately); size-verdict vs 4d4e1e1afb nostd -40/-808 RAM, pdef -64/-4352, api -32/-4352
+'''
+carry = '''
+- none
+'''
