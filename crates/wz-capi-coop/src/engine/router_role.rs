@@ -1902,19 +1902,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.advertise_ports(router);
             #[cfg(wz_router_resource_snapshot)]
             face.forget_reading();
-            let declared = self.hand_declarations_over(face);
+            let said = self.hand_peer_over(face);
             RouterInbound::register(router, id, &CoopFace::of(face));
-            RouterInbound::adopt_declarations(router, id, &declared);
+            RouterInbound::adopt(router, id, &said);
             routed.store(true, Ordering::Relaxed);
         }
     }
 
-    /// What `face`'s peer declared to the session before the router held its link, taken out of
-    /// the session's record of the face for the router to hold from here
-    /// (`RouterInbound::adopt_declarations`): the router reads the link from now on, so it is
-    /// the one that hears the peer retract them, and the peer, which declared them once, does not
-    /// declare them again. None once the session is closed.
-    fn hand_declarations_over(&self, face: &direct::DirectFace<L, C, Abi>) -> Vec<NetworkMessage> {
+    /// What `face`'s peer declared and asked of the session before the router held its link,
+    /// taken out of the session's record of the face for the router to hold from here
+    /// (`RouterInbound::adopt`): the router reads the link from now on, so it is the one that
+    /// hears the peer retract or cancel any of it, and the peer, which said it once, does not say
+    /// it again. Nothing once the session is closed.
+    fn hand_peer_over(&self, face: &direct::DirectFace<L, C, Abi>) -> Vec<NetworkMessage> {
         let Some(mut held) = self.live() else {
             return Vec::new();
         };
@@ -1924,10 +1924,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         place
             .row
             .peer
-            .hand_declarations_over(wz_session_core::policy::DeclareQosExt::Stamped)
-            .into_iter()
-            .map(|declare| NetworkMessage::Declare(Box::new(declare)))
-            .collect()
+            .hand_over(wz_session_core::policy::DeclareQosExt::Stamped)
+    }
+
+    /// `facts` of the link of the face at place `place`, its declarations read synced as the
+    /// router reads the peer's side where it holds the face: the end of the peer's initial
+    /// declarations was handed over with the face, and the router reads the link since
+    /// (`Self::hand_peer_over`). `ours` and `peer_hat` are the session's side of the sync.
+    /// Read with nothing of the session held, as the router's tables are taken.
+    #[cfg(feature = "link-facts")]
+    pub(super) fn synced_where_routed(
+        &self,
+        facts: wz_capi_port::LinkFacts,
+        place: usize,
+        ours: bool,
+        peer_hat: Option<bool>,
+    ) -> wz_capi_port::LinkFacts {
+        let Some(owed) = self
+            .router()
+            .and_then(|router| router.initial_declarations_owed(RouterFaceId(place as u64)))
+        else {
+            return facts;
+        };
+        wz_capi_port::LinkFacts {
+            declarations_synced: wz_capi_port::LinkFacts::synced(ours, peer_hat, !owed),
+            ..facts
+        }
     }
 
     /// Have the router's link-state name this node where its ports are reached from another host,

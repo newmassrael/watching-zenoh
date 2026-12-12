@@ -1038,64 +1038,87 @@ impl<P: Storage> PeerTables<P> {
     }
 }
 
-/// The peer's declarations handed over to another reader of its link.
+/// What the peer declared and asked, handed over to another reader of its link.
 #[cfg(all(feature = "alloc", feature = "codec-declare"))]
 impl<P: Storage> PeerTables<P> {
-    /// The peer's declarations as the `Declare`s that say each of them again, under `form`, and
-    /// the tables keep none of them: its keyexpr aliases first, so a later message of the peer's
+    /// What the peer declared and asked, as the messages that say each of it again, under `form`,
+    /// and the tables keep none of it: its keyexpr aliases first, so a later message of the peer's
     /// that names one is read by whoever reads these; each entity it declared, named by its whole
-    /// key; and the end of its initial declarations where it sent one. What a reader that takes
-    /// the face's link over from the session is handed, so that each declaration has one holder:
-    /// the session's router, made over a face whose peer declared to the session first. The end
-    /// of the initial declarations is a fact of the link, which the session's facts of the link
-    /// still read, and stays; so do the session's own side (its id space, its zid), the peer's
-    /// interests and the queries it is owed.
-    pub fn hand_declarations_over(
+    /// key and by the id it declared it under; the FUTURE half of each subscriber Interest it
+    /// asked, whose CURRENT half was answered; and the end of its initial declarations where it
+    /// sent one. What a reader that takes the face's link over from the session is handed, so that
+    /// each of these has one holder: the session's router, made over a face whose peer spoke to
+    /// the session first. What the tables keep of the session's own side (its id space, its zid)
+    /// and the queries the peer is owed stay.
+    pub fn hand_over(
         &mut self,
         form: crate::policy::DeclareQosExt,
-    ) -> alloc::vec::Vec<crate::transport_profile::owned::DeclareOwned> {
+    ) -> alloc::vec::Vec<crate::network_message::NetworkMessage> {
         use crate::declare_form::{GroupDeclaration, GroupKey};
+        use crate::network_message::NetworkMessage;
         const KINDS: [DeclKind; 3] = [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token];
         let keys = &self.keys;
         let mut said = alloc::vec::Vec::new();
+        let mut declare =
+            |declare| said.push(NetworkMessage::Declare(alloc::boxed::Box::new(declare)));
         for (key, text) in self.subscribers.alias_entries(keys) {
             let id = crate::wire_id::declared_expr_id(key);
             // A text too long for a declaration was never kept: nothing fails here that the
             // peer's own declaration did not pass.
-            if let Ok(declare) = crate::declare_build::build_declare_kexpr(form, id, text) {
-                said.push(declare);
+            if let Ok(message) = crate::declare_build::build_declare_kexpr(form, id, text) {
+                declare(message);
             }
         }
         for kind in KINDS {
             for (id, text, complete) in self.remote.iter_declared_info(keys, kind) {
-                let what = match kind {
-                    DeclKind::Subscriber => GroupDeclaration::Subscriber,
-                    DeclKind::Queryable => GroupDeclaration::Queryable { complete },
-                    DeclKind::Token => GroupDeclaration::Token,
+                let (what, id) = match kind {
+                    DeclKind::Subscriber => (GroupDeclaration::Subscriber, id),
+                    DeclKind::Queryable => (GroupDeclaration::Queryable { complete }, id),
+                    DeclKind::Token => (
+                        GroupDeclaration::Token,
+                        crate::declare::liveliness_subscriber::wire_token_id(id),
+                    ),
                 };
                 let key = GroupKey {
                     mapping_id: 0,
                     suffix: Some(text),
                 };
                 // A build with no plane of the kind keeps no row of it to say.
-                if let Ok(declare) =
+                if let Ok(message) =
                     crate::declare_build::build_group_announcement(form, what, id, key)
                 {
-                    said.push(declare);
+                    declare(message);
                 }
             }
         }
         #[cfg(feature = "declare-final")]
         if self.remote.initial_declarations_final() {
-            said.push(crate::declare_build::build_declare_final_reply(
+            declare(crate::declare_build::build_declare_final_reply(
                 form,
                 crate::extbound::INITIAL_INTEREST_ID,
             ));
         }
+        #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+        for (id, key, aggregate) in self.subscribers.interests_held(keys) {
+            if let Ok(interest) = crate::interest_build::build_interest_kinds_with_aggregate(
+                id,
+                crate::interest_build::InterestKinds::SUBSCRIBERS,
+                false,
+                true,
+                aggregate,
+                0,
+                Some(key),
+            ) {
+                said.push(NetworkMessage::Interest(interest));
+            }
+        }
         self.subscribers.forget_aliases(keys);
+        #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+        self.subscribers.forget_interests(keys);
         for kind in KINDS {
             self.remote.forget(keys, kind);
         }
+        self.remote.final_forgotten();
         said
     }
 }
@@ -1464,8 +1487,8 @@ mod tests {
     /// A peer's declarations handed over are said again whole and the tables keep none of them:
     /// read by another set of tables, the messages hold what the first set held (an alias, each
     /// entity by its id and key, a queryable's completeness, the end of the initial
-    /// declarations), and the first keeps only that end, a fact of the link. Tables of a peer that
-    /// declared nothing hand over nothing.
+    /// declarations), and the first keeps none of it. Tables of a peer that declared nothing hand
+    /// over nothing.
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
@@ -1483,9 +1506,7 @@ mod tests {
 
         let mut silent: PeerTables = PeerTables::default();
         assert!(
-            silent
-                .hand_declarations_over(DeclareQosExt::Stamped)
-                .is_empty(),
+            silent.hand_over(DeclareQosExt::Stamped).is_empty(),
             "a peer that declared nothing hands over nothing"
         );
 
@@ -1524,15 +1545,11 @@ mod tests {
             "CONTROL: the first tables hold what the peer declared"
         );
 
-        let said: std::vec::Vec<NetworkMessage> = first
-            .hand_declarations_over(DeclareQosExt::Stamped)
-            .into_iter()
-            .map(|declare| NetworkMessage::Declare(std::boxed::Box::new(declare)))
-            .collect();
+        let said = first.hand_over(DeclareQosExt::Stamped);
         assert_eq!(
             held_by(&first),
-            (std::vec![], std::vec![], std::vec![], std::vec![], true),
-            "the tables keep no declaration they handed over, and the end of the link's first ones"
+            (std::vec![], std::vec![], std::vec![], std::vec![], false),
+            "the tables keep nothing they handed over, the end of the initial declarations too"
         );
         let mut second: PeerTables = PeerTables::default();
         hear(&mut second, &said);
@@ -1541,10 +1558,9 @@ mod tests {
             before,
             "what was handed over says every declaration again"
         );
-        assert_eq!(
-            first.hand_declarations_over(DeclareQosExt::Stamped).len(),
-            1,
-            "handed over again, the tables say only the end of the initial declarations"
+        assert!(
+            first.hand_over(DeclareQosExt::Stamped).is_empty(),
+            "handed over again, the tables say nothing"
         );
     }
 
@@ -1581,8 +1597,12 @@ mod tests {
             "CONTROL: the token by its key is held under an id of the tables' own: {held:?}"
         );
         let mut said: std::vec::Vec<(u64, std::string::String)> = tables
-            .hand_declarations_over(DeclareQosExt::Stamped)
+            .hand_over(DeclareQosExt::Stamped)
             .iter()
+            .filter_map(|message| match message {
+                NetworkMessage::Declare(declare) => Some(declare),
+                _ => None,
+            })
             .filter_map(|declare| match &declare.body {
                 DeclareOwnedVariant::CodecZenohDeclToken(token) => {
                     let key = crate::wireexpr_resolve::resolve_wireexpr_in(

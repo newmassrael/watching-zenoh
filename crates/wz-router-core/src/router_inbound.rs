@@ -44,11 +44,11 @@ pub trait RouterInbound {
     /// Face `id` came up and is held: from now on the router routes to it through `face`.
     fn register(&self, id: FaceId, face: &Self::Face);
 
-    /// Face `id`'s peer declared `declared` to the engine before the router held the face: the
-    /// router holds them from now on, read as the first messages of the face's link, and the
-    /// engine keeps none of them. Called once the face is registered, before anything else of its
-    /// link is read.
-    fn adopt_declarations(&self, id: FaceId, declared: &[NetworkMessage]);
+    /// Face `id`'s peer said `said` to the engine before the router held the face, what it
+    /// declared and what it asked: the router holds it from now on, read as the first messages of
+    /// the face's link, and the engine keeps none of it. Called once the face is registered,
+    /// before anything else of its link is read.
+    fn adopt(&self, id: FaceId, said: &[NetworkMessage]);
 
     /// Face `id` left: nothing is sent to it once this has returned.
     fn deregister(&self, id: FaceId);

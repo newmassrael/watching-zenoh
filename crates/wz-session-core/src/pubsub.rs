@@ -4459,6 +4459,23 @@ impl<P: Storage> SubscriberPeer<P> {
         self.naming.aliases_mut(keys).reset();
     }
 
+    /// Every subscriber Interest of the peer's the side keeps the FUTURE half of, as
+    /// `(interest id, key, aggregate)`, in no stated order.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "declare-subscriber",
+        feature = "interest-future"
+    ))]
+    pub(crate) fn interests_held<'a>(
+        &'a self,
+        keys: &'a P::Keys,
+    ) -> impl Iterator<Item = (u64, &'a str, bool)> + 'a {
+        self.interests
+            .rows_ref(keys)
+            .into_rows()
+            .map(|row| (row.interest_id, &*row.keyexpr, row.aggregate))
+    }
+
     /// [`Self::absorb_declare`] for a `Declare` the in-place receive path lends
     /// ([`IterationEvent::InPlace`]): the same two arms by the same rules, over the
     /// declaration as it is decoded where its frame lies. The keyexpr a `DeclKexpr`
