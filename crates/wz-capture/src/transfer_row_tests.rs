@@ -312,7 +312,8 @@ fn values(
 
 /// What `key` says on each record of a values document, in order.
 fn on_records(doc: &str, key: &str) -> Vec<Json5Value> {
-    let records = all(doc, "records").remove(0);
+    let [records] = <[Json5Value; 1]>::try_from(all(doc, "records"))
+        .unwrap_or_else(|found| panic!("{} records members in {doc}", found.len()));
     let Json5Value::Array(records) = records else {
         panic!("{doc}");
     };
