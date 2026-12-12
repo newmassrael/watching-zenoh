@@ -1083,7 +1083,10 @@ mod tests {
     }
 
     /// The finding of a hold that failed.
-    fn hold_finding(gate: &'static dyn Gate, limit: std::time::Duration) -> String {
+    fn hold_finding<G: Gate + std::panic::RefUnwindSafe>(
+        gate: &'static G,
+        limit: std::time::Duration,
+    ) -> String {
         std::panic::catch_unwind(|| hold_within(gate, limit))
             .expect_err("the hold fails")
             .downcast::<String>()
