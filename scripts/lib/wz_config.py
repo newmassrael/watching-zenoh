@@ -631,8 +631,19 @@ class DeclarationRefused(ValueError):
     says, not a fault of the reader, so a reader of many commits can tell the two apart."""
 
 
-def load_decl(path: pathlib.Path = DECL) -> dict:
-    return decl_of(read_decl_toml(path.read_text(encoding="utf-8")))
+#: Set in a process that reads a declaration another reader judges (an older commit's, judged by
+#: that commit's own reader): `load_decl` reads it as it stands there, in every call of this process
+#: and of what it starts, the ones the code it calls makes included.
+UNJUDGED_ENV = "WZ_DECL_JUDGED_ELSEWHERE"
+
+
+def load_decl(path: pathlib.Path = DECL, *, validate: bool | None = None) -> dict:
+    """The declaration at `path`, validated (`decl_of`), or with `validate` false read as it
+    stands (`decl_shape`); `validate` None validates unless `UNJUDGED_ENV` is set."""
+    data = read_decl_toml(path.read_text(encoding="utf-8"))
+    if validate is None:
+        validate = not os.environ.get(UNJUDGED_ENV)
+    return decl_of(data) if validate else decl_shape(data)
 
 
 def decl_of(data: dict, sources: dict[str, str] | None = None) -> dict:
@@ -641,7 +652,17 @@ def decl_of(data: dict, sources: dict[str, str] | None = None) -> dict:
     problems = validate_decl(data, sources)
     if problems:
         raise DeclarationRefused("; ".join(problems))
+    return decl_shape(data)
+
+
+def decl_shape(data: dict) -> dict:
+    """A read declaration in the shape the derivations take, not judged by this reader's rules: a
+    reader of an older commit's declaration reads it so, and leaves whether it holds to that
+    commit's own reader. A key a rule added since requires is read as absent, which is what the
+    declaration meant before the rule: a section it lacks declares none, and a policy with no
+    `original_default` runs its `default` in every original."""
     caps = {c["id"]: c for c in data["capability"]}
+    os_ = data.get("os", {})
     return {
         "catalog_version": data["catalog_version"],
         "base": data["base"],
@@ -658,14 +679,14 @@ def decl_of(data: dict, sources: dict[str, str] | None = None) -> dict:
         "options": list(data.get("axis_option", [])),
         "rules": list(data.get("cargo_rule", [])),
         "switches": list(data.get("upstream_switch", [])),
-        "os_base": list(data["os"]["base"]),
-        "os_always": list(data["os"]["always"]),
-        "platforms": list(data["platform"]),
-        "artifacts": list(data["artifact"]),
-        "roles": list(data["role"]),
-        "assessed_packages": list(data["assessed_package"]),
-        "package_features": list(data["package_feature"]),
-        "parity": list(data["parity"]),
+        "os_base": list(os_.get("base", [])),
+        "os_always": list(os_.get("always", [])),
+        "platforms": list(data.get("platform", [])),
+        "artifacts": list(data.get("artifact", [])),
+        "roles": list(data.get("role", [])),
+        "assessed_packages": list(data.get("assessed_package", [])),
+        "package_features": list(data.get("package_feature", [])),
+        "parity": list(data.get("parity", [])),
         "engine": dict(data.get("engine", {})),
     }
 
@@ -11206,6 +11227,41 @@ Close early.
            own_refused("wire-mode", {"zenoh-c": "on"}, "says zenoh-pico runs `off`", picooff)
            and any("says zenoh-pico runs `off`, and zenoh-pico's own value is `os-default`" in p
                    for p in validate_decl(read_decl_toml(picooff))))
+    try:
+        decl_of(read_decl_toml(picooff))
+        refused_words = ""
+    except DeclarationRefused as err:
+        refused_words = str(err)
+    unjudged = next(p for p in decl_shape(read_decl_toml(picooff))["policies"] if p["id"] == "wire-mode")
+    expect("a declaration the rules refuse is DeclarationRefused; read unjudged, it says what it said "
+           "before the rule: an original that states no own value runs the default",
+           "says zenoh-pico runs `off`" in refused_words
+           and original_policy_default(unjudged, "zenoh-pico") == "os-default")
+    import tempfile
+
+    held_unjudged = os.environ.pop(UNJUDGED_ENV, None)
+    with tempfile.TemporaryDirectory(prefix="wz-config-selftest-") as tmp:
+        noted_path = pathlib.Path(tmp) / "wz-config.toml"
+        noted_path.write_text(picooff, encoding="utf-8")
+        try:
+            load_decl(noted_path)
+            judged_by_default = "held"
+        except DeclarationRefused:
+            judged_by_default = "refused"
+        os.environ[UNJUDGED_ENV] = "1"
+        read_there: list[str] = []
+        try:
+            read_there = [p["id"] for p in load_decl(noted_path)["policies"]]
+            judged_when_asked = "held"
+            load_decl(noted_path, validate=True)
+        except DeclarationRefused:
+            judged_when_asked = "refused"
+        finally:
+            del os.environ[UNJUDGED_ENV]
+            if held_unjudged is not None:
+                os.environ[UNJUDGED_ENV] = held_unjudged
+    expect("a process another reader judges the declaration for reads it as it stands, unless asked",
+           (judged_by_default, judged_when_asked) == ("refused", "refused") and "wire-mode" in read_there)
     expect("a note whose original runs the value its `original_default` states validates",
            validate_decl(with_own(picooff, "wire-mode", {"zenoh-pico": "off"})) == [])
     expect("a note that says an original runs a value its `original_default` contradicts is refused",

@@ -86,11 +86,16 @@ clone's (`plan_store.py`), so a clone that has never planned can read another's.
 path, "opaque": true}} (each key only where it holds: "packages" is (a), the files (b)), "not": {lane:
 "inputs only" | "no input" | "no unit"}, "units": {lane: [[job, step],
 ...]}}. `job` and `step` are the workflow's names, a matrix value
-written `${{ ... }}` where the plan writes it. A commit whose declaration the running reader
-refuses (`wz_config.DeclarationRefused`: the commit breaks a rule of this reader's, such as one
-added after it) has no definition: it is derived as no build and no lane, and the reader's words
-are its `underivable`. That is the commit's answer, kept as any derivation is, and not a failure
-of the derivation.
+written `${{ ... }}` where the plan writes it.
+
+The running reader reads a commit's declaration as it stands, not by its own rules: a derivation's
+process is started with `DECL_UNJUDGED_ENV`, under which every `wz_config.load_decl` reads it
+unjudged. Whether a declaration holds is for the reader of the commit that wrote it to say, since
+a rule added after the commit would refuse what the commit never had to state. That reader, the
+commit's own `scripts/lib`, judges it in the commit's projection (`own_verdict`), its verdict kept
+under the cache's `own` by the projection's tree and that reader's tree. A commit its own reader
+refuses has no definition: it is answered as no build and no lane, with the reader's words as its
+`underivable`, and that is no failure of the derivation.
 
 ## The reds (`--reds SHA`)
 
@@ -221,15 +226,13 @@ HELD_ENV = "WZ_TOOL_MEMORY_HELD"
 INSIDE = HELD_ENV in os.environ
 #: The variable a traced measurement gives what it runs (`tool_memory.SITES_ENV`).
 SITES_ENV = "WZ_TOOL_MEMORY_SITES"
+#: The variable that tells a derivation's process to read the declaration as it stands, its
+#: commit's own reader judging it (`wz_config.UNJUDGED_ENV`, `own_verdict`).
+DECL_UNJUDGED_ENV = "WZ_DECL_JUDGED_ELSEWHERE"
 
 
 class Refusal(Exception):
     """The question cannot be answered as asked: a usage error or an underivable definition."""
-
-
-class Underivable(Refusal):
-    """The commit's own declaration is refused by the running reader: that commit has no definition
-    to derive. `derive` answers it as the commit's (`underivable`); it ends no other commit's reading."""
 
 
 class Busy(Exception):
@@ -279,11 +282,12 @@ def commit_of(root: Path, rev: str) -> str:
     return git(root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
 
 
-def unpack(root: Path, commit: str, into: Path, env: dict[str, str] | None = None) -> None:
-    """`commit`'s tree written into `into`, streamed from `git archive` through `tar` (as
-    `lane_digest` unpacks one; this process imports no module of a tree), git run with `env`."""
+def unpack(root: Path, commit: str, into: Path, env: dict[str, str] | None = None, paths: tuple[str, ...] = ()) -> None:
+    """`commit`'s tree, or its `paths` alone, written into `into`, streamed from `git archive`
+    through `tar` (as `lane_digest` unpacks one; this process imports no module of a tree), git run
+    with `env`."""
     with tempfile.TemporaryFile() as said:
-        archive = subprocess.Popen(["git", "-C", str(root), "archive", "--format=tar", commit],
+        archive = subprocess.Popen(["git", "-C", str(root), "archive", "--format=tar", commit, *paths],
                                    stdout=subprocess.PIPE, stderr=said, env=env or _git_env())
         try:
             untar = subprocess.run(["tar", "-x", "-f", "-", "-C", str(into)], stdin=archive.stdout,
@@ -370,7 +374,7 @@ def derive_at(root: Path, commit: str, record: Path | None = None, objects: Path
         script = tree / SELF
         # A store named by the caller (`plan_store.ENV`) is the one it means.
         store = fresh if record is not None else os.environ.get(PLAN_STORE_ENV) or plan_store_dir(root)
-        env = {**apart(os.environ), PLAN_STORE_ENV: store}
+        env = {**apart(os.environ), PLAN_STORE_ENV: store, DECL_UNJUDGED_ENV: "1"}
         extra = ["--record", str(record)] if record is not None else []
         if objects is not None:
             extra += ["--objects", str(objects), "--of", named]
@@ -460,27 +464,93 @@ def cached(directory: Path | None, key: str, make: Callable[[], dict]) -> tuple[
 OBJECTS = "objects"
 
 
-def derive_projection(root: Path, commit: str, projection) -> dict:
-    """`derive_at` of `commit`'s `projection` (`derive_inputs`), written as a commit into an object
-    directory beside the clone's (`OBJECTS` under `cache_dir`, kept: one projection is written once
-    a machine; a temporary one when the cache cannot be written)."""
+def written(root: Path, commit: str, projection, scope: contextlib.ExitStack) -> tuple[str, Path]:
+    """(the commit `commit`'s `projection` (`derive_inputs`) is written as, the object directory
+    beside the clone's that holds it): `OBJECTS` under `cache_dir`, kept, so one projection is
+    written once a machine; a temporary one of `scope` when the cache cannot be written."""
     derive_inputs, git_tree = _projector()
-    with contextlib.ExitStack() as scope:
-        kept = cache_dir()
-        objects = kept / OBJECTS if kept is not None else None
-        if objects is not None:
-            try:
-                objects.mkdir(parents=True, exist_ok=True)
-            except OSError:
-                objects = None
-        if objects is None:
-            objects = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix="wz-dll-lanes-objects-")))
+    kept = cache_dir()
+    objects = kept / OBJECTS if kept is not None else None
+    if objects is not None:
         try:
-            with git_tree.objects_beside(root, objects):
-                made = derive_inputs.write(root, projection)
-        except (git_tree.GitError, OSError) as err:
-            raise Refusal(f"the projection of {commit}: {err}") from err
+            objects.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            objects = None
+    if objects is None:
+        objects = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix="wz-dll-lanes-objects-")))
+    try:
+        with git_tree.objects_beside(root, objects):
+            return derive_inputs.write(root, projection), objects
+    except (git_tree.GitError, OSError) as err:
+        raise Refusal(f"the projection of {commit}: {err}") from err
+
+
+def derive_projection(root: Path, commit: str, projection) -> dict:
+    """`derive_at` of `commit`'s `projection`, written beside the clone's objects (`written`)."""
+    with contextlib.ExitStack() as scope:
+        made, objects = written(root, commit, projection, scope)
         return derive_at(root, made, objects=objects, named=commit)
+
+
+#: The directory under the cache (`cache_dir`) that keeps each commit's own reader's verdict on its
+#: declaration (`own_verdict`).
+OWN = "own"
+#: The commit's own reader's module that judges its declaration (`wz_config.load_decl`).
+OWN_JUDGE = "scripts/lib/wz_config.py"
+#: What runs that judging in the commit's tree: one JSON line, {"refused": its words or null}. A
+#: reader from before `DeclarationRefused` says every refusal as a ValueError; a reader that fails
+#: otherwise ends with its traceback.
+OWN_CHECK = (
+    "import json, sys\n"
+    "sys.path.insert(0, 'scripts/lib')\n"
+    "import wz_config\n"
+    "try:\n"
+    "    wz_config.load_decl()\n"
+    "except getattr(wz_config, 'DeclarationRefused', ValueError) as err:\n"
+    "    print(json.dumps({'refused': str(err)}))\n"
+    "else:\n"
+    "    print(json.dumps({'refused': None}))\n")
+
+
+def own_verdict(root: Path, commit: str, projection, directory: Path | None = None) -> str | None:
+    """The words in which `commit`'s own reader (its `scripts/lib`) refuses the commit's
+    declaration, None when it holds it or the commit has no such reader: judged in the commit's
+    projection with that reader in place of the running one, and kept in `OWN` under `directory`
+    (by default `cache_dir`) by the projection's tree and the reader's. A reader that cannot judge
+    is a Refusal."""
+    lib = str(Path(OWN_JUDGE).parent)
+    has = subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"{commit}:{OWN_JUDGE}"],
+                         capture_output=True, env=_git_env())
+    if has.returncode != 0:
+        return None
+    reader_tree = git(root, "rev-parse", f"{commit}:{lib}")
+
+    def judge_own() -> dict:
+        with contextlib.ExitStack() as scope:
+            made, objects = written(root, commit, projection, scope)
+            tree = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix="wz-dll-lanes-own-")))
+            unpack(root, made, tree, _objects_env(root, objects))
+            unpack(root, commit, tree, paths=(lib,))
+            judging = {k: v for k, v in apart(os.environ).items() if k != DECL_UNJUDGED_ENV}
+            status, stdout, stderr = run_whole([sys.executable, "-I", "-c", OWN_CHECK], tree, judging)
+        if status != 0:
+            raise Refusal(f"the reader of {commit[:12]} could not judge its declaration ({status}): "
+                          f"{stderr.strip()[-2000:]}")
+        try:
+            refused = json.loads(stdout.strip().splitlines()[-1])["refused"]
+        except (IndexError, KeyError, TypeError, ValueError) as err:
+            raise Refusal(f"the reader of {commit[:12]} printed no verdict on its declaration: {err}") from err
+        return {"schema": SCHEMA, "refused": refused}
+
+    base = directory or cache_dir()
+    got, _ = cached(base / OWN if base is not None else None, f"{projection.tree}-{reader_tree}", judge_own)
+    return got["refused"]
+
+
+def underivable(at: str, words: str) -> dict:
+    """The derivation of a commit its own reader refuses (`own_verdict`): no build and no lane."""
+    return {"schema": SCHEMA, "spent": {}, "at": at, "builds": [], "crates": {}, "reached": [], "gitlinks": {},
+            "read": [], "lanes": [], "why": {}, "not": {}, "units": {}, "underivable": words}
 
 
 def derivation_key(root: Path, commit: str) -> tuple[str, object]:
@@ -499,8 +569,12 @@ def derivation(root: Path, commit: str, memo: dict[str, dict] | None = None,
     """`derive_projection(root, commit, projection)` (or `make`'s), kept in `directory` (by
     default `cache_dir`) by what it is a function of: the commit's projection onto what a
     derivation reads, and the running reader, which reads it (`derivation_key`). `at` is
-    `commit` whichever commit of the projection made it."""
+    `commit` whichever commit of the projection made it. A commit its own reader refuses
+    (`own_verdict`) is not derived (`underivable`)."""
     key, projection = derivation_key(root, commit)
+    refused = own_verdict(root, commit, projection, directory)
+    if refused is not None:
+        return underivable(commit, refused)
     if memo is not None and key in memo:
         return {**memo[key], "at": commit}
     got, kept = cached(directory or cache_dir(), key, lambda: (make or derive_projection)(root, commit, projection))
@@ -1033,14 +1107,11 @@ def utc_now() -> str:
 
 
 def shipped_builds(pwp, wz_config) -> list[tuple[str, list[str]]]:
-    """(profile, the library's features) of every build of the DLL (module docstring, step 1). A
-    declaration the reader refuses is `Underivable`, in the reader's words; any other error of the
-    reader is its own and goes up as it is."""
+    """(profile, the library's features) of every build of the DLL (module docstring, step 1), of
+    the declaration as it stands in a derivation's process (`DECL_UNJUDGED_ENV`): the commit's own
+    reader judges it (`own_verdict`)."""
     profiles = list(dict.fromkeys([*pwp.RELEASE_PROFILES, *(p for pair in pwp.THREAD_ARMS.items() for p in pair)]))
-    try:
-        decl = wz_config.load_decl()
-    except wz_config.DeclarationRefused as err:
-        raise Underivable(str(err)) from err
+    decl = wz_config.load_decl()
     table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
     out = []
     for profile in profiles:
@@ -1203,11 +1274,6 @@ def derive(root: Path, rev: str, named: str | None = None) -> dict:
             raise Refusal(f"the commit cannot be derived: {err}") from err
     try:
         builds = shipped_builds(pwp, wz_config)
-    except Underivable as err:
-        # A reader newer than the commit may hold its declaration to a rule added after it.
-        return {"schema": SCHEMA, "spent": spent, "at": name, "builds": [], "crates": {}, "reached": [],
-                "gitlinks": {}, "read": [], "lanes": [], "why": {}, "not": {}, "units": {},
-                "underivable": str(err)}
     except OSError as err:
         raise Refusal(f"the DLL's builds at {rev}: {err}") from err
     took("builds")
@@ -1377,9 +1443,6 @@ def check(root: Path) -> int:
         asked_file = Path(tmp) / "asked.json"
         derived = derive_at(root, head, record=asked_file)
         asked = json.loads(asked_file.read_text(encoding="utf-8"))
-    if derived.get("underivable"):
-        print(f"dll-lanes: FAIL -- HEAD cannot be derived: {derived['underivable']}", file=sys.stderr)
-        return 1
     print("dll-lanes: asked of the whole tree -- " + ", ".join(f"{kind} {len(asked[kind])}" for kind in sorted(asked)))
     # The declaration is measured: what the whole tree's derivation asked outside it, and what its
     # projection's derivation answers otherwise (a read no guard sees, a child process's).
@@ -1850,27 +1913,6 @@ def selftest() -> int:
         expect("a profile that does not resolve refuses the derivation", False)
     except Refusal as err:
         expect("a profile that does not resolve refuses the derivation", "bad" in str(err), err)
-    # Red if a declaration the reader refuses ends the reading, or a fault of the reader is taken
-    # for the commit's.
-    class FakeDeclRefused(ValueError):
-        pass
-
-    def reader_says(error: Exception) -> str:
-        def load_decl() -> dict:
-            raise error
-        try:
-            shipped_builds(pwp, types.SimpleNamespace(load_decl=load_decl, manifest_features=lambda _p: {},
-                                                      MANIFESTS={"pico": None}, DeclarationRefused=FakeDeclRefused))
-        except Underivable as err:
-            return f"underivable: {err}"
-        except ValueError as err:
-            return f"ValueError: {err}"
-        return "nothing"
-    expect("a declaration the reader refuses makes the commit underivable, in the reader's words",
-           reader_says(FakeDeclRefused("policy `p`: refused")) == "underivable: policy `p`: refused",
-           reader_says(FakeDeclRefused("policy `p`: refused")))
-    expect("any other error of the reader is its own and goes up as it is",
-           reader_says(ValueError("a fault")) == "ValueError: a fault", reader_says(ValueError("a fault")))
     import wz_config  # noqa: E402
 
     try:
@@ -2071,6 +2113,25 @@ def selftest() -> int:
             time.sleep(0.02)
     expect("a derivation that dies is refused at once, what it left running ended with it",
            "failed (-9)" in refused_as and "some" in refused_as and took < 60 and gone, (refused_as, took, gone))
+    # A derivation reads the commit's declaration as it stands: red if its process, and so what it
+    # calls and starts, is not told that another reader judges it.
+    told_env = (f"import json, os\nprint(json.dumps({{'schema': {SCHEMA!r}, "
+                f"'unjudged': os.environ.get({DECL_UNJUDGED_ENV!r})}}))\n")
+    with git_tree.Fixture() as fx:
+        at = fx.commit({"a.txt": "a\n"})
+
+        def env_overlay(_lib: Path, tree: Path) -> int:
+            (tree / SELF).parent.mkdir(parents=True, exist_ok=True)
+            (tree / SELF).write_text(told_env, encoding="utf-8")
+            return 1
+
+        overlay = env_overlay
+        try:
+            env_said = derive_at(fx.root, at).get("unjudged")
+        finally:
+            overlay = held_overlay
+    expect("a derivation's process reads the declaration unjudged, by wz_config's own switch",
+           env_said == "1" and DECL_UNJUDGED_ENV == wz_config.UNJUDGED_ENV, env_said)
     traced = subprocess.run(
         [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import dll_lanes, os, pathlib; "
          "print(dll_lanes.run_whole(['sh', '-c', 'echo lines >&2'], pathlib.Path('/'), os.environ))", str(running_lib())],
@@ -2084,14 +2145,37 @@ def selftest() -> int:
     expect("a derivation whose reader is gone ends", (orphan.returncode, orphan.stderr) == (1, ""),
            (orphan.returncode, orphan.stderr[-300:]))
 
-    # --follow over commits whose declaration the running reader refuses, each derived in its own
-    # unpacked tree: red if the pick ends with exit 2 and no line, in place of answering with each
-    # commit and the reader's words.
+    # A commit's declaration is judged by the commit's own reader, in its projection: red if the
+    # running reader's rules judge it, its own reader's refusal is lost or reworded, or a reader that
+    # fails is taken for a refusal.
+    def refuses(words: str) -> str:
+        return ("class DeclarationRefused(ValueError):\n    pass\n\n\ndef load_decl():\n"
+                f"    raise DeclarationRefused({words!r})\n")
+    own_readers = [None, "def load_decl():\n    return {}\n", refuses("policy `p`: its own rule refuses it"),
+                   "def load_decl():\n    raise ValueError('an older reader refuses it')\n",
+                   "class DeclarationRefused(ValueError):\n    pass\n\n\ndef load_decl():\n"
+                   "    raise KeyError('a fault of the reader')\n"]
+    verdicts: list[str] = []
+    with git_tree.Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as tmp:
+        for n, own in enumerate(own_readers):
+            # The running reader refuses this declaration: it states no section it requires.
+            at = fx.commit({"deploy/wz-config.toml": f"schema_version = {n}\n", **({OWN_JUDGE: own} if own else {})})
+            try:
+                verdicts.append(repr(own_verdict(fx.root, at, derivation_key(fx.root, at)[1], Path(tmp))))
+            except Refusal as err:
+                verdicts.append(f"Refusal: {err}")
+    expect("a declaration is judged by its commit's own reader alone, a refusal in that reader's words",
+           verdicts[:4] == ["None", "None", "'policy `p`: its own rule refuses it'", "'an older reader refuses it'"]
+           and verdicts[4].startswith("Refusal: the reader of ") and "a fault of the reader" in verdicts[4], verdicts)
+
+    # --follow over commits whose own reader refuses their declaration: red if the pick ends with
+    # exit 2 and no line, in place of answering with each commit and its reader's words.
+    pin_words, tip_words = "policy `p`: the pinned commit's own rule refuses it", "policy `q`: the tip's own rule"
     held_cache, here_cwd = os.environ.get("XDG_CACHE_HOME"), Path.cwd()
     said_out, said_err = io.StringIO(), io.StringIO()
     with git_tree.Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as tmp:
-        refused_pin = fx.commit({"deploy/wz-config.toml": "schema_version = 0\n"})
-        refused_tip = fx.commit({"deploy/wz-config.toml": "schema_version = -1\n"})
+        refused_pin = fx.commit({"deploy/wz-config.toml": "schema_version = 0\n", OWN_JUDGE: refuses(pin_words)})
+        refused_tip = fx.commit({OWN_JUDGE: refuses(tip_words)})
         git(fx.root, "branch", "-M", "main")
         git(fx.root, "remote", "add", "origin", str(fx.root))
         os.environ["XDG_CACHE_HOME"] = tmp
@@ -2108,11 +2192,11 @@ def selftest() -> int:
     printed = said_out.getvalue().strip().splitlines()
     answered = json.loads(printed[-1]) if printed else {}
     why_of = {one["sha"]: one.get("underivable", "") for one in answered.get("lines", [])}
-    expect("--follow answers over commits the reader cannot derive, each named with the reader's words",
-           followed == ANSWERED and answered.get("pick") is None and set(why_of) == {refused_pin, refused_tip}
-           and "schema_version is 0" in why_of[refused_pin] and "schema_version is -1" in why_of[refused_tip]
-           and answered["because"].startswith("the pinned commit cannot be derived: schema_version is 0")
-           and f"{refused_tip[:12]}: passed, reds 0, not judged 0, cannot be derived: " in said_err.getvalue(),
+    expect("--follow answers over commits their own reader refuses, each named in that reader's words",
+           followed == ANSWERED and answered.get("pick") is None
+           and why_of == {refused_pin: pin_words, refused_tip: tip_words}
+           and answered["because"] == f"the pinned commit cannot be derived: {pin_words}; no candidate is judged"
+           and f"{refused_tip[:12]}: passed, reds 0, not judged 0, cannot be derived: {tip_words}" in said_err.getvalue(),
            (followed, answered, said_err.getvalue()[-2000:]))
 
     # The command line: a usage error is exit 2, before anything is read.
@@ -2202,12 +2286,26 @@ def main(argv: list[str]) -> int:
         return BUSY
 
 
+def judged_derive(root: Path, rev: str) -> dict:
+    """`derive` once this reader has judged the declaration (`--check`, where it is the commit's own
+    reader): what judging it reads is measured with what deriving reads, since `own_verdict` judges
+    a commit's declaration in its projection."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import wz_config  # noqa: E402
+
+    try:
+        wz_config.load_decl(validate=True)
+    except wz_config.DeclarationRefused as err:
+        raise Refusal(f"the declaration of {rev[:12]} is refused by its own reader: {err}") from err
+    return derive(root, rev)
+
+
 def part(args: argparse.Namespace) -> int:
     """The part of a mode this program runs in a process of its own (`derive_at`, `child`)."""
     root = Path(args.root)
     if args.derive:
         if args.record:
-            derived, asked = recorded(root, args.derive)
+            derived, asked = recorded(root, args.derive, judged_derive)
             Path(args.record).write_text(json.dumps(asked, sort_keys=True), encoding="utf-8")
         elif args.objects:
             derived = held(root, args.derive, Path(args.objects), args.of or args.derive)
