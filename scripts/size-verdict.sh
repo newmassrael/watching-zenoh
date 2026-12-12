@@ -29,9 +29,11 @@
 # A base and a head are compared only under one fingerprint: the machines of the fleet do not all
 # carry one build of their tools. For each image, scripts/lib/size_verdict.py plan chooses a pair of
 # receipts of one fingerprint, or names the side to build next and the machine to build it on: one
-# that built the other side's fingerprint, or that `bx --explain-versions` says has its tools, named
-# to bx with --host (--local for this machine); else where bx places it, and then the other side on
-# that machine. No machine able to build a pair is exit 2, with each fingerprint looked for and why.
+# that built the other side's fingerprint, or that `bx --explain-versions` says has its tools, and
+# that `bx --explain-candidates` lists as taking the run (not draining, not keeping this repository
+# off, not dedicated to measuring), named to bx with --host; else, and always for this machine, where
+# bx places it, and then the other side on the machine it chose. No machine able to build a pair is
+# exit 2, with each fingerprint looked for and why.
 #
 # HEAD must be committed (a dirty tree has no tree id to key a receipt by) with its submodules at
 # the commit's pointers (`bx-wt submodules .` puts them there). The merge base is measured in the
@@ -63,9 +65,10 @@ declare -A IMAGE=([nostd]=pico-client-coop-nostd [pdef]=pico-default [api]=pico-
 
 die() { echo "size-verdict: $*" >&2; exit 2; }
 
-# bx's word on each machine's tools, asked once in a verdict when a plan needs it.
-versions=""
-trap 'rm -f "$versions"' EXIT
+# bx's word on each machine's tools and on the machines that take a run of an image, each asked once
+# in a verdict when a plan needs it.
+versions="" candidates=""
+trap 'rm -f "$versions" "$candidates"' EXIT
 
 base_rev="" head_rev=""
 cases=()
@@ -142,18 +145,19 @@ print('FP comment', hashlib.sha256(comment.encode()).hexdigest()[:16])
 EOF
 }
 
-# build_receipt <dir> <image> <host> <why>: build <dir>'s HEAD tree's <image> through bx on <host> ('.'
-# this machine, '-' where bx places it) and keep its receipt under its fingerprint, its first line the
-# machine bx says it ran on. 0: kept; 1: the build ran and failed; 3: bx placed nothing, and
-# $not_placed says why.
+# build_receipt <dir> <image> <host> <why>: build <dir>'s HEAD tree's <image> through bx on <host> ('-'
+# where bx places it; never this machine, where a heavy build is not pinned) and keep its receipt
+# under its fingerprint, its first line the machine bx says it ran on ('.' this one). 0: kept; 1: the
+# build ran and failed; 3: bx placed nothing, and $not_placed says why.
 not_placed=""
 build_receipt() {
     local dir="$1" c="$2" host="$3" why="$4" tree log full where rec place=() reason=()
     tree="$(git -C "$dir" rev-parse 'HEAD^{tree}')"
     case "$host" in
         -) ;;
-        .) place=(--local); reason=("BX_LOCAL_REASON=size verdict: $why") ;;
-        *) place=(--host "$host"); reason=("BX_HOST_REASON=size verdict: $why") ;;
+        .) die "size_verdict.py plan named this machine for $c; a heavy build is not pinned here" ;;
+        *) place=(--host "$host")
+           reason=("BX_HOST_REASON=measure: size verdict pair on one tool fingerprint ($c: $why)") ;;
     esac
     log="$(mktemp)"
     # shellcheck disable=SC2016  # $1 is the inner shell's, given after it
@@ -234,10 +238,18 @@ pair() {
         n=$((n + 1))
         [ "$n" -le "$PAIR_STEPS" ] || die "the $c image found no pair of one fingerprint in $PAIR_STEPS steps"
         step="$(python3 "$ROOT/scripts/lib/size_verdict.py" plan --receipts "$RECEIPTS" --image "$c" \
-            ${versions:+--versions "$versions"} "${tried[@]}" "$base_tree" "$head_tree")" || exit 2
+            ${versions:+--versions "$versions"} ${candidates:+--candidates "$candidates"} "${tried[@]}" \
+            "$base_tree" "$head_tree")" || exit 2
         IFS=$'\t' read -r verb a b d <<<"$step"
         case "$verb" in
             compare) base_sym="$a"; head_sym="$b"; return 0 ;;
+            ask-candidates)
+                # Asked with the memory the build states, as its run is placed by it.
+                candidates="$(mktemp)"
+                (cd "$ROOT" && "$BX" --memory-floor "$IMAGE_FLOOR_MB" --memory-want "$IMAGE_WANT_MB" \
+                    --explain-candidates) >"$candidates" 2>&1 \
+                    || echo "size-verdict: bx --explain-candidates failed; no machine is named to bx" >&2
+                ;;
             ask-versions)
                 versions="$(mktemp)"
                 (cd "$ROOT" && "$BX" --explain-versions --tool ld.bfd) >"$versions" 2>&1 \

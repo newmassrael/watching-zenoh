@@ -73,10 +73,15 @@ the two trees:
   side, on a machine that built that fingerprint (the receipt's own `HOST`, then each machine any
   receipt of the image under that fingerprint names) or that bx says has its tools: `bx
   --explain-versions --tool ld.bfd` (bx docs/rfc/0078), whose `said=` line of `cc`, `ld`, `ld.bfd`
-  and `rustc` is the first line of what the fingerprint holds of each. A machine bx names
-  `absent`, or whose lines differ from the fingerprint's, is not asked; one a build of this verdict
-  was already sent to for that side is not asked again. The fingerprint of the newest receipt is the
-  one the fleet built last, so it is tried first; then each older one;
+  and `rustc` is the first line of what the fingerprint holds of each. A machine is named to bx
+  only when `bx --explain-candidates`, asked with the run's memory, lists it as a candidate with no
+  taint the run does not tolerate and nothing it lacks: a machine that is draining, keeps this
+  repository off, or is dedicated to measuring is bx's to refuse, and its answer, not a list kept
+  here, says which. This machine is never named: a heavy build is not pinned here, so a fingerprint
+  only this machine built is left to bx's placement (the next point). A machine bx names `absent`,
+  or whose lines differ from the fingerprint's, is not asked; one a build of this verdict was
+  already sent to for that side is not asked again. The fingerprint of the newest receipt is the one
+  the fleet built last, so it is tried first; then each older one;
 - else, when no machine is left for any fingerprint, build one side where bx places it, once per
   side: the next step then builds the other side under that new fingerprint on the same machine;
 - else nothing can be built that would pair: exit 2, naming each fingerprint the verdict looked
@@ -84,7 +89,7 @@ the two trees:
 
 bx places a run by the machine's room and the tree's needs, and takes no version of a system tool
 as a need (bx docs/rfc/0078, 8: a declared expected version is an open decision of its owner), so
-the machine is named with `--host` (`--local` for this one), and the receipt the build leaves is
+the machine is named with `--host`, and the receipt the build leaves is
 what proves the fingerprint: a build that came back under another is one more receipt, never
 compared with a receipt of another fingerprint.
 
@@ -94,10 +99,12 @@ compared with a receipt of another fingerprint.
   write the symbols that moved to FILE (`<delta>TAB<kind> <name>`, largest first); exit 0 when
   neither flash nor RAM grew, 1 when one grew, 2 when a receipt cannot be read or the two were
   built by machines of different fingerprints.
-- `plan --receipts DIR --image I [--versions FILE] [--tried SIDE@HOST[=WHY]]... BASE HEAD`: the next
-  step of the verdict of one image between the trees BASE and HEAD, one tab-separated line:
-  `compare <base receipt> <head receipt>`, `build <side> <host|-> <why>` (`-`: where bx places it) or
-  `ask-versions` (give the output of `bx --explain-versions --tool ld.bfd` as FILE); exit 2 with the
+- `plan --receipts DIR --image I [--candidates FILE] [--versions FILE] [--tried SIDE@HOST[=WHY]]...
+  BASE HEAD`: the next step of the verdict of one image between the trees BASE and HEAD, one
+  tab-separated line: `compare <base receipt> <head receipt>`, `build <side> <host|-> <why>` (`-`:
+  where bx places it), `ask-candidates` (give the output of `bx --explain-candidates` as
+  `--candidates`) or `ask-versions` (give that of `bx --explain-versions --tool ld.bfd` as
+  `--versions`); exit 2 with the
   fingerprints looked for and why when no pair can be built. `--tried` names each build this
   verdict already sent, with why when bx placed nothing there.
 - `keep --receipts DIR --tree T --image I FILE`: keep FILE, one build's receipt, under the key of
@@ -136,6 +143,9 @@ SIDES = ("base", "head")
 ASKED = ("cc", "ld", "ld.bfd", "rustc")
 #: What bx keeps of a version line (bx docs/rfc/0078, 4.1): 200 characters.
 SAID_LEN = 200
+#: What bx calls this machine (`--explain-versions`, `--explain-candidates`) and a receipt of a build
+#: it ran here says; a build is never pinned to it.
+HERE = "."
 
 
 class Unreadable(Exception):
@@ -413,6 +423,40 @@ def read_versions(text: str) -> Versions:
     return Versions(dict(said), absent)
 
 
+class Candidates(NamedTuple):
+    """What `bx --explain-candidates` said of a run of this repository: the machines it would take
+    the run on as it stands (no taint the run does not tolerate, nothing it lacks), and why each
+    other machine it named is not one."""
+    take: frozenset[str]
+    refused: dict[str, str]
+
+
+def read_candidates(text: str) -> Candidates:
+    """The `candidate` and `absent` lines of `bx --explain-candidates` (bx docs/rfc/0004, 10; 0080,
+    4.6; 0107, 4.3); every other line is passed over. A machine bx does not name is no candidate."""
+    take: set[str] = set()
+    refused: dict[str, str] = {}
+    for line in text.splitlines():
+        if line.startswith("candidate "):
+            fields = dict(w.split("=", 1) for w in line.split()[1:] if "=" in w)
+            alias = fields.get("alias")
+            if not alias:
+                continue
+            taints, lacks = fields.get("taints", "-"), fields.get("lacks", "-")
+            if taints not in ("", "-"):
+                refused[alias] = f"bx takes there only a run that tolerates its taints ({taints})"
+            elif lacks not in ("", "-"):
+                refused[alias] = f"bx says it lacks {lacks}"
+            else:
+                take.add(alias)
+        elif line.startswith("absent "):
+            head, _, why = line.partition(" why=")
+            fields = dict(w.split("=", 1) for w in head.split()[1:] if "=" in w)
+            if fields.get("alias"):
+                refused[fields["alias"]] = f"bx does not take the run there ({fields.get('state', '?')}): {why.strip()}"
+    return Candidates(frozenset(take), refused)
+
+
 def held(fingerprint: dict[str, list[str]], name: str) -> str:
     """The first line the fingerprint holds of `name`, as bx keeps a version line."""
     return (fingerprint.get(name) or ["absent"])[0][:SAID_LEN]
@@ -435,9 +479,11 @@ def other_side(side: str) -> str:
 
 
 def machines_for(want: Kept, side: str, built: dict[str, list[str]], versions: Versions | None,
+                 candidates: Candidates | None,
                  tried: dict[tuple[str, str], str]) -> tuple[list[tuple[str, str]], list[str]]:
     """The machines `side` can be built on under `want`'s fingerprint, each with how it is known,
-    and why each other machine looked at is not one."""
+    and why each other machine looked at is not one. Until bx was asked (`None`), what it would
+    say of a machine holds none back."""
     def said_of(host: str) -> tuple[str, list[str]]:
         if versions is None:
             return "unsaid", []
@@ -457,6 +503,10 @@ def machines_for(want: Kept, side: str, built: dict[str, list[str]], versions: V
         state, lines = said_of(host)
         if (side, host) in tried:
             unfit.append(f"{host}: {tried[(side, host)] or f'this verdict built the {side} there already'}")
+        elif host == HERE:
+            unfit.append(f"{host} (this machine): a heavy build is not pinned here; bx places it")
+        elif candidates is not None and host not in candidates.take:
+            unfit.append(f"{host}: {candidates.refused.get(host, 'bx does not name it a candidate for the run')}")
         elif versions is not None and host in versions.absent:
             unfit.append(f"{host}: {versions.absent[host]}")
         elif state == "differs":
@@ -470,11 +520,12 @@ def machines_for(want: Kept, side: str, built: dict[str, list[str]], versions: V
 
 
 def plan(base: list[Kept], head: list[Kept], built: dict[str, list[str]], versions: Versions | None,
-         tried: dict[tuple[str, str], str]) -> tuple[str, ...]:
+         candidates: Candidates | None, tried: dict[tuple[str, str], str]) -> tuple[str, ...]:
     """The next step of one image's verdict (see "A pair is chosen, or built, under one
-    fingerprint"): `("compare", base, head)`, `("build", side, host or "-", why)`, `("ask-versions",)`
-    or `("cannot", why)`. Two receipts of different keys are never given to compare. `versions` is
-    `None` until bx was asked; then a machine bx did not ask or whose tools differ is not built on."""
+    fingerprint"): `("compare", base, head)`, `("build", side, host or "-", why)`,
+    `("ask-candidates",)`, `("ask-versions",)` or `("cannot", why)`. Two receipts of different keys
+    are never given to compare, and no machine is named to bx before bx said it takes the run there.
+    `versions` and `candidates` are `None` until bx was asked."""
     pairs = [(min(b.mtime, h.mtime), b.key, b, h) for b in base for h in head if b.key == h.key]
     if pairs:
         _, _, b, h = max(pairs, key=lambda p: (p[0], p[1]))
@@ -484,8 +535,10 @@ def plan(base: list[Kept], head: list[Kept], built: dict[str, list[str]], versio
     looked: list[str] = []
     for want, side in wanted:
         build = other_side(side)
-        fit, unfit = machines_for(want, build, built, versions, tried)
+        fit, unfit = machines_for(want, build, built, versions, candidates, tried)
         if fit:
+            if candidates is None:
+                return ("ask-candidates",)
             host, how = fit[0]
             return ("build", build, host,
                     f"the {build} under the fingerprint {want.key} of the {side}'s receipt, {how}")
@@ -525,12 +578,13 @@ def plan_main(args: argparse.Namespace) -> int:
     try:
         tried = tried_builds(args.tried)
         versions = read_versions(args.versions.read_text()) if args.versions else None
+        candidates = read_candidates(args.candidates.read_text()) if args.candidates else None
     except (OSError, ValueError) as err:
         print(f"size-verdict: {err}", file=sys.stderr)
         return 2
     base = kept(args.receipts, args.base, args.image, notes)
     head = kept(args.receipts, args.head, args.image, notes)
-    step = plan(base, head, builders(args.receipts, args.image), versions, tried)
+    step = plan(base, head, builders(args.receipts, args.image), versions, candidates, tried)
     for note in notes:
         print(f"size-verdict: {args.image}: {note}", file=sys.stderr)
     if step[0] == "cannot":
@@ -700,6 +754,17 @@ def selftest() -> int:
         out += [f"absent alias={a} state=silent why={why}" for a, why in (away or {}).items()]
         return "\n".join(out) + "\n"
 
+    def candidates_text(take: list[str], tainted: dict[str, str] | None = None,
+                        away: dict[str, str] | None = None) -> str:
+        def line(alias: str, taints: str = "-") -> str:
+            return (f"candidate alias={alias} budget=8 free_cores=8 avail_gb=20 disk_gb=100 locks=0 ceiling_mb=- "
+                    f"busy=0 short=0 starts=1 start=now expect_s=0 unpredicted=- bound_s=0 state_age_s=- held=- "
+                    f"taints={taints} lacks=-")
+        out = ["bx: WHERE=remote host=pc1"] + [line(a) for a in take]
+        out += [line(a, t) for a, t in (tainted or {}).items()]
+        out += [f"absent alias={a} state=never why={why}" for a, why in (away or {}).items()]
+        return "\n".join(out) + "\n"
+
     with tempfile.TemporaryDirectory() as tmp:
         store = Path(tmp) / "receipts"
         src = Path(tmp) / "src"
@@ -713,11 +778,14 @@ def selftest() -> int:
             os.utime(path, (clock[0], clock[0]))
             return path
 
+        everyone = read_candidates(candidates_text(["pc1", "pc2", "pc3", "pc4", "pc7", HERE]))
+
         def step(base_tree: str, head_tree: str, versions: Versions | None = None,
-                 tried: dict[tuple[str, str], str] | None = None) -> tuple[str, ...]:
+                 tried: dict[tuple[str, str], str] | None = None,
+                 candidates: Candidates | None = everyone) -> tuple[str, ...]:
             notes: list[str] = []
             return plan(kept(store, base_tree, "x", notes), kept(store, head_tree, "x", notes),
-                        builders(store, "x"), versions, tried or {})
+                        builders(store, "x"), versions, candidates, tried or {})
 
         key_a = fingerprint_key(Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS, fp_a), "a").fingerprint)
         key_b = fingerprint_key(Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS, fp_b), "b").fingerprint)
@@ -728,9 +796,12 @@ def selftest() -> int:
                a_base == store / "T1" / f"x.{FORM}.{key_a}" and a_base.read_text().startswith("HOST pc1\n"), a_base)
         expect("its HOST is read", Receipt(a_base.read_text(), "a").host == "pc1")
 
+        got = step("T1", "T2", candidates=None)
+        expect("no machine is named to bx before bx said it takes the run there",
+               got == ("ask-candidates",), got)
         got = step("T1", "T2")
         expect("a head with no receipt is built under the base's fingerprint, where the base was built, "
-               "without asking bx", got[:3] == ("build", "head", "pc1") and key_a in got[3], got)
+               "without asking bx for versions", got[:3] == ("build", "head", "pc1") and key_a in got[3], got)
         b_head = put("T2", fp_b, "pc2")
         got = step("T1", "T2")
         expect("a pair with different fingerprints is never compared: the older side is built again "
@@ -784,6 +855,36 @@ def selftest() -> int:
         got = step("T5", "T6", read_versions(versions_text({"pc1": said_a})), {("base", "pc2"): "away"})
         expect("a side with no receipt is built before one with another fingerprint's",
                got[:3] == ("build", "base", "-"), got)
+
+        fp_c = fp_a.replace("rustc 1.100.0", "rustc 1.101.0")
+        key_c = fingerprint_key(Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS, fp_c), "c").fingerprint)
+        put("T9", fp_c, HERE)
+        got = step("T9", "T10", read_versions(versions_text({HERE: {**said_a, "rustc": "rustc 1.101.0 (0ef1bc386 2026-11-27)"}})))
+        expect("a fingerprint only this machine built is not pinned here: bx places the other side",
+               got[:3] == ("build", "head", "-"), got)
+        got = step("T9", "T10", read_versions(""), {("head", "-"): "", ("base", "-"): "bx: refused"})
+        expect("... and the plan names this machine as not pinned to when it ends",
+               got[0] == "cannot" and key_c in got[1] and "a heavy build is not pinned here" in got[1], got)
+
+        fp_d = fp_a.replace("rustc 1.100.0", "rustc 1.102.0")
+        said_d = {**said_a, "rustc": "rustc 1.102.0 (0ef1bc386 2026-11-27)"}
+        put("T11", fp_d, "pc5")
+        bx_says = read_candidates(candidates_text(["pc7"], {"pc5": "measure"}, {"pc6": "it is draining"}))
+        expect("bx's candidate lines are read: a tainted or absent machine is refused with why",
+               bx_says.take == {"pc7"} and "(measure)" in bx_says.refused["pc5"]
+               and "it is draining" in bx_says.refused["pc6"], bx_says)
+        got = step("T11", "T12", read_versions(versions_text({"pc5": said_d, "pc6": said_d, "pc7": said_d})),
+                   candidates=bx_says)
+        expect("a machine bx refuses for its taint or its state is not pinned; one it takes is",
+               got[:3] == ("build", "head", "pc7"), got)
+        got = step("T11", "T12", read_versions(versions_text({"pc5": said_d, "pc6": said_d})), candidates=bx_says)
+        expect("when bx takes no machine of the fingerprint, bx places the other side",
+               got[:3] == ("build", "head", "-"), got)
+        got = step("T11", "T12", read_versions(versions_text({"pc5": said_d, "pc6": said_d})),
+                   {("head", "-"): "", ("base", "-"): "bx: refused"}, bx_says)
+        expect("... and the plan says why each machine was not named when it ends",
+               got[0] == "cannot" and "pc5: bx takes there only a run that tolerates its taints (measure)" in got[1]
+               and "pc6: bx does not take the run there (never): it is draining" in got[1], got)
 
         legacy = store / "T7" / f"x.{FORM}"
         legacy.parent.mkdir(parents=True)
@@ -851,6 +952,7 @@ def main(argv: list[str]) -> int:
     pln.add_argument("--receipts", required=True, type=Path)
     pln.add_argument("--image", required=True)
     pln.add_argument("--versions", type=Path)
+    pln.add_argument("--candidates", type=Path)
     pln.add_argument("--tried", action="append", default=[])
     pln.add_argument("base")
     pln.add_argument("head")
