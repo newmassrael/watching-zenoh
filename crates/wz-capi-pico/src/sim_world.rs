@@ -143,6 +143,10 @@ struct State {
     /// The bytes the program took in its sends since the last take (`World::take_carried`).
     #[cfg(feature = "config-limits")]
     carried: usize,
+    /// The seed of the entropy every session opened from now on draws from, the world's own and
+    /// not the system's (`World::on_program_entropy`); `None` leaves them the system's.
+    #[cfg(feature = "entropy-source")]
+    entropy_seed: Option<u64>,
     /// What the next session opened states in its config beside the world's own keys, in the
     /// order they were made (`World::configure_next_open`).
     #[cfg(any(
@@ -185,6 +189,49 @@ pub(crate) struct World {
     /// The program's reference to the world's time base, at a place of the world's own; null once
     /// the world has ended.
     time_base: core::sync::atomic::AtomicPtr<zext_owned_time_base_t>,
+    /// How many fills the sessions' entropy of the world's made, all sessions together.
+    #[cfg(feature = "entropy-source")]
+    draws: Arc<AtomicU64>,
+}
+
+/// A session's entropy of the world's (`World::on_program_entropy`): a xorshift generator, and
+/// the world's count of the fills.
+#[cfg(feature = "entropy-source")]
+struct WorldEntropy {
+    state: StdMutex<u64>,
+    draws: Arc<AtomicU64>,
+}
+
+/// The fill of a session's entropy of the world's.
+#[cfg(feature = "entropy-source")]
+unsafe extern "C" fn world_fill(context: *mut c_void, buf: *mut u8, len: usize) -> ZResult {
+    // SAFETY: the context is the source's own, which the library holds until its drop, and `buf`
+    // is `len` bytes the library hands to be written.
+    let (source, out) = unsafe {
+        (
+            &*context.cast::<WorldEntropy>(),
+            core::slice::from_raw_parts_mut(buf, len),
+        )
+    };
+    let mut state = source
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for byte in out {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *byte = (*state >> 24) as u8;
+    }
+    source.draws.fetch_add(1, Ordering::SeqCst);
+    Z_OK
+}
+
+/// The drop of a session's entropy of the world's, once its last hold goes.
+#[cfg(feature = "entropy-source")]
+unsafe extern "C" fn world_entropy_dropped(context: *mut c_void) {
+    // SAFETY: the context is the box `World::try_open` made for the source, dropped once.
+    drop(unsafe { Box::from_raw(context.cast::<WorldEntropy>()) });
 }
 
 /// The world's time base's read of its time.
@@ -259,6 +306,8 @@ impl World {
             state: StdMutex::new(State::default()),
             time,
             time_base: core::sync::atomic::AtomicPtr::new(time_base),
+            #[cfg(feature = "entropy-source")]
+            draws: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -290,6 +339,54 @@ impl World {
         assert!(!time_base.is_null(), "the world has not ended");
         // SAFETY: the program's reference to the world's time base, which stands until the end.
         unsafe { zext_time_base_loan(time_base) }
+    }
+
+    /// Every session opened from now on draws its random bytes from a generator of the world's,
+    /// seeded with `seed` and the session's place in the world, as a program that supplies its
+    /// own entropy (`zext_config_set_entropy`) does; each draw is counted
+    /// (`World::program_draws`).
+    #[cfg(feature = "entropy-source")]
+    pub(crate) fn on_program_entropy(&self, seed: u64) {
+        self.state().entropy_seed = Some(seed);
+    }
+
+    /// State in `config` an entropy of the world's for the session at `index`, seeded with `seed`
+    /// and `index`, so no two sessions of the world draw alike.
+    #[cfg(feature = "entropy-source")]
+    fn give_entropy(&self, config: *mut crate::z_loaned_config_t, seed: u64, index: usize) {
+        use crate::entropy::{
+            zext_config_set_entropy, zext_entropy_drop, zext_entropy_loan, zext_entropy_move,
+            zext_entropy_new, zext_entropy_t, zext_owned_entropy_t,
+        };
+        let source = Box::new(WorldEntropy {
+            // A xorshift state is never zero.
+            state: StdMutex::new((seed ^ (index as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)) | 1),
+            draws: Arc::clone(&self.draws),
+        });
+        let calls = zext_entropy_t {
+            struct_size: core::mem::size_of::<zext_entropy_t>(),
+            context: Box::into_raw(source).cast(),
+            fill: Some(world_fill),
+            drop: Some(world_entropy_dropped),
+        };
+        // SAFETY: a null handle of this frame, which the source is made in; the calls, which the
+        // library copies; and the config the caller holds loaned.
+        unsafe {
+            let mut owned: zext_owned_entropy_t = core::mem::zeroed();
+            assert_eq!(zext_entropy_new(&mut owned, &calls), Z_OK);
+            assert_eq!(
+                zext_config_set_entropy(config, zext_entropy_loan(&owned)),
+                Z_OK,
+                "the session draws from the world's entropy"
+            );
+            zext_entropy_drop(zext_entropy_move(&mut owned));
+        }
+    }
+
+    /// How many fills the sessions' entropy of the world's made ([`Self::on_program_entropy`]).
+    #[cfg(feature = "entropy-source")]
+    pub(crate) fn program_draws(&self) -> usize {
+        self.draws.load(Ordering::SeqCst) as usize
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -490,6 +587,13 @@ impl World {
                     zext_config_set_drive(z_config_loan_mut(&mut config), ZEXT_DRIVE_APPLICATION),
                     Z_OK
                 );
+            }
+            #[cfg(feature = "entropy-source")]
+            {
+                let seed = self.state().entropy_seed;
+                if let Some(seed) = seed {
+                    self.give_entropy(z_config_loan_mut(&mut config), seed, index);
+                }
             }
             #[cfg(any(
                 feature = "config-limits",

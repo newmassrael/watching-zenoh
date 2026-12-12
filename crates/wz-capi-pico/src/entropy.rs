@@ -141,7 +141,14 @@ impl EntropySource for SessionEntropy {
     fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
         match self {
             Self::Program(hold) => hold.try_fill_bytes(buf),
-            Self::Host(host) => host.try_fill_bytes(buf),
+            Self::Host(host) => {
+                // A test of a world with no randomness of the system's refuses it on its thread.
+                #[cfg(test)]
+                if tests::system_refused() {
+                    return Err(EntropyUnavailable);
+                }
+                host.try_fill_bytes(buf)
+            }
         }
     }
 }
@@ -301,6 +308,102 @@ mod tests {
 
     use crate::abi::z_owned_config_t;
     use crate::config::{z_config_default, z_config_drop, z_config_loan_mut, z_config_move};
+
+    std::thread_local! {
+        /// Whether the system's randomness is refused on this thread ([`SystemRefused`]).
+        static SYSTEM_REFUSED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
+
+    /// Whether a test refuses the system's randomness on this thread.
+    pub(super) fn system_refused() -> bool {
+        SYSTEM_REFUSED.with(core::cell::Cell::get)
+    }
+
+    /// The system's randomness refused on this thread while it stands, as in a world that has
+    /// none: every session's draw from it fails.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "peer",
+        feature = "session-step",
+        feature = "config-drive",
+        feature = "connectivity",
+        feature = "time-base"
+    ))]
+    struct SystemRefused;
+
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "peer",
+        feature = "session-step",
+        feature = "config-drive",
+        feature = "connectivity",
+        feature = "time-base"
+    ))]
+    impl SystemRefused {
+        fn now() -> Self {
+            SYSTEM_REFUSED.with(|refused| refused.set(true));
+            Self
+        }
+    }
+
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "peer",
+        feature = "session-step",
+        feature = "config-drive",
+        feature = "connectivity",
+        feature = "time-base"
+    ))]
+    impl Drop for SystemRefused {
+        fn drop(&mut self) {
+            SYSTEM_REFUSED.with(|refused| refused.set(false));
+        }
+    }
+
+    /// Sessions stepped by the application on a time base and an entropy of the program's alone
+    /// open, dial and bring their link up in a world whose system refuses its randomness, every
+    /// random byte drawn from the program's sources. CONTROL: in the same world a session given no
+    /// source of the program's draws from the system and its open is refused. Turned red by a
+    /// session whose draws go to the system whatever the config names (`session_entropy` taking
+    /// the host's), or a draw of the session's that passes by its source.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "peer",
+        feature = "session-step",
+        feature = "config-drive",
+        feature = "connectivity",
+        feature = "time-base"
+    ))]
+    #[test]
+    fn a_world_with_no_system_randomness_runs_on_the_programs_entropy() {
+        use crate::sim_world::{Node, World};
+        fn faces_up(node: &Node) -> usize {
+            // SAFETY: a session of the world's, whose handle stands while the test holds the node.
+            unsafe { crate::session::session_handle(crate::z_session_loan(node.place())) }
+                .map_or(0, |handle| crate::session::engine_held(handle).faces_up())
+        }
+
+        let _refused = SystemRefused::now();
+        let world = World::new();
+        world.on_program_entropy(0x5eed_0fa1);
+        let listening = world.listening();
+        let driven = world.driven();
+        world.turns_until("the driven session's link to come up", || {
+            faces_up(&driven) == 1
+        });
+        assert!(
+            world.program_draws() > 0,
+            "the sessions drew from the program's entropy"
+        );
+        world.end([driven, listening]);
+
+        let control = World::new();
+        assert!(
+            control.try_listening().is_err(),
+            "CONTROL: a session given no source draws from the system, which refused"
+        );
+        control.end([]);
+    }
 
     /// A seeded source of the program's: a xorshift stream from `state`, how many fills it made
     /// and how many bytes they asked, whether it refuses, and how often its drop ran.

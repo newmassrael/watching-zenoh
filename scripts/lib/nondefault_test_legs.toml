@@ -3413,10 +3413,17 @@
 "wz-capi-pico:endpoint::tests:::9a7b8d8f os-host" = ""
 "wz-capi-pico:endpoint::tests:::9a7b8d8f transport-link-quic" = ""
 
-# An entropy source the program supplies (`entropy-source`): the doors' unit tests and two
-# sessions opened over the loopback from sources seeded alike (`entropy::tests::`).
-"wz-capi-pico:entropy::tests:::e94edc06" = "wz-capi-pico|hook|entropy::tests::|"
-"wz-capi-pico:entropy::tests:::e94edc06 entropy-source" = ""
+# An entropy source the program supplies (`entropy-source`): the doors' unit tests, two
+# sessions opened over the loopback from sources seeded alike, and sessions stepped in the
+# simulated world behind the ABI (`sim_world`) on the program's time and entropy alone, the
+# system's randomness refused (`entropy::tests::`).
+"wz-capi-pico:entropy::tests:::7e19f3c7" = "wz-capi-pico|hook|entropy::tests::|"
+"wz-capi-pico:entropy::tests:::7e19f3c7 app-transport" = ""
+"wz-capi-pico:entropy::tests:::7e19f3c7 config-drive" = ""
+"wz-capi-pico:entropy::tests:::7e19f3c7 connectivity" = ""
+"wz-capi-pico:entropy::tests:::7e19f3c7 entropy-source" = ""
+"wz-capi-pico:entropy::tests:::7e19f3c7 session-step" = ""
+"wz-capi-pico:entropy::tests:::7e19f3c7 time-base" = ""
 "wz-capi-pico:ffi::tests:::9ec8c2db" = "wz-capi-pico|lane|ffi::tests::|"
 "wz-capi-pico:ffi::tests:::9ec8c2db -default" = ""
 "wz-capi-pico:ffi::tests:::9ec8c2db advanced" = ""
@@ -4187,6 +4194,12 @@
 "wz-capi-pico:time_base:967b38c0 os-host" = ""
 "wz-capi-pico:time_base:967b38c0 peer" = ""
 "wz-capi-pico:time_base:967b38c0 time-base" = ""
+
+# The bound a session on a time base gives the links over the program's transport is the clock
+# their every bounded wait counts on, woken at each move of the time by a watch of its own.
+"wz-capi-pico:time_base::tests::the_bound_of_a_sessions_opens_is_the_clock_its_links_waits_count_on:d91b0b77" = "wz-capi-pico|hook|time_base::tests::the_bound_of_a_sessions_opens_is_the_clock_its_links_waits_count_on|"
+"wz-capi-pico:time_base::tests::the_bound_of_a_sessions_opens_is_the_clock_its_links_waits_count_on:d91b0b77 app-transport" = ""
+"wz-capi-pico:time_base::tests::the_bound_of_a_sessions_opens_is_the_clock_its_links_waits_count_on:d91b0b77 time-base" = ""
 
 # The cooperative opens on a time base waiting on the one sleep each open set aside, over the
 # program's transport: the time base and the program's transport together.
