@@ -28,9 +28,7 @@ use wz_session_core::bounded::{Arena, LendRefused, TableLender};
 use wz_session_core::caps;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::face_table::{self, FacePlace as CoreFacePlace, FaceTable, FaceUp};
-use wz_session_core::lane_epoch::LaneCount;
-#[cfg(any(feature = "listen", feature = "group"))]
-use wz_session_core::lane_epoch::LaneEpoch;
+use wz_session_core::lane_epoch::RisingCount;
 #[cfg(feature = "listen")]
 use wz_session_core::link_admission::{judge_second_link_by, SecondLink};
 use wz_session_core::link_life::{LinkInput, LinkPhase, LinkRead, LinkRole, UnicastLink};
@@ -3114,7 +3112,7 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask, S: Stor
     /// equal at two reads, the faces whose links are up and how each names what it sends are as
     /// they were ([`Self::generation`]). A reach of a face to change what the session keeps of
     /// it, which each step makes, does not count. Wraps; only its change is read.
-    generation: LaneCount,
+    generation: RisingCount,
     /// The record each face is kept as, which the session's table of its faces holds and each
     /// method that reads a face is handed ([`FacePlaces`]), and how its links' handles are counted
     /// (`N`), which a build without `listen` names in no field: the supervisor names both.
@@ -3176,7 +3174,7 @@ impl<
             port_waker: None,
             next_face: 1,
             moves: 0,
-            generation: LaneCount::default(),
+            generation: RisingCount::default(),
             #[cfg(feature = "listen")]
             stood_by: None,
             #[cfg(feature = "listen")]
@@ -3352,21 +3350,9 @@ impl<
         self.generation.get()
     }
 
-    /// Count one change of the faces' links ([`Self::generation`]), which moves the word a put's
-    /// lane is kept against where the session told it one ([`Self::tell_lane`]).
+    /// Count one change of the faces' links ([`Self::generation`]).
     fn regenerated(&mut self) {
         self.generation.wrote();
-    }
-
-    /// Move `epoch` at every change of the faces' links from here on: a put's lane reads which
-    /// faces are up and how each names what it sends.
-    ///
-    /// # Safety
-    /// The word stays where it is, and outlives the supervisor.
-    #[cfg(any(feature = "listen", feature = "group"))]
-    pub unsafe fn tell_lane(&mut self, epoch: &LaneEpoch) {
-        // SAFETY: as this function's own contract.
-        unsafe { self.generation.tell(epoch) };
     }
 
     /// Whether a port is to be asked at the next step: one that listens and is asked at every

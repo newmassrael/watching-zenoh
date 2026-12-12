@@ -1137,12 +1137,11 @@ mod prepared {
             assert!(read(row).is_none(), "the row let go of reads none");
         }
 
-        /// A put stands on the lane's word it was kept at, and on nothing else of the slot: a write
-        /// of what it stands on under way reads none, as does the word once that write ended; a put
-        /// kept at a word read while a write was under way is never read, whatever the word comes
-        /// to; and a put kept at the word now is read again, no slot written in between. Turned red
-        /// by a read that does not ask whether the word stands where the put was kept
-        /// (`PreparedPuts::read`, `LaneEpoch::stands`), or a keep that stores another word.
+        /// A put stands on the version it was kept at, and on nothing else of the slot: read while
+        /// it stands, none once a let-go moved it, and read again once kept at the version now, no
+        /// slot written in between; a put of the groups likewise. Turned red by a read that does not
+        /// ask whether the version stands where the put was kept (`PreparedPuts::read`,
+        /// `LaneEpoch::stands`), or a keep that stores another version.
         #[test]
         fn a_put_stands_while_the_lanes_word_it_was_kept_at_does() {
             let puts = PreparedPuts::<WORDS>::new();
@@ -1151,53 +1150,36 @@ mod prepared {
             let key = "demo/lane";
             // SAFETY: `key` outlives every read.
             let read = |filter| unsafe { puts.read(filter, &lane) };
-            puts.keep(
-                row,
-                key,
-                head(7),
-                params(None),
-                &reached(1, &[0]),
-                lane.now(),
-            );
-            assert!(read(row).is_some(), "CONTROL: kept at the word now");
-            {
-                let _writing = lane.writing();
-                assert!(read(row).is_none(), "a write under way");
-                puts.keep(
-                    row,
-                    key,
-                    head(7),
-                    params(None),
-                    &reached(1, &[0]),
-                    lane.now(),
-                );
-            }
+            let before = lane.now();
+            puts.keep(row, key, head(7), params(None), &reached(1, &[0]), before);
+            assert!(read(row).is_some(), "CONTROL: kept at the version now");
+            lane.moved();
+            assert!(read(row).is_none(), "the version moved");
+            puts.keep(row, key, head(7), params(None), &reached(1, &[0]), before);
             assert!(
                 read(row).is_none(),
-                "kept at a word a write was under way at"
+                "kept at a version moved before the keep"
             );
             let after = lane.now();
             puts.keep(row, key, head(9), params(None), &reached(2, &[1]), after);
             assert_eq!(
                 read(row).map(|put| put.head()),
                 Some(head(9)),
-                "kept at the word after the write"
+                "kept at the version after the move"
             );
-            lane.moved();
-            assert!(read(row).is_none(), "the word moved");
             puts.keep_group(row, key, 9, params(None), lane.now());
             // SAFETY: as above.
             let group = unsafe { puts.read_group(row, &lane) };
             assert!(
                 group.is_some(),
-                "CONTROL: a put of the groups at the word now"
+                "CONTROL: a put of the groups at the version now"
             );
-            let _writing = lane.writing();
+            lane.moved();
             // SAFETY: as above.
             let group = unsafe { puts.read_group(row, &lane) };
             assert!(
                 group.is_none(),
-                "a put of the groups under a write under way"
+                "a put of the groups once the version moved"
             );
         }
 

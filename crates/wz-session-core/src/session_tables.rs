@@ -543,10 +543,6 @@ pub trait RowCallbacks {
 pub unsafe trait RowsPublished<Row>: Default {
     /// Whether anything is told: `false` leaves every telling out of the build.
     const TOLD: bool;
-    /// Whether a row told is read on another thread while the tables are held: what
-    /// [`SessionTables::publish_rows_to`] holds the rows' storage to. A handle that counts the
-    /// tellings alone reads no row.
-    const HANDS_ROWS: bool = Self::TOLD;
 
     /// The subscriber's row at `place` of the one table of entities was written at `row`, where
     /// it stays until it is withdrawn.
@@ -4997,17 +4993,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn publish_rows_to(&mut self, to: F::Published<Subscriber<F, P>>) {
         const {
             assert!(
-                !<F::Published<Subscriber<F, P>> as RowsPublished<_>>::HANDS_ROWS
-                    || (SubscriberCallback::<F>::READS_ROW_IN_PLACE && P::ROWS_STAY_APART),
+                SubscriberCallback::<F>::READS_ROW_IN_PLACE && P::ROWS_STAY_APART,
                 "a row read on another thread while the tables are held lies out of every &mut of them: handed shared alone, apart from the tables"
             );
         }
         self.published = to;
-        // A handle that counts the tellings is owed none of what stood before it: the count is
-        // read off it alone, from here on.
-        if !<F::Published<Subscriber<F, P>> as RowsPublished<_>>::HANDS_ROWS {
-            return;
-        }
         let mut cursor = 0;
         while let Some((handle, row)) = self.next_entity(&mut cursor) {
             if row.callback.kind() == ListenerKind::Samples {
@@ -5016,13 +5006,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
         }
         self.published.gated(!self.key_gate.is_closed());
-    }
-
-    /// Where the tables tell their subscribers' rows ([`Self::publish_rows_to`]): what a reader
-    /// that keeps an answer off them reads the count of their tellings from
-    /// ([`crate::lane_epoch::LaneTold::now`]).
-    pub const fn rows_told(&self) -> &F::Published<Subscriber<F, P>> {
-        &self.published
     }
 
     /// Whether the key gate admits a peer's message without asking anything of it, as what
@@ -5246,15 +5229,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             |row| {
                 let kind = row.callback.kind();
                 // A reader apart from the tables reads a subscriber's row until it is told the
-                // row goes, so it is told before the row is retired or leaves its slot. Only a
-                // reader handed the rows is told one again where the undeclaration is refused: a
-                // count of the tellings has moved already, and reads no row.
-                let withdrawn = <F::Published<Subscriber<F, P>> as RowsPublished<_>>::TOLD
-                    && row.callback.samples().is_some();
-                let told = (<F::Published<Subscriber<F, P>> as RowsPublished<_>>::HANDS_ROWS
-                    && withdrawn)
-                    .then(|| core::ptr::NonNull::from(row));
-                if withdrawn {
+                // row goes, so it is told before the row is retired or leaves its slot.
+                let told = (<F::Published<Subscriber<F, P>> as RowsPublished<_>>::TOLD
+                    && row.callback.samples().is_some())
+                .then(|| core::ptr::NonNull::from(row));
+                if told.is_some() {
                     published.withdrawn(handle.place());
                 }
                 ListenerGoing {

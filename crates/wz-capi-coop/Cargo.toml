@@ -441,7 +441,6 @@ listen = [
     "wz-runtime-coop/listen",
     "wz-session-core/peer-row-pools",
     "wz-session-core/tx-kept-chain",
-    "wz-session-core/put-lanes",
 ]
 # `udp-listen`: the listening role on `udp/` too, the runtime's `udp-listen`, which gives the
 # host's links a `udp/` listener, one socket whose peers are told apart by the address each
@@ -855,7 +854,6 @@ group = [
     "wz-session-mcu/codec-push",
     "wz-session-core/peer-row-pools",
     "wz-session-core/tx-kept-chain",
-    "wz-session-core/put-lanes",
 ]
 # The groups of `group` joined on the host's own sockets (`host_group::HostGroups`, which the
 # host's links are given with `IpLinks::with_groups`). The sockets are those of

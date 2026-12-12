@@ -180,8 +180,8 @@ UNITS: tuple[Unit, ...] = (
     Unit("lent-records", "wz-session-core", "args", ("--no-default-features", "--features", LENT_RECORDS),
          lanes=MIRI, filters=("lent_tests",)),
     Unit("lane-arena", "wz-capi-coop", "args", (), lanes=MIRI, filters=("tests::lane::", "tests::arena::")),
-    # The word a prepared put stands on, read by a thread that holds nothing while another holds the
-    # tables that move it: the word lies apart from what the writer holds mutably.
+    # The version a prepared put stands on, read by a thread that holds nothing while another holds
+    # the state whose counts move it: the version lies apart from what the writer holds mutably.
     Unit("lane-word", "wz-session-core", "args", (), lanes=MIRI, filters=("lane_epoch::",)),
     # The same tables in the one-lock form (`wz_one_lock`: a read task beside the program's calls,
     # no lock of a value's own), where every link's values lie under the session's one lock and a

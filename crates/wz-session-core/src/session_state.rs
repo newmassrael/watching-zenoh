@@ -22,9 +22,7 @@ use core::cell::Cell;
 use crate::bounded::Storage;
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 use crate::face_plane::{FaceReports, Untold};
-use crate::lane_epoch::LaneCount;
-#[cfg(feature = "put-lanes")]
-use crate::lane_epoch::LaneEpoch;
+use crate::lane_epoch::RisingCount;
 use crate::replay_pacing::ReplayPacing;
 use crate::session_tables::{KeyForm, KeyexprRef, Retraction, RowCallbacks, SessionTables};
 use crate::wire_id::{EntityId, RequestId};
@@ -240,13 +238,12 @@ impl LocalRequests {
 /// them write no declaration and move it not, so a stream of samples owes the step no bookkeeping.
 #[derive(Debug, Default)]
 pub struct MatchingRead {
-    written: LaneCount,
+    written: RisingCount,
     at: Cell<u64>,
 }
 
 impl MatchingRead {
-    /// A face's peer tables may be written from here on, or a face came or went: the word a put's
-    /// lane is kept against moves too, where the session told one ([`Self::tell_lane`]).
+    /// A face's peer tables may be written from here on, or a face came or went.
     pub fn wrote(&self) {
         self.written.wrote();
     }
@@ -255,17 +252,6 @@ impl MatchingRead {
     /// long as this reads what it read when the answer was taken.
     pub fn written(&self) -> u64 {
         self.written.get()
-    }
-
-    /// Move `epoch` at every write of the faces' peer tables from here on: a put's lane reads
-    /// which faces' peers declared what it is sent on.
-    ///
-    /// # Safety
-    /// The word stays where it is, and outlives this count.
-    #[cfg(feature = "put-lanes")]
-    pub unsafe fn tell_lane(&mut self, epoch: &LaneEpoch) {
-        // SAFETY: as this function's own contract.
-        unsafe { self.written.tell(epoch) };
     }
 
     /// Whether the faces were written since the listeners were last read, `written` being the

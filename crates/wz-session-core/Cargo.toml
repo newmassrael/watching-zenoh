@@ -106,7 +106,6 @@ default = [
     "tx-fragment-credit",
     "tx-held-wait",
     "tx-kept-chain",
-    "put-lanes",
     "multicast-locator-keys",
     "link-wire-reports",
     "query-replies-with-final",
@@ -1796,10 +1795,6 @@ tx-held-wait = []
 # build of that form leaves it out: a named sender is then held by no place and keeps nothing, and
 # a sender that may not wait has a chain its link cannot take whole sent as one that waits.
 tx-kept-chain = ["alloc"]
-# `put-lanes`: the counts of the writes of a table a put's lane reads (`lane_epoch::LaneCount`)
-# move the word the lane is kept against, once the session tells them where it lies. A build whose
-# session takes no face but the dial role's keeps no lane, and holds each count alone.
-put-lanes = []
 # `query-replies-with-final`: the replies a queryable's callbacks make wait in their conduits'
 # open frames while the face's read holds them (`SessionLinkActions::hold_replies`), and leave
 # with the query's Final in one send. A behaviour of the query plane that zenoh-pico does not have,

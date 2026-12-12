@@ -985,7 +985,7 @@ fn a_plain_put_on_a_group_session_is_one_write() {
 /// A publisher's bare puts on a group session after the first are sent as the first one's take
 /// named them for the groups, with nothing of the session taken: the first takes the session and
 /// keeps its put, and each after it takes none and is carried by a datagram of its own. A way
-/// stated again moves the lane's word what was kept stands on as its hold lets the session go, so
+/// stated again moves the version what was kept stands on as its hold lets the session go, so
 /// the next bare put takes the session again. CONTROL: a put that brings its own facts takes the
 /// session at each put and is never sent as kept. Turned red by a kept put sent under a take
 /// (`Session::put_prepared_group`), by one read past a hold that moved its way
