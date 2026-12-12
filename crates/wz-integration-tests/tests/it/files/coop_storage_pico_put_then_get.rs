@@ -78,6 +78,9 @@ fn pico_puts(endpoint: &str) {
 /// The CONTROL of the legs below: a value the peer put itself is answered to a pico get of the
 /// mount and of the key, so a leg that reads nothing names the capture of pico's put, not the
 /// answer.
+// The storage sits on the in-memory volume (`host`), so the volume serves pico's get; `partial`
+// because the volume is chosen in the process, not from the wire.
+// wz-proves: storage-backend-memory-volume wz->pico partial
 #[test]
 #[ignore = "binary-dep e2e (zenoh-pico CLI z_get); Layer E runs via --ignored"]
 fn coop_storage_answers_a_pico_get_of_what_the_peer_put() {
@@ -103,6 +106,7 @@ fn coop_storage_answers_a_pico_get_of_what_the_peer_put() {
 /// A pico client puts into the storage and closes at once; a later pico client reads it back, of
 /// the mount and of the key. Turned red by a write to the closed client's link that ends the link
 /// before its receive read the put (`Replays::tell_owed`, `Session::leg_refused`).
+// wz-proves: storage-backend-memory-volume wz->pico partial
 #[test]
 #[ignore = "binary-dep e2e (zenoh-pico CLI z_put, z_get); Layer E runs via --ignored"]
 fn coop_storage_serves_a_pico_put_to_a_later_pico_get() {
@@ -128,6 +132,7 @@ fn coop_storage_serves_a_pico_put_to_a_later_pico_get() {
 /// The same put heard by a plain subscriber of the peer, no storage: what the storage captures
 /// is the peer's to deliver. Turned red as [`coop_storage_serves_a_pico_put_to_a_later_pico_get`]
 /// is.
+// wz-proves: pubsub-put pico->wz
 #[test]
 #[ignore = "binary-dep e2e (zenoh-pico CLI z_put); Layer E runs via --ignored"]
 fn coop_peer_hears_a_pico_put_whose_client_closes_at_once() {
