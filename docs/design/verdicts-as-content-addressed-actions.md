@@ -1,7 +1,4 @@
-Five stores read for this design keep that rule: the name is a digest of every input and the bytes
-are a function of them (`texts` 2317, `context` 5215, `parts` 7828, `programs` 8493; `rust-scan` by
-blob id, `scripts/lib/lane_graph.py:1776`). Four do not: # Verdicts are content-addressed actions:
-bx keys, keeps and reuses them; wz says what a pass means
+# Verdicts are content-addressed actions: bx keys, keeps and reuses them; wz says what a pass means
 
 Status: design, 2026-12-12, branch `verdict-cas-1212`. Owner direction of 2026-12-12, given through
 the coordinator: build the machinery that records verdicts in the structure that is the most correct
@@ -215,6 +212,30 @@ and index, and as bx RFC 0105 4.5 splits products from the realisation records t
 
 A selftest holds the rule: two processes that plan different commits into one store leave no name
 with two contents, and the record tree holds no file that is not a record.
+
+**Built (stage 0.4).** One thing the plan above left open was settled by reading bx: a command's
+writes to its slot's git directory come back to the tree it was sent from file by file, on
+condition, and only git's locks (`<name>.lock`) are left out (bx `crates/bx-agent/src/history.rs`,
+`own_means`, `is_lock_path`; bx RFC 0029 4.3). An index or a count kept anywhere in the clone's git
+directory would meet another checkout's of one name and other bytes, which is the refusal measured
+above. So:
+
+- records stay in the clone's store, one name a content: `analyses` and `program-keys` by their
+  slot and the commit, `digests` and `explanations` one record a lane, `commit-verdict/prints` one
+  a unit, `preflight-shapes/readings` by the facts a reading read; `verdict-ledger/leg-logs` is
+  named by the job and the code that picks its lines;
+- indexes (a slot's latest commits, the readings' latest, the reader's stat memo) are ONE
+  CHECKOUT's, under its products (`target/wz-plan-store/.index`), where no transfer carries them;
+  the record of the commit asked is found by its name whether or not an index names it, so a new
+  checkout loses only the carry search;
+- the trim lock stays beside the records it guards (`.books/<store>/trim.lock`), and the size a
+  trim counted is the checkout's (`.books` under its products); a record's modification time
+  stays its LRU order, which is no content.
+
+The selftest of `lane_digest.py` runs six processes over one store (plans of other changes, other
+lanes of one commit, the same in another order) and is red on any name with two contents and on
+any file of the shared store that is neither a record nor a lock. An older commit's own reader
+(stage 0.2, `dll_lanes.own_digests`) still writes its own layout under its own version.
 
 ## 5. The mapping onto bx action keys
 
