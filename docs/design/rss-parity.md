@@ -484,6 +484,21 @@ same pages, plus its slice code; and the count derived from the sessions the are
 about 20 KB a session, four keys each, four more a handshake) is the 1,024 the static store has. The
 lever moves no resident page, so it is not pulled.
 
+**D5, a profile's CRC table where it rests.** The deepest chain of direct calls from `z_open` is a
+config's `zext/e2e` read (`SessionE2e::make`, the catalog's `receiver` and `protected`,
+`Profile::from_tree`, `read_crc`, `read_crc_object`, `read_crc_engine`, `Crc::new`): 44,800 B
+statically, every frame 2 to 6.5 KB because each holds and moves the engine, whose 256-entry table is
+2,048 B, inside the value it returns. A table computed when the program is built (`.rodata`, shared,
+no relocation) is the textbook form for a polynomial the program names, and no such table exists in
+wz to reuse: the polynomial here is the caller's, read from the profile at run time (`e2e_crc` keeps
+the mechanism and not a deployment's constants, which is why its tests carry the published sets and
+the code none), and a byte-wise table depends on `width`, `poly` and `refin`, all three read. So
+the table is derived once where it stays: the readers, which link only with `alloc`, take the engine
+from `Crc::boxed`, which derives the table in its heap block, and pass up a pointer; the profile
+already lives on the heap (`Arc<SessionE2e>`), so the session holds no more memory, and the read
+happens at the config, before the open. An image without an allocator links `crc_table` alone and
+keeps `Crc::new`, which derives the table in the value it returns, as it did.
+
 **D4, the arena written as used.** The arena's rows are already untouched until taken; what remains is
 read off a run, part by part, before a structure is chosen (section 5's rule: the verdict is the
 run's).
@@ -493,6 +508,7 @@ run's).
 | step | what | images (nostd, pdef, api) | read by |
 |---|---|---|---|
 | S1 | D1, the stage of stacked links | +0, +0, +0 | the release library's frames, `objdump -d` of its first link |
+| S1c | D5, the CRC table built where it rests | +0, +0, +0 | the release library's frames on the `zext/e2e` read |
 | S2 | D2, the generated name tables and the policy selector | | |
 | S3 | D2, the closed sets of link drivers | | |
 | S4 | D4 | | `PERF_SMAPS=1` of the release library |
