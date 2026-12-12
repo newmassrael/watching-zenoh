@@ -293,7 +293,9 @@ impl<P: Storage> PlanTable<P> {
     /// The rows of the one table of entities or the key gate moved: every plan is compiled again
     /// as it is next read. The count is compared for equality alone; it wraps to `1`, never to
     /// `0`, which a plan bound and not compiled yet carries, and every plan is marked so as it
-    /// wraps, so a plan last compiled a whole turn of the count ago is not taken as current.
+    /// wraps, so a plan last compiled a whole turn of the count ago is not taken as current. Out of
+    /// line: one body for every write and going of a row and every gate replaced.
+    #[inline(never)]
     pub(super) fn moved(&mut self, lend: PlansLend<P>) {
         if let Some(next) = self.epoch.checked_add(1) {
             self.epoch = next;
@@ -518,10 +520,7 @@ impl<K: KeyBacking> PlanRow<K> {
                 refused,
             } if asked == class => refused,
             _ => {
-                let mut asked = gate;
-                let refused = peer_admission(&mut asked, self.key.as_str(), class)
-                    .err()
-                    .map(|refusal| refusal.counter());
+                let refused = refusal_of(gate, self.key.as_str(), class);
                 self.gate = GateAnswer::Asked { class, refused };
                 refused
             }
@@ -536,6 +535,20 @@ impl<K: KeyBacking> PlanRow<K> {
     const fn owned_by(&self, owner: u32) -> bool {
         matches!(self.of, PlanOf::Alias { owner: of } if of == owner)
     }
+}
+
+/// What the key gate `gate` answers a message on `key` from a face of `class`: the counter of its
+/// refusal, `None` where it admits the key. Asked of a copy, so that no refusal is counted for a
+/// message no one sent. Out of line: one body for a plan's answer and a missed key's.
+#[inline(never)]
+pub(super) fn refusal_of(
+    mut gate: KeyGate<'_>,
+    key: &str,
+    class: Option<ClassId>,
+) -> Option<NonZeroU8> {
+    peer_admission(&mut gate, key, class)
+        .err()
+        .map(|refusal| refusal.counter())
 }
 
 // How many plans were compiled on this thread: a test reads the difference.

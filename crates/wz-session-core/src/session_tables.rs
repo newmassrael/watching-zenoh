@@ -78,8 +78,8 @@ use crate::link_restriction::{FaceLink, RowLinks};
 use crate::locality::Locality;
 use crate::named_key::{NamedKey, Prefix};
 use crate::pubsub::{
-    any_local_match, fire_into_planned, past_matcher_depth, peer_admission, row_hears, HeardFrom,
-    RowRef, SubscriberRows, SubscriberRowsView,
+    any_local_match, fire_into_planned, past_matcher_depth, row_hears, HeardFrom, RowRef,
+    SubscriberRows, SubscriberRowsView,
 };
 #[cfg(all(
     feature = "alloc",
@@ -8176,18 +8176,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 *plan = self.plans.keep_seen(lend, made, rows);
             }
         }
-        match asked {
-            None => Some(rows),
-            Some((class, mut asked)) => match peer_admission(&mut asked, key, class) {
-                Ok(_) => Some(rows),
-                Err(refusal) => {
-                    if count {
-                        self.key_gate.count_refusal(refusal.counter());
-                    }
-                    None
-                }
-            },
-        }
+        let refused = asked.and_then(|(class, gate)| plans::refusal_of(gate, key, class));
+        settled(
+            refused.map_or(Planned::Reaches(&rows), Planned::Refused),
+            &mut self.key_gate,
+            count,
+        )
     }
 
     /// The places of the one table of entities whose rows' patterns meet `key`, each by the rule
