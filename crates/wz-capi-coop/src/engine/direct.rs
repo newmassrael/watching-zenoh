@@ -6783,6 +6783,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.end_wait(&mut own.room, wait, false);
             return ControlFlow::Break(Err(SessionClosed));
         };
+        #[cfg(all(test, feature = "std"))]
+        self.hold_input_pass(&pass);
         let wait = if pass.kept {
             own.kept.passes = own.kept.passes.saturating_add(1);
             #[cfg(test)]
@@ -7024,11 +7026,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that leave faces to each other do not wake each other on and on.
     #[cfg(all(test, wz_leaders, any(feature = "listen", feature = "group")))]
     fn owes_every_face(&self, pass: &QuietPass<'_>) -> bool {
-        self.takes.owes_every_face.load(Ordering::Relaxed)
-            && pass
-                .ready
-                .iter()
-                .any(|on| !matches!(on, wz_runtime_coop::session_drive::WaitOn::Wake(_)))
+        self.takes.owes_every_face.load(Ordering::Relaxed) && Self::found_input(pass)
+    }
+
+    /// Hold a pass whose wait found a link's input in the seat while a test holds such passes
+    /// (`Takes::holds_input_passes`), told as held (`Takes::input_pass_held`): what the test does
+    /// then, another read coming to wait for the seat, comes before the pass claims its faces.
+    #[cfg(all(
+        test,
+        feature = "std",
+        wz_leaders,
+        any(feature = "listen", feature = "group")
+    ))]
+    fn hold_input_pass(&self, pass: &QuietPass<'_>) {
+        if !self.takes.holds_input_passes.load(Ordering::SeqCst) || !Self::found_input(pass) {
+            return;
+        }
+        self.takes.input_pass_held.store(true, Ordering::SeqCst);
+        while self.takes.holds_input_passes.load(Ordering::SeqCst) {
+            std::thread::sleep(core::time::Duration::from_millis(1));
+        }
+    }
+
+    /// Whether the wait of `pass` found a link's input, not only the session's wake.
+    #[cfg(all(test, wz_leaders, any(feature = "listen", feature = "group")))]
+    fn found_input(pass: &QuietPass<'_>) -> bool {
+        pass.ready
+            .iter()
+            .any(|on| !matches!(on, wz_runtime_coop::session_drive::WaitOn::Wake(_)))
     }
 
     /// Whether the read task's team leads and follows on the reader's seat (`read-team`): a team

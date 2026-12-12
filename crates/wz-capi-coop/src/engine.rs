@@ -3041,6 +3041,13 @@ pub(crate) struct Takes {
     /// of two peers' sends.
     #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
     pub(crate) owes_every_face: core::sync::atomic::AtomicBool,
+    /// Set by a test so that a read that leads a pass whose wait found a link's input holds it in
+    /// the seat until cleared (`direct`), before the pass claims a face.
+    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+    pub(crate) holds_input_passes: core::sync::atomic::AtomicBool,
+    /// Whether a pass was held so (`Takes::holds_input_passes`).
+    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+    pub(crate) input_pass_held: core::sync::atomic::AtomicBool,
     /// The faces the seat gave to a thread of the read team (`owners`).
     #[cfg(wz_owners)]
     pub(crate) faces_owned: core::sync::atomic::AtomicUsize,

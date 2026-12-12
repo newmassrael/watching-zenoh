@@ -1928,9 +1928,9 @@ fn two_program_threads_read(open: impl FnOnce(CoopConfig) -> EngineHold<Engine>,
 /// while another read waits for the seat claims one and leaves the other to that read
 /// (`Session::leaves_to_follower`), which leads the next pass as the first stands up and steps the
 /// second face while the first face's callback runs. Two program threads read in a loop, with no
-/// read task, under the session's `concurrent-reads` policy. The pass is made to owe both faces
-/// (`Takes::owes_every_face`) once one read waits in its pass for input and the other for the seat,
-/// so the first put's pass is the one that owes both. The first put's callback returns only once
+/// read task, under the session's `concurrent-reads` policy. The pass that reads the first put
+/// is held in the seat (`Takes::holds_input_passes`) until the other read waits for the seat, and
+/// is made to owe both faces (`Takes::owes_every_face`), so it is the one that owes both. The first put's callback returns only once
 /// the second put's callback has begun, so the two puts are both heard only where the two
 /// callbacks overlap: the verdict is that order, and the guard against a hang ([`STALL`]) is no
 /// deadline the order is judged by. CONTROL: both puts heard. Turned red by a pass that claims
@@ -2025,11 +2025,24 @@ fn two_faces_are_processed_in_parallel() {
             ("first peer", &*peers[0]),
             ("second peer", &*peers[1]),
         ];
-        until_reporting("one read waits for the seat", &sides, || {
+        // The pass that reads the first put is held in the seat until the other read waits for
+        // the seat, and owes both faces a turn.
+        listener.takes.owes_every_face.store(true, Ordering::SeqCst);
+        listener
+            .takes
+            .holds_input_passes
+            .store(true, Ordering::SeqCst);
+        put(&peers[0]);
+        until_reporting("the first put's pass held in the seat", &sides, || {
+            listener.takes.input_pass_held.load(Ordering::SeqCst)
+        });
+        until_reporting("the other read waits for the seat", &sides, || {
             listener.reads_waiting_for_the_seat() == 1
         });
-        listener.takes.owes_every_face.store(true, Ordering::SeqCst);
-        put(&peers[0]);
+        listener
+            .takes
+            .holds_input_passes
+            .store(false, Ordering::SeqCst);
         until_reporting("the first callback running", &sides, || {
             inside.load(Ordering::SeqCst) == 1
         });
@@ -2165,6 +2178,10 @@ impl Drop for EndReads<'_> {
     fn drop(&mut self) {
         self.released.store(true, Ordering::SeqCst);
         self.stop.store(true, Ordering::SeqCst);
+        self.session
+            .takes
+            .holds_input_passes
+            .store(false, Ordering::SeqCst);
         while self.ended.load(Ordering::SeqCst) < self.reads {
             self.session.wake_reads();
             std::thread::sleep(Duration::from_millis(5));
