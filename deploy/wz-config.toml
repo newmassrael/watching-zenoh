@@ -9101,7 +9101,9 @@ On, the peer is answered the session's declarations its Interest reaches and
 its DeclareFinal, and for a future Interest the ones declared later, kept
 current through interest-future, which a session that turns this on turns on
 too, as zenoh's and zenoh-c's sessions answer. A build without the
-interest-answer capability has only off.
+interest-answer capability has only off. Off is the choice of a build that
+does not route: a build that routes keeps a client's future Interest with it
+off too, unanswered, for its router to answer once it holds the client's face.
 '''
 
 [policy.original_default]
