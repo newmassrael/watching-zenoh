@@ -1335,6 +1335,61 @@ fn a_turn_of_the_count_of_moves_forgets_every_plan_and_plans_are_kept_again() {
     }
 }
 
+/// A face forgets the plan of every alias its peer declared as the count of moves turns
+/// (`PeerTables::forget_plans`): each is compiled again once at its next read, then kept. The
+/// CONTROL is the reads before, each plan kept. Turned red by a walk that passes an alias, or one
+/// that forgets nothing (the reads after it compile nothing).
+#[cfg(all(
+    feature = "alloc",
+    feature = "codec-declare",
+    feature = "storage-profile",
+    not(feature = "key-set-closed")
+))]
+#[test]
+fn a_face_forgets_the_plan_of_every_alias_its_peer_declared() {
+    use crate::peer_tables::PeerTables;
+    use crate::transport_profile::owned::DeclareOwnedVariant;
+    use wz_session_core_test_support as fx;
+
+    let mut tables = of_build::<Calls>();
+    subscribe(&mut tables, "a/b", Locality::Any, 1);
+    let mut peer: PeerTables = PeerTables::new();
+    for (id, key) in [(1, "a/b"), (2, "c")] {
+        peer.subscribers.absorb_declare(
+            &peer.keys,
+            &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(id, key)),
+            None::<&crate::wireexpr_resolve::OwnSpace<'_, Static>>,
+        );
+    }
+    let kept =
+        <<crate::bounded::Profile as crate::bounded::Storage>::PlanPresence as Presence>::KEPT;
+    let plans =
+        [(1, "a/b"), (2, "c")].map(|(id, key)| (peer.subscribers.alias_plan(&peer.keys, id), key));
+    if !kept {
+        assert!(
+            plans.iter().all(|(plan, _)| plan.is_none()),
+            "no plan where the policy keeps none"
+        );
+        return;
+    }
+    let read_all = |tables: &SessionTables<Calls, Built>| {
+        let start = compiles();
+        for (plan, key) in &plans {
+            tables.read_plan(key, plan.expect("the alias's plan"));
+        }
+        compiles() - start
+    };
+    assert_eq!(read_all(&tables), 2, "each plan compiled at its first read");
+    assert_eq!(read_all(&tables), 0, "CONTROL: each plan kept");
+    peer.forget_plans();
+    assert_eq!(
+        read_all(&tables),
+        2,
+        "each alias's plan compiled again once"
+    );
+    assert_eq!(read_all(&tables), 0, "and kept again");
+}
+
 /// A key named by its text alone reaches its subscriber at each message, past any number of other
 /// keys, its rows compiled for the message. Turned red by a key no plan names taken as one that
 /// reaches nobody.
