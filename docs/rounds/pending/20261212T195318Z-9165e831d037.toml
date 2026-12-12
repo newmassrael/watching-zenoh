@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A droppable put that finds a group row's or a face's place held by the session's own work waits for its release; only another put's send is read as held. Group receive bursts (off by default) log a failed read by call and code.
+'''
+changes = '''
+- fix(runtime-posix): Log a burst read's failure by call and code.
+- fix(engine): Wait out the session's own hold of a face's place.
+- fix(group): Wait out the session's own hold of a group's place.
+- test(group): Judge the run of puts by the wait, not the host's load.
+- feat(group): Read a group in bursts only under group-rx-burst.
+- refactor(net): Make a receive's one room a fold of the burst body.
+- feat(policy): Carry group-tx-coalesce as a capability, off by default.
+- refactor(net): Read a socket's receives and bursts by one body.
+- fix(group): Wait for a frame's drive, never drop a put behind it.
+- feat(group): Send a put's open frame at the waiting read's step.
+- feat(policy): Name when a group's puts leave as group-tx-coalesce.
+- refactor(group): Tell each datagram of a burst as it is read.
+'''
+verification = '''
+- coop listen face 1, link-tasks form 9, group on 154/off 148, congestion+transmit_hold 27; two deterministic tests red before the fix; clippy coop five forms, session-core; static gates 14; regen-codegen passes; agent size-verdict at c6abf81172 -8/-32/-16 (later merges: toolchain skew)
+'''
+carry = '''
+- none
+'''
