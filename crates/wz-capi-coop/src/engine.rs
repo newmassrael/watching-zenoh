@@ -16477,12 +16477,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
-    /// Whether a put is kept for write filter `filter`'s entity, read as a bare put of it reads
-    /// one with nothing of the session held, for a test of which writes forget it.
+    /// Whether a put is kept for write filter `filter`'s entity, for its faces or its groups, read
+    /// as a bare put of it reads one with nothing of the session held, for a test of which writes
+    /// forget it.
     #[cfg(all(test, wz_prepared_puts))]
     pub(crate) fn prepared_stands(&self, filter: FilterId) -> bool {
-        // SAFETY: the test holds the filter's entity across the read, as a put of it does.
-        row_of(filter).is_some_and(|row| unsafe { self.prepared.read(row) }.is_some())
+        // SAFETY: the test holds the filter's entity across the reads, as a put of it does.
+        row_of(filter).is_some_and(|row| unsafe {
+            self.prepared.read(row).is_some() || self.prepared.read_group(row).is_some()
+        })
     }
 
     /// A hold of the session that writes the faces' peer tables, which the plan of write filter
