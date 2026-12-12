@@ -207,8 +207,9 @@ fn a_hellos_chain_is_read_by_the_tables_rule() {
     assert!(table.stage(&wire, false), "read past once asked");
 }
 
-/// A cleared table holds nothing and refuses nothing, and a commit with nothing staged is counted.
-/// Turned red by a clear that keeps a count.
+/// A cleared table holds nothing and refuses nothing, its room is all its bytes again, and a
+/// commit with nothing staged is counted. Turned red by a clear that keeps a count or the end of
+/// the Hellos it held.
 #[test]
 fn a_cleared_table_holds_nothing() {
     let mut bytes = alloc::vec![0; TEST_TABLE_BYTES];
@@ -221,6 +222,11 @@ fn a_cleared_table_holds_nothing() {
     assert_eq!((table.len(), table.refused()), (1, 1));
     table.clear();
     assert!(table.is_empty() && table.refused() == 0 && table.first().is_none());
+    assert_eq!(
+        table.reading().1.len(),
+        TEST_TABLE_BYTES,
+        "the room is the whole table"
+    );
 }
 
 /// Hellos of different lengths are handed over last first, each read from its own bytes, and a

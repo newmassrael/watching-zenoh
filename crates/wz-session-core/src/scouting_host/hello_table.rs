@@ -55,6 +55,9 @@ struct Marks {
     /// other where the one before it ends.
     ends: [usize; caps::MAX_SCOUT_HELLOS],
     held: usize,
+    /// Where the recorded Hellos end and the next begins: the last of `ends`, kept beside them so
+    /// the room a window reads into is found without a walk of them.
+    end: usize,
     /// The length of the Hello staged after those recorded, zero when none is: one that did not
     /// fit stages nothing, and its commit is counted as refused.
     staged: usize,
@@ -75,6 +78,7 @@ impl Marks {
     const EMPTY: Self = Self {
         ends: [0; caps::MAX_SCOUT_HELLOS],
         held: 0,
+        end: 0,
         staged: 0,
         refused: 0,
         reads_past: false,
@@ -87,15 +91,6 @@ impl Marks {
     /// compiled to it.
     fn ends(&self) -> &[usize] {
         rows_of(&self.ends)
-    }
-
-    /// Where the recorded Hellos end, and the next one begins.
-    fn recorded_end(&self) -> usize {
-        self.held
-            .checked_sub(1)
-            .and_then(|last| self.ends().get(last))
-            .copied()
-            .unwrap_or(0)
     }
 
     fn chain_rules(&self) -> ChainRules {
@@ -140,10 +135,11 @@ impl HelloRecord for Marks {
     }
 
     fn commit(&mut self) {
-        let end = self.recorded_end().saturating_add(self.staged);
+        let end = self.end.saturating_add(self.staged);
         match rows_of_mut(&mut self.ends).get_mut(self.held) {
             Some(slot) if self.staged != 0 => {
                 *slot = end;
+                self.end = end;
                 self.held = self.held.saturating_add(1);
             }
             _ => self.refused = self.refused.saturating_add(1),
@@ -207,6 +203,7 @@ impl<'a> HelloTable<'a> {
     /// No Hello recorded and none refused, for the next window.
     pub fn clear(&mut self) {
         self.marks.held = 0;
+        self.marks.end = 0;
         self.marks.staged = 0;
         self.marks.refused = 0;
     }
@@ -257,7 +254,7 @@ impl<'a> HelloTable<'a> {
     /// The record a window takes Hellos into, and the bytes after the Hellos recorded, which the
     /// next datagram is read into: a Hello the window takes is recorded there, where it was read.
     pub fn reading(&mut self) -> (&mut dyn HelloRecord, &mut [u8]) {
-        let start = self.marks.recorded_end();
+        let start = self.marks.end;
         let room = self.bytes.get_mut(start..).unwrap_or_default();
         (&mut self.marks, room)
     }
@@ -288,7 +285,7 @@ impl<'a> HelloTable<'a> {
 /// A table handed bytes read elsewhere copies them after the Hellos recorded, when they fit.
 impl HelloRecord for HelloTable<'_> {
     fn stage(&mut self, bytes: &[u8], exit_on_first: bool) -> bool {
-        let start = self.marks.recorded_end();
+        let start = self.marks.end;
         let room = start
             .checked_add(bytes.len())
             .and_then(|end| self.bytes.get_mut(start..end));

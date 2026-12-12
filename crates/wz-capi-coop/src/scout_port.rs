@@ -355,7 +355,9 @@ impl Scouting {
     /// Read the next datagram the sockets at `at` hold into `room` and hand it to the window,
     /// each Hello the window takes to `takes`: whether one was read and the window reads on. One
     /// a call: a Hello `takes` keeps where it was read holds `room` from then on, so the next is
-    /// read into the room its holder lends after it.
+    /// read into the room its holder lends after it. Kept out of line: the scout's loop and the
+    /// lookup's share one body.
+    #[inline(never)]
     pub(crate) fn read(
         &mut self,
         at: &PortPlace,
@@ -366,13 +368,7 @@ impl Scouting {
         let mut read = false;
         at.drain(room, &mut |datagram| {
             read = true;
-            // A datagram read after the window ended is no answer to it.
-            if !window.resolved() {
-                match datagram {
-                    ReadDatagram::Whole(bytes) => window.datagram(takes, bytes),
-                    ReadDatagram::Cut(head) => window.cut(takes, head),
-                }
-            }
+            hand(window, takes, datagram);
             false
         });
         read && !answered(window)
@@ -413,6 +409,20 @@ impl Scouting {
     #[cfg(feature = "lookup-walk")]
     pub(crate) fn until_ms(&self) -> u64 {
         self.until_ms
+    }
+}
+
+/// Hand `datagram` to `window`, each Hello it takes to `takes`. Out of the closure that reads it,
+/// whose body each entry of its vtable repeats.
+#[inline(never)]
+fn hand(window: &mut ScoutWindow, takes: &mut dyn HelloRecord, datagram: ReadDatagram<'_>) {
+    // A datagram read after the window ended is no answer to it.
+    if window.resolved() {
+        return;
+    }
+    match datagram {
+        ReadDatagram::Whole(bytes) => window.datagram(takes, bytes),
+        ReadDatagram::Cut(head) => window.cut(takes, head),
     }
 }
 
