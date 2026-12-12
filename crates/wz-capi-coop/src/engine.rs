@@ -25416,14 +25416,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // Whether the change moved a matching listener's verdict, told once the lock is let go.
         let mut matched = false;
-        // What the router hosts the entity by from here on, read under the lock: its id, its key,
-        // and its origin and kind where a peer's traffic reaches it.
+        /// What the router hosts the entity by from here on, read under the lock.
         #[cfg(feature = "router")]
-        let mut rehost: Option<(
-            EntityId,
-            String,
-            Option<(Locality, router_role::HostAs)>,
-        )> = None;
+        struct Rehost {
+            id: EntityId,
+            keyexpr: String,
+            /// Its origin and kind where a peer's traffic reaches it; none where none does.
+            hosted: Option<(Locality, router_role::HostAs)>,
+        }
+        #[cfg(feature = "router")]
+        let mut rehost: Option<Rehost> = None;
         // The aggregate the subscriber left last, and the one made for it to stand on, which the
         // router hosts in its place.
         #[cfg(all(feature = "router", feature = "open-plan"))]
@@ -25549,7 +25551,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         };
                         let hosted = (found.origin().allows_remote() && !untold)
                             .then(|| (found.origin(), kind));
-                        rehost = Some((found.id(), String::from(found.key().as_str()), hosted));
+                        rehost = Some(Rehost {
+                            id: found.id(),
+                            keyexpr: String::from(found.key().as_str()),
+                            hosted,
+                        });
                     }
                 }
                 if self.counted_locally(declared.table) {
@@ -25574,7 +25580,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // Hosted again by its new facts: the router reads them as it hosts it.
         #[cfg(feature = "router")]
-        if let Some((id, keyexpr, hosted)) = rehost {
+        if let Some(Rehost {
+            id,
+            keyexpr,
+            hosted,
+        }) = rehost
+        {
             self.unhost_in_router(declared);
             if let Some((origin, kind)) = hosted {
                 self.host_in_router(declared, id, &keyexpr, origin, kind);
