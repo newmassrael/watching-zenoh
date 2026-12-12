@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Name the same-host multilib build's SDK, and measure a loader only by an executable.
+'''
+changes = '''
+- test(wz-package): Regenerate the fixtures for the entropy source switch.
+- feat(wz-package): Read a multilib SDK and measure loaders by PT_INTERP.
+'''
+verification = '''
+- wz_package --selftest ok (fixture corpus current again; gcc-multilib accept and six refusals; loader arms four); wz_config selftest 905/905, --write no change, --check ok; static gates 14 rc0
+'''
+carry = '''
+- the package builds and verifies the i686 twin.
+'''
