@@ -213,24 +213,14 @@ impl TransferProtocol {
     pub fn from_tree(root: &Json5Value) -> Result<Self, DocError> {
         let doc = Pointer::text("");
         let entries = doc.object(root)?;
-        doc.check_keys(entries, &["name", TRANSFER_KEY])?;
+        doc.check_keys(entries, "name, transfer")?;
         let name = read_name(&doc.key("name"), doc.required(entries, "name")?)?;
 
         let path = Pointer::text("/transfer");
         let body = path.object(doc.required(entries, TRANSFER_KEY)?)?;
         path.check_keys(
             body,
-            &[
-                "layouts",
-                "channels",
-                "pieces",
-                "id",
-                "results",
-                "reasons",
-                "target",
-                "version",
-                "total_max",
-            ],
+            "layouts, channels, pieces, id, results, reasons, target, version, total_max",
         )?;
         let layouts = read_layouts(path.required(body, "layouts")?, &path.key("layouts"))?;
         let channels = read_channels(
@@ -503,7 +493,7 @@ fn read_channels(
         let here = path.key(key);
         let name = read_key(key, &here)?;
         let entries = here.object(channel)?;
-        here.check_keys(entries, &["layout", "to", "classes"])?;
+        here.check_keys(entries, "layout, to, classes")?;
         let layout_at = here.key("layout");
         let wanted = layout_at.read_string(here.required(entries, "layout")?)?;
         let Some(layout) = layouts.iter().position(|(n, _)| n == wanted) else {
@@ -567,7 +557,7 @@ fn read_class(
         return Err(path.refuse("a piece's chunk follows a header: its layout is a `record`"));
     }
     let entries = path.object(value)?;
-    path.check_keys(entries, &["when", "roles"])?;
+    path.check_keys(entries, "when, roles")?;
     let mut taken: Vec<Cell> = Vec::new();
     let mut when = Vec::new();
     if let Some(value) = optional(entries, "when") {
@@ -656,7 +646,7 @@ fn read_pieces(
         Some(value) => at.object(value)?,
         None => &[],
     };
-    at.check_keys(entries, &["size", "order"])?;
+    at.check_keys(entries, "size, order")?;
     let order_at = at.key("order");
     let order = match optional(entries, "order") {
         None => PieceOrder::Any,
@@ -746,7 +736,7 @@ fn read_id(
         (Some(width), None) => Ok(Some(IdCount { lsb: 0, width })),
         (Some(bits), Some(value)) => {
             let entries = at.object(value)?;
-            at.check_keys(entries, &["lsb", "width"])?;
+            at.check_keys(entries, "lsb, width")?;
             let lsb = at.key("lsb").read_uint(at.required(entries, "lsb")?)?;
             let width = at.key("width").read_uint(at.required(entries, "width")?)?;
             if width == 0 || lsb >= u64::from(bits) || width > u64::from(bits) - lsb {
@@ -815,7 +805,7 @@ fn read_target(
         )),
         (true, Some(value)) => {
             let entries = at.object(value)?;
-            at.check_keys(entries, &["keys"])?;
+            at.check_keys(entries, "keys")?;
             read_name(&at.key("keys"), at.required(entries, "keys")?).map(Some)
         }
     }

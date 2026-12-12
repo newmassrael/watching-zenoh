@@ -84,8 +84,8 @@ use crate::message_catalog_table::{
 use crate::segment_profile::SegmentProfile;
 
 pub use wz_app_schema::catalog_plan::{
-    Document, KeyField, KeyValue, Message, Node, Protection, Refusal, RefusalKind, Sender,
-    Supervision, MAX_CATALOG_JSON_DEPTH, MAX_DEADLINE_MS, MAX_NUMBERED, MAX_START_DELAY_MS, SHAPES,
+    Document, KeyField, KeyValue, Message, Node, Protection, Refusal, RefusalKind, Sender, Shape,
+    Supervision, MAX_CATALOG_JSON_DEPTH, MAX_DEADLINE_MS, MAX_NUMBERED, MAX_START_DELAY_MS,
 };
 
 /// One row a reception supervisor is given for a message.
