@@ -80,24 +80,12 @@ spawner scripts/lib/wz_package.py
 spawner scripts/lib/z8_upstream_suite.py
 spawner scripts/lib/zenoh_stats_golden.py
 unnamed C0 test wz-capture
-unnamed C1bj clippy wz-runtime-tokio
-unnamed C1bj test wz-runtime-tokio
-unnamed C1bm clippy wz-capi-pico
-unnamed C1bm test wz-capi-pico
-unnamed C1bw test wz-session-core
 unnamed C1cap test wz-capture
-unnamed C1cc clippy wz-capi-c
 unnamed C1ch build wz-capi-c
 unnamed C1cn check wz
-unnamed C1co test wz-capi-pico
-unnamed C1j test wz-runtime-tokio
 unnamed C1own test wz-session-core
 unnamed C4 build wz
 unnamed C4b build wz
-unnamed C4c build wz-runtime-tokio
-unnamed C4d clippy wz-runtime-tokio
-unnamed C4e build wz
-unnamed C4e clippy wz-runtime-tokio
 unnamed E build wz-capi-pico-lib
 unnamed E10 build wz-capi-pico-lib
 unnamed E5 build wz-capi-pico-lib
@@ -105,7 +93,6 @@ unnamed F build wz-footprint-probe
 unnamed G build wz-session-core
 unnamed M build wz-capi-pico-lib
 unnamed S build wz-capi-pico-lib
-unnamed S test wz-capi-pico
 unnamed Z build wz-capi-pico-lib
 unnamed job:platform.yml:capi-coop build wz-capi-pico
 xtask forge off

@@ -6664,19 +6664,22 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                     r.graph_by.add(reading)
                     continue
                 calls.append((call, *_resolve_call(ctx, call)))
-            # A call a function's parameters decide is read with the words its calls give, once
-            # every text of its shell is read (`_given_calls`).
-            given = bool(_PARAMETERS.search(body)) and any(why and call.sub not in CARGO_FORMATS
-                                                           for call, _, _, why in calls)
+            # A call a function's parameters decide, what it builds or the features it builds them
+            # with, is read with the words its calls give, once every text of its shell is read
+            # (`_given_calls`).
+            waits = [bool(why and call.sub not in CARGO_FORMATS)
+                     or bool(not call.features_known and _PARAMETERS.search(call.unread_features))
+                     for call, _, _, why in calls]
+            given = bool(_PARAMETERS.search(body)) and any(waits)
             if given:
                 space.positional.append(text)
-            for call, got, call_links, why in calls:
+            for (call, got, call_links, why), wait in zip(calls, waits):
                 if why and call.sub in CARGO_FORMATS:
                     # A formatter in a workspace not seen reads the sources of whichever it is.
                     r.formats = True
                     r.format_by.add(reading)
                     continue
-                if given and why:
+                if given and wait:
                     continue
                 for root, key in got:
                     r.build(root, key, call.ask(), call.sub == "test")
@@ -6904,8 +6907,11 @@ def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str) -> None:
             if sites is None or not (sites or covered):
                 given = [unit]
             else:
-                # Each call of it runs it with its words; a forward into cargo's own wrapper is
-                # the cargo call of that wrapper's caller, read where that stands.
+                # Each call of it runs it with its words, a word that is what the text binds once
+                # (`text_constants`) that value; a forward into cargo's own wrapper is the cargo
+                # call of that wrapper's caller, read where that stands.
+                bound = dict(scope)
+                sites = [[_expand(word, bound) for word in words] for words in sites]
                 given = given_texts(unit, sites) if sites else []
         for once in given:
             for call in cargo_calls(once, scope):
@@ -11027,12 +11033,20 @@ def selftest() -> int:
         'exit "$overall"', 'layer_f_feat() {\n    (cd feat && cargo test -p top) || return 1\n}\n'
         'layer_f_forms() {\n    (cd feat && cargo test -p top) || return 1\n'
         '    (cd feat && cargo build -p top --no-default-features --features x) || return 1\n'
-        '    (cd feat && cargo build -p top --features "$F") || return 1\n}\n'
+        '    (cd feat && cargo build -p top --features "$F") || return 1\n'
+        '    local one=x\n'
+        '    _ff_check() {\n        (cd feat && cargo check -p top --no-default-features --features "$1")\n    }\n'
+        '    _ff_doc() {\n        local f="$1"\n        (cd feat && cargo clippy -p top --no-default-features --features "$f")\n    }\n'
+        '    _ff_check x || return 1\n    _ff_doc "$one" || return 1\n'
+        '    local -a tn tf\n    _runci_forms_into tn tf fset || return 1\n    for i in "${!tf[@]}"; do\n'
+        '        (cd feat && cargo build -p top --no-default-features --features "${tf[i]}") || return 1\n'
+        '    done\n}\n'
         'run_layer F layer_f_feat || overall=1\nrun_layer FF layer_f_forms || overall=1\nexit "$overall"')
     feat_decl = (_DECL_FIXTURE + '\n[[lane]]\nid = "F"\nfn = "layer_f_feat"\nclass = "D"\n'
                  '\n[[lane]]\nid = "FF"\nfn = "layer_f_forms"\nclass = "D"\n')
     with Fixture() as fx6:
         frevs = [fx6.commit({**FIXTURE, **lane_graph.FEATURE_FIXTURE, RUNCI: feat_runci, lane_decl.DECL_PATH: feat_decl,
+                             row_table.LANE_FORMS: '# t\n\n"forms fset" = "f"\n"forms fset a" = "x"\n"forms fset b" = ""\n',
                              "feat/never/src/lib.rs": "pub fn n() {}\n", "feat/deep/src/lib.rs": "pub fn d() {}\n",
                              "feat/imp/src/lib.rs": "pub fn i() {}\n"}, lane_graph.FIXTURE_LINKS)]
 
@@ -11066,8 +11080,16 @@ def selftest() -> int:
         expect("each cargo call of a lane is one form, its features and default set as it asks them, "
                "and a call whose features are computed is none",
                len(top) == 1 and [(s, fs, d, dev) for _, s, _, fs, d, dev in forms]
-               == [("build", frozenset({"x"}), False, False), ("test", frozenset(), True, True)]
+               == [("build", frozenset(), False, False), ("build", frozenset({"x"}), False, False),
+                   ("check", frozenset({"x"}), False, False),
+                   ("clippy", frozenset({"x"}), False, False), ("test", frozenset(), True, True)]
                and all(r == "feat" for r, *_ in forms), forms)
+        # Red if a call whose features alone a function's parameters decide is read before its
+        # callers give them, a caller's word the lane binds once is not that value, or a loop over
+        # the forms the table declares is not read as one build of each.
+        expect("a function's parameter in a call's features is the word each call of it gives",
+               [s.split()[0] for _, s, _ in lane_unnamed(context(fx6.root, frevs[-1]), "FF")] == ["build"],
+               lane_unnamed(context(fx6.root, frevs[-1]), "FF"))
     with Fixture() as fx7:
         core_src = ('pub fn f() {}\nconst G: &str = include_str!("../../../gen/core.txt");\n'
                     '#[cfg(test)]\nmod t {\n    fn t() {}\n}\n')
