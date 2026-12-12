@@ -1998,6 +1998,62 @@ class Record:
     err: str = ""
     # Seconds from the play's start to the last start's end (None: stopped, or not timed).
     ended_s: float | None = None
+    # The datagrams the kernel dropped at the last start's UDP sockets, full when they arrived
+    # (`read_drops`); None where the host keeps no table of them.
+    drops: int | None = None
+
+
+def dropped_at(rec: Record) -> str:
+    """What the kernel dropped at a process's UDP sockets, as a clause of why it failed; empty where it
+    dropped none or was not read."""
+    return f", the kernel dropping {rec.drops} datagram(s) at its UDP sockets" if rec.drops else ""
+
+
+# The kernel's UDP tables of the network a play stands on. Each row is a socket, its inode in the
+# tenth column and the datagrams it dropped, full when they arrived, in the thirteenth: a count that
+# starts at the socket's creation, so a process's sockets need no reading before its play.
+UDP_TABLES = (pathlib.Path("/proc/net/udp"), pathlib.Path("/proc/net/udp6"))
+SOCKET_LINK = re.compile(r"^socket:\[(\d+)\]$")
+
+
+def udp_drops_of(text: str) -> dict[int, int]:
+    """{socket inode: datagrams dropped} of the text of a `UDP_TABLES` table, its header line left out."""
+    out: dict[int, int] = {}
+    for line in text.splitlines()[1:]:
+        cols = line.split()
+        if len(cols) >= 13 and cols[9].isdigit() and cols[12].isdigit():
+            out[int(cols[9])] = int(cols[12])
+    return out
+
+
+def udp_drop_table() -> dict[int, int] | None:
+    """{socket inode: datagrams dropped} of every UDP socket of this network; None where the host keeps
+    no such table (a host other than Linux)."""
+    found: dict[int, int] | None = None
+    for table in UDP_TABLES:
+        try:
+            text = table.read_text(encoding="ascii", errors="replace")
+        except OSError:
+            continue
+        found = {**(found or {}), **udp_drops_of(text)}
+    return found
+
+
+def socket_inodes(pid: int) -> set[int]:
+    """The inodes of the sockets process `pid` holds open: none once it has ended."""
+    out: set[int] = set()
+    try:
+        entries = list(pathlib.Path(f"/proc/{pid}/fd").iterdir())
+    except OSError:
+        return out
+    for entry in entries:
+        try:
+            link = SOCKET_LINK.match(os.readlink(entry))
+        except OSError:
+            continue
+        if link is not None:
+            out.add(int(link.group(1)))
+    return out
 
 
 def witness_pattern(pattern: str, port: int | None) -> str:
@@ -2019,7 +2075,7 @@ def judge(sc: Scenario, records: list[Record], bound_s: float, port: int | None 
         if marker is not None:
             why.append(f"the {rec.role} compiled to its stub main (it printed '{marker}')")
         if rec.proc.ends and rec.status is None:
-            why.append(f"the {rec.role} did not end within {bound_s:.0f} s")
+            why.append(f"the {rec.role} did not end within {bound_s:.0f} s{dropped_at(rec)}")
         elif rec.proc.ends and rec.status != 0:
             why.append(f"the {rec.role} exited {rec.status}")
         elif not rec.proc.ends and rec.status is not None:
@@ -3522,6 +3578,20 @@ class Running:
         self.started = time.monotonic()
         self.ended_at: float | None = None
         self.stopped = False
+        # The last count of each UDP socket of this start (`read_drops`), kept once the socket closes;
+        # None until a table was read.
+        self.dropped: dict[int, int] | None = None
+
+    def read_drops(self, table: dict[int, int] | None) -> None:
+        """Keep what `table` (`udp_drop_table`) counts dropped at this start's UDP sockets while it
+        runs. A count only grows, so the last read of a socket is its count up to then."""
+        if table is None or self.poll() is not None:
+            return
+        held = self.dropped if self.dropped is not None else {}
+        for inode in socket_inodes(self.popen.pid):
+            if inode in table:
+                held[inode] = table[inode]
+        self.dropped = held
 
     def text(self) -> str:
         return normalized(self.log.read_bytes())
@@ -3545,8 +3615,9 @@ class Running:
     def record(self, starts: int, begun: float | None = None) -> Record:
         """What this start did; `begun` is when the play started (monotonic), which its end is timed from."""
         ended = None if self.stopped or self.ended_at is None or begun is None else self.ended_at - begun
+        drops = None if self.dropped is None else sum(self.dropped.values())
         return Record(self.role, self.proc, None if self.stopped else self.popen.returncode, self.text(), starts,
-                      ended_s=ended)
+                      ended_s=ended, drops=drops)
 
 
 def wait_ready(run: Running, ready: str | None, deadline: float, listen_port: int | None = None) -> None:
@@ -3590,6 +3661,9 @@ def play(sc: Scenario, exes: dict[str, pathlib.Path], router: Router | None, wor
                 running[second_role] = Running(second_role, second, exes[second_role], locator, listen, work, 1,
                                                tls)
         while time.monotonic() < deadline:
+            table = udp_drop_table()
+            for run in running.values():
+                run.read_drops(table)
             texts = {role: run.text() for role, run in running.items()}
             witnessed = not missing_witnesses(sc, texts, port)
             if witnessed and all(run.poll() is not None for run in running.values() if run.proc.ends):
@@ -3611,7 +3685,10 @@ def play(sc: Scenario, exes: dict[str, pathlib.Path], router: Router | None, wor
                     running[role] = Running(role, again, exes[role], locator, listen, work, starts[role], tls)
             time.sleep(POLL_S)
     finally:
+        # The last read of each socket still open is its count at the end of the play.
+        table = udp_drop_table()
         for run in running.values():
+            run.read_drops(table)
             run.stop()
     return [running[role].record(starts[role], begun) for role, _ in order if role in running]
 
@@ -3633,12 +3710,13 @@ class PlayResult:
                 "findings": self.findings,
                 "records": [{"role": r.role, "program": r.proc.program, "args": list(r.proc.args),
                              "ends": r.proc.ends, "ready": r.proc.ready, "status": r.status, "text": r.text,
-                             "starts": r.starts, "err": r.err, "ended_s": r.ended_s} for r in self.records]}
+                             "starts": r.starts, "err": r.err, "ended_s": r.ended_s, "drops": r.drops}
+                            for r in self.records]}
 
     @staticmethod
     def from_json(doc: dict) -> PlayResult:
         records = [Record(r["role"], Proc(r["program"], tuple(r["args"]), r["ends"], r["ready"]), r["status"],
-                          r["text"], r["starts"], r["err"], r.get("ended_s")) for r in doc["records"]]
+                          r["text"], r["starts"], r["err"], r.get("ended_s"), r.get("drops")) for r in doc["records"]]
         return PlayResult(doc["unmeasured"], records, doc["port"], doc["router_log"], list(doc["findings"]))
 
 
@@ -5391,6 +5469,54 @@ def selftest() -> int:
                                                                        None).to_json())))
     expect("a sandboxed play hands back when each process ended",
            [rec.ended_s for rec in round_trip.records] == [190.0, 200.0], round_trip.records)
+
+    # Red if a table's drops column is read from another column, or a row of another shape is read.
+    table_text = ("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref "
+                  "pointer drops\n"
+                  " 1: 00000000:1D27 00000000:0000 07 00000000:00034000 00:00000000 00000000  1000        0 4242 2 "
+                  "0000000000000000 7\n"
+                  " 2: 0100007F:9C40 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000        0 4343 2 "
+                  "0000000000000000 0\n"
+                  " 3: a row cut short\n")
+    expect("a UDP table is read as each socket's inode and the datagrams it dropped",
+           udp_drops_of(table_text) == {4242: 7, 4343: 0}, udp_drops_of(table_text))
+    stalled_rx = Record("peer", perf.peer, None, "Start listening.\n", drops=5)
+    expect("a process that did not end says what the kernel dropped at its sockets, and one that dropped none "
+           "says nothing of it",
+           judge(perf, [stalled_rx], 300.0)[0] == ("the peer did not end within 300 s, the kernel dropping 5 "
+                                                   "datagram(s) at its UDP sockets")
+           and all(judge(perf, [replace(stalled_rx, drops=n)], 300.0)[0] == "the peer did not end within 300 s"
+                   for n in (0, None)), judge(perf, [stalled_rx], 300.0))
+    dropped_trip = PlayResult.from_json(json.loads(json.dumps(PlayResult("", [stalled_rx], None, None).to_json())))
+    expect("a sandboxed play hands back what the kernel dropped at each process's sockets",
+           [rec.drops for rec in dropped_trip.records] == [5], dropped_trip.records)
+    if udp_drop_table() is not None:
+        # The kernel's own count, read as a play reads it: a socket left unread with a small buffer
+        # drops what does not fit, and the count stays with a start once the socket closes.
+        with tempfile.TemporaryDirectory(prefix="pico-upstream-drops-") as kept, \
+                socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as full, \
+                socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+            full.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
+            full.bind(("127.0.0.1", 0))
+            for _ in range(64):
+                sender.sendto(b"x" * 512, full.getsockname())
+            inode = os.fstat(full.fileno()).st_ino
+            here = Running.__new__(Running)
+            here.role, here.proc, here.stopped, here.ended_at, here.dropped = "peer", perf.peer, False, None, None
+            here.popen = types.SimpleNamespace(pid=os.getpid(), poll=lambda: None, returncode=None)
+            here.log = pathlib.Path(kept) / "peer-1.log"
+            here.log.write_bytes(b"")
+            here.read_drops(udp_drop_table())
+            counted = (here.dropped or {}).get(inode, 0)
+            here.read_drops({})
+            kept_count = (here.dropped or {}).get(inode)
+            # Red if a start that ended is read again: its sockets are another process's by then.
+            here.popen = types.SimpleNamespace(pid=os.getpid(), poll=lambda: 0, returncode=0)
+            here.read_drops({inode: counted + 1000})
+            expect("a start's UDP socket is found by its inode, its kernel count of what it dropped kept once the "
+                   "socket is gone, and an ended start is not read again",
+                   inode in socket_inodes(os.getpid()) and counted > 0 and kept_count == counted
+                   and here.record(1).drops == counted, (counted, kept_count, here.dropped))
 
     def timing_args(**given) -> argparse.Namespace:
         return argparse.Namespace(**{"only": "tests/z_perf_tx", "measure": 3, "measure_bound": 900.0, **given})
