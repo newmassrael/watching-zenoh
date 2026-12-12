@@ -1,0 +1,1041 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+"""R<landing> (no register item) -- the verdict ledger: every unit, lane and leg the tree declares,
+each with the last verdict a run completed on main, and every place a red can be switched off.
+
+    verdict_ledger.py [--at REV] [--days N] [--max-runs N] [--repo OWNER/NAME] [--json FILE] [--no-dll]
+    verdict_ledger.py --switches [--at REV] [--json FILE] [--show N]
+    verdict_ledger.py --selftest
+
+## Why
+
+A red no run reports is seen by nobody. From 2026-12-07 to 2026-12-11 the shards of Layer C1bnl
+gave no verdict (a table that did not validate, then every shard cancelled at its timeout), and
+the legs that failed in them sat on main unseen: every reader of the runs passed over a run that
+judged nothing, as if nothing were owed. No verdict is red (owner, 2026-12-12). This ledger is the
+reading every gate of that rule starts from: what the tree declares, and what a run last judged of
+each.
+
+## What is declared (`declared`)
+
+The rows, by family, all read from the tree at REV (default `origin/main`):
+
+- `ci.yml`, `nightly.yml`, `mutation.yml`, `platform.yml` (`lane_verdicts.WORKFLOWS`): every unit
+  of the workflow (`lane_verdicts.units`), a lane step of a job instance or a job that runs no lane
+  step, `<workflow>:<unit id>`; each owed by the kinds of run whose context lets its job run
+  (`commit_verdict.contexts_of`, `lane_verdicts.on_event`). A job whose matrix the plan writes is
+  one row, `<workflow>:<job>/<lane>/*`, its instances in one run judged together.
+- `workflows`: the units of every other workflow of `.github/workflows`, owed by any run of it.
+- `lanes`: every lane of `scripts/lib/lanes.toml`, `lane:<id>`: what `scripts/run-ci.sh`
+  dispatches, `bx --checks ci` and `scripts/verify-once.sh` run.
+- `legs`: every leg of `scripts/lib/nondefault_test_legs.toml`, `leg:<name>` (Layer C1bnl).
+- `dll`: each lane `dll_lanes.py` derives as the shipped DLL's at REV, `dll:<id>`, read as its
+  lane's row.
+
+## What a verdict is
+
+An observation is one source's word on one row at one commit of main (a commit REV holds). It is
+a verdict when it is `pass` or `fail`; a step or job that was cancelled, skipped, not run, still in
+progress or replaced, one that ran out of time (what it did not reach has no word), and a receipt
+bx did not measure judge nothing. The sources:
+
+- The runs of main of the last `--days` days, newest first, each read as `commit_verdict.observe`
+  reads it (its latest attempt's jobs and its kept plan; a step its plan reused is the pass it
+  reused). One run's observations of one row fold as one: a fail when an instance failed, a pass
+  when every instance it holds passed, else none (`run_verdict`). A lane step is also its lane's
+  observation, so a lane run in twelve shards passes in a run only when the twelve pass there.
+- The receipts of the clone's store (`gate_ledger.py`) at commits of main: a whole lane's receipt
+  is its lane's; a part's receipt is its leg's when the part runs one leg of Layer C1bnl
+  (`row_table.leg_part`), and its lane's only when it failed.
+- The logs of Layer C1bnl's jobs: a leg's pass line (`nondefault_legs.LEG_TIME`, which names its
+  leg) is a pass of the leg, and a FAIL line a fail of the leg it names; a FAIL line that names a
+  label alone is the leg's when one leg of the table has that label, and no verdict otherwise. A
+  reused shard's legs are read from the log of the run whose pass it reused.
+
+A row's state is its newest verdict, `pass` or `fail`, with the commit, day and source; `unknown`
+when it has none in the window. `after` counts the newer observations that judged nothing: a
+pass with an `after` is stale, the last run of it gave no word.
+
+## Reading cost
+
+GitHub is asked each run's list once, and each run read once for its jobs and its plan, the
+answers of a completed run kept (`commit_verdict.KeptFetch`); a job's log is read once and its
+lines of the legs kept (`LEG_LOGS_STORE`). A workflow's runs are read newest first, and a run is
+not read when no row its kind owes still lacks a verdict; `--max-runs` bounds the runs read of
+one workflow, and a row the bound left unread is said so.
+
+## --switches
+
+Every place of the tree at REV a red can be turned off or not run, by kind (`SWITCHES`): ignored
+tests, steps and jobs that may fail, quarantined and soft units, rows of known reds, acks, skip
+arguments, handed-off tests, lane declines, exits masked with `|| true`, skip switches of the
+environment, and test commands with no declared count of the tests they must run. It is an
+inventory: it judges nothing and exits 0.
+
+## Exit codes
+
+0 every row passes; 1 a row fails or has no verdict, or the DLL's lanes were not derived; 3 some
+runs could not be read (the ledger is partial, said on stderr); 4 the lists of runs could not be
+read; 2 usage.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Callable, Iterable, NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import commit_verdict  # noqa: E402
+import lane_verdicts  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+SCHEMA = "wz-verdict-ledger/1"
+#: The days of runs read by default.
+DAYS = 14
+#: The most runs read of one workflow by default.
+MAX_RUNS = 300
+LANES_TOML = "scripts/lib/lanes.toml"
+LEGS_TOML = "scripts/lib/nondefault_test_legs.toml"
+#: The lane that runs the legs of LEGS_TOML.
+LEG_LANE = "C1bnl"
+#: Where the lines of a job's log that speak of legs are kept, by job id (a completed job's log
+#: does not change).
+LEG_LOGS_STORE = "verdict-ledger/leg-logs"
+
+PASS, FAIL, UNKNOWN = "pass", "fail", "unknown"
+#: The conclusions that are a pass, and a fail. A step that ran out of time is neither.
+PASSED = ("success", commit_verdict.REUSED)
+FAILED = ("failure",)
+
+EXIT_PASS, EXIT_RED, EXIT_USAGE, EXIT_PARTIAL, EXIT_UNREAD = 0, 1, 2, 3, 4
+
+HOSTED = tuple(lane_verdicts.WORKFLOWS)
+FAMILIES = (*HOSTED, "workflows", "lanes", "legs", "dll")
+
+
+class Row(NamedTuple):
+    id: str
+    family: str
+    #: The kinds of run that owe the row (a unit of a hosted workflow); None: any run of its
+    #: workflow, or none for a row of no workflow.
+    kinds: tuple[str, ...] | None = None
+    lane: str = ""
+    workflow: str = ""
+
+
+class Obs(NamedTuple):
+    #: when the source judged (a run's creation, a receipt's end), ISO 8601
+    when: str
+    commit: str
+    #: PASS, FAIL or None (no verdict)
+    verdict: str | None
+    #: what the source said: a conclusion, an outcome, a receipt's verdict
+    said: str
+    source: str
+
+
+class Index(NamedTuple):
+    """Where a run's unit instance is a row: (workflow, job id, lane, job name) for an instance of a
+    static matrix or a job with none, (workflow, job id, lane) for a templated job."""
+    named: dict[tuple[str, str, str, str], str]
+    templated: dict[tuple[str, str, str], str]
+    #: (workflow, job id, lane) that names exactly one row
+    alone: dict[tuple[str, str, str], str]
+
+    def find(self, wf: str, job_id: str, lane: str, name: str) -> str | None:
+        return (self.named.get((wf, job_id, lane, name))
+                or self.named.get((wf, job_id, lane, lane_verdicts.recorded_name(name)))
+                or self.templated.get((wf, job_id, lane))
+                or self.alone.get((wf, job_id, lane)))
+
+
+# -- what is declared ------------------------------------------------------------------------------
+
+
+def _templated(job: dict, matrix: tuple) -> bool:
+    return not matrix and "matrix" in (job.get("strategy") or {})
+
+
+def unit_rows(wf: str, doc: dict, dispatched: dict[str, list[tuple[str, dict]]]
+              ) -> tuple[list[Row], dict, dict]:
+    """The rows of a workflow's units, and their index entries (named, templated)."""
+    jobs = {str(k): v or {} for k, v in (doc.get("jobs") or {}).items()}
+    hosted = wf in HOSTED
+    kinds = commit_verdict.contexts_of(wf, doc, dispatched) if hosted else None
+    rows: list[Row] = []
+    named: dict[tuple[str, str, str, str], str] = {}
+    templated: dict[tuple[str, str, str], str] = {}
+    seen: set[str] = set()
+    for u in lane_verdicts.units(wf, doc):
+        job = jobs.get(u.job) or {}
+        if _templated(job, u.matrix):
+            rid = f"{wf}:{u.job}/{u.lane}/*" if u.lane else f"{wf}:{u.job}/*"
+            templated[(wf, u.job, u.lane)] = rid
+        else:
+            rid = f"{wf}:{u.id}"
+            named[(wf, u.job, u.lane, u.job_name)] = rid
+        if rid in seen:
+            continue
+        seen.add(rid)
+        by = None if kinds is None else tuple(k for k, ctx in kinds if lane_verdicts.on_event(job, ctx))
+        rows.append(Row(rid, wf if hosted else "workflows", by, u.lane, wf))
+    return rows, named, templated
+
+
+def leg_label(package: str, tokens: Iterable[str], filt: str) -> str:
+    """The label the legs gate names a leg by (`leg_label` in nondefault-tests-gate.sh): its
+    `@env` words, its package, the count of its feature tokens and its filter."""
+    tokens = tuple(tokens)
+    env = [t[len("@env:"):] for t in tokens if t.startswith("@env:")]
+    return f"{' '.join(env) + ' ' if env else ''}{package} --features <{len(tokens)}> {filt or '<whole crate>'}"
+
+
+class Legs(NamedTuple):
+    names: list[str]
+    #: label -> the names of the legs that have it
+    by_label: dict[str, list[str]]
+    #: part of Layer C1bnl (`row_table.leg_part`) -> leg name
+    by_part: dict[str, str]
+
+
+def legs_of(text: str | None) -> Legs:
+    import row_table
+
+    if not text:
+        return Legs([], {}, {})
+    listed = row_table.legs(row_table.parse(text))
+    by_label: dict[str, list[str]] = {}
+    for leg in listed:
+        by_label.setdefault(leg_label(leg.package, leg.tokens, leg.filter), []).append(leg.name)
+    return Legs([leg.name for leg in listed], by_label, {row_table.leg_part(leg.name): leg.name for leg in listed})
+
+
+def lane_ids(text: str | None) -> list[str]:
+    import lane_decl
+
+    if not text:
+        return []
+    entries, _ = lane_decl.parse(text)
+    return [e.id for e in entries]
+
+
+class Declared(NamedTuple):
+    rows: list[Row]
+    index: Index
+    legs: Legs
+    #: why the DLL's lanes are not rows, or ""
+    dll_note: str
+
+
+def declared(show: Callable[[str, str], str | None], rev: str, workflows: list[str],
+             dll: Callable[[], list[str]] | None) -> Declared:
+    """Every row the tree at `rev` declares (module docstring)."""
+    nights = show(rev, commit_verdict.NIGHTS)
+    dispatched = commit_verdict.kinds_of(nights) if nights else {}
+    rows: list[Row] = []
+    named: dict = {}
+    templated: dict = {}
+    for wf in workflows:
+        got, n, t = unit_rows(wf, commit_verdict.workflow_doc(show(rev, f"{commit_verdict.WORKFLOW_DIR}/{wf}")),
+                              dispatched)
+        rows += got
+        named.update(n)
+        templated.update(t)
+    by_place: dict[tuple[str, str, str], set[str]] = {}
+    for (wf, job, lane, _name), rid in named.items():
+        by_place.setdefault((wf, job, lane), set()).add(rid)
+    alone = {k: next(iter(v)) for k, v in by_place.items() if len(v) == 1}
+    rows += [Row(f"lane:{lane}", "lanes", None, lane, "") for lane in lane_ids(show(rev, LANES_TOML))]
+    legs = legs_of(show(rev, LEGS_TOML))
+    rows += [Row(f"leg:{name}", "legs", None, LEG_LANE, "") for name in legs.names]
+    note = ""
+    if dll is None:
+        note = "not asked (--no-dll)"
+    else:
+        try:
+            rows += [Row(f"dll:{lane}", "dll", None, lane, "") for lane in dll()]
+        except Exception as err:  # noqa: BLE001 -- the derivation refuses in many ways; each is a reason said
+            note = f"not derived: {err}"
+    return Declared(rows, Index(named, templated, alone), legs, note)
+
+
+# -- the observations ------------------------------------------------------------------------------
+
+
+def run_verdict(outcomes: list[str]) -> tuple[str | None, str]:
+    """One run's verdict of a row from what it says of each of the row's instances (module
+    docstring): a fail when one failed, a pass when every one passed, else none and why."""
+    if not outcomes:
+        return None, "not run"
+    failed = next((o for o in outcomes if o in FAILED), None)
+    if failed is not None:
+        return FAIL, failed
+    if all(o in PASSED for o in outcomes):
+        return PASS, outcomes[0]
+    return None, next(o for o in outcomes if o not in PASSED)
+
+
+#: A leg's FAIL line: its label, and the leg it names when the gate wrote one.
+LEG_FAIL = re.compile(r"nondefault-tests: FAIL -- (?P<label>.+?)(?: \[(?P<leg>[^\]\s]+)\])?(?: \(exit -?\d+\))?\s*$")
+
+
+def legs_said(log: str, legs: Legs) -> dict[str, str]:
+    """What a Layer C1bnl job's log says of each leg: PASS, FAIL, or why its FAIL line names no one
+    leg. A fail is never undone by a pass of the same log."""
+    import nondefault_legs
+
+    out: dict[str, str] = {}
+    known = set(legs.names)
+    for line in log.splitlines():
+        m = nondefault_legs.LEG_TIME.search(line)
+        if m:
+            if m.group(2) in known and out.get(m.group(2)) != FAIL:
+                out[m.group(2)] = PASS
+            continue
+        m = LEG_FAIL.search(line)
+        if not m:
+            continue
+        if m.group("leg"):
+            if m.group("leg") in known:
+                out[m.group("leg")] = FAIL
+            continue
+        names = legs.by_label.get(m.group("label").strip()) or []
+        if len(names) == 1:
+            out[names[0]] = FAIL
+        else:
+            for name in names:
+                if out.get(name) not in (PASS, FAIL):
+                    out[name] = f"a FAIL line names its label, which {len(names)} legs have"
+    return out
+
+
+class Source(NamedTuple):
+    """What the ledger reads of GitHub and of the clone."""
+    fetch: Callable[[str], bytes]
+    repo: str
+    show: Callable[[str, str], str | None]
+    #: the lines of a job's log, by its id
+    log: Callable[[int], str]
+
+
+class Reading(NamedTuple):
+    obs: dict[str, list[Obs]]
+    read: int
+    listed: int
+    unread: list[str]
+    #: the workflows whose runs the bound stopped, with the first run not read
+    capped: dict[str, str]
+
+
+def list_runs(src: Source, wf: str, since: str) -> list[dict]:
+    """The runs of a workflow on main created since the day, newest first."""
+    out: list[dict] = []
+    page = 1
+    while True:
+        got = json.loads(src.fetch(f"repos/{src.repo}/actions/workflows/{wf}/runs?branch=main"
+                                   f"&created=%3E%3D{since}&per_page=100&page={page}"))
+        runs = got.get("workflow_runs") or []
+        out += runs
+        if len(runs) < 100:
+            break
+        page += 1
+    return sorted(out, key=lambda r: (str(r.get("created_at") or ""), int(r.get("id") or 0)), reverse=True)
+
+
+def read_runs(src: Source, d: Declared, workflows: list[str], since: str, on_main: Callable[[str], bool],
+              dispatched: dict[str, list[tuple[str, dict]]], max_runs: int, rev_docs: dict[str, dict]) -> Reading:
+    """The observations of the runs of main since the day (module docstring)."""
+    obs: dict[str, list[Obs]] = {}
+    have: set[str] = set()
+    unread: list[str] = []
+    capped: dict[str, str] = {}
+    leg_rows = [f"leg:{n}" for n in d.legs.names]
+    by_wf: dict[str, list[Row]] = {}
+    for r in d.rows:
+        if r.workflow:
+            by_wf.setdefault(r.workflow, []).append(r)
+    total = listed = 0
+
+    def legs_pending() -> bool:
+        return any(r not in have for r in leg_rows)
+
+    def wanted(r: Row) -> bool:
+        return (r.id not in have or (bool(r.lane) and f"lane:{r.lane}" not in have)
+                or (r.lane == LEG_LANE and legs_pending()))
+
+    def add(rid: str, o: Obs) -> None:
+        obs.setdefault(rid, []).append(o)
+        if o.verdict:
+            have.add(rid)
+
+    for wf in workflows:
+        rows = by_wf.get(wf) or []
+        if not rows:
+            continue
+        try:
+            runs = list_runs(src, wf, since)
+        except (commit_verdict.Unreadable, ValueError, AttributeError) as err:
+            raise commit_verdict.Unreadable(f"the runs of {wf}: {err}") from err
+        listed += len(runs)
+        path = f"{commit_verdict.WORKFLOW_DIR}/{wf}"
+        read = 0
+        for run in runs:
+            if run.get("status") != "completed" or run.get("event") == "pull_request":
+                continue
+            commit = commit_verdict.judged_commit(run)
+            if not on_main(commit):
+                continue
+            text = src.show(str(run.get("head_sha") or ""), path)
+            doc = commit_verdict.workflow_doc(text) if text else rev_docs.get(wf) or {}
+            kind = None
+            if wf in HOSTED:
+                kind = commit_verdict.kind_of_run(run, commit_verdict.contexts_of(wf, doc, dispatched))
+                if kind is None:
+                    continue
+            if not any(wanted(r) and (r.kinds is None or kind in r.kinds) for r in rows):
+                continue
+            if read >= max_runs:
+                capped[wf] = str(run.get("created_at") or "")
+                break
+            read += 1
+            run_id = int(run["id"])
+            try:
+                jobs = commit_verdict.read_jobs(src.fetch, src.repo, run_id)
+                plan = (commit_verdict.read_plan(src.fetch, src.repo, run_id)
+                        if lane_verdicts.PLAN_JOB in (doc.get("jobs") or {}) else None)
+            except commit_verdict.Unreadable as err:
+                unread.append(f"{wf} run {run_id}: {err}")
+                continue
+            seen, ids = commit_verdict.observe(commit_verdict.RunRead(run, wf, kind or "", jobs, plan, doc))
+            when = str(run.get("created_at") or "")
+            source = f"{wf} run {run_id}"
+            per_row: dict[str, list[str]] = {}
+            job_of = {str(j.get("name") or ""): j for j in jobs}
+            for orow, got in seen.items():
+                job_id, lane = ids[orow]
+                outcomes = [s.outcome for s in got]
+                rid = d.index.find(wf, job_id, lane, orow[1])
+                if rid:
+                    per_row.setdefault(rid, []).extend(outcomes)
+                if lane:
+                    per_row.setdefault(f"lane:{lane}", []).extend(outcomes)
+                if lane != LEG_LANE or not legs_pending():
+                    continue
+                for s in got:
+                    for leg, word in _legs_of_instance(src, d.legs, s, job_of.get(orow[1]), orow[1], unread).items():
+                        add(f"leg:{leg}", Obs(when, commit, word if word in (PASS, FAIL) else None, word,
+                                              f"{source} ({orow[1]})"))
+            for rid, outcomes in per_row.items():
+                verdict, said = run_verdict(outcomes)
+                add(rid, Obs(when, commit, verdict, said, source))
+        total += read
+    return Reading(obs, total, listed, unread, capped)
+
+
+def _legs_of_instance(src: Source, legs: Legs, seen: "commit_verdict.Seen", job: dict | None, name: str,
+                      unread: list[str]) -> dict[str, str]:
+    """What the log behind one observation of a Layer C1bnl instance says of the legs: its own
+    job's, or, for a pass its plan reused, the job of the run that passed it."""
+    try:
+        if seen.outcome == commit_verdict.REUSED:
+            held = seen.inherited or {}
+            if not held.get("run"):
+                return {}
+            jobs = commit_verdict.read_jobs(src.fetch, src.repo, int(held["run"]))
+            job = next((j for j in jobs if str(j.get("name") or "") == str(held.get("job") or name)), None)
+        if not job or job.get("status") != "completed" or job.get("conclusion") == "skipped":
+            return {}
+        return legs_said(src.log(int(job["id"])), legs)
+    except (commit_verdict.Unreadable, ValueError, KeyError, TypeError) as err:
+        unread.append(f"the legs of {name}: {err}")
+        return {}
+
+
+def read_receipts(records: Iterable[dict], on_main: Callable[[str], bool], since: str, legs: Legs
+                  ) -> dict[str, list[Obs]]:
+    """The observations of the clone's receipts (module docstring); `records` are sound receipts."""
+    out: dict[str, list[Obs]] = {}
+    for rec in records:
+        commit = str(rec.get("commit") or "")
+        when = str(rec.get("ended") or rec.get("started") or "")
+        if not commit or when[:10] < since or not on_main(commit):
+            continue
+        said = str(rec.get("verdict") or "")
+        verdict = said if said in (PASS, FAIL) else None
+        lane_id = str(rec.get("lane_id") or rec.get("lane") or "")
+        lane, _, part = lane_id.partition(":")
+        o = Obs(when, commit, verdict, said or "no verdict",
+                f"receipt {(rec.get('executor') or {}).get('clone') or '?'}")
+        if not part:
+            out.setdefault(f"lane:{lane}", []).append(o)
+            continue
+        if lane == LEG_LANE and part in legs.by_part:
+            out.setdefault(f"leg:{legs.by_part[part]}", []).append(o)
+        if verdict == FAIL:
+            out.setdefault(f"lane:{lane}", []).append(o._replace(said=f"part {part} failed"))
+    return out
+
+
+def store_records(root: Path) -> list[dict]:
+    """Every sound receipt of the clone's store (`gate_ledger.receipts`)."""
+    import gate_ledger
+
+    store = gate_ledger.store_root(root)
+    out: list[dict] = []
+    if not store.is_dir():
+        return out
+    skip = {gate_ledger.LOGS_DIR, gate_ledger.PLANS_DIR, gate_ledger.SHAPES_DIR}
+    for lane_dir in sorted(p for p in store.iterdir() if p.is_dir() and p.name not in skip):
+        for digest_dir in sorted(lane_dir.glob("*/*")):
+            ids: set[str] = set()
+            for path in digest_dir.glob("*.json"):
+                try:
+                    ids.add(str(json.loads(path.read_bytes()).get("lane_id") or ""))
+                except (OSError, ValueError, AttributeError):
+                    continue
+            for lane_id in sorted(i for i in ids if i):
+                out += gate_ledger.receipts(root, lane_id, digest_dir.name)
+    return out
+
+
+# -- the ledger ------------------------------------------------------------------------------------
+
+
+def fold(obs: list[Obs]) -> dict:
+    """A row's state from its observations (module docstring)."""
+    ordered = sorted(obs, key=lambda o: o.when, reverse=True)
+    last = next((o for o in ordered if o.verdict), None)
+    after = [o for o in ordered if not o.verdict and (last is None or o.when > last.when)]
+    out = {"state": last.verdict if last else UNKNOWN, "after": len(after),
+           "newest_unjudged": after[0].said if after else ""}
+    if last:
+        out.update({"sha": last.commit, "date": last.when[:10], "said": last.said, "source": last.source})
+    return out
+
+
+def ledger(d: Declared, observed: dict[str, list[Obs]], since: str, capped: dict[str, str]) -> list[dict]:
+    """Each declared row with its state, and for a row with no verdict, why."""
+    lanes = {r.lane for r in d.rows if r.family == "lanes"}
+    out: list[dict] = []
+    for r in d.rows:
+        got = fold(observed.get(f"lane:{r.lane}" if r.family == "dll" else r.id) or [])
+        row = {"id": r.id, "family": r.family, **got}
+        if got["state"] == UNKNOWN:
+            if r.kinds == ():
+                why = "owed by no run: no run of the push or of nights.json lets its job run"
+            elif got["after"]:
+                why = f"no verdict since {since}; newest: {got['newest_unjudged']}"
+            elif r.family == "dll" and r.lane not in lanes:
+                why = "no lane of lanes.toml has this id"
+            elif r.workflow in capped or (r.family in ("lanes", "legs") and capped):
+                why = f"no verdict in the runs read (--max-runs stopped {', '.join(sorted(capped))})"
+            else:
+                why = f"no run or receipt of main since {since} observed it"
+            row["why"] = why
+        out.append(row)
+    return out
+
+
+def counts(rows: list[dict]) -> dict[str, dict[str, int]]:
+    out: dict[str, dict[str, int]] = {}
+    for row in rows:
+        c = out.setdefault(row["family"], {PASS: 0, FAIL: 0, UNKNOWN: 0, "stale": 0})
+        c[row["state"]] += 1
+        if row["state"] != UNKNOWN and row["after"]:
+            c["stale"] += 1
+    return {f: out[f] for f in FAMILIES if f in out}
+
+
+def report(rows: list[dict], reading: Reading, rev: str, since: str, note: str) -> list[str]:
+    lines = [f"verdict-ledger: {rev[:12]}, main's runs since {since}: {reading.read} read of "
+             f"{reading.listed} listed, {len(reading.unread)} unread"]
+    for fam, c in counts(rows).items():
+        lines.append(f"  {fam}: {sum(c[k] for k in (PASS, FAIL, UNKNOWN))} row(s): {c[PASS]} pass, "
+                     f"{c[FAIL]} fail, {c[UNKNOWN]} unknown; {c['stale']} stale")
+    if note:
+        lines.append(f"  dll: {note}")
+    for wf, first in sorted(reading.capped.items()):
+        lines.append(f"  {wf}: --max-runs stopped the reading before the run of {first}")
+    for row in rows:
+        if row["state"] == FAIL:
+            lines.append(f"FAIL     {row['id']}  {row['sha'][:12]} {row['date']} {row['source']}")
+    for row in rows:
+        if row["state"] == UNKNOWN:
+            lines.append(f"UNKNOWN  {row['id']}  {row['why']}")
+    return lines
+
+
+# -- the switches ----------------------------------------------------------------------------------
+
+
+class Switch(NamedTuple):
+    kind: str
+    about: str
+    #: (pattern, pathspecs, case-insensitive) for a git grep, or None for a reader of its own
+    grep: tuple[str, tuple[str, ...], bool] | None
+
+
+SWITCHES = (
+    Switch("ignored-test", "a test the default run does not run (#[ignore], cfg_attr(.., ignore))",
+           (r"#\[ignore\b|cfg_attr\(.*\bignore\b", ("*.rs", ":(exclude)vendor/**"), False)),
+    Switch("may-fail", "a step or job whose failure fails nothing (continue-on-error)",
+           (r"continue-on-error", (".github",), False)),
+    Switch("allow-fail", "a word that lets a command fail",
+           (r"allow[-_]?fail", ("scripts", ".github", ".githooks", "deploy", "bx.toml"), True)),
+    Switch("ack", "a read of WZ_ACK_RED, which waves a red through",
+           (r"WZ_ACK_RED", ("scripts", ".github", ".githooks"), False)),
+    Switch("ack-row", "a row of docs/hosted-red-acks.md", None),
+    Switch("quarantine", "an entry of deploy/quarantine.json: its lane runs and blocks nothing", None),
+    Switch("soft", "a soft site of deploy/soft_jobs.json", None),
+    Switch("red-row", "a row of deploy/red-lanes.json: a known red, which holds the queue only to its tests", None),
+    Switch("skip-arg", "a --skip given to a test harness",
+           (r"--skip[ =]", ("scripts", ".github", ".githooks"), False)),
+    Switch("handoff", "a test a leg of nondefault_test_legs.toml hands to another leg", None),
+    Switch("decline", "a lane or leg that may decline and pass (_runci_skip)",
+           (r"^[^#]*\b_runci_skip\b", ("scripts",), False)),
+    Switch("masked-exit", "a test or lane command whose exit is masked with || true",
+           (r"(cargo (test|nextest)|run-ci\.sh|ctest|pytest)[^#]*\|\|[[:space:]]*true",
+            ("scripts", ".github", ".githooks"), False)),
+    Switch("env-skip", "an environment switch that skips or allows",
+           (r"\bWZ_[A-Z0-9_]*(SKIP|ALLOW|NO_VERIFY|IGNORE)[A-Z0-9_]*", ("scripts", ".github", ".githooks"), False)),
+    Switch("uncounted-test", "a cargo test line of run-ci.sh not run through _runci_guarded_test (no listing "
+           "holds it to run what it selects), where no test command declares how many tests it must run",
+           (r"^[^#]*cargo (test|nextest)", ("scripts/run-ci.sh",), False)),
+)
+
+
+def _grep(root: Path, rev: str, pattern: str, paths: tuple[str, ...], icase: bool) -> list[str]:
+    argv = ["git", "-C", str(root), "grep", "-n", "-E", *(["-i"] if icase else []), "-e", pattern, rev, "--", *paths]
+    done = subprocess.run(argv, capture_output=True, text=True)
+    if done.returncode not in (0, 1):
+        raise ValueError(f"git grep {pattern!r}: {done.stderr.strip()}")
+    return [line[len(rev) + 1:] if line.startswith(rev + ":") else line for line in done.stdout.splitlines()]
+
+
+def _json_list(text: str | None, key: str) -> list:
+    try:
+        got = json.loads(text) if text else {}
+    except ValueError:
+        return ["does not read as JSON"]
+    return list(got.get(key) or []) if isinstance(got, dict) else []
+
+
+def switches(root: Path, rev: str, show: Callable[[str, str], str | None]) -> dict[str, list[str]]:
+    """Each kind of SWITCHES with its sites (`path:line:text`, or an entry)."""
+    out: dict[str, list[str]] = {}
+    for s in SWITCHES:
+        if s.grep is not None:
+            pattern, paths, icase = s.grep
+            sites = _grep(root, rev, pattern, paths, icase)
+            if s.kind == "decline":
+                sites = [x for x in sites if not re.search(r"_runci_skip\s*\(\)", x)]
+            if s.kind == "uncounted-test":
+                sites = [x for x in sites if "_runci_guarded_test" not in x]
+            out[s.kind] = sites
+        elif s.kind == "ack-row":
+            text = show(rev, "docs/hosted-red-acks.md") or ""
+            out[s.kind] = [line for line in text.splitlines()
+                           if line.startswith("|") and not re.match(r"^\|[\s:|-]+\|?\s*$", line)][1:]
+        elif s.kind == "quarantine":
+            out[s.kind] = [json.dumps(e, sort_keys=True)
+                           for e in _json_list(show(rev, "deploy/quarantine.json"), "entries")]
+        elif s.kind == "soft":
+            out[s.kind] = [f"{e.get('workflow')} [{e.get('job')}] {e.get('kind')}: {e.get('step') or ''}"
+                           for e in _json_list(show(rev, "deploy/soft_jobs.json"), "sites") if isinstance(e, dict)]
+        elif s.kind == "red-row":
+            out[s.kind] = [f"{e.get('lane')} since {e.get('since')}"
+                           for e in _json_list(show(rev, "deploy/red-lanes.json"), "rows") if isinstance(e, dict)]
+        elif s.kind == "handoff":
+            import row_table
+
+            text = show(rev, LEGS_TOML)
+            out[s.kind] = [f"{leg.name}: {leg.handoff}"
+                           for leg in (row_table.legs(row_table.parse(text)) if text else []) if leg.handoff.strip()]
+    return out
+
+
+# -- reading the clone and GitHub -------------------------------------------------------------------
+
+
+def git(root: Path, *args: str) -> str:
+    done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+    if done.returncode != 0:
+        raise commit_verdict.Refusal(f"git {' '.join(args)}: {done.stderr.strip()}")
+    return done.stdout
+
+
+def workflow_files(root: Path, rev: str) -> list[str]:
+    """The workflows of `rev`, the hosted ones first."""
+    names = sorted(p for p in git(root, "ls-tree", "--name-only", f"{rev}:{commit_verdict.WORKFLOW_DIR}").split()
+                   if p.endswith((".yml", ".yaml")))
+    return [w for w in HOSTED if w in names] + [w for w in names if w not in HOSTED]
+
+
+def leg_log_reader(root: Path, fetch: Callable[[str], bytes], repo: str) -> Callable[[int], str]:
+    """The lines of a job's log that speak of legs, read from GitHub once and kept."""
+    import plan_store
+
+    store = plan_store.store(LEG_LOGS_STORE, checkout=root)
+    memo: dict[int, str] = {}
+
+    def log(job_id: int) -> str:
+        if job_id not in memo:
+            kept = store / f"{job_id}.txt"
+            try:
+                memo[job_id] = plan_store.read_text(kept)
+            except OSError:
+                text = fetch(f"repos/{repo}/actions/jobs/{job_id}/logs").decode("utf-8", "replace")
+                memo[job_id] = "\n".join(line for line in text.splitlines() if "nondefault-tests:" in line)
+                try:
+                    plan_store.write_text(kept, memo[job_id])
+                except OSError:
+                    pass
+        return memo[job_id]
+
+    return log
+
+
+def dll_lanes_at(root: Path, commit: str) -> list[str]:
+    import dll_lanes
+
+    return list(dll_lanes.derivation(root, commit).get("lanes") or [])
+
+
+def main_commits(root: Path, rev: str) -> Callable[[str], bool]:
+    held = set(git(root, "rev-list", rev).split())
+    return lambda sha: sha in held
+
+
+def run(root: Path, rev: str, days: int, max_runs: int, repo: str, want_dll: bool, today: dt.date
+        ) -> tuple[list[dict], Reading, str, Declared]:
+    import plan_store
+
+    commit_verdict.read_from(root)
+    since = (today - dt.timedelta(days=days)).isoformat()
+    show = commit_verdict.git_show(root)
+    fetch = commit_verdict.KeptFetch(commit_verdict.gh_fetch, plan_store.store(commit_verdict.API_STORE, checkout=root))
+    workflows = workflow_files(root, rev)
+    d = declared(show, rev, workflows, (lambda: dll_lanes_at(root, rev)) if want_dll else None)
+    nights = show(rev, commit_verdict.NIGHTS)
+    dispatched = commit_verdict.kinds_of(nights) if nights else {}
+    on_main = main_commits(root, rev)
+    rev_docs = {wf: commit_verdict.workflow_doc(show(rev, f"{commit_verdict.WORKFLOW_DIR}/{wf}")) for wf in workflows}
+    src = Source(fetch, repo, show, leg_log_reader(root, fetch, repo))
+    reading = read_runs(src, d, workflows, since, on_main, dispatched, max_runs, rev_docs)
+    observed = {k: list(v) for k, v in reading.obs.items()}
+    for rid, got in read_receipts(store_records(root), on_main, since, d.legs).items():
+        observed.setdefault(rid, []).extend(got)
+    return ledger(d, observed, since, reading.capped), reading, since, d
+
+
+# -- selftest --------------------------------------------------------------------------------------
+
+
+def selftest() -> int:
+    import tempfile
+
+    import row_table
+
+    failures: list[str] = []
+
+    def check(name: str, ok: bool, got: object = None) -> None:
+        if not ok:
+            failures.append(f"{name}: {got!r}")
+
+    # A run's verdict of a row: a fail wins, a pass needs every instance, anything else is none.
+    check("one shard failed, one cancelled: fail", run_verdict(["failure", "cancelled"])[0] == FAIL)
+    check("every shard passed or reused: pass", run_verdict(["success", "reused"])[0] == PASS)
+    check("a pass beside a cancel: none", run_verdict(["success", "cancelled"]) == (None, "cancelled"))
+    check("a timeout is no verdict", run_verdict(["timed_out"]) == (None, "timed_out"))
+    check("nothing observed: none", run_verdict([]) == (None, "not run"))
+
+    def o(when: str, v: str | None, said: str = "x") -> Obs:
+        return Obs(when, "c" * 40, v, said, "s")
+
+    got = fold([o("2026-12-06", PASS), o("2026-12-08", None, "cancelled"), o("2026-12-09", None, "timed_out")])
+    check("a pass then two runs that judged nothing: pass, stale by two",
+          got["state"] == PASS and got["after"] == 2 and got["newest_unjudged"] == "timed_out", got)
+    got = fold([o("2026-12-06", None, "cancelled")])
+    check("only a cancel: unknown", got["state"] == UNKNOWN and got["after"] == 1, got)
+    got = fold([o("2026-12-06", PASS), o("2026-12-07", FAIL)])
+    check("the newest verdict wins", got["state"] == FAIL and got["date"] == "2026-12-07", got)
+    check("no observation: unknown", fold([])["state"] == UNKNOWN)
+
+    # The legs of a table and what a log says of them.
+    table = "\n".join([
+        "# legs", "",
+        '"a:*:00000001" = "a|lane||"', '"a:*:00000001 f1" = ""',
+        '"a:*:00000002" = "a|lane||"', '"a:*:00000002 f2" = ""',
+        '"b:t:::00000003" = "b|hook|t::|x::y"', '"b:t:::00000003 @env:WZ_P=1" = ""', '"b:t:::00000003 g" = ""',
+        ""])
+    legs = legs_of(table)
+    check("three legs", legs.names == ["a:*:00000001", "a:*:00000002", "b:t:::00000003"], legs.names)
+    check("a label as the gate writes it", "WZ_P=1 b --features <2> t::" in legs.by_label, sorted(legs.by_label))
+    check("two legs share a label",
+          legs.by_label.get("a --features <1> <whole crate>") == ["a:*:00000001", "a:*:00000002"])
+    log = "\n".join([
+        "2026-12-08T01:00:00.0000000Z   nondefault-tests: a --features <1> <whole crate> -> 4 test(s) "
+        "[a:*:00000001, 7s]",
+        "2026-12-08T01:00:01.0000000Z nondefault-tests: FAIL -- WZ_P=1 b --features <2> t:: (exit 101)",
+        "nondefault-tests: FAIL -- a --features <1> <whole crate>",
+        "nondefault-tests: FAIL -- nondefault_legs.py could not plan legs shard 3",
+    ])
+    said = legs_said(log, legs)
+    check("a pass line names its leg", said.get("a:*:00000001") == PASS, said)
+    check("a FAIL line whose label one leg has", said.get("b:t:::00000003") == FAIL, said)
+    check("a FAIL line of a shared label judges no one leg",
+          said.get("a:*:00000002", "").startswith("a FAIL line"), said)
+    said = legs_said("nondefault-tests: FAIL -- a --features <1> <whole crate> [a:*:00000002] (exit 1)", legs)
+    check("a FAIL line that names its leg", said == {"a:*:00000002": FAIL}, said)
+
+    # Receipts: a whole lane's, a part's (its leg's; its lane's only when failed), off main, unmeasured.
+    part = row_table.leg_part("b:t:::00000003")
+    main = {"m" * 40}
+    recs = [
+        {"lane_id": "C1", "commit": "m" * 40, "ended": "2026-12-10T00:00:00Z", "verdict": "pass"},
+        {"lane_id": "C2", "commit": "z" * 40, "ended": "2026-12-10T00:00:00Z", "verdict": "fail"},
+        {"lane_id": "C3", "commit": "m" * 40, "ended": "2026-12-10T00:00:00Z", "verdict": "unmeasured"},
+        {"lane_id": f"{LEG_LANE}:{part}", "commit": "m" * 40, "ended": "2026-12-10T00:00:00Z", "verdict": "pass"},
+        {"lane_id": f"{LEG_LANE}:{part}", "commit": "m" * 40, "ended": "2026-12-11T00:00:00Z", "verdict": "fail"},
+        {"lane_id": "C1", "commit": "m" * 40, "ended": "2026-11-01T00:00:00Z", "verdict": "fail"},
+    ]
+    got = read_receipts(recs, lambda c: c in main, "2026-12-01", legs)
+    check("a whole lane's receipt in the window", [x.verdict for x in got.get("lane:C1", [])] == [PASS],
+          got.get("lane:C1"))
+    check("a receipt off main says nothing", "lane:C2" not in got, sorted(got))
+    check("an unmeasured receipt is no verdict", [x.verdict for x in got.get("lane:C3", [])] == [None])
+    check("a part's receipts are its leg's", [x.verdict for x in got.get("leg:b:t:::00000003", [])] == [PASS, FAIL])
+    check("a part's fail is its lane's, its pass is not",
+          [x.verdict for x in got.get(f"lane:{LEG_LANE}", [])] == [FAIL])
+
+    # The rows a workflow declares, and the runs read for them.
+    wf_text = "\n".join([
+        "on: {push: {branches: [main]}}",
+        "jobs:",
+        "  plan: {runs-on: ubuntu-22.04, steps: [{run: echo}]}",
+        "  ci:",
+        "    name: ci",
+        "    runs-on: ubuntu-22.04",
+        "    steps:",
+        "      - {name: Layer C1, run: bash scripts/run-ci.sh --layer C1}",
+        "  legs:",
+        "    name: legs (shard ${{ matrix.shard }}/2)",
+        "    runs-on: ubuntu-22.04",
+        "    strategy: {matrix: {shard: [0, 1]}}",
+        "    steps:",
+        f"      - {{name: Layer {LEG_LANE}, run: bash scripts/run-ci.sh --layer {LEG_LANE}}}",
+        "  other: {name: other, runs-on: ubuntu-22.04, steps: [{run: echo}]}",
+    ])
+    files = {".github/workflows/ci.yml": wf_text, LEGS_TOML: table}
+
+    def show(_rev: str, path: str) -> str | None:
+        return files.get(path)
+
+    d = declared(show, "rev", ["ci.yml"], None)
+    ids = [r.id for r in d.rows]
+    check("each unit and each leg is a row",
+          ids == ["ci.yml:ci/C1", f"ci.yml:legs/{LEG_LANE}/0", f"ci.yml:legs/{LEG_LANE}/1", "ci.yml:other",
+                  "leg:a:*:00000001", "leg:a:*:00000002", "leg:b:t:::00000003"], ids)
+    check("a push run owes the push units", all(r.kinds == ("push",) for r in d.rows if r.family == "ci.yml"),
+          [r.kinds for r in d.rows])
+    check("--no-dll is said", d.dll_note.startswith("not asked"), d.dll_note)
+
+    def refuse() -> list[str]:
+        raise ValueError("no tree")
+
+    d2 = declared(show, "rev", ["ci.yml"], refuse)
+    check("a derivation that fails is said, never an empty family", d2.dll_note == "not derived: no tree",
+          d2.dll_note)
+
+    def job(jid: int, name: str, concl: str, steps: list[tuple[str, str]]) -> dict:
+        return {"id": jid, "name": name, "status": "completed", "conclusion": concl,
+                "completed_at": "2026-12-10T00:00:00Z",
+                "steps": [{"name": n, "status": "completed", "conclusion": c} for n, c in steps]}
+
+    runs = {
+        # newest: the lane step failed, and both shards were cancelled, shard 0 after one leg passed
+        301: ("2026-12-11T00:00:00Z", "m1", [
+            job(1, "ci", "failure", [("Layer C1", "failure")]),
+            job(2, "legs (shard 0/2)", "cancelled", [(f"Layer {LEG_LANE}", "cancelled")]),
+            job(3, "legs (shard 1/2)", "cancelled", [(f"Layer {LEG_LANE}", "cancelled")]),
+            job(4, "other", "success", [])]),
+        # off main: never read
+        302: ("2026-12-10T12:00:00Z", "off", [job(9, "ci", "success", [("Layer C1", "success")])]),
+        # older: everything passed but one leg
+        303: ("2026-12-10T00:00:00Z", "m2", [
+            job(5, "ci", "success", [("Layer C1", "success")]),
+            job(6, "legs (shard 0/2)", "success", [(f"Layer {LEG_LANE}", "success")]),
+            job(7, "legs (shard 1/2)", "success", [(f"Layer {LEG_LANE}", "success")]),
+            job(8, "other", "success", [])]),
+        # oldest: no row still lacks a verdict by then, so it is not read
+        304: ("2026-12-09T00:00:00Z", "m3", [job(10, "ci", "failure", [("Layer C1", "failure")])]),
+    }
+    logs = {2: "nondefault-tests: a --features <1> <whole crate> -> 1 test(s) [a:*:00000001, 3s]",
+            6: "nondefault-tests: a --features <1> <whole crate> -> 1 test(s) [a:*:00000002, 3s]\n"
+               "nondefault-tests: FAIL -- WZ_P=1 b --features <2> t::",
+            7: ""}
+    asked: list[str] = []
+
+    def fetch(path: str) -> bytes:
+        asked.append(path)
+        if "/workflows/ci.yml/runs" in path:
+            listed = [{"id": rid, "status": "completed", "event": "push", "head_sha": sha, "created_at": when,
+                       "display_title": "x", "conclusion": "failure"}
+                      for rid, (when, sha, _jobs) in runs.items()]
+            listed.append({"id": 399, "status": "completed", "event": "pull_request", "head_sha": "m1",
+                           "created_at": "2026-12-11T05:00:00Z", "display_title": "pr"})
+            return json.dumps({"workflow_runs": listed}).encode()
+        m = re.search(r"/runs/(\d+)/jobs", path)
+        if m:
+            got_jobs = runs[int(m.group(1))][2]
+            return json.dumps({"total_count": len(got_jobs), "jobs": got_jobs}).encode()
+        if "/artifacts" in path:
+            return json.dumps({"artifacts": []}).encode()
+        raise AssertionError(f"asked {path}")
+
+    src = Source(fetch, "o/r", show, lambda jid: logs.get(jid, ""))
+
+    def on_main(sha: str) -> bool:
+        return sha in ("m1", "m2", "m3")
+
+    docs = {"ci.yml": commit_verdict.workflow_doc(wf_text)}
+    reading = read_runs(src, d, ["ci.yml"], "2026-12-01", on_main, {}, 50, docs)
+    rows = {r["id"]: r for r in ledger(d, reading.obs, "2026-12-01", reading.capped)}
+    check("the newest verdict of a lane step is its fail",
+          rows["ci.yml:ci/C1"]["state"] == FAIL and rows["ci.yml:ci/C1"]["sha"] == "m1", rows["ci.yml:ci/C1"])
+    check("a cancelled shard keeps its older pass, stale",
+          rows[f"ci.yml:legs/{LEG_LANE}/0"]["state"] == PASS and rows[f"ci.yml:legs/{LEG_LANE}/0"]["after"] == 1,
+          rows[f"ci.yml:legs/{LEG_LANE}/0"])
+    check("a leg a cancelled shard ran is judged there", rows["leg:a:*:00000001"].get("sha") == "m1",
+          rows["leg:a:*:00000001"])
+    check("a leg a passing shard ran passes there",
+          rows["leg:a:*:00000002"]["state"] == PASS and rows["leg:a:*:00000002"]["sha"] == "m2",
+          rows["leg:a:*:00000002"])
+    check("a leg failed by its label alone", rows["leg:b:t:::00000003"]["state"] == FAIL, rows["leg:b:t:::00000003"])
+    check("a run off main or of a pull request is not read",
+          not any("/runs/302/" in p or "/runs/399/" in p for p in asked), asked)
+    check("a run nothing still waits on is not read", not any("/runs/304/" in p for p in asked), asked)
+    check("two runs read", reading.read == 2, reading.read)
+
+    capped = read_runs(src, d, ["ci.yml"], "2026-12-01", on_main, {}, 1, docs)
+    rows = {r["id"]: r for r in ledger(d, capped.obs, "2026-12-01", capped.capped)}
+    check("--max-runs stops the reading and says so", "ci.yml" in capped.capped, capped.capped)
+    check("a row the bound left without a verdict says why",
+          rows["leg:a:*:00000002"]["state"] == UNKNOWN and "--max-runs" in rows["leg:a:*:00000002"]["why"],
+          rows["leg:a:*:00000002"])
+    c = counts(list(rows.values()))
+    check("the counts by family", c.get("legs") == {PASS: 1, FAIL: 0, UNKNOWN: 2, "stale": 0}, c)
+
+    # The switches, read from a tree of fixtures.
+    with tempfile.TemporaryDirectory(prefix="verdict-ledger-") as tmp:
+        repo = Path(tmp)
+        fixture = {
+            "crates/a/src/lib.rs": "#[test]\n#[ignore]\nfn t() {}\n#[cfg_attr(miri, ignore)]\nfn u() {}\n",
+            "vendor/x/lib.rs": "#[ignore]\n",
+            ".github/workflows/ci.yml": "jobs:\n  a:\n    continue-on-error: true\n",
+            "scripts/run-ci.sh": "_runci_skip() { :; }\n_runci_skip legs x\ncargo test -p a || true\n"
+                                 "_runci_guarded_test l cargo test -p b\n# cargo test -p c\n"
+                                 "cargo test -p d -- --skip slow\n",
+            "scripts/lib/x.py": "os.environ.get('WZ_ACK_RED')\nos.environ.get('WZ_SKIP_LINT')\n",
+            "deploy/quarantine.json": json.dumps({"entries": [{"lane": "C9"}]}),
+            "deploy/soft_jobs.json": json.dumps({"sites": [{"workflow": "w", "job": "j", "kind": "continue-on-error"}]}),
+            "deploy/red-lanes.json": json.dumps({"rows": [{"lane": "C7", "since": "2026-12-01"}]}),
+            "docs/hosted-red-acks.md": "| run | why |\n|---|---|\n| 1 | a |\n",
+            LEGS_TOML: table,
+        }
+        for path, text in fixture.items():
+            (repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (repo / path).write_text(text)
+        conf = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                "-c", "core.hooksPath=/dev/null"]
+        for argv in (["init", "-q"], ["add", "-A"], [*conf, "commit", "-q", "-m", "t"]):
+            subprocess.run(["git", "-C", tmp, *argv], check=True, capture_output=True)
+        found = switches(repo, "HEAD", commit_verdict.git_show(repo))
+        n = {k: len(v) for k, v in found.items()}
+        want = {"ignored-test": 2, "may-fail": 1, "allow-fail": 0, "ack": 1, "ack-row": 1, "quarantine": 1, "soft": 1,
+                "red-row": 1, "skip-arg": 1, "handoff": 1, "decline": 1, "masked-exit": 1, "env-skip": 1,
+                "uncounted-test": 2}
+        check("each kind of switch is found where the fixture put it, and nowhere else", n == want, n)
+
+    for f in failures:
+        print(f"verdict-ledger selftest FAIL: {f}", file=sys.stderr)
+    if failures:
+        return 1
+    print("verdict-ledger selftest: OK")
+    return 0
+
+
+# -- the command -----------------------------------------------------------------------------------
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="verdict_ledger.py", description=__doc__.split("\n\n")[0])
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--switches", action="store_true")
+    mode.add_argument("--selftest", action="store_true")
+    ap.add_argument("--at", metavar="REV", default="origin/main")
+    ap.add_argument("--days", type=int, default=DAYS)
+    ap.add_argument("--max-runs", type=int, default=MAX_RUNS)
+    ap.add_argument("--repo", metavar="OWNER/NAME")
+    ap.add_argument("--json", metavar="FILE", type=Path)
+    ap.add_argument("--no-dll", action="store_true")
+    ap.add_argument("--show", type=int, default=20, help="--switches: the sites shown of each kind")
+    ap.add_argument("--root", type=Path, default=ROOT)
+    try:
+        args = ap.parse_args(argv)
+    except SystemExit as exit_:
+        return EXIT_USAGE if exit_.code else EXIT_PASS
+    if args.selftest:
+        return selftest()
+    root = args.root.resolve()
+    try:
+        rev = commit_verdict.commit_of(root, args.at)
+        if args.switches:
+            found = switches(root, rev, commit_verdict.git_show(root))
+            for s in SWITCHES:
+                sites = found.get(s.kind) or []
+                print(f"{s.kind}: {len(sites)} -- {s.about}")
+                for site in sites[:args.show]:
+                    print(f"    {site[:200]}")
+                if len(sites) > args.show:
+                    print(f"    ... {len(sites) - args.show} more")
+            if args.json:
+                args.json.write_text(json.dumps({"schema": SCHEMA, "at": rev, "switches": found}, indent=1,
+                                                sort_keys=True))
+            return EXIT_PASS
+        repo = args.repo or commit_verdict.origin_repo(root)
+        rows, reading, since, d = run(root, rev, args.days, args.max_runs, repo, not args.no_dll, dt.date.today())
+    except commit_verdict.Refusal as err:
+        print(f"verdict-ledger: {err}", file=sys.stderr)
+        return EXIT_USAGE
+    except (commit_verdict.Unreadable, ValueError) as err:
+        print(f"verdict-ledger: the runs could not be read: {err}", file=sys.stderr)
+        return EXIT_UNREAD
+    for line in report(rows, reading, rev, since, d.dll_note):
+        print(line)
+    for line in reading.unread:
+        print(f"verdict-ledger: unread: {line}", file=sys.stderr)
+    if args.json:
+        args.json.write_text(json.dumps({"schema": SCHEMA, "at": rev, "since": since, "counts": counts(rows),
+                                         "read": reading.read, "listed": reading.listed, "unread": reading.unread,
+                                         "capped": reading.capped, "dll": d.dll_note, "rows": rows},
+                                        indent=1, sort_keys=True))
+    if reading.unread:
+        return EXIT_PARTIAL
+    red = any(r["state"] != PASS for r in rows) or (not args.no_dll and bool(d.dll_note))
+    return EXIT_RED if red else EXIT_PASS
+
+
+if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
+    sys.exit(main(sys.argv[1:]))

@@ -1631,6 +1631,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."verdict_ledger.py"]
+mem_mb = 2048
+where = "local"
+
+[tool."verdict_ledger.py --selftest"]
+mem_mb = 256
+where = "local"
+
 [tool."verdict_leg_mutation.py"]
 mem_mb = 512
 where = "local"
