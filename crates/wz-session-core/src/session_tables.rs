@@ -5631,12 +5631,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// The next key expression id: from 1, past any still declared and any `usable` refuses;
-    /// `None` when every id is one or the other.
+    /// The next key expression id: from 1, past any still declared, any `usable` refuses and any
+    /// of the build's table, which every node holds declared already; `None` when every id is one
+    /// of those.
     fn mint_expr(&mut self, usable: impl KeyIdRule) -> Option<ExprId> {
         for _ in 0..=usize::from(ExprId::MAX) {
             let id = self.next_expr.max(1);
             self.next_expr = id.wrapping_add(1);
+            #[cfg(feature = "static-key-ids")]
+            if crate::static_key_ids::BUILT.slot_of_id(id).is_some() {
+                continue;
+            }
             if usable.admits(id) && keyexpr_row_by_id(self.keyexprs(), id).is_none() {
                 return Some(id);
             }

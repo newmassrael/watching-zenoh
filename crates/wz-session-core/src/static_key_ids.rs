@@ -174,8 +174,18 @@ fn mix(mut word: u64) -> u64 {
 }
 
 /// The table the build was given (`WZ_STATIC_KEY_IDS`, read by `build.rs`).
+#[cfg(not(test))]
 mod built {
     include!(env!("WZ_STATIC_KEY_TABLE"));
+}
+
+/// The crate's own tests are built with the fixture's table (`static_key_ids/fixture.json`), so
+/// every plane that reads the build's table is tested over keys it holds. Its ids and keys are
+/// apart from every other test's (`built/...`, and ids from 60995 to 62999), so a test that declares or
+/// hands a dictionary of its own meets none of them.
+#[cfg(test)]
+mod built {
+    include!("static_key_ids/fixture_generated.rs");
 }
 
 /// The key ids this build was made with.
@@ -195,12 +205,9 @@ mod tests {
     use super::*;
     use std::vec::Vec;
 
-    /// The table of `static_key_ids/fixture.json`, which `wz_config.py --write` places.
-    mod fixture {
-        include!("static_key_ids/fixture_generated.rs");
-    }
-
-    const FIXTURE: &StaticKeyTable = &fixture::TABLE;
+    /// The table of `static_key_ids/fixture.json`, which `wz_config.py --write` places: the
+    /// build's table in the crate's tests.
+    const FIXTURE: &StaticKeyTable = &BUILT;
 
     /// The table of no key, what a build that names no list is given.
     mod none {

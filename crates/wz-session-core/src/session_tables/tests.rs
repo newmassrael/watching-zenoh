@@ -6191,6 +6191,24 @@ fn a_key_is_named_as_the_session_sends_it_by_the_declaration_that_stands() {
     );
 }
 
+/// The session mints no id the build's table lists, whose ids name the table's keys on every node
+/// already: from just below the fixture's ids, the first ids free of it are taken, in order. Turned
+/// red by a mint that takes an id of the table.
+#[cfg(feature = "static-key-ids")]
+#[test]
+fn a_minted_id_passes_over_every_id_of_the_builds_table() {
+    let mut tables = of_build::<Calls>();
+    tables.expr_ids_from(60_994);
+    let ids: [ExprId; 3] = ["demo/a", "demo/b", "demo/c"]
+        .map(|key| tables.declare_keyexpr(key).expect("room for three").id);
+    // 60995 to 61000 and 61003 are the fixture's (`static_key_ids/fixture.json`).
+    assert_eq!(ids, [60_994, 61_001, 61_002]);
+    assert_eq!(
+        tables.declare_keyexpr("demo/d").map(|declared| declared.id),
+        Ok(61_004)
+    );
+}
+
 /// A row's key is judged by the wire's pre-emit gate once, when the row is made, and the key the
 /// tables name for each send carries that judgement: proven for a key the gate admits, unproven
 /// for one it refuses, which each send then judges and refuses. A key the program names by an id
