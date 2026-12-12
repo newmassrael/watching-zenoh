@@ -104,6 +104,7 @@
 //! profile; the small accessors they read the profile by are `#[inline]`, so
 //! their code is made where they are called.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use wz_session_core::sentence;
@@ -200,8 +201,9 @@ pub struct CrcSpec {
     /// Index of the field the CRC is written to.
     pub field: usize,
     /// The engine, built from the profile's parameters once, when the profile
-    /// is read.
-    pub engine: Crc,
+    /// is read, in a block of its own that the profile's readers pass up by
+    /// its pointer.
+    pub engine: Box<Crc>,
     /// What is fed, in this order.
     pub cover: Vec<Cover>,
 }

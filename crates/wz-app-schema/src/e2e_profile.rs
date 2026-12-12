@@ -183,6 +183,7 @@
 //! reads the profile by are `#[inline]`, so their code is made where they are
 //! called.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -337,8 +338,9 @@ pub struct CrcSpec {
     /// Index of the field the CRC is written to.
     pub field: usize,
     /// The engine, built from the profile's parameters once, when the profile
-    /// is read.
-    pub engine: Crc,
+    /// is read, in a block of its own that the profile's readers pass up by
+    /// its pointer.
+    pub engine: Box<Crc>,
     /// What is fed, in this order.
     pub cover: Vec<Cover>,
 }
@@ -1085,7 +1087,7 @@ fn plain(field: &Field, role: &str, path: &Pointer<'_>) -> Result<(), DocError> 
 /// `refout` and `xorout`, each refused at its own place. [`read_crc_object`]
 /// checks the keys of the object and reads the rest of it (which field, what
 /// is covered).
-fn read_crc_engine(entries: &Entries, path: &Pointer<'_>) -> Result<Crc, DocError> {
+fn read_crc_engine(entries: &Entries, path: &Pointer<'_>) -> Result<Box<Crc>, DocError> {
     let width_at = path.key("width");
     let width = width_at.read_uint(path.required(entries, "width")?)?;
     if !u8::try_from(width).is_ok_and(|w| SUPPORTED_WIDTHS.contains(&w)) {
@@ -1109,7 +1111,7 @@ fn read_crc_engine(entries: &Entries, path: &Pointer<'_>) -> Result<Crc, DocErro
         refout: flag("refout")?,
         xorout: number("xorout")?,
     };
-    Crc::new(params).map_err(|e| match e {
+    Crc::boxed(params).map_err(|e| match e {
         CrcParamsError::UnsupportedWidth(_) => path.key("width").refuse(sentence![e]),
         CrcParamsError::DoesNotFit { what, .. } => path.key(what).refuse(sentence![e]),
     })
@@ -1170,7 +1172,7 @@ pub(crate) enum Covered {
 /// what is fed in that order.
 pub(crate) struct CrcObject {
     pub(crate) field: usize,
-    pub(crate) engine: Crc,
+    pub(crate) engine: Box<Crc>,
     pub(crate) cover: Vec<Covered>,
 }
 
