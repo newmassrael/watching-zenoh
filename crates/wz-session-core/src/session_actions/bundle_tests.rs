@@ -6628,6 +6628,135 @@ mod facts_lock {
         }
     }
 
+    /// A crossing rule stated for the link is read back as stated, none read as the session's,
+    /// and a reopen keeps it, as it keeps a stated origin. Turned red by a reader of another slot,
+    /// or a reopen that clears it.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-open-body",
+        feature = "link-settings"
+    ))]
+    #[test]
+    fn a_stated_crossing_is_read_back_and_kept_by_a_reopen() {
+        use crate::policy::CrossingLinks;
+        let (actions, _link) = bundle();
+        assert_eq!(actions.stated_crossing(), None, "the session's");
+        actions.state_crossing(CrossingLinks::KeepEach);
+        assert_eq!(actions.stated_crossing(), Some(CrossingLinks::KeepEach));
+        actions.state_crossing(CrossingLinks::TieByZid);
+        assert_eq!(actions.stated_crossing(), Some(CrossingLinks::TieByZid));
+        #[cfg(feature = "session-reconnect")]
+        {
+            actions.reset_for_reopen();
+            assert_eq!(actions.stated_crossing(), Some(CrossingLinks::TieByZid));
+        }
+    }
+
+    /// A link taken on a listener answers the node its InitSyn names by the statement made for
+    /// that node: the node's batch bounds the caps the InitAck answers, its lease is the one the
+    /// link adopts at most, its keep-alives divide that lease, and its origin and crossing are
+    /// read in place of the link's own; a node no statement is made for is answered as the
+    /// session's parameters say. A release of the cookie's head lets go of the node with the zid,
+    /// and the head restored names it again. Turned red by a statement looked up by a zid other
+    /// than the InitSyn's, caps not bounded before the InitAck, a lease read off the session's
+    /// parameters alone, or a restore that answers the node no more.
+    #[cfg(all(
+        feature = "link-settings",
+        feature = "session-unicast-accept",
+        feature = "codec-init-body"
+    ))]
+    #[test]
+    fn a_taken_link_answers_the_node_its_init_syn_names_by_its_statement() {
+        use crate::inbound::{ControlFacts, InitFacts};
+        use crate::link_settings::{LinkSettings, LinkStatements};
+        use crate::policy::CrossingLinks;
+        use crate::policy_binding::PolicyValue;
+        use crate::session_init_params::KeepAliveConf;
+        use crate::session_zid::SessionZid;
+        const NODE: [u8; 4] = [0xB0, 0xB1, 0xB2, 0xB3];
+        const OTHER: [u8; 4] = [0xC0, 0xC1, 0xC2, 0xC3];
+        fn init_syn(zid: [u8; 4]) -> InitFacts<'static> {
+            InitFacts {
+                is_ack: false,
+                version: wz_codecs::wire_const::PROTOCOL_VERSION,
+                whatami: 1,
+                zid: Some(SessionZid::from_array(zid)),
+                // A 32-bit ring and a batch wider than the session's.
+                s: Some(wz_codecs::init_body::InitBodyS {
+                    sn_res: 0x0A,
+                    batch_size: 4096,
+                }),
+                cookie: None,
+            }
+        }
+        let crossing = [CrossingLinks::KeepEach, CrossingLinks::TieByZid]
+            .into_iter()
+            .find(|rule| <CrossingLinks as PolicyValue>::DOMAIN.contains(*rule));
+        let node = LinkSettings {
+            batch_size: Some(512),
+            lease_ms: Some(4_000),
+            keep_alive: Some(2),
+            initial_sn: Some(9),
+            crossing,
+            ..LinkSettings::default()
+        };
+        let mut statements = LinkStatements::new();
+        assert_eq!(statements.state_node(&NODE, node), Ok(()));
+        let session = super::params();
+
+        let (actions, _link) = bundle();
+        actions.answer_nodes_with(statements.node_answers().expect("the heap has room"));
+        assert_eq!(actions.answered_node(), None, "no node named yet");
+        actions.admit_init(&ControlFacts::Init(init_syn(NODE)));
+        assert_eq!(actions.answered_node(), Some(node));
+        assert_eq!(
+            actions.init_ack_params().batch_size,
+            512,
+            "the node's batch bounds the InitAck"
+        );
+        assert_eq!(actions.adopted_lease_ms(), 4_000, "the node's lease");
+        let paced = KeepAliveConf {
+            per_lease: 2,
+            ..session.keep_alive
+        };
+        assert_eq!(
+            actions.keepalive_interval_ms(),
+            paced.interval_ms(4_000, 4_000)
+        );
+        assert_ne!(
+            actions.keepalive_interval_ms(),
+            session
+                .keep_alive
+                .interval_ms(session.lease_ms, session.lease_ms),
+            "CONTROL: the session's pace is another"
+        );
+        assert_eq!(actions.with_facts(|f| f.handshake.stated_origin()), Some(9));
+        assert_eq!(actions.stated_crossing(), crossing);
+
+        let (other, _link) = bundle();
+        other.answer_nodes_with(statements.node_answers().expect("the heap has room"));
+        other.admit_init(&ControlFacts::Init(init_syn(OTHER)));
+        assert_eq!(other.answered_node(), None, "no statement for that node");
+        assert_eq!(
+            other.init_ack_params().batch_size,
+            session.batch_size,
+            "the session's batch, under the peer's"
+        );
+        assert_eq!(other.adopted_lease_ms(), session.lease_ms);
+        assert_eq!(other.with_facts(|f| f.handshake.stated_origin()), None);
+
+        #[cfg(all(feature = "accept-cookie", not(feature = "tx-lend-only")))]
+        {
+            let carried = actions.accept_cookie_state(SessionZid::from_array(NODE), 1);
+            actions.install_accept_head(None);
+            assert_eq!(actions.answered_node(), None, "let go of with the zid");
+            assert_eq!(actions.adopted_lease_ms(), session.lease_ms);
+            actions.install_accept_head(Some(&carried));
+            assert_eq!(actions.answered_node(), Some(node), "named again");
+            assert_eq!(actions.init_ack_params().batch_size, 512);
+        }
+    }
+
     /// An admitted OpenSyn spends the nonce that admitted it and takes the peer's lease.
     #[cfg(all(feature = "codec-open-body", feature = "session-unicast-accept"))]
     #[test]

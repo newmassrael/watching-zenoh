@@ -1210,6 +1210,18 @@ pub const DATAGRAM_FRAGMENT_GAP_US: LimitBinding = LimitBinding {
     wire: Wire::Timing,
 };
 
+/// Where [`super::LINK_CLOSE_LINGER_US`] is bound.
+pub const LINK_CLOSE_LINGER_US: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((0, 4294967295)),
+    storage: Storage::BuildConstant,
+    scope: &[Scope::Link],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::Timing,
+};
+
 /// Where [`super::QUERY_PARAMETERS_MAX_BYTES`] is bound.
 pub const QUERY_PARAMETERS_MAX_BYTES: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,

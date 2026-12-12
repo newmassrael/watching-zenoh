@@ -649,12 +649,24 @@ pub fn encode_open_into(
 pub(crate) fn encode_open_head_into(
     buf: &mut crate::tx_buf::EncodeBuf<'_>,
     params: &SessionInitParams,
+    // The lease of the node a taken link answers by its statement, in place of the session's;
+    // a build that answers no node announces the session's and carries no argument for it.
+    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))] lease_ms: u64,
     initial_sn: u64,
     is_ack: bool,
     cookie_override: Option<&[u8]>,
     has_ext: bool,
 ) -> Result<(), CodecError> {
     let message = open_message(params, initial_sn, is_ack, cookie_override, &[])?;
+    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+    let message = {
+        let (lease_in_seconds, lease) = crate::lease::lease_to_wire(lease_ms);
+        OpenMessage {
+            lease_in_seconds,
+            lease,
+            ..message
+        }
+    };
     buf.append_byte(open_head_byte(&message, has_ext))?;
     let body = TransportOpenSource::body(&message);
     body.encode(&mut TxSink::new(&mut *buf))
@@ -1488,6 +1500,8 @@ mod tests {
                     super::encode_open_head_into(
                         &mut split,
                         &params,
+                        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+                        params.lease_ms,
                         1234,
                         is_ack,
                         cookie,

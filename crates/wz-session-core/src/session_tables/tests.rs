@@ -7353,6 +7353,87 @@ fn a_links_current_only_interest_is_answered_and_listed_by_no_key() {
     assert_eq!(listed, ["a/**"], "CONTROL: and listed by its key");
 }
 
+/// A linked peer's Interest in subscribers that names no key is kept, for the FUTURE subscribers
+/// on every key, and listed as no publisher of the peer's, as upstream keeps no resource of it
+/// (`zenoh/src/net/routing/dispatcher/face.rs` @ `pub(crate) fn with_mapped_optional_expr`) and
+/// lists only an Interest that holds one (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
+/// `i.res.as_ref()`); handed over to the router, it is said again with no key, as the peer asked
+/// it. The CONTROL is a keyed one, listed and handed over by its key. Turned red by a keyless row
+/// listed under `**` (`interest_keys`), or handed over restricted to it (`PeerTables::hand_over`).
+#[cfg(all(
+    feature = "alloc",
+    feature = "codec-declare",
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "interest-answer",
+    feature = "declare-undeclare"
+))]
+#[test]
+fn a_links_keyless_interest_is_listed_by_no_key_and_handed_over_with_none() {
+    use crate::interest_build::{build_interest_composed, InterestKinds};
+    use crate::network_message::NetworkMessage;
+    use crate::peer_tables::PeerTables;
+    use crate::table_view::TableView;
+    use sce_forge_runtime::codec::SceCursor;
+    let wire = |id, key: Option<&str>| {
+        build_interest_composed(
+            id,
+            InterestKinds::SUBSCRIBERS,
+            false,
+            true,
+            false,
+            key.map(|key| (0, Some(key))),
+        )
+        .expect("an Interest builds")
+        .try_as_borrowed()
+        .expect("a borrowed view")
+        .encode_to_vec()
+    };
+    let mut tables = of_build::<Sinks>();
+    let mut peer: PeerTables = PeerTables::default();
+    for (id, key) in [(7, None), (8, Some("a/**"))] {
+        let asked = wire(id, key);
+        let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&asked))
+            .expect("it decodes");
+        let PeerTables {
+            subscribers, keys, ..
+        } = &mut peer;
+        subscribers.take_link_interest(keys, &mut tables, &view, 0, true, &mut |_, _| {
+            unreachable!("a FUTURE Interest alone is not answered")
+        });
+    }
+    assert_eq!(
+        peer.subscribers.interest_count(&peer.keys),
+        2,
+        "CONTROL: both are kept"
+    );
+    let listed: Vec<&str> = TableView::new(&peer.subscribers, &peer.keys)
+        .interest_keys()
+        .collect();
+    assert_eq!(listed, ["a/**"], "the keyless one is listed by no key");
+    let handed: Vec<Vec<u8>> = peer
+        .hand_over(crate::policy::DeclareQosExt::Stamped)
+        .into_iter()
+        .filter_map(|message| match message {
+            NetworkMessage::Interest(interest) => Some(
+                interest
+                    .try_as_borrowed()
+                    .expect("a borrowed view")
+                    .encode_to_vec(),
+            ),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        handed.contains(&wire(8, Some("a/**"))),
+        "CONTROL: the keyed one is handed over by its key"
+    );
+    assert!(
+        handed.contains(&wire(7, None)) && !handed.contains(&wire(7, Some("**"))),
+        "the keyless one is handed over with no key, not under `**`"
+    );
+}
+
 /// The FUTURE Interests a peer's side keeps ask for a subscriber as zenoh's peer tells a
 /// south-bound face: a plain one by the subscriber's own declaration and retraction, an aggregated
 /// one by its declaration under its own key once, at the first subscriber that meets it, and its

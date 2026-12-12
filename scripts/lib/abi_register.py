@@ -99,6 +99,10 @@ docs/abi/pending/<name>.toml, the change a lane declares, with exactly these key
                                          who approved it, by role (section Approvers)
     adds = ["<catalog name>", ...]       rows of the family's catalog to give a row
     retires = ["<catalog name>", ...]    rows of the register to retire
+    turns_on = ["<catalog name>", ...]   capi-pico: capabilities the register numbers already that
+                                         an arm's profile turns on (configs/profiles/), so the
+                                         ZEXT_FEATURE_* or Z_FEATURE_* macro of each moves from 0
+                                         to 1 in that arm's header; of an addition or a break
     release = true                       the current major has shipped
     corrects = <n>                       a correction's: the filed revision it corrects
     baseline_reason = '''...'''          a correction's of a pico revision whose breaks the
@@ -264,7 +268,10 @@ SYMBOL_KEYS = ("name", "since", "retired")
 CORRECTION_KEYS = ("revision", "records", "summary", "reason", "approved_by")
 CORRECTION_REQUIRED = ("revision", "reason", "approved_by")
 RECORD_KEYS = ("summary", "change", "family", "reason", "approved_by", "adds", "retires", "release",
-               "corrects", "baseline_reason")
+               "corrects", "baseline_reason", "turns_on")
+# The kinds of change a record of turns_on may be: a capability turned on adds the names under its
+# guards, which a meaning does not cover and a correction does not number.
+TURNS_ON_CHANGES = ("addition", "break")
 # The family of a record that names none: every record was the pico ABI's before capi-c joined.
 DEFAULT_FAMILY = "capi-pico"
 #: What a ''' string cannot hold as it is (round_descriptor.py says why).
@@ -594,6 +601,12 @@ def read_record(text: str, name: str, trees: dict[str, dict]) -> dict:
         lists[key] = data.get(key, [])
         if not _names(lists[key], family.row_re):
             raise Refusal(f"{where}: {key} must be names of the {family.name} catalog, each once")
+    turns_on = data.get("turns_on", [])
+    if not _names(turns_on, family.row_re):
+        raise Refusal(f"{where}: turns_on must be names of the {family.name} catalog, each once")
+    if turns_on and (family.baselines is None or change not in TURNS_ON_CHANGES):
+        raise Refusal(f"{where}: turns_on is a record's of change {' or '.join(TURNS_ON_CHANGES)} of a "
+                      "family with baselines, which an arm's header states each capability of")
     release = data.get("release", False)
     if not isinstance(release, bool):
         raise Refusal(f"{where}: release is true or false")
@@ -630,6 +643,13 @@ def read_record(text: str, name: str, trees: dict[str, dict]) -> dict:
                           + ("numbered" if family.numbered else "held"))
         if held[item]["retired"] is not None and not (filing and held[item]["retired"] == last["revision"]):
             raise Refusal(f"{where}: retires {item}, which revision {held[item]['retired']} retired")
+    for item in turns_on:
+        if item in lists["adds"]:
+            raise Refusal(f"{where}: turns on {item}, which it adds: adds names it")
+        if item not in held:
+            raise Refusal(f"{where}: turns on {item}, which the register never numbered: a record adds it")
+        if held[item]["retired"] is not None or item in lists["retires"]:
+            raise Refusal(f"{where}: turns on {item}, which is retired")
     major = last["major"]
     if release and major in register["released"] and not filing:
         raise Refusal(f"{where}: releases major {major}, which the register records as released")
@@ -637,7 +657,8 @@ def read_record(text: str, name: str, trees: dict[str, dict]) -> dict:
             "summary": None if summary is None else summary.strip("\n") + "\n",
             "change": change, "reason": data.get("reason"), "approved_by": data.get("approved_by"),
             "adds": lists["adds"], "retires": lists["retires"], "release": release, "corrects": corrects,
-            "baseline_reason": None if baseline_reason is None else baseline_reason.strip()}
+            "baseline_reason": None if baseline_reason is None else baseline_reason.strip(),
+            "turns_on": turns_on}
 
 
 def approval(record: dict) -> str:
@@ -1379,6 +1400,16 @@ def selftest() -> int:
         ("a retire of an id never numbered", "r", record_text(retires=["delta"]), "never numbered"),
         ("a retire of a retired id", "r", record_text(retires=["gamma"]), "revision 2 retired"),
         ("a release that is not true or false", "r", record_text(release="yes"), "true or false"),
+        ("a turn-on of an id never numbered", "r", record_text(turns_on=["delta"]), "never numbered"),
+        ("a turn-on of a retired id", "r", record_text(turns_on=["gamma"]), "which is retired"),
+        ("a turn-on of an id it retires", "r",
+         record_text("break", reason="why", approved_by="the owner", retires=["beta"], turns_on=["beta"]),
+         "which is retired"),
+        ("a turn-on of an id it adds", "r", record_text(adds=["delta"], turns_on=["delta"]), "adds names it"),
+        ("a turn-on named twice", "r", record_text(turns_on=["alpha", "alpha"]), "each once"),
+        ("a turn-on under a meaning", "r",
+         record_text("meaning", reason="why", approved_by="the owner", turns_on=["alpha"]),
+         "turns_on is a record's of change addition or break"),
         ("a name of capitals", "Big", record_text(), "lowercase"),
         ("an approver named by a session", "r",
          record_text("break", reason="why", approved_by="watching-zenoh-dll (coordinator), 2026-12-09"),
@@ -1414,6 +1445,12 @@ def selftest() -> int:
     def record(name: str, change: str = "addition", **keys: object) -> dict:
         return read_record(record_text(change, **keys), name, pico_trees(base))
 
+    turned = record("turned", turns_on=["alpha"])
+    numbered = assign(base, [turned])
+    arm("record: a turn-on of a numbered capability is read, and numbers a revision and no row",
+        turned["turns_on"] == ["alpha"] and record("plain")["turns_on"] == []
+        and numbered["revisions"][-1]["records"] == ["turned"] and numbered["rows"] == base["rows"],
+        (turned, numbered["rows"]))
     arm("assign: no record changes nothing", assign(base, []) == base)
     one = assign(base, [record("one", adds=["delta"])])
     arm("assign: one record is the next revision, its id the next after the retired one",
@@ -2100,6 +2137,8 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
         ("a meaning with no approval", c_record("meaning", reason="why"), "names who approved it"),
         ("a meaning with no reason", c_record("meaning", approved_by="the owner"), "names its reason"),
         ("a pico capability", record_text(family="capi-c", adds=["delta"]), "must be names of the capi-c catalog"),
+        ("a turn-on of a family with no baselines", c_record(turns_on=["wz_capi_c_layout"]),
+         "of a family with baselines"),
         ("a baseline reason of a family with no baselines",
          c_record(CORRECTION, corrects=1, reason="why", approved_by="the owner", baseline_reason="a: why"),
          "of a family with baselines"),
