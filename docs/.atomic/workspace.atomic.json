@@ -4769,6 +4769,21 @@
       "carry_forward_bullets": [
         "hostreds -j continues on its own branch."
       ]
+    },
+    "Round 5509": {
+      "decision_summary": "Write the session core's feature model from its manifest again, so main's model check holds.",
+      "changes_bullets": [
+        "build(features): Write the session core's feature model again."
+      ],
+      "verification_bullets": [
+        "sce_feature_model --check rc0 after --write; bx --action regen-codegen passes on it"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
