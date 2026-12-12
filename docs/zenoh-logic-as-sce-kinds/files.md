@@ -222,9 +222,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/endpoint_tails.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/aggregation.rs` | S7 | |
-| `crates/wz-capi-coop/src/engine/atomic.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/column.rs` | S7 | |
-| `crates/wz-capi-coop/src/engine/deciding.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/decl_watch.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/deliveries.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct.rs` | S7 | |
@@ -261,7 +259,13 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/owners.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/pinned.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/plan.rs` | S7 | |
-| `crates/wz-capi-coop/src/engine/published.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/push.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/push/atomic.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/push/deciding.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/push/published.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/push/put.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/push/receive.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/push/repeats.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/queries.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/query.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/query/answering.rs` | S7 | |
@@ -274,11 +278,11 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/replay.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/replay/at_once.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/replies.rs` | S7 | |
-| `crates/wz-capi-coop/src/engine/repeats.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/room_wait.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/router_role.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/runtime_variable.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/seat.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/standing.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/state_places.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/told.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/transport.rs` | S7 | |
@@ -693,6 +697,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/advanced_publisher/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/held.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/host.rs` | S6 | |
+| `crates/wz-ext-pubsub/src/advanced_subscriber/host/links.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/host/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/miss_listeners.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/mod.rs` | S10 | |
@@ -1346,6 +1351,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/link_admission.rs` | S1 | |
 | `crates/wz-session-core/src/link_class.rs` | S1 | |
 | `crates/wz-session-core/src/link_facts.rs` | S1 | |
+| `crates/wz-session-core/src/link_gate.rs` | S1 | |
 | `crates/wz-session-core/src/link_intent.rs` | S1 | |
 | `crates/wz-session-core/src/link_life.rs` | S1 | |
 | `crates/wz-session-core/src/link_report.rs` | S1 | |
@@ -1547,6 +1553,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/test_axes.rs` | excluded: test | The values a unit test walks of an axis, fewer of them under Miri; compiled only under `#[cfg(all(test, ...))]` (`lib.rs`). |
 | `crates/wz-session-core/src/test_heap.rs` | excluded: test | The allocator of the unit tests, which refuses every allocation of a thread that asks it to; compiled only under `#[cfg(all(test, feature = "alloc"))]` (`lib.rs`). |
 | `crates/wz-session-core/src/text_out.rs` | S3 | |
+| `crates/wz-session-core/src/thin_call.rs` | S2 | |
 | `crates/wz-session-core/src/time_range.rs` | S10 | |
 | `crates/wz-session-core/src/timestamp_visibility.rs` | S2 | |
 | `crates/wz-session-core/src/transfer_procedure.rs` | S11 | |

@@ -62,7 +62,9 @@ use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use wz_capi_port::column::{Ask, AskOn, Column, ColumnLife, Entry, Job, JobOut, Side, SnRange};
+use wz_capi_port::column::{
+    Ask, AskOn, Column, ColumnLife, Entry, Job, JobOut, OwnerTurn, Side, SnRange,
+};
 use wz_capi_port::{
     EngineHolder, EntityOrder, EntityRow, MadeLiveliness, MadeReply, MadeSample, Refusal,
     Retraction, SessionApi, Tick, TickerId, Tickers, WireKey,
@@ -126,6 +128,10 @@ pub enum HostError {
     /// (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), so nothing was declared: each advanced subscriber
     /// the session was planned for holds one until it goes.
     HoldBackSpent,
+    /// A gate of each link on its history was asked of a subscriber that asks no history, which
+    /// is what the gate waits on, so nothing was declared.
+    #[cfg(feature = "link-history-gate")]
+    LinkGateWithoutHistory,
 }
 
 impl HostError {
@@ -156,6 +162,10 @@ impl core::fmt::Display for HostError {
             Self::Declined(refused) => {
                 write!(f, "the engine refused an advanced subscriber: {refused}")
             }
+            #[cfg(feature = "link-history-gate")]
+            Self::LinkGateWithoutHistory => f.write_str(
+                "a link's gate waits on the history of the node it reaches, and the subscriber asks none",
+            ),
         }
     }
 }
@@ -213,6 +223,10 @@ struct Shared<E: SubscriberHost> {
     /// What the column's walks leave to do once they let go of the state, and whether one holds
     /// it now ([`walk_machine`]).
     afters: UnsafeCell<Afters>,
+    /// The gate of each link the live samples come over, where the subscriber asked for them
+    /// ([`links`]): read and written in the column's turn alone.
+    #[cfg(feature = "link-history-gate")]
+    links: UnsafeCell<Option<links::Gates>>,
     /// The share of chunks the machine holds samples back in, which its hold-back names by its
     /// address ([`Held`]).
     share: UnsafeCell<CacheTable>,
@@ -373,6 +387,8 @@ impl<E: SubscriberHost> Shared<E> {
             // Zeroed whole: a row of zeroes runs no job.
             addr_of_mut!((*at).source_jobs).write_bytes(0, 1);
             addr_of_mut!((*at).afters).write(UnsafeCell::new(Afters::new()));
+            #[cfg(feature = "link-history-gate")]
+            addr_of_mut!((*at).links).write(UnsafeCell::new(None));
             // The place's own address: the column's let-go drops the part in it and gives it back.
             addr_of_mut!((*at).column_life).write(UnsafeCell::new(ColumnLife::new(
                 let_go_part::<E>,
@@ -460,9 +476,9 @@ impl<E: SubscriberHost> Shared<E> {
     }
 }
 
-// SAFETY: the machine, the sample callback and the afters are reached by the engine's walks, each
-// made by one thread at a time as the engine's column contract has them; every other field is
-// `Send` and `Sync`.
+// SAFETY: the machine, the sample callback, the afters and the gates of the links are reached by
+// the engine's walks, each made by one thread at a time as the engine's column contract has them;
+// every other field is `Send` and `Sync`.
 unsafe impl<E: SubscriberHost> Sync for Shared<E> {}
 
 /// What the machine does when a get is over: a source's get names the source's row, which its
@@ -475,6 +491,10 @@ enum Finish {
     /// A source's get, of either kind: a sequenced source's recovery or late-publisher get, a
     /// timestamped late publisher's get. The tag names the row, whose key is its kind.
     Source(SourceTag),
+    /// The history get of one link's node, whose end opens the gate the ticket closed
+    /// ([`links::stops`]), before the machine is walked.
+    #[cfg(feature = "link-history-gate")]
+    Link(wz_session_core::link_gate::GateTicket),
 }
 
 /// The bits of a get's tag its finish's kind takes, below its source's tag.
@@ -485,11 +505,20 @@ const _: () = assert!(
     "a finish's kind and its source's tag fit one tag"
 );
 
+#[cfg(feature = "link-history-gate")]
+const _: () = assert!(
+    wz_session_core::link_gate::GateTicket::WORD_BITS + FINISH_KIND_BITS <= u64::BITS,
+    "a finish's kind and a gate's ticket fit one tag"
+);
+
 impl Finish {
     fn run(self, state: &mut State) {
         match self {
             Self::History => state.finish_history(),
             Self::Source(tag) => state.finish_recovery(tag),
+            // Its end opened its gate before the walk reached the machine.
+            #[cfg(feature = "link-history-gate")]
+            Self::Link(_) => {}
         }
     }
 
@@ -498,17 +527,23 @@ impl Finish {
         match self {
             Self::History => state.take_back_history(),
             Self::Source(tag) => state.take_back_source(tag),
+            // The machine marks nothing for a link's get.
+            #[cfg(feature = "link-history-gate")]
+            Self::Link(_) => {}
         }
     }
 
     /// The finish as the tag a get's row keeps and its end hands back: its kind in the low bits,
-    /// its source's tag above them.
+    /// its source's tag above them. A link's get shares the history's kind, its ticket above it,
+    /// which is never zero, so the history's tag stays zero.
     // Out of line: a get's ask, its end and its finish write the tag through this one body.
     #[inline(never)]
     fn tag(self) -> u64 {
         match self {
             Self::History => 0,
             Self::Source(source) => 1 | (source.word() << FINISH_KIND_BITS),
+            #[cfg(feature = "link-history-gate")]
+            Self::Link(ticket) => ticket.word() << FINISH_KIND_BITS,
         }
     }
 
@@ -516,6 +551,11 @@ impl Finish {
     fn of_tag(tag: u64) -> Self {
         match tag & ((1 << FINISH_KIND_BITS) - 1) {
             1 => Self::Source(SourceTag::of_word(tag >> FINISH_KIND_BITS)),
+            #[cfg(feature = "link-history-gate")]
+            _ if tag != 0 => {
+                wz_session_core::link_gate::GateTicket::of_word(tag >> FINISH_KIND_BITS)
+                    .map_or(Self::History, Self::Link)
+            }
             _ => Self::History,
         }
     }
@@ -766,13 +806,13 @@ fn in_turn<E: SubscriberHost>(engine: &E, row: EntityRow, turn: impl FnOnce(&Sha
     let mut turn = Some(turn);
     engine.walk_column(
         row,
-        Entry::Turn(&mut |at| {
+        Entry::Turn(OwnerTurn::new(&mut |at| {
             if let Some(turn) = turn.take() {
                 // SAFETY: the column of a subscription's row is its part, which the engine holds
                 // while it walks the column.
                 turn(unsafe { held::<E>(at) });
             }
-        }),
+        })),
     );
 }
 
@@ -819,6 +859,9 @@ struct Rows<E: SubscriberHost> {
     late_publishers: Option<EntityRow>,
     heartbeat: Option<EntityRow>,
     detection_token: Option<EntityRow>,
+    /// The watch of the session's faces that meets the links the gates close on, stopped first.
+    #[cfg(feature = "link-history-gate")]
+    face_watch: Option<u64>,
 }
 
 impl<E: SubscriberHost> Rows<E> {
@@ -835,6 +878,8 @@ impl<E: SubscriberHost> Rows<E> {
             late_publishers: None,
             heartbeat: None,
             detection_token: None,
+            #[cfg(feature = "link-history-gate")]
+            face_watch: None,
         }
     }
 
@@ -852,6 +897,10 @@ impl<E: SubscriberHost> Rows<E> {
         self.late_publishers = None;
         self.heartbeat = None;
         self.detection_token = None;
+        #[cfg(feature = "link-history-gate")]
+        {
+            self.face_watch = None;
+        }
     }
 }
 
@@ -866,6 +915,12 @@ impl<E: SubscriberHost> Rows<E> {
     fn retract(&mut self) -> Retraction {
         let engine = &self.engine;
         let mut found = Retraction::Retracted;
+        // No face is walked to the column after this: a watch stopped from inside one of its own
+        // calls is told nothing more.
+        #[cfg(feature = "link-history-gate")]
+        if let Some(watch) = self.face_watch.take() {
+            engine.unwatch_faces(watch);
+        }
         // A retraction made before let go of the column already, and joined it.
         let holds_column = self.subscriber.is_some();
         if let Some(part) = self.source_jobs.take() {
@@ -1336,6 +1391,14 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
         let history = options.history;
         let base = shared.base();
 
+        // The links that stand now, whose history the startup get asks, with their gates open; met
+        // before the subscription, while nothing else reaches the part.
+        #[cfg(feature = "link-history-gate")]
+        if options.link_history {
+            // SAFETY: the subscription is not declared yet, so this declaration holds the part alone.
+            unsafe { links::meet_links(engine, shared) };
+        }
+
         // The live subscription.
         let subscriber = declarer.entity(
             engine,
@@ -1350,6 +1413,14 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
         attach_machine(engine, shared, subscriber)
             .map_err(HostError::of("the engine holds no subscriber's machine"))?;
         *attached = true;
+        // Each link that comes up from here closes its gate; one met between the links read above
+        // and the watch is met by its first sample.
+        #[cfg(feature = "link-history-gate")]
+        if options.link_history {
+            rows.face_watch = Some(links::watch(engine, subscriber).map_err(HostError::of(
+                "the engine tells no face that comes up or goes, which a link's gate is closed by",
+            ))?);
+        }
         // A subscription its session's close retracted at once names the null id, as
         // zenoh-pico's `z_subscriber_id` answers for a closed session. The id is the one its
         // declaration carries, of the width an identity holds.
@@ -1575,6 +1646,10 @@ fn admitted<E: SubscriberHost>(
             return Err(HostError::HistoryBoundZero { knob: "max_age" });
         }
     }
+    #[cfg(feature = "link-history-gate")]
+    if options.link_history && options.history.is_none() {
+        return Err(HostError::LinkGateWithoutHistory);
+    }
     if engine.is_closed() {
         return Err(HostError::Refused("the session is closed"));
     }
@@ -1638,6 +1713,10 @@ unsafe fn write_shared_part<E: SubscriberHost>(
             .map(|h| (h.sample_depth, h.max_age))
             .unwrap_or((None, None));
         (*place.as_ptr()).period_ms = period.map_or(0, period_ms);
+        #[cfg(feature = "link-history-gate")]
+        if options.link_history {
+            *(*place.as_ptr()).links.get_mut() = Some(links::Gates::new());
+        }
         #[cfg(feature = "advanced-retention")]
         if let Some(recovery) = options.recovery.as_ref() {
             (*place.as_ptr()).retention = recovery.retention_period();
@@ -1779,6 +1858,9 @@ enum GetOn<'a> {
     Source(&'a [u8], u32),
     /// A late publisher's token's own key expression, the one its cache queryable is declared on.
     Token(&'a str),
+    /// The startup get's key, asked of the node a link reaches alone ([`links::addressed`]).
+    #[cfg(feature = "link-history-gate")]
+    Peer(wz_session_core::link_gate::GatePeer),
 }
 
 /// Ask one get of the subscriber: on the key `on` names, with `parameters`, running `finish` when
@@ -1800,6 +1882,11 @@ fn ask<E: SubscriberHost>(
             history_key(&mut key, shared.base());
             key.finish()
         }
+        #[cfg(feature = "link-history-gate")]
+        GetOn::Peer(_) => {
+            history_key(&mut key, shared.base());
+            key.finish()
+        }
         GetOn::Source(zid, eid) => {
             recovery_key(&mut key, shared.contract, shared.base(), zid, eid);
             key.finish()
@@ -1807,7 +1894,15 @@ fn ask<E: SubscriberHost>(
         GetOn::Token(keyexpr) => Ok(keyexpr),
     };
     match keyexpr {
-        Ok(keyexpr) => issue_get(shared, keyexpr, &asked(shared, parameters), finish),
+        Ok(keyexpr) => {
+            let query = asked(shared, parameters);
+            #[cfg(feature = "link-history-gate")]
+            let query = match on {
+                GetOn::Peer(peer) => links::addressed(query, peer),
+                _ => query,
+            };
+            issue_get(shared, keyexpr, &query, finish);
+        }
         Err(_) => finish_get(shared, finish),
     }
 }
@@ -1941,9 +2036,18 @@ fn walk_heartbeat(state: &mut State, contract: AdvancedContract, view: &SampleRe
 
 /// The places of a subscriber's [`Afters`] its walks' gets take at most: one in flight for each
 /// source row (its `pending_queries` gate, which keeps the row from going while it is up), the
-/// history's, and the one a late publisher's token asks on its own key. A get past them is not
-/// asked, its mark taken back, so the next trigger asks it again.
-const AFTER_ASKS: usize = caps::MAX_ADVANCED_SOURCES + 2;
+/// history's, the one a late publisher's token asks on its own key, and one for each link's gate
+/// ([`AFTER_LINK_ASKS`]). A get past them is not asked, its mark taken back, so the next trigger
+/// asks it again.
+const AFTER_ASKS: usize = caps::MAX_ADVANCED_SOURCES + 2 + AFTER_LINK_ASKS;
+
+/// The places of a subscriber's [`Afters`] the history gets of its links' gates take at most: one
+/// for each face a session holds, and none where no link is gated.
+#[cfg(feature = "link-history-gate")]
+const AFTER_LINK_ASKS: usize = caps::MAX_FACES;
+/// See the form of a build that gates links.
+#[cfg(not(feature = "link-history-gate"))]
+const AFTER_LINK_ASKS: usize = 0;
 
 /// The places of a subscriber's [`Afters`] the walks made from inside a walk take at most: as
 /// many as the machine has rows of sources, and one more. An entry past them is counted lost on
@@ -2063,11 +2167,18 @@ impl Afters {
 unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now: u64) {
     // An owner's call reaches no part a walk holds, so it runs at once, inside a walk too.
     let entry = match entry {
-        Entry::Turn(turn) => return turn(at),
+        Entry::Turn(mut turn) => return turn.call(at),
         entry => entry,
     };
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(at) };
+    // A sample a link's gate drops, or a link's get's end, is done with at the gate, from inside a
+    // walk too: the gates are no part of the state.
+    // SAFETY: the caller's: in the column's turn.
+    #[cfg(feature = "link-history-gate")]
+    if unsafe { links::stops(shared, &entry, now) } {
+        return;
+    }
     // SAFETY: the caller's: in the column's turn.
     if unsafe { shared.with_afters(|afters| afters.walking) } {
         // SAFETY: as above: the walk around this one holds the state, and is inside a call it made.
@@ -2161,7 +2272,7 @@ fn walk_entry<E: SubscriberHost>(
         }
         #[cfg(not(feature = "advanced-retention"))]
         Entry::Tick(Job::Retention) => {}
-        Entry::Turn(turn) => turn(shared.place()),
+        Entry::Turn(mut turn) => turn.call(shared.place()),
     }
 }
 
@@ -2210,7 +2321,7 @@ unsafe fn keep_reentered<E: SubscriberHost>(shared: &Shared<E>, entry: Entry<'_>
             unsafe { keep_for_turn(shared, Reentered::Tick(job)) };
             return;
         }
-        Entry::Turn(turn) => return turn(shared.place()),
+        Entry::Turn(mut turn) => return turn.call(shared.place()),
     };
     // SAFETY: the caller's.
     unsafe { keep_lent(shared, &WalkedSample::of(view), of) };
@@ -2347,6 +2458,12 @@ unsafe fn walk_kept<E: SubscriberHost>(
 /// for it, which is let go of here.
 unsafe fn ask_kept<E: SubscriberHost>(shared: &Shared<E>, ask: Ask) {
     let finish = Finish::of_tag(ask.tag);
+    #[cfg(feature = "link-history-gate")]
+    if let Finish::Link(ticket) = finish {
+        // SAFETY: the caller's.
+        unsafe { links::ask_now(shared, ticket) };
+        return;
+    }
     let parameters = match ask.range {
         Some(range) => GetParameters::recovery(shared.contract, range.from(), range.to()),
         None => GetParameters::history(shared.contract, shared.late.0, shared.late.1),
@@ -2611,6 +2728,10 @@ unsafe fn source_job<E: SubscriberHost>(owner: *mut c_void, word: u64) -> bool {
     unsafe { held::<E>(owner) }.walk(Entry::Tick(Job::Source(word)));
     true
 }
+
+// The gate of each link a subscriber's live samples come over.
+#[cfg(feature = "link-history-gate")]
+mod links;
 
 // The scripted engine is the publisher's host's test engine too.
 #[cfg(test)]

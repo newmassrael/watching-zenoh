@@ -103,6 +103,15 @@ pub struct zext_advanced_subscriber_options_t {
     pub struct_size: usize,
     /// The bytes the subscriber holds samples back in; none: the library's span.
     pub storage: zext_history_storage_t,
+    /// 1: each link that comes up after the declaration has the history of the node at its far
+    /// end asked of that node alone, and its live samples are dropped until that get ends
+    /// (`link-history-gate`); 0: no link is gated. A build without the gate ends the struct
+    /// before it, so a program's 1 there is a byte past its struct, refused as any other.
+    #[cfg(feature = "link-history-gate")]
+    pub link_history: u8,
+    /// Zero.
+    #[cfg(feature = "link-history-gate")]
+    pub reserved_link_history: [u8; 7],
 }
 
 impl zext_advanced_publisher_options_t {
@@ -114,10 +123,14 @@ impl zext_advanced_publisher_options_t {
 }
 
 impl zext_advanced_subscriber_options_t {
-    /// No lent bytes, in a struct of this build's size.
+    /// No lent bytes and no link gated, in a struct of this build's size.
     pub const DEFAULT: Self = Self {
         struct_size: core::mem::size_of::<Self>(),
         storage: zext_history_storage_t::NONE,
+        #[cfg(feature = "link-history-gate")]
+        link_history: 0,
+        #[cfg(feature = "link-history-gate")]
+        reserved_link_history: [0; 7],
     };
 }
 
@@ -138,6 +151,13 @@ const _: () = {
     assert!(offset_of!(zext_advanced_publisher_options_t, storage) == W);
     assert!(size_of::<zext_advanced_publisher_options_t>() == 5 * W + 8);
     assert!(offset_of!(zext_advanced_subscriber_options_t, storage) == W);
+    #[cfg(feature = "link-history-gate")]
+    {
+        assert!(offset_of!(zext_advanced_subscriber_options_t, link_history) == 5 * W + 8);
+        assert!(offset_of!(zext_advanced_subscriber_options_t, reserved_link_history) == 5 * W + 9);
+        assert!(size_of::<zext_advanced_subscriber_options_t>() == 5 * W + 16);
+    }
+    #[cfg(not(feature = "link-history-gate"))]
     assert!(size_of::<zext_advanced_subscriber_options_t>() == 5 * W + 8);
 };
 
@@ -146,8 +166,12 @@ unsafe impl crate::sized_in::SizedIn for zext_advanced_publisher_options_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-// SAFETY: as above.
+// SAFETY: as above; a zero `link_history` gates no link. A program built before the gate ends its
+// struct where `link_history` begins, and asks none.
 unsafe impl crate::sized_in::SizedIn for zext_advanced_subscriber_options_t {
+    #[cfg(feature = "link-history-gate")]
+    const BASE: usize = core::mem::offset_of!(Self, link_history);
+    #[cfg(not(feature = "link-history-gate"))]
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
@@ -367,10 +391,21 @@ pub unsafe extern "C" fn zext_history_storage_size(
 /// `Z_OK`; every code `ze_declare_advanced_subscriber` answers; `Z_EINVAL` for an `ext` whose
 /// `struct_size` is short of the struct, a storage with no bytes and another member set, an
 /// unknown overflow, a reserved byte set, bytes off `ZEXT_HISTORY_STORAGE_ALIGN` or fewer than
-/// `zext_advanced_subscriber_storage_size` answers for one sample of no bytes;
-/// `ZEXT_ERR_UNSUPPORTED` for a longer `ext` with a member this build lacks. Options the size
-/// rule refuses are not read, and their bytes not released. The closure is consumed on every path
-/// once `subscriber` and `callback` are not null.
+/// `zext_advanced_subscriber_storage_size` answers for one sample of no bytes, a `link_history`
+/// other than 0 and 1, or a link gate asked of options that ask no history;
+/// `ZEXT_ERR_UNSUPPORTED` for a longer `ext` with a member this build lacks, a reserved byte of
+/// the gate set, or a gate asked of a build without `link-history-gate`. Options the size rule
+/// refuses are not read, and their bytes not released. The closure is consumed on every path once
+/// `subscriber` and `callback` are not null.
+///
+/// With `link_history` 1, each link that comes up after the declaration has the history of the
+/// node at its far end asked of that node alone, and the live samples that link carries are
+/// DROPPED until that get ends, by its Final or its timeout: zenoh's own subscriber holds a new
+/// source's live samples while its history is out and hands them on after
+/// (`zenoh-ext/src/advanced_subscriber.rs` @
+/// `if state.last_delivered.is_none() && states.global_pending_queries != 0 {`). A sample dropped
+/// so is a hole of its source, recovered or told as any other. The links that stand at the
+/// declaration are asked by the history's own get and are not gated.
 ///
 /// # Safety
 /// As `ze_declare_advanced_subscriber`'s; `ext` is null or holds its `struct_size` readable
@@ -386,8 +421,13 @@ pub unsafe extern "C" fn zext_declare_advanced_subscriber(
 ) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
-        let storage = match unsafe { lent_by(ext, |ext| ext.storage) } {
-            Ok(storage) => storage,
+        #[cfg(feature = "link-history-gate")]
+        let read = unsafe { subscriber_ext(ext) };
+        // SAFETY: the caller's.
+        #[cfg(not(feature = "link-history-gate"))]
+        let read = unsafe { lent_by(ext, |ext| ext.storage) };
+        let read = match read {
+            Ok(read) => read,
             Err(code) => {
                 if !subscriber.is_null() && !callback.is_null() {
                     // SAFETY: the caller's: a non-null handle is writable, and a non-null closure
@@ -400,13 +440,55 @@ pub unsafe extern "C" fn zext_declare_advanced_subscriber(
                 return code;
             }
         };
+        #[cfg(feature = "link-history-gate")]
+        let (storage, link_history) = read;
+        #[cfg(not(feature = "link-history-gate"))]
+        let storage = read;
         // SAFETY: the caller's.
         unsafe {
             crate::advanced::declare_advanced_subscriber(
-                session, subscriber, keyexpr, callback, options, storage,
+                session,
+                subscriber,
+                keyexpr,
+                callback,
+                options,
+                storage,
+                #[cfg(feature = "link-history-gate")]
+                link_history,
             )
         }
     })
+}
+
+/// What the subscriber options at `ext` ask beside zenoh-pico's: the bytes their storage lends,
+/// as [`lent_by`] reads them, and whether each new link is gated on its history. `(None, false)`
+/// for a null `ext`. After the bytes were taken, so that their release runs on each: `Z_EINVAL`
+/// for a `link_history` other than 0 and 1; `ZEXT_ERR_UNSUPPORTED` for a reserved byte set. A
+/// build without `link-history-gate` reads the storage alone, and refuses a gate as a byte past
+/// its struct (`crate::sized_in::read_in`).
+///
+/// # Safety
+/// As [`lent_by`]'s.
+#[cfg(feature = "link-history-gate")]
+unsafe fn subscriber_ext(
+    ext: *const zext_advanced_subscriber_options_t,
+) -> Result<(Option<HistoryStorage>, bool), ZResult> {
+    if ext.is_null() {
+        return Ok((None, false));
+    }
+    // SAFETY: the caller's.
+    let ext = unsafe { crate::sized_in::read_in(ext) }?;
+    // SAFETY: the caller's.
+    let storage = unsafe { take(&ext.storage) }?;
+    let link_history = match ext.link_history {
+        0 => false,
+        1 => true,
+        _ => return Err(Z_EINVAL),
+    };
+    if ext.reserved_link_history != [0; 7] {
+        return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
+    }
+    Ok((storage, link_history))
 }
 
 /// The bytes of storage an advanced subscriber's hold-back takes (`zext_declare_advanced_subscriber`)
@@ -616,6 +698,111 @@ mod tests {
         ));
     }
 
+    /// The subscriber's options read with the gate of each link: none for null options; the gate
+    /// as asked, with the storage taken whole; a `link_history` other than 0 and 1 refused with
+    /// `Z_EINVAL`, and a reserved byte of the gate set with `ZEXT_ERR_UNSUPPORTED`, each after
+    /// the storage was taken, so its release runs; options that end where the gate begins gate
+    /// nothing. Turned red by a refusal that leaves the bytes unreleased (the gate checked before
+    /// `take`), a value other than 1 read as a gate, or the gate read past a program's
+    /// `struct_size`.
+    #[cfg(feature = "link-history-gate")]
+    #[test]
+    fn the_subscriber_options_read_the_link_gate_and_release_the_bytes_of_a_refused_one() {
+        use crate::result::ZEXT_ERR_UNSUPPORTED;
+        let released = Released(AtomicUsize::new(0));
+        let mut words = vec![0u64; 64];
+        let lent = storage(&mut words, 0, 512, ZEXT_HISTORY_EVICT_OLDEST, &released);
+        // The gate each read answers, the storage it took let go of at once.
+        let gate = |ext: &zext_advanced_subscriber_options_t| {
+            // SAFETY: `ext` and the bytes it lends are live.
+            unsafe { subscriber_ext(ext) }.map(|(storage, gate)| {
+                drop(storage);
+                gate
+            })
+        };
+        let none: *const zext_advanced_subscriber_options_t = core::ptr::null();
+        // SAFETY: null options are the case under test.
+        assert!(matches!(unsafe { subscriber_ext(none) }, Ok((None, false))));
+        assert_eq!(
+            gate(&zext_advanced_subscriber_options_t::DEFAULT),
+            Ok(false)
+        );
+
+        let gated = zext_advanced_subscriber_options_t {
+            storage: lent,
+            link_history: 1,
+            ..zext_advanced_subscriber_options_t::DEFAULT
+        };
+        assert_eq!(gate(&gated), Ok(true));
+        assert_eq!(released.0.load(Ordering::SeqCst), 1, "taken, then let go");
+
+        let other = zext_advanced_subscriber_options_t {
+            link_history: 2,
+            ..gated
+        };
+        assert_eq!(gate(&other), Err(Z_EINVAL));
+        assert_eq!(
+            released.0.load(Ordering::SeqCst),
+            2,
+            "released by the refusal"
+        );
+
+        let mut reserved = zext_advanced_subscriber_options_t {
+            link_history: 0,
+            ..gated
+        };
+        reserved.reserved_link_history[3] = 1;
+        assert_eq!(gate(&reserved), Err(ZEXT_ERR_UNSUPPORTED));
+        assert_eq!(
+            released.0.load(Ordering::SeqCst),
+            3,
+            "released by the refusal"
+        );
+
+        let older = zext_advanced_subscriber_options_t {
+            struct_size: <zext_advanced_subscriber_options_t as crate::sized_in::SizedIn>::BASE,
+            storage: zext_history_storage_t::NONE,
+            ..gated
+        };
+        assert_eq!(
+            gate(&older),
+            Ok(false),
+            "a gate past the program's size is not read"
+        );
+    }
+
+    /// A build without `link-history-gate` ends the subscriber's options before the gate, so a
+    /// program's gate is a byte past the struct: refused with `ZEXT_ERR_UNSUPPORTED` when set, and
+    /// taken as no gate when zero. Turned red by a build that keeps the gate's bytes in its struct
+    /// and reads them, or by a tail check that lets a set byte through.
+    #[cfg(not(feature = "link-history-gate"))]
+    #[test]
+    fn a_build_without_the_link_gate_refuses_one_past_the_subscriber_options() {
+        use crate::result::ZEXT_ERR_UNSUPPORTED;
+        /// The struct of a program built with the gate.
+        #[repr(C)]
+        struct WithGate {
+            options: zext_advanced_subscriber_options_t,
+            link_history: u8,
+            reserved_link_history: [u8; 7],
+        }
+        let program = |link_history| WithGate {
+            options: zext_advanced_subscriber_options_t {
+                struct_size: core::mem::size_of::<WithGate>(),
+                ..zext_advanced_subscriber_options_t::DEFAULT
+            },
+            link_history,
+            reserved_link_history: [0; 7],
+        };
+        let read = |ext: &WithGate| {
+            let at = core::ptr::from_ref(ext).cast::<zext_advanced_subscriber_options_t>();
+            // SAFETY: `at` holds its `struct_size` readable bytes and lends none.
+            unsafe { lent_by(at, |ext| ext.storage) }.map(|storage| storage.is_none())
+        };
+        assert_eq!(read(&program(1)), Err(ZEXT_ERR_UNSUPPORTED));
+        assert_eq!(read(&program(0)), Ok(true));
+    }
+
     /// The defaults lend nothing and are written no further than the program's size. Turned red
     /// by a default that names bytes, or one written past `struct_size`.
     #[test]
@@ -638,7 +825,14 @@ mod tests {
         crate::sized_options::the_default_writes_no_further_than_its_size(
             &ADVANCED_SUBSCRIBER_DEFAULTS,
             &zext_advanced_subscriber_options_t::DEFAULT,
-            |a, b| same(&a.storage, &b.storage),
+            |a, b| {
+                #[cfg(feature = "link-history-gate")]
+                let gate = a.link_history == b.link_history
+                    && a.reserved_link_history == b.reserved_link_history;
+                #[cfg(not(feature = "link-history-gate"))]
+                let gate = true;
+                same(&a.storage, &b.storage) && gate
+            },
             // SAFETY: as above.
             |at| unsafe { zext_advanced_subscriber_options_default(at) },
         );

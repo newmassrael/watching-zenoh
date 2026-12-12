@@ -1689,9 +1689,9 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 abi: core::marker::PhantomData,
                 // A group's Pushes are handed under its step's hold, which keeps nothing apart.
                 #[cfg(wz_pushes_apart)]
-                apart: super::pinned::PushApart::new(),
+                apart: super::push::receive::PushApart::new(),
                 #[cfg(wz_push_runs)]
-                repeats: super::repeats::PushRepeats::new(),
+                repeats: super::push::repeats::PushRepeats::new(),
                 // A link's, which a group's records never owe: the group's is in its row's
                 // cells (`RowCells::owed`).
                 #[cfg(feature = "interest-answer")]
@@ -1804,14 +1804,17 @@ impl<
             return;
         };
         let mut tell = Some(tell);
-        row.try_tx(key, &mut |group| {
-            if let Some(tell) = tell.take() {
-                #[cfg(all(test, feature = "app-transport", feature = "threads"))]
-                group.count_told();
-                tell(group);
-                group.left();
-            }
-        });
+        row.try_tx(
+            key,
+            LendTx::new(&mut |group| {
+                if let Some(tell) = tell.take() {
+                    #[cfg(all(test, feature = "app-transport", feature = "threads"))]
+                    group.count_told();
+                    tell(group);
+                    group.left();
+                }
+            }),
+        );
     }
 
     /// How many times an operation's send reached the group's send part through its row's send
@@ -3082,7 +3085,7 @@ trait StepSends {
     type Driver: PlaceWire + 'static;
 
     /// Lend `f` the group's stage, as the holder reaches it now: whether it was lent.
-    fn lend(&mut self, f: &mut dyn FnMut(&StageOf<Self>)) -> bool;
+    fn lend(&mut self, f: LendStage<'_, Self::Runtime, Self::Driver>) -> bool;
 
     /// The step's beacon found no stage to leave through: owe it again at the next step.
     fn owe_join(&mut self);
@@ -3094,8 +3097,10 @@ trait StepSends {
     fn let_go(&mut self);
 }
 
-/// The stage a step's own sends of `S` reach.
-type StageOf<S> = GroupTxCore<<S as StepSends>::Runtime, <S as StepSends>::Driver>;
+wz_session_core::thin_fn_mut! {
+    /// What [`StepSends::lend`] hands the group's stage to: a thin callback, as [`LendTx`] is.
+    struct LendStage<Rt, D>: FnMut(stage: &GroupTxCore<Rt, D>) where [Rt: SessionRuntime];
+}
 
 /// The host of the one step body over the step's own sends, `S`.
 struct SendsHost<S>(S);
@@ -3113,7 +3118,8 @@ where
         _stats: &R,
     ) -> bool {
         let mut full = true;
-        self.0.lend(&mut |stage| full = stage.offer_held());
+        self.0
+            .lend(LendStage::new(&mut |stage| full = stage.offer_held()));
         full
     }
 
@@ -3132,9 +3138,9 @@ where
     ) -> bool {
         let join = sends.join.is_some();
         // The stage counts the datagram where the socket takes it.
-        let lent = self
-            .0
-            .lend(&mut |stage| stage.own_sends(join, sends.end_tick));
+        let lent = self.0.lend(LendStage::new(&mut |stage| {
+            stage.own_sends(join, sends.end_tick)
+        }));
         if !lent && join {
             self.0.owe_join();
         }
@@ -3148,9 +3154,9 @@ where
         close: &[u8],
         _stats: &R,
     ) {
-        self.0.lend(&mut |stage| {
+        self.0.lend(LendStage::new(&mut |stage| {
             let _ = stage.send_unframed(close);
-        });
+        }));
         self.0.close_link();
     }
 
@@ -3160,10 +3166,10 @@ where
         _link: &mut L,
         _stats: &R,
     ) {
-        self.0.lend(&mut |stage| {
+        self.0.lend(LendStage::new(&mut |stage| {
             stage.batch_flush();
             let _ = stage.offer_held();
-        });
+        }));
     }
 
     fn sent(&mut self) {
@@ -3203,16 +3209,16 @@ where
     // One body for the step's four reaches of the stage (the offer, its own sends, the flush and
     // the Close), each of which inlined the hold's and the try's paths.
     #[inline(never)]
-    fn lend(&mut self, f: &mut dyn FnMut(&GroupCore<K, C, G>)) -> bool {
+    fn lend(&mut self, mut f: LendStage<'_, Self::Runtime, Self::Driver>) -> bool {
         if let Some(held) = self.held.as_mut() {
             let Some(tx) = held.tx() else {
                 return false;
             };
-            f(&*tx.stage);
+            f.call(&*tx.stage);
             return true;
         }
         self.row
-            .is_some_and(|row| row.try_tx(self.key, &mut |tx| f(&*tx.stage)))
+            .is_some_and(|row| row.try_tx(self.key, LendTx::new(&mut |tx| f.call(&*tx.stage))))
     }
 
     fn owe_join(&mut self) {
@@ -3227,7 +3233,7 @@ where
             return;
         }
         if let Some(row) = self.row {
-            let _ = row.try_tx(self.key, &mut |tx| tx.close_link());
+            let _ = row.try_tx(self.key, LendTx::new(&mut |tx| tx.close_link()));
         }
     }
 
@@ -3583,7 +3589,7 @@ impl<
 
     /// Lend `f` the group's send part, waiting for whatever holds its row's send place now:
     /// whether it was lent, which it is not before the group's first join was seated.
-    pub(super) fn hold_row(&self, key: PlaceKey<'_>, f: &mut dyn FnMut(&GroupTx<K, C, G>)) -> bool {
+    pub(super) fn hold_row(&self, key: PlaceKey<'_>, f: LendTx<'_, K, C, G>) -> bool {
         self.reads
             .slot
             .row_place()
@@ -4304,17 +4310,25 @@ impl<G: GroupTransport> GroupTxPace for DriverPace<G> {
     }
 }
 
+wz_session_core::thin_fn_mut! {
+    /// What a lend of a group's row's send place hands the group's send part to
+    /// ([`GroupRowPlace`]): a thin callback, so each lend's closure is one body in the image and
+    /// not a second copy behind a vtable's `call_once`.
+    pub(super) struct LendTx<K, C, G>: FnMut(tx: &GroupTx<K, C, G>)
+    where [K: ?Sized + DynSink, C: ClockSource, G: SplitGroup];
+}
+
 /// The send place of a group's row in the face table, as the group's step and a member's answer
 /// reach it where the read steps each group's session itself: the group's send part lent by a
 /// try of the place (`RowSends`), or with the place waited for (`GroupNotes::hold_row`).
 pub(super) trait GroupRowPlace<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     /// Lend `f` the group's send part by a try of the row's place: whether it was lent, which it
     /// is not while another holder has the place or the place holds no group's.
-    fn try_tx(&self, key: PlaceKey<'_>, f: &mut dyn FnMut(&GroupTx<K, C, G>)) -> bool;
+    fn try_tx(&self, key: PlaceKey<'_>, f: LendTx<'_, K, C, G>) -> bool;
 
     /// Lend `f` the group's send part, waiting for whatever holds the row's place now: whether it
     /// was lent, which it is not while the place holds no group's.
-    fn hold_tx(&self, key: PlaceKey<'_>, f: &mut dyn FnMut(&GroupTx<K, C, G>)) -> bool;
+    fn hold_tx(&self, key: PlaceKey<'_>, f: LendTx<'_, K, C, G>) -> bool;
 }
 
 /// A group as a member's Interest is answered on it (`replay::answer_member`): its row of the

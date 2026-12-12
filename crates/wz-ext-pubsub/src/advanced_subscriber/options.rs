@@ -306,6 +306,14 @@ pub struct AdvancedSubscriberOptions {
     /// when a source's periodic job starts and asks. zenoh's by default; the zenoh-pico ABI hands
     /// zenoh-pico's.
     pub contract: AdvancedContract,
+    /// Gate each link the live samples come over on its history: a link that comes up after the
+    /// declaration has the history of the node at its far end asked of that node alone, and every
+    /// live sample it carries is DROPPED until that get ends, by its Final or its timeout. `false`
+    /// (default) gates nothing, as upstream, which holds a new source's live samples while a history
+    /// get is out rather than drop them. Asks the history ([`Self::history`]) and an engine that
+    /// tells its faces and the link each sample came over; a host refuses it otherwise.
+    #[cfg(feature = "link-history-gate")]
+    pub link_history: bool,
 }
 
 /// Detection configuration ([`AdvancedSubscriberOptions::with_subscriber_detection`]).
@@ -653,6 +661,8 @@ impl Default for AdvancedSubscriberOptions {
             #[cfg(feature = "advanced-recovery")]
             sweeps_sources: true,
             contract: AdvancedContract::default(),
+            #[cfg(feature = "link-history-gate")]
+            link_history: false,
         }
     }
 }
@@ -698,6 +708,13 @@ impl AdvancedSubscriberOptions {
     #[cfg(feature = "advanced-history")]
     pub fn with_history(mut self, history: HistoryConfig) -> Self {
         self.history = Some(history);
+        self
+    }
+
+    /// Gate each link the live samples come over on its history ([`Self::link_history`]).
+    #[cfg(feature = "link-history-gate")]
+    pub fn with_link_history(mut self) -> Self {
+        self.link_history = true;
         self
     }
 

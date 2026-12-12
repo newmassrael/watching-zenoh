@@ -99,7 +99,7 @@ impl<Row> PublishedRows<Row> {
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
     /// without being dropped. The lists are not moved from `at` until they are dropped there.
-    pub(super) unsafe fn init_at(at: NonNull<Self>) {
+    pub(in crate::engine) unsafe fn init_at(at: NonNull<Self>) {
         let at = at.as_ptr();
         // SAFETY: the caller's. Every field but the gate's lock and condition is an atomic word, a
         // word, a raw address or a flag, of which all zero bytes are a value: readers turned to
@@ -115,12 +115,12 @@ impl<Row> PublishedRows<Row> {
     }
 
     /// The handle the tables tell these lists through, which names them where they stay.
-    pub(super) fn told(&self) -> PublishedTo<Row> {
+    pub(in crate::engine) fn told(&self) -> PublishedTo<Row> {
         PublishedTo(Some(NonNull::from(self)))
     }
 
     /// Hold the list the readers are turned to, until the reading drops.
-    pub(super) fn read(&self) -> Reading<'_, Row> {
+    pub(in crate::engine) fn read(&self) -> Reading<'_, Row> {
         loop {
             let at = self.active.load(Ordering::SeqCst);
             let side = self.side(at);
@@ -235,7 +235,7 @@ impl<Row> RowList<Row> {
 
 /// A hold of the list the readers were turned to as it was taken: the rows it names stand while
 /// it is held.
-pub(super) struct Reading<'a, Row> {
+pub(in crate::engine) struct Reading<'a, Row> {
     lists: &'a PublishedRows<Row>,
     side: &'a Side<Row>,
 }
@@ -248,13 +248,13 @@ impl<Row> Reading<'_, Row> {
     }
 
     /// Whether the key gate admits a peer's message without asking anything of it.
-    pub(super) fn gate_open(&self) -> bool {
+    pub(in crate::engine) fn gate_open(&self) -> bool {
         self.list().gate_open
     }
 
     /// The rows the list names, with their places, in the order of their places; `None` for a list
     /// short of a row the tables hold.
-    pub(super) fn rows(&self) -> Option<impl Iterator<Item = (usize, &Row)> + '_> {
+    pub(in crate::engine) fn rows(&self) -> Option<impl Iterator<Item = (usize, &Row)> + '_> {
         let list = self.list();
         if list.short {
             return None;

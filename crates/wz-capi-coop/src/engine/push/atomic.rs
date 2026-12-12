@@ -28,13 +28,13 @@ use wz_session_core::session_actions::EgressAsk;
 /// gate left it, the express flag and the band it leaves with, the room its link promised for
 /// every frame of it and the reference of shared memory the Push names, each given back as it
 /// drops unless the Push is sent under it.
-pub(super) struct Promised {
-    pub(super) at: usize,
-    pub(super) msg: NetworkMessage,
-    pub(super) express: bool,
-    pub(super) priority: Priority,
-    pub(super) room: RoomPermit,
-    pub(super) shm: HeldShm,
+pub(in crate::engine) struct Promised {
+    pub(in crate::engine) at: usize,
+    pub(in crate::engine) msg: NetworkMessage,
+    pub(in crate::engine) express: bool,
+    pub(in crate::engine) priority: Priority,
+    pub(in crate::engine) room: RoomPermit,
+    pub(in crate::engine) shm: HeldShm,
 }
 
 /// The reference a Push that is the descriptor of a buffer of shared memory carries for its peer
@@ -42,7 +42,7 @@ pub(super) struct Promised {
 /// Push is sent under the promise, and given back as it drops otherwise, as when another face had
 /// too little room. Nothing for a Push of bytes, and in a build without `transport-shm`.
 #[derive(Default)]
-pub(super) struct HeldShm(
+pub(in crate::engine) struct HeldShm(
     #[cfg(feature = "transport-shm")]
     Option<alloc::boxed::Box<dyn wz_session_core::extshm::ShmReservation>>,
 );
@@ -50,14 +50,14 @@ pub(super) struct HeldShm(
 impl HeldShm {
     /// The reference `reservation` carries, held until the Push is sent.
     #[cfg(feature = "transport-shm")]
-    pub(super) fn of(
+    pub(in crate::engine) fn of(
         reservation: alloc::boxed::Box<dyn wz_session_core::extshm::ShmReservation>,
     ) -> Self {
         Self(Some(reservation))
     }
 
     /// The Push left on its link: the peer now holds the reference and releases it.
-    pub(super) fn sent(self) {
+    pub(in crate::engine) fn sent(self) {
         #[cfg(feature = "transport-shm")]
         if let Some(reservation) = self.0 {
             reservation.commit();
@@ -67,7 +67,7 @@ impl HeldShm {
 
 /// The promise of the face at place `at` taken out of `held`, the promises of a pass that
 /// committed: `None` for a face that made none, or whose promise was taken already.
-pub(super) fn promised_at(held: &mut [Option<Promised>], at: usize) -> Option<Promised> {
+pub(in crate::engine) fn promised_at(held: &mut [Option<Promised>], at: usize) -> Option<Promised> {
     held.iter_mut()
         .find(|promised| promised.as_ref().is_some_and(|promised| promised.at == at))
         .and_then(Option::take)
@@ -78,14 +78,14 @@ pub(super) fn promised_at(held: &mut [Option<Promised>], at: usize) -> Option<Pr
 /// asked whether it leaves, so a further pass asks a face its gate admitted for the QoS alone and
 /// does not ask one it refused: the Push is one message, however many passes offer it.
 #[derive(Default)]
-pub(super) struct Verdicts {
+pub(in crate::engine) struct Verdicts {
     answered: Vec<(usize, bool)>,
 }
 
 impl Verdicts {
     /// How the gate of the face at `at` is asked on this pass: whole when no pass asked it yet,
     /// its QoS alone once it admitted the Push, and not at all once it refused it (`None`).
-    pub(super) fn ask_at(&self, at: usize) -> Option<EgressAsk> {
+    pub(in crate::engine) fn ask_at(&self, at: usize) -> Option<EgressAsk> {
         match self.answered.iter().find(|(place, _)| *place == at) {
             None => Some(EgressAsk::Admission),
             Some((_, true)) => Some(EgressAsk::Qos),
@@ -95,7 +95,7 @@ impl Verdicts {
 
     /// Keep what the gate of the face at `at` answered when it was first asked: a later answer
     /// does not replace it.
-    pub(super) fn note(&mut self, at: usize, admitted: bool) {
+    pub(in crate::engine) fn note(&mut self, at: usize, admitted: bool) {
         if !self.answered.iter().any(|(place, _)| *place == at) {
             self.answered.push((at, admitted));
         }
@@ -104,9 +104,9 @@ impl Verdicts {
 
 /// What one pass of asking the faces found: each face's answer, in the order asked, and the
 /// promises of the faces that had room.
-pub(super) struct Asked<H = Promised> {
-    pub(super) rooms: Vec<LegRoom>,
-    pub(super) held: Vec<H>,
+pub(in crate::engine) struct Asked<H = Promised> {
+    pub(in crate::engine) rooms: Vec<LegRoom>,
+    pub(in crate::engine) held: Vec<H>,
 }
 
 impl<H> Default for Asked<H> {
@@ -121,7 +121,7 @@ impl<H> Default for Asked<H> {
 impl<H> Asked<H> {
     /// Whether the last face asked had too little room: an all-or-none pass ends there, and no
     /// further face is asked.
-    pub(super) fn short(&self) -> bool {
+    pub(in crate::engine) fn short(&self) -> bool {
         self.rooms.last() == Some(&LegRoom::NoRoom)
     }
 }
@@ -134,7 +134,7 @@ impl<H> Asked<H> {
 /// passes: `wait` is then asked for its delay and the faces are asked again. A refusal from
 /// `ask` or `send` ends the publish with it.
 #[cfg(wz_atomic_tx)]
-pub(super) fn passes<H>(
+pub(in crate::engine) fn passes<H>(
     retry: Option<AdmissionRetry>,
     mut ask: impl FnMut() -> Result<Asked<H>, FanoutError>,
     mut send: impl FnMut(Vec<H>) -> Result<usize, FanoutError>,
@@ -161,7 +161,7 @@ pub(super) fn passes<H>(
 /// How a pass of a publish sent under promises reads its faces
 /// (`Session::promise_faces`, `Session::promise_links`).
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Promising {
+pub(in crate::engine) enum Promising {
     /// All of the faces the publish reaches or none (`atomic-tx`): the first face short of room
     /// ends the pass, and a face whose link is not lent takes no part.
     #[cfg(wz_atomic_tx)]
@@ -175,13 +175,13 @@ pub(super) enum Promising {
 
 impl Promising {
     /// Whether the first face short of room ends the pass.
-    pub(super) fn ends_short(self) -> bool {
+    pub(in crate::engine) fn ends_short(self) -> bool {
         !self.waits_in_line()
     }
 
     /// Whether the publish waits in the line of each face and is short of room behind a wait
     /// ahead of it.
-    pub(super) fn waits_in_line(self) -> bool {
+    pub(in crate::engine) fn waits_in_line(self) -> bool {
         match self {
             #[cfg(wz_atomic_tx)]
             Self::AllOrNone => false,
@@ -192,7 +192,7 @@ impl Promising {
 
     /// What a face whose link is not lent now answers.
     #[cfg(not(wz_face_places))]
-    pub(super) fn unlent(self) -> LegRoom {
+    pub(in crate::engine) fn unlent(self) -> LegRoom {
         if self.waits_in_line() {
             LegRoom::NoRoom
         } else {
@@ -205,7 +205,7 @@ impl Promising {
 /// `Session::nodes_on_links`).
 #[cfg(feature = "publish-targets")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum NodesPass {
+pub(in crate::engine) enum NodesPass {
     /// Every face of the set was sent its Push under its promise, or a refusal ended the publish
     /// before any was sent (a Push no face could carry): what the sends came to.
     Ended(Result<usize, FanoutError>),

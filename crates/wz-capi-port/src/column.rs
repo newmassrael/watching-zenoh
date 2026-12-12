@@ -65,7 +65,14 @@ pub enum Entry<'a> {
     /// time with its walks and from inside one on its own thread, and not at all once the row is
     /// gone. A machine runs it at once, whatever walk it is inside: the part it reaches is not the
     /// one a walk holds.
-    Turn(&'a mut dyn FnMut(*mut c_void)),
+    Turn(OwnerTurn<'a>),
+}
+
+wz_session_core::thin_fn_mut! {
+    /// The call an [`Entry::Turn`] hands the machine, with the place the machine lies at: a thin
+    /// callback, so each owner's call is one body in the image and not a second copy behind a
+    /// vtable's `call_once`.
+    pub struct OwnerTurn: FnMut(at: *mut c_void);
 }
 
 // What a walk asks of its engine: a get, a source's job to start or stop.
