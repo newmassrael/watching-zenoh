@@ -198,11 +198,13 @@ fn standing(sample: &SampleRef<'_>) -> Option<SampleRef<'static>> {
     Some(standing)
 }
 
+// A Push is read back as a record only where a build reads Pushes (`RecordView::Push`).
 #[cfg(all(
     test,
     feature = "alloc",
     feature = "pubsub-put",
-    feature = "codec-push"
+    feature = "codec-push",
+    feature = "rx-push"
 ))]
 mod tests {
     use super::*;
