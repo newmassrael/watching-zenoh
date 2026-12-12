@@ -13550,6 +13550,21 @@
       "carry_forward_bullets": [
         "none."
       ]
+    },
+    "Round 5483": {
+      "decision_summary": "Name a real package and feature in the test sets wrapper fixture.",
+      "changes_bullets": [
+        "fix(verify): spell a real package in the test-sets wrapper fixture."
+      ],
+      "verification_bullets": [
+        "prose_feature_gate --check rc0; test_sets --selftest 52/52 and --check pass"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
     }
   },
   "inventory_entries": {
