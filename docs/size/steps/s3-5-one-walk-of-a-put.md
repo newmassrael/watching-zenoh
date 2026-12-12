@@ -42,7 +42,7 @@ The pico reference build of the client case (the build `size_ledger_gate.py --ex
 pico-client-coop-nostd` read on 2026-12-09), each instruction's bytes given to the source line its
 line table names, inlined code to its own line.
 
-`_z_write`, 361 B (`vendor/zenoh-pico/src/net/primitives.c`):
+`_z_write`, 361 B (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_write(_z_session_t *zn,`):
 
 | lines | what | B |
 |---|---|---:|
