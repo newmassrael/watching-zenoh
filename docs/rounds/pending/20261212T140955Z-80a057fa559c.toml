@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Keep the list's standard output to one id a line and send every trace to standard error.
+'''
+changes = '''
+- fix(pico-upstream): Keep --list's standard output to the ids alone.
+'''
+verification = '''
+- pico_upstream_programs --selftest 283/283 incl. a real --list run whose stdout equals the played ids; pico_windows_package --selftest and --check rc 0
+'''
+carry = '''
+- none
+'''
