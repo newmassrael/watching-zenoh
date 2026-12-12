@@ -156,6 +156,16 @@ impl OneThreadDeliveries {
     }
 }
 
+/// The one load of [`EngineDeliveries::delivers_here`], named as the threads' form names its
+/// inlined body ([`Deliveries::delivers_here_inline`]), so the session's send path is one for both.
+#[cfg(not(feature = "threads"))]
+impl OneThreadDeliveries {
+    #[inline(always)]
+    pub(super) fn delivers_here_inline(&self) -> bool {
+        self.delivering.load(Ordering::Relaxed)
+    }
+}
+
 /// Whether the one thread delivers now: a callback of the session may run below on its stack.
 #[cfg(any(not(feature = "threads"), all(test, feature = "std")))]
 impl EngineDeliveries for OneThreadDeliveries {
@@ -631,6 +641,14 @@ impl Deliveries {
             }
         });
     }
+    /// [`EngineDeliveries::delivers_here`] inlined where it is asked: the session's send path
+    /// asks it on every put (`Session::reads_here`), which a call out of line would cost each put.
+    /// Every other asker, a wait or a door, calls the one body out of line.
+    #[inline(always)]
+    pub(super) fn delivers_here_inline(&self) -> bool {
+        self.delivers(os::current_word())
+    }
+
     /// Whether the thread of `word` delivers for the engine now.
     fn delivers(&self, word: usize) -> bool {
         self.owner.load(Ordering::Acquire) == word
@@ -775,10 +793,10 @@ impl Deliveries {
 #[cfg(feature = "threads")]
 impl EngineDeliveries for Deliveries {
     // Out of line: every wait of the session's and every door asks it, and each inlined the
-    // thread's word and the reads of the places.
+    // thread's word and the reads of the places; the send path asks the inlined body.
     #[inline(never)]
     fn delivers_here(&self) -> bool {
-        self.delivers(os::current_word())
+        self.delivers_here_inline()
     }
 }
 

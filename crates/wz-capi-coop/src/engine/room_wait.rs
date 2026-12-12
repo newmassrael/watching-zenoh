@@ -620,9 +620,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the calling thread is the session's reader: it sits in the reader's seat, or it
     /// hands out what a read read, its callbacks' sends among them, which a read that leads its
-    /// pass does after it stood up from the seat (`leader_seat`).
+    /// pass does after it stood up from the seat (`leader_seat`). Asked on every put, so it reads
+    /// the deliveries inline (`Deliveries::delivers_here_inline`).
     fn reads_here(&self) -> bool {
-        self.seat.sits_here() || self.deliveries.delivers_here()
+        self.seat.sits_here() || self.deliveries.delivers_here_inline()
     }
 
     /// Wait with nothing of the session or of any face held, within `left_us` (and
