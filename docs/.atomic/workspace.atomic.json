@@ -5642,6 +5642,21 @@
       "carry_forward_bullets": [
         "C1uw lane runs on its first postsubmit; toolchain share follows as its own item"
       ]
+    },
+    "Round 5556": {
+      "decision_summary": "Give the S7 rows landed past the closed numbering names, so no row id is carried twice.",
+      "changes_bullets": [
+        "docs(census): Name the S7 rows numbered after numbering closed."
+      ],
+      "verification_bullets": [
+        "logic_census_coverage ok; 15 of 16 static gates (wz_config fixtures red is on main, repaid separately)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
