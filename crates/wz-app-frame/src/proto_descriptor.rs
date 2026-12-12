@@ -397,19 +397,9 @@ struct FileIn<'d> {
 /// A message to link, in the order the text reader registers messages.
 struct MessageIn<'d> {
     full_name: String,
-    file: FileAt<'d>,
+    file: usize,
     parent: Option<usize>,
     desc: &'d [DecodedField],
-}
-
-/// The file a declaration is written in, as the walk over the set carries it: its place in the
-/// set and what of it a declaration reads, taken once from the file.
-#[derive(Clone, Copy)]
-struct FileAt<'d> {
-    index: usize,
-    name: &'d str,
-    package: &'d str,
-    syntax: Syntax,
 }
 
 /// What a full name stands for.
@@ -430,8 +420,18 @@ struct Reader<'d> {
 }
 
 impl<'d> Reader<'d> {
-    fn refuse(&self, file: FileAt<'_>, reason: String) -> ProtoDiagnostic {
-        ProtoDiagnostic::in_file(file.name, reason)
+    fn refuse(&self, file: usize, reason: String) -> ProtoDiagnostic {
+        ProtoDiagnostic::in_file(self.name_of(file), reason)
+    }
+
+    /// The name of the file at `file`, a place the walk over the set took from the set.
+    fn name_of(&self, file: usize) -> &'d str {
+        self.files.get(file).map_or("", |f| f.name)
+    }
+
+    /// The syntax of the file at `file`, as [`Self::name_of`] reads its name.
+    fn syntax_of(&self, file: usize) -> Syntax {
+        self.files.get(file).map_or(Syntax::Proto2, |f| f.syntax)
     }
 
     /// Take one `FileDescriptorProto`, refusing what this reader does not read.
@@ -502,11 +502,11 @@ impl<'d> Reader<'d> {
 
     fn declare(
         &mut self,
-        file: FileAt<'d>,
+        file: usize,
         full: String,
         named: Named<'d>,
     ) -> Result<(), ProtoDiagnostic> {
-        let file_name = file.name;
+        let file_name = self.name_of(file);
         match self.names.entry(full) {
             Entry::Occupied(taken) => Err(ProtoDiagnostic::in_file(
                 file_name,
@@ -527,19 +527,11 @@ impl<'d> Reader<'d> {
     /// files in the order of the set; in a file its messages, then its enums; in a
     /// message itself, its nested messages, then its enums.
     fn register(&mut self) -> Result<(), ProtoDiagnostic> {
-        let files: Vec<_> = (self.files.iter().enumerate())
-            .map(|(index, f)| {
-                let at = FileAt {
-                    index,
-                    name: f.name,
-                    package: f.package,
-                    syntax: f.syntax,
-                };
-                (at, f.messages.clone(), f.enums.clone())
-            })
-            .collect();
-        for (file, messages, enums) in files {
-            let package = file.package;
+        for file in 0..self.files.len() {
+            let Some(f) = self.files.get(file) else {
+                break;
+            };
+            let (package, messages, enums) = (f.package, f.messages.clone(), f.enums.clone());
             for desc in messages {
                 self.register_message(file, package, None, desc)?;
             }
@@ -552,7 +544,7 @@ impl<'d> Reader<'d> {
 
     fn register_message(
         &mut self,
-        file: FileAt<'d>,
+        file: usize,
         scope: &str,
         parent: Option<usize>,
         desc: &'d [DecodedField],
@@ -583,7 +575,7 @@ impl<'d> Reader<'d> {
 
     fn register_enum(
         &mut self,
-        file: FileAt<'d>,
+        file: usize,
         scope: &str,
         desc: &[DecodedField],
     ) -> Result<(), ProtoDiagnostic> {
@@ -608,14 +600,14 @@ impl<'d> Reader<'d> {
         let idx = self.enums.len();
         self.enums.push(EnumInfo {
             full_name: full.clone(),
-            syntax: file.syntax,
+            syntax: self.syntax_of(file),
             values,
         });
         self.declare(file, full, Named::Enum(idx))
     }
 
     /// What the full type name `written` (`.pkg.Outer.Inner`) stands for.
-    fn resolve(&self, file: FileAt<'d>, written: &str) -> Result<Named<'d>, ProtoDiagnostic> {
+    fn resolve(&self, file: usize, written: &str) -> Result<Named<'d>, ProtoDiagnostic> {
         let Some(full) = written.strip_prefix('.') else {
             return Err(self.refuse(
                 file,
@@ -637,7 +629,7 @@ impl<'d> Reader<'d> {
     /// The message a field of message type names, by its `type_name`.
     fn message_type(
         &self,
-        file: FileAt<'d>,
+        file: usize,
         field: &str,
         desc: &[DecodedField],
     ) -> Result<Named<'d>, ProtoDiagnostic> {
@@ -651,7 +643,7 @@ impl<'d> Reader<'d> {
     /// a map is the caller's, which knows the label.
     fn kind(
         &self,
-        file: FileAt<'d>,
+        file: usize,
         field: &str,
         ty: i64,
         desc: &[DecodedField],
@@ -701,7 +693,7 @@ impl<'d> Reader<'d> {
     /// The map a repeated field of the entry message `entry` is.
     fn map(
         &self,
-        file: FileAt<'d>,
+        file: usize,
         field: &str,
         entry: &[DecodedField],
     ) -> Result<FieldKind, ProtoDiagnostic> {
@@ -747,7 +739,7 @@ impl<'d> Reader<'d> {
 
     fn link_message(&self, m: &MessageIn<'d>) -> Result<Msg, ProtoDiagnostic> {
         let file = m.file;
-        let syntax = file.syntax;
+        let syntax = self.syntax_of(file);
         let declared: Vec<&str> = messages(m.desc, 8)
             .map(|o| text(o, 1).unwrap_or(""))
             .collect();
@@ -863,7 +855,7 @@ impl<'d> Reader<'d> {
         let options = options_of(message(m.desc, 7), &[(3, "deprecated")], "nanopb_msgopt");
         Ok(Msg::new(
             m.full_name.clone(),
-            file.index,
+            file,
             m.parent,
             syntax,
             linked,
