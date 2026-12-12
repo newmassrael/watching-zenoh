@@ -348,6 +348,36 @@ fn a_step_report_tells_the_next_due_the_links_up_and_the_writes_refused() {
     );
 }
 
+/// A step's report reads its due and its links up under one hold of the session: at rest, the read
+/// takes the session's lock once (twice where a group's input is asked first, under a hold of its
+/// own), and counts the links up the session counts; once the session is closed it reads no links.
+/// The CONTROL is the count of the links up read on its own. Turned red by a report that takes
+/// the lock again for its links (`Session::report_read`), or that reads links past a close
+/// (`Session::next_due_ms_with`).
+#[test]
+fn a_step_report_reads_its_due_and_its_links_under_one_hold() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::Held);
+    let engine = sim.open(sim.config());
+    sim.steps_until(&engine, 0, "the link to come up", || engine.faces_up() == 1);
+    sim.rest(&engine);
+    assert_eq!(engine.links_up(), 1, "CONTROL: one link up");
+    let takes = || engine.takes.core.load(Ordering::SeqCst);
+    let before = takes();
+    let (due_ms, links) = engine.report_read();
+    let holds = takes() - before;
+    assert_eq!(links, Some(1), "the report counts the link up");
+    assert!(due_ms > 0, "a session at rest is due later: {due_ms}");
+    assert_eq!(
+        holds,
+        1 + usize::from(cfg!(feature = "group")),
+        "the report holds the session once"
+    );
+    SessionDrive::close(&*engine);
+    let (_, links) = engine.report_read();
+    assert_eq!(links, None, "a closed session reads no links");
+}
+
 /// A step is refused while the read task runs, and steps again once it is stopped; a step of a
 /// closed session is refused as closed. The CONTROL is the step before the task starts.
 #[cfg(feature = "threads")]

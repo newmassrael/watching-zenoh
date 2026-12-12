@@ -16278,11 +16278,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// keep-alive, lease and dial again when the task would.
     pub fn step_reported(&self, most_ms: u32) -> Result<StepReport, StepRefused> {
         Session::step_once(self, most_ms)?;
+        let (next_due_ms, faces_up) = self.report_read();
         Ok(StepReport {
-            next_due_ms: self.next_due_ms(),
-            faces_up: self.links_up(),
+            next_due_ms,
+            faces_up: faces_up.unwrap_or(0),
             writes_not_sent: self.take_writes_not_sent(),
         })
+    }
+
+    /// What a step's report reads of the session after the step: when it is next due, and how
+    /// many links are up, `None` once it is closed, under one hold.
+    pub(crate) fn report_read(&self) -> (u32, Option<usize>) {
+        self.next_due_ms_with(|core| Self::links_up_in(core))
     }
 
     /// Whether the program's close has begun ([`SessionDrive::close`]): what it refuses from
@@ -16378,20 +16385,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// each group it joined, which is a transport of the session as a face's link is
     /// (`TransportState::holds_transport`). What a step's report counts as its links up.
     pub fn links_up(&self) -> usize {
-        self.live().map_or(0, |core| {
-            let faces = Self::faces_up_in(&core.0.faces);
-            #[cfg(feature = "group")]
-            let groups = core
-                .0
-                .engine
-                .groups
-                .joins()
-                .filter(|group| group.joined())
-                .count();
-            #[cfg(not(feature = "group"))]
-            let groups = 0;
-            faces.saturating_add(groups)
-        })
+        self.live().map_or(0, |core| Self::links_up_in(&core.0))
+    }
+
+    /// [`Self::links_up`] of the session `core` holds.
+    fn links_up_in(core: &EngineState<L, C, Abi>) -> usize {
+        let faces = Self::faces_up_in(&core.faces);
+        #[cfg(feature = "group")]
+        let groups = core
+            .engine
+            .groups
+            .joins()
+            .filter(|group| group.joined())
+            .count();
+        #[cfg(not(feature = "group"))]
+        let groups = 0;
+        faces.saturating_add(groups)
     }
 
     /// How many of the session's links owe their stack the rest of a frame it took only in part,
