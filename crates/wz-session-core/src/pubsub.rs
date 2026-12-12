@@ -4431,6 +4431,34 @@ impl<P: Storage> SubscriberPeer<P> {
             .map(|(id, _)| id)
     }
 
+    /// Every alias the peer declared, by its key in the alias table
+    /// ([`crate::wire_id::sender_peer_key`]), with the whole key it names, in no stated order.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn alias_entries<'a>(
+        &'a self,
+        keys: &'a P::Keys,
+    ) -> impl Iterator<Item = (u64, &'a str)> + 'a {
+        self.naming
+            .aliases_ref(keys)
+            .into_entries()
+            .map(|(id, text)| (id, &**text))
+    }
+
+    /// Forget the aliases the peer declared, and nothing else of the side: what names our side,
+    /// the peer's interests and its class stay.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn forget_aliases(&mut self, keys: &P::Keys) {
+        self.naming.aliases_mut(keys).reset();
+    }
+
     /// [`Self::absorb_declare`] for a `Declare` the in-place receive path lends
     /// ([`IterationEvent::InPlace`]): the same two arms by the same rules, over the
     /// declaration as it is decoded where its frame lies. The keyexpr a `DeclKexpr`

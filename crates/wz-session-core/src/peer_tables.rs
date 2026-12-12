@@ -1031,6 +1031,68 @@ impl<P: Storage> PeerTables<P> {
     }
 }
 
+/// The peer's declarations handed over to another reader of its link.
+#[cfg(all(feature = "alloc", feature = "codec-declare"))]
+impl<P: Storage> PeerTables<P> {
+    /// The peer's declarations as the `Declare`s that say each of them again, under `form`, and
+    /// the tables keep none of them: its keyexpr aliases first, so a later message of the peer's
+    /// that names one is read by whoever reads these; each entity it declared, named by its whole
+    /// key; and the end of its initial declarations where it sent one. What a reader that takes
+    /// the face's link over from the session is handed, so that each declaration has one holder:
+    /// the session's router, made over a face whose peer declared to the session first. The end
+    /// of the initial declarations is a fact of the link, which the session's facts of the link
+    /// still read, and stays; so do the session's own side (its id space, its zid), the peer's
+    /// interests and the queries it is owed.
+    pub fn hand_declarations_over(
+        &mut self,
+        form: crate::policy::DeclareQosExt,
+    ) -> alloc::vec::Vec<crate::transport_profile::owned::DeclareOwned> {
+        use crate::declare_form::{GroupDeclaration, GroupKey};
+        const KINDS: [DeclKind; 3] = [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token];
+        let keys = &self.keys;
+        let mut said = alloc::vec::Vec::new();
+        for (key, text) in self.subscribers.alias_entries(keys) {
+            let id = crate::wire_id::declared_expr_id(key);
+            // A text too long for a declaration was never kept: nothing fails here that the
+            // peer's own declaration did not pass.
+            if let Ok(declare) = crate::declare_build::build_declare_kexpr(form, id, text) {
+                said.push(declare);
+            }
+        }
+        for kind in KINDS {
+            for (id, text, complete) in self.remote.iter_declared_info(keys, kind) {
+                let what = match kind {
+                    DeclKind::Subscriber => GroupDeclaration::Subscriber,
+                    DeclKind::Queryable => GroupDeclaration::Queryable { complete },
+                    DeclKind::Token => GroupDeclaration::Token,
+                };
+                let key = GroupKey {
+                    mapping_id: 0,
+                    suffix: Some(text),
+                };
+                // A build with no plane of the kind keeps no row of it to say.
+                if let Ok(declare) =
+                    crate::declare_build::build_group_announcement(form, what, id, key)
+                {
+                    said.push(declare);
+                }
+            }
+        }
+        #[cfg(feature = "declare-final")]
+        if self.remote.initial_declarations_final() {
+            said.push(crate::declare_build::build_declare_final_reply(
+                form,
+                crate::extbound::INITIAL_INTEREST_ID,
+            ));
+        }
+        self.subscribers.forget_aliases(keys);
+        for kind in KINDS {
+            self.remote.forget(keys, kind);
+        }
+        said
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1285,6 +1347,198 @@ mod tests {
         assert_eq!(tables.remote_subscribers().declared_count(), 0);
         assert_eq!(tables.remote_queryables().declared_count(), 0);
         assert_eq!(tables.tokens().count(), 0);
+    }
+    /// What a set of the peer's tables holds, in a stated order: its aliases, its subscribers, its
+    /// queryables with their completeness, its tokens, and whether it ended its initial
+    /// declarations.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "liveliness-token"
+    ))]
+    #[allow(clippy::type_complexity)]
+    fn held_by(
+        tables: &PeerTables,
+    ) -> (
+        std::vec::Vec<(u64, std::string::String)>,
+        std::vec::Vec<(u64, std::string::String)>,
+        std::vec::Vec<(u64, std::string::String, bool)>,
+        std::vec::Vec<(u64, std::string::String)>,
+        bool,
+    ) {
+        use std::string::ToString;
+        let mut aliases: std::vec::Vec<_> = tables
+            .subscribers
+            .alias_entries(&tables.keys)
+            .map(|(id, key)| (id, key.to_string()))
+            .collect();
+        let mut subscribers: std::vec::Vec<_> = tables
+            .remote_subscribers()
+            .iter_declared()
+            .map(|(id, key)| (id, key.to_string()))
+            .collect();
+        let mut queryables: std::vec::Vec<_> = tables
+            .remote_queryables()
+            .iter_declared_info()
+            .map(|(id, key, complete)| (id, key.to_string(), complete))
+            .collect();
+        let mut tokens: std::vec::Vec<_> = tables
+            .tokens()
+            .iter()
+            .map(|(id, key)| (id, key.to_string()))
+            .collect();
+        aliases.sort();
+        subscribers.sort();
+        queryables.sort();
+        tokens.sort();
+        (
+            aliases,
+            subscribers,
+            queryables,
+            tokens,
+            tables.remote_subscribers().initial_declarations_final(),
+        )
+    }
+
+    /// `tables` read `messages` of their peer, each by the table of its kind.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "liveliness-token"
+    ))]
+    fn hear(tables: &mut PeerTables, messages: &[crate::network_message::NetworkMessage]) {
+        use crate::network_message::NetworkMessage;
+        use crate::transport_profile::owned::DeclareOwnedVariant;
+
+        let none: hashbrown::HashMap<u64, std::string::String> = hashbrown::HashMap::new();
+        let mut queryables = crate::declare::queryable::RemoteQueryableTable::<
+            crate::decl_sink::BoxedDeclSink,
+            crate::decl_sink::BoxedUndeclSink,
+        >::default();
+        for message in messages {
+            let NetworkMessage::Declare(declare) = message else {
+                continue;
+            };
+            match &declare.body {
+                DeclareOwnedVariant::CodecZenohDeclKexpr(_) => {
+                    tables.subscribers.absorb_declare(
+                        &tables.keys,
+                        &declare.body,
+                        None::<crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+                    );
+                }
+                DeclareOwnedVariant::CodecZenohDeclQueryable(_) => {
+                    queryables.dispatch_declare(
+                        tables.remote_queryables_mut(),
+                        &declare.body,
+                        &none,
+                    );
+                }
+                DeclareOwnedVariant::CodecZenohDeclToken(_) => {
+                    let mut news = crate::declare::liveliness_subscriber::TokenNews::default();
+                    tables
+                        .tokens_mut()
+                        .take_token(&declare.body, &none, false, &mut news);
+                }
+                _ => {}
+            }
+        }
+        crate::declare::subscriber::RemoteSubscriberTable::<
+            crate::decl_sink::BoxedDeclSink,
+            crate::decl_sink::BoxedUndeclSink,
+        >::default()
+        .dispatch_messages(tables.remote_subscribers_mut(), messages, &none);
+    }
+
+    /// A peer's declarations handed over are said again whole and the tables keep none of them:
+    /// read by another set of tables, the messages hold what the first set held (an alias, each
+    /// entity by its id and key, a queryable's completeness, the end of the initial
+    /// declarations), and the first keeps only that end, a fact of the link. Tables of a peer that
+    /// declared nothing hand over nothing.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "liveliness-token"
+    ))]
+    #[test]
+    fn a_peers_declarations_handed_over_are_said_again_and_kept_no_more() {
+        use crate::declare_form::{GroupDeclaration, GroupKey};
+        use crate::network_message::NetworkMessage;
+        use crate::policy::DeclareQosExt;
+        use std::string::ToString;
+        use wz_session_core_test_support as fx;
+
+        let mut silent: PeerTables = PeerTables::default();
+        assert!(
+            silent
+                .hand_declarations_over(DeclareQosExt::Stamped)
+                .is_empty(),
+            "a peer that declared nothing hands over nothing"
+        );
+
+        let queryable = crate::declare_build::build_group_announcement(
+            DeclareQosExt::Stamped,
+            GroupDeclaration::Queryable { complete: true },
+            2,
+            GroupKey {
+                mapping_id: 0,
+                suffix: Some("lab/q"),
+            },
+        )
+        .expect("a queryable of this build");
+        let declared: std::vec::Vec<NetworkMessage> = [
+            fx::declare_envelope_decl_kexpr(fx::decl_kexpr(7, "lab/alias")),
+            fx::declare_envelope_decl_subscriber(fx::decl_subscriber(1, 0, Some("lab/sub"))),
+            queryable,
+            fx::declare_envelope_decl_token(fx::decl_token(3, 0, Some("lab/tok"))),
+            fx::declare_envelope_decl_final_with_interest(crate::extbound::INITIAL_INTEREST_ID),
+        ]
+        .into_iter()
+        .map(|declare| NetworkMessage::Declare(std::boxed::Box::new(declare)))
+        .collect();
+        let mut first: PeerTables = PeerTables::default();
+        hear(&mut first, &declared);
+        let before = held_by(&first);
+        assert_eq!(
+            before,
+            (
+                std::vec![(7, "lab/alias".to_string())],
+                std::vec![(1, "lab/sub".to_string())],
+                std::vec![(2, "lab/q".to_string(), true)],
+                std::vec![(3, "lab/tok".to_string())],
+                true,
+            ),
+            "CONTROL: the first tables hold what the peer declared"
+        );
+
+        let said: std::vec::Vec<NetworkMessage> = first
+            .hand_declarations_over(DeclareQosExt::Stamped)
+            .into_iter()
+            .map(|declare| NetworkMessage::Declare(std::boxed::Box::new(declare)))
+            .collect();
+        assert_eq!(
+            held_by(&first),
+            (std::vec![], std::vec![], std::vec![], std::vec![], true),
+            "the tables keep no declaration they handed over, and the end of the link's first ones"
+        );
+        let mut second: PeerTables = PeerTables::default();
+        hear(&mut second, &said);
+        assert_eq!(
+            held_by(&second),
+            before,
+            "what was handed over says every declaration again"
+        );
+        assert_eq!(
+            first.hand_declarations_over(DeclareQosExt::Stamped).len(),
+            1,
+            "handed over again, the tables say only the end of the initial declarations"
+        );
     }
 }
 

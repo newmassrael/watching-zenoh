@@ -17557,6 +17557,18 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::router_inbo
     /// still finds it, so the tables without it are published first and this then waits until
     /// every such version is let go (the grace period of the tables' cell), with the writers' lock
     /// already released so that a reader that writes is not kept from finishing.
+    /// Routed as one frame of the face's link that carries them, each applied to the tables as
+    /// the ones before it left them, as the declarations the face reads are.
+    fn adopt_declarations(&self, id: FaceId, declared: &[NetworkMessage]) {
+        if declared.is_empty() {
+            return;
+        }
+        let mut run = FrameRun::begin(self, id, true, 0, Priority::DEFAULT);
+        for message in declared {
+            run.route(message);
+        }
+    }
+
     fn deregister(&self, id: FaceId) {
         {
             let mut on = self.on_tables_mut();
@@ -18685,6 +18697,47 @@ mod tests {
             )
             .expect("build declare"),
         ))
+    }
+
+    /// Declarations the engine hands the router for a face are the face's, as if read on its
+    /// link: the alias among them names the subscriber's key, and a Push on that key reaches the
+    /// face. A face handed none is sent nothing.
+    #[test]
+    fn declarations_adopted_for_a_face_route_to_it_as_its_own() {
+        let form = wz_session_core::policy::DeclareQosExt::Stamped;
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (publisher, _sp) = face(zid(0xAA), WIRE_CLIENT);
+        let (adopted, sink_adopted) = face(zid(0xBB), WIRE_CLIENT);
+        let (bare, sink_bare) = face(zid(0xCC), WIRE_CLIENT);
+        fwd.register(FaceId(0), &publisher);
+        fwd.register(FaceId(1), &adopted);
+        fwd.register(FaceId(2), &bare);
+        let declared = [
+            NetworkMessage::Declare(Box::new(
+                wz_session_core::declare_build::build_declare_kexpr(form, 5, "demo")
+                    .expect("kexpr"),
+            )),
+            NetworkMessage::Declare(Box::new(
+                build_declare_subscriber(form, 3, 5, Some("/data")).expect("aliased subscriber"),
+            )),
+        ];
+        crate::router_inbound::RouterInbound::adopt_declarations(&fwd, FaceId(1), &declared);
+        crate::router_inbound::RouterInbound::adopt_declarations(&fwd, FaceId(2), &[]);
+        sink_adopted.reset();
+        sink_bare.reset();
+        let push = wz_session_core::push_build::build_push_literal("demo/data", b"payload")
+            .expect("build push");
+        forward_one(&fwd, FaceId(0), NetworkMessage::Push(Box::new(push)));
+        assert_eq!(
+            sink_adopted.frame_count(),
+            1,
+            "the face whose declarations were adopted is routed the Push"
+        );
+        assert_eq!(
+            sink_bare.frame_count(),
+            0,
+            "CONTROL: a face handed no declaration is not"
+        );
     }
 
     /// R2388 (open-debt item 671) — a face that comes up LATE is told what this

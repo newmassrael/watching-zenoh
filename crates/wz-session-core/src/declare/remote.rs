@@ -586,7 +586,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
 
     /// Whether the peer has ended its initial declarations ([`Self::initial_final`]).
     #[cfg(feature = "storage-profile")]
-    pub(super) fn initial_declarations_final(&self) -> bool {
+    pub(crate) fn initial_declarations_final(&self) -> bool {
         self.initial_final
     }
 

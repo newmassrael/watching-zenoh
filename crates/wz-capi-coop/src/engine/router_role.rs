@@ -1902,9 +1902,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.advertise_ports(router);
             #[cfg(wz_router_resource_snapshot)]
             face.forget_reading();
+            let declared = self.hand_declarations_over(face);
             RouterInbound::register(router, id, &CoopFace::of(face));
+            RouterInbound::adopt_declarations(router, id, &declared);
             routed.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// What `face`'s peer declared to the session before the router held its link, taken out of
+    /// the session's record of the face for the router to hold from here
+    /// (`RouterInbound::adopt_declarations`): the router reads the link from now on, so it is
+    /// the one that hears the peer retract them, and the peer, which declared them once, does not
+    /// declare them again. None once the session is closed.
+    fn hand_declarations_over(&self, face: &direct::DirectFace<L, C, Abi>) -> Vec<NetworkMessage> {
+        let Some(mut held) = self.live() else {
+            return Vec::new();
+        };
+        let Some(place) = held.0.faces.place_mut(face.row()) else {
+            return Vec::new();
+        };
+        place
+            .row
+            .peer
+            .hand_declarations_over(wz_session_core::policy::DeclareQosExt::Stamped)
+            .into_iter()
+            .map(|declare| NetworkMessage::Declare(Box::new(declare)))
+            .collect()
     }
 
     /// Have the router's link-state name this node where its ports are reached from another host,
