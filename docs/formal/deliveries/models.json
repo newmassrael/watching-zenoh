@@ -18,11 +18,13 @@
       "runs": [
         {
           "config": "StandingDeliveries.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 29765
         },
         {
           "config": "StandingDeliveries_live.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 29765
         },
         {
           "config": "StandingDeliveries_live_without_fairness.cfg",
