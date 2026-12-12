@@ -366,7 +366,7 @@ impl<T: TxBuf + ?Sized> TxBuf for &mut T {
 
 /// The buffer every body encoder is written against, in a build that lends outbound slots
 /// (`transport-tx-lend`) or has no heap: a mutable borrow of one of the buffers the build writes
-/// a frame into, so one encoder serves a heap vector and a link's slot alike.
+/// a frame into, so one encoder serves a heap vector ([`over_vec`]) and a link's slot alike.
 ///
 /// The set is closed: a buffer is handed over by its `From`, and a buffer of a type it does not
 /// name is a compile error where it is handed over. Each write is one match over the set, so the
@@ -400,8 +400,6 @@ enum To<'a> {
         len: &'a mut usize,
     },
     Count(&'a mut CountTxBuf),
-    #[cfg(feature = "alloc")]
-    Vec(&'a mut alloc::vec::Vec<u8>),
     #[cfg(all(
         feature = "tx-kept-chain",
         feature = "transport-fragmentation",
@@ -423,8 +421,6 @@ impl To<'_> {
         match self {
             Self::Slice { storage, len } => To::Slice { storage, len },
             Self::Count(count) => To::Count(count),
-            #[cfg(feature = "alloc")]
-            Self::Vec(vector) => To::Vec(vector),
             #[cfg(all(
                 feature = "tx-kept-chain",
                 feature = "transport-fragmentation",
@@ -449,8 +445,6 @@ impl TxBuf for To<'_> {
         match self {
             Self::Slice { len, .. } => **len,
             Self::Count(count) => count.len(),
-            #[cfg(feature = "alloc")]
-            Self::Vec(vector) => vector.len(),
             #[cfg(all(
                 feature = "tx-kept-chain",
                 feature = "transport-fragmentation",
@@ -470,8 +464,6 @@ impl TxBuf for To<'_> {
         match self {
             Self::Slice { storage, len } => slice_written(storage, **len),
             Self::Count(count) => count.as_slice(),
-            #[cfg(feature = "alloc")]
-            Self::Vec(vector) => vector.as_slice(),
             #[cfg(all(
                 feature = "tx-kept-chain",
                 feature = "transport-fragmentation",
@@ -491,8 +483,6 @@ impl TxBuf for To<'_> {
         match self {
             Self::Slice { len, .. } => slice_truncate(len, to),
             Self::Count(count) => count.truncate(to),
-            #[cfg(feature = "alloc")]
-            Self::Vec(vector) => vector.truncate(to),
             #[cfg(all(
                 feature = "tx-kept-chain",
                 feature = "transport-fragmentation",
@@ -513,8 +503,6 @@ impl TxBuf for To<'_> {
         match self {
             Self::Slice { storage, len } => slice_append(storage, len, bytes),
             Self::Count(count) => count.append(bytes),
-            #[cfg(feature = "alloc")]
-            Self::Vec(vector) => TxBuf::append(&mut **vector, bytes),
             #[cfg(all(
                 feature = "tx-kept-chain",
                 feature = "transport-fragmentation",
@@ -534,8 +522,6 @@ impl TxBuf for To<'_> {
         match self {
             Self::Slice { storage, len } => slice_append(storage, len, &[byte]),
             Self::Count(count) => count.append_byte(byte),
-            #[cfg(feature = "alloc")]
-            Self::Vec(vector) => TxBuf::append_byte(&mut **vector, byte),
             #[cfg(all(
                 feature = "tx-kept-chain",
                 feature = "transport-fragmentation",
@@ -555,8 +541,6 @@ impl TxBuf for To<'_> {
         match self {
             Self::Slice { storage, len } => slice_reserve(storage, len, n),
             Self::Count(count) => count.reserve(n),
-            #[cfg(feature = "alloc")]
-            Self::Vec(vector) => TxBuf::reserve(&mut **vector, n),
             #[cfg(all(
                 feature = "tx-kept-chain",
                 feature = "transport-fragmentation",
@@ -576,8 +560,6 @@ impl TxBuf for To<'_> {
         match self {
             Self::Slice { storage, len } => slice_reserve_rest(storage, len),
             Self::Count(count) => count.reserve_rest(),
-            #[cfg(feature = "alloc")]
-            Self::Vec(vector) => TxBuf::reserve_rest(&mut **vector),
             #[cfg(all(
                 feature = "tx-kept-chain",
                 feature = "transport-fragmentation",
@@ -755,13 +737,6 @@ impl<'a> From<&'a mut CountTxBuf> for EncodeBuf<'a> {
     }
 }
 
-#[cfg(all(feature = "transport-tx-lend", feature = "alloc"))]
-impl<'a> From<&'a mut alloc::vec::Vec<u8>> for EncodeBuf<'a> {
-    fn from(vector: &'a mut alloc::vec::Vec<u8>) -> Self {
-        Self::of(To::Vec(vector))
-    }
-}
-
 #[cfg(all(
     feature = "tx-kept-chain",
     feature = "transport-fragmentation",
@@ -783,15 +758,35 @@ impl<'a> From<&'a mut (dyn TxBuf<Error = CodecError> + 'a)> for EncodeBuf<'a> {
     }
 }
 
-/// Run `write` over `vector` as the buffer the build's encoders are written against.
+/// Run `write` over `vector` as the buffer the build's encoders are written against, what it
+/// writes appended to what the vector holds.
+///
+/// In a build that lends a slot the handle names no vector, so that no write carries a growth
+/// path an image without a heap write would still link: `write` runs twice, first over a count
+/// of what it writes, then over the vector grown by that count once, as a slice. The two passes
+/// write the same bytes, since a buffer that hands out no window has the writer append what it
+/// would have stored there ([`TxBuf::reserve`], [`TxBuf::reserve_rest`]); what the second
+/// answers is the answer.
 #[cfg(feature = "alloc")]
 pub fn over_vec<R>(
     vector: &mut alloc::vec::Vec<u8>,
-    write: impl FnOnce(&mut EncodeBuf<'_>) -> R,
+    mut write: impl FnMut(&mut EncodeBuf<'_>) -> R,
 ) -> R {
     #[cfg(feature = "transport-tx-lend")]
     {
-        write(&mut EncodeBuf::from(vector))
+        let at = vector.len();
+        let mut count = CountTxBuf { len: at };
+        // The count's answer is the fill's: the same writes, refused at the same place.
+        let _ = write(&mut EncodeBuf::from(&mut count));
+        vector.resize(count.len.max(at), 0);
+        let mut tail = SliceTxBuf {
+            storage: vector.as_mut_slice(),
+            len: at,
+        };
+        let written = write(&mut EncodeBuf::from(&mut tail));
+        let end = tail.len;
+        vector.truncate(end);
+        written
     }
     #[cfg(not(feature = "transport-tx-lend"))]
     {
@@ -1622,6 +1617,48 @@ mod tests {
         });
         assert_eq!(len, 3);
         assert_eq!(vector, [1, 2, 3]);
+    }
+
+    /// A writer that takes the rest of a buffer where it hands the rest out, and appends where it
+    /// does not, leaves a vector reached through `over_vec` holding exactly what it wrote after
+    /// what the vector held, its answer the one of the write that reached the vector; one that
+    /// fails leaves what it wrote before failing. Turned red by `over_vec` that keeps room the
+    /// write gave back, answers the count's pass, or grows the vector by other than the count.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn handle_over_a_vector_keeps_exactly_what_was_written() {
+        fn write_two(buf: &mut EncodeBuf<'_>) -> Result<&'static str, CodecError> {
+            let at = TxBuf::len(buf);
+            if let Some(rest) = TxBuf::reserve_rest(buf) {
+                rest.get_mut(..2)
+                    .ok_or(CodecError::BufferOverflow)?
+                    .copy_from_slice(&[7, 8]);
+                TxBuf::truncate(buf, at + 2);
+                return Ok("filled");
+            }
+            TxBuf::append(buf, &[7, 8])?;
+            Ok("appended")
+        }
+        let mut vector = alloc::vec![1u8];
+        let answer = over_vec(&mut vector, write_two);
+        assert_eq!(vector, [1, 7, 8]);
+        assert_eq!(
+            answer,
+            Ok(if cfg!(feature = "transport-tx-lend") {
+                "filled"
+            } else {
+                "appended"
+            }),
+            "the answer of the write that reached the vector"
+        );
+
+        let mut vector = alloc::vec![1u8];
+        let refused = over_vec(&mut vector, |buf| {
+            TxBuf::append(buf, &[2])?;
+            Err::<(), _>(CodecError::CapacityExceeded)
+        });
+        assert_eq!(refused, Err(CodecError::CapacityExceeded));
+        assert_eq!(vector, [1, 2], "what was written before the refusal");
     }
 
     /// A window passes on only its range of what is written through it, reports the message

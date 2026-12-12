@@ -1380,24 +1380,22 @@ mod tests {
     #[cfg(all(feature = "alloc", feature = "codec-open-body"))]
     use wz_codecs::wire_const;
 
-    /// The widest message of each kind, written by this node's encoders with every extension
-    /// zenoh 1.10.2 states on it at its widest, the widest zid, region name and cookie, is as
-    /// long as the bound counts it (`crate::handshake_bound`), so a link whose buffers hold the
-    /// bound carries any handshake of that release. Turned red by a bound that counts a field at
-    /// another width than the codec writes it, or a header or a length the bound leaves out.
+    /// The inputs of the widest message of each kind, with every extension zenoh 1.10.2 states on
+    /// it at its widest, the widest zid, region name and cookie: the parameters, the cookie, and
+    /// the chains of the InitSyn, the InitAck, the OpenSyn and the OpenAck, the shared-memory and
+    /// multilink bodies at the widest each message carries.
     #[cfg(all(
         feature = "alloc",
         feature = "codec-open-body",
         not(feature = "session-fixed-storage")
     ))]
-    #[test]
-    fn the_widest_handshake_messages_are_as_long_as_their_bound() {
+    fn widest_handshakes() -> (
+        crate::session_init_params::SessionInitParams,
+        alloc::vec::Vec<u8>,
+        [alloc::vec::Vec<crate::transport_profile::ExtEntryOwned>; 4],
+    ) {
         use crate::ext_header::establishment_ext_id as id;
         use crate::ext_header::{EXT_ENC_Z64, EXT_ENC_ZBUF};
-        use crate::handshake_bound::{
-            HANDSHAKE_MESSAGE_MAX_BYTES, INIT_ACK_MAX_BYTES, INIT_SYN_MAX_BYTES,
-            OPEN_ACK_MAX_BYTES, OPEN_SYN_MAX_BYTES,
-        };
         use crate::transport_profile::{ExtEntryOwned, ExtEntryOwnedVariant, ExtZbufOwned};
         let unit = |header: u8| ExtEntryOwned {
             header,
@@ -1447,19 +1445,41 @@ mod tests {
                 z64(crate::extbound::REMOTE_BOUND_EXT_HEADER),
             ]
         };
-        // The shared-memory and multilink bodies at the widest each message carries.
-        let init_syn = super::encode_init(&params, false, &init(5, 69), None).expect("encodes");
-        let init_ack =
-            super::encode_init(&params, true, &init(14, 134), Some(&cookie)).expect("encodes");
-        let open_syn = super::encode_open(
-            &params,
-            false,
-            Some(&cookie),
-            &open(34, zbuf(id::MULTILINK, 65)),
+        (
+            params,
+            cookie,
+            [
+                init(5, 69),
+                init(14, 134),
+                open(34, zbuf(id::MULTILINK, 65)),
+                open(25, unit(id::MULTILINK)),
+            ],
         )
-        .expect("encodes");
-        let open_ack = super::encode_open(&params, true, None, &open(25, unit(id::MULTILINK)))
-            .expect("encodes");
+    }
+
+    /// The widest message of each kind, written by this node's encoders from the inputs
+    /// `widest_handshakes` gives, is as long as the bound counts it (`crate::handshake_bound`),
+    /// so a link whose buffers hold the bound carries any handshake of that release. Turned red by
+    /// a bound that counts a field at another width than the codec writes it, or a header or a
+    /// length the bound leaves out.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-open-body",
+        not(feature = "session-fixed-storage")
+    ))]
+    #[test]
+    fn the_widest_handshake_messages_are_as_long_as_their_bound() {
+        use crate::handshake_bound::{
+            HANDSHAKE_MESSAGE_MAX_BYTES, INIT_ACK_MAX_BYTES, INIT_SYN_MAX_BYTES,
+            OPEN_ACK_MAX_BYTES, OPEN_SYN_MAX_BYTES,
+        };
+        let (params, cookie, [init_syn, init_ack, open_syn, open_ack]) = widest_handshakes();
+        let init_syn = super::encode_init(&params, false, &init_syn, None).expect("encodes");
+        let init_ack =
+            super::encode_init(&params, true, &init_ack, Some(&cookie)).expect("encodes");
+        let open_syn =
+            super::encode_open(&params, false, Some(&cookie), &open_syn).expect("encodes");
+        let open_ack = super::encode_open(&params, true, None, &open_ack).expect("encodes");
         assert_eq!(init_syn.len(), INIT_SYN_MAX_BYTES, "InitSyn");
         assert_eq!(init_ack.len(), INIT_ACK_MAX_BYTES, "InitAck");
         assert_eq!(open_syn.len(), OPEN_SYN_MAX_BYTES, "OpenSyn");
@@ -1477,6 +1497,104 @@ mod tests {
             .expect("four messages"),
             "the bound is the widest of the four"
         );
+    }
+
+    /// Each widest handshake message is counted as long as one pass writes it into room enough
+    /// for it, and the vector the message encoders give, counted and then filled
+    /// (`crate::tx_buf::over_vec`), holds that pass's bytes. Turned red by a field the count
+    /// measures at another width than the write stores it, or a fill that keeps a byte the write
+    /// gave back.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-open-body",
+        feature = "transport-tx-lend",
+        not(feature = "session-fixed-storage")
+    ))]
+    #[test]
+    fn the_widest_handshake_messages_are_counted_as_long_as_they_are_written() {
+        use crate::handshake_bound::HANDSHAKE_MESSAGE_MAX_BYTES;
+        use crate::tx_buf::{CountTxBuf, EncodeBuf, SliceTxBuf, TxBuf};
+        use sce_forge_runtime::codec::CodecError;
+        type Write<'w> = &'w dyn Fn(&mut EncodeBuf<'_>) -> Result<(), CodecError>;
+        let (params, cookie, [init_syn, init_ack, open_syn, open_ack]) = widest_handshakes();
+        let caps = super::InitCaps::of(&params);
+        let cookie = Some(cookie.as_slice());
+        let sn = params.initial_sn;
+        let writes: [(&str, Write<'_>, alloc::vec::Vec<u8>); 4] = [
+            (
+                "InitSyn",
+                &|buf: &mut EncodeBuf<'_>| {
+                    super::encode_init_into(
+                        buf,
+                        &params,
+                        caps,
+                        false,
+                        init_syn.as_slice().into(),
+                        None,
+                    )
+                },
+                super::encode_init(&params, false, &init_syn, None).expect("InitSyn"),
+            ),
+            (
+                "InitAck",
+                &|buf: &mut EncodeBuf<'_>| {
+                    super::encode_init_into(
+                        buf,
+                        &params,
+                        caps,
+                        true,
+                        init_ack.as_slice().into(),
+                        cookie,
+                    )
+                },
+                super::encode_init(&params, true, &init_ack, cookie).expect("InitAck"),
+            ),
+            (
+                "OpenSyn",
+                &|buf: &mut EncodeBuf<'_>| {
+                    super::encode_open_into(
+                        buf,
+                        &params,
+                        sn,
+                        false,
+                        cookie,
+                        open_syn.as_slice().into(),
+                    )
+                },
+                super::encode_open(&params, false, cookie, &open_syn).expect("OpenSyn"),
+            ),
+            (
+                "OpenAck",
+                &|buf: &mut EncodeBuf<'_>| {
+                    super::encode_open_into(
+                        buf,
+                        &params,
+                        sn,
+                        true,
+                        None,
+                        open_ack.as_slice().into(),
+                    )
+                },
+                super::encode_open(&params, true, None, &open_ack).expect("OpenAck"),
+            ),
+        ];
+        for (name, write, made) in writes {
+            let mut count = CountTxBuf::new();
+            write(&mut EncodeBuf::from(&mut count)).expect(name);
+            let mut room = alloc::vec![0u8; HANDSHAKE_MESSAGE_MAX_BYTES];
+            let mut slot = SliceTxBuf::new(&mut room);
+            write(&mut EncodeBuf::from(&mut slot)).expect(name);
+            assert_eq!(
+                count.len(),
+                slot.len(),
+                "{name}: counted as long as it is written"
+            );
+            assert_eq!(
+                made.as_slice(),
+                slot.as_slice(),
+                "{name}: the vector holds the pass's bytes"
+            );
+        }
     }
 
     /// The Open the lend-only send writes in two steps, the head and then the
