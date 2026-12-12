@@ -1834,9 +1834,8 @@ bool wz_capi_c_internal_time_base_check(
  * A TRANSPORT THE PROGRAM SUPPLIES, THE APPLICATION'S DRIVE AND ITS STEP.
  *
  * In builds with the `app-transport`, `config-drive` and `session-step`
- * features, each OFF by default (zenoh-c has no such functions), on the
- * cooperative engine (`os-host`) alone: a build of any of them with
- * `engine-tokio` is refused by name. The pico ABI's zext_transport_*,
+ * features, each OFF by default (zenoh-c has no such functions). The pico
+ * ABI's zext_transport_*,
  * zext_config_set_drive and zext_session_step are the same functions
  * under that ABI's names, with the same numbers.
  *
