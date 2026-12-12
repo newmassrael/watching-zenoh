@@ -351,6 +351,12 @@ where = "local"
 mem_mb = 12288
 where = "local"
 
+# Reads the workflows and the nights' table, and no tree: 32,944 KB at most (/usr/bin/time -v,
+# 2026-12-12), so the floor of a tool's budget.
+[tool."commit_verdict.py --check"]
+mem_mb = 512
+where = "local"
+
 [tool."commit_verdict.py --selftest"]
 mem_mb = 128
 where = "local"
@@ -629,6 +635,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."form_coverage_gate.py"]
+mem_mb = 4096
+where = "local"
+
+[tool."form_coverage_gate.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."formal_tools.py"]
 mem_mb = 512
 where = "local"
@@ -847,8 +861,10 @@ where = "local"
 mem_mb = 12288
 where = "local"
 
+# Reads the parts of the lanes its workflows' dynamic matrices take through lane_digest, and makes
+# no product: 934,144 KB at most (bx envelope, 2026-12-12), taken twice and rounded up to 512 MB.
 [tool."lane_verdicts.py --check"]
-mem_mb = 12288
+mem_mb = 2048
 where = "bx"
 
 [tool."lane_verdicts.py --selftest"]
@@ -1194,9 +1210,11 @@ where = "local"
 mem_mb = 12288
 where = "local"
 
+# Reads the red units' table, the lanes' declarations and the workflows, and no tree: 40,796 KB
+# at most (/usr/bin/time -v, 2026-12-12), so the floor of a tool's budget.
 [tool."red_lanes.py --check"]
-mem_mb = 12288
-where = "bx"
+mem_mb = 512
+where = "local"
 
 [tool."red_lanes.py --selftest"]
 mem_mb = 128
@@ -1629,6 +1647,14 @@ where = "local"
 
 [tool."validate_once.py --selftest"]
 mem_mb = 128
+where = "local"
+
+[tool."verdict_ledger.py"]
+mem_mb = 2048
+where = "local"
+
+[tool."verdict_ledger.py --selftest"]
+mem_mb = 256
 where = "local"
 
 [tool."verdict_leg_mutation.py"]

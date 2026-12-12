@@ -57,7 +57,8 @@
     begin_handshake - a dial made a link: begin its handshake.
     bring_up        - Up.onentry: the handshake completed; the link carries the session.
     end_handshake   - leaving Handshaking for a handshake that is over: end its task.
-    lose_link       - leaving Up for a link that ended: what its peer declared goes with it.
+    lose_link       - leaving Up for a link that ended or that a close ends: what its peer
+                      declared goes with it.
     arm_backoff     - Backoff.onentry: wait to dial every endpoint again.
     end_session     - the link is gone and none is dialled again: the session ends.
     let_go          - a close: let go of the dial under way or of the link.
@@ -195,7 +196,10 @@
     <transition event="link.gone" target="Closed">
       <sce:action name="lose_link" effect="duty"/>
     </transition>
+    <!-- A close ends an established link as a loss does, so the life that owns the link's end
+         names it: what the peer declared goes with the link, which is then let go of. -->
     <transition event="link.close" target="Closed">
+      <sce:action name="lose_link" effect="duty"/>
       <sce:action name="let_go" effect="duty"/>
     </transition>
   </state>

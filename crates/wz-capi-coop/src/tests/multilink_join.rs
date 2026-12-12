@@ -26,7 +26,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::WhatAmI;
 
 use super::multilink_offer::holding;
-use super::sim::{each_seed, HandedSession, Sim, SESSION_HOST};
+use super::sim::{each_seed, HandedSession, IpEngine, Sim, SESSION_HOST};
 use super::transport_mode::{dialler, hear, listener, Heard};
 use super::{client_config, config_zid};
 use crate::CoopConfig;
@@ -556,12 +556,12 @@ fn a_face_goes_with_the_last_of_its_links() {
 type ToldLinks = Arc<Mutex<Vec<(FaceEventKind, Vec<bool>)>>>;
 
 /// A watcher of `end`'s faces from now on, told what [`ToldLinks`] keeps.
-fn watch_links(end: &HandedSession, first: SocketAddr) -> ToldLinks {
+fn watch_links(end: &IpEngine, first: SocketAddr) -> ToldLinks {
     let told: ToldLinks = Arc::default();
     let into = told.clone();
     let port = format!(":{}", first.port());
     SessionApi::watch_faces(
-        &**end,
+        end,
         FaceEventSink::of_arc(Arc::new(move |kind: FaceEventKind, face: &FaceSnapshot| {
             let names = |text: &str| text.ends_with(&port);
             let links = face
@@ -791,6 +791,219 @@ fn a_face_ended_beside_a_joined_link_tells_the_link_went_before_the_face() {
                 if own_went { "own" } else { "joined" }
             );
         }
+    });
+}
+
+/// A face that leaves the view while a link joined it, its own link ended at the refusal
+/// (`declaration-refusal-excludes`), tells the joined link went before the face, with its own
+/// link, as upstream's transport tells each link it removes before it tells the transport closed
+/// (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `callback.del_link(link);`). The
+/// refusal is a blocking get's past its wait under the `tx-expiry-keeps-session` policy: the
+/// listener's links take nothing more (`Sim::withhold_room`), the leg finds no room within its
+/// wait, and the session, kept, answers it as its link's refusal, which takes the face out of the
+/// view (`GetSend::excludes`). The CONTROL is a get the face is asked before the room is
+/// withheld, and no face out of the view then. Turned red by the joined link's departure left to
+/// its own loss (`DirectIo::end_joined_links`), and by a refused leg that keeps its face.
+#[cfg(all(
+    feature = "query",
+    feature = "queryable",
+    feature = "declaration-refusal-excludes"
+))]
+#[test]
+fn a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first() {
+    use super::get::{ask, remote_get};
+    use wz_capi_port::QueryableSink;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::query_sink::QueryRef;
+    use wz_session_core::session_init_params::TxQueueConf;
+
+    /// How long the dialler's blocking get waits for its link's room, in microseconds.
+    const WAIT_US: u64 = 100_000;
+    /// The most gets made into the full links before one is refused: the stream takes the first
+    /// leg's frame or owes it, and a leg after it asks for room it does not find.
+    const GETS_AT_MOST: usize = 4;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let at_dialler = holding(2);
+        let tx_queue = TxQueueConf {
+            wait_before_close_us: WAIT_US,
+            no_progress_us: None,
+            expiry_keeps_session: true,
+            ..at_dialler.tx_queue
+        };
+        let peer = CoopConfig {
+            whatami: WhatAmI::Peer,
+            tx_queue,
+            ..at_dialler
+        };
+        let (listener, dialler, endpoint) = linked(&sim, holding(2), peer);
+        listener
+            .declare_entity_on_wire(
+                "lab/q/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    QueryableSink::shared(
+                        |_query: &QueryRef<'_>,
+                         _row: wz_capi_port::QueryRow,
+                         _queryable: wz_capi_port::QblId| {},
+                    ),
+                ),
+            )
+            .expect("the listener declares its queryable");
+        let first = newest_link(&sim, &endpoint);
+        sim.turns_to_rest();
+        let told = watch_links(&dialler, first);
+        dialler
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && dialler.joined_links() == 1
+        });
+        sim.turns_to_rest();
+        let blocking = remote_get().with_congestion_control(CongestionControl::Block);
+        let (asked, _control) = ask(&*dialler, "lab/q/a", &blocking, None);
+        assert_eq!(asked, Ok(1), "CONTROL: the face is asked");
+        assert_eq!(
+            dialler.excluded_faces(),
+            0,
+            "CONTROL: no face is out of the view"
+        );
+        sim.turns_to_rest();
+        sim.withhold_room(
+            endpoint
+                .trim_start_matches("tcp/")
+                .parse()
+                .expect("a stream endpoint"),
+        );
+        let mut gets = 0;
+        while dialler.excluded_faces() == 0 && gets < GETS_AT_MOST {
+            let _ = ask(&*dialler, "lab/q/b", &blocking, None);
+            gets += 1;
+        }
+        assert_eq!(
+            dialler.excluded_faces(),
+            1,
+            "a leg past its wait took the face out of the view"
+        );
+        sim.turns_until("the dialler to be told its face went", || {
+            told.lock()
+                .unwrap()
+                .iter()
+                .any(|(kind, _)| *kind == FaceEventKind::Down)
+        });
+        assert_eq!(
+            told.lock()
+                .unwrap()
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>(),
+            [
+                (FaceEventKind::LinkUp, vec![false]),
+                (FaceEventKind::LinkDown, vec![false]),
+                (FaceEventKind::Down, vec![true])
+            ],
+            "the joined link went, then the face with its own"
+        );
+    });
+}
+
+/// A face owned by a thread of the read team (`wz_owners`) whose joined link, owned by another
+/// thread of the team, reads its peer's Close of the session ends at its owner's next turn, which
+/// the read of the joined link wakes: the owner's set holds the face's own link alone, whose end is
+/// in flight (`Sim::hold_input_at`), so nothing of the face's own makes its wait end, as upstream
+/// deletes the whole transport on a Close of the session read on any of its links
+/// (`io/zenoh-transport/src/unicast/universal/rx.rs:76-77` @ `if session {`). The dialler's read
+/// is a driven team of two owners the world turns only where the wait of each would end, the clock
+/// standing still, so the order of the turns is the world's alone and nothing sleeps. CONTROL: the
+/// face went to an owner, each link to an owner of its own, and the dialler holds both links once
+/// the own connection went. Turned red by a loss of the joined link that does not wake the face's
+/// owner (`Session::wake_owner`), whose face then stands until its wait's bound, which the clock
+/// never reaches. An owner that holds both links reads the Close and turns the face in one pass.
+#[cfg(all(
+    wz_owners,
+    wz_face_joins,
+    feature = "driven-reader",
+    feature = "connectivity",
+    not(feature = "close-scope-link")
+))]
+#[test]
+fn an_owned_face_whose_joined_link_reads_the_session_close_ends_at_its_owners_next_turn() {
+    use std::sync::atomic::Ordering::SeqCst;
+    use wz_session_core::policy::ConcurrentReads;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listener(&sim, holding(2));
+        let config = CoopConfig {
+            whatami: WhatAmI::Peer,
+            endpoints: vec![endpoint.clone()],
+            zid: config_zid(0xc1),
+            ..holding(2)
+        };
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_concurrent_reads(ConcurrentReads::On)
+            .expect("a build carrying concurrent-reads admits it on");
+        let dialler = sim.hand_team(
+            sim.open_ip_keyed(CLIENT_HOST, config, policy, crate::OpenKeyIds::none())
+                .expect("the session opens"),
+            2,
+        );
+        sim.turns_until("each end to hold the other's face", || {
+            listener.faces_up() == 1 && dialler.faces_up() == 1
+        });
+        let first = newest_link(&sim, &endpoint);
+        sim.turns_to_rest();
+        let told = watch_links(&dialler, first);
+        dialler
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && dialler.joined_links() == 1
+        });
+        sim.turns_to_rest();
+        assert!(
+            dialler.takes.faces_owned.load(SeqCst) > dialler.takes.owned_given_back.load(SeqCst),
+            "CONTROL: the dialler's face went to an owner"
+        );
+        assert_eq!(
+            dialler.owners_made(),
+            2,
+            "CONTROL: each link of the face went to an owner of its own"
+        );
+        sim.hold_input_at(first);
+        sim.end_stream_at(first);
+        sim.turns_until("the listener to hold one link", || {
+            listener.carried_faces() == 1
+        });
+        sim.turns_to_rest();
+        assert_eq!(
+            (dialler.joined_links(), dialler.carried_faces()),
+            (1, 0),
+            "CONTROL: the dialler holds both links, the end in flight"
+        );
+        drop(listener);
+        sim.turns_until("the dialler to be told its face went", || {
+            told.lock()
+                .unwrap()
+                .iter()
+                .any(|(kind, _)| *kind == FaceEventKind::Down)
+        });
+        assert_eq!(
+            *told.lock().unwrap(),
+            [
+                (FaceEventKind::LinkUp, vec![false]),
+                (FaceEventKind::LinkDown, vec![false]),
+                (FaceEventKind::Down, vec![true])
+            ],
+            "the joined link went, then the face with its own"
+        );
     });
 }
 

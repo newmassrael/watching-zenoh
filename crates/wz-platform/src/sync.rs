@@ -115,6 +115,21 @@ pub struct SessionHeld {
     session: usize,
 }
 
+/// What a debug build says of a session's lock taken again on the thread that holds it.
+#[cfg(all(feature = "std", debug_assertions))]
+const RETAKEN: &str = "a session's lock is taken again on the thread that holds it";
+
+/// End the process for a session's lock taken again on the thread that holds it, the thread
+/// unwinding a panic already ([`SessionHeld::enter`]): the reason on the standard error, then an
+/// abort, with no drop run.
+#[cfg(all(feature = "std", debug_assertions))]
+#[cold]
+#[inline(never)]
+fn retaken_while_unwinding() -> ! {
+    std::eprintln!("{RETAKEN}, while the thread unwinds a panic: the process ends here");
+    std::process::abort()
+}
+
 /// The sessions each thread marks held, the innermost last; a thread holds a few at most, and
 /// one past the room is not recorded, which only makes the check miss it.
 #[cfg(all(feature = "std", debug_assertions))]
@@ -131,7 +146,10 @@ mod held_here {
 impl SessionHeld {
     /// Mark the session whose state lies at `session` held by this thread. A debug build fails
     /// when this thread holds it already: the lock is not reentrant, so the take would wait on
-    /// itself.
+    /// itself. It fails with a panic, or, where the thread is unwinding a panic already, by ending
+    /// the process at once: a second unwind would run the drops between this take and the first
+    /// panic's, which let go of the session this thread still holds or wait on it, and such a drop
+    /// waited until the run's time was out where the failure was a test's.
     pub fn enter(session: *const ()) -> Self {
         #[cfg(all(feature = "std", debug_assertions))]
         {
@@ -139,10 +157,11 @@ impl SessionHeld {
             held_here::HELD.with(|held| {
                 let (mut sessions, len) = held.get();
                 let taken = sessions.get(..len).unwrap_or(&[]);
-                debug_assert!(
-                    !taken.contains(&session),
-                    "a session's lock is taken again on the thread that holds it"
-                );
+                let again = taken.contains(&session);
+                if again && std::thread::panicking() {
+                    retaken_while_unwinding();
+                }
+                debug_assert!(!again, "{RETAKEN}");
                 if let Some(slot) = sessions.get_mut(len) {
                     *slot = session;
                     held.set((sessions, len.saturating_add(1)));
@@ -300,6 +319,81 @@ mod tests {
         let one = 1_u8;
         let _held = SessionHeld::enter(core::ptr::from_ref(&one).cast());
         let _again = SessionHeld::enter(core::ptr::from_ref(&one).cast());
+    }
+
+    /// What the child run of the test below sets, so that it takes the lock again; a run of the
+    /// ignored tests that does not set it runs nothing.
+    #[cfg(all(unix, feature = "std", debug_assertions))]
+    const RETAKE_CHILD: &str = "WZ_PLATFORM_RETAKE_CHILD";
+
+    /// What a drop the child sets beside its second take says once it runs.
+    #[cfg(all(unix, feature = "std", debug_assertions))]
+    const UNWOUND: &str = "a drop past the second take ran";
+
+    /// The child run of the test below: a thread that holds a session's mark panics, and a drop
+    /// that unwind runs takes the mark again, beside a value whose drop says it ran.
+    #[cfg(all(unix, feature = "std", debug_assertions))]
+    #[test]
+    #[ignore = "the child run of a_session_taken_again_while_unwinding_ends_the_process_at_once"]
+    fn retake_while_unwinding_child() {
+        struct SaysItRan;
+        impl Drop for SaysItRan {
+            fn drop(&mut self) {
+                std::eprintln!("{UNWOUND}");
+            }
+        }
+        struct TakesAgain(usize);
+        impl Drop for TakesAgain {
+            fn drop(&mut self) {
+                let _ran = SaysItRan;
+                let _again = SessionHeld::enter(self.0 as *const ());
+            }
+        }
+        if std::env::var_os(RETAKE_CHILD).is_none() {
+            return;
+        }
+        let one = 1_u8;
+        let at = core::ptr::from_ref(&one).cast::<()>();
+        let _held = SessionHeld::enter(at);
+        let _takes = TakesAgain(at as usize);
+        panic!("the holder of the session panics");
+    }
+
+    /// A session's lock taken again on the thread that holds it, while the thread unwinds a panic,
+    /// ends the process at once and says why, with no drop run past the take: a second unwind
+    /// would run the drops between the take and the first panic's, which in an engine let go of
+    /// the session this thread still holds or wait on it. Read off a child run of this binary,
+    /// since the end is the process's. Turned red by a take that panics again, whose unwind runs
+    /// the drop the child set beside it before the process ends.
+    #[cfg(all(unix, feature = "std", debug_assertions))]
+    #[test]
+    fn a_session_taken_again_while_unwinding_ends_the_process_at_once() {
+        use std::os::unix::process::ExitStatusExt;
+        // The signal an abort ends a process with on every unix host.
+        const SIGABRT: i32 = 6;
+        let ran = std::process::Command::new(
+            std::env::current_exe().expect("the test binary has a path"),
+        )
+        .args([
+            "sync::tests::retake_while_unwinding_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(RETAKE_CHILD, "1")
+        .env("RUST_BACKTRACE", "0")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("the child run starts");
+        let said = std::string::String::from_utf8_lossy(&ran.stderr);
+        assert_eq!(
+            ran.status.signal(),
+            Some(SIGABRT),
+            "the child run aborted: {said}"
+        );
+        assert!(said.contains(RETAKEN), "the abort says why: {said}");
+        assert!(!said.contains(UNWOUND), "no drop ran past the take: {said}");
     }
 
     #[test]

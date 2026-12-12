@@ -1152,6 +1152,14 @@ them. A set no link reaches in whole is sent to none and reported ZEXT_SEND_NO_R
 the zenoh-pico preset, a set is refused ZEXT_ERR_UNSUPPORTED.
 '''
 
+[[revision]]
+revision = 70
+major = 1
+records = ["entropy-source"]
+summary = '''
+An entropy source the program supplies (zext_entropy_t, zext_entropy_new, zext_config_set_entropy and the handle's loan, move, drop and internal doors), which every random draw of a session opened from a config given it reads in place of the operating system's generator, in a build with entropy-source (off by default).
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -2305,3 +2313,8 @@ since = 68
 id = 136
 name = "publication-targets"
 since = 69
+
+[[capability]]
+id = 137
+name = "entropy-source"
+since = 70

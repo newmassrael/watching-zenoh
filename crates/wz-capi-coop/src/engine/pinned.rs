@@ -657,7 +657,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             _ => None,
         };
         // A read a callback makes reads nothing, so no record is handed out inside another's call.
-        self.deliveries.within(|_| {
+        self.deliveries.hand(|| {
             loop {
                 // Pinned in the table's order, and taken in it.
                 while let Some(call) = calls.take() {
