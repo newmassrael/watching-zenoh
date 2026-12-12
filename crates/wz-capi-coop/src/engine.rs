@@ -7088,6 +7088,11 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// it from here (`CoopConfig::link_namespace`).
     #[cfg(feature = "routing-namespace")]
     namespace: Option<wz_session_core::namespace::Namespace>,
+    /// The keys the session's router hashes the keys a remote chooses under, drawn once of the
+    /// session's source at the open, so the router, made at the first routing turn, reads no
+    /// source of its own (`router_role`).
+    #[cfg(feature = "router")]
+    router_keys: wz_router_core::hash::RemoteKeyHasher,
     /// The policies the session runs under, as its open was handed them: every link's session
     /// is given them, and the replay and the admission of a second link follow them.
     policy: SessionPolicy,
@@ -14248,6 +14253,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             (namespace, entropy)
         };
+        // The router's keys, drawn once of the session's one source: the router is made at the
+        // first routing turn, which has no refusal to give, so a source that gives none refuses the
+        // open here.
+        #[cfg(feature = "router")]
+        let (router_keys, entropy) = {
+            let mut entropy = entropy;
+            let keys = wz_router_core::hash::RemoteKeyHasher::draw(&mut entropy)
+                .map_err(|_| OpenError::EntropyUnavailable)?;
+            (keys, entropy)
+        };
         #[cfg(feature = "node-clock")]
         let node_clock = node_clock_of(&config, &wire, &policy)?;
         // The gossip over the rows the plan lent it, each row filled before the table is made over
@@ -14629,6 +14644,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.config).write(config);
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).engine.namespace).write(namespace);
+            #[cfg(feature = "router")]
+            addr_of_mut!((*at).engine.router_keys).write(router_keys);
             addr_of_mut!((*at).engine.policy).write(policy);
             #[cfg(feature = "key-set-closed")]
             addr_of_mut!((*at).engine.key_set).write(None);
@@ -14789,6 +14806,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         config: _,
                         #[cfg(feature = "routing-namespace")]
                             namespace: _,
+                        #[cfg(feature = "router")]
+                            router_keys: _,
                         policy: _,
                         #[cfg(feature = "key-set-closed")]
                             key_set: _,

@@ -5704,7 +5704,39 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         policy: &wz_session_core::policy::SessionPolicy,
         limits: &wz_session_core::limits::RuntimeLimits,
     ) -> Self {
-        Self::build(node_mode, self_zid, clock, timestamping, policy, limits)
+        Self::for_node_with_clock_keyed(
+            node_mode,
+            self_zid,
+            clock,
+            timestamping,
+            policy,
+            limits,
+            Self::draw_table_keys(),
+        )
+    }
+
+    /// [`Self::for_node_with_clock`] whose tables hash the keys a remote chooses under `keys`,
+    /// which the engine drew of its session's one source ([`RemoteKeyHasher::draw`]), and not of
+    /// the OS's entropy: an engine that runs on its program's source alone holds a router that
+    /// reads no other.
+    pub fn for_node_with_clock_keyed(
+        node_mode: WhatAmI,
+        self_zid: Zid,
+        clock: RouterClock,
+        timestamping: wz_node_time::node_clock::TimestampingEnabled,
+        policy: &wz_session_core::policy::SessionPolicy,
+        limits: &wz_session_core::limits::RuntimeLimits,
+        keys: RemoteKeyHasher,
+    ) -> Self {
+        Self::build(
+            node_mode,
+            self_zid,
+            clock,
+            timestamping,
+            policy,
+            limits,
+            keys,
+        )
     }
 
     /// The snapshot a forwarder made by [`with_clock`](Self::with_clock), which is handed none,
@@ -6029,6 +6061,12 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// Self is a `WhatAmI::Router` in BOTH meshes, so both nets are constructed with
     /// [`WhatAmI::Router`].
     pub fn with_clock(self_zid: Zid, clock: RouterClock) -> Self {
+        Self::with_clock_keyed(self_zid, clock, Self::draw_table_keys())
+    }
+
+    /// [`Self::with_clock`] whose tables hash the keys a remote chooses under `keys`, as
+    /// [`Self::for_node_with_clock_keyed`] takes them.
+    pub fn with_clock_keyed(self_zid: Zid, clock: RouterClock, keys: RemoteKeyHasher) -> Self {
         Self::build(
             WhatAmI::Router,
             self_zid,
@@ -6036,6 +6074,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             wz_node_time::node_clock::TimestampingEnabled::default(),
             &Self::resolve_policy(),
             &wz_session_core::limits::RuntimeLimits::BUILD,
+            keys,
         )
     }
 
@@ -6068,12 +6107,14 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             wz_node_time::node_clock::TimestampingEnabled::default(),
             &Self::resolve_policy(),
             &wz_session_core::limits::RuntimeLimits::BUILD,
+            Self::draw_table_keys(),
         )
     }
 
     /// The keys the router's tables hash a remote's key under, from the OS's entropy as the
-    /// standard library draws a `HashMap`'s: a node whose OS gives none fails here as such a map
-    /// would, rather than run with keys a remote could guess.
+    /// standard library draws a `HashMap`'s, for a router whose engine hands it none (the OS is
+    /// that engine's source): a node whose OS gives none fails here as such a map would, rather
+    /// than run with keys a remote could guess.
     fn draw_table_keys() -> RemoteKeyHasher {
         let mut bytes = [0u8; 16];
         getrandom::getrandom(&mut bytes).expect("the OS gives the router's table keys");
@@ -6094,8 +6135,8 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         timestamping: wz_node_time::node_clock::TimestampingEnabled,
         policy: &wz_session_core::policy::SessionPolicy,
         limits: &wz_session_core::limits::RuntimeLimits,
+        keys: RemoteKeyHasher,
     ) -> Self {
-        let keys = Self::draw_table_keys();
         let epoch_us = clock();
         Self {
             // Shared as the snapshot's `routing-table-sharing` value says; a test names the other
