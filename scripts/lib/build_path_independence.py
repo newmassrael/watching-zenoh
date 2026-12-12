@@ -102,7 +102,11 @@ def walked_files(here: Path) -> list[str]:
 
 
 def copy_tree(here: Path, there: Path, files: list[str]) -> None:
-    """`files` of `here` copied to `there`, a link as a link, each file's mode kept."""
+    """`files` of `here` copied to `there`, a link as a link, each file's mode kept. A path that
+    is a directory is a submodule git lists by its gitlink and not by its files (one nested in a
+    submodule, which `--recurse-submodules` does not enter when it is not initialized): it is
+    copied as it is checked out, its files or, uninitialized, an empty directory, so the copy
+    builds from what the checkout holds."""
     for rel in files:
         src, dst = here / rel, there / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -110,6 +114,9 @@ def copy_tree(here: Path, there: Path, files: list[str]) -> None:
             os.symlink(os.readlink(src), dst)
         elif src.is_file():
             shutil.copy2(src, dst)
+        elif src.is_dir():
+            dst.mkdir(exist_ok=True)
+            copy_tree(src, dst, walked_files(src))
         else:
             raise OSError(f"{rel} is tracked but not in the checkout")
 
@@ -316,6 +323,19 @@ def selftest() -> int:
                there_env.get("WZ_ARTIFACT_ROOT") is None and here_env["WZ_ARTIFACT_ROOT"] == "/a"
                and here_env["RUSTC_WRAPPER"] == there_env["RUSTC_WRAPPER"] == ""
                and there_env["P"] == "1" and there_env["GIT_OPTIONAL_LOCKS"] == "0", (here_env, there_env))
+        (root / "vendor" / "s" / "nested").mkdir()
+        (root / "vendor" / "s" / "deep" / "src").mkdir(parents=True)
+        (root / "vendor" / "s" / "deep" / ".git").write_text("gitdir: x\n", encoding="utf-8")
+        (root / "vendor" / "s" / "deep" / "src" / "k.c").write_text("k", encoding="utf-8")
+        linked = Path(tmp) / "copy-links"
+        copy_tree(root, linked, ["vendor/s/lib.rs", "vendor/s/nested", "vendor/s/deep"])
+        # Red if a gitlink is refused as a missing file, or copied otherwise than it is checked out.
+        expect("a gitlink is copied as it is checked out: empty when uninitialized, its files else",
+               (linked / "vendor" / "s" / "nested").is_dir()
+               and not any((linked / "vendor" / "s" / "nested").iterdir())
+               and (linked / "vendor" / "s" / "deep" / "src" / "k.c").read_text(encoding="utf-8") == "k"
+               and not (linked / "vendor" / "s" / "deep" / ".git").exists()
+               and (linked / "vendor" / "s" / "lib.rs").is_file())
         try:
             copy_tree(root, Path(tmp) / "copy2", ["src/gone.rs"])
             expect("a tracked file missing from the checkout is refused", False)
