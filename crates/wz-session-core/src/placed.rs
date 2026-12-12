@@ -13,7 +13,7 @@ use core::marker::PhantomData;
 use core::ops::Deref;
 use core::ptr::NonNull;
 
-use crate::bounded::{Arena, LendRefused, TableLender, ARENA_ALIGN};
+use crate::bounded::{Arena, LendRefused, Placer, TableLender, ARENA_ALIGN};
 
 /// One value of `T` in a span of an [`Arena`], owned here: dropped where it lies when this is.
 pub struct Placed<T> {
@@ -204,6 +204,21 @@ impl Arena {
         Ok(Vacant {
             at: start.cast::<T>(),
         })
+    }
+}
+
+impl Placer<'_> {
+    /// The next span of the arena, placed for one `T` its plan counted and left unwritten
+    /// ([`Vacant`]); `None`, taking nothing, once a table was short ([`Placer::whole`]).
+    pub fn vacant<T>(&mut self) -> Option<Vacant<T>> {
+        const {
+            assert!(
+                core::mem::align_of::<T>() <= ARENA_ALIGN,
+                "a placed value asks for more alignment than an arena's spans start on"
+            )
+        };
+        self.place(Some(core::mem::size_of::<T>()), false)
+            .map(|at| Vacant { at: at.cast::<T>() })
     }
 }
 

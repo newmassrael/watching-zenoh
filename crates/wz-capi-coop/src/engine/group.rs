@@ -40,7 +40,7 @@ use wz_runtime_coop::ClockSource;
 use wz_runtime_coop::CoopRuntime;
 use wz_session_core::bounded::{BoundedVec, KeyBacking};
 #[cfg(not(wz_on_use))]
-use wz_session_core::bounded::{Lent, TableLender, UnmadeTable};
+use wz_session_core::bounded::{Lent, Placer, UnmadeTable};
 use wz_session_core::caps;
 use wz_session_core::declare_ext_qos::DeclareForm;
 use wz_session_core::driver_loop::IterationEvent;
@@ -484,13 +484,11 @@ impl<
         Abi: EngineCallbacks,
     > GroupTable<K, C, G, Abi>
 {
-    /// The rows of `rows` groups, lent by `lend` in the open's one pass over the plan's rows, none
-    /// made: a refusal is the pass's, which hands a table of no row here and refuses the open once.
+    /// The rows of `rows` groups, placed by `lend` in the open's one pass over the plan's rows,
+    /// none made: a table short of the arena is the pass's, which hands a table of no row here and
+    /// refuses the open once.
     #[cfg(not(wz_on_use))]
-    pub(super) fn lent_rows(
-        lend: &mut TableLender<'_>,
-        rows: usize,
-    ) -> LentGroupRows<K, C, G, Abi> {
+    pub(super) fn lent_rows(lend: &mut Placer<'_>, rows: usize) -> LentGroupRows<K, C, G, Abi> {
         LentGroupRows(lend.unmade(rows))
     }
 
@@ -6837,9 +6835,9 @@ mod place_tests {
             #[cfg(feature = "grow-with-peers")]
             let chains = wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
                 .expect("the allocator has the chain table's count");
-            let mut lend = TableLender::new(&mut arena);
+            let mut lend = Placer::over(&mut arena);
             let rows = Table::lent_rows(&mut lend, 2);
-            lend.finish().expect("the arena holds both rows");
+            lend.whole().expect("the arena holds both rows");
             Table::over(rows, 2, &chains, member_keys())
         };
         #[cfg(wz_on_use)]
@@ -6913,12 +6911,12 @@ mod place_tests {
             wz_capi_port::PortCallbacks,
         >;
         let mut arena = wz_session_core::bounded::Arena::empty();
-        let mut lend = TableLender::new(&mut arena);
+        let mut lend = Placer::over(&mut arena);
         let rows = Table::lent_rows(&mut lend, 2);
         #[cfg(not(feature = "grow-with-peers"))]
         let cells = lend.byte_cells(16, 1);
         assert!(
-            lend.finish().is_err(),
+            lend.whole().is_err(),
             "an arena of no bytes holds no group's row"
         );
         #[cfg(not(feature = "grow-with-peers"))]

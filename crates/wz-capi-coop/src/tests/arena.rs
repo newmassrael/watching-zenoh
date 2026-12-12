@@ -763,11 +763,11 @@ fn a_listening_session_is_lent_slots_for_its_ports_datagrams() {
     );
     let mut session =
         SessionArena::reserve(&listening, &AllocatorMemory).expect("the host has the memory");
-    let mut lend = session.lender();
+    let mut lend = session.placer();
     #[cfg(wz_links_lent)]
     let _links = listening.transport().links_from(&mut lend);
     let ports = listening.transport().ports_from(&mut lend);
-    lend.finish().expect("the plan lays the links out");
+    lend.whole().expect("the plan lays the links out");
     let table = ports.expect("a table for the ports").slots();
     assert_eq!(
         (table.capacity(), table.size()),
@@ -796,11 +796,11 @@ fn a_listening_session_is_lent_slots_for_its_ports_datagrams() {
     );
     let mut session =
         SessionArena::reserve(&dialling, &AllocatorMemory).expect("the host has the memory");
-    let mut lend = session.lender();
+    let mut lend = session.placer();
     #[cfg(wz_links_lent)]
     let _links = dialling.transport().links_from(&mut lend);
     let ports = dialling.transport().ports_from(&mut lend);
-    lend.finish().expect("the plan lays the links out");
+    lend.whole().expect("the plan lays the links out");
     assert!(
         ports.is_none(),
         "a session that listens on nothing is lent no table for ports"
@@ -1069,11 +1069,11 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
     );
     let mut session =
         SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
-    let mut lend = session.lender();
+    let mut lend = session.placer();
     #[cfg(wz_links_lent)]
     let _links = plan.transport().links_from(&mut lend);
     let groups = plan.transport().group_rx_from(&mut lend);
-    lend.finish().expect("the plan lays the links out");
+    lend.whole().expect("the plan lays the links out");
     let table = groups.expect("a table for the groups");
     assert_eq!((table.capacity(), table.size()), (asked, bytes));
 
@@ -1085,11 +1085,11 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
     );
     let mut session =
         SessionArena::reserve(&none, &AllocatorMemory).expect("the host has the memory");
-    let mut lend = session.lender();
+    let mut lend = session.placer();
     #[cfg(wz_links_lent)]
     let _links = none.transport().links_from(&mut lend);
     let groups = none.transport().group_rx_from(&mut lend);
-    lend.finish().expect("the plan lays the links out");
+    lend.whole().expect("the plan lays the links out");
     assert!(groups.is_none(), "and lends none");
 }
 
@@ -2343,9 +2343,9 @@ fn the_links_rows_are_lent_first_and_the_reservation_is_still_the_plan() {
         .sum();
     let mut session =
         SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
-    let mut lend = session.lender();
+    let mut lend = session.placer();
     let tables = plan.transport().links_from(&mut lend).tables;
-    lend.finish().expect("the plan lays the links out");
+    lend.whole().expect("the plan lays the links out");
     assert_eq!(session.arena_mut().high_water(), links);
     for row in plan.rows().filter(|row| !row.part().starts_with("link ")) {
         let bytes = row.bytes().expect("within the address space");
@@ -2407,9 +2407,9 @@ fn the_receive_rows_are_the_buffers_and_their_heads_and_take_what_the_cells_take
             .sum();
         let mut session =
             SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
-        let mut lend = session.lender();
+        let mut lend = session.placer();
         let _tables = plan.transport().links_from(&mut lend);
-        lend.finish().expect("the plan lays the links out");
+        lend.whole().expect("the plan lays the links out");
         assert_eq!(
             session.arena_mut().high_water(),
             links,

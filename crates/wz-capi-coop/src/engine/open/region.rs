@@ -43,10 +43,13 @@ pub(in crate::engine) const fn image_block_layout<
 
 /// Lay out the plan of the session opened with `config` from `from` (`OpenFrom::plan`), then
 /// reserve its arena in `memory`, after the session's state and the place of its engine in the
-/// session's image, and lend from it every table of the session. One lender lends each layer its
+/// session's image, and place in it every table of the session. One placer places each layer's
 /// plain tables from the rows the plan counts for it: the transport's links, cells, reassembly and
-/// endpoints, the state's gossip, and the ABI's places; it gives the tables after a
-/// refusal no rows and is asked once, after them all. The region holds the state's own tables in
+/// endpoints, the state's gossip, and the ABI's places. The plan asked every limit and sized the
+/// arena to the tables before it was taken, so the placer tests each span against what is left
+/// alone; it gives the tables after one short of it no rows and is asked once, after them all, a
+/// plan that counted less than its tables take refusing the open rather than writing past the
+/// arena. The region holds the state's own tables in
 /// fields of it (`StatePlaces`), and the application's tables, which their maker binds. What was
 /// lent before a refusal goes back with the arena. Out of line, one body for every source the open
 /// is made over. The plan is read where it lies, so the open's frame never holds or moves it. What
@@ -101,7 +104,7 @@ pub(in crate::engine) fn lend_session<
         memory,
     )?;
     let mut arena = SessionArena::over(tail);
-    let mut lend = arena.lender();
+    let mut lend = arena.placer();
     // Held whole to the end, as the value handed back holds it.
     #[cfg(not(feature = "grow-with-peers"))]
     let transport = plan.transport().lent_from(&mut lend);
@@ -135,19 +138,17 @@ pub(in crate::engine) fn lend_session<
     #[cfg(any(feature = "listen", feature = "group"))]
     let rows = LentRows {
         // The first row is the dial role's, which every table holds (`PumpRows::dial`).
-        faces: lend.lend_with(|arena| {
-            direct::FaceSlots::<L, C, Abi>::unmade(arena, plan.peers().sets().max(1))
-        }),
+        faces: direct::FaceSlots::<L, C, Abi>::placed(&mut lend, plan.peers().sets().max(1)),
         #[cfg(feature = "group")]
         groups: group::GroupTable::<SinkOf<L>, C, GroupOf<L>, Abi>::lent_rows(
             &mut lend,
             plan.transport().group_rows(),
         ),
     };
-    // The span of the session's runtime, the last of the arena's tables: none with a refusal,
-    // which the lender answers below.
+    // The span of the session's runtime, the last of the arena's tables: none once a table was
+    // short, which the placer answers below.
     let runtime = lend.span(from.runtime_bytes());
-    lend.finish().map_err(ArenaRefused::Lend)?;
+    lend.whole().map_err(ArenaRefused::Lend)?;
     // SAFETY: the span is the one lent above, to the runtime alone.
     let runtime = runtime.map(|at| unsafe { arena.runtime_place(at, from.runtime_bytes()) });
     // SAFETY: the block is a zeroed state (`StateLayout`) this open alone reaches; it neither moves
@@ -375,25 +376,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         unsafe { &mut (*self.state_at()).holds.arena }
     }
 
-    /// A place for one `T` the session keeps for its life, nothing written in it yet: lent by the
-    /// session's arena, as the plan laid it out. Refused past what the arena has left.
+    /// A place for one `T` the session keeps for its life, nothing written in it yet: placed in
+    /// the session's arena, as the plan laid it out. Refused past what the arena has left, a plan
+    /// that counted less than the session takes.
     pub(in crate::engine) fn vacant<T>(
         &mut self,
     ) -> Result<wz_session_core::placed::Vacant<T>, ArenaRefused> {
-        self.arena()
-            .arena_mut()
-            .vacant::<T>()
-            .map_err(ArenaRefused::Lend)
+        let mut place = self.arena().placer();
+        let vacant = place.vacant::<T>();
+        place.whole().map_err(ArenaRefused::Lend)?;
+        // A placer that placed every table placed this one.
+        vacant.ok_or(ArenaRefused::TooLarge)
     }
 
     /// `value`, written in a place of the session's arena it keeps for the session's life.
     /// Refused past what the arena has left.
     #[cfg(feature = "link-admission")]
     pub(in crate::engine) fn place<T>(&mut self, value: T) -> Result<Placed<T>, ArenaRefused> {
-        self.arena()
-            .arena_mut()
-            .place(value)
-            .map_err(ArenaRefused::Lend)
+        let vacant = self.vacant::<T>()?;
+        // SAFETY: the closure writes a whole `T` where the place lies.
+        Ok(unsafe { vacant.fill(|at: *mut T| at.write(value)) })
     }
 
     /// The read slots and send places of the faces, the rows the lend lent, the dial role's first,

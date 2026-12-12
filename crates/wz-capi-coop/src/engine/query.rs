@@ -354,9 +354,9 @@ fn leaked_holds(rows: usize) -> PlaneHolds {
         crate::arena::SessionArena::of_bytes(held, &crate::arena::AllocatorMemory)
             .expect("the host has the memory"),
     ));
-    let mut lend = arena.lender();
+    let mut lend = arena.placer();
     let holds = FinalHolds::keeping(lend.table(rows), Kept::over(lend.table(rows)));
-    lend.finish().expect("the arena has the rows");
+    lend.whole().expect("the arena has the rows");
     holds
 }
 
