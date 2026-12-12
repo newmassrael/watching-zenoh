@@ -1046,7 +1046,8 @@ impl<P: Storage> PeerTables<P> {
     /// that names one is read by whoever reads these; each entity it declared, named by its whole
     /// key and by the id it declared it under; the FUTURE half of each subscriber Interest it
     /// asked, whose CURRENT half was answered; and the end of its initial declarations where it
-    /// sent one. What a reader that takes the face's link over from the session is handed, so that
+    /// sent one. Rows that missed a declaration of the peer's hand over an entity on every key in
+    /// its place, as they reach every key themselves. What a reader that takes the face's link over from the session is handed, so that
     /// each of these has one holder: the session's router, made over a face whose peer spoke to
     /// the session first. What the tables keep of the session's own side (its id space, its zid)
     /// and the queries the peer is owed stay.
@@ -1070,6 +1071,27 @@ impl<P: Storage> PeerTables<P> {
             }
         }
         for kind in KINDS {
+            // Rows that missed a declaration reach every key (`RemoteDeclPeer::misses`): the
+            // router is handed an entity on every key in their place, so it sends the face what the
+            // session would have. It is declared under the id the routing core keeps for itself
+            // (`zenoh/src/net/runtime/mod.rs` @ `0 is reserved for routing core`), which no peer
+            // declares under. A token missed answers no write and is handed over as nothing.
+            let every = match kind {
+                DeclKind::Subscriber => Some(GroupDeclaration::Subscriber),
+                DeclKind::Queryable => Some(GroupDeclaration::Queryable { complete: false }),
+                DeclKind::Token => None,
+            };
+            if let Some(what) = every.filter(|_| self.remote.misses(kind)) {
+                let key = GroupKey {
+                    mapping_id: 0,
+                    suffix: Some("**"),
+                };
+                if let Ok(message) =
+                    crate::declare_build::build_group_announcement(form, what, 0, key)
+                {
+                    declare(message);
+                }
+            }
             for (id, text, complete) in self.remote.iter_declared_info(keys, kind) {
                 let (what, id) = match kind {
                     DeclKind::Subscriber => (GroupDeclaration::Subscriber, id),
@@ -1561,6 +1583,80 @@ mod tests {
         assert!(
             first.hand_over(DeclareQosExt::Stamped).is_empty(),
             "handed over again, the tables say nothing"
+        );
+    }
+
+    /// Rows that missed a declaration of the peer's, refused past their quota, hand over an entity
+    /// on every key of each kind they missed, under the id no peer declares under: read by another
+    /// set of tables, what the second holds reaches what the first rows reached, so the router
+    /// that holds the face sends it what the session would have. A kind the rows missed nothing of
+    /// hands over no such entity. The CONTROL is the same declarations handed over by rows of room
+    /// enough. Turned red by a hand-over that says the held rows alone (`PeerTables::hand_over`).
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "liveliness-token"
+    ))]
+    #[test]
+    fn rows_that_missed_a_declaration_hand_over_an_entity_on_every_key() {
+        use crate::limit_binding::Quota;
+        use crate::limits::SessionLimits;
+        use crate::network_message::NetworkMessage;
+        use crate::policy::DeclareQosExt;
+        use std::string::ToString;
+        use wz_session_core_test_support as fx;
+
+        let mut limits = SessionLimits::defaults();
+        if limits.select_max_remote_decls(Quota::at_most(1)).is_err() {
+            // A build whose domain is one value states no lower quota.
+            return;
+        }
+        let declared: std::vec::Vec<NetworkMessage> = [
+            fx::declare_envelope_decl_subscriber(fx::decl_subscriber(1, 0, Some("lab/s1"))),
+            fx::declare_envelope_decl_subscriber(fx::decl_subscriber(2, 0, Some("lab/s2"))),
+            fx::declare_envelope_decl_queryable(fx::decl_queryable(3, 0, Some("lab/q"))),
+        ]
+        .into_iter()
+        .map(|declare| NetworkMessage::Declare(std::boxed::Box::new(declare)))
+        .collect();
+        let handed = |limited: bool| {
+            let mut first: PeerTables = PeerTables::default();
+            if limited {
+                first.limit_to(&limits);
+            }
+            hear(&mut first, &declared);
+            let mut second: PeerTables = PeerTables::default();
+            hear(&mut second, &first.hand_over(DeclareQosExt::Stamped));
+            held_by(&second)
+        };
+        let queryables_of = |held: std::vec::Vec<(u64, std::string::String, bool)>| {
+            held.into_iter()
+                .map(|(id, key, _)| (id, key))
+                .collect::<std::vec::Vec<_>>()
+        };
+        let (_, subscribers, queryables, _, _) = handed(false);
+        assert_eq!(
+            subscribers,
+            [(1, "lab/s1".to_string()), (2, "lab/s2".to_string())],
+            "CONTROL: rows of room enough hand over what they hold"
+        );
+        assert_eq!(
+            queryables_of(queryables),
+            [(3, "lab/q".to_string())],
+            "CONTROL: and the queryable"
+        );
+        let (_, subscribers, queryables, _, _) = handed(true);
+        assert_eq!(
+            subscribers,
+            [(0, "**".to_string()), (1, "lab/s1".to_string())],
+            "the subscriber missed is handed over as one on every key"
+        );
+        assert_eq!(
+            queryables_of(queryables),
+            [(3, "lab/q".to_string())],
+            "a kind missed nothing of hands over no such entity"
         );
     }
 
