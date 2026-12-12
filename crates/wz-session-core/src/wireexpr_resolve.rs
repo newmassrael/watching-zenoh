@@ -1521,9 +1521,11 @@ fn resolve_parts<'k, P: Storage, O: Storage, T: Storage>(
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     // The pair is lent whole, as it lies, and not copied into a value of the resolver's: a copy
     // of both spaces, built again at every caller, was most of each call's cost, and a part of the
-    // pair lent apart from it kept the whole pair rebuilt in a place of the call's own.
-    let apart = own.map(|own| own.0);
-    resolve_rows(arm, id, suffix_opt, &spaces.0, &apart, out, home)
+    // pair lent apart from it kept the whole pair rebuilt in a place of the call's own. The space
+    // given apart is lent where it lies too: an `Option` of it would be a value of its own, made
+    // again at every caller from the space the caller holds.
+    let apart = own.as_ref().map(|own| &own.0);
+    resolve_rows(arm, id, suffix_opt, &spaces.0, apart, out, home)
 }
 
 /// [`resolve_parts`] over the pair's rows and the rows of our own space apart from it:
@@ -1546,7 +1548,7 @@ fn resolve_rows<
     id: crate::wire_id::ExprId,
     suffix_opt: Option<&'k str>,
     pair: &PairRows<'k, P, IK, IL, IR>,
-    apart: &Option<OwnSpaceRepr<'_, AK, AL, AR>>,
+    apart: Option<&OwnSpaceRepr<'_, AK, AL, AR>>,
     out: &'k mut dyn KeyexprOut,
     home: KeyHome,
 ) -> Result<Option<&'k str>, KeyexprPastBound>
@@ -1566,7 +1568,7 @@ where
         Space::Peer => None,
         Space::Own | Space::Declared => match &pair.own {
             Some(installed) => installed.append(id, out),
-            None => apart.as_ref().and_then(|apart| apart.append(id, out)),
+            None => apart.and_then(|apart| apart.append(id, out)),
         },
     };
     let ours = match ours {
