@@ -5851,7 +5851,10 @@ mod tests {
         let mut link = FakeDriver::link_with([(join, src(2)), (in_ns, src(2)), (out_ns, src(2))]);
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         // The session's per-participant namespace, installed at bring-up.
-        dispatcher.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("valid namespace"));
+        dispatcher.set_namespace(wz_session_core::namespace::Namespace::with_keys(
+            OwnedNonWildKeyExpr::new("myns").expect("valid namespace"),
+            wz_session_core::table_hasher::TableHasher::from_seeds(1, 2),
+        ));
         let clock = TokioTime::new();
 
         let fired = Arc::new(AtomicUsize::new(0));
@@ -6043,7 +6046,10 @@ mod tests {
 
         let (mut link, sent) = FakeDriver::with([(join, src(2)), (query, src(2))]).into_link();
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        dispatcher.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("valid namespace"));
+        dispatcher.set_namespace(wz_session_core::namespace::Namespace::with_keys(
+            OwnedNonWildKeyExpr::new("myns").expect("valid namespace"),
+            wz_session_core::table_hasher::TableHasher::from_seeds(1, 2),
+        ));
         let clock = TokioTime::new();
 
         let mut observer = ApplicationLayerObserver::new();
@@ -6393,7 +6399,10 @@ mod tests {
         let producer = MulticastTxProducer::new();
         let (mut link, sent) = FakeDriver::with([]).into_link();
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        dispatcher.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("valid namespace"));
+        dispatcher.set_namespace(wz_session_core::namespace::Namespace::with_keys(
+            OwnedNonWildKeyExpr::new("myns").expect("valid namespace"),
+            wz_session_core::table_hasher::TableHasher::from_seeds(1, 2),
+        ));
         let clock = TokioTime::new();
 
         let own = params(&[0xAA, 0xBB, 0xCC, 0xDD]);

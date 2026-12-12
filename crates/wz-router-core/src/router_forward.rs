@@ -5796,16 +5796,19 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// declares, publishes and asks through it are put under `prefix`, and the samples, queries,
     /// replies and tokens it is handed are stripped of it. Call it before the program does
     /// anything; what the router hosts for itself (its admin space) is not under it.
+    ///
+    /// What the ingress remembers is hashed under the namespace's keys, which the caller drew of
+    /// the session's source ([`wz_session_core::namespace::Namespace::draw`]).
     #[cfg(feature = "routing-namespace")]
     pub fn with_local_namespace(
         mut self,
-        prefix: wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr,
+        namespace: wz_session_core::namespace::Namespace,
     ) -> Self {
         self.local_namespace = Some(LocalNamespace {
             ingress: L::mutex(wz_session_core::namespace::NamespaceIngress::new(
-                prefix.clone(),
+                namespace.clone(),
             )),
-            prefix,
+            prefix: namespace.into_prefix(),
         });
         self
     }
@@ -25861,7 +25864,11 @@ mod tests {
     #[test]
     fn the_nodes_own_session_names_its_keys_relative_to_its_namespace() {
         let fwd = RouterForwarder::new(zid(0x01)).with_local_namespace(
-            wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr::new("ext/ns").expect("a prefix"),
+            wz_session_core::namespace::Namespace::with_keys(
+                wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr::new("ext/ns")
+                    .expect("a prefix"),
+                wz_session_core::table_hasher::TableHasher::from_seeds(1, 2),
+            ),
         );
         let (client, sink) = face(zid(0xAA), WIRE_CLIENT);
         fwd.register(FaceId(0), &client);
@@ -25977,7 +25984,11 @@ mod tests {
     #[test]
     fn the_nodes_own_session_is_told_the_tokens_under_its_namespace() {
         let fwd = RouterForwarder::new(zid(0x01)).with_local_namespace(
-            wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr::new("ext/ns").expect("a prefix"),
+            wz_session_core::namespace::Namespace::with_keys(
+                wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr::new("ext/ns")
+                    .expect("a prefix"),
+                wz_session_core::table_hasher::TableHasher::from_seeds(1, 2),
+            ),
         );
         let (client, _sink) = face(zid(0xAA), WIRE_CLIENT);
         fwd.register(FaceId(0), &client);

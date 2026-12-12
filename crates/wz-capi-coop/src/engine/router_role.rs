@@ -965,8 +965,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // carry none (`CoopConfig::link_namespace`), so the keys the router forwards for the
         // other nodes are not moved into it.
         #[cfg(feature = "routing-namespace")]
-        let router = match engine.config.namespace.clone() {
-            Some(prefix) => router.with_local_namespace(prefix),
+        let router = match engine.namespace.clone() {
+            Some(namespace) => router.with_local_namespace(namespace),
             None => router,
         };
         // Whether the graphs the router floods carry the nodes past the next hop

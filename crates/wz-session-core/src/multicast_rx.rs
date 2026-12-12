@@ -4244,9 +4244,10 @@ mod namespaced_lent_tests {
         assert!(d.create().open());
         assert!(!d.notify_link_ready().release());
         if namespaced {
-            d.set_namespace(
+            d.set_namespace(crate::namespace::Namespace::with_keys(
                 crate::keyexpr_prefix::OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
-            );
+                crate::table_hasher::TableHasher::from_seeds(1, 2),
+            ));
         }
         let member = params(&[0x22; 4]);
         let mut unit = encode_join(
@@ -4358,9 +4359,10 @@ mod declared_lent_tests {
         assert!(d.create().open());
         assert!(!d.notify_link_ready().release());
         if namespaced {
-            d.set_namespace(
+            d.set_namespace(crate::namespace::Namespace::with_keys(
                 crate::keyexpr_prefix::OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
-            );
+                crate::table_hasher::TableHasher::from_seeds(1, 2),
+            ));
         }
         let member = params(&[0x22; 4]);
         let mut unit = encode_join(

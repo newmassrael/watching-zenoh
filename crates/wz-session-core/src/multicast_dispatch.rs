@@ -150,7 +150,7 @@ const MULTICAST_SESSION_ID: SessionId = sce_rust_runtime::session_id!("session-m
 #[cfg(feature = "routing-namespace")]
 use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
 #[cfg(feature = "routing-namespace")]
-use crate::namespace::NamespaceIngress;
+use crate::namespace::{Namespace, NamespaceIngress};
 
 use crate::session_zid::SessionZid;
 
@@ -940,7 +940,7 @@ pub struct MulticastDispatcher<
     /// egress value + every per-peer ingress derive from THIS one value, so the
     /// egress/ingress prefix can never diverge.
     #[cfg(feature = "routing-namespace")]
-    namespace: Option<OwnedNonWildKeyExpr>,
+    namespace: Option<Namespace>,
     /// The admission gate over every inbound batch, or `None` for a group that admits all. See
     /// [`Self::set_ingress_gate`].
     #[cfg(feature = "multicast-ingress-gate")]
@@ -1630,8 +1630,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// and cannot diverge. Not a post-spawn shared-cell setter — the dispatcher
     /// is single-owned by the loop, so no lock is needed (unlike the unicast
     /// bundle, which is `Arc`-shared at install and thus mutex-guarded).
+    ///
+    /// Each member's ingress hashes the ids that member chooses under the namespace's keys,
+    /// which the caller drew of the session's source ([`Namespace::draw`]).
     #[cfg(feature = "routing-namespace")]
-    pub fn set_namespace(&mut self, namespace: OwnedNonWildKeyExpr) {
+    pub fn set_namespace(&mut self, namespace: Namespace) {
         self.namespace = Some(namespace);
     }
 
@@ -1640,7 +1643,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// when no namespace is installed (the off path: egress is a no-op).
     #[cfg(feature = "routing-namespace")]
     pub fn namespace(&self) -> Option<&OwnedNonWildKeyExpr> {
-        self.namespace.as_ref()
+        self.namespace.as_ref().map(Namespace::prefix)
     }
 
     /// The namespace ingress of the member at `src`, seeded from the session's namespace the first
@@ -3437,7 +3440,10 @@ mod tests {
         use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
 
         let mut d = running_dispatcher::<4>(5_000);
-        d.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("valid namespace"));
+        d.set_namespace(Namespace::with_keys(
+            OwnedNonWildKeyExpr::new("myns").expect("valid namespace"),
+            crate::table_hasher::TableHasher::from_seeds(1, 2),
+        ));
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
         assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 0), JoinOutcome::Admitted);
 
@@ -3557,7 +3563,10 @@ mod tests {
         use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
 
         let mut d = running_dispatcher::<4>(5_000);
-        d.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("valid namespace"));
+        d.set_namespace(Namespace::with_keys(
+            OwnedNonWildKeyExpr::new("myns").expect("valid namespace"),
+            crate::table_hasher::TableHasher::from_seeds(1, 2),
+        ));
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
 
         // Peer A blocks id=3 (an out-of-namespace DeclareSubscriber) in its ingress.
@@ -3637,7 +3646,10 @@ mod tests {
         use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
 
         let mut d = running_dispatcher::<4>(5_000);
-        d.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("valid namespace"));
+        d.set_namespace(Namespace::with_keys(
+            OwnedNonWildKeyExpr::new("myns").expect("valid namespace"),
+            crate::table_hasher::TableHasher::from_seeds(1, 2),
+        ));
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
         // Old peer A blocks id=3 (an out-of-namespace declare).
         assert!(lent_from(&mut d, SRC_A, &[ns_decl_sub("other/x", 3)]).is_empty());
@@ -3672,7 +3684,10 @@ mod tests {
         use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
 
         let mut d = running_dispatcher::<4>(5_000);
-        d.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("valid namespace"));
+        d.set_namespace(Namespace::with_keys(
+            OwnedNonWildKeyExpr::new("myns").expect("valid namespace"),
+            crate::table_hasher::TableHasher::from_seeds(1, 2),
+        ));
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
         assert!(lent_from(&mut d, SRC_A, &[ns_decl_sub("other/x", 3)]).is_empty());
         // The SAME peer (same zid) re-JOINs (periodic beacon) -> correlation kept.

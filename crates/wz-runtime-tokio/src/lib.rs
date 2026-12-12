@@ -510,6 +510,11 @@ pub use wz_session_core::keyexpr_match;
 /// without `routing-namespace`).
 #[cfg(feature = "routing-namespace")]
 pub use wz_session_core::keyexpr_prefix;
+/// A session's namespace with the keys its ingress hashes under, which `set_namespace` takes:
+/// re-exported under the same gate, so a caller draws it of the runtime's source
+/// (`session_glue::OsEntropy`) by the runtime's own path.
+#[cfg(feature = "routing-namespace")]
+pub use wz_session_core::namespace::Namespace;
 
 /// R223 — zenoh-style locality filter for subscribers and queryables.
 /// Mirrors zenoh-pico's `z_locality_t` enum and the
