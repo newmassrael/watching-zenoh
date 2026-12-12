@@ -26576,7 +26576,7 @@ layer_e6h_adminspace_config_hotreload() {
         wz_test_args wz-integration-tests wz_storage_host_config_hotreload_pico
         _runci_leg wz-storage-host-config-hotreload-pico --after demo -- _runci_guarded_test "E6h config-hotreload storage and volume lifecycles" \
             cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 --skip coop_engine
         # R2787 — the storage manager's DECLARATIVE document, written by a pico client
         # below `@/<zid>/peer/config/plugins/storage_manager/`. A SECOND build, and it
         # must come after the test above: the storage host applies a config-key write
@@ -26586,14 +26586,14 @@ layer_e6h_adminspace_config_hotreload() {
         _runci_leg demo-zenoh-config-clippy -- _e6h_cargo clippy -p wz-ap-demo --features adminspace-config-hotreload,zenoh-config -- -D warnings
         wz_test_args wz-integration-tests wz_storage_host_plugins_section_pico
         _runci_leg wz-storage-host-plugins-section-pico --after demo-zenoh-config -- _runci_guarded_test "E6h wz-storage-host-plugins-section-pico" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 --skip coop_engine
         # A `--config` file ALONE hosts the storage it declares and binds the endpoint
         # it names (a peer-mode document that declares a storage selects the storage
         # host). Same binary as the test above, for the same reason, and its clients
         # are the demo itself, so it needs no pico CLI.
         wz_test_args wz-integration-tests wz_storage_host_from_config_alone
         _runci_leg wz-storage-host-from-config-alone --after demo-zenoh-config -- _runci_guarded_test "E6h wz-storage-host-from-config-alone" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 --skip coop_engine
         # §5.23 `adminspace-core` — the config's `metadata`, served by this same
         # build's storage host from a `--config` FILE and compared byte for byte with
         # what a stock zenohd serves for the same value. Same binary as the test
@@ -26601,7 +26601,42 @@ layer_e6h_adminspace_config_hotreload() {
         # zenohd is the one this job's Layer Z provisions.
         wz_test_args wz-integration-tests wz_storage_host_metadata_matches_zenohd
         _runci_leg wz-storage-host-metadata-matches-zenohd --after demo-zenoh-config -- _runci_guarded_test "E6h wz-storage-host-metadata-matches-zenohd" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 --skip coop_engine
+        # The cooperative engine's storage host (`--coop-engine --storage-host`, the storage
+        # manager a plugin of its node): each leg above in its `coop_engine` form, on a THIRD
+        # build that comes after the legs above for the reason the second one does. Named
+        # `--exact` one per invocation, like E13c, so a rename fails the lane.
+        _runci_leg demo-coop -- _e6h_cargo build -p wz-ap-demo --features engine-coop,zenoh-config --quiet
+        wz_test_args wz-integration-tests wz_storage_host_config_hotreload_pico
+        _runci_leg coop.wz-storage-host-config-hotreload-volume-lifecycle-via-pico-coop-engine --after demo-coop -- _runci_guarded_test "E6h cooperative wz_storage_host_config_hotreload_volume_lifecycle_via_pico_coop_engine" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}wz_storage_host_config_hotreload_volume_lifecycle_via_pico_coop_engine"
+        wz_test_args wz-integration-tests wz_storage_host_config_hotreload_pico
+        _runci_leg coop.wz-storage-host-config-hotreload-state-flip-via-pico-coop-engine --after demo-coop -- _runci_guarded_test "E6h cooperative wz_storage_host_config_hotreload_state_flip_via_pico_coop_engine" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}wz_storage_host_config_hotreload_state_flip_via_pico_coop_engine"
+        wz_test_args wz-integration-tests wz_storage_host_plugins_section_pico
+        _runci_leg coop.wz-storage-host-plugins-section-drives-the-storage-manager-via-pico-coop-engine --after demo-coop -- _runci_guarded_test "E6h cooperative wz_storage_host_plugins_section_drives_the_storage_manager_via_pico_coop_engine" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}wz_storage_host_plugins_section_drives_the_storage_manager_via_pico_coop_engine"
+        wz_test_args wz-integration-tests wz_storage_host_plugins_section_pico
+        _runci_leg coop.wz-storage-host-plugins-section-from-a-config-file-serves-via-pico-coop-engine --after demo-coop -- _runci_guarded_test "E6h cooperative wz_storage_host_plugins_section_from_a_config_file_serves_via_pico_coop_engine" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}wz_storage_host_plugins_section_from_a_config_file_serves_via_pico_coop_engine"
+        wz_test_args wz-integration-tests wz_storage_host_from_config_alone
+        _runci_leg coop.wz-storage-host-from-a-config-file-alone-hosts-its-storage-and-applies-its-listen-endpoint-coop-engine --after demo-coop -- _runci_guarded_test "E6h cooperative wz_storage_host_from_a_config_file_alone_hosts_its_storage_and_applies_its_listen_endpoint_coop_engine" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}wz_storage_host_from_a_config_file_alone_hosts_its_storage_and_applies_its_listen_endpoint_coop_engine"
+        wz_test_args wz-integration-tests wz_storage_host_metadata_matches_zenohd
+        _runci_leg coop.wz-storage-host-serves-its-config-metadata-as-zenohd-does-coop-engine --after demo-coop -- _runci_guarded_test "E6h cooperative wz_storage_host_serves_its_config_metadata_as_zenohd_does_coop_engine" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}wz_storage_host_serves_its_config_metadata_as_zenohd_does_coop_engine"
     fi
     _runci_legs_close
 }
@@ -26645,7 +26680,21 @@ layer_e6i_storage_host_adminspace_read_deny() {
     else
         wz_test_args wz-integration-tests wz_storage_host_adminspace_read_deny_to_pico_zget
         _runci_leg read-deny-to-pico-zget --after demo -- _runci_guarded_test "E6i read-deny-to-pico-zget" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --skip coop_engine
+        # The same three legs on the cooperative engine's storage host, whose admin space is the
+        # zenoh crate's, in their `coop_engine` forms on a build of their own after the one above.
+        _runci_leg demo-coop -- _e6i_cargo build -p wz-ap-demo --features engine-coop,zenoh-config --quiet
+        local e6i_leg
+        for e6i_leg in \
+            wz_storage_host_adminspace_read_deny_seen_by_pico_z_get_coop_engine \
+            wz_storage_host_adminspace_read_permit_flips_over_the_wire_coop_engine \
+            wz_storage_host_refuses_a_config_write_without_the_permit_coop_engine; do
+            wz_test_args wz-integration-tests wz_storage_host_adminspace_read_deny_to_pico_zget
+            _runci_leg "coop.${e6i_leg//_/-}" --after demo-coop -- _runci_guarded_test "E6i cooperative $e6i_leg" \
+                cargo test -p wz-integration-tests \
+                "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+                --exact "${WZ_TEST_PREFIX}$e6i_leg"
+        done
     fi
     _runci_legs_close
 }
@@ -26686,7 +26735,15 @@ layer_e6j_admin_permit_per_get_one_session() {
     wz_test_args wz-integration-tests wz_storage_host_admin_permit_is_read_per_get_on_one_session
     _runci_leg permit-read-per-get-on-one-session --after demo,admin-probe -- _runci_guarded_test "E6j permit-read-per-get-on-one-session" cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" \
-        -- --ignored --quiet
+        -- --ignored --quiet --skip coop_engine
+    # The same script on the cooperative engine's storage host, on a build of its own after the
+    # one above (one demo path for every feature set).
+    _runci_leg demo-coop -- _e6j_cargo build -p wz-ap-demo --features engine-coop,zenoh-config --quiet
+    wz_test_args wz-integration-tests wz_storage_host_admin_permit_is_read_per_get_on_one_session
+    _runci_leg coop.permit-read-per-get-on-one-session --after demo-coop,admin-probe -- _runci_guarded_test "E6j cooperative permit-read-per-get-on-one-session" cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" \
+        -- --ignored --quiet \
+        --exact "${WZ_TEST_PREFIX}wz_storage_host_admin_read_permit_is_resolved_per_get_not_per_connection_coop_engine"
     _runci_legs_close
 }
 
