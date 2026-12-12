@@ -140,6 +140,16 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // takes, `None` outside the establishment. Every check below that belongs to one step keys
     // on it, and a handshake message reaches those checks only as that awaited message or
     // outside the establishment (`handshake_stray::judge`).
+    // The peer's Close ends the link with the reason it gave, which is kept as why it ended before
+    // any step below hands the machine the event; a Close this side refused is no peer's end.
+    #[cfg(feature = "codec-close")]
+    if let (
+        crate::session_fsm_unicast::SessionFsmUnicastEvent::PeerClose,
+        crate::inbound::ControlFacts::Close { reason, .. },
+    ) = (event, facts)
+    {
+        actions.note_peer_close(*reason);
+    }
     #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
     let state = engine.get_current_state();
     #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]

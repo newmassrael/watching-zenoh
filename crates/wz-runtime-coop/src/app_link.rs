@@ -1542,7 +1542,7 @@ impl AppGroupTransport {
     /// session gave the group
     /// (`SessionLinks::lend_groups`): a buffer it lent, or one of the group's own of the length it
     /// sized or of the widest datagram. A buffer of its own the heap refuses is
-    /// [`LinkOpenError::Exhausted`], before the program is asked.
+    /// [`LinkOpenError::NoMemory`], before the program is asked.
     pub fn join_bounded(
         transport: &SessionTransport,
         waits: &AppWaits,
@@ -1550,7 +1550,7 @@ impl AppGroupTransport {
         bound: Option<&OpenBound>,
         rx: GroupBuffer,
     ) -> Result<GroupHalves<Self>, LinkOpenError> {
-        let rx = GroupRx::of_heap(rx, DATAGRAM_MAX).ok_or(LinkOpenError::Exhausted)?;
+        let rx = GroupRx::of_heap(rx, DATAGRAM_MAX).ok_or(LinkOpenError::NoMemory)?;
         // A join the program of a bound transport answers later is kept under way, and no session
         // is seated on the group until its receive says it joined (`GroupReceive::opening`).
         let Port { held, under_way } =

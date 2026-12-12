@@ -95,8 +95,13 @@ pub enum Refusal {
     Link(LinkOpenError),
     /// The handshake ended with a close reason.
     HandshakeClosed(CloseReason),
-    /// The handshake ended with no close reason.
+    /// The handshake ended with no close reason: its link was lost before the far end answered.
     HandshakeEnded,
+    /// The far end closed the link in its handshake, with the reason its Close carried, the wire's
+    /// byte, which may name no reason this end knows: a node that refuses the link.
+    HandshakeClosedByPeer(u8),
+    /// The handshake under way was given up at its deadline, the far end not having answered.
+    HandshakeUnanswered,
     /// Nothing answered by the deadline.
     NoAnswerInTime,
     /// The endpoints to dial were to be those of the node a lookup finds, and no node answered
@@ -161,6 +166,19 @@ impl Refusal {
     }
 }
 
+impl Refusal {
+    /// Whether an endpoint refused so is dialled again while the open's retry lasts. Only a link
+    /// the memory had no room for is not, as zenoh-pico's open marks a locator whose open ran out
+    /// of memory failed and tries it no more, and answers with that error over any later one
+    /// (`vendor/zenoh-pico/src/transport/manager.c:261-272` @
+    /// `bool _z_transport_open_error_is_retryable(z_result_t ret) {`,
+    /// `vendor/zenoh-pico/src/net/session.c:237-238` @ `last_non_retryable_ret = ret;`, and
+    /// `:261-262` @ `return last_non_retryable_ret;`).
+    pub const fn retries(self) -> bool {
+        !matches!(self, Refusal::Link(LinkOpenError::NoMemory))
+    }
+}
+
 /// The refusal with its endpoint named by its row ([`EndpointAt`]); [`EndpointRefusal::reads_as`]
 /// reads it with the endpoint's text.
 impl core::fmt::Display for EndpointRefusal {
@@ -211,6 +229,13 @@ impl core::fmt::Display for Refusal {
             Refusal::Link(why) => write!(f, "{why:?}"),
             Refusal::HandshakeClosed(reason) => write!(f, "the handshake ended: {reason:?}"),
             Refusal::HandshakeEnded => f.write_str("the handshake ended"),
+            Refusal::HandshakeClosedByPeer(wire) => {
+                match CloseReason::of_word(u64::from(wire) + 1) {
+                    Some(reason) => write!(f, "the peer closed the handshake: {reason:?}"),
+                    None => write!(f, "the peer closed the handshake: reason {wire}"),
+                }
+            }
+            Refusal::HandshakeUnanswered => f.write_str("the handshake had no answer in time"),
             Refusal::NoAnswerInTime => f.write_str("no answer in time"),
             Refusal::NoNodeFound => f.write_str("no node answered the scouting in time"),
             Refusal::LinkLost => f.write_str("the link was lost"),
@@ -334,6 +359,9 @@ pub enum LinkOpenError {
     /// group's link would be handed the other's datagrams. Permanent for the
     /// session: the other group is the session's for as long as it is open.
     GroupPortShared,
+    /// The memory had no room for the link's buffers or its parts. Unlike a stack out of sockets
+    /// ([`Self::Exhausted`]), not tried again within the open ([`Refusal::retries`]).
+    NoMemory,
 }
 
 impl LinkOpenError {
@@ -430,6 +458,51 @@ mod tests {
             EndpointRefusal::new(EndpointAt::Dial(0), Refusal::NoNodeFound).to_string(),
             "endpoint 0 to dial: no node answered the scouting in time"
         );
+        assert_eq!(
+            EndpointRefusal::new(EndpointAt::Dial(0), Refusal::HandshakeUnanswered).to_string(),
+            "endpoint 0 to dial: the handshake had no answer in time"
+        );
+    }
+
+    /// A peer's Close in the handshake reads as the reason its byte names, and as the byte where
+    /// it names none this end knows. Turned red by a byte read off by one, or a byte no reason
+    /// names read as one.
+    #[test]
+    fn a_peers_close_in_the_handshake_reads_as_its_reason_or_its_byte() {
+        assert_eq!(
+            Refusal::HandshakeClosedByPeer(CloseReason::Generic as u8).to_string(),
+            "the peer closed the handshake: Generic"
+        );
+        assert_eq!(
+            Refusal::HandshakeClosedByPeer(CloseReason::MaxSessions as u8).to_string(),
+            "the peer closed the handshake: MaxSessions"
+        );
+        assert_eq!(
+            Refusal::HandshakeClosedByPeer(0x42).to_string(),
+            "the peer closed the handshake: reason 66"
+        );
+    }
+
+    /// Only a link the memory had no room for is not dialled again, as zenoh-pico's open tries
+    /// no locator again whose open ran out of memory
+    /// (`vendor/zenoh-pico/src/transport/manager.c:261-272`); every other refusal of a link, a
+    /// stack out of sockets among them, is. Turned red by `Refusal::retries` answering
+    /// otherwise for any of them.
+    #[test]
+    fn only_a_link_the_memory_had_no_room_for_is_not_dialled_again() {
+        assert!(!Refusal::Link(LinkOpenError::NoMemory).retries());
+        for why in [
+            Refusal::Link(LinkOpenError::Exhausted),
+            Refusal::Link(LinkOpenError::Refused),
+            Refusal::Link(LinkOpenError::Unsupported),
+            Refusal::HandshakeEnded,
+            Refusal::HandshakeClosedByPeer(0),
+            Refusal::HandshakeUnanswered,
+            Refusal::NoAnswerInTime,
+            Refusal::LinkLost,
+        ] {
+            assert!(why.retries(), "{why:?}");
+        }
     }
 
     /// A refusal is told by its cause in one word, the word of the cause it carries where it

@@ -22421,10 +22421,16 @@ print(found[0])')" || [[ -z "$bin" ]]; then
     # closed after a call that returned) and prints its counts; a put is held to no allocation; a
     # build that takes its memory at open is held to a named error at every point and to traffic
     # that allocates nothing. One test at a time: each sweep runs its own processes in parallel.
+    # Run in two forms: the fewest capabilities the legs need, and the preset's default build,
+    # whose tables are taken at their first row (`tables-on-use`), so a link the heap has no room
+    # for meets the default's own allocations at the open.
     wz_test_args wz-capi-pico allocation_faults
     _runci_leg allocation-faults -- _runci_guarded_test "S allocation faults, cooperative engine" \
         cargo test -p wz-capi-pico --no-default-features \
         --features os-host,app-transport,link-tcp,peer,query,queryable,multi-thread \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
+    _runci_leg allocation-faults-default -- _runci_guarded_test "S allocation faults, default build" \
+        cargo test -p wz-capi-pico --features app-transport \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
 
     # The link legs (`crates/wz-integration-tests/tests/it/files/pico_link_qos_on_wz_capi.rs`): one

@@ -8865,6 +8865,46 @@ mod unicast_transport {
         }
     }
 
+    /// A peer's Close ends the link with its reason byte kept beside the cause, a byte no reason
+    /// names as well: the cause reads as the peer's ending the link, the byte apart from it, and a
+    /// cause told before the Close keeps its place. Turned red by a Close whose byte is not kept
+    /// (`note_peer_close` in `decide_admitted`), a cause that reads the byte into itself, or a
+    /// Close told over an earlier cause.
+    #[cfg(all(feature = "alloc", feature = "codec-close", feature = "rx-in-place"))]
+    #[test]
+    fn a_peers_close_is_kept_as_why_its_link_ended_with_its_reason_byte() {
+        use crate::link::{LinkCause, LinkCauseKind};
+
+        for reason in [crate::close_reason::CloseReason::MaxSessions as u8, 0x42] {
+            let (actions, _link) = bundle();
+            let mut engine = engine(&actions);
+            assert_eq!(actions.peer_close(), None, "CONTROL: none told");
+            let close = [wz_codecs::wire_const::T_MID_CLOSE, reason];
+            let mut reader = crate::drive::DatagramReader::new();
+            let _ = crate::drive::dispatch_datagram(
+                &close,
+                &*actions,
+                &mut engine,
+                &mut reader,
+                0,
+                &mut |_: IterationEvent<'_, '_>| {},
+            );
+            assert_eq!(actions.peer_close(), Some(reason));
+            assert_eq!(
+                actions.end_cause(),
+                LinkCause::new(LinkCauseKind::ClosedByPeer, 0)
+            );
+        }
+        let (actions, _link) = bundle();
+        actions.note_end_cause(LinkCause::new(LinkCauseKind::Timeout, 0));
+        actions.note_peer_close(0);
+        assert_eq!(actions.peer_close(), None, "the first cause is kept");
+        assert_eq!(
+            actions.end_cause(),
+            LinkCause::new(LinkCauseKind::Timeout, 0)
+        );
+    }
+
     /// A transport message other than a `Frame` that the in-place receive reads (a KeepAlive
     /// here) keeps the peer's lease: it stamps the link's last receipt, at a reading of the
     /// session's clock, which stands at 0 here, and not at the time of the turn that read its

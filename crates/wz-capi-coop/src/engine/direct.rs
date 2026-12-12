@@ -4541,6 +4541,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             link,
             actions.handshake_completed(),
             actions.close_reason_word(),
+            actions.peer_close(),
         )
         .after_step(took);
         // Input kept for a chain buffer is not read at once, and the face is stepped each pass
@@ -4816,7 +4817,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(begun) => begun,
             Err(why) => {
                 keep_refusal(state, at, EndpointAt::Dial(row), why);
-                return LinkInput::DialRefused;
+                return LinkInput::refused(why);
             }
         };
         transport

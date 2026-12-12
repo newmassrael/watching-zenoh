@@ -1162,3 +1162,27 @@ fn a_face_tables_peer_rows_taken_on_use_take_memory_at_the_first_peer() {
     assert!(table.add_peer(1, facts(3)).is_none(), "past the count");
     assert_eq!(peer_ports(&table, 1), [1, 2]);
 }
+
+/// The refusal a face's place keeps is the last endpoint's, save that one no retry answers stays
+/// over the later ones a retry may, as zenoh-pico's open answers with its last non-retryable error
+/// (`vendor/zenoh-pico/src/net/session.c:261-262` @ `return last_non_retryable_ret;`); a later
+/// refusal no retry answers takes its place. Turned red by `FaceUp::keep` keeping the last
+/// refusal whatever it is, or keeping the first.
+#[test]
+fn a_refusal_no_retry_answers_stays_over_the_later_ones() {
+    let unreachable = |row, why| Some(TransportRefusal::unreachable(EndpointAt::Dial(row), why));
+    let no_memory = Refusal::Link(crate::transport_refusal::LinkOpenError::NoMemory);
+    let mut up = FaceUp::default();
+    up.keep(EndpointAt::Dial(0), Refusal::NoAnswerInTime);
+    up.keep(EndpointAt::Dial(1), Refusal::HandshakeEnded);
+    assert_eq!(
+        up.refusal,
+        unreachable(1, Refusal::HandshakeEnded),
+        "CONTROL: the last"
+    );
+    up.keep(EndpointAt::Dial(2), no_memory);
+    up.keep(EndpointAt::Dial(3), Refusal::NoAnswerInTime);
+    assert_eq!(up.refusal, unreachable(2, no_memory));
+    up.keep(EndpointAt::Dial(4), no_memory);
+    assert_eq!(up.refusal, unreachable(4, no_memory), "the later of two");
+}

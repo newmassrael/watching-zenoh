@@ -134,6 +134,13 @@ pub trait FaceSession {
     /// (`SessionLinkActions::close_reason`): a Close its peer sent stages none.
     fn close_reason(&self) -> Option<CloseReason>;
 
+    /// The reason byte of the Close its peer sent that ended the link
+    /// (`SessionLinkActions::peer_close`). The provided form tells none, as
+    /// [`Self::end_cause`] tells nothing.
+    fn peer_close(&self) -> Option<u8> {
+        None
+    }
+
     /// Why the link's session ended, once it was told why (`SessionLinkActions::end_cause`). The
     /// provided form tells nothing: a handle that reads its link's facts apart from its session
     /// leaves the cause to the read that steps the session.
@@ -1088,6 +1095,9 @@ pub struct ReadFacts {
     /// of it (`CloseReason::word_of`), zero for none: carried on as the word, and read as a reason
     /// only where it is read ([`Self::close_reason`]).
     pub close_word: u64,
+    /// The reason byte of the Close the link's peer sent that ended it
+    /// ([`FaceSession::peer_close`]), `None` for none.
+    pub peer_close: Option<u8>,
 }
 
 /// The bit of a read's word that is its link's establishment ([`ReadFacts::established`]).
@@ -1105,15 +1115,21 @@ const READ_STOPPED: u32 = 1 << 4;
 const READ_CLOSE_SHIFT: u32 = 8;
 /// The byte of a read's word its link's Close is held in.
 const READ_CLOSE_MASK: u64 = 0xff;
+/// The bit of a read's word that is a Close its link's peer sent ([`ReadFacts::peer_close`]).
+const READ_PEER_CLOSED: u32 = 1 << 5;
+/// Where a read's word holds the reason byte of the Close its link's peer sent.
+const READ_PEER_CLOSE_SHIFT: u32 = 16;
 
 impl ReadFacts {
     /// What the read tells of `link`, the link it steps, read as the type its pump reads it as,
-    /// whose session is `established` and staged the Close its word `close_word` names
-    /// (`CloseReason::word_of`).
+    /// whose session is `established`, staged the Close its word `close_word` names
+    /// (`CloseReason::word_of`), and ended on the Close its peer sent with the reason byte
+    /// `peer_close`, where it did.
     pub fn of_link<L: ?Sized + SessionDatagramLink>(
         link: &L,
         established: bool,
         close_word: u64,
+        peer_close: Option<u8>,
     ) -> Self {
         Self {
             established,
@@ -1122,6 +1138,7 @@ impl ReadFacts {
             waits_for_room: false,
             reads_stopped: false,
             close_word,
+            peer_close,
         }
     }
 
@@ -1162,6 +1179,9 @@ impl ReadFacts {
         }
         // The session's words of its reasons fit the byte; one that did not would read as none.
         word |= u32::try_from(self.close_word & READ_CLOSE_MASK).unwrap_or(0) << READ_CLOSE_SHIFT;
+        if let Some(reason) = self.peer_close {
+            word |= READ_PEER_CLOSED | (u32::from(reason) << READ_PEER_CLOSE_SHIFT);
+        }
         word
     }
 
@@ -1174,6 +1194,8 @@ impl ReadFacts {
             waits_for_room: word & READ_WAITS_FOR_ROOM != 0,
             reads_stopped: word & READ_STOPPED != 0,
             close_word: u64::from(word >> READ_CLOSE_SHIFT) & READ_CLOSE_MASK,
+            peer_close: (word & READ_PEER_CLOSED != 0)
+                .then(|| (word >> READ_PEER_CLOSE_SHIFT) as u8),
         }
     }
 }
@@ -1776,6 +1798,10 @@ impl<R: SiteRow> FaceSession for SiteWire<'_, R> {
 
     fn close_reason(&self) -> Option<CloseReason> {
         self.facts().close_reason()
+    }
+
+    fn peer_close(&self) -> Option<u8> {
+        self.facts().peer_close
     }
 
     // What a wait found is not told: a link whose parts lie in a place is stepped by the face's
@@ -2452,11 +2478,11 @@ pub struct FaceRead {
 /// Why the handshake of a face ended ([`LinkSupervisor::handshake_end`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandshakeEnd {
-    /// This end closed the link, with this reason. A Close its peer sent names none here: it
-    /// ends the link's task ([`Self::Ended`]).
+    /// This end closed the link, with this reason.
     Closed(CloseReason),
-    /// The link's task ended, this end having staged no Close: a link lost, or one its peer
-    /// closed.
+    /// The far end closed the link with its Close, whose reason is this byte of the wire.
+    ClosedByPeer(u8),
+    /// The link's task ended, neither end having closed it: a link lost.
     Ended,
     /// The handshake was still under way when it was given up.
     NoAnswerInTime,
@@ -3889,8 +3915,9 @@ impl<
                 listening.ready = false;
                 Accepted::Idle
             }
-            // The connection still waits on the port, which the next step asks again.
-            Err(LinkOpenError::Exhausted) => Accepted::Idle,
+            // The connection still waits on the port, which the next step asks again; one the
+            // memory had no room for goes, and the port that took it stands as well.
+            Err(LinkOpenError::Exhausted | LinkOpenError::NoMemory) => Accepted::Idle,
             Err(_) => {
                 *slot = PortRow::Free;
                 Accepted::Broken
@@ -4168,8 +4195,9 @@ impl<
                 LinkInput::DialMade
             }
             Err(refused) => {
-                up.keep(EndpointAt::from(&endpoint), Refusal::Link(refused));
-                LinkInput::DialRefused
+                let why = Refusal::Link(refused);
+                up.keep(EndpointAt::from(&endpoint), why);
+                LinkInput::refused(why)
             }
         };
         // Only an answered dial changes the face: a read that finds it as it was moves nothing,
@@ -4423,14 +4451,15 @@ impl<
         Some(node)
     }
 
-    /// Why the handshake of the face at `at` ended: the Close this end staged for it, its task's
-    /// end, or its deadline. A face that holds no link ended with it.
+    /// Why the handshake of the face at `at` ended: the Close this end staged for it, the Close
+    /// its peer sent, its task's end, or its deadline. A face that holds no link ended with it.
     pub fn handshake_end<P: FacePlaces<F, N>>(&self, faces: &P, at: usize) -> HandshakeEnd {
         match faces.face(at).and_then(|face| face.link().wire()) {
-            Some(wire) => match (wire.close_reason(), wire.finished()) {
-                (Some(reason), _) => HandshakeEnd::Closed(reason),
-                (None, true) => HandshakeEnd::Ended,
-                (None, false) => HandshakeEnd::NoAnswerInTime,
+            Some(wire) => match (wire.close_reason(), wire.peer_close(), wire.finished()) {
+                (Some(reason), _, _) => HandshakeEnd::Closed(reason),
+                (None, Some(reason), _) => HandshakeEnd::ClosedByPeer(reason),
+                (None, None, true) => HandshakeEnd::Ended,
+                (None, None, false) => HandshakeEnd::NoAnswerInTime,
             },
             None => HandshakeEnd::Ended,
         }
@@ -4684,6 +4713,8 @@ mod tests {
         /// How often the link was told it ends.
         told: Rc<Cell<u32>>,
         closed: Option<CloseReason>,
+        /// The reason byte of the Close its peer sent, where it sent one.
+        peer_closed: Option<u8>,
         #[cfg(any(feature = "listen", feature = "group"))]
         seen: Rc<Cell<Option<bool>>>,
         /// How many transport messages the link's receive path has counted.
@@ -4725,6 +4756,10 @@ mod tests {
 
         fn close_reason(&self) -> Option<CloseReason> {
             self.closed
+        }
+
+        fn peer_close(&self) -> Option<u8> {
+            self.peer_closed
         }
 
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -4995,7 +5030,11 @@ mod tests {
         fn answer_face_dial(&mut self, _: &(), at: usize) -> Option<LinkInput> {
             self.face_dial(at)?;
             let read = self.links.read_face(&mut self.table, at, 0, &self.texts);
-            matches!(read.input, LinkInput::DialMade | LinkInput::DialRefused).then_some(read.input)
+            matches!(
+                read.input,
+                LinkInput::DialMade | LinkInput::DialRefused | LinkInput::DialFailed
+            )
+            .then_some(read.input)
         }
 
         /// Why the last endpoint the face at `at` tried came to no link, as its place keeps it.
@@ -5201,6 +5240,10 @@ mod tests {
             self.session.close_reason()
         }
 
+        fn peer_close(&self) -> Option<u8> {
+            self.session.peer_close()
+        }
+
         #[cfg(any(feature = "listen", feature = "group"))]
         fn input_seen(&self, ready: bool) {
             self.session.input_seen(ready);
@@ -5325,6 +5368,10 @@ mod tests {
 
         fn close_reason(&self) -> Option<CloseReason> {
             (**self).close_reason()
+        }
+
+        fn peer_close(&self) -> Option<u8> {
+            (**self).peer_close()
         }
 
         fn end_cause(&self) -> wz_session_core::link::LinkCause {
@@ -6096,6 +6143,7 @@ mod tests {
             ended: Rc::new(Cell::new(0)),
             told: Rc::new(Cell::new(0)),
             closed: None,
+            peer_closed: None,
             #[cfg(any(feature = "listen", feature = "group"))]
             seen: Rc::new(Cell::new(None)),
             #[cfg(feature = "resource-snapshot")]
@@ -8356,11 +8404,17 @@ mod tests {
             waits_for_room: false,
             reads_stopped: false,
             close_word: CloseReason::word_of(Some(CloseReason::Expired)),
+            peer_close: Some(0x42),
         });
         site.facts().tell_node(&node, false);
         assert!(at.holds_input(), "the input the read told");
         assert!(at.established(), "the establishment the read told");
         assert_eq!(at.close_reason(), Some(CloseReason::Expired));
+        assert_eq!(
+            at.peer_close(),
+            Some(0x42),
+            "the peer's Close the read told"
+        );
         assert!(at.node() == Some(node), "the node the read told");
         assert!(site.lend(|_| ()).is_some());
         assert_eq!(
@@ -8498,9 +8552,9 @@ mod tests {
     }
 
     /// Every fact a read tells is read back as it was told, each Close by the session's own word
-    /// of it and read as the reason that word names, and a word told over another replaces it
-    /// whole. Turned red by a word that shares a bit between two facts, or a Close word cut or
-    /// moved in the read's word.
+    /// of it and read as the reason that word names, the peer's Close by its byte, every byte and
+    /// none, and a word told over another replaces it whole. Turned red by a word that shares a
+    /// bit between two facts, or a Close word or a peer's byte cut or moved in the read's word.
     #[test]
     fn a_reads_word_holds_every_fact_it_was_told() {
         let facts = SiteFacts::new();
@@ -8511,17 +8565,20 @@ mod tests {
             let reason = CloseReason::of_word(close_word);
             assert_eq!(reason.is_some(), close_word != 0, "word {close_word}");
             for bits in 0..32u32 {
-                let told = ReadFacts {
-                    established: bits & 1 != 0,
-                    holds_input: bits & 2 != 0,
-                    waits_for_buffer: bits & 4 != 0,
-                    waits_for_room: bits & 8 != 0,
-                    reads_stopped: bits & 16 != 0,
-                    close_word,
-                };
-                facts.tell(told);
-                assert_eq!(facts.read(), told);
-                assert_eq!(facts.read().close_reason(), reason, "{reason:?}");
+                for peer_close in [None, Some(0), Some(0x42), Some(0xff)] {
+                    let told = ReadFacts {
+                        established: bits & 1 != 0,
+                        holds_input: bits & 2 != 0,
+                        waits_for_buffer: bits & 4 != 0,
+                        waits_for_room: bits & 8 != 0,
+                        reads_stopped: bits & 16 != 0,
+                        close_word,
+                        peer_close,
+                    };
+                    facts.tell(told);
+                    assert_eq!(facts.read(), told);
+                    assert_eq!(facts.read().close_reason(), reason, "{reason:?}");
+                }
             }
         }
         facts.tell(ReadFacts::default());
@@ -8548,6 +8605,7 @@ mod tests {
             waits_for_room: true,
             reads_stopped: true,
             close_word: CloseReason::word_of(Some(CloseReason::Generic)),
+            peer_close: Some(3),
         };
         assert_eq!(
             told.after_step(true),
@@ -9444,6 +9502,16 @@ mod tests {
         assert!(faces.face_dial(0).is_none(), "and its row with it");
         let again = faces.read_face(&(), 0, 0);
         assert_eq!(again.input, LinkInput::Tick, "answered once");
+        // A dial whose link the memory had no room for is read as one no retry answers.
+        faces.put_dial(0, dialing(Some(Err(LinkOpenError::NoMemory))));
+        assert_eq!(faces.read_face(&(), 0, 0).input, LinkInput::DialFailed);
+        assert_eq!(
+            faces.refusal(0),
+            Some(TransportRefusal::unreachable(
+                EndpointAt::Dial(0),
+                Refusal::Link(LinkOpenError::NoMemory)
+            ))
+        );
 
         // The dial role's life is walked to its handshake, as the session's carrying out does.
         let face = faces.face_mut(0).expect("the dial role's face");
@@ -11025,8 +11093,10 @@ mod tests {
         }
     }
 
-    /// A handshake that ended names the Close this end staged, else the end of its task, else
-    /// the deadline it is given up at; ending the link's task is what makes it the second.
+    /// A handshake that ended names the Close this end staged, else the Close its peer sent,
+    /// else the end of its task, else the deadline it is given up at; ending the link's task is
+    /// what makes it the third. Turned red by a peer's Close read as a link lost, or read over the
+    /// Close this end staged.
     #[test]
     fn a_handshake_end_names_the_close_the_task_end_or_the_deadline() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
@@ -11040,6 +11110,32 @@ mod tests {
         assert_eq!(
             faces.handshake_end(0),
             HandshakeEnd::Closed(CloseReason::Generic)
+        );
+        let both = Session {
+            closed: Some(CloseReason::Invalid),
+            peer_closed: Some(0x42),
+            ..session(false, None)
+        };
+        faces.put_link(0, opening(both));
+        assert_eq!(
+            faces.handshake_end(0),
+            HandshakeEnd::Closed(CloseReason::Invalid),
+            "this end's Close first"
+        );
+        let refused = Session {
+            peer_closed: Some(CloseReason::MaxSessions as u8),
+            ..session(false, None)
+        };
+        faces.put_link(0, opening(refused));
+        assert_eq!(
+            faces.handshake_end(0),
+            HandshakeEnd::ClosedByPeer(CloseReason::MaxSessions as u8)
+        );
+        faces.abort_link(0);
+        assert_eq!(
+            faces.handshake_end(0),
+            HandshakeEnd::ClosedByPeer(CloseReason::MaxSessions as u8),
+            "a peer's Close is no link lost, its task ended"
         );
         faces.put_link(0, opening(session(false, None)));
         assert_eq!(faces.handshake_end(0), HandshakeEnd::NoAnswerInTime);
@@ -11795,6 +11891,93 @@ mod tests {
             matches!(wait, IdleWait::Input { ref on, .. } if on.len() == 2),
             "and waited on both"
         );
+    }
+
+    /// A network whose ports answer each ask for a connection with the refusal `.0`.
+    #[cfg(feature = "listen")]
+    struct RefusingPorts(LinkOpenError);
+
+    #[cfg(feature = "listen")]
+    impl SessionLinks for RefusingPorts {
+        type Pump = OwnedHeapLink;
+        type Dial = Answer;
+        type Group = crate::group_transport::NoGroup;
+        type Listener = Refusing;
+        type Waits = crate::session_drive::NoWaits;
+
+        fn waits(&self) -> Self::Waits {
+            crate::session_drive::NoWaits
+        }
+
+        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn open_listener(&self, _at: Locator) -> Result<Refusing, LinkOpenError> {
+            Ok(Refusing(self.0))
+        }
+    }
+
+    /// A port that answers each ask for a connection with the refusal `.0`.
+    #[cfg(feature = "listen")]
+    struct Refusing(LinkOpenError);
+
+    #[cfg(feature = "listen")]
+    impl LinkListener<OwnedHeapLink> for Refusing {
+        fn local(&self) -> Locator {
+            Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
+        }
+
+        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
+            Err(self.0)
+        }
+    }
+
+    /// A connection the stack had no buffer for, or the memory no room for, leaves the port that
+    /// took it standing, asked again at the next step; a port whose accept failed otherwise is
+    /// let go (the CONTROL). Turned red by `accept_at` reading a connection the memory had no
+    /// room for as a broken port, which would stop listening on it.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_connection_the_memory_had_no_room_for_leaves_its_port_standing() {
+        for (refused, stands) in [
+            (LinkOpenError::NoMemory, true),
+            (LinkOpenError::Exhausted, true),
+            (LinkOpenError::Refused, false),
+        ] {
+            let mut faces: Supervised<RefusingPorts> = Supervised::new(
+                RefusingPorts(refused),
+                TestFace {
+                    life: idle_life(),
+                    id: 100,
+                    link: Link::Idle,
+                },
+                1,
+                2,
+            )
+            .expect("the heap holds two waits");
+            faces
+                .listen(
+                    Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447))),
+                    None,
+                )
+                .expect("the port is bound");
+            let accepted = faces.accept_at(0);
+            assert_eq!(
+                matches!(accepted, Some(Accepted::Idle)),
+                stands,
+                "{refused:?}"
+            );
+            assert_eq!(
+                matches!(accepted, Some(Accepted::Broken)),
+                !stands,
+                "{refused:?}"
+            );
+        }
     }
 
     /// The looks at a port a test of `accept_at` makes, its port asked only when ready as

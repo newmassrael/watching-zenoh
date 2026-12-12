@@ -72,8 +72,9 @@ impl From<HandshakeEnd> for Refusal {
     fn from(end: HandshakeEnd) -> Self {
         match end {
             HandshakeEnd::Closed(reason) => Refusal::HandshakeClosed(reason),
+            HandshakeEnd::ClosedByPeer(reason) => Refusal::HandshakeClosedByPeer(reason),
             HandshakeEnd::Ended => Refusal::HandshakeEnded,
-            HandshakeEnd::NoAnswerInTime => Refusal::NoAnswerInTime,
+            HandshakeEnd::NoAnswerInTime => Refusal::HandshakeUnanswered,
         }
     }
 }
@@ -237,17 +238,23 @@ mod tests {
         assert!(core::mem::size_of::<TransportRefusal>() < caps::MAX_LOCATOR_LEN);
     }
 
-    /// A handshake's end reads as the refusal of its endpoint with the same reason.
+    /// A handshake's end reads as the refusal of its endpoint with the same reason: the peer's
+    /// Close apart from this end's and from a link lost, and a handshake unanswered apart from a
+    /// dial unanswered. Turned red by two ends read as one refusal.
     #[test]
     fn a_handshake_end_reads_as_its_refusal() {
         assert_eq!(
             Refusal::from(HandshakeEnd::Closed(CloseReason::Generic)),
             Refusal::HandshakeClosed(CloseReason::Generic)
         );
+        assert_eq!(
+            Refusal::from(HandshakeEnd::ClosedByPeer(0x42)),
+            Refusal::HandshakeClosedByPeer(0x42)
+        );
         assert_eq!(Refusal::from(HandshakeEnd::Ended), Refusal::HandshakeEnded);
         assert_eq!(
             Refusal::from(HandshakeEnd::NoAnswerInTime),
-            Refusal::NoAnswerInTime
+            Refusal::HandshakeUnanswered
         );
         assert_eq!(
             EndpointRefusal::new(EndpointAt::Unnamed, Refusal::LinkLost).to_string(),

@@ -990,12 +990,11 @@ where
             at,
             shape: self.shape,
             waiting: RefCell::new(None),
-            // A heap with no room for the home refuses the listener, as a stack with no line
-            // left does.
+            // A heap with no room for the home refuses the listener for want of memory.
             home: CellRc::try_on_heap(<N::Shared as CountKind>::new_local(LineHome::new(
                 !at.options.release_on_close,
             )))
-            .ok_or(LinkOpenError::Exhausted)?,
+            .ok_or(LinkOpenError::NoMemory)?,
             placing: PhantomData,
         };
         // The line is open, and cleared once, before the listen is answered: a peer that dials

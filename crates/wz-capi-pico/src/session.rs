@@ -5430,6 +5430,7 @@ unsafe fn undo_before(before: &mut Option<&mut dyn BeforeLinks>) {
 pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
     use wz_capi_coop::arena::ArenaRefused;
     use wz_capi_coop::OpenError;
+    use wz_session_core::transport_refusal::LinkOpenError;
     match refused {
         OpenError::EntropyUnavailable => crate::result::Z_ERR_GENERIC,
         // `z_open` judged the form before this (`crate::key_ids::admit_at_open`), and the engine
@@ -5487,6 +5488,45 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
             wz_session_core::diag_warn!("z_open: {why}");
             crate::result::ZEXT_ERR_NO_OWNED_ADDRESS
         }
+        // A link the memory had no room for, wherever the open met it, is pico's out of memory,
+        // as its open answers a link it cannot allocate
+        // (`vendor/zenoh-pico/src/transport/manager.c:71-73` @
+        // `return _Z_ERR_SYSTEM_OUT_OF_MEMORY;`); its open retries such an endpoint no more
+        // and answers with it over a later endpoint's refusal (`FaceUp::keep`).
+        OpenError::Unreachable(wz_capi_coop::EndpointRefusal {
+            why: wz_capi_coop::Refusal::Link(LinkOpenError::NoMemory),
+            ..
+        })
+        | OpenError::Listen(wz_capi_coop::EndpointRefusal {
+            why: wz_capi_coop::Refusal::Link(LinkOpenError::NoMemory),
+            ..
+        })
+        | OpenError::Group(wz_capi_coop::EndpointRefusal {
+            why: wz_capi_coop::Refusal::Link(LinkOpenError::NoMemory),
+            ..
+        }) => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        // The far end closed the link in its handshake: pico's open reads the Close where it
+        // waits for the answer (`vendor/zenoh-pico/src/transport/unicast/transport.c:117` @
+        // `_Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);`).
+        OpenError::Unreachable(wz_capi_coop::EndpointRefusal {
+            why: wz_capi_coop::Refusal::HandshakeClosedByPeer(_),
+            ..
+        }) => crate::result::Z_ERR_MESSAGE_UNEXPECTED,
+        // The link was lost before the far end answered: pico's read of the answer finds the link
+        // gone (`vendor/zenoh-pico/src/transport/common/rx.c:59` @
+        // `return _Z_ERR_TRANSPORT_RX_FAILED;`).
+        OpenError::Unreachable(wz_capi_coop::EndpointRefusal {
+            why: wz_capi_coop::Refusal::HandshakeEnded,
+            ..
+        }) => crate::result::Z_ERR_TRANSPORT_RX_FAILED,
+        // The far end held the link and did not answer by the open's deadline: pico's read of the
+        // answer runs out of its time (`vendor/zenoh-pico/src/transport/common/rx.c:96` @
+        // `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`). A dial nothing answered in time stays
+        // a failed open, as pico's open answers a link it could not open.
+        OpenError::Unreachable(wz_capi_coop::EndpointRefusal {
+            why: wz_capi_coop::Refusal::HandshakeUnanswered,
+            ..
+        }) => crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
         // A lookup that found no node in its window, as pico's open that scouted nobody
         // (`vendor/zenoh-pico/src/net/session.c` @ `ret = _Z_ERR_SCOUT_NO_RESULTS;`).
         #[cfg(any(feature = "scout", feature = "scout-mcu"))]
@@ -5575,6 +5615,77 @@ mod coop_open_refusal_tests {
                 crate::result::ZEXT_ERR_NO_OWNED_ADDRESS
             );
         }
+    }
+
+    /// A link the memory had no room for answers pico's out of memory wherever the open met it,
+    /// as pico's open answers a link it cannot allocate
+    /// (`vendor/zenoh-pico/src/transport/manager.c:71-73`); a stack out of sockets stays a
+    /// failed open, which pico retries (`vendor/zenoh-pico/src/transport/manager.c:261-272`), the
+    /// CONTROL. Turned red by the arm of a link with no memory left to the failed open's.
+    #[test]
+    fn a_link_the_memory_had_no_room_for_is_out_of_memory() {
+        use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
+        use wz_session_core::transport_refusal::LinkOpenError;
+        let refusal = |why| EndpointRefusal {
+            endpoint: EndpointAt::Dial(0),
+            why: Refusal::Link(why),
+        };
+        for open in [
+            OpenError::Unreachable(refusal(LinkOpenError::NoMemory)),
+            OpenError::Listen(refusal(LinkOpenError::NoMemory)),
+            OpenError::Group(refusal(LinkOpenError::NoMemory)),
+        ] {
+            assert_eq!(
+                coop_open_refusal(&open),
+                Z_ERR_SYSTEM_OUT_OF_MEMORY,
+                "{open:?}"
+            );
+        }
+        assert_eq!(
+            coop_open_refusal(&OpenError::Unreachable(refusal(LinkOpenError::Exhausted))),
+            Z_ERR_TRANSPORT_OPEN_FAILED,
+            "CONTROL"
+        );
+    }
+
+    /// A handshake the far end closed answers pico's unexpected message
+    /// (`vendor/zenoh-pico/src/transport/unicast/transport.c:117`), one whose link was lost
+    /// before an answer pico's failed read (`vendor/zenoh-pico/src/transport/common/rx.c:59`),
+    /// and one unanswered by its deadline pico's read past its time
+    /// (`vendor/zenoh-pico/src/transport/common/rx.c:96`); a dial nothing answered in time stays a
+    /// failed open (the CONTROL). Turned red by any of the three left to the failed open's arm, or
+    /// a dial unanswered read as a handshake unanswered.
+    #[test]
+    fn a_handshakes_end_answers_as_picos_open_answers_it() {
+        use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
+        let first = |why| {
+            coop_open_refusal(&OpenError::Unreachable(EndpointRefusal {
+                endpoint: EndpointAt::Dial(0),
+                why,
+            }))
+        };
+        assert_eq!(
+            first(Refusal::HandshakeClosedByPeer(0)),
+            crate::result::Z_ERR_MESSAGE_UNEXPECTED
+        );
+        assert_eq!(
+            first(Refusal::HandshakeClosedByPeer(0x42)),
+            crate::result::Z_ERR_MESSAGE_UNEXPECTED,
+            "a reason byte this end names no reason for"
+        );
+        assert_eq!(
+            first(Refusal::HandshakeEnded),
+            crate::result::Z_ERR_TRANSPORT_RX_FAILED
+        );
+        assert_eq!(
+            first(Refusal::HandshakeUnanswered),
+            crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED
+        );
+        assert_eq!(
+            first(Refusal::NoAnswerInTime),
+            Z_ERR_TRANSPORT_OPEN_FAILED,
+            "CONTROL"
+        );
     }
 
     /// An open whose arena the memory cannot give, or that is past the address space, answers
