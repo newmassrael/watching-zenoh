@@ -1868,6 +1868,17 @@
 "wz-capi-coop:tests::host_app::beside_a_group:::0755ec76 listen" = ""
 "wz-capi-coop:tests::host_app::beside_a_group:::0755ec76 transport-shm" = ""
 
+# Several joined groups bundled under one path (`link-tasks`, two groups beside the unicast
+# links): the path's task holds both groups' rows.
+"wz-capi-coop:tests::host_group::a_path_holds:171274a2" = "wz-capi-coop|hook|tests::host_group::a_path_holds|"
+"wz-capi-coop:tests::host_group::a_path_holds:171274a2 group-host" = ""
+"wz-capi-coop:tests::host_group::a_path_holds:171274a2 link-tasks" = ""
+"wz-capi-coop:tests::host_group::a_path_holds:171274a2 listen" = ""
+"wz-capi-coop:tests::host_group::a_path_holds:171274a2 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::host_group::a_path_holds:171274a2 query" = ""
+"wz-capi-coop:tests::host_group::a_path_holds:171274a2 queryable" = ""
+"wz-capi-coop:tests::host_group::a_path_holds:171274a2 wz-session-core/limits-zenoh" = ""
+
 # Two sessions over the host's QUIC connections (`tests::host_quic`): over a link of datagrams
 # alone (`quic-datagram`, `rel=0`) puts cross both ways, one in fragments, and over the
 # streamed link, the CONTROL, the same.

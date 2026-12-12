@@ -10181,15 +10181,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The row is the group's from its join on, which its read walks to.
             self.direct.hold_group(at_place);
             // The group's row goes to the tasks of the path its endpoint belongs to, as a link's
-            // does.
+            // does. The endpoint is read from the group's plan, the session's one copy of its
+            // text: the config's was let go of when the plan took it.
             #[cfg(feature = "link-tasks")]
             self.paths.place(
                 at_place,
                 core.engine
-                    .config
                     .groups
-                    .get(at)
-                    .map(|group| group.endpoint.as_str()),
+                    .plan(at)
+                    .map(|plan| plan.locator().endpoint()),
             );
             note_group_waiting(core, at_place, &held.0);
         }
