@@ -13872,6 +13872,24 @@
       "carry_forward_bullets": [
         "A floor on the host x86_64 row is for the owner to state."
       ]
+    },
+    "Round 5501": {
+      "decision_summary": "Draw a growing member index's hash keys from the session's entropy source.",
+      "changes_bullets": [
+        "fix(capi-coop): Draw a group's member keys only where they key a table.",
+        "docs(logic-census): Place the session's table hasher in S1.",
+        "feat(session-core): Key the member index from the session's source.",
+        "docs(deterministic-tests): Name the TLS link's draws as the process's."
+      ],
+      "verification_bullets": [
+        "size-verdict 0 / 0 / 0 (base 915dabb6b9); deterministic_test_layer --check rc0; session-core table_ 158 passed, member index under drawn keys 1, coop place_tests 21 in two forms, tokio face cap 1; clippy session-core, coop, tokio, ap-demo forms rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "NamespaceIngress hasher, then the coop router keys from the same source."
+      ]
     }
   },
   "inventory_entries": {
