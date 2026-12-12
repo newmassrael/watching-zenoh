@@ -935,8 +935,8 @@ wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks"] }
 wz-node-time = { path = "../wz-node-time" }
 # The host's own clocks and sleep, which the platform doors (`src/platform.rs`) read as the pico
 # ABI's do: a failed system call answers a value there, where `std`'s clocks and sleep panic. Already
-# in the graph through `wz-node-time`'s `std`. The tests hold every thread of its pool
-# (`spawn_fn`) too (`host_threads_bound`).
+# in the graph through `wz-node-time`'s `std`. A task is a thread of the host's, its record in the
+# task's own block (`src/task.rs`).
 wz-host-sync = { path = "../wz-host-sync" }
 # The encoding id table and the `zint` codec, named where they live as the node's clock is.
 wz-codecs = { path = "../wz-codecs", default-features = false }
