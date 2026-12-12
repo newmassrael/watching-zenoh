@@ -1,5 +1,5 @@
 value = "d30dee948b33eae783af30a6268752bb68944058"
-at = 1797060011
+at = 1797060146
 
 [[prefixes]]
 items = [1895]
@@ -8,5 +8,10 @@ said = "the derived commit was refused (its message or a commit hook): see the a
 
 [[prefixes]]
 items = [1896]
+verdict = "derive-failed"
+said = "the derived commit was refused (its message or a commit hook): see the attempt's account"
+
+[[prefixes]]
+items = [1897, 1898]
 verdict = "derive-failed"
 said = "the derived commit was refused (its message or a commit hook): see the attempt's account"
