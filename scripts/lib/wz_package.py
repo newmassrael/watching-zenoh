@@ -95,6 +95,14 @@ leaves off for a judge that holds runs to that door (Layer C1st), while the pack
 receives and the size ledgers stay the defconfig's. A capability the declaration does not have, or
 one that reaches none of the libraries named, is refused.
 
+## Under an artifact root
+
+With `WZ_ARTIFACT_ROOT` set (scripts/lib/artifact-root.sh) a run writes nothing into the checkout,
+which a consumer may mount read-only: every cargo build names its target directory at that
+directory's place under the root (`build_target_dir`), the ship rule's files go there too, the
+bytecode of the modules it imports goes under the root, and `--out`, `--first-link` or
+`--run-text-record` inside the checkout is refused before anything is built.
+
 ## What it does not do
 
 A registered profile builds the libraries only: it resolves to an ABI's features, which an
@@ -119,9 +127,17 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+# Under an artifact root the bytecode of the modules imported below goes under the root, as
+# scripts/lib/artifact-root.sh has it (`PYTHONPYCACHEPREFIX`), and not beside them in the checkout:
+# set before the first of them is imported, so the variable is read here by its name, which the
+# selftest holds to `artifact_root.ENV`.
+_ROOT_SPELLED = os.environ.get("WZ_ARTIFACT_ROOT", "")
+if sys.pycache_prefix is None and os.path.isabs(_ROOT_SPELLED):
+    sys.pycache_prefix = os.path.join(os.path.normpath(_ROOT_SPELLED), ".pycache")
 import build_normalization  # noqa: E402  (the ship rule of a shipped C library)
 import capi_headers  # noqa: E402  (wz's own headers as every package ships them)
 import capi_library_build  # noqa: E402  (how a C library's build names its target)
@@ -131,6 +147,8 @@ import run_text  # noqa: E402  (the list a C library's code is laid out by, and 
 import shipped_names  # noqa: E402  (the check of what a shipped C library holds)
 import wz_config  # noqa: E402
 import wz_node  # noqa: E402
+from artifact_root import ENV as ARTIFACT_ROOT_ENV  # noqa: E402  (the one rule of where products are)
+from artifact_root import artifact_dir  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MANIFEST_NAME = "wz-target-manifest.json"
@@ -1073,9 +1091,13 @@ def verify_dir(out: pathlib.Path, decl: dict, resolver=None) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def run_text(argv: list[str], cwd: pathlib.Path | None = None) -> str | None:
+def command_output(argv: list[str], cwd: pathlib.Path | None = None,
+                   env: Mapping[str, str] | None = None) -> str | None:
+    """What `argv` printed, or None when it could not run or failed. Not named for the module
+    `run_text`, which its name would hide."""
     try:
-        run = subprocess.run(argv, capture_output=True, text=True, check=False, cwd=cwd)
+        run = subprocess.run(argv, capture_output=True, text=True, check=False, cwd=cwd,
+                             env=None if env is None else dict(env))
     except OSError:
         return None
     return run.stdout if run.returncode == 0 else None
@@ -1083,7 +1105,7 @@ def run_text(argv: list[str], cwd: pathlib.Path | None = None) -> str | None:
 
 def rustc_identity() -> tuple[str, str]:
     """The compiler's own one line and its host triple, from `rustc -vV`."""
-    text = run_text(["rustc", "-vV"])
+    text = command_output(["rustc", "-vV"])
     if text is None:
         raise RuntimeError("rustc -vV failed")
     fields = dict(line.split(": ", 1) for line in text.splitlines() if ": " in line)
@@ -1106,7 +1128,7 @@ def qnx_cc_identity(platform: dict, command: str) -> str | None:
     with tempfile.TemporaryDirectory(prefix="wz-qcc-") as work:
         empty = pathlib.Path(work) / "empty.c"
         empty.write_text("")
-        text = run_text([*shlex.split(command), f"-V{variant}", "-E", "-dM", str(empty)])
+        text = command_output([*shlex.split(command), f"-V{variant}", "-E", "-dM", str(empty)])
     for line in (text or "").splitlines():
         if line.startswith("#define __VERSION__ "):
             version = line.split(" ", 2)[2].strip().strip('"')
@@ -1120,7 +1142,7 @@ def cc_identity(platform: dict, cross: bool) -> str | None:
     command = os.environ.get(f"CC_{words}") or (None if cross else os.environ.get("CC") or "cc")
     if command is None:
         raise Refusal(f"CC_{words} is not set")
-    text = run_text([*shlex.split(command), "--version"])
+    text = command_output([*shlex.split(command), "--version"])
     if text is None and cross and platform.get("sdk_kind") == "qnx-sdp":
         identity = qnx_cc_identity(platform, command)
         if identity is not None:
@@ -1233,10 +1255,10 @@ def gcc_multilib_identity(platform: dict) -> dict:
         raise Refusal(f"CC_{words} is not set: a gcc-multilib platform builds with the host's compiler of "
                       "its width (`cc -m32`)")
     argv = shlex.split(command)
-    compiler = (run_text([*argv, "-dumpfullversion"]) or "").strip()
+    compiler = (command_output([*argv, "-dumpfullversion"]) or "").strip()
     if not re.fullmatch(r"\d+(?:\.\d+)*", compiler):
         raise Refusal(f"CC_{words} ({command}) did not answer -dumpfullversion")
-    named = (run_text([*argv, "-print-file-name=libc.so.6"]) or "").strip()
+    named = (command_output([*argv, "-print-file-name=libc.so.6"]) or "").strip()
     libc = pathlib.Path(named)
     if not libc.is_absolute() or not libc.is_file():
         raise Refusal(f"CC_{words} ({command}) finds no libc.so.6 of its width: install the C library of "
@@ -1312,7 +1334,7 @@ def linker_search_dirs(platform: dict) -> list[str]:
                 run = None
         dirs = qcc_link_dirs(run.stdout + run.stderr) if run is not None and run.returncode == 0 else []
     else:
-        dirs = search_dirs_of(run_text([*argv, "-print-search-dirs"]) or "")
+        dirs = search_dirs_of(command_output([*argv, "-print-search-dirs"]) or "")
     if not dirs:
         raise Refusal(f"platform {platform['id']}: the linker ({argv[0]}) did not state the directories it "
                       "searches for a library")
@@ -1356,8 +1378,11 @@ def check_toolchain_env(platform: dict, cross: bool) -> None:
 
 
 def git_state() -> dict:
-    commit = (run_text(["git", "rev-parse", "HEAD"], ROOT) or "").strip()
-    dirty = run_text(["git", "status", "--porcelain", "--untracked-files=no"], ROOT)
+    # `git status` refreshes the checkout's index as a side effect; git's own switch turns that
+    # optional write off (scripts/lib/artifact-root.sh), and nothing read here needs it.
+    quiet = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+    commit = (command_output(["git", "rev-parse", "HEAD"], ROOT, quiet) or "").strip()
+    dirty = command_output(["git", "status", "--porcelain", "--untracked-files=no"], ROOT, quiet)
     return {"commit": commit or None, "tree_clean": dirty is not None and dirty.strip() == ""}
 
 
@@ -1558,21 +1583,64 @@ def laid_out_refusal(same: int, check: int) -> str:
     return ""
 
 
-def library_target_dir(row: dict, platform: dict) -> pathlib.Path | None:
+def build_cwd(row: dict) -> pathlib.Path:
+    """The directory the build of the artifact `row` runs in: its own package's for one built from a
+    node declaration (a workspace of its own), else the crates workspace's."""
+    return (ROOT / row["manifest"]).parent if row.get("input") == "node" else ROOT / "crates"
+
+
+def workspace_target_dir(cwd: pathlib.Path, env: Mapping[str, str] | None = None) -> pathlib.Path:
+    """The target directory of a cargo build run in `cwd`, a workspace's root: the one the caller
+    named (`CARGO_TARGET_DIR`, else `CARGO_BUILD_TARGET_DIR`, from `cwd` where it is relative),
+    else the workspace's `target`, at its product location (`artifact_root`): under
+    `WZ_ARTIFACT_ROOT` a directory of the checkout is its mirror under the root, so the build writes
+    nothing into the checkout, which a consumer may mount read-only."""
+    env = os.environ if env is None else env
+    named = env.get("CARGO_TARGET_DIR") or env.get("CARGO_BUILD_TARGET_DIR")
+    return artifact_dir(cwd / named if named else cwd / "target", dict(env), ROOT)
+
+
+def library_target_dir(row: dict, platform: dict, env: Mapping[str, str] | None = None) -> pathlib.Path | None:
     """Where the artifact `row` is built for `platform`: `FORM_TARGET` under the workspace's
-    target directory (`CARGO_TARGET_DIR`, from `crates/` where it is relative, else
-    `crates/target`) for a C library built in a release form, `None` (the workspace's own) for
-    any other build."""
+    target directory (`workspace_target_dir`) for a C library built in a release form, `None` (the
+    workspace's own) for any other build."""
     if row.get("cargo_profile") is None or not library_form(platform):
         return None
-    named = os.environ.get("CARGO_TARGET_DIR")
-    return (ROOT / "crates" / named if named else ROOT / "crates" / "target") / FORM_TARGET
+    return workspace_target_dir(build_cwd(row), env) / FORM_TARGET
+
+
+def build_target_dir(row: dict, platform: dict, env: Mapping[str, str] | None = None) -> pathlib.Path | None:
+    """The target directory the build of `row` for `platform` names (`--target-dir`): a C
+    library's release form its own (`library_target_dir`); under an artifact root any other build
+    the workspace's at its place under the root, which cargo, not knowing the root, would put in the
+    checkout; else none, the build being cargo's own."""
+    env = os.environ if env is None else env
+    formed = library_target_dir(row, platform, env)
+    if formed is not None or not env.get(ARTIFACT_ROOT_ENV):
+        return formed
+    return workspace_target_dir(build_cwd(row), env)
+
+
+def checkout_write_refusal(named: dict[str, pathlib.Path | None], env: Mapping[str, str] | None = None) -> str:
+    """Why the paths a caller `named` (by the option that names each) cannot be written, or an empty
+    text: under an artifact root nothing is written into the checkout, so a path inside it is refused
+    by its option, as the cargo shim refuses a target directory there (scripts/lib/artifact-root-bin)."""
+    env = os.environ if env is None else env
+    if not env.get(ARTIFACT_ROOT_ENV):
+        return ""
+    inside = [f"{option} {path}" for option, path in named.items()
+              if path is not None and artifact_dir(path, dict(env), ROOT) != pathlib.Path(
+                  os.path.normpath(os.path.abspath(path)))]
+    if not inside:
+        return ""
+    return (f"{', '.join(inside)}: inside the checkout ({ROOT}), and {ARTIFACT_ROOT_ENV} is set, so "
+            f"nothing may be written there; name a directory outside it")
 
 
 def cargo_argv(platform: dict, cross: bool, row: dict, cargo_profile: str,
                extra_args: list[str] | None = None, node: dict | None = None,
                ship_config: pathlib.Path | None = None, *, own_list: bool = False,
-               laid_out: tuple[str, ...] = ()) -> list[str]:
+               laid_out: tuple[str, ...] = (), env: Mapping[str, str] | None = None) -> list[str]:
     """The cargo command that builds one artifact. A platform whose `std` is `build-std` has no
     prebuilt standard library, so the command builds it (`-Z` needs a nightly cargo, which is the
     caller's to put first, as it is the caller's to provide the SDK). An artifact built from a node
@@ -1587,7 +1655,8 @@ def cargo_argv(platform: dict, cross: bool, row: dict, cargo_profile: str,
     scripts run on the host. `own_list` builds it without the committed list (`library_form`);
     `laid_out`, the arguments that lay it out by a list of its own
     (`capi_library_build.laid_out_args`), links that compilation again by `cargo rustc`, which hands
-    them to the library's own compile alone, so no dependency is compiled again."""
+    them to the library's own compile alone, so no dependency is compiled again. Every build names the
+    target directory `build_target_dir` gives for `env` (the process's when not given)."""
     if laid_out and (row.get("cargo_profile") is None or not own_list):
         raise Refusal(f"{row['id']} is laid out by a list of its own only as a C library without the committed one")
     if row.get("input") == "node":
@@ -1607,11 +1676,11 @@ def cargo_argv(platform: dict, cross: bool, row: dict, cargo_profile: str,
         # table and so reaches the library's crates alone, the target being named below.
         if ship_config is not None:
             argv += ["--config", str(ship_config)]
-        formed = library_target_dir(row, platform)
-        if formed is not None:
-            argv += ["--target-dir", str(formed)]
     elif cargo_profile == "release":
         argv += ["--release"] if row.get("input") == "node" else ["--profile", SHIP_PROFILE]
+    placed = build_target_dir(row, platform, env)
+    if placed is not None:
+        argv += ["--target-dir", str(placed)]
     if cross or own_profile is not None:
         argv += capi_library_build.target_args(platform["triple"])
     if cross and platform.get("std") == "build-std":
@@ -1632,11 +1701,9 @@ def cargo_invocation(platform: dict, cross: bool, row: dict, cargo_profile: str,
     if cargo_profile == "release":
         env.update(ship_debug_env("release" if row.get("input") == "node"
                                   else row.get("cargo_profile", SHIP_PROFILE)))
-    cwd = ROOT / "crates"
     if row.get("input") == "node":
         env = {**env, "WZ_DECLARED_RS": str(node["generated"]), **node["limits"], **node["policies"]}
-        cwd = (ROOT / row["manifest"]).parent
-    return argv, env, cwd
+    return argv, env, build_cwd(row)
 
 
 #: The mode scripts/lib/preflight_shapes.py asks for: the cargo commands of a run, printed, none run.
@@ -1791,8 +1858,8 @@ def toolchain_objcopy() -> pathlib.Path:
     lists): it reads an ELF of any machine, so one tool strips the artifacts of every platform, and
     it comes with the compiler that built them. A refusal naming the component when it is absent."""
     crates = ROOT / "crates"
-    sysroot = run_text(["rustc", "--print", "sysroot"], crates)
-    version = run_text(["rustc", "-vV"], crates)
+    sysroot = command_output(["rustc", "--print", "sysroot"], crates)
+    version = command_output(["rustc", "-vV"], crates)
     host = next((line.split(":", 1)[1].strip() for line in (version or "").splitlines()
                  if line.startswith("host:")), "")
     if sysroot is None or not host:
@@ -1889,7 +1956,8 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
              profile_id: str | None, node_id: str | None, node_file: pathlib.Path | None,
              work: pathlib.Path, capabilities: list[str], layout: Layout = Layout()) -> int:
     platform, rows = preflight(decl, platform_id, artifact_ids)
-    refused = layout_refusal(layout, platform, rows, out)
+    refused = layout_refusal(layout, platform, rows, out) or checkout_write_refusal(
+        {"--out": out, "--first-link": layout.first, "--run-text-record": layout.record})
     if refused:
         raise Refusal(refused)
     if layout.run_text_list is not None:
@@ -1930,7 +1998,7 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
             # of what it may hold (docs/design/capi-library-shipping.md section 3).
             ship = (build_normalization.ship_remap(ROOT / "crates" / "Cargo.toml", build_package(row),
                                                    platform["triple"],
-                                                   target_dir=library_target_dir(row, platform))
+                                                   target_dir=build_target_dir(row, platform))
                     if row.get("cargo_profile") is not None and cargo_profile == "release" else None)
             own = layout.own and row.get("cargo_profile") is not None
             built, features, resolved = cargo_build(
@@ -2335,6 +2403,18 @@ def record_measured(decl: dict, directory: pathlib.Path, root: pathlib.Path = FI
 
 
 def _selftest() -> int:
+    """The selftest reads the builds as they are made with no artifact root, whatever the caller's
+    environment; a root's own reading is asserted with an environment of its own
+    (`_selftest_artifact_root`)."""
+    saved = os.environ.pop(ARTIFACT_ROOT_ENV, None)
+    try:
+        return _selftest_cases()
+    finally:
+        if saved is not None:
+            os.environ[ARTIFACT_ROOT_ENV] = saved
+
+
+def _selftest_cases() -> int:
     decl = wz_config.load_decl()
 
     def expect(label: str, condition: bool) -> None:
@@ -3260,6 +3340,10 @@ def _selftest() -> int:
         expect("a measured manifest of another shape is reported",
                any("record it again" in f for f in fixture_findings(decl, root)))
 
+    expect("the list module a link by a list reads is not hidden by a name of this file",
+           callable(getattr(run_text, "same", None)) and callable(getattr(run_text, "check", None)))
+    _selftest_artifact_root(decl, expect, refuses)
+
     # The declaration and the stamp gate agree on which families exist.
     import abi_stamp_gate
 
@@ -3269,6 +3353,76 @@ def _selftest() -> int:
            all("/" not in a["file"] for a in decl["artifacts"]))
     print("wz-package: selftest OK")
     return 0
+
+
+def _selftest_artifact_root(decl: dict, expect, refuses) -> None:
+    """Under an artifact root every build the entry makes names a target directory under the root,
+    a path the caller names inside the checkout is refused before anything is built, and the
+    bytecode of the modules the entry imports goes under the root: the package path writes nothing
+    into a checkout a consumer mounts read-only. Without a root every build is the one it was."""
+    expect("the entry reads the artifact root by the name the rule gives it",
+           ARTIFACT_ROOT_ENV == "WZ_ARTIFACT_ROOT")
+    node = {"features": ["declared"]}
+
+    def target_dirs(argv: list[str]) -> list[str]:
+        return [argv[at + 1] for at, word in enumerate(argv) if word == "--target-dir"]
+
+    def without_target_dir(argv: list[str]) -> list[str]:
+        at = argv.index("--target-dir") if "--target-dir" in argv else len(argv)
+        return argv[:at] + argv[at + 2:]
+
+    with tempfile.TemporaryDirectory(prefix="wz-package-root-") as work:
+        root = pathlib.Path(work) / "out"
+        on = {ARTIFACT_ROOT_ENV: str(root)}
+        for platform in decl["platforms"]:
+            for row in decl["artifacts"]:
+                who = f"{row['id']} for {platform['id']}"
+                formed = library_target_dir(row, platform, {}) is not None
+                rooted = cargo_argv(platform, True, row, "release", None, node, env=on)
+                plain = cargo_argv(platform, True, row, "release", None, node, env={})
+                mirror = root / build_cwd(row).relative_to(ROOT) / "target"
+                expect(f"under an artifact root the build of {who} names its target directory there",
+                       target_dirs(rooted) == [str(mirror / FORM_TARGET if formed else mirror)])
+                expect(f"without an artifact root the build of {who} names its own form's directory alone",
+                       target_dirs(plain) == ([str(ROOT / "crates" / "target" / FORM_TARGET)] if formed else []))
+                expect(f"the artifact root moves nothing of the build of {who} but its target directory",
+                       without_target_dir(rooted) == without_target_dir(plain))
+        crates = ROOT / "crates"
+        expect("a target directory named relative to the workspace is mirrored under the root",
+               workspace_target_dir(crates, {**on, "CARGO_TARGET_DIR": "t2"}) == root / "crates" / "t2"
+               and workspace_target_dir(crates, {**on, "CARGO_BUILD_TARGET_DIR": "t3"}) == root / "crates" / "t3")
+        expect("CARGO_TARGET_DIR is read before CARGO_BUILD_TARGET_DIR, as cargo reads them",
+               workspace_target_dir(crates, {"CARGO_TARGET_DIR": "t2", "CARGO_BUILD_TARGET_DIR": "t3"})
+               == crates / "t2")
+        mine = pathlib.Path(work) / "mine"
+        expect("a target directory the caller named outside the checkout is kept, root or none",
+               workspace_target_dir(crates, {**on, "CARGO_TARGET_DIR": str(mine)}) == mine
+               and workspace_target_dir(crates, {"CARGO_TARGET_DIR": str(mine)}) == mine)
+        expect("with no root and nothing named the target directory is the workspace's own",
+               workspace_target_dir(crates, {}) == crates / "target")
+        inside = ROOT / "wz-package-root-selftest"
+        said = checkout_write_refusal({"--out": inside, "--first-link": None}, on)
+        expect("under an artifact root a path the caller names inside the checkout is refused by its option",
+               "--out" in said and "inside the checkout" in said and "--first-link" not in said)
+        expect("under an artifact root a path outside the checkout is written",
+               checkout_write_refusal({"--out": pathlib.Path(work) / "pkg"}, on) == "")
+        expect("without an artifact root the caller's path is the caller's",
+               checkout_write_refusal({"--out": inside}, {}) == "")
+        os.environ[ARTIFACT_ROOT_ENV] = str(root)
+        try:
+            refuses("a package written into the checkout under an artifact root", "inside the checkout",
+                    lambda: package(decl, "linux-x86_64-glibc", ["capi-pico"], inside, "release"))
+        finally:
+            os.environ.pop(ARTIFACT_ROOT_ENV, None)
+        expect("a refused package left nothing in the checkout", not inside.exists())
+        probe = subprocess.run(
+            [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import wz_package; "
+             "print(sys.modules['build_normalization'].__cached__)", str(pathlib.Path(__file__).resolve().parent)],
+            capture_output=True, text=True, check=False,
+            env={**{k: v for k, v in os.environ.items() if k != "PYTHONPYCACHEPREFIX"}, ARTIFACT_ROOT_ENV: str(root)})
+        expect("under an artifact root the bytecode of the modules the entry imports is kept under the root "
+               f"({probe.stdout.strip() or probe.stderr.strip()[-200:]})",
+               probe.returncode == 0 and pathlib.Path(probe.stdout.strip()).is_relative_to(root / ".pycache"))
 
 
 def _selftest_multilib(expect, refuses) -> None:
