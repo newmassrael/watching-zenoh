@@ -232,7 +232,7 @@ impl Unheld {
     }
 
     /// The rows miss a declaration, if `missed`. Without a branch, so the refusing paths of an
-    /// inlined table's bind join at one mark rather than each carry its own.
+    /// inlined bind join at one mark rather than each carry its own.
     #[cfg(feature = "codec-declare")]
     fn miss_if(&mut self, missed: bool) {
         self.0 |= u32::from(missed) << 31;
@@ -993,29 +993,29 @@ impl<P: Storage> RemoteDeclPeer<P> {
                 .kind_mut::<kinds::Token>()
                 .bound_as(keys, id, resolved)?,
         };
-        let text = match key_text_within::<P>(keys, resolved, *self.key_quota.of(kind)) {
-            Ok(text) => text,
+        let held = match key_text_within::<P>(keys, resolved, *self.key_quota.of(kind)) {
+            Ok(text) => {
+                let quota = *self.quota.of(kind);
+                Self::declared_mut(&mut self.declared, keys, kind)
+                    .bind_within(
+                        id,
+                        PeerDeclaration {
+                            keyexpr: text,
+                            complete,
+                        },
+                        |count| quota.admits(count),
+                    )
+                    .is_ok()
+            }
             Err(KeyUnkept::TooLong) => {
                 self.count_oversize(kind);
                 return None;
             }
             Err(KeyUnkept::NoRoom) => {
                 Self::declared_mut(&mut self.declared, keys, kind).count_refused();
-                self.miss(kind);
-                return None;
+                false
             }
         };
-        let quota = *self.quota.of(kind);
-        let held = Self::declared_mut(&mut self.declared, keys, kind)
-            .bind_within(
-                id,
-                PeerDeclaration {
-                    keyexpr: text,
-                    complete,
-                },
-                |count| quota.admits(count),
-            )
-            .is_ok();
         self.unheld.of_mut(kind).miss_if(!held);
         if !held {
             self.changed(kind);
