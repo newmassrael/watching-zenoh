@@ -4881,27 +4881,6 @@ unsafe fn open_on_coop(
     // Every link the session reads is the one type the host's links are, those the stacks below
     // add placed as its variants (`ReadSocketLinks`).
     let links: ReadSocketLinks = links.closed().placed_in::<BuildPlace>();
-    // WebSocket links run over the host's TCP beside its sockets, waited for as those are, each
-    // listener answering as many opening requests at once as the session admits handshakes.
-    #[cfg(feature = "transport-link-ws")]
-    let links = crate::coop_host::with_ws(links, accept_pending).waited_by_owner();
-    // The host's ttys are links beside its sockets, waited for as those are: a `serial/` locator
-    // is dialled and listened on over them, any other over the sockets.
-    #[cfg(feature = "transport-link-serial")]
-    let links = crate::coop_host::with_serial(links).waited_by_owner();
-    // The host's named FIFOs are links beside those, waited for the same way: a `unixpipe/`
-    // locator is dialled and listened on over them, on the hosts that open them.
-    #[cfg(all(feature = "transport-link-unixpipe", unix))]
-    let links = crate::coop_host::with_unixpipe(links).waited_by_owner();
-    // The host's QUIC connections are links beside those, over its UDP sockets and waited for the
-    // same way, under the TLS the config's keys name for its `tls/` links: a `quic/` locator is
-    // dialled and listened on over them. Material that cannot make the TLS fails the open, as a
-    // `tls/` link's does.
-    #[cfg(feature = "transport-link-quic")]
-    let links = match wz_capi_coop::quic::quic_tls(&request.tls.session) {
-        Ok(tls) => crate::coop_host::with_quic(links, tls).waited_by_owner(),
-        Err(_) => return crate::result::Z_EINVAL,
-    };
     // A session the application drives binds the program's transport to the opening thread, its
     // drive thread, before anything is dialled; one the library drives is refused a transport an
     // application-driven session holds bound, whose read task would call it from its own thread.
@@ -4935,33 +4914,35 @@ unsafe fn open_on_coop(
     } else {
         None
     };
-    // The time base a session on one bounds the opens over the program's transport by.
-    #[cfg(all(feature = "app-transport", feature = "time-base"))]
-    let program_time = request.time_base.as_ref();
-    #[cfg(all(feature = "app-transport", not(feature = "time-base")))]
-    let program_time = None::<&()>;
-    #[cfg(feature = "app-transport")]
-    let links = match request.app_transport {
-        Some(transport) => match app_links_on(
-            wz_capi_coop::app_link::AppLinks::new(
-                wz_session_core::app_transport::SessionTransport::new(transport, &limits),
-            )
-            .counted_by::<wz_capi_coop::LinkCount>()
-            .placed_in::<BuildPlace>()
-            .with_rx_capacity(limits.pico_unicast_batch_bytes())
-            .waited_by_owner(),
-            program_time,
-        ) {
-            // A session whose links ride both stacks holds the host's beside the program's
-            // transport, each link opened over the one its endpoint states.
-            #[cfg(feature = "link-settings")]
-            Ok(app_links) if request.both_stacks => {
-                PicoLinks::both::<wz_capi_coop::LinkCount>(links, app_links)
-            }
-            Ok(app_links) => PicoLinks::Right(app_links),
-            Err(refused) => return refused,
+    // The stacks of links over the host's sockets come from a stage of their own
+    // (`stacked_links`), whose values are given back before the engine is assembled.
+    #[cfg(any(
+        feature = "transport-link-ws",
+        feature = "transport-link-serial",
+        feature = "transport-link-unixpipe",
+        feature = "transport-link-quic",
+        feature = "app-transport"
+    ))]
+    let links = match stacked_links(
+        links,
+        StackStage {
+            #[cfg(feature = "transport-link-ws")]
+            accept_pending,
+            #[cfg(feature = "transport-link-quic")]
+            tls: &request.tls,
+            #[cfg(feature = "app-transport")]
+            limits: &limits,
+            #[cfg(feature = "app-transport")]
+            app_transport: request.app_transport,
+            #[cfg(all(feature = "app-transport", feature = "time-base"))]
+            time_base: request.time_base.as_ref(),
+            #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+            both_stacks: request.both_stacks,
+            _borrows: core::marker::PhantomData,
         },
-        None => PicoLinks::Left(links),
+    ) {
+        Ok(links) => links,
+        Err(code) => return code,
     };
     // Where the arena and its rows come from is the build's (`PRESET_OPEN`), over the stack of
     // links the config chose, or over both, whose cells hold a link of either.
@@ -5318,6 +5299,113 @@ unsafe fn open_on_coop(
         }
     }
     Z_OK
+}
+
+/// What the open's stage of stacked links reads ([`stacked_links`]): borrowed, what the open goes
+/// on to use after it, and moved, what of the request only the links take.
+#[cfg(any(
+    feature = "transport-link-ws",
+    feature = "transport-link-serial",
+    feature = "transport-link-unixpipe",
+    feature = "transport-link-quic",
+    feature = "app-transport"
+))]
+struct StackStage<'a> {
+    #[cfg(feature = "transport-link-ws")]
+    accept_pending: usize,
+    #[cfg(feature = "transport-link-quic")]
+    tls: &'a SessionTls,
+    #[cfg(feature = "app-transport")]
+    limits: &'a SessionLimits,
+    #[cfg(feature = "app-transport")]
+    app_transport: Option<alloc::sync::Arc<wz_session_core::app_transport::AppTransport>>,
+    #[cfg(all(feature = "app-transport", feature = "time-base"))]
+    time_base: Option<&'a wz_node_time::time_base::TimeBaseHold>,
+    #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+    both_stacks: bool,
+    /// The borrows of a build that stacks links which borrow nothing of the open.
+    _borrows: core::marker::PhantomData<&'a ()>,
+}
+
+/// The links of [`open_on_coop`] over the host's sockets `links` and the stacks the build carries
+/// beside them (WebSocket, tty, FIFO and QUIC links, the program's transport): the open's stage
+/// that builds them, out of line because each stack wraps the one before it by value, and in the
+/// open's frame those values would lie beside the session's config and handle; here they are
+/// given back before the engine is assembled. A refusal is the code the open answers.
+#[cfg(any(
+    feature = "transport-link-ws",
+    feature = "transport-link-serial",
+    feature = "transport-link-unixpipe",
+    feature = "transport-link-quic",
+    feature = "app-transport"
+))]
+#[inline(never)]
+fn stacked_links(links: ReadSocketLinks, stage: StackStage<'_>) -> Result<PicoLinks, ZResult> {
+    let StackStage {
+        #[cfg(feature = "transport-link-ws")]
+        accept_pending,
+        #[cfg(feature = "transport-link-quic")]
+        tls,
+        #[cfg(feature = "app-transport")]
+        limits,
+        #[cfg(feature = "app-transport")]
+        app_transport,
+        #[cfg(all(feature = "app-transport", feature = "time-base"))]
+        time_base,
+        #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+        both_stacks,
+        _borrows: _,
+    } = stage;
+    // WebSocket links run over the host's TCP beside its sockets, waited for as those are, each
+    // listener answering as many opening requests at once as the session admits handshakes.
+    #[cfg(feature = "transport-link-ws")]
+    let links = crate::coop_host::with_ws(links, accept_pending).waited_by_owner();
+    // The host's ttys are links beside its sockets, waited for as those are: a `serial/` locator
+    // is dialled and listened on over them, any other over the sockets.
+    #[cfg(feature = "transport-link-serial")]
+    let links = crate::coop_host::with_serial(links).waited_by_owner();
+    // The host's named FIFOs are links beside those, waited for the same way: a `unixpipe/`
+    // locator is dialled and listened on over them, on the hosts that open them.
+    #[cfg(all(feature = "transport-link-unixpipe", unix))]
+    let links = crate::coop_host::with_unixpipe(links).waited_by_owner();
+    // The host's QUIC connections are links beside those, over its UDP sockets and waited for the
+    // same way, under the TLS the config's keys name for its `tls/` links: a `quic/` locator is
+    // dialled and listened on over them. Material that cannot make the TLS fails the open, as a
+    // `tls/` link's does.
+    #[cfg(feature = "transport-link-quic")]
+    let links = match wz_capi_coop::quic::quic_tls(&tls.session) {
+        Ok(tls) => crate::coop_host::with_quic(links, tls).waited_by_owner(),
+        Err(_) => return Err(crate::result::Z_EINVAL),
+    };
+    // The time base a session on one bounds the opens over the program's transport by.
+    #[cfg(all(feature = "app-transport", feature = "time-base"))]
+    let program_time = time_base;
+    #[cfg(all(feature = "app-transport", not(feature = "time-base")))]
+    let program_time = None::<&()>;
+    #[cfg(feature = "app-transport")]
+    let links = match app_transport {
+        Some(transport) => match app_links_on(
+            wz_capi_coop::app_link::AppLinks::new(
+                wz_session_core::app_transport::SessionTransport::new(transport, limits),
+            )
+            .counted_by::<wz_capi_coop::LinkCount>()
+            .placed_in::<BuildPlace>()
+            .with_rx_capacity(limits.pico_unicast_batch_bytes())
+            .waited_by_owner(),
+            program_time,
+        ) {
+            // A session whose links ride both stacks holds the host's beside the program's
+            // transport, each link opened over the one its endpoint states.
+            #[cfg(feature = "link-settings")]
+            Ok(app_links) if both_stacks => {
+                PicoLinks::both::<wz_capi_coop::LinkCount>(links, app_links)
+            }
+            Ok(app_links) => PicoLinks::Right(app_links),
+            Err(refused) => return Err(refused),
+        },
+        None => PicoLinks::Left(links),
+    };
+    Ok(links)
 }
 
 /// Undo what `before` declared into a session the open is about to drop.
