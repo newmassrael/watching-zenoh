@@ -1249,27 +1249,6 @@ impl LeaseChecks {
         from_ms: Self::OPEN,
         due_ms: u64::MAX,
     };
-
-    /// The checks a walk of the leases at `now_ms` leaves, the least lease of the members it kept
-    /// `least_held_ms` (`u64::MAX` for none): the walk that opens the group sets its first
-    /// judgment, and one that is a judgment the next, the least lease later.
-    // Out of line: each loop of a host's step that walks the leases inlined a copy.
-    #[inline(never)]
-    fn after_walk(self, now_ms: u64, least_held_ms: u64) -> Self {
-        let (from_ms, at_ms) = if least_held_ms == u64::MAX {
-            return Self::NONE;
-        } else if self.due_ms == u64::MAX {
-            (Self::OPEN, now_ms)
-        } else if now_ms >= self.due_ms {
-            (self.due_ms, self.due_ms)
-        } else {
-            return self;
-        };
-        Self {
-            from_ms,
-            due_ms: crate::policy::LeaseExpiry::OnceALease.judged_at(at_ms, at_ms, least_held_ms),
-        }
-    }
 }
 
 /// One walk of a group's members at their lease due ([`MulticastDispatcher::sweep_one`]): the row it
@@ -2722,7 +2701,21 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             // judgment sets the next as far after itself; and a group left with no member keeps
             // none, so the walk that admits the next opens it again rather than catching up on
             // judgments of nobody.
-            self.lease_checks = checks.after_walk(now_ms, walk.least_held_ms);
+            self.lease_checks = if walk.least_held_ms == u64::MAX {
+                LeaseChecks::NONE
+            } else if checks.due_ms == u64::MAX {
+                LeaseChecks {
+                    from_ms: LeaseChecks::OPEN,
+                    due_ms: rule.judged_at(now_ms, now_ms, walk.least_held_ms),
+                }
+            } else if now_ms >= checks.due_ms {
+                LeaseChecks {
+                    from_ms: checks.due_ms,
+                    due_ms: rule.judged_at(checks.due_ms, checks.due_ms, walk.least_held_ms),
+                }
+            } else {
+                checks
+            };
             walk.next_due_ms = self.lease_checks.due_ms;
         }
         None
