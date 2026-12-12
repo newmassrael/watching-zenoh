@@ -2001,6 +2001,11 @@ pub mod column_log;
 #[cfg(feature = "alloc")]
 pub mod sorted_chunks;
 
+// An ordered map and set in one sorted `Vec`, for the small tables of the library's crates.
+// Undocumented on this line for the reason above.
+#[cfg(feature = "alloc")]
+pub mod sorted_vec;
+
 // Open-debt item 924, step 5 — the arithmetic a holder's memory report shares.
 // Undocumented on this line for the reason the module above gives.
 #[cfg(feature = "alloc")]
