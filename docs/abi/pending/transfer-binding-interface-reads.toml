@@ -1,0 +1,10 @@
+summary = '''
+The extension interface's minor version is 9. zext_session_facts_t names two bytes its minor
+version 8 left zero: targeted_publication, whether a put the session makes may be addressed to one
+node, and link_peer_carried, whether its engine carries the node at the far end of each sample's
+link; both are written in a build with a transfer endpoint's binding and off in any other.
+zext_interface_time_base_now_ms64 reads a time base as whole milliseconds in 64 bits, in a build
+with the time base and a transfer endpoint. A transfer endpoint's binding reads its clock and the
+session's facts through these alone.
+'''
+change = "addition"

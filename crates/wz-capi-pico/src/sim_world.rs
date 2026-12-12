@@ -211,6 +211,37 @@ struct Side {
 pub(crate) struct Node(Box<z_owned_session_t>);
 
 impl Node {
+    /// The session's handle, given up to a caller that keeps its place until it hands it back
+    /// ([`Self::from_place`]).
+    #[cfg(all(
+        not(wz_additional_apart),
+        feature = "transfer-endpoint",
+        feature = "publication-options",
+        feature = "link-peer",
+        feature = "config-policy",
+        feature = "config-limits"
+    ))]
+    pub(crate) fn into_place(self) -> *mut z_owned_session_t {
+        Box::into_raw(self.0)
+    }
+
+    /// The session whose place [`Self::into_place`] gave up.
+    ///
+    /// # Safety
+    /// `place` is what `into_place` gave up, taken back once for each time it was given up.
+    #[cfg(all(
+        not(wz_additional_apart),
+        feature = "transfer-endpoint",
+        feature = "publication-options",
+        feature = "link-peer",
+        feature = "config-policy",
+        feature = "config-limits"
+    ))]
+    pub(crate) unsafe fn from_place(place: *mut z_owned_session_t) -> Self {
+        // SAFETY: as the caller promises.
+        Self(unsafe { Box::from_raw(place) })
+    }
+
     /// The session's handle, where it lies.
     pub(crate) fn place(&self) -> *const z_owned_session_t {
         core::ptr::from_ref(&*self.0)

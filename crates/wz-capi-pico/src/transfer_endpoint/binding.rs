@@ -25,6 +25,7 @@ use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use wz_app_frame::transfer_endpoint::Outcome;
 use wz_app_frame::transfer_message::{Class, To};
@@ -58,12 +59,7 @@ use crate::result::{
 use crate::session::z_loaned_session_t;
 use crate::zid::z_id_t;
 
-/// The time base a binding is handed, by pointer: the core's loan in a build with the time
-/// base's doors, and in one without, where no program can make one, a pointer only ever null.
-#[cfg(feature = "time-base")]
-type TimeBaseLoan = *const crate::time_base::zext_loaned_time_base_t;
-#[cfg(not(feature = "time-base"))]
-type TimeBaseLoan = *const c_void;
+use crate::door_reads::{Clock, TimeBaseLoan};
 
 /// How an endpoint is bound to its session, sized by the program (`crate::sized_options`): 16
 /// bytes on every target, with no padding.
@@ -118,41 +114,26 @@ pub unsafe extern "C" fn zext_transfer_binding_options_default(
     unsafe { write_defaults(this_.cast(), &BINDING_DEFAULTS) };
 }
 
-/// The clock a bound endpoint keeps its times by, in milliseconds.
-enum Clock {
-    #[cfg(feature = "time-base")]
-    Program(wz_node_time::time_base::TimeBaseHold),
-    Host(wz_host_sync::Instant),
+/// The times a bound endpoint keeps, in milliseconds from its clock's origin.
+struct Times {
+    clock: Clock,
+    /// The latest reading: a read the core refuses leaves the time there, so nothing falls due
+    /// on a time that was not read, and the endpoint's time never goes back.
+    last_ms: AtomicU64,
 }
 
-impl Clock {
-    /// The clock of `time_base`: a hold of it, or the host's from now for a null one. `Err`
-    /// with `Z_ERR_NULL` for the gravestone, and in a build without the time base's doors
-    /// `ZEXT_ERR_UNSUPPORTED` for any time base at all.
-    ///
-    /// # Safety
-    /// `time_base` is null or a loan of a live time base.
-    unsafe fn of(time_base: TimeBaseLoan) -> Result<Self, ZResult> {
-        if time_base.is_null() {
-            return Ok(Self::Host(wz_host_sync::Instant::now()));
-        }
-        #[cfg(feature = "time-base")]
-        {
-            crate::time_base::held(time_base)
-                .map(Self::Program)
-                .ok_or(Z_ERR_NULL)
-        }
-        #[cfg(not(feature = "time-base"))]
-        {
-            Err(ZEXT_ERR_UNSUPPORTED)
+impl Times {
+    fn of(clock: Clock) -> Self {
+        Self {
+            clock,
+            last_ms: AtomicU64::new(0),
         }
     }
 
     fn now_ms(&self) -> u64 {
-        match self {
-            #[cfg(feature = "time-base")]
-            Self::Program(held) => held.now_ns() / 1_000_000,
-            Self::Host(origin) => u64::try_from(origin.elapsed().as_millis()).unwrap_or(u64::MAX),
+        match self.clock.now_ms64() {
+            Some(now) => self.last_ms.fetch_max(now, Ordering::SeqCst).max(now),
+            None => self.last_ms.load(Ordering::SeqCst),
         }
     }
 }
@@ -165,7 +146,7 @@ struct Shared {
     /// The area the drive copies a sample into before it puts it, and the lock that makes one
     /// drive at a time.
     out: Mutex<Vec<u8>>,
-    clock: Clock,
+    times: Times,
     /// The session's loan, as a C program copies the struct its header declares.
     session: z_loaned_session_t,
     /// Each channel's key, by its place in the protocol's list, and the view a put names it by.
@@ -188,7 +169,7 @@ impl Shared {
         // SAFETY: not null while the binding stands, and the binding is undone, under this lock,
         // before the state is let go.
         let state = unsafe { &**endpoint };
-        what(&mut locked(state), self.clock.now_ms());
+        what(&mut locked(state), self.times.now_ms());
     }
 
     /// Put `bytes` on the key of `channel`, to `node` where it names one, and say what came of
@@ -254,7 +235,7 @@ unsafe impl Send for Bound {}
 impl Bound {
     /// The binding's clock's now, which the endpoint's times are kept by.
     pub(super) fn now_ms(&self) -> u64 {
-        self.shared.clock.now_ms()
+        self.shared.times.now_ms()
     }
 
     /// Undo the binding: no callback hands the endpoint anything once this returns, and the
@@ -403,7 +384,13 @@ pub unsafe extern "C" fn zext_transfer_endpoint_bind(
         {
             return ZEXT_ERR_UNSUPPORTED;
         }
-        if !crate::link_peer::CARRIED {
+        // A core of an earlier minor version leaves both facts as this zeroed struct had them:
+        // off, which refuses the binding as a session that carries neither.
+        let facts = match crate::e2e::session_facts(session) {
+            Ok(facts) => facts,
+            Err(code) => return code,
+        };
+        if !facts.link_peer_carried {
             return ZEXT_ERR_UNSUPPORTED;
         }
         let (channels, to_node) = {
@@ -455,14 +442,8 @@ pub unsafe extern "C" fn zext_transfer_endpoint_bind(
             }
             texts.push(text.as_bytes().to_vec());
         }
-        if to_node {
-            match crate::session::session_handle(session) {
-                None => return Z_ERR_NULL,
-                Some(handle) if !handle.ext.policy.targeted_publication() => {
-                    return ZEXT_ERR_POLICY_OFF;
-                }
-                Some(_) => {}
-            }
+        if to_node && !facts.targeted_publication {
+            return ZEXT_ERR_POLICY_OFF;
         }
         let clock = match Clock::of(options.time_base) {
             Ok(clock) => clock,
@@ -482,7 +463,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_bind(
         let shared = Arc::new(Shared {
             endpoint: Mutex::new(core::ptr::from_ref(state)),
             out: Mutex::new(vec![0; sample_bytes]),
-            clock,
+            times: Times::of(clock),
             session: core::ptr::read(session),
             keys: views,
         });
@@ -570,7 +551,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_drive(
             return Z_EINVAL;
         };
         let mut out = locked(&shared.out);
-        let now_ms = shared.clock.now_ms();
+        let now_ms = shared.times.now_ms();
         locked(state).endpoint.poll(now_ms);
         loop {
             let owed = {
@@ -599,7 +580,8 @@ pub unsafe extern "C" fn zext_transfer_endpoint_drive(
     })
 }
 
-/// Bound endpoints over sessions of the simulated world (`crate::sim_world`), on its time base.
+/// Bound endpoints over sessions of the simulated world, reached as the binding reaches the core:
+/// through its C surface (`zext_internal_sim_world_*`), on the world's time base.
 #[cfg(all(
     test,
     feature = "peer",
@@ -632,48 +614,143 @@ mod tests {
     use super::*;
     use crate::config_policy::zext_config_set_policy;
     use crate::result::ZEXT_ERR_NOT_FOUND;
-    use crate::sim_world::{Node, World};
     use crate::zid::z_info_zid;
-    use crate::{z_bytes_copy_from_str, z_put, z_session_loan, zp_config_insert};
+    use crate::{
+        z_bytes_copy_from_str, z_loaned_config_t, z_owned_session_t, z_put, z_session_loan,
+        zp_config_insert,
+    };
 
     const CONTROL: &CStr = c"demo/transfer/control";
     const PIECES: &CStr = c"demo/transfer/pieces";
     const READY: &CStr = c"demo/transfer/ready";
 
+    // The simulated world's C surface, declared as a C program that links the test build declares
+    // it: a world is a pointer only.
+    extern "C-unwind" {
+        fn zext_internal_sim_world_new() -> *mut c_void;
+        fn zext_internal_sim_world_drop(world: *mut c_void);
+        fn zext_internal_sim_world_time_base(world: *const c_void) -> TimeBaseLoan;
+        fn zext_internal_sim_world_configure_next_open(
+            world: *const c_void,
+            configure: unsafe extern "C-unwind" fn(*mut c_void, *mut z_loaned_config_t),
+            context: *mut c_void,
+        );
+        fn zext_internal_sim_world_listening(world: *const c_void) -> *mut z_owned_session_t;
+        fn zext_internal_sim_world_dialling(world: *const c_void) -> *mut z_owned_session_t;
+        fn zext_internal_sim_world_turns_until(
+            world: *const c_void,
+            what: *const c_char,
+            done: unsafe extern "C-unwind" fn(*mut c_void) -> bool,
+            context: *mut c_void,
+        );
+        fn zext_internal_sim_world_close(
+            world: *const c_void,
+            session: *mut z_owned_session_t,
+        ) -> ZResult;
+        fn zext_internal_sim_world_end(
+            world: *const c_void,
+            sessions: *const *mut z_owned_session_t,
+            count: usize,
+        );
+    }
+
+    /// A world of the C surface, let go of with the test's frame.
+    struct Sim(*mut c_void);
+
+    impl Sim {
+        fn new() -> Self {
+            // SAFETY: a call of no argument, whose world `drop` lets go of.
+            Self(unsafe { zext_internal_sim_world_new() })
+        }
+
+        /// Turn the world until `done` holds, failing the test as the world's turns do.
+        fn turns_until<F: FnMut() -> bool>(&self, what: &CStr, mut done: F) {
+            // SAFETY: a live world, a C string and the closure, lent for the call.
+            unsafe {
+                zext_internal_sim_world_turns_until(
+                    self.0,
+                    what.as_ptr(),
+                    holds::<F>,
+                    core::ptr::from_mut(&mut done).cast(),
+                );
+            }
+        }
+
+        fn close(&self, session: *mut z_owned_session_t) -> ZResult {
+            // SAFETY: a live world and a session it handed out.
+            unsafe { zext_internal_sim_world_close(self.0, session) }
+        }
+
+        /// Let go of `sessions`, then of the world's transports and time base.
+        fn end(&self, sessions: &[*mut z_owned_session_t]) {
+            // SAFETY: a live world and sessions it handed out, each let go of once, here.
+            unsafe { zext_internal_sim_world_end(self.0, sessions.as_ptr(), sessions.len()) }
+        }
+    }
+
+    impl Drop for Sim {
+        fn drop(&mut self) {
+            // SAFETY: the world `new` made, let go of once.
+            unsafe { zext_internal_sim_world_drop(self.0) }
+        }
+    }
+
+    /// Whether the closure `context` lends holds.
+    unsafe extern "C-unwind" fn holds<F: FnMut() -> bool>(context: *mut c_void) -> bool {
+        (*context.cast::<F>())()
+    }
+
+    /// What the next open of a world states: its limits, a C string, and its
+    /// `targeted-publication`.
+    struct Statement {
+        limits: String,
+        targeted: &'static CStr,
+    }
+
+    unsafe extern "C-unwind" fn state(context: *mut c_void, config: *mut z_loaned_config_t) {
+        let statement = &*context.cast_const().cast::<Statement>();
+        assert_eq!(
+            zp_config_insert(
+                config,
+                crate::config_limits::ZEXT_CONFIG_LIMITS_KEY,
+                statement.limits.as_ptr().cast(),
+            ),
+            Z_OK
+        );
+        assert_eq!(
+            zext_config_set_policy(
+                config,
+                c"targeted-publication".as_ptr(),
+                statement.targeted.as_ptr()
+            ),
+            Z_OK
+        );
+    }
+
     /// A session of `world`, listening or dialling the listener, its `targeted-publication`
     /// stated `targeted`, with room for `subscriptions` subscribers.
     fn open(
-        world: &Arc<World>,
+        world: &Sim,
         listening: bool,
         targeted: &'static CStr,
         subscriptions: u8,
-    ) -> Node {
-        world.configure_next_open(move |config| {
-            let limits = alloc::format!("MAX_SUBSCRIPTIONS={subscriptions}\0");
-            // SAFETY: the config of the world's next open, loaned mutably, and C strings.
-            unsafe {
-                assert_eq!(
-                    zp_config_insert(
-                        config,
-                        crate::config_limits::ZEXT_CONFIG_LIMITS_KEY,
-                        limits.as_ptr().cast(),
-                    ),
-                    Z_OK
-                );
-                assert_eq!(
-                    zext_config_set_policy(
-                        config,
-                        c"targeted-publication".as_ptr(),
-                        targeted.as_ptr()
-                    ),
-                    Z_OK
-                );
+    ) -> *mut z_owned_session_t {
+        let mut statement = Statement {
+            limits: alloc::format!("MAX_SUBSCRIPTIONS={subscriptions}\0"),
+            targeted,
+        };
+        // SAFETY: a live world, and a statement that stands until the open it is read in returns.
+        unsafe {
+            zext_internal_sim_world_configure_next_open(
+                world.0,
+                state,
+                core::ptr::from_mut(&mut statement).cast(),
+            );
+            if listening {
+                zext_internal_sim_world_listening(world.0)
+            } else {
+                zext_internal_sim_world_dialling(world.0)
             }
-        });
-        if listening {
-            world.listening()
-        } else {
-            world.dialling()
         }
     }
 
@@ -729,22 +806,22 @@ mod tests {
 
     /// A node of the world with an endpoint bound to its session on the world's time base.
     struct End {
-        session: Node,
+        session: *mut z_owned_session_t,
         this: zext_owned_transfer_endpoint_t,
         _storage: Vec<u8>,
     }
 
     impl End {
-        unsafe fn bound(world: &Arc<World>, session: Node, me: u64) -> Self {
+        unsafe fn bound(world: &Sim, session: *mut z_owned_session_t, me: u64) -> Self {
             let mut storage = vec![0u8; PLACE_BYTES];
             let this = endpoint(me, &mut storage);
             let options = zext_transfer_binding_options_t {
-                time_base: world.time_base(),
+                time_base: zext_internal_sim_world_time_base(world.0),
                 ..zext_transfer_binding_options_t::default()
             };
             let (code, said) = bind(
                 &this,
-                z_session_loan(&*session),
+                z_session_loan(session),
                 &[CONTROL.as_ptr(), PIECES.as_ptr()],
                 &options,
             );
@@ -794,7 +871,7 @@ mod tests {
 
         fn zid(&self) -> z_id_t {
             // SAFETY: a live session of the world's.
-            unsafe { z_info_zid(z_session_loan(&*self.session)) }
+            unsafe { z_info_zid(z_session_loan(self.session)) }
         }
 
         /// Send `whole` to the endpoint of `to`, known as 2.
@@ -821,10 +898,10 @@ mod tests {
         }
 
         /// Drop the endpoint, which undoes its binding, then the session.
-        fn end(mut self, world: &Arc<World>) {
+        fn end(mut self, world: &Sim) {
             // SAFETY: the endpoint of this frame's, dropped once.
             unsafe { zext_transfer_endpoint_drop(zext_transfer_endpoint_move(&mut self.this)) };
-            world.end([self.session]);
+            world.end(&[self.session]);
         }
     }
 
@@ -834,7 +911,7 @@ mod tests {
 
     /// Wait until `from`'s puts reach `to`: a subscriber `to` declares after its binding's is
     /// heard, and the link carries declarations in order, so `from` knows the binding's too.
-    unsafe fn ready(world: &Arc<World>, from: &End, to: &End) {
+    unsafe fn ready(world: &Sim, from: &End, to: &End) {
         let count = AtomicUsize::new(0);
         let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
         z_closure_sample(
@@ -852,7 +929,7 @@ mod tests {
         let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
         assert_eq!(
             z_declare_subscriber(
-                z_session_loan(&*to.session),
+                z_session_loan(to.session),
                 &mut subscriber,
                 z_view_keyexpr_loan(&view),
                 z_closure_sample_move(&mut closure),
@@ -860,11 +937,11 @@ mod tests {
             ),
             Z_OK
         );
-        world.turns_until("the link", || {
+        world.turns_until(c"the link", || {
             let mut payload: z_owned_bytes_t = core::mem::zeroed();
             assert_eq!(z_bytes_copy_from_str(&mut payload, c"x".as_ptr()), Z_OK);
             z_put(
-                z_session_loan(&*from.session),
+                z_session_loan(from.session),
                 z_view_keyexpr_loan(&view),
                 crate::z_bytes_move(&mut payload),
                 core::ptr::null(),
@@ -881,7 +958,7 @@ mod tests {
     /// receiver answers no one), puts a piece to the key or to no node, or settles a put wrongly.
     #[test]
     fn bound_endpoints_move_a_message_over_their_sessions() {
-        let world = World::new();
+        let world = Sim::new();
         // SAFETY: every endpoint and session is let go of before the world ends.
         unsafe {
             let sender = End::bound(&world, open(&world, true, c"on", 4), 1);
@@ -891,7 +968,7 @@ mod tests {
             sender.send(&whole, &receiver);
             let mut received = Vec::new();
             let mut over = false;
-            world.turns_until("the message moved", || {
+            world.turns_until(c"the message moved", || {
                 sender.drive();
                 receiver.drive();
                 for (event, bytes) in receiver.events() {
@@ -918,18 +995,18 @@ mod tests {
     #[test]
     fn a_closed_transport_ends_the_transfer_at_either_end() {
         // The receiver goes.
-        let world = World::new();
+        let world = Sim::new();
         // SAFETY: every endpoint and session is let go of before the world ends.
         unsafe {
             let sender = End::bound(&world, open(&world, true, c"on", 4), 1);
-            let mut receiver = End::bound(&world, open(&world, false, c"on", 4), 2);
+            let receiver = End::bound(&world, open(&world, false, c"on", 4), 2);
             ready(&world, &sender, &receiver);
             let whole = message(50);
             sender.send(&whole, &receiver);
             sender.drive();
-            assert_eq!(world.close(&mut receiver.session), Z_OK);
+            assert_eq!(world.close(receiver.session), Z_OK);
             let mut ends = Vec::new();
-            world.turns_until("the receiver gone", || {
+            world.turns_until(c"the receiver gone", || {
                 ends.extend(
                     sender
                         .events()
@@ -945,22 +1022,22 @@ mod tests {
         }
 
         // The sender goes.
-        let world = World::new();
+        let world = Sim::new();
         // SAFETY: as above.
         unsafe {
-            let mut sender = End::bound(&world, open(&world, true, c"on", 4), 1);
+            let sender = End::bound(&world, open(&world, true, c"on", 4), 1);
             let receiver = End::bound(&world, open(&world, false, c"on", 4), 2);
             ready(&world, &sender, &receiver);
             let whole = message(50);
             sender.send(&whole, &receiver);
             sender.drive();
             let mut due = 0u64;
-            world.turns_until("the offer received", || {
+            world.turns_until(c"the offer received", || {
                 zext_transfer_endpoint_get_next_due(receiver.loan(), &mut due) == Z_OK
             });
-            assert_eq!(world.close(&mut sender.session), Z_OK);
+            assert_eq!(world.close(sender.session), Z_OK);
             let mut failures = Vec::new();
-            world.turns_until("the sender gone", || {
+            world.turns_until(c"the sender gone", || {
                 failures.extend(
                     receiver
                         .events()
@@ -985,12 +1062,12 @@ mod tests {
     /// the first held. The CONTROL is the same binding on that session, taken.
     #[test]
     fn a_binding_is_refused_what_it_cannot_carry() {
-        let world = World::new();
+        let world = Sim::new();
         // SAFETY: every endpoint and session is let go of before the world ends.
         unsafe {
             let on = open(&world, true, c"on", 2);
             let off = open(&world, false, c"off", 2);
-            let zs = z_session_loan(&*on);
+            let zs = z_session_loan(on);
             let keys = [CONTROL.as_ptr(), PIECES.as_ptr()];
             let defaults = zext_transfer_binding_options_t::default();
             let mut storage = vec![0u8; PLACE_BYTES];
@@ -1025,7 +1102,7 @@ mod tests {
                 assert_eq!(bind(&this, zs, &keys, &reserved).0, ZEXT_ERR_UNSUPPORTED);
             }
             assert_eq!(
-                bind(&this, z_session_loan(&*off), &keys, &defaults).0,
+                bind(&this, z_session_loan(off), &keys, &defaults).0,
                 ZEXT_ERR_POLICY_OFF
             );
             assert_eq!(
@@ -1073,7 +1150,7 @@ mod tests {
             let (code, said) = bind(&again, zs, &keys, &defaults);
             assert_eq!(code, Z_OK, "the drop gave the subscribers back: {said}");
             zext_transfer_endpoint_drop(zext_transfer_endpoint_move(&mut again));
-            world.end([on, off]);
+            world.end(&[on, off]);
         }
     }
 }

@@ -42,7 +42,13 @@ pub(crate) fn runtime_facts(
     any(
         feature = "e2e-supervision",
         feature = "replay-cache",
-        feature = "transfer-receiver"
+        feature = "transfer-receiver",
+        all(
+            feature = "transfer-endpoint",
+            feature = "publication-options",
+            feature = "link-peer",
+            feature = "connectivity"
+        )
     )
 ))]
 pub(crate) type TimeBaseLoan = *const crate::time_base::zext_loaned_time_base_t;
@@ -55,7 +61,13 @@ pub(crate) type TimeBaseLoan = *const crate::time_base::zext_loaned_time_base_t;
     any(
         feature = "e2e-supervision",
         feature = "replay-cache",
-        feature = "transfer-receiver"
+        feature = "transfer-receiver",
+        all(
+            feature = "transfer-endpoint",
+            feature = "publication-options",
+            feature = "link-peer",
+            feature = "connectivity"
+        )
     )
 ))]
 pub(crate) type TimeBaseLoan = *const core::ffi::c_void;
@@ -66,7 +78,13 @@ pub(crate) type TimeBaseLoan = *const core::ffi::c_void;
     any(
         feature = "e2e-supervision",
         feature = "replay-cache",
-        feature = "transfer-receiver"
+        feature = "transfer-receiver",
+        all(
+            feature = "transfer-endpoint",
+            feature = "publication-options",
+            feature = "link-peer",
+            feature = "connectivity"
+        )
     )
 ))]
 pub(crate) struct HeldTimeBase(crate::time_base::zext_owned_time_base_t);
@@ -78,7 +96,13 @@ pub(crate) struct HeldTimeBase(crate::time_base::zext_owned_time_base_t);
     any(
         feature = "e2e-supervision",
         feature = "replay-cache",
-        feature = "transfer-receiver"
+        feature = "transfer-receiver",
+        all(
+            feature = "transfer-endpoint",
+            feature = "publication-options",
+            feature = "link-peer",
+            feature = "connectivity"
+        )
     )
 ))]
 unsafe impl Send for HeldTimeBase {}
@@ -88,7 +112,13 @@ unsafe impl Send for HeldTimeBase {}
     any(
         feature = "e2e-supervision",
         feature = "replay-cache",
-        feature = "transfer-receiver"
+        feature = "transfer-receiver",
+        all(
+            feature = "transfer-endpoint",
+            feature = "publication-options",
+            feature = "link-peer",
+            feature = "connectivity"
+        )
     )
 ))]
 impl Drop for HeldTimeBase {
@@ -106,7 +136,13 @@ impl Drop for HeldTimeBase {
 #[cfg(any(
     feature = "e2e-supervision",
     feature = "replay-cache",
-    feature = "transfer-receiver"
+    feature = "transfer-receiver",
+    all(
+        feature = "transfer-endpoint",
+        feature = "publication-options",
+        feature = "link-peer",
+        feature = "connectivity"
+    )
 ))]
 pub(crate) enum Clock {
     #[cfg(feature = "time-base")]
@@ -117,7 +153,13 @@ pub(crate) enum Clock {
 #[cfg(any(
     feature = "e2e-supervision",
     feature = "replay-cache",
-    feature = "transfer-receiver"
+    feature = "transfer-receiver",
+    all(
+        feature = "transfer-endpoint",
+        feature = "publication-options",
+        feature = "link-peer",
+        feature = "connectivity"
+    )
 ))]
 impl Clock {
     /// The clock of `time_base`: a hold of it, or the host's clock from now for a null one.
@@ -147,6 +189,11 @@ impl Clock {
     }
 
     /// Milliseconds in 32 bits that wrap; `None` when the time base cannot be read.
+    #[cfg(any(
+        feature = "e2e-supervision",
+        feature = "replay-cache",
+        feature = "transfer-receiver"
+    ))]
     pub(crate) fn now(&self) -> Option<u32> {
         match self {
             #[cfg(feature = "time-base")]
@@ -163,6 +210,33 @@ impl Clock {
             // Milliseconds since the creation, in the 32 bits the door compares: the truncation is
             // the wrap it is written to survive.
             Self::Host(origin) => Some(origin.elapsed().as_millis() as u32),
+        }
+    }
+
+    /// Whole milliseconds in 64 bits, for a door that keeps its times as one count from the
+    /// clock's origin; `None` when the time base cannot be read.
+    #[cfg(all(
+        feature = "transfer-endpoint",
+        feature = "publication-options",
+        feature = "link-peer",
+        feature = "connectivity"
+    ))]
+    pub(crate) fn now_ms64(&self) -> Option<u64> {
+        match self {
+            #[cfg(feature = "time-base")]
+            Self::Program(held) => {
+                use crate::ext_interface::zext_interface_time_base_now_ms64;
+                use crate::time_base::zext_time_base_loan;
+                let mut now = 0u64;
+                // SAFETY: the hold this clock keeps, and a local the core writes.
+                (unsafe {
+                    zext_interface_time_base_now_ms64(zext_time_base_loan(&held.0), &mut now)
+                } == crate::result::Z_OK)
+                    .then_some(now)
+            }
+            Self::Host(origin) => {
+                Some(u64::try_from(origin.elapsed().as_millis()).unwrap_or(u64::MAX))
+            }
         }
     }
 }
