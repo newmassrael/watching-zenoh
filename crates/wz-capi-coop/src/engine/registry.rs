@@ -2113,6 +2113,15 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         }
     }
 
+    /// Have the tables of face `face` read the build's key table where its link `agreed` it
+    /// (`FaceRow::read_key_table`); a face the face table no longer holds is stamped nothing.
+    #[cfg(feature = "static-key-ids")]
+    pub(super) fn stamp_key_table(&mut self, face: HeldFace, agreed: bool) {
+        if let Some(set) = self.state.faces.set_mut(face) {
+            set.read_key_table(agreed);
+        }
+    }
+
     /// One iteration's event of face `face` that is no record: no plane reads one, since every
     /// record is lent and handed by its kind (`Self::dispatch_record`), so the declaration
     /// watches are told what the face's last records declared and nothing else is done.

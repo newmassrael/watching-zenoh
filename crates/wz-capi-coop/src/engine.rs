@@ -5719,7 +5719,7 @@ impl LinkLeg<'_> {
         let key = if self.planned {
             self.named
         } else {
-            key_on_link(actions, self.named)
+            put_key_on_link(actions, self.named)
         };
         let parts = wz_session_core::session_actions::PushParts {
             kind: self.put.kind,
@@ -5976,7 +5976,7 @@ impl LinkLeg<'_> {
         let key = if self.planned {
             self.named
         } else {
-            key_on_link(actions, self.named)
+            put_key_on_link(actions, self.named)
         };
         let reservation = buffer.reserve_for_receiver();
         let descriptor = reservation.descriptor();
@@ -9343,6 +9343,30 @@ fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     key: NamedKey<'k>,
 ) -> NamedKey<'k> {
     key
+}
+
+/// The key a put names on the link of `actions`: as the link names any key (`key_on_link`), then
+/// by its id in the build's key table where the link's peer announced the same table and the key
+/// is named whole (`SessionLinkActions::named_by_key_table`). Only a put's key is named by the
+/// table: a declaration, an Interest or a query names its key as any link does, so what a peer
+/// that holds no table is told is never an id of it.
+#[cfg(feature = "static-key-ids")]
+#[inline(never)]
+fn put_key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    key: NamedKey<'k>,
+) -> NamedKey<'k> {
+    actions.named_by_key_table(key_on_link(actions, key))
+}
+
+/// A build without a key table names a put's key as any key (`key_on_link`).
+#[cfg(not(feature = "static-key-ids"))]
+#[inline(always)]
+fn put_key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    key: NamedKey<'k>,
+) -> NamedKey<'k> {
+    key_on_link(actions, key)
 }
 
 /// A build without the shared key ids names every key on every link as the ABI made it.
@@ -13774,6 +13798,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(all(feature = "key-set-closed", feature = "query"))]
             set.replies.set_key_gate(gate);
+            // The link begins with the build's key table not agreed, whatever an earlier link of
+            // the face agreed, and its handshake stamps what its peer announced.
+            #[cfg(feature = "static-key-ids")]
+            set.read_key_table(false);
             #[cfg(feature = "shared-key-ids")]
             if let (true, Some(ids)) = (reads_key_ids, &self.key_ids) {
                 set.read_shared_key_ids(ids.clone());
@@ -20201,29 +20229,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         // Where a link names a key its own way, each link up is asked how it names this one, and
-        // the way is planned only when every one names it as the session does. Without the key-wire
-        // forms every link names every key as the session does (`key_on_link`), so what is left
-        // to check is the row's own: no link is asked. A link whose face's place another put's leg
-        // holds goes unasked (`ask_through`), and the way is left for a later put to plan.
-        #[cfg(feature = "key-wire-forms")]
-        if !core.up_wires_at().all(|(_, wire)| {
-            #[cfg(all(test, feature = "std"))]
-            core.engine.plan_links.set(core.engine.plan_links.get() + 1);
-            ask_through(&wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                // A link under `on-use` may owe a declaration before a key, which only a send
-                // made then can pay, so no way is planned past it.
-                #[cfg(feature = "keyexpr-declare-on-use")]
-                if actions.declares_on_use() {
-                    return false;
-                }
-                key_on_link(actions, named).wire() == named.wire()
-            }) == Some(true)
-        }) {
+        // the way is planned only when every one names it as the plan does: as the session does,
+        // or, for a key the session names whole and the build's key table lists, by its id there,
+        // as every link whose peer holds the same table names it (`put_key_on_link`). Without the
+        // key-wire forms every link names a key the table does not list as the session does, and
+        // without them or the table every key, so what is left to check is the row's own: no
+        // link is asked. A link whose face's place another put's leg holds goes unasked
+        // (`ask_through`), and the way is left for a later put to plan.
+        #[cfg(feature = "static-key-ids")]
+        let planned = match named.wire().id() {
+            0 => NamedKey::by_key_table(named.text()).unwrap_or(named),
+            _ => named,
+        };
+        #[cfg(not(feature = "static-key-ids"))]
+        let planned = named;
+        #[cfg(any(feature = "key-wire-forms", feature = "static-key-ids"))]
+        if (cfg!(feature = "key-wire-forms") || planned.wire() != named.wire())
+            && !core.up_wires_at().all(|(_, wire)| {
+                #[cfg(all(test, feature = "std"))]
+                core.engine.plan_links.set(core.engine.plan_links.get() + 1);
+                ask_through(&wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+                    // A link under `on-use` may owe a declaration before a key, which only a send
+                    // made then can pay, so no way is planned past it.
+                    #[cfg(feature = "keyexpr-declare-on-use")]
+                    if actions.declares_on_use() {
+                        return false;
+                    }
+                    put_key_on_link(actions, named).wire() == planned.wire()
+                }) == Some(true)
+            })
+        {
             return;
         }
-        #[cfg(not(feature = "key-wire-forms"))]
+        #[cfg(not(any(feature = "key-wire-forms", feature = "static-key-ids")))]
         let _ = tx;
-        row.keep_plan(named);
+        row.keep_plan(planned);
     }
 
     /// A put where every face is sent under the session's lock, the faces sharing it as their one
