@@ -4944,14 +4944,14 @@ def selftest() -> int:
            and not instrumented("                 U malloc@GLIBC_2.2.5\n", "address"))
     reports = [Record("subject", Proc("t.c"), 1, "up\n==7==ERROR: AddressSanitizer: heap-use-after-free on x\nmore\n"),
                Record("peer", Proc("p.c"), 0, "WARNING: ThreadSanitizer: data race (pid=9)\n"),
-               Record("other", Proc("o.c"), 0, "", err="SUMMARY: ThreadSanitizer: data race f.c:3 in g\n"),
+               Record("other", Proc("o.c"), 0, "", err="SUMMARY: ThreadSanitizer: data race /w/f.c:3 in g\n"),
                Record("quiet", Proc("q.c"), 0, "runtime error: none here\n")]
     found_reports = sanitizer_findings(reports, {"subject", "other", "quiet"})
     expect("a report is read from the output and the standard error of a process built against the library, its "
            "first line said, and not from a peer's or a process that printed none",
            found_reports == ["the subject printed a sanitizer's report: ==7==ERROR: AddressSanitizer: "
                              "heap-use-after-free on x",
-                             "the other printed a sanitizer's report: SUMMARY: ThreadSanitizer: data race f.c:3 in g"],
+                             "the other printed a sanitizer's report: SUMMARY: ThreadSanitizer: data race /w/f.c:3 in g"],
            found_reports)
 
     def sanitized_runner(sanitizer: str) -> Runner:
