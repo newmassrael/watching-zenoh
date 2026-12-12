@@ -4151,16 +4151,6 @@ impl RoomTable {
     fn lined(&mut self) -> bool {
         self.held_rows().any(|(_, place)| place.line.counts())
     }
-
-    /// Free every place, a place made on use kept for its next face.
-    fn free_all(&mut self) {
-        #[cfg(not(wz_on_use))]
-        self.places.fill(None);
-        #[cfg(wz_on_use)]
-        for place in self.places.iter_mut() {
-            *place = None;
-        }
-    }
 }
 
 /// The places of the table of rooms, one for each set of face tables, laid in the session's region
@@ -4664,14 +4654,6 @@ impl<W: LinkWaits> LinkRooms<W> {
         if let Some(place) = rooms.held(at) {
             *place = None;
         }
-        #[cfg(wz_behind_waiters)]
-        self.relined(&mut rooms);
-    }
-
-    /// Let go of what every face named: the faces' links are ended.
-    pub(crate) fn forget_all(&self) {
-        let mut rooms = lock(&self.rooms);
-        rooms.free_all();
         #[cfg(wz_behind_waiters)]
         self.relined(&mut rooms);
     }
@@ -13318,7 +13300,8 @@ trait Ending<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
 
     /// Let go of every group the session joined (`group`): what the close does once each group's
     /// session left its group. Each join is found in the table of groups; its face's place holds no
-    /// record to drop, and the rows of the table of groups stay, holding none.
+    /// record to drop, its room is let go of, as no loss of a unicast link reaches a group's face,
+    /// and the rows of the table of groups stay, holding none.
     #[cfg(feature = "group")]
     fn drop_groups(&mut self)
     where
@@ -13389,7 +13372,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
     where
         C: Clone,
     {
-        while self.engine.groups.let_go_next().is_some() {}
+        while let Some(at) = self.engine.groups.let_go_next() {
+            self.engine.rooms.forget(at);
+        }
     }
 
     fn end_links(&mut self)
@@ -13423,28 +13408,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
             .transport
             .links
             .tell_end(&mut self.faces, drain, |face| {
-                face.up.replay.discard();
                 // The link a dial made and no handshake took goes with the dial.
                 face.let_go_opened();
             });
         // Each face's life is closed, the one way a close reaches it: an established link is
-        // lost as any lost link is, and what the face held is let go of (`EndIo`).
+        // lost as any lost link is, and what the face held is let go of (`EndIo`). Every life
+        // leaves `Up` by that loss alone, so what a face holds only while its link is up (its
+        // replay, its room, its peer's declarations and the legs of the gets it was asked) goes
+        // with it, and nothing of a unicast face is left for the end to forget whole.
         for at in 0..self.faces.places() {
             self.close_face(at, &mut EndIo);
         }
         debug_assert_eq!(links_held(self), 0, "the close let go of every face's link");
         // Every place but the dial role's goes with the links.
         FacePlaces::keep_dial_only(&mut self.faces);
-        self.engine.rooms.forget_all();
-        #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
-        let gone = 1..self.faces.places();
-        self.departed.faces_ended(
-            #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
-            tables_mut(&mut self.app),
-            #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
-            gone,
-            &self.matching,
-        );
+        // A group's face is no unicast life's: its tables go here, with its group.
+        #[cfg(feature = "group")]
+        {
+            #[cfg(feature = "query")]
+            let gone = 1..self.faces.places();
+            self.departed.faces_ended(
+                #[cfg(feature = "query")]
+                tables_mut(&mut self.app),
+                #[cfg(feature = "query")]
+                gone,
+                &self.matching,
+            );
+        }
     }
 }
 

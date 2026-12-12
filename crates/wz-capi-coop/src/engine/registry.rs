@@ -2036,21 +2036,18 @@ impl Departed {
         tables.forget_face_legs(face.at());
     }
 
-    /// Every face but the dial role's went with its record, its tables with it: nothing they owed is
-    /// owed any more, and no get's column keeps the places `gone` names; the dial role's and the
-    /// session's own stay.
-    pub(super) fn faces_ended<
-        #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))] Abi: EngineCallbacks,
-    >(
+    /// Every group's face went with its group at the close, its tables with it: nothing they owed is
+    /// owed any more, and no get's column keeps the places `gone` names. A unicast face's went
+    /// with the loss of its link (`Self::lose_face`).
+    #[cfg(feature = "group")]
+    pub(super) fn faces_ended<#[cfg(feature = "query")] Abi: EngineCallbacks>(
         &mut self,
-        #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
-        tables: &mut super::CoopTables<Abi>,
-        #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
-        gone: core::ops::Range<usize>,
+        #[cfg(feature = "query")] tables: &mut super::CoopTables<Abi>,
+        #[cfg(feature = "query")] gone: core::ops::Range<usize>,
         matching: &MatchingRead,
     ) {
         matching.wrote();
-        #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
+        #[cfg(feature = "query")]
         for at in gone {
             tables.forget_face_legs(at);
         }
