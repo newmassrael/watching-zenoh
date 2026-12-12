@@ -1164,6 +1164,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !face.up.replay.finished() || face.up.replay.owes_end() {
             tables.owe_face(at);
         }
+        // The session's end of the link's first declarations may be the second of the two ends
+        // its gates wait for.
+        #[cfg(feature = "publisher-link-gate")]
+        super::link_gates::settle(self, at);
         out
     }
 

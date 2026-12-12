@@ -100,6 +100,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> PutGoes<'p> {
         let core = fresh.0;
         let row = Self::filter_row(core, put.filter());
+        #[cfg(not(feature = "publisher-link-gate"))]
+        {
+            Self::decide_put_of(
+                core,
+                put,
+                row,
+                #[cfg(feature = "publish-targets")]
+                own,
+            )
+        }
+        // The sends a gated publisher's put is kept off are counted once, by the decision every
+        // send of it reads.
+        #[cfg(feature = "publisher-link-gate")]
+        {
+            let goes = Self::decide_put_of(
+                core,
+                put,
+                row,
+                #[cfg(feature = "publish-targets")]
+                own,
+            );
+            if let (PutGoes::Sent(decided), Some(row)) = (&goes, row) {
+                link_gates::count_kept_off(core, decided.reach(), row);
+            }
+            goes
+        }
+    }
+
+    /// [`Self::decide_put`] of the put `put` under the take `core`, its write filter's row
+    /// `row` looked up once.
+    #[inline(always)]
+    fn decide_put_of<'p>(
+        core: &EngineState<L, C, Abi>,
+        put: &PutOn<'p>,
+        row: Option<&FilterRowOf>,
+        #[cfg(feature = "publish-targets")] own: OwnNode<'_>,
+    ) -> PutGoes<'p> {
         // A write of a filter's entity is named by the filter's row; one whose filter the tables
         // hold no more has no entity to name it, and sends nothing.
         let Some(key) = Self::key_of(core, put, row) else {

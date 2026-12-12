@@ -27,6 +27,8 @@ use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::session_tables::Plane;
 use wz_session_core::session_zid::SessionZid;
 
+#[cfg(feature = "publisher-link-gate")]
+use super::link_gates::{FaceGates, GatedBy};
 use super::link_sets;
 use super::registry::FaceRow;
 
@@ -102,6 +104,11 @@ pub(super) struct Reach<'k> {
     /// it (`NodeFallback::Groups`).
     #[cfg(all(feature = "get-to-peer", feature = "group"))]
     falls_back: bool,
+    /// The gate of the publisher whose put this is, as the put was decided (`publisher-link-gate`):
+    /// a face whose gate of it is closed is passed over. `None` for a put no gate holds, and for a
+    /// get. No group is gated.
+    #[cfg(feature = "publisher-link-gate")]
+    gate: Option<GatedBy>,
 }
 
 impl<'k> Reach<'k> {
@@ -116,6 +123,8 @@ impl<'k> Reach<'k> {
             nodes: None,
             #[cfg(all(feature = "get-to-peer", feature = "group"))]
             falls_back: false,
+            #[cfg(feature = "publisher-link-gate")]
+            gate: None,
         }
     }
 
@@ -130,6 +139,8 @@ impl<'k> Reach<'k> {
             nodes: None,
             #[cfg(all(feature = "get-to-peer", feature = "group"))]
             falls_back: false,
+            #[cfg(feature = "publisher-link-gate")]
+            gate: None,
         }
     }
 
@@ -196,6 +207,33 @@ impl<'k> Reach<'k> {
             let _ = query;
             self
         }
+    }
+
+    /// This reach of a put whose publisher is held to `gate` on each link: narrowed to the faces
+    /// whose gate of the publisher's history is open as the put was decided; as it is for a put no
+    /// gate holds.
+    #[cfg(feature = "publisher-link-gate")]
+    pub(super) fn gated(self, gate: Option<GatedBy>) -> Self {
+        Self { gate, ..self }
+    }
+
+    /// This reach as it would be with every gate open: the faces a gated put is kept off are those
+    /// this reaches and [`Self::gated`]'s does not.
+    #[cfg(feature = "publisher-link-gate")]
+    pub(super) fn ungated(self) -> Self {
+        Self { gate: None, ..self }
+    }
+
+    /// The gate this reach reads, `None` for none.
+    #[cfg(feature = "publisher-link-gate")]
+    pub(super) fn gate(self) -> Option<GatedBy> {
+        self.gate
+    }
+
+    /// Whether the put goes on a face whose gates are `gates`: always for one no gate holds.
+    #[cfg(feature = "publisher-link-gate")]
+    pub(super) fn passes_gate(self, gates: &FaceGates) -> bool {
+        self.gate.is_none_or(|gate| gate.admits(gates))
     }
 
     /// Whether this reach is addressed to one node or to a set of nodes: a write or a get that

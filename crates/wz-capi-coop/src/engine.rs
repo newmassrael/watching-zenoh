@@ -365,6 +365,9 @@ mod link_sets;
 mod atomic;
 // Which faces and groups a write or a get goes to, by its set of links and its write filter.
 mod filter_scope;
+// The gates of the session's publishers on its links, which a put reads as it is decided.
+#[cfg(feature = "publisher-link-gate")]
+mod link_gates;
 // A get's report of its sends, link by link, as the issue fills it.
 #[cfg(feature = "link-report")]
 mod link_report;
@@ -997,6 +1000,11 @@ pub struct CoopConfig<E = Vec<String>> {
     /// its transports its admin space's metrics leg is written from. Always `None` in a build
     /// without `transport-stats`, whose [`SessionStats`] has no value.
     pub stats: Option<SessionStats>,
+    /// How long after a link's first declarations are over both ways the gates of the session's
+    /// publishers on it open by time, `None` for no wait: a publisher is gated only on a session
+    /// that states one (`publisher-link-gate`, `wz_capi_port::SessionApi::gate_write_filter`).
+    /// Always `None` in a build without `publisher-link-gate`, whose [`LinkGateWait`] has no value.
+    pub link_gate_wait: Option<LinkGateWait>,
 }
 
 impl<E> CoopConfig<E> {
@@ -1156,6 +1164,7 @@ impl CoopConfig {
             scout_answer,
             sample_judge,
             stats,
+            link_gate_wait,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -1202,6 +1211,7 @@ impl CoopConfig {
             scout_answer,
             sample_judge,
             stats,
+            link_gate_wait,
         };
         (config, endpoints, listen)
     }
@@ -1704,6 +1714,23 @@ pub use crate::scout_answer::ScoutAnswerAsk;
 #[cfg(not(feature = "scout-answer"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScoutAnswerAsk {}
+
+/// What [`CoopConfig::link_gate_wait`] holds: how long, in milliseconds, after a link's first
+/// declarations are over both ways the gates of the session's publishers on it open by time
+/// (`publisher-link-gate`).
+#[cfg(feature = "publisher-link-gate")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkGateWait {
+    /// The wait, in milliseconds.
+    pub ms: NonZeroU32,
+}
+
+/// What [`CoopConfig::link_gate_wait`] holds in a build without `publisher-link-gate`: no
+/// publisher is gated, so the type has no value and the field is `None`, as [`SessionStats`] is
+/// without `transport-stats`, and takes no room.
+#[cfg(not(feature = "publisher-link-gate"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkGateWait {}
 
 /// What [`CoopConfig::sample_judge`] holds: the judge a session asks once for each sample it
 /// receives (`sample-verdict`).
@@ -2825,6 +2852,11 @@ pub struct Session<
     /// The puts a write filter held back because no peer declared what it counts, which the
     /// caller is answered `Z_OK` for and which reach no link (`Self::count_held_back`).
     held_back_puts: core::sync::atomic::AtomicUsize,
+    /// Whether a publisher of the session was gated by a history once (`publisher-link-gate`):
+    /// a queryable's callback is matched against the histories, under the session's lock, only
+    /// from then on.
+    #[cfg(feature = "publisher-link-gate")]
+    gated_once: core::sync::atomic::AtomicBool,
     /// The rows taken out of their tables whose drop has not ended: each walk ends its own calls
     /// and lets their rows go itself, so no row is marked and only the drops under way are
     /// counted, for an undeclaration after the close (`Self::undeclare_row`).
@@ -5419,7 +5451,17 @@ struct PutKey<'p> {
     /// (`wz_capi_port::SessionApi::address_write_filter`), which a put that names no node of its own goes to
     /// alone (`Reach::of_row`): `None` for every node, and for a put no filter names.
     node: Option<SessionZid>,
+    /// The gate its publisher is held to on each link, as the filter's row names its history and
+    /// read at the time the put is decided (`link_gates`): `None` for a publisher no gate holds,
+    /// and for a put no filter names.
+    #[cfg(feature = "publisher-link-gate")]
+    gate: Option<link_gates::GatedBy>,
 }
+
+/// A write filter's row as the session's tables keep it.
+type FilterRowOf = wz_session_core::session_tables::WriteFilterRow<
+    <RowPolicy as wz_session_core::bounded::Storage>::Key,
+>;
 
 /// A put's wire form: the caller's, or made of the declaration its filter's row holds.
 enum PutWire<'p> {
@@ -5545,11 +5587,22 @@ impl<'a> PutOn<'a> {
         // a filter addressed to a node or limited to a set keeping no plan.
         let reach = match planned {
             Some(_) => self.reach(self.links(), None, None),
-            None => self.reach(
-                link_sets::of_put(self.links(), key.links),
-                key.matching,
-                key.node,
-            ),
+            None => {
+                let reach = self.reach(
+                    link_sets::of_put(self.links(), key.links),
+                    key.matching,
+                    key.node,
+                );
+                // A gated publisher keeps no plan, so its put is decided here alone.
+                #[cfg(feature = "publisher-link-gate")]
+                {
+                    reach.gated(key.gate)
+                }
+                #[cfg(not(feature = "publisher-link-gate"))]
+                {
+                    reach
+                }
+            }
         };
         Decided {
             put: Publication {
@@ -5705,6 +5758,21 @@ struct Decided<'r> {
     plain: Option<PlainPutParams>,
 }
 
+impl<'r> Decided<'r> {
+    /// The faces and groups the put goes to, wherever the decision keeps them.
+    #[cfg(feature = "publisher-link-gate")]
+    fn reach(&self) -> Reach<'r> {
+        #[cfg(wz_face_places)]
+        {
+            self.reach
+        }
+        #[cfg(not(wz_face_places))]
+        {
+            self.put.body.reach
+        }
+    }
+}
+
 /// What a decided put's record is made from (`PutOn::decided`): the facts of a plain Put, its
 /// plan's, its filter's way's or its caller's, or the options of a put that brings them.
 #[derive(Clone, Copy)]
@@ -5738,6 +5806,8 @@ mod put_record_tests {
             matching: None,
             links: RowLinks::ANY,
             node: None,
+            #[cfg(feature = "publisher-link-gate")]
+            gate: None,
         }
     }
 
@@ -8123,6 +8193,9 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// A client's transport is its link's, which it loses with the link
     /// (`Session::has_transport`).
     transport_stood: bool,
+    /// The history queryables the session's publishers are gated by (`publisher-link-gate`).
+    #[cfg(feature = "publisher-link-gate")]
+    link_gates: link_gates::HistorySources,
     /// What the write filters' verdicts were last published at ([`Self::publish_verdicts`]),
     /// `None` before the first and after a filter's plain way or node was kept: a hold that
     /// moved none of it publishes nothing.
@@ -8510,6 +8583,10 @@ struct FaceUp {
     /// each transport.
     #[cfg(feature = "access-downsampling")]
     ingress_rate: Option<wz_router_core::interceptor::InterceptorChain>,
+    /// The gates of the session's publishers on the face's link, of each history they name, and
+    /// the link's wait (`publisher-link-gate`): closed afresh as each link of the face comes up.
+    #[cfg(feature = "publisher-link-gate")]
+    gates: link_gates::FaceGates,
 }
 
 impl FaceUp {
@@ -8520,6 +8597,23 @@ impl FaceUp {
             facts: None,
             #[cfg(feature = "access-downsampling")]
             ingress_rate: None,
+            #[cfg(feature = "publisher-link-gate")]
+            gates: link_gates::FaceGates::CLOSED,
+        }
+    }
+
+    /// Whether a put that `reach` takes goes on this face by its publisher's gate: always for a
+    /// put no gate holds, and in a build that gates none.
+    #[inline(always)]
+    fn passes(&self, reach: Reach<'_>) -> bool {
+        #[cfg(feature = "publisher-link-gate")]
+        {
+            reach.passes_gate(&self.gates)
+        }
+        #[cfg(not(feature = "publisher-link-gate"))]
+        {
+            let _ = reach;
+            true
         }
     }
 }
@@ -8604,7 +8698,11 @@ struct UpFacts {
     /// arrived: what decides whether the link's replay is ended with the `DeclareFinal` of the
     /// initial interest, which a build that listens or answers Interests sends, and whether the
     /// peer's own initial declarations end with one (`wz_capi_port::LinkFacts::synced`).
-    #[cfg(any(wz_initial_final, feature = "link-facts"))]
+    #[cfg(any(
+        wz_initial_final,
+        feature = "link-facts",
+        feature = "publisher-link-gate"
+    ))]
     peer_hat: Option<bool>,
     /// Whether the link's establishment had this session answer the InitSyn
     /// (`SessionLinkActions::link_accepted`): a session that takes no link off a port dials all.
@@ -8709,7 +8807,11 @@ impl UpFacts {
             whatami: peer.whatami,
             #[cfg(any(feature = "gossip", feature = "admin-space"))]
             remote_bound: peer.remote_bound,
-            #[cfg(any(wz_initial_final, feature = "link-facts"))]
+            #[cfg(any(
+                wz_initial_final,
+                feature = "link-facts",
+                feature = "publisher-link-gate"
+            ))]
             peer_hat: actions.meets_as_peer_hat(&peer),
             #[cfg(all(feature = "link-facts", feature = "listen"))]
             accepted: actions.link_accepted(),
@@ -12496,6 +12598,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .placed()
             .filter(move |(_, place)| {
                 reach.face(place.row)
+                    && place.face.up.passes(reach)
                     && reach.reaches_peer(|| {
                         place
                             .face
@@ -13047,6 +13150,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             .flatten();
         #[cfg(feature = "key-matching-listener")]
         let owned = owned_filter(tables(&self.app), row);
+        // A history queryable is read before its row goes: its publishers' gates open by the wait
+        // alone from here.
+        #[cfg(feature = "publisher-link-gate")]
+        link_gates::queryable_gone(self, row);
         let removed = self.remove_row(row, true, legs);
         #[cfg(feature = "key-matching-listener")]
         if let Some(filter) = owned {
@@ -13083,6 +13190,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             .and_then(|row| row.group_ask_id());
         #[cfg(not(feature = "group"))]
         let asked_groups = None;
+        // The number of a gated publisher's history goes with its filter.
+        #[cfg(feature = "publisher-link-gate")]
+        link_gates::release(self, filter);
         let gone = tables_mut(&mut self.app).unwatch(filter)?;
         // The row went before the links are told: a send never finds the tables borrowed.
         self.end_interest(
@@ -14328,6 +14438,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "connectivity")]
             let facts = facts.names_into(&mut place.up.names);
             place.face.up.facts = Some(facts);
+            // A link that comes up is a new incarnation, whose gates start closed.
+            #[cfg(feature = "publisher-link-gate")]
+            place.face.up.gates.renew();
         }
         // The face is named by its peer's slot before anything is told or sent over it, so no row
         // meets it under the slot of its making alone first.
@@ -15580,6 +15693,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.aggregation).write(aggregation::Aggregation::default());
             addr_of_mut!((*at).engine.released).write(false);
             addr_of_mut!((*at).engine.transport_stood).write(false);
+            #[cfg(feature = "publisher-link-gate")]
+            addr_of_mut!((*at).engine.link_gates).write(link_gates::HistorySources::new());
             addr_of_mut!((*at).engine.seat).write(seat::SeatMark::new());
             #[cfg(feature = "lease-beside-read")]
             addr_of_mut!((*at).engine.paced_wake).write(None);
@@ -15733,6 +15848,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             aggregation: _,
                         released: _,
                         transport_stood: _,
+                        #[cfg(feature = "publisher-link-gate")]
+                            link_gates: _,
                         verdicts_at: _,
                         plans_at: _,
                         let_go_at: _,
@@ -16071,6 +16188,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "transport-stats")]
             addr_of_mut!((*at).reassembly_drops).write(AtomicU64::new(0));
             addr_of_mut!((*at).held_back_puts).write(core::sync::atomic::AtomicUsize::new(0));
+            #[cfg(feature = "publisher-link-gate")]
+            addr_of_mut!((*at).gated_once).write(core::sync::atomic::AtomicBool::new(false));
             addr_of_mut!((*at).releases).write(RowReleases::new());
             #[cfg(feature = "queryable")]
             addr_of_mut!((*at).plane).write(plane);
@@ -16219,6 +16338,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "transport-stats")]
                     reassembly_drops: _,
                 held_back_puts: _,
+                #[cfg(feature = "publisher-link-gate")]
+                    gated_once: _,
                 releases: _,
                 #[cfg(feature = "queryable")]
                     plane: _,
@@ -18173,7 +18294,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 generation,
                 rid: answer.rid,
             };
+            // A history's callback holds its publishers' gates on the query's link while it runs,
+            // and opens them as it returns (`link_gates`).
+            #[cfg(feature = "publisher-link-gate")]
+            let gated = self.gate_query_began(call, answer.at, generation);
             query::answering::HEADS.answering(&answer, || call.ask(query, row));
+            #[cfg(feature = "publisher-link-gate")]
+            if let Some(gated) = gated {
+                self.gate_query_returned(gated);
+            }
             answer.raised.get()
         };
         self.answer(generation, query.rid, query::Release::Hold, raised);
@@ -18544,6 +18673,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 matching: None,
                 links: RowLinks::ANY,
                 node: None,
+                #[cfg(feature = "publisher-link-gate")]
+                gate: None,
             }),
             // SAFETY: the filter stands across its entity's put: its entity's owner, the one that
             // retracts it, cannot while the put runs (`Self::row_key`).
@@ -18584,6 +18715,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             matching: Self::row_match(core, row, keyexpr),
             links: row.links(),
             node: row.node(),
+            #[cfg(feature = "publisher-link-gate")]
+            gate: row.gate().map(|at| link_gates::GatedBy {
+                at,
+                now_us: core.engine.now_us(),
+            }),
         }
     }
 
@@ -27839,6 +27975,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Session::address_write_filter(self, filter, node)
     }
 
+    #[cfg(feature = "publisher-link-gate")]
+    #[inline(always)]
+    fn gate_write_filter(&self, filter: FilterId, history: EntityRow) -> Result<(), Declined> {
+        Session::gate_write_filter(self, filter, history)
+    }
+
+    #[cfg(feature = "publisher-link-gate")]
+    #[inline(always)]
+    fn write_filter_gate_report(&self, filter: FilterId) -> Option<wz_capi_port::GateReport> {
+        Session::write_filter_gate_report(self, filter)
+    }
+
     #[inline(always)]
     fn is_closed(&self) -> bool {
         Session::is_closed(self)
@@ -29235,7 +29383,11 @@ mod up_facts_tests {
             whatami: None,
             #[cfg(any(feature = "gossip", feature = "admin-space"))]
             remote_bound: None,
-            #[cfg(any(wz_initial_final, feature = "link-facts"))]
+            #[cfg(any(
+                wz_initial_final,
+                feature = "link-facts",
+                feature = "publisher-link-gate"
+            ))]
             peer_hat: None,
             #[cfg(all(feature = "link-facts", feature = "listen"))]
             accepted: false,

@@ -80,8 +80,13 @@ impl LinkGate {
         }
     }
 
-    /// A callback of the publisher's queryable began for a query that came over the link.
-    pub fn query_began(&mut self) {
+    /// A callback of the publisher's queryable began at `now_us` for a query that came over the
+    /// link, whose wait is `due`. A gate that reads open as it begins is opened for good first:
+    /// a callback that begins after the gate opened closes nothing.
+    pub fn query_began(&mut self, due: GateDue, now_us: u64) {
+        if self.is_open(due, now_us) {
+            self.opened = true;
+        }
         self.running = self.running.saturating_add(1);
     }
 
@@ -93,19 +98,25 @@ impl LinkGate {
         }
     }
 
-    /// The publisher's queryable was undeclared: from here the gate opens by the wait alone.
+    /// The publisher's queryable was undeclared: from here the gate opens by the wait alone. A
+    /// callback of it still running answers for no history any more, so none is waited for.
     pub fn queryable_gone(&mut self) {
         self.orphaned = true;
+        self.running = 0;
     }
 
-    /// Whether a put may go on the link at `now_us`, the link's wait being `due`: open once
-    /// opened, and opened here when the wait has passed and no callback of the queryable is
-    /// running for the link.
-    pub fn is_open(&mut self, due: GateDue, now_us: u64) -> bool {
-        if !self.opened && self.running == 0 && due.reached(now_us) {
-            self.opened = true;
-        }
-        self.opened
+    /// Whether the publisher's queryable was undeclared while it gated the link.
+    pub const fn orphaned(self) -> bool {
+        self.orphaned
+    }
+
+    /// Whether a put may go on the link at `now_us`, the link's wait being `due`: once opened,
+    /// and while no callback of the queryable runs for the link once the wait has passed. A
+    /// value of the events alone, read by every send of one put alike; the one event that could
+    /// close an open gate, a callback that begins, opens it for good first
+    /// ([`Self::query_began`]).
+    pub const fn is_open(self, due: GateDue, now_us: u64) -> bool {
+        self.opened || (self.running == 0 && due.reached(now_us))
     }
 }
 
@@ -130,7 +141,7 @@ mod tests {
     /// then on. Turned red by `GateDue::reached` read with `>`, or a due unset taken as passed.
     #[test]
     fn a_gate_opens_once_the_wait_past_the_first_declarations_has_passed() {
-        let mut gate = LinkGate::CLOSED;
+        let gate = LinkGate::CLOSED;
         assert!(
             !gate.is_open(GateDue::UNSET, u64::MAX),
             "no due, never by time"
@@ -156,7 +167,7 @@ mod tests {
     #[test]
     fn the_queryables_answer_opens_the_gate_before_the_wait() {
         let mut gate = LinkGate::CLOSED;
-        gate.query_began();
+        gate.query_began(GateDue::UNSET, 0);
         assert!(
             !gate.is_open(GateDue::UNSET, 0),
             "not while the callback runs"
@@ -167,22 +178,41 @@ mod tests {
 
     /// The wait passing while a callback of the link runs opens nothing, two overlapping
     /// callbacks counted apart; once none runs the passed wait opens it, and it stays open (the
-    /// latch) whatever begins after. Turned red by a count kept as one bit, or `is_open` that
-    /// reads the running callbacks after the gate opened.
+    /// latch) whatever begins after. The gate's queryable is gone, so no return opens it on its
+    /// own. Turned red by a count kept as one bit, or by `query_began` that does not open for good
+    /// a gate that reads open as it begins.
     #[test]
     fn the_wait_opens_no_gate_while_a_callback_of_the_link_runs() {
         let due = settled();
         let mut gate = LinkGate::CLOSED;
         gate.queryable_gone();
-        gate.query_began();
-        gate.query_began();
-        assert!(!gate.is_open(due, 60_000));
+        gate.query_began(due, 10_000);
+        gate.query_began(due, 20_000);
+        assert!(!gate.is_open(due, 60_000), "two run");
         gate.query_returned();
         assert!(!gate.is_open(due, 60_000), "one of the two still runs");
         gate.query_returned();
         assert!(gate.is_open(due, 60_000));
-        gate.query_began();
+        gate.query_began(due, 60_000);
         assert!(gate.is_open(due, 60_000), "open until the incarnation ends");
+        assert!(
+            gate.is_open(due, 0),
+            "opened for good, not read off the time"
+        );
+    }
+
+    /// A queryable undeclared while a callback of it runs for the link leaves that callback
+    /// waited for no more: the passed wait opens the gate at once, and the wait still holds
+    /// before it passes. Turned red by `LinkGate::queryable_gone` that keeps the count.
+    #[test]
+    fn a_queryable_gone_while_its_callback_runs_holds_the_wait_back_no_more() {
+        let due = settled();
+        let mut gate = LinkGate::CLOSED;
+        gate.query_began(due, 10_000);
+        assert!(!gate.is_open(due, 60_000), "CONTROL: a callback runs");
+        gate.queryable_gone();
+        assert!(gate.is_open(due, 60_000));
+        assert!(!gate.is_open(due, 50_999), "the wait still holds");
     }
 
     /// A queryable undeclared first opens no gate by its answers from then on, only by the wait,
@@ -193,12 +223,14 @@ mod tests {
         let due = settled();
         let mut gate = LinkGate::CLOSED;
         gate.queryable_gone();
-        gate.query_began();
+        assert!(gate.orphaned());
+        gate.query_began(due, 1_000);
         gate.query_returned();
         assert!(!gate.is_open(due, 50_999), "no answer opens it");
         assert!(gate.is_open(due, 51_000));
         let mut next = gate.renewed();
-        next.query_began();
+        assert!(next.orphaned(), "the next link knows the queryable is gone");
+        next.query_began(GateDue::UNSET, 0);
         next.query_returned();
         assert!(
             !next.is_open(GateDue::UNSET, u64::MAX),
@@ -211,10 +243,10 @@ mod tests {
     #[test]
     fn a_link_that_comes_back_starts_closed() {
         let mut gate = LinkGate::CLOSED;
-        gate.query_began();
+        gate.query_began(GateDue::UNSET, 0);
         gate.query_returned();
         assert!(gate.is_open(GateDue::UNSET, 0));
-        let mut next = gate.renewed();
+        let next = gate.renewed();
         assert!(!next.is_open(GateDue::UNSET, 0));
     }
 }

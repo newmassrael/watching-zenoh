@@ -1008,6 +1008,11 @@
 "wz-capi-coop:engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table:05532f95 group" = ""
 "wz-capi-coop:engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table:05532f95 grow-with-peers" = ""
 
+# The numbers of the histories a publisher's gate names and each face's gates of them
+# (`publisher-link-gate`).
+"wz-capi-coop:engine::link_gates:::12b1f90d" = "wz-capi-coop|hook|engine::link_gates::|"
+"wz-capi-coop:engine::link_gates:::12b1f90d publisher-link-gate" = ""
+
 # The issue's notes with the links numbered (`link-sets`): a face noted by its link's slot.
 "wz-capi-coop:engine::link_report:::303df9f3" = "wz-capi-coop|hook|engine::link_report::|"
 "wz-capi-coop:engine::link_report:::303df9f3 link-report" = ""
@@ -1969,6 +1974,13 @@
 "wz-capi-coop:tests::link_facts_host:::dd3f2373" = "wz-capi-coop|hook|tests::link_facts_host::|"
 "wz-capi-coop:tests::link_facts_host:::dd3f2373 link-facts" = ""
 "wz-capi-coop:tests::link_facts_host:::dd3f2373 listen" = ""
+
+# A publisher's gate on each link of the world (`publisher-link-gate`): held as a link comes up,
+# opened by an answer of its history over that link or by the wait, and a history gone, compiled
+# with `listen`, which dials the second link.
+"wz-capi-coop:tests::link_gate:::bfd7a9e5" = "wz-capi-coop|hook|tests::link_gate::|"
+"wz-capi-coop:tests::link_gate:::bfd7a9e5 listen" = ""
+"wz-capi-coop:tests::link_gate:::bfd7a9e5 publisher-link-gate" = ""
 
 # Each message names its link's peer (`link-peer`), in the listener's simulated world
 # (`tests::link_peer::`, with `local-queryable` as above).
@@ -4727,9 +4739,10 @@
 "wz-capi-port:tests::a_kept_:8a8040e5 key-anchors" = ""
 
 # An engine's provided answers refuse a rule of a set (`entity-link-rules`) as they refuse a
-# set they cannot honour.
-"wz-capi-port:tests::an_engine_that_:731e8679" = "wz-capi-port|hook|tests::an_engine_that_|"
-"wz-capi-port:tests::an_engine_that_:731e8679 entity-link-rules" = ""
+# set they cannot honour, and a publisher's gate (`publisher-link-gate`) by name.
+"wz-capi-port:tests::an_engine_that_:f205dbf0" = "wz-capi-port|hook|tests::an_engine_that_|"
+"wz-capi-port:tests::an_engine_that_:f205dbf0 entity-link-rules" = ""
+"wz-capi-port:tests::an_engine_that_:f205dbf0 publisher-link-gate" = ""
 
 # A key whose rest past its declaration is a copy of its own (`owned-key-rests`), which the
 # Rust API and the advanced subscriber's host make and a C library never does: the rest is
@@ -7703,6 +7716,10 @@
 "wz-session-core:session_tables::tests::a_verdict_read_while_its_rows_slot:c7b5177a codec-response-final" = ""
 "wz-session-core:session_tables::tests::a_verdict_read_while_its_rows_slot:c7b5177a model" = ""
 "wz-session-core:session_tables::tests::a_verdict_read_while_its_rows_slot:c7b5177a session-unicast" = ""
+
+# A write filter's row under a publisher's gate keeps its number and no plan (`publisher-link-gate`).
+"wz-session-core:session_tables::tests::a_write_filter_under_a_link_gate:12b1f90d" = "wz-session-core|hook|session_tables::tests::a_write_filter_under_a_link_gate|"
+"wz-session-core:session_tables::tests::a_write_filter_under_a_link_gate:12b1f90d publisher-link-gate" = ""
 
 # As `inline_keys_give_room_of_zero_bytes`'s: the bytes an ABI keeps with a write filter's row.
 "wz-session-core:session_tables::tests::a_write_filters_row_keeps_room_of_zero_bytes_for_its_abi:9b365678" = "wz-session-core|hook|session_tables::tests::a_write_filters_row_keeps_room_of_zero_bytes_for_its_abi|"

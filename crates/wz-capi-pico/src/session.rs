@@ -5110,6 +5110,8 @@ unsafe fn open_on_coop(
                 sample_judge: None,
                 // zenoh-pico keeps no transport counters.
                 stats: None,
+                // zenoh-pico gates no publisher.
+                link_gate_wait: None,
             },
             endpoints: unicast_endpoints(dial_texts, &listen_text),
             // What each link states apart from the session's, which the session holds and reads

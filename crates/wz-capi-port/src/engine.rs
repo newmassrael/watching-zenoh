@@ -520,6 +520,32 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         ))
     }
 
+    /// Gate every write of the entity holding write filter `filter` (a publisher) on each unicast
+    /// link by `history`, a queryable of this session that answers a peer's query for what the
+    /// publisher wrote before (`publisher-link-gate`): each link that comes up holds the writes
+    /// back until that queryable's callback returned for a query of the link, or the session's
+    /// wait passed once the link's first declarations are over both ways with no such callback
+    /// running; a write held back on a link is sent on every other, and counted
+    /// ([`Self::write_filter_gate_report`]). No group is gated. Stated as the publisher is declared,
+    /// before its first write. The provided answer is an engine's that keeps no gate: refused as
+    /// that statement ([`Refusal::NotHonoured`]), the filter left as it was.
+    #[cfg(feature = "publisher-link-gate")]
+    fn gate_write_filter(&self, filter: FilterId, history: EntityRow) -> Result<(), Refusal> {
+        let _ = (filter, history);
+        Err(Refusal::NotHonoured(
+            crate::StatementNotHonoured::HistoryGate,
+        ))
+    }
+
+    /// What the gate of write filter `filter` did ([`Self::gate_write_filter`]): `None` for a filter
+    /// no gate holds, one the session does not hold, and in the provided answer of an engine that
+    /// keeps no gate.
+    #[cfg(feature = "publisher-link-gate")]
+    fn write_filter_gate_report(&self, filter: FilterId) -> Option<crate::GateReport> {
+        let _ = filter;
+        None
+    }
+
     /// [`Self::declare_write_filter`] of a filter whose entity is limited to `links`, by an engine
     /// that asks a filter's Interest of a set ([`Self::asks_write_filters_on_link_set`]): its
     /// record keeps the set from the declaration, as [`Self::limit_write_filter_links`] keeps it,

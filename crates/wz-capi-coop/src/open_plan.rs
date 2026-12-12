@@ -504,6 +504,8 @@ impl PlannedOpen {
             // A plan read for a build without it that stated filters was refused by the key.
             #[cfg(not(feature = "transport-stats"))]
             stats: None,
+            // A document states no wait of the publishers' gates: the ABI that gates them does.
+            link_gate_wait: None,
         };
         Ok(Self {
             config,

@@ -302,5 +302,9 @@ pub(super) fn transfer<
             return end;
         }
     }
+    // The session's end of the link's first declarations may be the second of the two ends its
+    // gates wait for.
+    #[cfg(feature = "publisher-link-gate")]
+    super::super::link_gates::settle(core, at);
     TurnEnd::Kept
 }

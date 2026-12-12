@@ -113,6 +113,7 @@ fn base_config() -> CoopConfig {
         scout_answer: None,
         sample_judge: None,
         stats: None,
+        link_gate_wait: None,
     }
 }
 
