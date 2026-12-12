@@ -63,10 +63,10 @@ use wz_session_core::{put_pieces, sentence};
 
 use crate::e2e_crc::Digest;
 use crate::e2e_frame::{
-    build_template, check_template, crc_over, feed, frame_size, lead_fits, read_be, write_be,
-    BuildError, Values,
+    build_template, check_template, crc_over, feed, frame_size, lead_fits, no_field, read_be,
+    window, window_mut, write_be, BuildError, Values,
 };
-use crate::e2e_profile::{Cover, Profile};
+use crate::e2e_profile::{Cover, Field, Profile};
 
 /// What a stream does after the frame that carried the largest counter value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -311,7 +311,9 @@ fn header_values(
         return Err(SendError::NoStreams);
     }
     let counter_field = profile.counter().field;
-    let field = &profile.fields()[counter_field];
+    let Some(field) = profile.fields().get(counter_field) else {
+        return Err(SendError::Build(no_field(counter_field)));
+    };
     if values.states(&field.name) {
         return Err(SendError::CounterStated {
             field: field.name.clone(),
@@ -330,6 +332,13 @@ fn header_values(
 /// The sender of one message under one profile.
 #[derive(Debug, Clone)]
 pub struct StreamSender {
+    stamp: Stamp,
+    streams: Vec<Stream>,
+}
+
+/// What every frame of a sender is stamped from, the same for each of its streams.
+#[derive(Debug, Clone)]
+struct Stamp {
     /// Shared, not copied: a profile does not change once read, and a catalog
     /// hands one to every sender and receiver of its message.
     profile: Arc<Profile>,
@@ -345,7 +354,6 @@ pub struct StreamSender {
     /// How many covered pieces come before the counter in the feeding order:
     /// the part of the CRC the cache keeps.
     prefix: usize,
-    streams: Vec<Stream>,
 }
 
 impl StreamSender {
@@ -399,20 +407,22 @@ impl StreamSender {
             })
             .collect();
         Ok(Self {
-            profile,
-            header,
-            counter_field,
-            max,
-            rollover: options.rollover,
-            crc_cache: options.crc_cache,
-            prefix,
+            stamp: Stamp {
+                profile,
+                header,
+                counter_field,
+                max,
+                rollover: options.rollover,
+                crc_cache: options.crc_cache,
+                prefix,
+            },
             streams,
         })
     }
 
     /// The profile the sender builds under.
     pub fn profile(&self) -> &Profile {
-        &self.profile
+        &self.stamp.profile
     }
 
     /// How many streams it keeps.
@@ -437,29 +447,28 @@ impl StreamSender {
     /// stop part way through a run of frames asks before it starts.
     pub fn frames_left(&self, stream: usize) -> Result<Option<u64>, SendError> {
         let next = self.stream(stream)?.next;
-        Ok(match (next, self.rollover) {
+        Ok(match (next, self.stamp.rollover) {
             (None, _) => Some(0),
             (Some(_), Rollover::Wrap) => None,
-            (Some(next), Rollover::Refuse) => Some((self.max - next).saturating_add(1)),
+            (Some(next), Rollover::Refuse) => Some((self.stamp.max - next).saturating_add(1)),
         })
     }
 
     /// Make `value` the one the stream's next frame carries.
     pub fn set(&mut self, stream: usize, value: u64) -> Result<(), SendError> {
-        if value > self.max {
+        if value > self.stamp.max {
             return Err(SendError::CounterDoesNotFit {
                 value,
-                max: self.max,
+                max: self.stamp.max,
             });
         }
-        self.stream(stream)?;
-        self.streams[stream].next = Some(value);
+        held(&mut self.streams, stream)?.next = Some(value);
         Ok(())
     }
 
     /// The size of the frame that protects a payload of `payload_bytes`.
     pub fn frame_bytes(&self, payload_bytes: usize) -> usize {
-        self.profile.header_bytes() + payload_bytes
+        self.stamp.frame_bytes(payload_bytes)
     }
 
     /// Protect `payload` on `stream`: the frame, with the stream's counter, and
@@ -516,95 +525,102 @@ impl StreamSender {
         payload: &[u8],
         out: &mut [u8],
     ) -> Result<Written, SendError> {
-        let Some(counter) = self.stream(stream)?.next else {
+        let Self { stamp, streams } = self;
+        let held = held(streams, stream)?;
+        let Some(counter) = held.next else {
             return Err(SendError::Spent {
                 stream,
-                max: self.max,
+                max: stamp.max,
             });
         };
-        let cell = self.cell_raw(cell)?;
-        let len = self.frame_bytes(payload.len());
+        let cell = stamp.cell_raw(cell)?;
+        let len = stamp.frame_bytes(payload.len());
         let have = out.len();
         let Some(out) = out.get_mut(..len) else {
             return Err(SendError::Capacity { need: len, have });
         };
-        lead_fits(&self.profile, payload.len()).map_err(SendError::Build)?;
-        frame_size(&self.profile, len).map_err(SendError::Build)?;
+        lead_fits(&stamp.profile, payload.len()).map_err(SendError::Build)?;
+        frame_size(&stamp.profile, len).map_err(SendError::Build)?;
         // A kept frame serves only a frame of the same payload and the same cell: the cell may be
         // covered before the counter, where the kept register holds it.
-        let hit = self.streams[stream]
+        let hit = held
             .cached
             .as_ref()
-            .filter(|c| self.holds(&c.frame, payload) && self.carries(&c.frame, cell));
+            .filter(|c| stamp.holds(&c.frame, payload) && stamp.carries(&c.frame, cell));
         let from_cache = match hit {
             Some(cached) => {
-                out.copy_from_slice(&cached.frame);
-                self.finish_cached(out, cached.register, counter);
+                lay(out, &[&cached.frame]);
+                stamp.finish_cached(out, cached.register, counter);
                 true
             }
             None => {
-                self.full(stream, counter, cell, payload, out)?;
+                stamp.full(&mut held.cached, counter, cell, payload, out)?;
                 false
             }
         };
-        self.streams[stream].next = self.after(counter);
+        held.next = stamp.after(counter);
         Ok(Written {
             len,
             counter,
             from_cache,
         })
     }
+}
+
+impl Stamp {
+    /// The size of the frame that protects a payload of `payload_bytes`.
+    fn frame_bytes(&self, payload_bytes: usize) -> usize {
+        self.profile.header_bytes() + payload_bytes
+    }
 
     /// The frame for `payload` with `counter` by the full computation, written into `out` (the
-    /// frame's length) and kept in the stream's cache when the cache is on. The same frame
+    /// frame's length) and kept in `kept`, the stream's cache, when the cache is on. The same frame
     /// [`crate::e2e_frame::build`] makes: every field but the counter, the length and the CRC is the
     /// header's.
     fn full(
-        &mut self,
-        stream: usize,
+        &self,
+        kept: &mut Option<Cached>,
         counter: u64,
         cell: Option<(usize, u64)>,
         payload: &[u8],
         out: &mut [u8],
     ) -> Result<(), SendError> {
-        let fields = self.profile.fields();
-        let length_field = &fields[self.profile.length().field];
-        let length = self.profile.length_for(payload.len());
-        if length > length_field.max_value() {
-            return Err(SendError::Build(BuildError::PayloadTooLong {
-                payload_bytes: payload.len(),
-                length,
-                field: length_field.name.clone(),
-                field_bytes: length_field.bytes,
-                max: length_field.max_value(),
-            }));
+        let profile = &*self.profile;
+        let fields = profile.fields();
+        let length_at = profile.length().field;
+        let length = profile.length_for(payload.len());
+        if let Some(length_field) = fields.get(length_at) {
+            if length > length_field.max_value() {
+                return Err(SendError::Build(BuildError::PayloadTooLong {
+                    payload_bytes: payload.len(),
+                    length,
+                    field: length_field.name.clone(),
+                    field_bytes: length_field.bytes,
+                    max: length_field.max_value(),
+                }));
+            }
         }
-        let (lead, body) = (self.profile.header_offset(), self.header.len());
-        out[..lead].copy_from_slice(&payload[..lead]);
-        out[lead..body].copy_from_slice(&self.header[lead..]);
-        out[body..].copy_from_slice(&payload[lead..]);
-        let write = |out: &mut [u8], index: usize, raw: u64| {
-            let field = &fields[index];
-            write_be(&mut out[field.offset..field.offset + field.bytes], raw);
-        };
-        write(out, self.profile.length().field, length ^ length_field.xor);
+        // The payload fills the bytes before the header ([`lead_fits`] refused it otherwise).
+        let lead = profile.header_offset();
+        let (before, after) = payload.split_at_checked(lead).unwrap_or((payload, &[]));
+        let stamped = self.header.get(before.len()..).unwrap_or_default();
+        lay(out, &[before, stamped, after]);
+        put(out, fields, length_at, |field| length ^ field.xor);
         if let Some((index, raw)) = cell {
-            write(out, index, raw);
+            put(out, fields, index, |_| raw);
         }
-        let counter_field = &fields[self.counter_field];
-        write(out, self.counter_field, counter ^ counter_field.xor);
+        put(out, fields, self.counter_field, |field| counter ^ field.xor);
         // As `build` writes it: the CRC field holds its `xor` while the CRC is computed.
-        let crc_at = self.profile.crc().field;
-        write(out, crc_at, fields[crc_at].xor);
-        let crc = crc_over(&self.profile, out);
-        write(out, crc_at, crc);
+        let crc_at = profile.crc().field;
+        put(out, fields, crc_at, |field| field.xor);
+        let crc = crc_over(profile, out);
+        put(out, fields, crc_at, |_| crc);
         if self.crc_cache {
-            let mut digest = Digest::start(&self.profile.crc().engine);
-            for &item in &self.profile.crc().cover[..self.prefix] {
-                feed(&self.profile, &mut digest, item, out);
+            let mut digest = Digest::start(&profile.crc().engine);
+            for &item in profile.crc().cover.iter().take(self.prefix) {
+                feed(profile, &mut digest, item, out);
             }
             let register = digest.register();
-            let kept = &mut self.streams[stream].cached;
             if let Some(cached) = kept {
                 // The buffer the stream kept is written again, so a payload of the size it held
                 // before takes no allocation.
@@ -625,22 +641,14 @@ impl StreamSender {
     /// fed the covered pieces from the counter on.
     fn finish_cached(&self, out: &mut [u8], register: u64, counter: u64) {
         let fields = self.profile.fields();
-        let field = &fields[self.counter_field];
-        write_be(
-            &mut out[field.offset..field.offset + field.bytes],
-            counter ^ field.xor,
-        );
+        put(out, fields, self.counter_field, |field| counter ^ field.xor);
         let crc = self.profile.crc();
         let mut digest = Digest::resume(&crc.engine, register);
-        for &item in &crc.cover[self.prefix..] {
+        for &item in crc.cover.iter().skip(self.prefix) {
             feed(&self.profile, &mut digest, item, out);
         }
         let value = digest.finish();
-        let crc_field = &fields[crc.field];
-        write_be(
-            &mut out[crc_field.offset..crc_field.offset + crc_field.bytes],
-            value,
-        );
+        put(out, fields, crc.field, |_| value);
     }
 
     /// The message cell this frame carries, as its field index and its integer on the wire: the
@@ -654,18 +662,18 @@ impl StreamSender {
                 None => Ok(None),
             };
         };
-        let field = &self.profile.fields()[spec.field];
-        let mut logical =
-            read_be(&self.header[field.offset..field.offset + field.bytes]) ^ field.xor;
+        let Some(field) = self.profile.fields().get(spec.field) else {
+            return Ok(None);
+        };
+        let mut logical = read_be(window(&self.header, field)) ^ field.xor;
         let named = [spec.kind, spec.result, spec.sender];
         for ((part, value), at) in CELL_PARTS.into_iter().zip(given).zip(named) {
             let Some(value) = value else {
                 continue;
             };
-            let Some(at) = at else {
+            let Some(rule) = at.and_then(|at| field.parts.get(at)) else {
                 return Err(SendError::NoCellPart { part });
             };
-            let rule = &field.parts[at];
             if rule.derive.is_some() {
                 return Err(SendError::CellPartDerived { part });
             }
@@ -681,17 +689,20 @@ impl StreamSender {
     /// Whether `frame`, a frame the stream kept, carries `payload`: the bytes before the header
     /// and the ones after it.
     fn holds(&self, frame: &[u8], payload: &[u8]) -> bool {
-        let (lead, body) = (self.profile.header_offset(), self.header.len());
-        frame.len() - body + lead == payload.len()
-            && frame[..lead] == payload[..lead]
-            && frame[body..] == payload[lead..]
+        let lead = self.profile.header_offset();
+        match (frame.split_at_checked(lead), payload.split_at_checked(lead)) {
+            (Some((kept_before, kept)), Some((before, after))) => {
+                kept_before == before && kept.get(self.profile.header_bytes()..) == Some(after)
+            }
+            _ => false,
+        }
     }
 
     /// Whether `frame`, a frame the stream kept, carries the message cell `cell` gives.
     fn carries(&self, frame: &[u8], cell: Option<(usize, u64)>) -> bool {
         cell.is_none_or(|(index, raw)| {
-            let field = &self.profile.fields()[index];
-            read_be(&frame[field.offset..field.offset + field.bytes]) == raw
+            let field = self.profile.fields().get(index);
+            field.is_some_and(|field| read_be(window(frame, field)) == raw)
         })
     }
 
@@ -704,6 +715,37 @@ impl StreamSender {
     }
 }
 
+/// The stream at `stream` of `streams`, to change: the one door a frame finds its stream by.
+fn held(streams: &mut [Stream], stream: usize) -> Result<&mut Stream, SendError> {
+    let count = streams.len();
+    streams.get_mut(stream).ok_or(SendError::NoSuchStream {
+        stream,
+        streams: count,
+    })
+}
+
+/// Write into `out` the field at `index` of `fields`, the integer `raw` gives for it.
+fn put(out: &mut [u8], fields: &[Field], index: usize, raw: impl FnOnce(&Field) -> u64) {
+    if let Some(field) = fields.get(index) {
+        write_be(window_mut(out, field), raw(field));
+    }
+}
+
+/// Copy `pieces` one after another into `out` from its start, as much of them as it holds.
+fn lay(out: &mut [u8], pieces: &[&[u8]]) {
+    let mut rest = out;
+    for piece in pieces {
+        let bytes = piece.len().min(rest.len());
+        let Some((here, after)) = core::mem::take(&mut rest).split_at_mut_checked(bytes) else {
+            return;
+        };
+        if let Some(piece) = piece.get(..bytes) {
+            here.copy_from_slice(piece);
+        }
+        rest = after;
+    }
+}
+
 /// The refusal text of a sender that was not made, beginning with what was
 /// refused, for a door that reports it as a string.
 pub fn describe(error: &SendError) -> String {
@@ -711,5 +753,26 @@ pub fn describe(error: &SendError) -> String {
         SendError::Build(e) => sentence!["values: ", e],
         stated @ SendError::CounterStated { .. } => sentence!["values: ", stated],
         other => sentence![other],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lay;
+
+    /// The pieces are laid one after another from the buffer's start, and what the buffer does
+    /// not hold is left out. Turned red by `lay` starting a piece anywhere but where the one
+    /// before it ended, or writing past the buffer.
+    #[test]
+    fn pieces_are_laid_in_turn_and_what_the_buffer_lacks_room_for_is_left_out() {
+        let mut out = [0u8; 6];
+        lay(&mut out, &[b"ab", b"", b"cd", b"ef"]);
+        assert_eq!(&out, b"abcdef");
+        let mut short = [0u8; 3];
+        lay(&mut short, &[b"ab", b"cd"]);
+        assert_eq!(&short, b"abc");
+        let mut longer = *b"......";
+        lay(&mut longer, &[b"xy"]);
+        assert_eq!(&longer, b"xy....");
     }
 }

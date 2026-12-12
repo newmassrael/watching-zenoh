@@ -676,7 +676,7 @@ pub fn logical_value(profile: &Profile, index: usize, values: &Values) -> Result
 /// Refused: an index past the profile's fields, which no index the profile
 /// names is.
 #[inline(never)]
-fn no_field(index: usize) -> BuildError {
+pub(crate) fn no_field(index: usize) -> BuildError {
     invalid(String::new(), sentence!["the profile has no field ", index])
 }
 
