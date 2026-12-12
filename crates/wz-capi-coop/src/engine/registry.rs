@@ -2097,13 +2097,13 @@ wz_session_core::thin_fn_mut! {
     /// What a dispatch of one face does with the parts [`ControlParts::with_face`] hands it: the
     /// application's part, the delivery, the face's set, what the observer's fan reads of the
     /// session's gets on that face and the sets of the faces beside it.
-    struct WithFace<Abi: EngineCallbacks>: FnMut(
+    struct WithFace<Abi>: FnMut(
         app: &mut App<Abi>,
         delivery: &mut OwnGetDelivery<Abi>,
         set: &mut FaceRow,
         asks: &mut FaceAsks,
         others: &dyn OtherSets,
-    );
+    ) where [Abi: EngineCallbacks];
 }
 
 impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, Held> {

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A borrowed callback as two words: the closure's address and the one function that calls it
-//! ([`thin_fn_mut!`](crate::thin_fn_mut)).
+//! ([`thin_fn_mut!`](crate::thin_fn_mut), and [`thin_fn!`](crate::thin_fn) for a shared `Fn`).
 //!
 //! A `&mut dyn FnMut` points at a vtable that holds `FnOnce::call_once` beside `call_mut`,
 //! because `FnOnce` is a supertrait of `FnMut`. The compiler emits that entry for every closure
@@ -24,8 +24,10 @@
 /// }
 /// ```
 ///
-/// A signature over a type parameter names it after the type's name, with its bound:
-/// `struct OnRow<T: Row>: FnMut(row: &mut T);` declares `OnRow<'f, T>`.
+/// A signature over type parameters names them after the type's name, and their bounds, if any,
+/// in brackets after the signature, as a `where` clause would hold them (a bracket ends them where
+/// a macro could not tell a bound's last token from the end of the signature):
+/// `struct OnRow<T>: FnMut(row: &mut T) where [T: ?Sized + Row];` declares `OnRow<'f, T>`.
 ///
 /// Like a `&'f mut dyn FnMut`, the type is neither `Send` nor `Sync`, and it holds the closure
 /// mutably borrowed for as long as it lives.
@@ -33,27 +35,112 @@
 macro_rules! thin_fn_mut {
     (
         $(#[$meta:meta])*
-        $vis:vis struct $name:ident $(<$($gen:ident $(: $bound:path)?),+ $(,)?>)?:
-            FnMut($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)?;
+        $vis:vis struct $name:ident $(<$($gen:ident),+ $(,)?>)?:
+            FnMut($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)? $(where [$($bound:tt)*])?;
     ) => {
         $(#[$meta])*
-        $vis struct $name<'f $($(, $gen $(: $bound)?)+)?> {
+        $vis struct $name<'f $($(, $gen)+)?> $(where $($bound)*)? {
             ctx: ::core::ptr::NonNull<()>,
             call: unsafe fn(::core::ptr::NonNull<()> $(, $ty)*) $(-> $ret)?,
-            borrow: ::core::marker::PhantomData<(&'f mut (), $($(fn() -> $gen,)+)?)>,
+            borrow: ::core::marker::PhantomData<(&'f mut (), $($(fn() -> *const $gen,)+)?)>,
         }
 
-        impl<'f $($(, $gen $(: $bound)?)+)?> $name<'f $($(, $gen)+)?> {
+        impl<'f $($(, $gen)+)?> $name<'f $($(, $gen)+)?> $(where $($bound)*)? {
             /// Borrow `f` for as long as this callback lives.
             #[inline]
             $vis fn new<F: FnMut($($ty),*) $(-> $ret)? + 'f>(f: &'f mut F) -> Self {
-                unsafe fn call<F: FnMut($($ty),*) $(-> $ret)? $($(, $gen $(: $bound)?)+)?>(
+                unsafe fn call<F $($(, $gen)+)?>(
                     ctx: ::core::ptr::NonNull<()>
                     $(, $arg: $ty)*
-                ) $(-> $ret)? {
+                ) $(-> $ret)?
+                where
+                    F: FnMut($($ty),*) $(-> $ret)?,
+                    $($($bound)*)?
+                {
                     // SAFETY: `ctx` is the `&'f mut F` `new` was given, made of `F` and not used by
                     // any other path while the callback that holds it borrows it.
                     let f = unsafe { ctx.cast::<F>().as_mut() };
+                    f($($arg),*)
+                }
+                Self {
+                    ctx: ::core::ptr::NonNull::from(f).cast::<()>(),
+                    call: call::<F $($(, $gen)+)?>,
+                    borrow: ::core::marker::PhantomData,
+                }
+            }
+            /// Call the borrowed closure.
+            #[inline]
+            #[allow(
+                clippy::not_unsafe_ptr_arg_deref,
+                reason = "the arguments go to the closure as they are; a raw pointer among them is \
+                          dereferenced, if at all, by the closure's own unsafe block"
+            )]
+            $vis fn call(&mut self $(, $arg: $ty)*) $(-> $ret)? {
+                // SAFETY: `self.call` is `call::<F>` for the `F` `self.ctx` was made of (`new` sets
+                // both together and nothing else sets either), and `&mut self` makes this the one
+                // use of the closure's borrow while it runs.
+                unsafe { (self.call)(self.ctx $(, $arg)*) }
+            }
+        }
+    };
+}
+
+/// Declare a thin callback type for one `Fn` signature, as [`thin_fn_mut!`](crate::thin_fn_mut)
+/// does for `FnMut`: `$name<'f>` borrows a closure shared for `'f` (`$name::new(&closure)`),
+/// calls it through a shared borrow of itself, and is `Copy`, as a `&'f dyn Fn` is.
+///
+/// ```ignore
+/// wz_session_core::thin_fn! {
+///     /// Whether a key is watched.
+///     pub struct Watched: Fn(key: &str) -> bool;
+/// }
+/// ```
+///
+/// Type parameters and their bounds are written as [`thin_fn_mut!`](crate::thin_fn_mut) takes
+/// them. The type is neither `Send` nor `Sync`.
+#[macro_export]
+macro_rules! thin_fn {
+    (
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident $(<$($gen:ident),+ $(,)?>)?:
+            Fn($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)? $(where [$($bound:tt)*])?;
+    ) => {
+        $(#[$meta])*
+        $vis struct $name<'f $($(, $gen)+)?> $(where $($bound)*)? {
+            ctx: ::core::ptr::NonNull<()>,
+            call: unsafe fn(::core::ptr::NonNull<()> $(, $ty)*) $(-> $ret)?,
+            borrow: ::core::marker::PhantomData<(&'f (), $($(fn() -> *const $gen,)+)?)>,
+        }
+
+        impl<'f $($(, $gen)+)?> ::core::clone::Clone for $name<'f $($(, $gen)+)?>
+        $(where $($bound)*)?
+        {
+            #[inline]
+            fn clone(&self) -> Self {
+                *self
+            }
+        }
+
+        impl<'f $($(, $gen)+)?> ::core::marker::Copy for $name<'f $($(, $gen)+)?>
+        $(where $($bound)*)?
+        {
+        }
+
+        impl<'f $($(, $gen)+)?> $name<'f $($(, $gen)+)?> $(where $($bound)*)? {
+            /// Borrow `f` for as long as this callback, or a copy of it, lives.
+            #[inline]
+            $vis fn new<F: Fn($($ty),*) $(-> $ret)? + 'f>(f: &'f F) -> Self {
+                unsafe fn call<F $($(, $gen)+)?>(
+                    ctx: ::core::ptr::NonNull<()>
+                    $(, $arg: $ty)*
+                ) $(-> $ret)?
+                where
+                    F: Fn($($ty),*) $(-> $ret)?,
+                    $($($bound)*)?
+                {
+                    // SAFETY: `ctx` is the `&'f F` `new` was given, made of `F`; a shared borrow
+                    // is all a call takes, however many copies of the callback make one.
+                    let f = unsafe { ctx.cast::<F>().as_ref() };
                     f($($arg),*)
                 }
                 Self {
@@ -70,10 +157,10 @@ macro_rules! thin_fn_mut {
                 reason = "the arguments go to the closure as they are; a raw pointer among them is \
                           dereferenced, if at all, by the closure's own unsafe block"
             )]
-            $vis fn call(&mut self $(, $arg: $ty)*) $(-> $ret)? {
+            $vis fn call(&self $(, $arg: $ty)*) $(-> $ret)? {
                 // SAFETY: `self.call` is `call::<F>` for the `F` `self.ctx` was made of (`new` sets
-                // both together and nothing else sets either), and `&mut self` makes this the one
-                // use of the closure's borrow while it runs.
+                // both together and nothing else sets either), and the closure is borrowed shared
+                // for `'f`, which this callback does not outlive.
                 unsafe { (self.call)(self.ctx $(, $arg)*) }
             }
         }
@@ -94,7 +181,7 @@ mod tests {
 
     crate::thin_fn_mut! {
         /// A row of some type, to change in place.
-        struct OnRow<T: core::ops::AddAssign>: FnMut(row: &mut T, by: T);
+        struct OnRow<T>: FnMut(row: &mut T, by: T) where [T: core::ops::AddAssign];
     }
 
     fn walk(pieces: &[&[u8]], mut each: OnPiece<'_>) -> usize {
@@ -176,5 +263,44 @@ mod tests {
         callback.call(&mut row, 1);
         assert_eq!(row, 13);
         assert_eq!(calls, 2);
+    }
+
+    crate::thin_fn_mut! {
+        /// The length of an item of a type that may be unsized.
+        struct OnLen<T>: FnMut(item: &T) -> usize where [T: ?Sized + AsRef<[u8]>];
+    }
+
+    /// A type parameter bound as unsized is called on a borrow of an unsized value. Turned red by
+    /// a bound the macro drops (the parameter then has to be sized, and `str` is not).
+    #[test]
+    fn a_thin_callback_over_an_unsized_parameter_is_called_on_a_borrow_of_one() {
+        let mut seen = 0usize;
+        let mut count = |item: &str| {
+            seen += 1;
+            item.len()
+        };
+        let mut callback = OnLen::<str>::new(&mut count);
+        assert_eq!(callback.call("four"), 4);
+        assert_eq!(callback.call(""), 0);
+        assert_eq!(seen, 2);
+    }
+
+    crate::thin_fn! {
+        /// Whether a key is one of a set.
+        struct Watched: Fn(key: &str) -> bool;
+    }
+
+    /// A shared thin callback is called through each of its copies, the closure borrowed once.
+    /// Turned red by a copy that calls another closure than the one it was made of.
+    #[test]
+    fn a_shared_thin_callback_is_called_through_each_of_its_copies() {
+        let watched = ["a/b", "c"];
+        let is_watched = |key: &str| watched.contains(&key);
+        let callback = Watched::new(&is_watched);
+        let copy = callback;
+        assert!(callback.call("a/b"));
+        assert!(copy.call("c"));
+        assert!(!copy.call("a"));
+        assert!(!callback.call(""));
     }
 }
