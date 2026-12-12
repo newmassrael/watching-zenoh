@@ -1076,23 +1076,12 @@ impl<P: Storage> PeerTables<P> {
             // session would have. It is declared under the id the routing core keeps for itself
             // (`zenoh/src/net/runtime/mod.rs` @ `0 is reserved for routing core`), which no peer
             // declares under. A token missed answers no write and is handed over as nothing.
-            let every = match kind {
-                DeclKind::Subscriber => Some(GroupDeclaration::Subscriber),
-                DeclKind::Queryable => Some(GroupDeclaration::Queryable { complete: false }),
-                DeclKind::Token => None,
-            };
-            if let Some(what) = every.filter(|_| self.remote.misses(kind)) {
-                let key = GroupKey {
-                    mapping_id: 0,
-                    suffix: Some("**"),
-                };
-                if let Ok(message) =
-                    crate::declare_build::build_group_announcement(form, what, 0, key)
-                {
-                    declare(message);
-                }
-            }
-            for (id, text, complete) in self.remote.iter_declared_info(keys, kind) {
+            let every =
+                (kind != DeclKind::Token && self.remote.misses(kind)).then_some((0, "**", false));
+            for (id, text, complete) in every
+                .into_iter()
+                .chain(self.remote.iter_declared_info(keys, kind))
+            {
                 let (what, id) = match kind {
                     DeclKind::Subscriber => (GroupDeclaration::Subscriber, id),
                     DeclKind::Queryable => (GroupDeclaration::Queryable { complete }, id),
