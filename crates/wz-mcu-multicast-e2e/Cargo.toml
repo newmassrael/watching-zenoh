@@ -187,3 +187,11 @@ wz-link-lwip = { path = "../wz-link-lwip", features = ["test-support"] }
 
 [lints]
 workspace = true
+
+# The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
+# one-feature forms to builds by them and builds each refusal to see it made
+# (scripts/lib/each_feature.py).
+
+[[package.metadata.wz.each-feature.needs]]
+one-of = ["fixed-memory", "heap"]
+says = "needs a form of the task pool"
