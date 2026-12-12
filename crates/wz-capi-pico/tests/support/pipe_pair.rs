@@ -509,18 +509,29 @@ impl Pipe {
             if self.stopping.load(Ordering::SeqCst) {
                 return;
             }
-            let link = std::mem::take(&mut *connecting);
-            if link == 0 {
+            if *connecting == 0 {
                 connecting = self.connect_wake.wait(connecting).unwrap();
                 continue;
             }
+            // The link stays named while the report waits, so a loss of the pair that comes first
+            // (`Pipe::unpair`) finds it unreported and reports it made before it reports it lost.
             drop(connecting);
             std::thread::sleep(Duration::from_millis(1));
-            // A link closed since is refused by name; the report is then moot.
+            connecting = self.connecting.lock().unwrap();
+            self.report_connected(&mut connecting);
+        }
+    }
+
+    /// Report connected the dialled link that waits for its report, under the lock that names it,
+    /// so the report and the link's loss reach the dialling session in the order a stack reports
+    /// them: the connection made, then lost. A link closed since is refused by name; the report is
+    /// then moot.
+    fn report_connected(&self, connecting: &mut u64) {
+        let link = std::mem::take(connecting);
+        if link != 0 {
             let _ = self.through(Side::Dialling, |transport| unsafe {
                 zext_transport_event(transport, link, ZEXT_LINK_EVENT_CONNECTED)
             });
-            connecting = self.connecting.lock().unwrap();
         }
     }
 
@@ -622,6 +633,14 @@ impl Pipe {
         let peer = self.ends[side.other().index()].swap(0, Ordering::SeqCst);
         self.waiting[side.other().index()].store(0, Ordering::SeqCst);
         if peer != 0 {
+            // The dial's connection was made when the listening program accepted it (`on_open`):
+            // a loss that comes before the pipe's thread reported it is told after that report,
+            // as a stack tells a connection the other end let go of at once, and not as a dial
+            // that was refused.
+            let mut connecting = self.connecting.lock().unwrap();
+            if side.other() == Side::Dialling && *connecting == peer {
+                self.report_connected(&mut connecting);
+            }
             let _ = self.through(side.other(), |transport| unsafe {
                 zext_transport_event(transport, peer, ZEXT_LINK_EVENT_CLOSED)
             });
