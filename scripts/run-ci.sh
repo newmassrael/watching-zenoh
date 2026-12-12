@@ -5611,6 +5611,9 @@ layer_c0_test_discipline() {
     # synthetic input: its matcher, its budget arithmetic and the control that every plane it
     # forbids somewhere it requires somewhere else.
     _runci_leg capability_cost_gate.selftest -- python3 scripts/lib/capability_cost_gate.py --selftest
+    # A library is the same bytes built in two directories (`--run`, two builds a case, run by
+    # hand or on a schedule): here its reading of a tree's files, of readelf and of a difference.
+    _runci_leg build_path_independence.selftest -- python3 scripts/lib/build_path_independence.py --selftest
     # The key a kept build is filed under, of the tools that made it: the gate's target directories
     # and references are read again only by the tools they were made with.
     _runci_leg build_tools.selftest -- python3 scripts/lib/build_tools.py --selftest
