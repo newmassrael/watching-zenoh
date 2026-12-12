@@ -4097,6 +4097,10 @@ class Call(NamedTuple):
     #: whether it compiles a target that links its packages' dev-dependencies
     #: (`lane_graph.Ask.dev`, `_compiles_dev`)
     dev: bool = True
+    #: whether `features` is what its words ask: False where they are None for a value this reader
+    #: cannot read, not for `--all-features` (`_features_known`); such a call is a build of a form
+    #: no one can name (`_Reach.form`)
+    features_known: bool = True
 
     def ask(self) -> lane_graph.Ask:
         return lane_graph.Ask(None if self.features is None else frozenset(self.features), self.default,
@@ -4237,6 +4241,30 @@ def _features_of(args: str, assigned: dict[str, str]) -> tuple[tuple[str, ...] |
             return None, default
         out.extend(x for x in re.split(r"[\s,]+", v) if x)
     return (None if every else tuple(out)), default
+
+
+def _features_known(args: str, assigned: dict[str, str]) -> bool:
+    """Whether `_features_of` reads every feature value of a cargo call's words."""
+    words = _shell_words(args)
+    if words is None:
+        return False
+    for i, w in enumerate(words):
+        if w == "--":
+            break
+        if w in ("--features", "-F"):
+            if i + 1 >= len(words):
+                return False
+            value = words[i + 1]
+        elif w.startswith("--features="):
+            value = w.split("=", 1)[1]
+        elif w.startswith("-F") and len(w) > 2:
+            value = w[2:]
+        else:
+            continue
+        value = _expand(value, assigned)
+        if "$" in value or "`" in value:
+            return False
+    return True
 
 
 #: The targets each subcommand compiles of a package when its call names none
@@ -4835,8 +4863,9 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
                 (manifest_raw is not None and _outside_word(manifest_raw, declared.__contains__, empty=False))
                 or (cwd_raw is not None and _outside_word(cwd_raw, declared.__contains__, empty=False)
                     and (manifest_raw is None or not manifest_raw.startswith(("/", "$")))))
+            known = _features_known(m.group(2), assigned)
             out.extend(Call(m.group(1), tuple(packages), manifest, whole, cwd, bad, features, default, targets,
-                            outside, dev)
+                            outside, dev, known)
                        for manifest in manifests)
     return tuple(out)
 
@@ -6144,9 +6173,12 @@ def gate_reads(tree, gate: str, selftest: bool = False) -> tuple[bool, list[str]
 class _Reach:
     """What a walk of texts from their seeds reached (`_walk`)."""
 
-    def form(self, sub: str, got: list[tuple[str, str]], ask: lane_graph.Ask) -> None:
+    def form(self, sub: str, got: list[tuple[str, str]], ask: lane_graph.Ask, known: bool = True) -> None:
         """One cargo call's build: the packages it names, each asked `ask`, in one feature
-        resolution (`Analysis.why` "forms", `lane_forms`)."""
+        resolution (`Analysis.why` "forms", `lane_forms`). A call whose features this reader
+        cannot read builds a form it cannot name, and is none: its packages' arms are unknown."""
+        if not known:
+            return
         held: dict[str, set[str]] = {}
         for root, key in got:
             held.setdefault(root, set()).add(key)
@@ -6496,8 +6528,6 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                             pairs, built_links = _every_package(ctx)
                         for root, key in pairs:
                             r.build(root, key, lane_graph.EVERY_FEATURE)
-                        if pairs:
-                            r.form("argv", pairs, lane_graph.EVERY_FEATURE)
                         for link in built_links:
                             r.links[link] = gitlinks[link]
             if refs is not None and refs.runs_lane:
@@ -6539,7 +6569,7 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                 for root, key in got:
                     r.build(root, key, call.ask(), call.sub == "test")
                 if got and not why:
-                    r.form(call.sub, got, call.ask())
+                    r.form(call.sub, got, call.ask(), call.features_known)
                 for link in call_links:
                     r.links[link] = gitlinks[link]
                 if why:
@@ -6773,7 +6803,7 @@ def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str) -> None:
                 for root, key in got:
                     r.build(root, key, call.ask(), call.sub == "test")
                 if got and not why:
-                    r.form(call.sub, got, call.ask())
+                    r.form(call.sub, got, call.ask(), call.features_known)
                 for link in call_links:
                     r.links[link] = gitlinks[link]
                 if why:
@@ -7874,6 +7904,23 @@ class Form(NamedTuple):
     sub: str
     keys: tuple[str, ...]
     ask: lane_graph.Ask
+
+
+def text_forms(ctx: Ctx, text: str) -> list[Form]:
+    """Each cargo call of a shell text outside the dispatch script (a hosted job's step) that this
+    reader reads whole, as `lane_forms` gives a lane's: its words name its packages and features."""
+    out: list[Form] = []
+    for call in cargo_calls(text):
+        if call.sub in CARGO_READS or call.sub in CARGO_FORMATS or not call.features_known:
+            continue
+        got, _links, why = _resolve_call(ctx, call)
+        if why or not got:
+            continue
+        held: dict[str, list[str]] = {}
+        for root, key in got:
+            held.setdefault(root, []).append(key)
+        out += [Form(root, call.sub, tuple(sorted(keys)), call.ask()) for root, keys in sorted(held.items())]
+    return out
 
 
 def lane_forms(ctx: Ctx, lane: str) -> list[Form]:
@@ -10800,6 +10847,9 @@ def selftest() -> int:
     fcalls = cargo_calls('cargo test -p wz-capi-core --features "x y" -F z,w --no-default-features -- --features advanced\n'
                          'cargo build -p b --all-features\ncargo build -p c --features "$F"\ncargo build -p d\n'
                          "F2=m\ncargo test -p e --features=$F2\n")
+    # Red if a computed value is read as known, or `--all-features` as unknown.
+    expect("a call's features are known unless a value is computed",
+           [c.features_known for c in fcalls] == [True, True, False, True, True], fcalls)
     # Red if a computed or an all-features value narrows a build, or words after `--` are read.
     expect("a call's features are read, and every one where they are computed or all asked",
            [(c.features, c.default) for c in fcalls] == [(("x", "y", "z", "w"), False), (None, True), (None, True),
@@ -10835,10 +10885,17 @@ def selftest() -> int:
                         for f in lane_forms(context(fx6.root, frevs[-1]), "FF")),
                        key=lambda f: (f[1], f[3] is not None, sorted(f[3] or ())))
         top = sorted({k for f in lane_forms(context(fx6.root, frevs[-1]), "FF") for k in f.keys})
-        expect("each cargo call of a lane is one form, its features and default set as it asks them",
+        step_forms = text_forms(context(fx6.root, frevs[-1]),
+                                'cd feat && cargo build -p top --features x\ncargo build -p top --features "$Q"\n'
+                                "cargo fmt --all\n")
+        expect("a step's cargo call is a form when its words are read, and none when they are computed",
+               [(f.root, f.sub, f.ask.features) for f in step_forms] == [("feat", "build", frozenset({"x"}))],
+               step_forms)
+        expect("each cargo call of a lane is one form, its features and default set as it asks them, "
+               "and a call whose features are computed is none",
                len(top) == 1 and [(s, fs, d, dev) for _, s, _, fs, d, dev in forms]
-               == [("build", None, True, False), ("build", frozenset({"x"}), False, False),
-                   ("test", frozenset(), True, True)] and all(r == "feat" for r, *_ in forms), forms)
+               == [("build", frozenset({"x"}), False, False), ("test", frozenset(), True, True)]
+               and all(r == "feat" for r, *_ in forms), forms)
     with Fixture() as fx7:
         core_src = ('pub fn f() {}\nconst G: &str = include_str!("../../../gen/core.txt");\n'
                     '#[cfg(test)]\nmod t {\n    fn t() {}\n}\n')

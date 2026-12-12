@@ -27,6 +27,7 @@ of Layer C1bnl). No verdict is red (owner, 2026-12-12), and an arm no build comp
     a call it cannot read is in no form, as it is in no lane's key but as opaque;
   - each leg of the legs table (Layer C1bnl's `cargo test -p <pkg> --features <tokens>`, without
     the default set where a token says `-default`);
+  - each cargo call a hosted job's step makes itself, outside run-ci.sh, read the same way;
   - each case of the size and capability gate (`capability_cost_gate.CASES`, Layer C1cs), with the
     features `capability_cost_gate.feature_list` resolves for it, which a profile's case reads
     from the one resolver (`wz_config`).
@@ -50,7 +51,8 @@ resolve and an image that is no case fail too: a form unread is coverage unknown
 
 Whether a test runs in the arm: a build that compiles it is coverage, as the compiler is the
 first reader of an arm. A cfg on a target, `test` or a combination of features: the population is
-one feature at a time. A form built by a workflow's own step outside run-ci.sh.
+one feature at a time. A call whose features are computed (`"$F"`, an argv list): it builds a form
+no reader can name, so the arms it may compile are gaps until a call names them.
 """
 
 from __future__ import annotations
@@ -67,6 +69,7 @@ import lane_graph  # noqa: E402 -- after the path insert
 
 GAPS = "scripts/lib/form_coverage_gaps.txt"
 SIZE_VERDICT = "scripts/size-verdict.sh"
+WORKFLOWS = ".github/workflows"
 EXIT_PASS, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 
 #: A feature a cfg names, after comments are taken out.
@@ -186,6 +189,19 @@ def gaps(arms: dict[str, Arms], built: dict[str, list[tuple[str, frozenset[str] 
     return out
 
 
+def why_gap(g: Gap, built: dict[str, list[tuple[str, frozenset[str] | None]]]) -> str:
+    """What compiles a gap's package: the forms that hold its other arm, which name the build an
+    arm's leg is shaped after."""
+    got = built.get(g.path) or []
+    if g.arm == "built":
+        return "no form compiles the package"
+    if g.arm == "off":
+        held = sorted({s for s, on in got if on is None or g.feature in on})
+        return f"on in all {len(held)} form(s) that compile it: {', '.join(held[:4])}{' ...' if len(held) > 4 else ''}"
+    held = sorted({s for s, on in got if on is not None and g.feature not in on})
+    return f"off in all {len(held)} form(s) that compile it: {', '.join(held[:4])}{' ...' if len(held) > 4 else ''}"
+
+
 def read_gaps(text: str | None) -> set[str]:
     return {line.strip() for line in (text or "").splitlines() if line.strip() and not line.startswith("#")}
 
@@ -218,6 +234,30 @@ def lane_forms(ctx) -> tuple[list[Form], list[str]]:
             continue
         forms += [Form(f"lane {lane}", f.root, f.keys, f.ask) for f in got]
     return forms, unread
+
+
+def job_forms(ctx, workflows: dict[str, str]) -> list[Form]:
+    """Each cargo call a hosted job's step makes itself, outside the dispatch script
+    (`lane_digest.text_forms`): a step that runs a lane is the lane's."""
+    import lane_digest
+
+    return [Form(source, f.root, f.keys, f.ask) for source, run in job_steps(workflows)
+            for f in lane_digest.text_forms(ctx, run)]
+
+
+def job_steps(workflows: dict[str, str]) -> list[tuple[str, str]]:
+    """(`job <workflow>:<job>`, the step's shell text) of each step of each job that names cargo."""
+    import commit_verdict
+
+    out: list[tuple[str, str]] = []
+    for name, text in sorted(workflows.items()):
+        doc = commit_verdict.workflow_doc(text) or {}
+        for job_id, job in sorted((doc.get("jobs") or {}).items()):
+            for step in (job or {}).get("steps") or [] if isinstance(job, dict) else []:
+                run = step.get("run") if isinstance(step, dict) else None
+                if isinstance(run, str) and "cargo" in run:
+                    out.append((f"job {name}:{job_id}", run))
+    return out
 
 
 def leg_forms(spaces: dict[str, lane_graph.Workspace], text: str | None) -> tuple[list[Form], list[str]]:
@@ -279,6 +319,8 @@ def read(root: Path, rev: str) -> tuple[list[Gap], list[str], dict]:
     ctx = lane_digest.context(root, rev)
     tree, spaces = ctx.tree, ctx.spaces
     forms, unread = lane_forms(ctx)
+    forms += job_forms(ctx, {p.rsplit("/", 1)[1]: tree.text(p) or "" for p in tree.under(WORKFLOWS)
+                             if p.endswith((".yml", ".yaml"))})
     more, why = leg_forms(spaces, tree.text(row_table.LEGS_TABLE))
     forms += more
     unread += why
@@ -287,8 +329,10 @@ def read(root: Path, rev: str) -> tuple[list[Gap], list[str], dict]:
     unread += why
     unread += image_findings(images(tree.text(SIZE_VERDICT)), cases)
     arms = population(tree, spaces)
-    found = gaps(arms, compiled(tree, spaces, forms))
-    stats = {"packages": len(arms), "arms": 2 * sum(len(a.features) for a in arms.values()), "forms": len(forms)}
+    built = compiled(tree, spaces, forms)
+    found = gaps(arms, built)
+    stats = {"packages": len(arms), "arms": 2 * sum(len(a.features) for a in arms.values()), "forms": len(forms),
+             "why": {g.line(): why_gap(g, built) for g in found}}
     return found, unread, stats
 
 
@@ -350,6 +394,11 @@ def selftest() -> int:
     check("a gap the list does not hold and a row that is no gap fail",
           judge(gaps(arms, compiled(tree, spaces, alone)), {"w/lone x off", "w/top log off"})
           == [f"STALE w/top log off: a declared build compiles it now; take its row out of {GAPS}"])
+    built_whole = compiled(tree, spaces, whole)
+    check("a gap says which forms hold the arm it lacks",
+          why_gap(Gap("w/low", "fast", "off"), built_whole) == "on in all 1 form(s) that compile it: lane W"
+          and why_gap(Gap("w/lone", "*", "built"), built_whole) == "no form compiles the package",
+          why_gap(Gap("w/low", "fast", "off"), built_whole))
     check("a listed gap passes", judge(gaps(arms, compiled(tree, spaces, alone)), {"w/lone x off"}) == [])
     check("and a new one does not", judge(gaps(arms, compiled(tree, spaces, whole)), set())[0].startswith("NEW "))
 
@@ -360,6 +409,11 @@ def selftest() -> int:
     check("a leg is its package without the default set where it says so; a ghost package is unread",
           [(f.keys, f.ask.features, f.ask.default) for f in got] == [((low,), frozenset({"slow"}), False)]
           and len(unread) == 1 and unread[0].startswith("UNREAD leg ghost:"), (got, unread))
+    wf = ("on: push\njobs:\n  fuzz:\n    runs-on: x\n    steps:\n      - uses: a/b@v1\n"
+          "      - run: cargo build -p wz-fuzz\n      - run: echo hi\n  lane:\n    runs-on: x\n    steps:\n"
+          "      - run: bash scripts/run-ci.sh --layer C1\n")
+    check("each step of a job that names cargo is read, and no other",
+          job_steps({"f.yml": wf}) == [("job f.yml:fuzz", "cargo build -p wz-fuzz")], job_steps({"f.yml": wf}))
     script = 'x=1\ndeclare -A IMAGE=([nostd]=pico-client [pdef]=pico-default [api]=pico-api)\n'
     check("the images of the size verdict are read",
           images(script) == {"nostd": "pico-client", "pdef": "pico-default", "api": "pico-api"})
@@ -408,6 +462,8 @@ def main(argv: list[str]) -> int:
           f"{len(found)} gap(s), {len(listed)} listed; {len(findings)} finding(s)")
     for line in findings:
         print(f"  {line}")
+    for line in sorted(listed & {g.line() for g in found}):
+        print(f"  listed: {line} -- {stats['why'][line]}")
     return EXIT_FAIL if findings else EXIT_PASS
 
 
