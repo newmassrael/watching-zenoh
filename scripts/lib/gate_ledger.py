@@ -353,7 +353,7 @@ RUNCI = "scripts/run-ci.sh"
 #: The test records (`scripts/lib/test_sets.py`): `<layer>.txt` and the pending files a run wrote.
 TEST_SETS = "deploy/test-sets"
 #: A row of a record (`row_table.py`): `"<label> :: <name>" = ""`, its label `test_legs.escape`d.
-_RECORD_ROW = re.compile(r'^"([^"]*?) :: [^"]*" = "')
+_RECORD_ROW = re.compile(r'^"([^"]*?) :: ([^"]*)" = "')
 #: A guarded leg where a command starts (a line, after `;`, `&`, `|`, `(` or `!`, after a
 #: keyword, or as a ledger leg's command after `--`), and its label as written.
 _LEG_LABEL = re.compile(
@@ -418,6 +418,25 @@ def _escaped(piece: str) -> str:
     return "".join(" " if ch == " " else test_legs.escape(ch) for ch in piece)
 
 
+def recorded_at(root: Path, rev: str) -> dict[str, set[tuple[str, str]]]:
+    """The rows (label, name) each layer's record and pending files hold at `rev`, as written
+    (`test_legs.escape`d), by layer."""
+    found = git(root, "grep", "--full-name", "-I", "-e", '^"', rev, "--",
+                f"{TEST_SETS}/*.txt", check=False)
+    # Compiled here and not at import: a module that imports this one for its store reads no
+    # test record, and no lane may read them (`lane_digest.py --check`).
+    sets = re.escape(TEST_SETS)
+    record_path = re.compile(rf"^{sets}/([A-Za-z0-9]+)\.txt$|^{sets}/pending/([A-Za-z0-9]+)\.[0-9a-f]+\.txt$")
+    out: dict[str, set[tuple[str, str]]] = {}
+    for line in found.splitlines():
+        path, _, row = line.removeprefix(f"{rev}:").partition(":")
+        where = record_path.match(path)
+        got = _RECORD_ROW.match(row)
+        if where and got:
+            out.setdefault(where.group(1) or where.group(2), set()).add((got.group(1), got.group(2)))
+    return out
+
+
 def unrecorded_at(root: Path, rev: str) -> dict[str, list[str]]:
     """The labels of each layer's guarded legs, as written, that no row of its record or of a
     pending file holds at `rev` (a label with an expansion is held by a row of any value of it,
@@ -428,19 +447,7 @@ def unrecorded_at(root: Path, rev: str) -> dict[str, list[str]]:
     if not text:
         return {}
     labels = layer_legs(text)
-    found = git(root, "grep", "--full-name", "-I", "-e", '^"', rev, "--",
-                f"{TEST_SETS}/*.txt", check=False)
-    # Compiled here and not at import: a module that imports this one for its store reads no
-    # test record, and no lane may read them (`lane_digest.py --check`).
-    sets = re.escape(TEST_SETS)
-    record_path = re.compile(rf"^{sets}/([A-Za-z0-9]+)\.txt$|^{sets}/pending/([A-Za-z0-9]+)\.[0-9a-f]+\.txt$")
-    recorded: dict[str, set[str]] = {}
-    for line in found.splitlines():
-        path, _, row = line.removeprefix(f"{rev}:").partition(":")
-        where = record_path.match(path)
-        got = _RECORD_ROW.match(row)
-        if where and got:
-            recorded.setdefault(where.group(1) or where.group(2), set()).add(got.group(1))
+    recorded = {layer: {label for label, _ in rows} for layer, rows in recorded_at(root, rev).items()}
     out: dict[str, list[str]] = {}
     for layer, written in sorted(labels.items()):
         have = recorded.get(layer, set())

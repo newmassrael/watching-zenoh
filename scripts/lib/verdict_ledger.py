@@ -47,6 +47,10 @@ The rows, by family, all read from the tree at REV (default `origin/main`):
   holds a row of every leg's label (`gate_ledger.unrecorded_at`), else no verdict, since the tests
   of a leg no row holds were never compared with anything; it has no window, as a record does not
   age.
+- `reach`: each ignored test of a package of the workspace (`test_sets.reach_items`),
+  `reach:<package>/<file>:<path>`. Its verdict is the tree's at REV too: a pass when a record or a
+  pending file holds a run of it, or of the test that runs it as a child (`test_sets.reach`), else
+  no verdict saying why, since an ignored test no leg runs is a test no run judges; no window.
 
 ## What a verdict is
 
@@ -186,7 +190,9 @@ STATUS = "verdicts fresh"
 RED_LANES = "deploy/red-lanes.json"
 
 HOSTED = tuple(lane_verdicts.WORKFLOWS)
-FAMILIES = (*HOSTED, "workflows", "lanes", "legs", "dll", "records")
+FAMILIES = (*HOSTED, "workflows", "lanes", "legs", "dll", "records", "reach")
+#: The families whose verdict is the tree's at REV, not a run's: none has a window.
+TREE_FAMILIES = ("records", "reach")
 
 
 class Row(NamedTuple):
@@ -349,8 +355,9 @@ class Declared(NamedTuple):
 
 
 def declared(show: Callable[[str, str], str | None], rev: str, workflows: list[str],
-             dll: Callable[[], list[str]] | None) -> Declared:
-    """Every row the tree at `rev` declares (module docstring)."""
+             dll: Callable[[], list[str]] | None, reached: dict[str, str | None] | None = None) -> Declared:
+    """Every row the tree at `rev` declares (module docstring); `reached` is `test_sets.reach`
+    of the tree, whose tests are the `reach` rows."""
     nights = show(rev, commit_verdict.NIGHTS)
     dispatched = commit_verdict.kinds_of(nights) if nights else {}
     change = change_titles(nights)
@@ -389,6 +396,7 @@ def declared(show: Callable[[str, str], str | None], rev: str, workflows: list[s
         import gate_ledger  # noqa: PLC0415 -- the reader of a layer's legs
 
         rows += [Row(f"record:{layer}", "records", None, layer) for layer in sorted(gate_ledger.guarded_layers(script))]
+    rows += [Row(f"reach:{test}", "reach") for test in sorted(reached or {})]
     packages = {lane: pkgs for lane, (_, pkgs) in entries.items()}
     return Declared(rows, Index(named, templated, alone), legs, note, tuple(off_main), packages)
 
@@ -696,6 +704,13 @@ def record_obs(d: Declared, unrecorded: dict[str, list[str]], commit: str, when:
     return out
 
 
+def reach_obs(reached: dict[str, str | None], commit: str, when: str) -> dict[str, list[Obs]]:
+    """The observation of each `reach` row at `commit`: a pass where `reached` (`test_sets.reach`)
+    says nothing against it, else no verdict saying why."""
+    return {f"reach:{test}": [Obs(when, commit, None if why else PASS, why or "a record holds a run of it", "tree")]
+            for test, why in reached.items()}
+
+
 def fold(obs: list[Obs]) -> dict:
     """A row's state from its observations (module docstring)."""
     ordered = sorted(obs, key=lambda o: o.when, reverse=True)
@@ -753,6 +768,8 @@ def ledger(d: Declared, observed: dict[str, list[Obs]], since: str, capped: dict
                "owner": owner_of(r, d, owners or {}), **got}
         if got["state"] == UNKNOWN and r.family == "records":
             row["why"], row["cause"] = got["newest_unjudged"] or "no reading of its record", "unrecorded"
+        elif got["state"] == UNKNOWN and r.family == "reach":
+            row["why"], row["cause"] = got["newest_unjudged"] or "no reading of the records", "unreached"
         elif got["state"] == UNKNOWN:
             stopped = sorted(({r.workflow} if r.workflow else set())
                              | lane_wfs.get(LEG_LANE if r.family == "legs" else r.lane, set()) & set(capped))
@@ -911,7 +928,7 @@ def _hours(at: str, now: dt.datetime) -> float:
 
 def stale(row: dict, now: dt.datetime, held: set[str]) -> str:
     """Why a row of the ledger holds no fresh verdict (module docstring, "Freshness"), or ""."""
-    if row["family"] == "records":
+    if row["family"] in TREE_FAMILIES:
         return row.get("why") or "no verdict" if row["state"] == UNKNOWN else ""
     if row["window"] is None:
         return "no window is declared for it"
@@ -996,7 +1013,7 @@ def set_status(repo: str, sha: str, stale_rows: int, total: int) -> None:
 def check_declared(d: Declared, workflows: dict[str, dict]) -> list[str]:
     """What the declaration of rows and windows lacks (module docstring, "The declaration")."""
     found = [f"WINDOW {r.id}: no window is declared for it ({'owed by no run' if r.kinds == () else 'its cadence'})"
-             for r in d.rows if r.window is None and r.family not in ("dll", "records")]
+             for r in d.rows if r.window is None and r.family not in ("dll", *TREE_FAMILIES)]
     on_main = {wf for wf, doc in workflows.items() if runs_on_main(wf, doc) and wf not in HOSTED}
     found += [f"WINDOW {wf}: it runs on main and WORKFLOW_WINDOW_H names no window for it"
               for wf in sorted(on_main - set(WORKFLOW_WINDOW_H))]
@@ -1260,7 +1277,13 @@ def run(root: Path, rev: str, days: int, max_runs: int, repo: str, want_dll: boo
     show = commit_verdict.git_show(root)
     fetch = commit_verdict.KeptFetch(commit_verdict.gh_fetch, plan_store.store(commit_verdict.API_STORE, checkout=root))
     workflows = workflow_files(root, rev)
-    d = declared(show, rev, workflows, (lambda: dll_lanes_at(root, rev)) if want_dll else None)
+    import gate_ledger  # noqa: PLC0415
+    import test_sets  # noqa: PLC0415 -- the reader of the ignored tests and the records' runs of them
+
+    sha = git(root, "rev-parse", f"{rev}^{{commit}}").strip()
+    when = git(root, "show", "-s", "--format=%cI", sha).strip()
+    reached = test_sets.reach_at(root, sha)
+    d = declared(show, rev, workflows, (lambda: dll_lanes_at(root, rev)) if want_dll else None, reached)
     nights = show(rev, commit_verdict.NIGHTS)
     dispatched = commit_verdict.kinds_of(nights) if nights else {}
     on_main = main_commits(root, rev)
@@ -1271,11 +1294,8 @@ def run(root: Path, rev: str, days: int, max_runs: int, repo: str, want_dll: boo
     observed = {k: list(v) for k, v in reading.obs.items()}
     for rid, got in read_receipts(store_records(root), on_main, since, d.legs).items():
         observed.setdefault(rid, []).extend(got)
-    import gate_ledger  # noqa: PLC0415
-
-    sha = git(root, "rev-parse", f"{rev}^{{commit}}").strip()
-    when = git(root, "show", "-s", "--format=%cI", sha).strip()
-    for rid, got in record_obs(d, gate_ledger.unrecorded_at(root, sha), sha, when).items():
+    for rid, got in [*record_obs(d, gate_ledger.unrecorded_at(root, sha), sha, when).items(),
+                     *reach_obs(reached, sha, when).items()]:
         observed.setdefault(rid, []).extend(got)
     return ledger(d, observed, since, reading.capped, red_owners(show(rev, RED_LANES))), reading, since, d
 
@@ -1433,6 +1453,23 @@ def selftest() -> int:
           recorded["state"] == PASS and stale(recorded, noon + dt.timedelta(days=30), set()) == "", recorded)
     check("a record row is asked for no window",
           not any(f.startswith("WINDOW record:") for f in check_declared(dr, {"ci.yml": {}})))
+
+    # Red when an ignored test is not a row, one no record runs reads as a verdict or as fresh, or
+    # a reach row is asked for a window.
+    reached = {"p/crates/p/src/lib.rs:tests::run": None, "p/crates/p/src/lib.rs:tests::left": "no record holds it"}
+    dg = declared(lambda _rev, path: files_r.get(path), "rev", ["ci.yml"], None, reached)
+    check("each ignored test is a reach row",
+          sorted(r.id for r in dg.rows if r.family == "reach")
+          == ["reach:p/crates/p/src/lib.rs:tests::left", "reach:p/crates/p/src/lib.rs:tests::run"], dg.rows)
+    by_id = {r["id"]: r for r in ledger(dg, reach_obs(reached, "m9", "2026-12-11T00:00:00Z"), "2026-12-01", {})}
+    left, run_ = by_id["reach:p/crates/p/src/lib.rs:tests::left"], by_id["reach:p/crates/p/src/lib.rs:tests::run"]
+    check("an ignored test no record runs is no verdict, and stale with why",
+          left["state"] == UNKNOWN and left["cause"] == "unreached"
+          and stale(left, noon, set()).startswith("no record holds it"), left)
+    check("an ignored test a record runs is a pass, fresh at any age",
+          run_["state"] == PASS and stale(run_, noon + dt.timedelta(days=30), set()) == "", run_)
+    check("a reach row is asked for no window",
+          not any(f.startswith("WINDOW reach:") for f in check_declared(dg, {"ci.yml": {}})))
 
     def job(jid: int, name: str, concl: str, steps: list[tuple[str, str]]) -> dict:
         return {"id": jid, "name": name, "status": "completed", "conclusion": concl,
