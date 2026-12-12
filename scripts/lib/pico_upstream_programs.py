@@ -17,7 +17,7 @@ pico C ABI library.
                               [--sanitizer address|thread]                      (on Linux)
     pico_upstream_programs.py --prebuilt DIR [--zenohd EXE] [--sets SETS] [--only IDS] [--no-control]
                               [--until EPOCH] [--measure N --measure-bound S]  (on Linux)
-    pico_upstream_programs.py --list
+    pico_upstream_programs.py --list [--host-library PROFILE | --prebuilt DIR] [--sets SETS] [--only IDS]
     pico_upstream_programs.py --host-program-env
     pico_upstream_programs.py --selftest
 
@@ -37,7 +37,10 @@ the release DLL as it ships in its package.
 
 `--sets` narrows the run to some of `tests`, `c11`, `c99`, `windows` and `scripts` (every set the
 host runs when it is not given); `--only` to scenarios by id (`c11/z_sub`, `tests/z_api_bytes_test`), a
-diagnosis. `--list` prints every scenario and every program left out, with its reason.
+diagnosis. `--list` prints every scenario and every program left out, with its reason; given a
+library (`--host-library`, whose header is rendered with nothing built, or `--prebuilt`), only the
+ids of the scenarios a run on it plays, one a line: those of its arm in the sets and ids asked, less
+each whose gate its header leaves to a stub (`played_by_header`).
 
 `--host-program-env` prints the `WZ_LIMIT_<NAME>=<n>` words of the counts zenoh-pico's own tests hold
 a host session to (`HOST_PROGRAM_LIMITS`), which `scripts/lib/wz-builds.sh` hands the build of the
@@ -2843,13 +2846,10 @@ def host_library(profile: str, scratch: pathlib.Path, sanitizer: str = "") -> tu
     if stated:
         raise Refusal(f"the environment states {', '.join(stated)}; the library is its profile's alone, so "
                       "unset them")
-    decl = wz_config.load_decl()
-    plan = pwp.resolve_profile(decl, profile)
     said = f"{pwp.LIBRARY} {profile}"
-    table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
-    features = pwp.library_features(plan["features"], table)
-    env = {**os.environ, **plan["env"]}
     target = host_triple()
+    plan, features, header = host_header(profile, target)
+    env = {**os.environ, **plan["env"]}
     if sanitizer:
         env["RUSTUP_TOOLCHAIN"] = nightly_channel(NIGHTLY_PINS.read_text(encoding="utf-8"))
     report = pwp.run(host_build_command(features, target, sanitizer, env), CRATES, env)
@@ -2871,17 +2871,26 @@ def host_library(profile: str, scratch: pathlib.Path, sanitizer: str = "") -> tu
     shutil.copy2(built, libdir / built.name)
     arm = scratch / "include-W"
     pwp.stage_pico_headers(pwp.PICO_TREE, arm)
-    try:
-        platform = wz_config.platform_of_triple(decl, target)
-    except ValueError as err:
-        raise Refusal(f"the host's target is no declared platform to render its header for: {err}") from err
-    header = pwp.arm_header(decl, features, plan["env"], platform)
     (arm / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8", newline="\n")
     link = ["-L", str(libdir), f"-l{pwp.LIBRARY}"]
     return (Library(LIBRARY, f"{said} without std ({target}){built_under}", [arm], link, [], header_tls(header),
                     multi=header_multi_thread(header, f"the config.h of {said}"),
                     on=frozenset(wz_config.pico_flag_states(header)[0]), sanitizer=sanitizer,
                     sanitizer_runtime=runtime, run_from=[libdir]), features)
+
+
+def host_header(profile: str, target: str) -> tuple[dict, list[str], str]:
+    """The resolved plan of the registered `profile`, the features of its library and the config.h its
+    build without std for the host's `target` carries, rendered from the declaration with nothing
+    built; refused for a target that is no declared platform."""
+    decl = wz_config.load_decl()
+    plan = pwp.resolve_profile(decl, profile)
+    features = pwp.library_features(plan["features"], wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
+    try:
+        platform = wz_config.platform_of_triple(decl, target)
+    except ValueError as err:
+        raise Refusal(f"the host's target is no declared platform to render its header for: {err}") from err
+    return plan, features, pwp.arm_header(decl, features, plan["env"], platform)
 
 
 def windows_host_library(profile: str, scratch: pathlib.Path, sanitizer: str, host: Windows,
@@ -5395,7 +5404,55 @@ def run_passed(tally: dict[str, int], scenarios: int) -> bool:
     return tally["PASS"] > 0 and tally["PASS"] + tally["NOT-CARRIED"] == scenarios
 
 
-def cmd_list() -> int:
+def played_ids(host_name: str, sets: list[str] | None, only: list[str] | None, multi: bool,
+               on: frozenset[str]) -> list[str]:
+    """The ids of the scenarios a run on `host_name` plays against a library of the threading arm
+    `multi` whose header states the switches `on` on (`selected`, then `played_by_header`)."""
+    return [sc.id for sc in played_by_header(selected(host_name, sets, only, multi), on)[0]]
+
+
+def list_library(args: argparse.Namespace,
+                 run: Callable[[str, dict[str, str]], int]) -> tuple[str, bool, frozenset[str]]:
+    """The host, the threading arm and the switches on of the library `--list` is narrowed to: a host
+    library's, read from the header its build would carry (`host_header`; on Windows the package's,
+    `pwp.package_header`) with nothing built, or a tree built once's, read from its manifest
+    (`read_prebuilt`, refused where it is stale)."""
+    if args.prebuilt:
+        if not sys.platform.startswith("linux"):
+            raise Refusal(PREBUILT_HOST)
+        _, libs, _ = read_prebuilt(pathlib.Path(args.prebuilt).resolve(), lambda profile: build_inputs(
+            str(profile.get("name", "")), str(profile.get("sanitizer", ""))))
+        return "linux", libs[LIBRARY].multi, libs[LIBRARY].on
+    target = host_triple()
+    if sys.platform == "win32":
+        decl = wz_config.load_decl()
+        plan = pwp.resolve_profile(decl, args.host_library)
+        features = pwp.library_features(plan["features"], wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
+        header = pwp.package_header(decl, features, plan["env"], pwp.arch_of_target(target))
+        host_name = "windows"
+    else:
+        Provisions(None, None, run).configuration()
+        header = host_header(args.host_library, target)[2]
+        host_name = "linux"
+    return (host_name, header_multi_thread(header, f"the config.h of {pwp.LIBRARY} {args.host_library}"),
+            frozenset(wz_config.pico_flag_states(header)[0]))
+
+
+def cmd_list(args: argparse.Namespace | None = None,
+             run: Callable[[str, dict[str, str]], int] = run_provider) -> int:
+    """Every scenario of each host and arm and every program left out, with its reason; narrowed to a
+    library (`--host-library` or `--prebuilt`, with `--sets` and `--only`), the ids of the
+    scenarios a run on it plays alone, one a line (`played_ids`)."""
+    if args is not None and (getattr(args, "host_library", None) or getattr(args, "prebuilt", None)):
+        if args.host_library and args.prebuilt:
+            raise Refusal("--list reads one library: a host library's (--host-library) or a tree built once's "
+                          "(--prebuilt)")
+        sets = [s for s in args.sets.split(",") if s] if args.sets else None
+        only = [s for s in args.only.split(",") if s] if args.only else None
+        host_name, multi, on = list_library(args, run)
+        for sc_id in played_ids(host_name, sets, only, multi, on):
+            print(sc_id)
+        return 0
     for host in HOSTS:
         for multi in BOTH_ARMS:
             where = f"{host} {ARM_WORDS[multi]}"
@@ -6872,6 +6929,21 @@ def selftest() -> int:
            and arguments_refused(argparse.Namespace(package=None, host_library=None, zenohd=None, prebuilt="d",
                                                     sanitizer="address")))
 
+    unicast_id = "tests/z_test_peer_unicast"
+    plain_ids = played_ids("linux", None, None, True, frozenset())
+    gated_ids = played_ids("linux", None, None, True, frozenset(NO_LOCAL_DELIVERY))
+    c11_ids = played_ids("linux", ["c11"], None, True, frozenset())
+    expect("a list narrowed to a library names the ids a run on it plays: not one whose gate its header leaves to a "
+           "stub, and only those of the sets and ids asked",
+           unicast_id in plain_ids and unicast_id not in gated_ids and set(gated_ids) < set(plain_ids)
+           and c11_ids and all(i.startswith("c11/") for i in c11_ids)
+           and played_ids("linux", ["c11"], ["c11/z_pub"], True, frozenset()) == ["c11/z_pub"]
+           and set(played_ids("linux", ["tests"], None, False, frozenset())) < set(played_ids("linux", ["tests"], None,
+                                                                                               True, frozenset())),
+           (plain_ids, gated_ids))
+    expect("a list narrowed to both a host library and a tree built once is refused",
+           refused(lambda: cmd_list(argparse.Namespace(host_library="p", prebuilt="d", sets=None, only=None))))
+
     def runner_of(reference_tls: bool) -> Runner:
         return Runner(Linux(), Library(LIBRARY, "w", [], [], [], True), Library(REFERENCE, "p", [], [], [],
                                                                                  reference_tls),
@@ -6988,7 +7060,7 @@ def main(argv: list[str]) -> int:
         if args.selftest:
             return selftest()
         if args.list:
-            return cmd_list()
+            return cmd_list(args)
         if args.host_program_env:
             print(" ".join(host_program_env()))
             return 0
