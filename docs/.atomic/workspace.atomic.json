@@ -12898,6 +12898,21 @@
       "carry_forward_bullets": [
         "pc5 receive Ir after landing; K1 then E1 next."
       ]
+    },
+    "Round 5449": {
+      "decision_summary": "Keep one out-of-line body of each non-generic bit step (set_bit, first_bit_from, clear_bit, count_bits): 73 inline copies were 3,553 B against about 794 B of calls.",
+      "changes_bullets": [
+        "refactor(session-core): Keep one body of each bit step out of line."
+      ],
+      "verification_bullets": [
+        "size-verdict vs f353a33bc5: nostd +0, pdef -1766, api -2325; clippy wz-session-core all-targets rc0; static gates 14 rc0; inline_copies_gate selftest 29/29 on its base"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "pc5 Ir of the told-rows and owed-faces walks after landing."
+      ]
     }
   },
   "inventory_entries": {
