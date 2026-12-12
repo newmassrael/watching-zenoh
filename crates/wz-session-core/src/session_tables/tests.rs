@@ -8694,17 +8694,20 @@ fn a_plain_way_carries_the_head_of_its_declaration() {
 
 /// A plain way is planned only for its key named by its head's declaration alone, and its put is
 /// read back for that key alone, its bytes wherever they lie, named by that declaration and written
-/// from the way's head, until the plan is forgotten. A put on another key leaves the plan standing.
-/// A way stated again is planned again. Turned red by a plan kept for a key the head does not name
-/// (the literal, or a key past the declaration), by a plan read for another key or once forgotten
-/// (`WriteFilterRow::forget_plan`), by a key told apart by its place, by a put on another key that
-/// drops the plan, or by a way stated again that keeps its plan.
+/// from the way's head, while the sender's word is the one it was kept at. A put on another key
+/// leaves the plan standing. A way stated again is planned again. Turned red by a plan kept for a
+/// key the head does not name (the literal, or a key past the declaration), by a plan read for
+/// another key or at another word (`WriteFilterRow::planned_put`), by a key told apart by its
+/// place, by a put on another key that drops the plan, or by a way stated again that keeps its plan.
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 #[test]
-fn a_plain_way_is_planned_for_its_heads_key_alone_until_forgotten() {
+fn a_plain_way_is_planned_for_its_heads_key_alone_while_its_word_holds() {
     use crate::named_key::NamedKey;
     use crate::publish_options::PlainPutParams;
     use crate::wire_key::{MappedId, WireKey};
+    // The sender's word of what a plan stands on, and one it moved to.
+    const NOW: u64 = 3;
+    const MOVED: u64 = 4;
     let mut tables = of_build::<Calls>();
     let declared = tables.declare_keyexpr("demo/x").unwrap();
     let filter = tables
@@ -8721,51 +8724,65 @@ fn a_plain_way_is_planned_for_its_heads_key_alone_until_forgotten() {
     let at = KeyexprRef::by_id(declared.id);
     tables.keep_write_filter_plain(filter, Some((params, at)));
     let row = tables.write_filters().get(filter).unwrap();
-    assert!(row.planned_put("demo/x").is_none(), "no plan yet");
+    assert!(row.planned_put("demo/x", NOW).is_none(), "no plan yet");
     assert!(
-        !row.keep_plan(NamedKey::literal("demo/x").unwrap()),
+        row.planned_put("demo/x", u64::MAX).is_none(),
+        "no word reads a plan never made"
+    );
+    assert!(
+        !row.keep_plan(NamedKey::literal("demo/x").unwrap(), NOW),
         "the literal is not the key the head names"
     );
-    assert!(row.planned_put("demo/x").is_none());
+    assert!(row.planned_put("demo/x", NOW).is_none());
     let past = tables.named_at("demo/x/y", at).expect("a key");
     assert!(
-        !row.keep_plan(past),
+        !row.keep_plan(past, NOW),
         "a key past the declaration is not the filter's key"
     );
     let named = tables.named_at("demo/x", at).expect("a key");
-    assert!(row.keep_plan(named));
-    let planned = row.planned_put(row.key()).expect("planned");
+    assert!(row.keep_plan(named, NOW));
+    let planned = row.planned_put(row.key(), NOW).expect("planned");
     assert_eq!(planned.key().text(), "demo/x");
     assert_eq!(
         planned.key().wire(),
         WireKey::Id(MappedId::new(declared.id).unwrap())
     );
     assert_eq!(Some(planned.head()), row.plain().and_then(|way| way.head));
-    assert!(row.planned_put("demo/x/y").is_none(), "another key");
+    assert!(row.planned_put("demo/x/y", NOW).is_none(), "another key");
     let elsewhere = *b"demo/x";
     let elsewhere = core::str::from_utf8(&elsewhere).unwrap();
     let lent = row
-        .planned_put(elsewhere)
+        .planned_put(elsewhere, NOW)
         .expect("the key's bytes, wherever they lie");
     assert!(
         core::ptr::eq(lent.key().text(), elsewhere),
         "the plan's key is named on the text the sender gave, not the row's"
     );
-    assert!(!row.keep_plan(past), "a put on another key plans nothing");
     assert!(
-        row.planned_put("demo/x").is_some(),
+        !row.keep_plan(past, NOW),
+        "a put on another key plans nothing"
+    );
+    assert!(
+        row.planned_put("demo/x", NOW).is_some(),
         "and leaves the plan standing"
     );
-    row.forget_plan();
     assert!(
-        row.planned_put("demo/x").is_none(),
-        "a forgotten plan is not taken"
+        row.planned_put("demo/x", MOVED).is_none(),
+        "a plan kept at another word is not taken"
     );
-    assert!(row.keep_plan(named), "planned again");
+    assert!(row.keep_plan(named, MOVED), "planned again");
+    assert!(
+        row.planned_put("demo/x", NOW).is_none(),
+        "the word it was kept at before reads it no more"
+    );
+    assert!(
+        row.planned_put("demo/x", MOVED).is_some(),
+        "CONTROL: the word it was kept at now"
+    );
     tables.keep_write_filter_plain(filter, Some((params, at)));
     let row = tables.write_filters().get(filter).unwrap();
     assert!(
-        row.planned_put("demo/x").is_none(),
+        row.planned_put("demo/x", MOVED).is_none(),
         "a way stated again is planned again"
     );
 }

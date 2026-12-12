@@ -102,9 +102,11 @@ impl LaneEpoch {
         }
     }
 
-    /// A write no reader sees under way, ended: one generation on, the count left as it is.
+    /// A write no reader sees under way, ended: one generation on, the count left as it is. Also
+    /// what a holder of the tables answers a change a lane stands on with where that change is
+    /// not yet written through a watched table.
     #[inline]
-    fn moved(&self) {
+    pub fn moved(&self) {
         self.word.fetch_add(STEP, Ordering::Release);
     }
 

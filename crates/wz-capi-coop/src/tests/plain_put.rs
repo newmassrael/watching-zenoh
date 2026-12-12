@@ -798,12 +798,12 @@ where
 /// the bare puts of a publisher after the first two are sent as the take of the second prepared
 /// them, with nothing of the session taken but the place they are sent under: the first plans
 /// its way under a take, the second is written from the plan under a take and prepares it, and
-/// each after it takes nothing and still reaches the router. A way stated again forgets what was
-/// prepared as its hold lets go, so the next two bare puts take the session again. CONTROL: a put
-/// that brings its own facts takes the session at each put and is never sent as prepared. Turned
-/// red by a prepared put sent under a take (`Session::put_prepared`), by one kept past a hold that
-/// moved its way (`PreparedPuts::forget_all`), or by one never kept (`Session::put_on_faces`,
-/// `Session::put_leg`).
+/// each after it takes nothing and still reaches the router. A way stated again moves the lane's
+/// word the prepared put stands on as its hold lets go, so the next two bare puts take the session
+/// again. CONTROL: a put that brings its own facts takes the session at each put and is never sent
+/// as prepared. Turned red by a prepared put sent under a take (`Session::put_prepared`), by one
+/// read past a hold that moved its way (`Declarations::publish_verdicts_at`, `PreparedPuts::read`),
+/// or by one never kept (`Session::put_on_faces`, `Session::put_leg`).
 #[cfg(wz_prepared_puts)]
 #[test]
 fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
