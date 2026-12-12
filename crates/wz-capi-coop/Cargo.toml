@@ -1262,6 +1262,11 @@ link-facts = [
 # for the transport's life and reads them through its admin space; this keeps them for the
 # session's. Off, which is pico's build, the engine answers the port's `None`.
 session-counts = ["link-facts", "transport-stats", "wz-runtime-coop/lifetime-counts"]
+# Where a session is in its life (`Session::phase`: prepared, starting, open, closing, closed)
+# and a close begun with nothing closed (`Session::begin_closing`), which a close that stops at a
+# failed step or at what is still owed leaves the session in. Upstream reads only whether a
+# session is closed. Off, which is pico's build, neither is in the library.
+session-state = []
 # The process's table of engines (`RowClaim`, `EngineHandle`): a row for each session open at once,
 # which a holder that must not keep its session open reaches the engine through, and which an ABI's
 # pools hold to a count of sessions (`RowClaim::hold_to`). In a build with a reader of it: the

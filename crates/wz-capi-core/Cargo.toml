@@ -815,6 +815,10 @@ link-facts = ["connectivity", "wz-session-core/link-loss-count"]
 # What a session counted since it opened (`zext_session_get_counts`): the name alone, as the
 # cooperative engine of the pico ABI keeps the counts (its `session-counts`).
 session-counts = ["link-facts"]
+# Where a session is in its life (`zext_session_get_state`) and a close that leaves it closing
+# (`ZEXT_CLOSE_STAY_CLOSING`): the name alone, as the cooperative engine of the pico ABI keeps
+# the phase (its `session-state`).
+session-state = ["unstable-api"]
 # The link accessors answering each link's facts (`z_link_interfaces`, `z_link_auth_identifier`,
 # `z_link_priorities`, `z_link_group`, `z_link_reliability`): the name alone, as each engine keeps
 # what its links said in a place of its own (the cooperative engine's `link-accessors`, which

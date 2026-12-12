@@ -237,6 +237,11 @@ pub type zext_close_failure_t = u32;
 pub const ZEXT_CLOSE_CONTINUE: zext_close_failure_t = 0;
 /// The first step that fails stops the close: the session stays open.
 pub const ZEXT_CLOSE_KEEP_OPEN: zext_close_failure_t = 1;
+/// The session is marked closing before the first step (`ZEXT_SESSION_CLOSING`), and the first
+/// step that fails stops the close: the session stays closing, refusing a declaration or a get,
+/// for a later call to close.
+#[cfg(feature = "session-state")]
+pub const ZEXT_CLOSE_STAY_CLOSING: zext_close_failure_t = 2;
 
 /// What `zext_close` does with what the session still owes its program (`ZEXT_CLOSE_PENDING_*`).
 pub type zext_close_pending_t = u32;
@@ -296,21 +301,44 @@ impl zext_close_options_t {
     };
 }
 
+/// What a step of `zext_close` that fails does (`ZEXT_CLOSE_*` of its `on_failure`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnFailure {
+    /// Every step is made, and the close (`ZEXT_CLOSE_CONTINUE`).
+    Continue,
+    /// The step stops the close, the session open (`ZEXT_CLOSE_KEEP_OPEN`).
+    KeepOpen,
+    /// The session marked closing before the first step, and the step stops the close, the
+    /// session left closing (`ZEXT_CLOSE_STAY_CLOSING`).
+    #[cfg(feature = "session-state")]
+    StayClosing,
+}
+
+impl OnFailure {
+    /// Whether a step that fails stops the close.
+    fn stops(self) -> bool {
+        self != Self::Continue
+    }
+}
+
 /// What `zext_close`'s options ask of the close beyond its undeclarations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CloseWay {
-    /// The first step that fails stops the close (`ZEXT_CLOSE_KEEP_OPEN`).
-    keep_open: bool,
+    /// What the first step that fails does.
+    on_failure: OnFailure,
     /// What the session still owes its program refuses the close (`ZEXT_CLOSE_PENDING_REFUSE`).
     refuse_pending: bool,
 }
 
 impl CloseWay {
-    /// The way `ext` states; `None` for a member whose value no `ZEXT_CLOSE_*` names.
+    /// The way `ext` states; `None` for a member whose value no `ZEXT_CLOSE_*` of this build
+    /// names.
     fn of(ext: &zext_close_options_t) -> Option<Self> {
-        let keep_open = match ext.on_failure {
-            ZEXT_CLOSE_CONTINUE => false,
-            ZEXT_CLOSE_KEEP_OPEN => true,
+        let on_failure = match ext.on_failure {
+            ZEXT_CLOSE_CONTINUE => OnFailure::Continue,
+            ZEXT_CLOSE_KEEP_OPEN => OnFailure::KeepOpen,
+            #[cfg(feature = "session-state")]
+            ZEXT_CLOSE_STAY_CLOSING => OnFailure::StayClosing,
             _ => return None,
         };
         let refuse_pending = match ext.pending {
@@ -319,7 +347,7 @@ impl CloseWay {
             _ => return None,
         };
         Some(Self {
-            keep_open,
+            on_failure,
             refuse_pending,
         })
     }
@@ -816,7 +844,11 @@ unsafe fn consume_config(config: *mut z_moved_config_t) {
 /// answer: a later call with the same array passes over the handles left null and goes on. Under
 /// `ZEXT_CLOSE_PENDING_REFUSE` a session that still owes its program a get's end or a query's
 /// Final is refused with `ZEXT_ERR_CLOSE_PENDING`: before the first step, nothing undone; and at
-/// the close, read under the hold every get begins in, the steps made and the session open. `ext`
+/// the close, read under the hold every get begins in, the steps made and the session open. Under
+/// `ZEXT_CLOSE_STAY_CLOSING` (`session-state`) the session is marked closing once the array is
+/// read and before anything else, and a failed step or what is still owed stops the close as
+/// under `ZEXT_CLOSE_KEEP_OPEN`, the session left closing: a declaration or a get is refused,
+/// what it declared is served and what it asked goes on, so a later call closes it. `ext`
 /// NULL, or a count of 0 with neither member set, is `z_close`. `Z_ERR_NULL` for a null
 /// session, or a null array of a count; `Z_EINVAL` for an `ext` whose `struct_size` is short of
 /// the struct or whose member no `ZEXT_CLOSE_*` names, or an array whose sizes `zext_open`
@@ -855,6 +887,12 @@ pub unsafe extern "C" fn zext_close(
             Ok(elements) => elements,
             Err(code) => return code,
         };
+        // Marked before what is owed is read, so no get begins between that reading and the
+        // close, whichever of the two stops it.
+        #[cfg(feature = "session-state")]
+        if way.on_failure == OnFailure::StayClosing {
+            crate::session::begin_closing(session);
+        }
         // Read before the first step too, so a refusal in the common case undoes nothing.
         if way.refuse_pending && !crate::session::is_settled(session) {
             return crate::result::ZEXT_ERR_CLOSE_PENDING;
@@ -870,7 +908,7 @@ pub unsafe extern "C" fn zext_close(
                 continue;
             }
             let code = undeclare_one(element.kind, element.entity);
-            if code != Z_OK && way.keep_open {
+            if code != Z_OK && way.on_failure.stops() {
                 return code;
             }
             if first == Z_OK {
@@ -1125,18 +1163,31 @@ mod tests {
         assert_eq!(
             CloseWay::of(&with(ZEXT_CLOSE_CONTINUE, ZEXT_CLOSE_PENDING_END)),
             Some(CloseWay {
-                keep_open: false,
+                on_failure: OnFailure::Continue,
                 refuse_pending: false
             })
         );
         assert_eq!(
             CloseWay::of(&with(ZEXT_CLOSE_KEEP_OPEN, ZEXT_CLOSE_PENDING_REFUSE)),
             Some(CloseWay {
-                keep_open: true,
+                on_failure: OnFailure::KeepOpen,
                 refuse_pending: true
             })
         );
+        // The way that leaves the session closing is named in the build that reads its state
+        // alone, and unknown in any other.
+        #[cfg(feature = "session-state")]
+        assert_eq!(
+            CloseWay::of(&with(ZEXT_CLOSE_STAY_CLOSING, ZEXT_CLOSE_PENDING_REFUSE)),
+            Some(CloseWay {
+                on_failure: OnFailure::StayClosing,
+                refuse_pending: true
+            })
+        );
+        #[cfg(not(feature = "session-state"))]
         assert_eq!(CloseWay::of(&with(2, ZEXT_CLOSE_PENDING_END)), None);
+        assert_eq!(CloseWay::of(&with(3, ZEXT_CLOSE_PENDING_END)), None);
+        assert!(!OnFailure::Continue.stops() && OnFailure::KeepOpen.stops());
         assert_eq!(CloseWay::of(&with(ZEXT_CLOSE_CONTINUE, 2)), None);
         // SAFETY: the options are a live value of this frame; a null session is never read.
         unsafe {

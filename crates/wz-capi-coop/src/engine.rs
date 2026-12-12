@@ -1360,6 +1360,30 @@ pub enum StartRefused {
     Links(OpenError),
 }
 
+/// Where a session is in its life, as a program reads it ([`Session::phase`]): what it was opened
+/// to, what it serves and what it refuses. Upstream reads only whether a session is closed
+/// (`zenoh/src/api/session.rs` @ `pub fn is_closed(&self) -> bool`, and zenoh-pico's
+/// `z_session_is_closed`); the phases before and after open are the prepared session's and the
+/// close that stops at a failed step's.
+#[cfg(feature = "session-state")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionPhase {
+    /// Made and its declarations held by its tables, its links held back until the program
+    /// starts it ([`Session::hold_links_to_start`]): nothing dialled, bound or joined.
+    Prepared,
+    /// Started, its links not opened yet: a start under way, or the links handed to the first
+    /// run of its read task.
+    Starting,
+    /// Open: its links are opened, or were with the open.
+    Open,
+    /// A close has begun and not closed it: a declaration or a get made now is refused as one on
+    /// a closed session, while what it declared is served and what it asked goes on
+    /// ([`Session::begin_closing`], or a close still waiting for its read task).
+    Closing,
+    /// Closed.
+    Closed,
+}
+
 /// What a session's links wait for (`Session::links_held`): one byte, moved by compare and swap
 /// so a start is taken once and no reader starts while it is under way.
 mod held {
@@ -1406,6 +1430,20 @@ mod held {
         hold == STARTING || after_start(hold).is_some()
     }
 
+    /// The phase a session open and not closing is in under `hold`: prepared while its hold
+    /// waits for a start, starting once the start is taken and its links not yet opened (a start
+    /// under way, or links held to the first run of the read task), open once none is held.
+    #[cfg(feature = "session-state")]
+    pub(super) const fn phase(hold: u8) -> super::SessionPhase {
+        if after_start(hold).is_some() {
+            super::SessionPhase::Prepared
+        } else if hold == NONE {
+            super::SessionPhase::Open
+        } else {
+            super::SessionPhase::Starting
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -1430,6 +1468,27 @@ mod held {
             assert!(!waits_for_start(NONE));
             #[cfg(feature = "threads")]
             assert!(!waits_for_start(FIRST_RUN));
+        }
+
+        /// A hold that waits for a start reads prepared, one whose start is taken and whose links
+        /// are not opened reads starting, and none held reads open. Turned red by a start under
+        /// way, or links held to the first run, read as prepared or as open.
+        #[cfg(feature = "session-state")]
+        #[test]
+        fn a_hold_is_read_as_the_phase_of_its_session() {
+            use super::super::SessionPhase;
+            for after in [
+                AfterStart::Open(OpenUntil::LinkUp),
+                AfterStart::Open(OpenUntil::DialBegun),
+                #[cfg(feature = "threads")]
+                AfterStart::FirstRun,
+            ] {
+                assert_eq!(phase(of_start(after)), SessionPhase::Prepared, "{after:?}");
+            }
+            assert_eq!(phase(STARTING), SessionPhase::Starting);
+            #[cfg(feature = "threads")]
+            assert_eq!(phase(FIRST_RUN), SessionPhase::Starting);
+            assert_eq!(phase(NONE), SessionPhase::Open);
         }
     }
 }
@@ -22646,6 +22705,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.closed.load(Ordering::Acquire)
     }
 
+    /// Where the session is in its life ([`SessionPhase`]): closed, closing, and otherwise as
+    /// its links' hold says. Read with no take of its lock: each word it reads moves one way.
+    #[cfg(feature = "session-state")]
+    pub fn phase(&self) -> SessionPhase {
+        if self.closed.load(Ordering::Acquire) {
+            SessionPhase::Closed
+        } else if self.closing.load(Ordering::Acquire) {
+            SessionPhase::Closing
+        } else {
+            held::phase(self.links_held.load(Ordering::Acquire))
+        }
+    }
+
+    /// Begin the session's close and close nothing: from here on a declaration or a get is
+    /// refused as one on a closed session, while what it declared is served, what it asked goes
+    /// on to its end and its links stay up, until a close ([`Self::close`],
+    /// [`Self::close_if_settled`]) closes it; none undoes the mark. A close that stops at a
+    /// failed step, or at what the session still owes its program, leaves it so for the program
+    /// to close again, nothing new begun meanwhile. A get begun before the mark is one the
+    /// session owes ([`Self::is_settled`]): a get reads the mark under the hold
+    /// [`Self::close_if_settled`] reads what is owed under.
+    #[cfg(feature = "session-state")]
+    pub fn begin_closing(&self) {
+        self.closing.store(true, Ordering::Release);
+    }
+
     /// The session's [`SessionApi::next_entity_id`].
     pub fn next_entity_id(&self) -> Option<EntityId> {
         // The session's tables number every entity, open or closed: an id is taken under the lock.
@@ -25520,6 +25605,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`Session::is_settled`].
     pub fn is_settled(&self) -> bool {
         self.engine_ref().is_settled()
+    }
+
+    /// [`Session::phase`].
+    #[cfg(feature = "session-state")]
+    pub fn phase(&self) -> SessionPhase {
+        self.engine_ref().phase()
+    }
+
+    /// [`Session::begin_closing`].
+    #[cfg(feature = "session-state")]
+    pub fn begin_closing(&self) {
+        self.engine_ref().begin_closing()
     }
 
     /// [`SessionDrive::start_read_task`].

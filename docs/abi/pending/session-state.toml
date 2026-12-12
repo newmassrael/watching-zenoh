@@ -1,0 +1,10 @@
+summary = '''
+Where a session is in its life (the session-state capability): zext_session_get_state writes its
+phase, prepared, starting, open, closing or closed, and whether it still owes its program a get's
+end or a query's Final, read with no callback; zext_close's ZEXT_CLOSE_STAY_CLOSING marks the
+session closing before its first step and leaves it so when a step fails or something is still
+owed, refusing a declaration or a get while what it declared is served, for a later call to
+close. Off, as in the zenoh-pico preset, neither is in the library.
+'''
+change = "addition"
+adds = ["session-state"]

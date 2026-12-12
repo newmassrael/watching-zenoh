@@ -1483,6 +1483,63 @@ fn a_close_that_waits_for_the_gets_closes_once_none_stands() {
     });
 }
 
+/// A close begun with nothing closed leaves the session closing: a get asked from then on is
+/// refused as on a closed session, the get asked before it stands on and is still owed, and a
+/// close that waits for the gets closes once none stands. The CONTROL is the phase before the
+/// mark, open. Turned red by a mark that ends the standing get or closes the session
+/// (`Session::begin_closing`), or a phase that reads a closing session open (`Session::phase`).
+#[cfg(feature = "session-state")]
+#[test]
+fn a_close_begun_refuses_new_gets_and_lets_the_standing_one_end() {
+    use crate::SessionPhase;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let owner: &'static Owner = Box::leak(Box::default());
+        assert_eq!(
+            engine.phase(),
+            SessionPhase::Open,
+            "CONTROL: seed {seed:#x}: open"
+        );
+        assert_eq!(ask_of(&engine, "demo/g/drained", owner, 1), Ok(1));
+        engine.begin_closing();
+        assert_eq!(engine.phase(), SessionPhase::Closing, "seed {seed:#x}");
+        assert_eq!(
+            ask_of(&engine, "demo/g/late", owner, 2),
+            Err(Refusal::Closed),
+            "a get after the mark is refused"
+        );
+        assert!(!engine.is_settled(), "the get asked before stands, owed");
+        assert!(
+            !owner.ended.lock().unwrap().contains(&1),
+            "and is not ended"
+        );
+        assert_eq!(engine.close_if_settled(), Err(CloseUnsettled));
+        assert_eq!(
+            engine.phase(),
+            SessionPhase::Closing,
+            "a refused close leaves it closing"
+        );
+        wz_capi_port::SessionApi::cancel_gets_of(
+            &*engine,
+            wz_capi_port::GetsOwner::of_place(owner),
+            true,
+        );
+        let ends = |tag| {
+            owner
+                .ended
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|t| **t == tag)
+                .count()
+        };
+        assert_eq!(ends(1), 1, "it ended once");
+        assert_eq!(engine.close_if_settled(), Ok(()));
+        assert_eq!(engine.phase(), SessionPhase::Closed, "seed {seed:#x}");
+    });
+}
+
 /// A get whose link goes ends with it, long before its deadline: the peer that owed its Final is
 /// gone, so the loss ends its leg on the get's row, and the read that read the loss hands the end
 /// out. The session dials nothing more, so that loss ends the session too, and the get's end is

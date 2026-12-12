@@ -1130,6 +1130,10 @@
 "wz-capi-coop:engine::group:::65bc6508 app-transport" = ""
 "wz-capi-coop:engine::group:::65bc6508 group" = ""
 
+# The phase a hold of a session's links reads as (`session-state`).
+"wz-capi-coop:engine::held::tests::a_hold_is_read_as_the_phase_of_its_session:7e5ee120" = "wz-capi-coop|hook|engine::held::tests::a_hold_is_read_as_the_phase_of_its_session|"
+"wz-capi-coop:engine::held::tests::a_hold_is_read_as_the_phase_of_its_session:7e5ee120 session-state" = ""
+
 # The issue's notes with the links numbered (`link-sets`): a face noted by its link's slot.
 "wz-capi-coop:engine::link_report:::303df9f3" = "wz-capi-coop|hook|engine::link_report::|"
 "wz-capi-coop:engine::link_report:::303df9f3 link-report" = ""
@@ -1943,6 +1947,12 @@
 "wz-capi-coop:tests::filter_scope:::da050f60 query" = ""
 "wz-capi-coop:tests::filter_scope:::da050f60 queryable" = ""
 "wz-capi-coop:tests::filter_scope:::da050f60 shared-key-ids" = ""
+
+# A close begun with nothing closed refuses new gets and lets the standing one end
+# (`session-state`).
+"wz-capi-coop:tests::get::a_close_begun_refuses_new_gets_and_lets_the_standing_one_end:337510bc" = "wz-capi-coop|hook|tests::get::a_close_begun_refuses_new_gets_and_lets_the_standing_one_end|"
+"wz-capi-coop:tests::get::a_close_begun_refuses_new_gets_and_lets_the_standing_one_end:337510bc query" = ""
+"wz-capi-coop:tests::get::a_close_begun_refuses_new_gets_and_lets_the_standing_one_end:337510bc session-state" = ""
 
 # A get's report on a dialled session's one face (`link-report` with `listen`, `query` and
 # `queryable`, the build of the issue's notes).
@@ -4703,6 +4713,17 @@
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 session-step" = ""
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 time-base" = ""
 
+# A session read prepared until its start and a close left closing at a failed step
+# (`session-state`, `files::open_declared_sessions::`), beside the doors it reads.
+"wz-capi-pico:files::open_declared_sessions:::416211b0" = "wz-capi-pico|hook|files::open_declared_sessions::|"
+"wz-capi-pico:files::open_declared_sessions:::416211b0 app-transport" = ""
+"wz-capi-pico:files::open_declared_sessions:::416211b0 config-drive" = ""
+"wz-capi-pico:files::open_declared_sessions:::416211b0 object-pool" = ""
+"wz-capi-pico:files::open_declared_sessions:::416211b0 open-declared" = ""
+"wz-capi-pico:files::open_declared_sessions:::416211b0 session-state" = ""
+"wz-capi-pico:files::open_declared_sessions:::416211b0 session-step" = ""
+"wz-capi-pico:files::open_declared_sessions:::416211b0 time-base" = ""
+
 # A session opened and closed with its declarations through the C doors
 # (`files::open_declared_sessions::`), its sessions in the simulated world.
 "wz-capi-pico:files::open_declared_sessions:::d7fc8de2" = "wz-capi-pico|hook|files::open_declared_sessions::|"
@@ -5144,6 +5165,12 @@
 "wz-capi-pico:open_declared:::0c666147" = "wz-capi-pico|hook|open_declared::|"
 "wz-capi-pico:open_declared:::0c666147 open-declared" = ""
 
+# The close way that leaves a session closing, named in the build that reads its state
+# (`session-state`, `open_declared::`).
+"wz-capi-pico:open_declared:::a5884c1a" = "wz-capi-pico|hook|open_declared::|"
+"wz-capi-pico:open_declared:::a5884c1a open-declared" = ""
+"wz-capi-pico:open_declared:::a5884c1a session-state" = ""
+
 # The pico ABI's single-threaded arm stated (`single-thread`), as the release client is built:
 # the feature reaches the host's locks, so a thread the library would start is refused. One
 # test, so the build's one-thread locks are never shared by the harness's threads. Scope
@@ -5429,6 +5456,10 @@
 # A session's region of the process pool (`object-pool-region`).
 "wz-capi-pico:session_region::tests:::d3759313" = "wz-capi-pico|hook|session_region::tests::|"
 "wz-capi-pico:session_region::tests:::d3759313 object-pool-region" = ""
+
+# Where a session is in its life (`session-state`): the door's codes and refusals.
+"wz-capi-pico:session_state:::7e5ee120" = "wz-capi-pico|hook|session_state::|"
+"wz-capi-pico:session_state:::7e5ee120 session-state" = ""
 "wz-capi-pico:sim_world:::e4da4c78" = "wz-capi-pico|lane|sim_world::|"
 "wz-capi-pico:sim_world:::e4da4c78 app-transport" = ""
 "wz-capi-pico:sim_world:::e4da4c78 config-drive" = ""
