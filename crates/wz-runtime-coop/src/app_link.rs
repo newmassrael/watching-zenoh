@@ -658,6 +658,8 @@ impl Held {
                     state,
                     wz_session_core::app_link::AppLinkState::Closing
                         | wz_session_core::app_link::AppLinkState::Closed
+                        | wz_session_core::app_link::AppLinkState::Withdrawing
+                        | wz_session_core::app_link::AppLinkState::Refused
                 )
             })
     }
@@ -3401,6 +3403,42 @@ mod tests {
             refused.answer_wait(),
             None,
             "an answered dial names nothing"
+        );
+    }
+
+    /// A dial the program reported up and then said is gone before the session asked it is made
+    /// all the same, its link ended by the peer's close, as a socket's connect that succeeded is
+    /// whose peer closed at once: the session then meets that end in its handshake, however late
+    /// it asks. The CONTROL is a dial the program said is gone before it came up, refused. Turned
+    /// red by a dial's answer that depends on when the session asks it, which a session that asks
+    /// late reads as a dial the other end did not take.
+    #[test]
+    fn a_dial_that_came_up_and_ended_before_it_was_asked_is_made() {
+        let (script, transport) = deferred();
+        let links = AppLinks::new(session(&transport, 64));
+        let mut late = links
+            .begin_initiator(Locator::tcp(PEER))
+            .expect("the program is asked");
+        let handle = script.opens.lock().unwrap()[0].0;
+        transport.event(handle, ProgramEvent::Connected).unwrap();
+        transport.event(handle, ProgramEvent::Closed).unwrap();
+        let made = late.poll().expect("the dial answered");
+        assert!(made.is_ok(), "the dial came up before it ended");
+        assert!(late.poll().is_none(), "a dial answers once");
+        assert_eq!(
+            transport.with(|table| table.end_cause(handle)),
+            Some(LostCause::PeerClosed),
+            "its link ended by the peer's close"
+        );
+
+        let mut refused = links
+            .begin_initiator(Locator::tcp(PEER))
+            .expect("the program is asked");
+        let never_up = script.opens.lock().unwrap()[1].0;
+        transport.event(never_up, ProgramEvent::Closed).unwrap();
+        assert!(
+            matches!(refused.poll(), Some(Err(LinkOpenError::Refused))),
+            "CONTROL"
         );
     }
 
