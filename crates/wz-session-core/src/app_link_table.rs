@@ -55,6 +55,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write as _;
+use core::num::NonZeroU64;
+use core::ptr::NonNull;
 use core::task::Waker;
 
 use sce_rust_runtime::helpers::session_id::SessionId;
@@ -231,6 +233,10 @@ pub enum InboundRefusal {
     /// A group's datagram came without a fact the transport said each of its group datagrams
     /// carries ([`AppLinkTable::state_datagram_facts`]): nothing was taken.
     FactMissing,
+    /// The session the link would be accepted for holds a link in every row it lent the table
+    /// ([`AppLinkTable::lend_rows`]), and takes no storage past them: nothing was taken. A row is
+    /// free again once a link of the session is closed.
+    NoRoom,
 }
 
 /// What a transport's program hands with every group datagram, stated once for the transport
@@ -540,24 +546,63 @@ impl AppLinkActions for LinkDuties {
 /// allocates; only a link with no bound grows it.
 struct RxRing {
     /// The storage; its length is the ring's capacity.
-    buf: Vec<u8>,
+    buf: Store,
     /// Where the oldest byte held is.
     head: usize,
     /// How many bytes are held, the records' heads and locators included.
     len: usize,
 }
 
+/// The bytes a ring lies in: the row's own, taken of the heap, or a run of the storage a session
+/// lent the table for the rows of its links ([`LentQueues`]).
+enum Store {
+    Own(Vec<u8>),
+    Lent { base: NonNull<u8>, len: usize },
+}
+
+// SAFETY: a lent run is reached only through the table, under its lock, and stays the table's until
+// the lender withdraws it (`AppLinkTable::withdraw`), which lets go of this store first: it moves
+// to another thread with the table as storage of the row's own does.
+unsafe impl Send for Store {}
+
+impl Store {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Own(bytes) => bytes,
+            // SAFETY: the run is `len` bytes, each written, that the lender keeps for the table
+            // alone until it withdraws them, which lets go of this store first
+            // (`LentQueues::over`).
+            Self::Lent { base, len } => unsafe { core::slice::from_raw_parts(base.as_ptr(), *len) },
+        }
+    }
+
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        match self {
+            Self::Own(bytes) => bytes,
+            // SAFETY: as `Self::bytes`; the table writes the run only through its one row, under
+            // its lock, so this is the one reference to it.
+            Self::Lent { base, len } => unsafe {
+                core::slice::from_raw_parts_mut(base.as_ptr(), *len)
+            },
+        }
+    }
+}
+
 impl RxRing {
     fn with_capacity(capacity: usize) -> Self {
+        Self::over(Store::Own(alloc::vec![0; capacity]))
+    }
+
+    fn over(buf: Store) -> Self {
         Self {
-            buf: alloc::vec![0; capacity],
+            buf,
             head: 0,
             len: 0,
         }
     }
 
     fn capacity(&self) -> usize {
-        self.buf.len()
+        self.buf.bytes().len()
     }
 
     fn is_empty(&self) -> bool {
@@ -578,7 +623,7 @@ impl RxRing {
         let mut next = alloc::vec![0; need.checked_next_power_of_two().unwrap_or(need)];
         let (first, second) = self.front(self.len);
         copy_runs(&mut next, first, second);
-        self.buf = next;
+        self.buf = Store::Own(next);
         self.head = 0;
     }
 
@@ -592,8 +637,9 @@ impl RxRing {
         };
         // The split point is at most `bytes.len()`, so the split is within it.
         let (to_end, to_front) = bytes.split_at(bytes.len().min(capacity.saturating_sub(tail)));
-        copy_at(&mut self.buf, tail, to_end);
-        copy_at(&mut self.buf, 0, to_front);
+        let buf = self.buf.bytes_mut();
+        copy_at(buf, tail, to_end);
+        copy_at(buf, 0, to_front);
         self.len = self.len.saturating_add(bytes.len());
     }
 
@@ -601,11 +647,11 @@ impl RxRing {
     fn front(&self, n: usize) -> (&[u8], &[u8]) {
         let n = n.min(self.len);
         let first = n.min(self.capacity().saturating_sub(self.head));
-        let to_end = self
-            .buf
+        let buf = self.buf.bytes();
+        let to_end = buf
             .get(self.head..self.head.saturating_add(first))
             .unwrap_or_default();
-        let from_front = self.buf.get(..n.saturating_sub(first)).unwrap_or_default();
+        let from_front = buf.get(..n.saturating_sub(first)).unwrap_or_default();
         (to_end, from_front)
     }
 
@@ -664,25 +710,36 @@ fn copy_at(buf: &mut [u8], at: usize, bytes: &[u8]) {
 /// beside it for one datagram's head and widest locator, so an empty queue takes any datagram up
 /// to the bound. A bound of 0 is read as 1, as [`Link::admits`] reads it; a listener carries
 /// nothing; a link with no bound starts empty and grows.
-fn rx_capacity(kind: AppLinkKind, queue: Quota) -> usize {
+const fn rx_capacity(kind: AppLinkKind, queue: Quota) -> usize {
     match (kind.is_listener(), queue.most()) {
         (true, _) | (false, None) => 0,
-        (false, Some(most)) if kind.is_datagram() => most
-            .max(1)
+        (false, Some(most)) if kind.is_datagram() => at_least_one(most)
             .saturating_add(RECORD_HEAD)
             .saturating_add(SOURCE_MAX),
-        (false, Some(most)) => most.max(1),
+        (false, Some(most)) => at_least_one(most),
+    }
+}
+
+/// A bound of 0 read as 1, as [`Link::admits`] reads it.
+const fn at_least_one(most: usize) -> usize {
+    if most == 0 {
+        1
+    } else {
+        most
     }
 }
 
 /// The storage a link held to `queue` takes for the bytes a writer that cannot wait hands over
 /// ([`AppLinkTable::hold_remainder`]): the bound, read as 1 when it is 0.
-fn remainder_capacity(kind: AppLinkKind, queue: Quota) -> usize {
+const fn remainder_capacity(kind: AppLinkKind, queue: Quota) -> usize {
     // A listener hands no byte to the program, and a group's sends do not wait: neither holds one.
-    if kind.is_listener() || kind == AppLinkKind::Group {
+    if kind.is_listener() || matches!(kind, AppLinkKind::Group) {
         return 0;
     }
-    queue.most().map_or(0, |most| most.max(1))
+    match queue.most() {
+        Some(most) => at_least_one(most),
+        None => 0,
+    }
 }
 
 /// A link's machine, entered: the W3C SCXML 3.3 entry of the initial `Opening` leaf records no
@@ -766,16 +823,27 @@ struct Link {
     aimed_at: String,
     /// The interface a group link's locator names (`iface=`), as written; empty for none.
     iface: String,
+    /// The session whose lent rows the link took, and the links accepted on it take
+    /// ([`AppLinkTable::reserve_lent`]); `None` for a link of a session that lent none.
+    rows_of: Option<Lender>,
 }
 
 impl Link {
-    /// A link with no handle yet, whose storage takes `rx` bytes for what the program hands in
-    /// and `remainder` for what a writer hands over.
+    /// A link with no handle yet, whose storage of the heap takes `rx` bytes for what the
+    /// program hands in and `remainder` for what a writer hands over.
     fn with_storage(rx: usize, remainder: usize) -> Self {
+        Self::over(
+            RxRing::with_capacity(rx),
+            Remainder::with_capacity(remainder),
+        )
+    }
+
+    /// A link with no handle yet over the storage `rx` and `remainder`.
+    fn over(rx: RxRing, remainder: Remainder) -> Self {
         Self {
             kind: AppLinkKind::StreamDial,
             machine: new_machine(),
-            rx: RxRing::with_capacity(rx),
+            rx,
             queued: 0,
             accepted_by: 0,
             accepted_order: 0,
@@ -788,7 +856,7 @@ impl Link {
             calls_out: 0,
             released: false,
             refused_full: false,
-            remainder: Remainder::with_capacity(remainder),
+            remainder,
             queue: Quota::at_most(0),
             low_water: STREAM_FRAME_MAX,
             close_due: false,
@@ -798,7 +866,20 @@ impl Link {
             ended: None,
             aimed_at: String::new(),
             iface: String::new(),
+            rows_of: None,
         }
+    }
+
+    /// Let go of storage a session lent, which it withdraws: the link keeps none, so what the
+    /// program hands in after is refused, and what was held for a session that is gone is dropped.
+    fn let_go_of_storage(&mut self) {
+        debug_assert!(
+            !self.remainder.is_lent(),
+            "a session withdraws its rows once none of its writers is offering"
+        );
+        self.rx = RxRing::with_capacity(0);
+        self.queued = 0;
+        self.remainder = Remainder::with_capacity(0);
     }
 
     /// Whether the row's storage holds what a link of `kind` held to `queue` takes.
@@ -832,6 +913,7 @@ impl Link {
         self.ended = None;
         self.aimed_at.clear();
         self.iface.clear();
+        self.rows_of = None;
     }
 
     /// Whether the link takes what would leave `count` bytes queued in one direction. A quota of
@@ -1037,14 +1119,103 @@ pub struct LinkInterest {
     pub room: bool,
 }
 
+/// A session's lend of storage for the rows of its links ([`AppLinkTable::lend_rows`]): what its
+/// links take those rows by ([`AppLinkTable::reserve_lent`]), and what it gives them back by
+/// ([`AppLinkTable::withdraw`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lender(NonZeroU64);
+
+/// Storage a session lends its transport's table for the rows of its links: `rows` runs of
+/// [`Self::row_bytes`] each, from `base`, each the queues of one link held to `queue`, so a link
+/// the session opens takes nothing of the heap. Laid out with the session's other tables, where
+/// a page of it no link writes stays unwritten.
+pub struct LentQueues {
+    base: NonNull<u8>,
+    rows: usize,
+    queue: Quota,
+}
+
+// SAFETY: the storage is handed to one table whole, which reaches it under its lock alone
+// (`Self::over`); the descriptor itself writes nothing.
+unsafe impl Send for LentQueues {}
+
+impl LentQueues {
+    /// The bytes of one row's queues for a link of any kind held to `queue`: what the program
+    /// hands in and the session has not read, with room beside it for one datagram's head and
+    /// widest locator, then what a writer that cannot wait hands over. `0` for a queue of no
+    /// bound, whose links grow their storage as they need it.
+    pub const fn row_bytes(queue: Quota) -> usize {
+        let (rx, remainder) = Self::parts(queue);
+        rx.saturating_add(remainder)
+    }
+
+    /// The receive part and the remainder of a row held to `queue`: the most a link of any kind
+    /// takes of each.
+    const fn parts(queue: Quota) -> (usize, usize) {
+        (
+            rx_capacity(AppLinkKind::DatagramAccepted, queue),
+            remainder_capacity(AppLinkKind::DatagramAccepted, queue),
+        )
+    }
+
+    /// `rows` rows of queues held to `queue`, from `base`.
+    ///
+    /// # Safety
+    /// `base` reaches `rows` times [`Self::row_bytes`] of `queue` bytes, every one written (an
+    /// arena's zeroed span is), valid for reads and writes, which nothing reaches but the one
+    /// table they are lent to ([`AppLinkTable::lend_rows`]) from then until the lender withdraws
+    /// them ([`AppLinkTable::withdraw`]).
+    pub const unsafe fn over(base: NonNull<u8>, rows: usize, queue: Quota) -> Self {
+        Self { base, rows, queue }
+    }
+
+    /// How many rows the storage holds.
+    pub const fn rows(&self) -> usize {
+        self.rows
+    }
+
+    /// The bound each row holds.
+    pub const fn queue(&self) -> Quota {
+        self.queue
+    }
+
+    /// The storage of row `at`: its receive ring and its remainder; `None` past the rows or for a
+    /// queue of no bound, which no row holds.
+    fn row(&self, at: usize) -> Option<(RxRing, Remainder)> {
+        let (rx, remainder) = Self::parts(self.queue);
+        let bytes = Self::row_bytes(self.queue);
+        if at >= self.rows || bytes == 0 {
+            return None;
+        }
+        // SAFETY: row `at` is below `rows`, so its `bytes` from `at * bytes` lie inside the
+        // storage `Self::over` was handed, the receive part first and the remainder after it.
+        let (rx_at, remainder_at) = unsafe {
+            let row = self.base.as_ptr().add(at.wrapping_mul(bytes));
+            (
+                NonNull::new_unchecked(row),
+                NonNull::new_unchecked(row.add(rx)),
+            )
+        };
+        // SAFETY: as `Self::over` states of the whole: each part is written, and reached by the
+        // one row of the table it is lent to.
+        let remainder = unsafe { Remainder::over(remainder_at, remainder) };
+        Some((
+            RxRing::over(Store::Lent {
+                base: rx_at,
+                len: rx,
+            }),
+            remainder,
+        ))
+    }
+}
+
 /// A row of the table: a link and its storage. A row whose link has gone keeps the storage and
 /// is free (handle 0) for the next link that fits it.
 struct Row {
     handle: LinkHandle,
-    /// Taken for a session's links at its open ([`AppLinkTable::provision`]): the rows a link
-    /// the session opens or the program accepts takes. A listener and a group take rows of their
-    /// own, as they are no links of the session's count.
-    provisioned: bool,
+    /// The session whose storage the row's queues are ([`AppLinkTable::lend_rows`]), whose links
+    /// alone take it; `None` for a row of the heap.
+    lent: Option<Lender>,
     link: Link,
 }
 
@@ -1073,6 +1244,8 @@ pub struct AppLinkTable {
     /// Group datagrams handed with a destination no open group link keeps, since this was last
     /// taken.
     for_no_link: u32,
+    /// The lends of rows made so far ([`Self::lend_rows`]), which names the next lender.
+    lenders: u64,
 }
 
 impl Default for AppLinkTable {
@@ -1094,6 +1267,7 @@ impl AppLinkTable {
             sends_not_made: 0,
             facts: DatagramFacts(0),
             for_no_link: 0,
+            lenders: 0,
         }
     }
 
@@ -1188,31 +1362,45 @@ impl AppLinkTable {
             .any(|row| row.link.close_due || row.link.drained_due)
     }
 
-    /// Take now the rows `links` links of a session held to `queue` need, each with the storage
-    /// a link of any kind takes, so a link the session opens or the program accepts later finds
-    /// its row and allocates nothing. Free rows taken before that hold as much count toward them,
-    /// so a session opened again over the transport takes no more.
-    pub fn provision(&mut self, links: usize, queue: Quota) {
-        let free = self
-            .rows
-            .iter()
-            .filter(|row| {
-                row.handle == 0
-                    && row.provisioned
-                    && row.link.fits(AppLinkKind::DatagramAccepted, queue)
-            })
-            .count();
-        let more = links.saturating_sub(free);
-        self.rows.reserve(more);
-        for _ in 0..more {
+    /// Take `queues`, a session's storage, as the rows of its links: one for each link it opens,
+    /// the program accepts for it or the group it joins ([`Self::reserve_lent`]), each holding what
+    /// a link of any kind held to the session's bound takes. A link the session opens takes one of
+    /// these rows and nothing of the heap, and none past them. The lender the session opens its
+    /// links by, and withdraws the rows by once its links are let go ([`Self::withdraw`]).
+    pub fn lend_rows(&mut self, queues: LentQueues) -> Lender {
+        // A count no table lives long enough to wrap, so no two lends share a lender.
+        self.lenders = self.lenders.saturating_add(1);
+        let lender = Lender(NonZeroU64::new(self.lenders).unwrap_or(NonZeroU64::MAX));
+        self.rows.reserve(queues.rows);
+        for at in 0..queues.rows {
+            let Some((rx, remainder)) = queues.row(at) else {
+                break;
+            };
             self.rows.push(Row {
                 handle: 0,
-                provisioned: true,
-                link: Link::with_storage(
-                    rx_capacity(AppLinkKind::DatagramAccepted, queue),
-                    remainder_capacity(AppLinkKind::DatagramAccepted, queue),
-                ),
+                lent: Some(lender),
+                link: Link::over(rx, remainder),
             });
+        }
+        lender
+    }
+
+    /// Give back to `lender` every row of the storage it lent ([`Self::lend_rows`]): the free
+    /// ones leave the table, and a link still in one, which the program has not closed yet, keeps
+    /// its row with no storage, so what the program hands in on it after is refused. Called once
+    /// the lender's links are let go and none of its writers is offering what one holds, before the
+    /// storage goes back to whoever gave it.
+    pub fn withdraw(&mut self, lender: Lender) {
+        self.rows
+            .retain(|row| row.handle != 0 || row.lent != Some(lender));
+        for row in &mut self.rows {
+            if row.lent == Some(lender) {
+                row.lent = None;
+                row.link.let_go_of_storage();
+            }
+            if row.link.rows_of == Some(lender) {
+                row.link.rows_of = None;
+            }
         }
     }
 
@@ -1227,7 +1415,12 @@ impl AppLinkTable {
     /// and moves every row of it. Free rows count toward the room, so a session opened again over
     /// the transport takes no more.
     pub fn count_rows(&mut self, links: usize, ports: usize) {
-        let free = self.rows.iter().filter(|row| row.handle == 0).count();
+        // A free row a session lent is that session's alone ([`Self::reserve_lent`]).
+        let free = self
+            .rows
+            .iter()
+            .filter(|row| row.handle == 0 && row.lent.is_none())
+            .count();
         self.rows
             .reserve_exact(links.saturating_add(ports).saturating_sub(free));
     }
@@ -1344,17 +1537,15 @@ impl AppLinkTable {
     /// bound at once is refused ([`InboundRefusal::TooLarge`]); a quota of 0 holds one byte at a
     /// time. The links accepted on a listener keep the listener's bound.
     ///
-    /// The row is a free one that holds what the link takes, the smallest, else a new one. A
-    /// listener and a group never take a provisioned row.
+    /// The row is a free one of the heap that holds what the link takes, the smallest, else a new
+    /// one: the link of a session that lent the table no rows. A row a session lent is taken by
+    /// that session's links alone ([`Self::reserve_lent`]).
     pub fn reserve(&mut self, kind: AppLinkKind, queue: Quota) -> LinkHandle {
         let handle = self.take_handle();
-        let own = kind.is_listener() || kind == AppLinkKind::Group;
         let free = self
             .rows
             .iter_mut()
-            .filter(|row| {
-                row.handle == 0 && !(own && row.provisioned) && row.link.fits(kind, queue)
-            })
+            .filter(|row| row.handle == 0 && row.lent.is_none() && row.link.fits(kind, queue))
             .min_by_key(|row| row.link.rx.capacity());
         match free {
             Some(row) => {
@@ -1367,7 +1558,7 @@ impl AppLinkTable {
                 link.reset(kind, queue);
                 self.rows.push(Row {
                     handle,
-                    provisioned: false,
+                    lent: None,
                     link,
                 });
             }
@@ -1375,15 +1566,63 @@ impl AppLinkTable {
         handle
     }
 
+    /// [`Self::reserve`] for a link of the session that lent the table rows as `lender`
+    /// ([`Self::lend_rows`]): the link takes a free row of those and nothing of the heap, and
+    /// `None`, with nothing taken, when every one of them holds a link. A listener carries no
+    /// bytes and takes a row with no storage of its own, as [`Self::reserve`] does; the links the
+    /// program accepts on it take the lender's rows.
+    pub fn reserve_lent(
+        &mut self,
+        kind: AppLinkKind,
+        queue: Quota,
+        lender: Lender,
+    ) -> Option<LinkHandle> {
+        let handle = if kind.is_listener() {
+            self.reserve(kind, queue)
+        } else {
+            let row = self.rows.iter().position(|row| {
+                row.handle == 0 && row.lent == Some(lender) && row.link.fits(kind, queue)
+            })?;
+            let handle = self.take_handle();
+            let row = self.rows.get_mut(row)?;
+            row.handle = handle;
+            row.link.reset(kind, queue);
+            handle
+        };
+        if let Some(link) = self.link_mut(handle) {
+            link.rows_of = Some(lender);
+        }
+        Some(handle)
+    }
+
     /// [`Self::reserve`] for a link the host asks the program to open now: the open is a call of
     /// the program's out on the link until [`Self::opened`] hears what it answered, so nothing
     /// else is called on the link meanwhile and its row is not freed under the call.
     pub fn reserve_open(&mut self, kind: AppLinkKind, queue: Quota) -> LinkHandle {
         let handle = self.reserve(kind, queue);
+        self.mark_open_asked(handle);
+        handle
+    }
+
+    /// [`Self::reserve_open`] of a link of the session that lent the table rows as `lender`
+    /// ([`Self::reserve_lent`]): `None`, with nothing taken and nothing to ask the program, when
+    /// every one of its rows holds a link.
+    pub fn reserve_open_lent(
+        &mut self,
+        kind: AppLinkKind,
+        queue: Quota,
+        lender: Lender,
+    ) -> Option<LinkHandle> {
+        let handle = self.reserve_lent(kind, queue, lender)?;
+        self.mark_open_asked(handle);
+        Some(handle)
+    }
+
+    /// The program is about to be asked to open `handle`: a call of its out on the link.
+    fn mark_open_asked(&mut self, handle: LinkHandle) {
         if let Some(link) = self.link_mut(handle) {
             link.calls_out = 1;
         }
-        handle
     }
 
     /// Keep, for group link `handle`, where its datagrams are sent, read from its `locator`: the
@@ -1553,8 +1792,13 @@ impl AppLinkTable {
         if remote.len() > SOURCE_MAX {
             return Err(InboundRefusal::TooLarge);
         }
-        let queue = link.queue;
-        let handle = self.reserve(accepted_kind, queue);
+        let (queue, rows_of) = (link.queue, link.rows_of);
+        let handle = match rows_of {
+            Some(lender) => self
+                .reserve_lent(accepted_kind, queue, lender)
+                .ok_or(InboundRefusal::NoRoom)?,
+            None => self.reserve(accepted_kind, queue),
+        };
         let order = self.accepted_order;
         // A count of the links ever accepted, which no table lives long enough to wrap.
         self.accepted_order = self.accepted_order.wrapping_add(1);
@@ -3677,12 +3921,30 @@ mod tests {
         table.rows.len()
     }
 
+    /// Storage for `rows` rows of queues held to `queue`, zero, and the lend of it: the storage
+    /// outlives every table it is lent to in a test, so the test keeps it beside the table.
+    fn lent_storage(rows: usize, queue: Quota) -> (Vec<u8>, LentQueues) {
+        let mut storage = alloc::vec![0u8; rows * LentQueues::row_bytes(queue)];
+        let base = NonNull::new(storage.as_mut_ptr()).expect("a vector's buffer");
+        // SAFETY: the buffer is `rows` rows long, zero, and the test reaches it only through the
+        // table it lends it to, while it keeps the vector alive.
+        let queues = unsafe { LentQueues::over(base, rows, queue) };
+        (storage, queues)
+    }
+
+    /// Whether the link `handle` reads and holds its bytes in storage a session lent.
+    fn on_lent_storage(table: &AppLinkTable, handle: LinkHandle) -> bool {
+        table.link(handle).is_some_and(|link| {
+            matches!(link.rx.buf, Store::Lent { .. }) && !link.remainder.is_own()
+        })
+    }
+
     /// A table told the rows of a session's links and ports at its open takes their room once:
-    /// neither the provisioned links' rows, nor a listener's and a group's rows of their own, nor
-    /// the links accepted on the listener grow it, and a session opened again over it counts the
-    /// rows left free and takes no more. A table told no row takes no room. Turned red by a count
-    /// that takes no room (`AppLinkTable::count_rows` reserving nothing) or that leaves the ports
-    /// out, which the listener's and the group's rows then grow past.
+    /// neither the lent rows of the session's links and group, nor a listener's row of its own,
+    /// nor the links accepted on the listener grow it, and a session opened again over it counts
+    /// the rows of the heap left free and takes no more. A table told no row takes no room. Turned
+    /// red by a count that takes no room (`AppLinkTable::count_rows` reserving nothing) or that
+    /// leaves the ports out, which the listener's row then grows past.
     #[test]
     fn rows_counted_at_the_open_take_their_room_once() {
         let mut idle = AppLinkTable::new();
@@ -3694,9 +3956,14 @@ mod tests {
         table.count_rows(2, 2);
         let room = table.room();
         assert!(room >= 4, "room for two links and two ports: {room}");
-        table.provision(2, queue);
-        let listener = table.reserve(AppLinkKind::StreamListen, queue);
-        let _group = table.reserve(AppLinkKind::Group, queue);
+        let (_storage, queues) = lent_storage(3, queue);
+        let lender = table.lend_rows(queues);
+        let listener = table
+            .reserve_lent(AppLinkKind::StreamListen, queue, lender)
+            .unwrap();
+        let _group = table
+            .reserve_lent(AppLinkKind::Group, queue, lender)
+            .unwrap();
         let _ = table.opened(listener, ProgramOpen::Up);
         let (first, _) = table.accepted(listener, "tcp/198.51.100.9:40005").unwrap();
         let (second, _) = table.accepted(listener, "tcp/198.51.100.9:40006").unwrap();
@@ -3719,49 +3986,199 @@ mod tests {
         );
     }
 
+    /// The rows a session lent are taken by its dial, by the link the program accepts on its
+    /// listener and by its group, each reading its bytes in the lent storage, and kept for the
+    /// session's next link; the listener alone takes a row of its own, which holds no storage.
+    /// Turned red by a lent link that allocates its row (`reserve_lent` falling back to
+    /// `reserve`), an accept that takes a row of the heap, or a link whose bytes land elsewhere
+    /// than the lent storage.
     #[test]
-    fn a_provisioned_row_is_taken_by_a_dial_and_by_an_accept_and_kept_for_the_next() {
+    fn a_lent_row_is_taken_by_a_dial_an_accept_and_a_group_and_kept_for_the_next() {
         let mut table = AppLinkTable::new();
         let queue = Quota::at_most(64);
-        table.provision(2, queue);
-        assert_eq!(rows(&table), 2);
-        assert!(table.is_empty(), "a provisioned row holds no link");
-        let dial = table.reserve(AppLinkKind::StreamDial, queue);
-        let listener = table.reserve(AppLinkKind::StreamListen, queue);
-        assert_eq!(rows(&table), 3, "the listener takes a row of its own");
+        let (storage, queues) = lent_storage(3, queue);
+        let lender = table.lend_rows(queues);
+        assert_eq!(rows(&table), 3);
+        assert!(table.is_empty(), "a lent row holds no link");
+        let dial = table
+            .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
+            .unwrap();
+        let group = table
+            .reserve_lent(AppLinkKind::Group, queue, lender)
+            .unwrap();
+        let listener = table
+            .reserve_lent(AppLinkKind::StreamListen, queue, lender)
+            .unwrap();
+        assert_eq!(rows(&table), 4, "the listener takes a row of its own");
         let _ = table.opened(listener, ProgramOpen::Up);
         let (accepted, _) = table.accepted(listener, "tcp/198.51.100.9:40005").unwrap();
-        assert_eq!(
-            rows(&table),
-            3,
-            "the accepted link takes the other provisioned row"
-        );
-        // The accepted link's storage holds the whole bound.
+        assert_eq!(rows(&table), 4, "the accepted link takes the last lent row");
+        for link in [dial, group, accepted] {
+            assert!(
+                on_lent_storage(&table, link),
+                "link {link} is on lent storage"
+            );
+        }
+        assert!(!on_lent_storage(&table, listener));
+        // The accepted link's storage holds the whole bound, in the lent storage.
         let _ = table.opened(dial, ProgramOpen::Up);
         let _ = table.received(accepted, &[7u8; 64], None).unwrap();
+        assert_eq!(
+            storage.iter().filter(|&&byte| byte == 7).count(),
+            64,
+            "the bytes handed in lie in the storage the session lent"
+        );
         for link in [dial, accepted] {
             let effects = table.release(link);
             let _ = perform(&mut table, effects);
             let _ = table.close_done(link);
         }
-        assert_eq!(table.len(), 1, "the listener is left");
-        // The session opened again takes the rows it left free.
-        table.provision(2, queue);
-        assert_eq!(rows(&table), 3);
-        let again = table.reserve(AppLinkKind::Datagram, queue);
+        assert_eq!(table.len(), 2, "the listener and the group are left");
+        let again = table
+            .reserve_lent(AppLinkKind::Datagram, queue, lender)
+            .unwrap();
         assert!(
             again > accepted,
             "a handle is never reused, though its row is"
         );
-        assert_eq!(rows(&table), 3);
+        assert_eq!(rows(&table), 4);
         assert_eq!(
             table.queued_bytes(again),
             0,
             "nothing of the row's last link is left"
         );
-        // A link held to a wider bound than any free row holds takes a row of its own.
-        let _ = table.reserve(AppLinkKind::StreamDial, Quota::at_most(1 << 10));
-        assert_eq!(rows(&table), 4);
+        assert!(on_lent_storage(&table, again));
+    }
+
+    /// A session that lent its rows takes none past them: with every one holding a link, a dial
+    /// and an accept are refused with nothing taken and no row grown, until a link of the session
+    /// closes. Turned red by a lent session's link that allocates a row when its own are taken.
+    #[test]
+    fn a_session_that_lent_rows_takes_no_row_past_them() {
+        let mut table = AppLinkTable::new();
+        let queue = Quota::at_most(64);
+        let (_storage, queues) = lent_storage(1, queue);
+        let lender = table.lend_rows(queues);
+        let listener = table
+            .reserve_lent(AppLinkKind::StreamListen, queue, lender)
+            .unwrap();
+        let _ = table.opened(listener, ProgramOpen::Up);
+        let dial = table
+            .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
+            .unwrap();
+        let held = rows(&table);
+        assert_eq!(
+            table.reserve_open_lent(AppLinkKind::StreamDial, queue, lender),
+            None,
+            "no row left to dial in"
+        );
+        assert_eq!(
+            table.accepted(listener, "tcp/198.51.100.9:40005"),
+            Err(InboundRefusal::NoRoom),
+            "no row left to accept in"
+        );
+        assert_eq!(rows(&table), held, "a refusal takes no row");
+        assert_eq!(table.len(), 2, "the listener and the dial alone");
+        let _ = table.opened(dial, ProgramOpen::Up);
+        let effects = table.release(dial);
+        let _ = perform(&mut table, effects);
+        let _ = table.close_done(dial);
+        let (accepted, _) = table.accepted(listener, "tcp/198.51.100.9:40006").unwrap();
+        assert!(
+            on_lent_storage(&table, accepted),
+            "the freed row is taken again"
+        );
+        assert_eq!(rows(&table), held);
+    }
+
+    /// The rows one session lent are no other session's: a session that lent none takes a row
+    /// of the heap beside them, and one that lent its own is refused when its own are taken,
+    /// though another's lie free. Turned red by `reserve` or `reserve_lent` taking a free row of
+    /// another lender, whose withdraw would then take the storage from under a live link.
+    #[test]
+    fn a_lent_row_is_taken_by_its_lenders_links_alone() {
+        let mut table = AppLinkTable::new();
+        let queue = Quota::at_most(64);
+        let (_first_storage, first) = lent_storage(1, queue);
+        let (_second_storage, second) = lent_storage(0, queue);
+        let first = table.lend_rows(first);
+        let second = table.lend_rows(second);
+        assert_ne!(first, second, "each lend is its own lender");
+        let heap = table.reserve(AppLinkKind::StreamDial, queue);
+        assert_eq!(rows(&table), 2, "the heap's link takes a row of its own");
+        assert!(!on_lent_storage(&table, heap));
+        assert_eq!(
+            table.reserve_lent(AppLinkKind::StreamDial, queue, second),
+            None,
+            "the other lender's free row is not this one's"
+        );
+        assert!(table
+            .reserve_lent(AppLinkKind::StreamDial, queue, first)
+            .is_some_and(|link| on_lent_storage(&table, link)));
+    }
+
+    /// A lender's withdraw takes its free rows out of the table, and a link still in one of its
+    /// rows keeps the row with no storage, refusing what the program hands in after; the other
+    /// rows stay as they were. Turned red by a withdraw that leaves a free row over storage that
+    /// went back, or a held link that still writes it.
+    #[test]
+    fn a_withdraw_gives_back_every_row_of_its_lender() {
+        let mut table = AppLinkTable::new();
+        let queue = Quota::at_most(64);
+        let (_storage, queues) = lent_storage(2, queue);
+        let lender = table.lend_rows(queues);
+        let heap = table.reserve(AppLinkKind::StreamDial, queue);
+        let held = table
+            .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
+            .unwrap();
+        let _ = table.opened(held, ProgramOpen::Up);
+        let _ = table.opened(heap, ProgramOpen::Up);
+        let _ = table.received(held, b"abc", None).unwrap();
+        assert_eq!(rows(&table), 3, "CONTROL: two lent rows and the heap's");
+        table.withdraw(lender);
+        assert_eq!(rows(&table), 2, "the free lent row left the table");
+        assert!(
+            !on_lent_storage(&table, held),
+            "the held link lets go of it"
+        );
+        assert_eq!(table.queued_bytes(held), 0, "what it held went with it");
+        assert_eq!(
+            table.received(held, b"d", None),
+            Err(InboundRefusal::TooLarge),
+            "no storage holds what is handed in after"
+        );
+        assert!(
+            table.received(heap, b"d", None).is_ok(),
+            "the heap's link is as it was"
+        );
+    }
+
+    /// One row's storage holds what a link of any kind takes, its receive part before its
+    /// remainder, and a queue of no bound lends no row. Turned red by a row sized for one kind's
+    /// part alone, which a datagram's head or a remainder then writes past.
+    #[test]
+    fn a_lent_row_holds_what_a_link_of_any_kind_takes() {
+        let queue = Quota::at_most(64);
+        let (rx, remainder) = LentQueues::parts(queue);
+        assert_eq!(LentQueues::row_bytes(queue), rx + remainder);
+        for kind in [
+            AppLinkKind::StreamDial,
+            AppLinkKind::StreamListen,
+            AppLinkKind::Datagram,
+            AppLinkKind::Group,
+            AppLinkKind::DatagramListen,
+            AppLinkKind::StreamAccepted,
+            AppLinkKind::DatagramAccepted,
+        ] {
+            assert!(rx_capacity(kind, queue) <= rx, "{kind:?}");
+            assert!(remainder_capacity(kind, queue) <= remainder, "{kind:?}");
+        }
+        assert_eq!(LentQueues::row_bytes(Quota::UNBOUNDED), 0);
+        let (_storage, queues) = lent_storage(2, Quota::UNBOUNDED);
+        assert!(queues.row(0).is_none(), "no row of no bound");
+        let mut table = AppLinkTable::new();
+        let _ = table.lend_rows(queues);
+        assert_eq!(rows(&table), 0);
     }
 
     /// A table rests only once its session has taken every link its listener accepted and read

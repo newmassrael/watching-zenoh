@@ -22,6 +22,9 @@ use core::ptr::NonNull;
 struct Cells {
     base: NonNull<UnsafeCell<u8>>,
     len: usize,
+    /// Whether the allocation is the remainder's own, which its drop gives back; storage a
+    /// session lent the table (`LentQueues`) is the session's to give back.
+    own: bool,
 }
 
 // SAFETY: `Cells` owns its allocation as a `Box<[UnsafeCell<u8>]>` does. It is reached only
@@ -41,7 +44,24 @@ impl Cells {
         // `Box<[UnsafeCell<u8>]>` of `len` cells, which the drop gives back as one.
         let base = NonNull::new(Box::into_raw(bytes).cast::<UnsafeCell<u8>>())
             .unwrap_or(NonNull::dangling());
-        Self { base, len }
+        Self {
+            base,
+            len,
+            own: true,
+        }
+    }
+
+    /// The `len` bytes at `base`, lent.
+    ///
+    /// # Safety
+    /// As [`Remainder::over`].
+    const unsafe fn lent(base: NonNull<u8>, len: usize) -> Self {
+        Self {
+            // `UnsafeCell<u8>` has the layout of `u8`.
+            base: base.cast::<UnsafeCell<u8>>(),
+            len,
+            own: false,
+        }
     }
 
     /// The cell at `at`, inside the storage.
@@ -85,6 +105,9 @@ impl Cells {
 
 impl Drop for Cells {
     fn drop(&mut self) {
+        if !self.own {
+            return;
+        }
         // SAFETY: `base` and `len` are the parts of the `Box` `Self::new` let go of, and only
         // this drop gives them back.
         drop(unsafe {
@@ -111,10 +134,24 @@ pub(super) struct Remainder {
 }
 
 impl Remainder {
-    /// A remainder of `capacity` bytes of storage, empty.
+    /// A remainder of `capacity` bytes of storage of its own, empty.
     pub(super) fn with_capacity(capacity: usize) -> Self {
+        Self::of(Cells::new(capacity))
+    }
+
+    /// A remainder over the `len` bytes at `base`, empty.
+    ///
+    /// # Safety
+    /// The bytes are written, valid for reads and writes, and reached by nothing else until the
+    /// remainder is dropped, which leaves them where they lie (`super::LentQueues::over`).
+    pub(super) const unsafe fn over(base: NonNull<u8>, len: usize) -> Self {
+        // SAFETY: as this function states.
+        Self::of(unsafe { Cells::lent(base, len) })
+    }
+
+    const fn of(cells: Cells) -> Self {
         Self {
-            cells: Cells::new(capacity),
+            cells,
             head: 0,
             len: 0,
             lent: None,
