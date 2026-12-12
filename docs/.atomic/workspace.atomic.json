@@ -5265,6 +5265,70 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5536": {
+      "decision_summary": "Name in a record each capability a profile turns on, so a filing refuses a turn-on no record names, and correct revision 73 to name the doors its arms gained.",
+      "changes_bullets": [
+        "docs(abi): Fold the pre-push gate for profiles; the lane key holds it.",
+        "docs(abi): Correct revision 73 to name the doors its arms gained.",
+        "fix(abi): Name each capability a profile turns on in a record."
+      ],
+      "verification_bullets": [
+        "abi_register selftest 209/209 and check; capi_abi_baseline_gate selftest with profile arms and --check PASS rev 74 38 baselines (coordinator, 101 s); lane_digest explain: a profile change selects C0:zig; static gates; no Rust changed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5537": {
+      "decision_summary": "Compile the group-stack test helpers only where their readers are, and give the one-group tests a leg in the no-default form.",
+      "changes_bullets": [
+        "build(ci): Run the one-group refusal in the form without the defaults.",
+        "test(capi-coop): Build the group's turns only where a test steps them."
+      ],
+      "verification_bullets": [
+        "clippy wz-capi-coop no-default and default all-targets; tests one_group ran=2, one_thread ran=9; static gates 14; size-verdict nostd 0, api 0, pdef -16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5538": {
+      "decision_summary": "State the Windows DLL's owed growth once in the ceiling table, and give the package a view of the table to read.",
+      "changes_bullets": [
+        "refactor(pico-ceiling): State owed growth once, rows name it by id.",
+        "feat(pico-ceiling): Register owed growth and give the table a view."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -8/-16/0; pico_host_ceiling selftest with four mutations red; pico_windows_package selftest and check"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5539": {
+      "decision_summary": "Fill the router swap cells pc5 can hold: core scaling on one core, fan-out to one, router 8 B, multi-hop and heap peak, all won.",
+      "changes_bullets": [
+        "test(swap): Fill the router swap cells pc5 can hold."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -8/-16/0; ap-router-engines on pc5 (measure), engine_swap_perf_gate fill"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
