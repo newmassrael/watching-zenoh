@@ -7441,6 +7441,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             feature = "queryable"
         ))]
         self.engine.deliveries.watch_seat();
+        // The task's thread stands for its whole run: its hand-outs count no delivery in or out.
+        let _stands = self.engine.deliveries.stand();
         // Where the read steps each face itself, the task sits in the reader's seat for its whole
         // run, once a program's read in it stood up: a read of the program's beside it reads
         // nothing (`direct`). Where reads lead and follow each other, the task is one of them,
