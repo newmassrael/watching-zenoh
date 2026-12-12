@@ -8,7 +8,7 @@
 //! listens and dials `b`, a plain listener, and `b` goes. With nothing stated `a` dials the lost
 //! node again every second, as `zext/transport.h` promises a dialled session and as zenoh's peer
 //! does: a node that listens on `b`'s port meanwhile is reached by that redial. Under the
-//! `peer-no-redial` policy `a` dials the lost node no more, as zenoh-pico's lease task only drops
+//! `no-redial` policy `a` dials the lost node no more, as zenoh-pico's lease task only drops
 //! a peer it lost (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
 //! `_zp_unicast_report_disconnected_peers(ztu, &dropped_peers);`): such a node is reached by
 //! nothing. `b` then comes back, a node of a new zid on the same port, and dials `a`; where `a`
@@ -266,13 +266,13 @@ mod restart {
         restart_rounds(&[(c"link-admission", c"on")], true);
     }
 
-    /// `a`, under `peer-no-redial`, listens and dials `b`; `b` goes, a listener on its port is
+    /// `a`, under `no-redial`, listens and dials `b`; `b` goes, a listener on its port is
     /// reached by no redial of `a`'s, and a node of a new zid takes the port and dials `a`. The
     /// pair keeps the one transport that dial opened on each side, and the link carries what each
     /// puts.
     #[test]
     fn a_restarted_peer_that_dials_back_opens_the_one_transport_its_old_dialler_dials_no_more() {
-        restart_rounds(&[(c"peer-no-redial", c"on")], false);
+        restart_rounds(&[(c"no-redial", c"on")], false);
     }
 
     /// Eight rounds of the restart, `a` opened under the policies `stated` names, each `(policy,
@@ -339,7 +339,7 @@ mod restart {
                     std::thread::sleep(Duration::from_millis(1500));
                     assert!(
                         transports(&b_quiet).is_empty() && transports(&a).is_empty(),
-                        "round {round}: a peer under peer-no-redial dialled the node it lost again"
+                        "round {round}: a peer under no-redial dialled the node it lost again"
                     );
                 } else {
                     eventually("a's redial to reach the node on the lost port", || {

@@ -3,7 +3,7 @@
 //! Sessions of the simulated world (`crate::sim_world`) whose stream the program's stack loses,
 //! by a send that fails, a reset or a close: the session that dialled the stream dials it again on
 //! its reconnect schedule whatever its mode, as `zext/transport.h` promises a dialled session, and
-//! a listener takes that dial as it took the first; under `peer-no-redial` a peer dials it no
+//! a listener takes that dial as it took the first; under `no-redial` a session dials it no
 //! more, and a session the application drives is not due again at once for want of a link.
 
 use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
@@ -66,6 +66,12 @@ fn next_due_ms(node: &Node) -> u32 {
     let stepped = unsafe { zext_session_step(z_session_loan(node.place()), 0, &mut report) };
     assert_eq!(stepped, Z_OK);
     report.next_due_ms
+}
+
+/// What a step of `node`'s session on the test's thread answers, with no report.
+fn step_answer(node: &Node) -> ZResult {
+    // SAFETY: a session of the world's, on the test's thread, which steps it.
+    unsafe { zext_session_step(z_session_loan(node.place()), 0, core::ptr::null_mut()) }
 }
 
 /// A peer that dialled the listening session, driven by the library or by the application, loses
@@ -154,66 +160,81 @@ fn a_listener_whose_accepted_stream_is_lost_takes_the_dial_again() {
     }
 }
 
-/// A peer under `peer-no-redial` that dialled the listening session, driven by the library or by
-/// the application, loses its stream to each fault and dials it no more, past the period a
-/// redial would wait; and a step of it never reports it due again at once, which would have an
-/// application that drives it spin. The CONTROL is the one dial before the loss. Turned red by
-/// `pico_redial_ms` leaving the policy unread, and by a session with no link to dial reporting
-/// itself due at once.
+/// A session under `no-redial`, a peer or a client, that dialled the listening session, driven
+/// by the library or by the application, loses its stream to each fault and dials it no more,
+/// past the period a redial would wait. A peer goes on, and a step of it never reports it due
+/// again at once, which would have an application that drives it spin; a client, left with no
+/// link and none to dial, ends its session, which a step of it then answers. The CONTROL is the
+/// one dial before the loss. Turned red by `pico_redial_ms` leaving the policy unread, and by a
+/// peer with no link to dial reporting itself due at once.
 #[cfg(feature = "config-policy")]
 #[test]
-fn a_peer_under_peer_no_redial_dials_a_lost_stream_no_more_and_is_not_due_at_once() {
+fn a_session_under_no_redial_dials_a_lost_stream_no_more_and_is_not_due_at_once() {
     for fault in FAULTS {
         for driven in [true, false] {
-            let world = World::new();
-            let listening = world.listening();
-            world.peer_next_open();
-            world.configure_next_open(|config| {
-                // SAFETY: the config the open is about to consume, loaned, and C strings.
-                let stated = unsafe {
-                    crate::config_policy::zext_config_set_policy(
-                        config,
-                        c"peer-no-redial".as_ptr(),
-                        c"on".as_ptr(),
-                    )
-                };
-                assert_eq!(
-                    stated, Z_OK,
-                    "a test build's domain holds peer-no-redial on"
-                );
-            });
-            let dialling = if driven {
-                world.driven()
-            } else {
-                world.dialling()
-            };
-            world.turns_until("the peer's link to come up", || {
-                faces_up(&dialling) == 1 && faces_up(&listening) == 1
-            });
-            assert_eq!(world.dials(), 1, "CONTROL: {fault:?}, driven {driven}");
-            world.fault(&dialling, fault);
-            for _ in 0..3 {
-                let _ = put(&dialling);
-            }
-            world.turns_until("the peer to see its link go", || faces_up(&dialling) == 0);
-            // Past the period a redial waits, a second, twice over.
-            for _ in 0..4 {
-                world.advance_ms(600);
-                let _ = world.turn_until(|| world.dials() == 2);
-                if driven {
-                    let due = next_due_ms(&dialling);
-                    assert_ne!(
-                        due, 0,
-                        "{fault:?}: a session with nothing to dial is due at once"
-                    );
+            for peer in [true, false] {
+                let world = World::new();
+                let listening = world.listening();
+                if peer {
+                    world.peer_next_open();
                 }
+                world.configure_next_open(|config| {
+                    // SAFETY: the config the open is about to consume, loaned, and C strings.
+                    let stated = unsafe {
+                        crate::config_policy::zext_config_set_policy(
+                            config,
+                            c"no-redial".as_ptr(),
+                            c"on".as_ptr(),
+                        )
+                    };
+                    assert_eq!(stated, Z_OK, "a test build's domain holds no-redial on");
+                });
+                let dialling = if driven {
+                    world.driven()
+                } else {
+                    world.dialling()
+                };
+                world.turns_until("the link to come up", || {
+                    faces_up(&dialling) == 1 && faces_up(&listening) == 1
+                });
+                assert_eq!(
+                    world.dials(),
+                    1,
+                    "CONTROL: {fault:?}, driven {driven}, peer {peer}"
+                );
+                world.fault(&dialling, fault);
+                for _ in 0..3 {
+                    let _ = put(&dialling);
+                }
+                assert!(
+                    world.turn_until(|| faces_up(&dialling) == 0),
+                    "{fault:?}, driven {driven}, peer {peer}: the session saw its link go"
+                );
+                // Past the period a redial waits, a second, twice over.
+                for _ in 0..4 {
+                    world.advance_ms(600);
+                    let _ = world.turn_until(|| world.dials() == 2);
+                    if driven && !peer {
+                        assert_eq!(
+                            step_answer(&dialling),
+                            crate::result::Z_ERR_SESSION_CLOSED,
+                            "{fault:?}: a client with no link and none to dial ends its session"
+                        );
+                    } else if driven {
+                        let due = next_due_ms(&dialling);
+                        assert_ne!(
+                            due, 0,
+                            "{fault:?}, peer {peer}: a session with nothing to dial is due at once"
+                        );
+                    }
+                }
+                assert_eq!(
+                    (world.dials(), faces_up(&dialling)),
+                    (1, 0),
+                    "{fault:?}, driven {driven}, peer {peer}: a session under no-redial dialled again"
+                );
+                world.end([dialling, listening]);
             }
-            assert_eq!(
-                (world.dials(), faces_up(&dialling)),
-                (1, 0),
-                "{fault:?}, driven {driven}: a peer under peer-no-redial dialled again"
-            );
-            world.end([dialling, listening]);
         }
     }
 }

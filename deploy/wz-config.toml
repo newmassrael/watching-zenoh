@@ -9105,25 +9105,25 @@ session starts again after the loss, over sockets its arena holds.
 zenoh-pico = "on"
 
 [[policy]]
-id = "peer-no-redial"
+id = "no-redial"
 kind = "bool"
-kconfig = "WZ_POLICY_PEER_NO_REDIAL"
+kconfig = "WZ_POLICY_NO_REDIAL"
 default = "off"
-upstream = "A peer or a router whose session to an endpoint its config connects to is lost dials that endpoint again on the `connect/retry` schedule, as a client does (`zenoh/src/net/runtime/orchestrator.rs` @ `.peers_connector_retry(peers, runtime.whatami() == WhatAmI::Client)`). zenoh-pico's lease task drops a lost peer, and its reopen task is spawned for a client's transport (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `f._fut_fn = _z_client_reopen_task_fn;`)."
+upstream = "A session whose link to an endpoint its config connects to is lost dials that endpoint again on the `connect/retry` schedule, a peer and a router as a client does (`zenoh/src/net/runtime/orchestrator.rs` @ `.peers_connector_retry(peers, runtime.whatami() == WhatAmI::Client)`). zenoh-pico's lease task drops a lost peer, and its reopen task is spawned for a client's transport (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `f._fut_fn = _z_client_reopen_task_fn;`)."
 scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
 since = 2
 help = '''
-What a peer or a router does once its link to an endpoint its config connects
-to is lost. Off, as zenoh's peer and router and as every client, it dials the
-endpoint again on its reconnect schedule until a dial answers, so a program's
-transport is asked to open the stream again. On, as zenoh-pico's peer, it
-dials the lost endpoint no more and goes on with its other links and its
-listener, and a node that comes back reaches it only by dialling it. A client
-dials again either way. The cooperative engine reads it; the tokio engine
-dials again as zenoh does.
+What a session does once its link to an endpoint its config connects to is
+lost, whatever its mode. Off, as zenoh's sessions and zenoh-pico's client, it
+dials the endpoint again on its reconnect schedule until a dial answers, so a
+program's transport is asked to open the stream again. On, as zenoh-pico's
+peer, it dials the lost endpoint no more and goes on with its other links and
+its listener, and a node that comes back reaches it only by dialling it; a
+config states it for a peer that is to behave as zenoh-pico's. The
+cooperative engine reads it; the tokio engine dials again as zenoh does.
 '''
 
 [[policy]]
@@ -9802,7 +9802,7 @@ interest-future = "off"
 interest-answer = "off"
 listen-in-background = "off"
 lookup-after-loss = "off"
-peer-no-redial = "off"
+no-redial = "off"
 accept-pending-close = "off"
 concurrent-reads = "off"
 query-replies-with-final = "off"
@@ -9896,7 +9896,7 @@ interest-future = "off"
 interest-answer = "off"
 listen-in-background = "off"
 lookup-after-loss = "off"
-peer-no-redial = "off"
+no-redial = "off"
 accept-pending-close = "off"
 concurrent-reads = "off"
 query-replies-with-final = "off"
@@ -9987,7 +9987,7 @@ interest-future = "on"
 interest-answer = "on"
 listen-in-background = "on"
 lookup-after-loss = "on"
-peer-no-redial = "off"
+no-redial = "off"
 accept-pending-close = "on"
 concurrent-reads = "on"
 query-replies-with-final = "on"

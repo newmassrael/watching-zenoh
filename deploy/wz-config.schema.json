@@ -708,8 +708,8 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "timing"
             },
-            "peer-no-redial": {
-              "description": "What a peer or a router does once its link to an endpoint its config connects to is lost.",
+            "no-redial": {
+              "description": "What a session does once its link to an endpoint its config connects to is lost, whatever its mode.",
               "enum": [
                 "off",
                 "on"

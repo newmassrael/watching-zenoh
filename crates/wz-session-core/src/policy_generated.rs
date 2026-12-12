@@ -1923,14 +1923,14 @@ pub struct SessionPolicy {
     /// `pub(super) fn closed_session(session: &RuntimeSession) {`), so a client that states
     /// none stays without a node.
     lookup_after_loss: LookupAfterLossBound,
-    /// `peer-no-redial`. Upstream: A peer or a router whose session to an endpoint its
-    /// config connects to is lost dials that endpoint again on the `connect/retry`
-    /// schedule, as a client does (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `no-redial`. Upstream: A session whose link to an endpoint its config connects to is
+    /// lost dials that endpoint again on the `connect/retry` schedule, a peer and a router
+    /// as a client does (`zenoh/src/net/runtime/orchestrator.rs` @
     /// `.peers_connector_retry(peers, runtime.whatami() == WhatAmI::Client)`). zenoh-pico's
     /// lease task drops a lost peer, and its reopen task is spawned for a client's
     /// transport (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
     /// `f._fut_fn = _z_client_reopen_task_fn;`).
-    peer_no_redial: PeerNoRedialBound,
+    no_redial: NoRedialBound,
     /// `listen-in-background`. Upstream: zenoh-pico's open retries a listen locator in the
     /// call and fails when it is left with nothing to open
     /// (`vendor/zenoh-pico/src/net/session.c` @
@@ -2102,7 +2102,7 @@ impl SessionPolicy {
             interest_future: Bound::build_default(),
             interest_answer: Bound::build_default(),
             lookup_after_loss: Bound::build_default(),
-            peer_no_redial: Bound::build_default(),
+            no_redial: Bound::build_default(),
             listen_in_background: Bound::build_default(),
             accept_pending_close: Bound::build_default(),
             concurrent_reads: Bound::build_default(),
@@ -2950,17 +2950,14 @@ impl SessionPolicy {
         Ok(())
     }
 
-    /// `peer-no-redial` as this snapshot holds it: `true` for `on`.
-    pub const fn peer_no_redial(&self) -> bool {
-        self.peer_no_redial.get().is_on()
+    /// `no-redial` as this snapshot holds it: `true` for `on`.
+    pub const fn no_redial(&self) -> bool {
+        self.no_redial.get().is_on()
     }
 
-    /// Selects `peer-no-redial`, when the build's domain holds `value`.
-    pub fn select_peer_no_redial(
-        &mut self,
-        value: PeerNoRedial,
-    ) -> Result<(), OutsideDomain<PeerNoRedial>> {
-        self.peer_no_redial = Bound::select(value)?;
+    /// Selects `no-redial`, when the build's domain holds `value`.
+    pub fn select_no_redial(&mut self, value: NoRedial) -> Result<(), OutsideDomain<NoRedial>> {
+        self.no_redial = Bound::select(value)?;
         Ok(())
     }
 
@@ -8751,16 +8748,16 @@ impl PolicyField for LookupAfterLoss {
     }
 }
 
-/// `peer-no-redial` as a value; [`SessionPolicy`] reads it as a `bool`.
+/// `no-redial` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PeerNoRedial {
+pub enum NoRedial {
     /// `off`, upstream's behaviour.
     Off,
     /// `on`.
     On,
 }
 
-impl PeerNoRedial {
+impl NoRedial {
     /// The value as the declaration, the Kconfig and the environment spell it.
     pub const fn id(self) -> &'static str {
         match self {
@@ -8783,42 +8780,42 @@ impl PeerNoRedial {
     }
 
     const fn stated() -> Option<bool> {
-        let stated = option_env!("WZ_POLICY_PEER_NO_REDIAL");
+        let stated = option_env!("WZ_POLICY_NO_REDIAL");
         policy_bool(stated)
     }
 }
 
-impl From<bool> for PeerNoRedial {
+impl From<bool> for NoRedial {
     fn from(on: bool) -> Self {
         Self::from_bool(on)
     }
 }
 
-impl From<PeerNoRedial> for bool {
-    fn from(value: PeerNoRedial) -> Self {
+impl From<NoRedial> for bool {
+    fn from(value: NoRedial) -> Self {
         value.is_on()
     }
 }
 
-impl Default for PeerNoRedial {
+impl Default for NoRedial {
     /// The build default; a machine reads the value of the snapshot it is handed instead.
     fn default() -> Self {
         Self::DEFAULT
     }
 }
 
-/// How `peer-no-redial` is held: in no byte when its domain is one value.
-type PeerNoRedialBound = Bound<PeerNoRedial, { PeerNoRedial::HELD }>;
+/// How `no-redial` is held: in no byte when its domain is one value.
+type NoRedialBound = Bound<NoRedial, { NoRedial::HELD }>;
 
-impl PolicyValue for PeerNoRedial {
-    const POLICY: &'static str = "peer-no-redial";
+impl PolicyValue for NoRedial {
+    const POLICY: &'static str = "no-redial";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
-    const NAMES: &'static str = "peer-no-redial\0off\0on";
+    const NAMES: &'static str = "no-redial\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
-            option_env!("WZ_POLICY_PEER_NO_REDIAL_ALLOWS_OFF"),
-            option_env!("WZ_POLICY_PEER_NO_REDIAL_ALLOWS_ON"),
+            option_env!("WZ_POLICY_NO_REDIAL_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_NO_REDIAL_ALLOWS_ON"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
@@ -8839,22 +8836,22 @@ impl PolicyValue for PeerNoRedial {
 }
 
 const _: () = assert!(
-    PeerNoRedial::stated().is_some(),
+    NoRedial::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
 );
 
 const _: () = assert!(
-    default_is_allowed::<PeerNoRedial>(PeerNoRedial::DEFAULT as usize),
-    "the default of peer-no-redial is outside its WZ_POLICY_*_ALLOWS_*"
+    default_is_allowed::<NoRedial>(NoRedial::DEFAULT as usize),
+    "the default of no-redial is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
-impl PolicyField for PeerNoRedial {
+impl PolicyField for NoRedial {
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
-        policy.select_peer_no_redial(value)
+        policy.select_no_redial(value)
     }
 
     fn held_in(policy: &SessionPolicy) -> Self {
-        policy.peer_no_redial.get()
+        policy.no_redial.get()
     }
 }
 
@@ -11486,7 +11483,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     #[cfg(feature = "carries-interest-answer")]
     PolicyEntry::of::<InterestAnswer>(),
     PolicyEntry::of::<LookupAfterLoss>(),
-    PolicyEntry::of::<PeerNoRedial>(),
+    PolicyEntry::of::<NoRedial>(),
     #[cfg(feature = "carries-listen-in-background")]
     PolicyEntry::of::<ListenInBackground>(),
     #[cfg(feature = "carries-accept-pending-close")]
@@ -11604,7 +11601,7 @@ const PROFILE_STANDARD: Profile = Profile {
         #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "off"),
         Statement::new("lookup-after-loss", "off"),
-        Statement::new("peer-no-redial", "off"),
+        Statement::new("no-redial", "off"),
         #[cfg(feature = "carries-listen-in-background")]
         Statement::new("listen-in-background", "off"),
         #[cfg(feature = "carries-accept-pending-close")]
@@ -11728,7 +11725,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "off"),
         Statement::new("lookup-after-loss", "off"),
-        Statement::new("peer-no-redial", "off"),
+        Statement::new("no-redial", "off"),
         #[cfg(feature = "carries-listen-in-background")]
         Statement::new("listen-in-background", "off"),
         #[cfg(feature = "carries-accept-pending-close")]
@@ -11848,7 +11845,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "on"),
         Statement::new("lookup-after-loss", "on"),
-        Statement::new("peer-no-redial", "off"),
+        Statement::new("no-redial", "off"),
         #[cfg(feature = "carries-listen-in-background")]
         Statement::new("listen-in-background", "on"),
         #[cfg(feature = "carries-accept-pending-close")]
