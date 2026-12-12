@@ -4541,7 +4541,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             link,
             actions.handshake_completed(),
             actions.close_reason_word(),
-            actions.peer_closed(),
         )
         .after_step(took);
         // Input kept for a chain buffer is not read at once, and the face is stepped each pass
@@ -6356,7 +6355,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return Refusal::GroupLinkDidNotOpen;
         }
-        let why = state.engine.transport.end_handshake(&state.faces, at);
+        // Whether the peer closed the handshake is read off the session's one record of why its
+        // link ended, which the session keeps and the face's view of the link does not.
+        let peer_closed =
+            records_of(self.slot).is_some_and(|records| records.actions.peer_closed());
+        let why = state
+            .engine
+            .transport
+            .end_handshake(&state.faces, at, peer_closed);
         state
             .engine
             .transport

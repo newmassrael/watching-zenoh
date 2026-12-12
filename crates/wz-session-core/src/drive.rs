@@ -140,18 +140,6 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // takes, `None` outside the establishment. Every check below that belongs to one step keys
     // on it, and a handshake message reaches those checks only as that awaited message or
     // outside the establishment (`handshake_stray::judge`).
-    // The peer's Close is kept as why the link ended before any step below hands the machine the
-    // event; a Close this side refused is no peer's end.
-    #[cfg(feature = "codec-close")]
-    if matches!(
-        (event, facts),
-        (
-            crate::session_fsm_unicast::SessionFsmUnicastEvent::PeerClose,
-            crate::inbound::ControlFacts::Close { .. },
-        )
-    ) {
-        actions.note_peer_close();
-    }
     #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
     let state = engine.get_current_state();
     #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
@@ -3641,8 +3629,16 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
 ) {
+    // The peer's Close is marked apart from a link its peer let go of, which ends as the peer's
+    // too: the session's one record of the end, read where a handshake's end is judged.
     if let Some(cause) = end_cause_of(event) {
-        engine.policy().actions().note_end_cause(cause);
+        engine.policy().actions().note_end(
+            cause,
+            matches!(
+                event,
+                crate::session_fsm_unicast::SessionFsmUnicastEvent::PeerClose
+            ),
+        );
     }
     engine.process_event(event);
     engine.policy().actions().carry_link_intents();

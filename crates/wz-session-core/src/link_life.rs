@@ -1947,7 +1947,7 @@ mod state_look_tests {
             row: usize,
         ) -> Refusal {
             self.note(state, "end_handshake", at, row);
-            Refusal::HandshakeEnded
+            Refusal::HandshakeEnded(crate::transport_refusal::HandshakeLoss::LinkLost)
         }
 
         fn bring_up(&mut self, state: &mut SessionState<Parts>, at: usize, _now_us: u64) {
@@ -2217,7 +2217,7 @@ mod state_look_tests {
             row: usize,
         ) -> Refusal {
             self.asked.push(Asked::EndHandshake(row));
-            Refusal::HandshakeEnded
+            Refusal::HandshakeEnded(crate::transport_refusal::HandshakeLoss::LinkLost)
         }
 
         fn bring_up(&mut self, _state: &mut SessionState<Parts>, _at: usize, now_us: u64) {

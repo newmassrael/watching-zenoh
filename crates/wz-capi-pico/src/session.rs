@@ -5480,6 +5480,22 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
     }
 }
 
+/// What pico's open answers for a handshake that ended with no Close of this end's, by how
+/// (`HandshakeLoss`, whose number is its row). The link lost before the far end answered is
+/// pico's read of the answer that finds the link gone
+/// (`vendor/zenoh-pico/src/transport/common/rx.c:59` @ `return _Z_ERR_TRANSPORT_RX_FAILED;`).
+/// The far end's Close where its answer should come is the Close pico's open reads where it waits
+/// (`vendor/zenoh-pico/src/transport/unicast/transport.c:117` @
+/// `_Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);`). A far end that held the link and did not answer
+/// by the open's deadline is pico's read that runs out of its time
+/// (`vendor/zenoh-pico/src/transport/common/rx.c:96` @
+/// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`).
+const HANDSHAKE_CODES: [ZResult; 3] = [
+    crate::result::Z_ERR_TRANSPORT_RX_FAILED,
+    crate::result::Z_ERR_MESSAGE_UNEXPECTED,
+    crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
+];
+
 /// What `z_open` answers for an endpoint the open came to no link on, by why: one table of the
 /// refusals pico's open answers apart, every other a failed transport, whichever endpoint it was
 /// (one to dial, to listen on, or a group to join), as pico's code names the error, not the
@@ -5504,19 +5520,13 @@ fn endpoint_code(why: wz_capi_coop::Refusal) -> ZResult {
         Refusal::Link(LinkOpenError::GroupPortShared) => {
             crate::result::ZEXT_ERR_GROUP_DESTINATION_UNKNOWN
         }
-        // The far end closed the link in its handshake: pico's open reads the Close where it
-        // waits for the answer (`vendor/zenoh-pico/src/transport/unicast/transport.c:117` @
-        // `_Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);`).
-        Refusal::HandshakeClosedByPeer => crate::result::Z_ERR_MESSAGE_UNEXPECTED,
-        // The link was lost before the far end answered: pico's read of the answer finds the link
-        // gone (`vendor/zenoh-pico/src/transport/common/rx.c:59` @
-        // `return _Z_ERR_TRANSPORT_RX_FAILED;`).
-        Refusal::HandshakeEnded => crate::result::Z_ERR_TRANSPORT_RX_FAILED,
-        // The far end held the link and did not answer by the open's deadline: pico's read of the
-        // answer runs out of its time (`vendor/zenoh-pico/src/transport/common/rx.c:96` @
-        // `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`). A dial nothing answered in time stays
-        // a failed open, as pico's open answers a link it could not open.
-        Refusal::HandshakeUnanswered => crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
+        // A handshake this end did not close, by how it ended (`HANDSHAKE_CODES`). A dial nothing
+        // answered in time stays a failed open, as pico's open answers a link it could not open.
+        // Every loss has its row; the failed open stands for a row none has.
+        Refusal::HandshakeEnded(how) => HANDSHAKE_CODES
+            .get(how as usize)
+            .copied()
+            .unwrap_or(crate::result::Z_ERR_TRANSPORT_OPEN_FAILED),
         // A lookup that found no node in its window, as pico's open that scouted nobody
         // (`vendor/zenoh-pico/src/net/session.c` @ `ret = _Z_ERR_SCOUT_NO_RESULTS;`).
         #[cfg(any(feature = "scout", feature = "scout-mcu"))]
@@ -5644,6 +5654,7 @@ mod coop_open_refusal_tests {
     #[test]
     fn a_handshakes_end_answers_as_picos_open_answers_it() {
         use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
+        use wz_session_core::transport_refusal::HandshakeLoss;
         let first = |why| {
             coop_open_refusal(&OpenError::Unreachable(EndpointRefusal {
                 endpoint: EndpointAt::Dial(0),
@@ -5651,15 +5662,15 @@ mod coop_open_refusal_tests {
             }))
         };
         assert_eq!(
-            first(Refusal::HandshakeClosedByPeer),
+            first(Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer)),
             crate::result::Z_ERR_MESSAGE_UNEXPECTED
         );
         assert_eq!(
-            first(Refusal::HandshakeEnded),
+            first(Refusal::HandshakeEnded(HandshakeLoss::LinkLost)),
             crate::result::Z_ERR_TRANSPORT_RX_FAILED
         );
         assert_eq!(
-            first(Refusal::HandshakeUnanswered),
+            first(Refusal::HandshakeEnded(HandshakeLoss::Unanswered)),
             crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED
         );
         assert_eq!(

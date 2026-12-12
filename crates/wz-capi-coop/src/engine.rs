@@ -7961,10 +7961,6 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
         self.actions.end_cause()
     }
 
-    fn peer_closed(&self) -> bool {
-        self.actions.peer_closed()
-    }
-
     fn closed_whole(&self) -> bool {
         self.actions.closed_whole()
     }

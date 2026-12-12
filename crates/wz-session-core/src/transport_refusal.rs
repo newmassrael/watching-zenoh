@@ -95,12 +95,8 @@ pub enum Refusal {
     Link(LinkOpenError),
     /// The handshake ended with a close reason.
     HandshakeClosed(CloseReason),
-    /// The handshake ended with no close reason: its link was lost before the far end answered.
-    HandshakeEnded,
-    /// The far end closed the link in its handshake with its Close: a node that refuses the link.
-    HandshakeClosedByPeer,
-    /// The handshake under way was given up at its deadline, the far end not having answered.
-    HandshakeUnanswered,
+    /// The handshake ended with no close reason of this end's, in the way `.0` names.
+    HandshakeEnded(HandshakeLoss),
     /// Nothing answered by the deadline.
     NoAnswerInTime,
     /// The endpoints to dial were to be those of the node a lookup finds, and no node answered
@@ -136,6 +132,19 @@ pub enum Refusal {
     // Named and not counted: the cap is the config's, which the refusal is read beside, and the
     // rows the build's, so the refusal stays a value of a few bytes in every build that moves one.
     GroupCapBeyondTable,
+}
+
+/// How a handshake ended that this end did not close ([`Refusal::HandshakeEnded`]). Its number is
+/// its row in a table a program's answers are read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum HandshakeLoss {
+    /// Its link was lost before the far end answered.
+    LinkLost = 0,
+    /// The far end closed the link with its Close: a node that refuses the link.
+    ClosedByPeer = 1,
+    /// It was given up at its deadline, the far end having held the link and not answered.
+    Unanswered = 2,
 }
 
 impl Refusal {
@@ -227,9 +236,13 @@ impl core::fmt::Display for Refusal {
             Refusal::Locator(why) => write!(f, "{why:?}"),
             Refusal::Link(why) => write!(f, "{why:?}"),
             Refusal::HandshakeClosed(reason) => write!(f, "the handshake ended: {reason:?}"),
-            Refusal::HandshakeEnded => f.write_str("the handshake ended"),
-            Refusal::HandshakeClosedByPeer => f.write_str("the peer closed the handshake"),
-            Refusal::HandshakeUnanswered => f.write_str("the handshake had no answer in time"),
+            Refusal::HandshakeEnded(HandshakeLoss::LinkLost) => f.write_str("the handshake ended"),
+            Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer) => {
+                f.write_str("the peer closed the handshake")
+            }
+            Refusal::HandshakeEnded(HandshakeLoss::Unanswered) => {
+                f.write_str("the handshake had no answer in time")
+            }
             Refusal::NoAnswerInTime => f.write_str("no answer in time"),
             Refusal::NoNodeFound => f.write_str("no node answered the scouting in time"),
             Refusal::LinkLost => f.write_str("the link was lost"),
@@ -453,12 +466,28 @@ mod tests {
             "endpoint 0 to dial: no node answered the scouting in time"
         );
         assert_eq!(
-            EndpointRefusal::new(EndpointAt::Dial(0), Refusal::HandshakeUnanswered).to_string(),
+            EndpointRefusal::new(
+                EndpointAt::Dial(0),
+                Refusal::HandshakeEnded(HandshakeLoss::Unanswered)
+            )
+            .to_string(),
             "endpoint 0 to dial: the handshake had no answer in time"
         );
         assert_eq!(
-            EndpointRefusal::new(EndpointAt::Dial(0), Refusal::HandshakeClosedByPeer).to_string(),
+            EndpointRefusal::new(
+                EndpointAt::Dial(0),
+                Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer)
+            )
+            .to_string(),
             "endpoint 0 to dial: the peer closed the handshake"
+        );
+        assert_eq!(
+            EndpointRefusal::new(
+                EndpointAt::Dial(0),
+                Refusal::HandshakeEnded(HandshakeLoss::LinkLost)
+            )
+            .to_string(),
+            "endpoint 0 to dial: the handshake ended"
         );
     }
 
@@ -474,9 +503,9 @@ mod tests {
             Refusal::Link(LinkOpenError::Exhausted),
             Refusal::Link(LinkOpenError::Refused),
             Refusal::Link(LinkOpenError::Unsupported),
-            Refusal::HandshakeEnded,
-            Refusal::HandshakeClosedByPeer,
-            Refusal::HandshakeUnanswered,
+            Refusal::HandshakeEnded(HandshakeLoss::LinkLost),
+            Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer),
+            Refusal::HandshakeEnded(HandshakeLoss::Unanswered),
             Refusal::NoAnswerInTime,
             Refusal::LinkLost,
         ] {

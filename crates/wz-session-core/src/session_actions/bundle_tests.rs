@@ -8867,8 +8867,8 @@ mod unicast_transport {
 
     /// A peer's Close, whatever its reason byte, ends the link marked as a Close: the cause reads
     /// as the peer's ending the link, the mark apart from it, and a cause told before the Close
-    /// keeps its place. Turned red by a Close that is not marked (`note_peer_close` in
-    /// `decide_admitted`), a cause that reads the mark into itself, or a Close told over an
+    /// keeps its place. Turned red by a Close that is not marked (the mark `step_session` writes
+    /// for `PeerClose`), a cause that reads the mark into itself, or a Close told over an
     /// earlier cause.
     #[cfg(all(feature = "alloc", feature = "codec-close", feature = "rx-in-place"))]
     #[test]
@@ -8896,8 +8896,18 @@ mod unicast_transport {
             );
         }
         let (actions, _link) = bundle();
+        let mut engine = engine(&actions);
         actions.note_end_cause(LinkCause::new(LinkCauseKind::Timeout, 0));
-        actions.note_peer_close();
+        let close = [wz_codecs::wire_const::T_MID_CLOSE, 0];
+        let mut reader = crate::drive::DatagramReader::new();
+        let _ = crate::drive::dispatch_datagram(
+            &close,
+            &*actions,
+            &mut engine,
+            &mut reader,
+            0,
+            &mut |_: IterationEvent<'_, '_>| {},
+        );
         assert!(!actions.peer_closed(), "the first cause is kept");
         assert_eq!(
             actions.end_cause(),
