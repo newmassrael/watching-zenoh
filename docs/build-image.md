@@ -35,7 +35,8 @@ Stage 1 holds build tools only (`scripts/image/packages.list` and `scripts/image
 - the bare-metal ARM toolchain and newlib (Layers G, C2m and Q build with them);
 - cmake, ninja, make, pkg-config, perl, python3 with venv and PyYAML, git, jq, curl, file, xz, zstd;
 - strace and bubblewrap (Layer C1st), libpcap's headers (Layers C1bs, C1bn), the -dev libraries the
-  RocksDB engine and the codegen driver build against;
+  RocksDB engine and the codegen driver build against, and the locale sources the pico C ABI's time
+  tests make a comma-radix locale from (Layer C1bnl);
 - shellcheck and actionlint at the versions `.github/workflows/nightly.yml` pins (Layer 0's job).
 
 It does not hold the oracles (zenohd, zenoh-c, the zenoh-pico CLI, the Zephyr SDK), the emulators
@@ -104,7 +105,7 @@ store's reconciler makes byte for byte (`vars.WZ_IMAGE_REPOSITORY`, for example
 `ghcr.io/<owner>/<name>`), or empty. A job whose `container:` is an empty string runs on its
 runner (the runner treats an empty container string as no container), so a job prepared for the
 image runs as before until the lock and the variable both name one, and the `image` job's notice
-says which. The jobs moved in stage 1: `capability-cost` (Layer C1cs). Its runner-only provisioning
+says which. The jobs moved in stage 1: `capability-cost` (Layers C1cs and C1tw). Its runner-only provisioning
 steps carry `if: needs.image.outputs.container == ''`, and in the image a step checks instead that the
 image holds the job's apt list and the pinned toolchain (`image_lock.py --in-image`).
 

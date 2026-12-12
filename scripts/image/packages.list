@@ -20,6 +20,7 @@ libpcap-dev
 libsnappy-dev
 libxml2-dev
 libzstd-dev
+locales
 make
 mold
 ninja-build

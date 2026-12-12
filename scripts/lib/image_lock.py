@@ -44,7 +44,8 @@ Two populations, compared both ways, the shape apt_package_census.py has for the
 
   * what the LANES name: every package of every `.github/apt-packages/*/*.list`, every package of
     runci_plan.py's LANE_PACKAGES, and the package that provides each program of its lane command
-    tables (PROGRAM_PACKAGE; the two lint binaries are DOWNLOADED at the pins PINS_YML states);
+    tables (PROGRAM_PACKAGE; the two lint binaries are DOWNLOADED at the pins PINS_YML states, and
+    rustup is RECIPE_INSTALLED at the Containerfile's own pin);
   * what the IMAGE carries: scripts/image/packages.list.
 
 A package the lanes name is in the image or is left out by name in NOT_IN_IMAGE, with the reason.
@@ -102,6 +103,13 @@ CI_PINS = ("ACTIONLINT_SHA256", "ACTIONLINT_VERSION", "SHELLCHECK_SHA256", "SHEL
 # Programs a lane asks for that the recipe downloads at a PINS_YML pin, by the prefix of the pin.
 DOWNLOADED = {"actionlint": "ACTIONLINT", "shellcheck": "SHELLCHECK"}
 
+# Programs a lane asks for that the Containerfile installs from a release at a pin of its own, by
+# the prefix of the pin: `ARG <prefix>_VERSION=<value>` and `ARG <prefix>_SHA256=<value>`. The
+# lanes that ask for rustup (Vcov, Vtsan, Vasan, Vmiri) install the nightly crates/wz-fuzz pins
+# through it, which the image refuses (RUSTUP_AUTO_INSTALL=0): they stay on the machine until the
+# image holds that nightly.
+RECIPE_INSTALLED = {"rustup": "RUSTUP"}
+
 # The package that provides each program a lane command table names (runci_plan.lane_commands).
 PROGRAM_PACKAGE = {
     "ar": "binutils",
@@ -111,7 +119,11 @@ PROGRAM_PACKAGE = {
     "bwrap": "bubblewrap",
     "c++": "g++",
     "cc": "gcc",
+    "clang": "clang",
+    "cmake": "cmake",
+    "curl": "curl",
     "ld": "binutils",
+    "python3": "python3",
     "qemu-system-arm": "qemu-system-arm",
     "strace": "strace",
     "valgrind": "valgrind",
@@ -380,16 +392,25 @@ def census(image: set[str], named: Named, pins: dict[str, str], containerfile: s
            not_in_image: dict[str, str] | None = None,
            image_only: dict[str, str] | None = None,
            program_package: dict[str, str] | None = None,
-           downloaded: dict[str, str] | None = None) -> list[str]:
+           downloaded: dict[str, str] | None = None,
+           recipe_installed: dict[str, str] | None = None) -> list[str]:
     """Every finding of the census, in both directions (see the docstring)."""
     not_in_image = NOT_IN_IMAGE if not_in_image is None else not_in_image
     downloaded = DOWNLOADED if downloaded is None else downloaded
+    recipe_installed = RECIPE_INSTALLED if recipe_installed is None else recipe_installed
     image_only = IMAGE_ONLY if image_only is None else image_only
     program_package = PROGRAM_PACKAGE if program_package is None else program_package
     findings: list[str] = []
     wanted = {p: set(w) for p, w in named.packages.items()}
     args = set(re.findall(r"^ARG ([A-Z0-9_]+)\s*$", containerfile, re.M))
+    pinned = set(re.findall(r"^ARG ([A-Z0-9_]+)=\S+\s*$", containerfile, re.M))
     for prog, lanes in sorted(named.programs.items()):
+        if prog in recipe_installed:
+            for key in (recipe_installed[prog] + "_VERSION", recipe_installed[prog] + "_SHA256"):
+                if key not in pinned:
+                    findings.append(f"the image installs `{prog}` at a pin of its own, and "
+                                    f"{CONTAINERFILE} declares no `ARG {key}=<value>`")
+            continue
         if prog in downloaded:
             for key in (downloaded[prog] + "_VERSION", downloaded[prog] + "_SHA256"):
                 if key not in pins:
@@ -424,6 +445,8 @@ def census(image: set[str], named: Named, pins: dict[str, str], containerfile: s
         findings.append(f"PROGRAM_PACKAGE maps `{prog}`, which no lane asks for any more")
     for prog in sorted(set(downloaded) - set(named.programs)):
         findings.append(f"DOWNLOADED names `{prog}`, which no lane asks for any more")
+    for prog in sorted(set(recipe_installed) - set(named.programs)):
+        findings.append(f"RECIPE_INSTALLED names `{prog}`, which no lane asks for any more")
     return findings
 
 
@@ -715,7 +738,8 @@ def selftest() -> int:
     named = Named({"cmake": {"ci.list"}, "qemu-system-arm": {"ci.list"}},
                   {"cc": {"G"}, "shellcheck": {"0"}})
     kw = {"not_in_image": {"qemu-system-arm": "r"}, "image_only": {"git": "r"},
-          "program_package": {"cc": "gcc"}, "downloaded": {"shellcheck": "SHELLCHECK"}}
+          "program_package": {"cc": "gcc"}, "downloaded": {"shellcheck": "SHELLCHECK"},
+          "recipe_installed": {}}
     full = {"cmake", "gcc", "git"}
     clean = census(full, named, pins, args, **kw)
     expect(clean == [], f"a clean census reads {clean}")
@@ -741,6 +765,17 @@ def selftest() -> int:
     stale = {**kw, "program_package": {"cc": "gcc", "ld": "binutils"}}
     expect(any("`ld`" in f for f in census(full, named, pins, args, **stale)),
            "a program row no lane asks for")
+    rustup = Named(named.packages, {**named.programs, "rustup": {"V"}})
+    own = {**kw, "recipe_installed": {"rustup": "RUSTUP"}}
+    pinned_args = args + "ARG RUSTUP_VERSION=1\nARG RUSTUP_SHA256=s\n"
+    expect(census(full, rustup, pins, pinned_args, **own) == [],
+           "a program the recipe installs at its own pin")
+    expect(any("ARG RUSTUP_SHA256=" in f for f in census(full, rustup, pins,
+                                                          args + "ARG RUSTUP_VERSION=1\n", **own)),
+           "a program the recipe installs with no pin of its own")
+    expect(any("RECIPE_INSTALLED names `rustup`" in f
+               for f in census(full, named, pins, pinned_args, **own)),
+           "a recipe-installed program no lane asks for")
 
     with tarfile.open(fileobj=io.BytesIO(_layout(INDEX_MEDIA_TYPE))) as t:
         digest = oci_index_digest(t)

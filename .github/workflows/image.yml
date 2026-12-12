@@ -13,7 +13,7 @@
 #                    the hosted registry the jobs in the image pull from (bx RFC 0033, 0034)
 #
 # It runs when a recipe input or the lock changes (the paths below; scripts/lib/image_lock.py
-# defines the recipe). A lint pin in ci.yml is a recipe input too, and Layer C0 fails the lock
+# defines the recipe). A lint pin in nightly.yml is a recipe input too, and Layer C0 fails the lock
 # line a moved pin outdates, so the change that moves a pin writes the new line, and that line
 # starts this workflow.
 
