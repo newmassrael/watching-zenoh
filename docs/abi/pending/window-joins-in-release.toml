@@ -1,0 +1,8 @@
+summary = '''
+The extension profiles and both libraries of the release carry window-joins: a put of the program's
+batch window is appended to the frame its peer's link holds open, with nothing asked of the link.
+What reaches the peer is the same with it and without, for less time each. The capability has no
+policy: there is no difference in what a session sends or answers for one to choose.
+'''
+change = "addition"
+turns_on = ["window-joins"]
