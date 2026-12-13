@@ -16,7 +16,7 @@
 use core::mem::size_of;
 use core::ptr;
 
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL};
+use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK};
 
 /// A struct a door reads from memory the program sized.
 ///
@@ -39,35 +39,69 @@ pub(crate) unsafe trait SizedIn: Sized {
 /// readable. No alignment is assumed.
 pub(crate) unsafe fn read_in<T: SizedIn>(at: *const T) -> Result<T, ZResult> {
     const { assert!(T::BASE >= size_of::<usize>() && T::BASE <= size_of::<T>()) };
+    // SAFETY: `at` is the caller's.
+    let code = unsafe { judge_size(at.cast::<u8>(), size_of::<T>(), T::BASE) };
+    if code != Z_OK {
+        return Err(code);
+    }
+    let mut value = core::mem::MaybeUninit::<T>::zeroed();
+    // SAFETY: a struct of the caller's judged at least `T::BASE` bytes long, read into
+    // `size_of::<T>()` writable bytes; all-zero bytes are a valid `T` and the bytes read over them
+    // are those of a `T` the program laid out, its first word the size it declared.
+    unsafe {
+        read_judged(
+            at.cast::<u8>(),
+            value.as_mut_ptr().cast::<u8>(),
+            size_of::<T>(),
+            T::BASE,
+        );
+        Ok(value.assume_init())
+    }
+}
+
+/// [`read_in`]'s rule for a struct of `own` bytes whose base is `base`: `Z_OK` or the code a
+/// door refuses the struct at `at` with. One body, which every struct a door reads is judged by.
+///
+/// # Safety
+/// `at` is as [`read_in`] requires, `own` no less than `base` and `base` no less than a `usize`.
+#[inline(never)]
+pub(crate) unsafe fn judge_size(at: *const u8, own: usize, base: usize) -> ZResult {
     if at.is_null() {
-        return Err(Z_ERR_NULL);
+        return Z_ERR_NULL;
     }
     // SAFETY: the caller's: `struct_size` is the first word, read alone since the struct may be
     // shorter than this build's.
     let declared = unsafe { at.cast::<usize>().read_unaligned() };
-    if declared < T::BASE {
-        return Err(Z_EINVAL);
+    if declared < base {
+        return Z_EINVAL;
     }
-    let own = size_of::<T>();
     if let Some(past) = declared.checked_sub(own).filter(|past| *past > 0) {
         // SAFETY: the caller promised `declared` readable bytes, and `own + past` is `declared`.
-        let tail = unsafe { core::slice::from_raw_parts(at.cast::<u8>().add(own), past) };
+        let tail = unsafe { core::slice::from_raw_parts(at.add(own), past) };
         if tail.iter().any(|byte| *byte != 0) {
-            return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
+            return ZEXT_ERR_UNSUPPORTED;
         }
     }
-    let mut value = core::mem::MaybeUninit::<T>::zeroed();
-    // SAFETY: `declared.min(own)` bytes are readable at `at` (the caller's) and writable in
-    // `value`; all-zero bytes are a valid `T` and the bytes copied over them are those of a `T`
-    // the program laid out, its first word the size it declared.
-    unsafe {
-        ptr::copy_nonoverlapping(
-            at.cast::<u8>(),
-            value.as_mut_ptr().cast::<u8>(),
-            declared.min(own),
-        );
-        Ok(value.assume_init())
-    }
+    Z_OK
+}
+
+/// Read into `into` the bytes of a struct of `own` bytes and base `base` that the program's struct
+/// at `at` holds, no further than its `struct_size`: one [`judge_size`] found neither null nor
+/// short, whose bytes of this build's struct are readable even where it refused one past them.
+///
+/// # Safety
+/// `at` is as [`read_in`] requires and was so judged, and `into` is `own` writable bytes.
+#[inline(always)]
+pub(crate) unsafe fn read_judged(at: *const u8, into: *mut u8, own: usize, base: usize) {
+    // A struct whose base is the whole of it has every byte of it, whatever it declares.
+    let held = if base == own {
+        own
+    } else {
+        // SAFETY: the caller's: `struct_size` is the first word.
+        unsafe { at.cast::<usize>().read_unaligned() }.min(own)
+    };
+    // SAFETY: `held` bytes are readable at `at` and writable at `into` (the caller's).
+    unsafe { ptr::copy_nonoverlapping(at, into, held) };
 }
 
 /// The checks every door that reads a sized struct is held to: `full`, this build's struct whole,
@@ -82,7 +116,6 @@ pub(crate) fn the_size_rule_holds<T: SizedIn>(
     taken: ZResult,
     mut door: impl FnMut(*const T) -> ZResult,
 ) {
-    use crate::result::ZEXT_ERR_UNSUPPORTED;
     let own = size_of::<T>();
     let mut bytes = vec![0u8; own];
     // SAFETY: `bytes` holds `own` bytes, a copy of `full`'s.
