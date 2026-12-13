@@ -329,7 +329,15 @@ impl Replay {
     /// Whether a change reaches the destination: not once it refused one, where a refusal excludes
     /// (`declaration-refusal-excludes`), until its link is gone; always where a refusal is the
     /// refusing destination's miss alone, as zenoh-pico's peer reads no peer's refusal.
-    #[cfg(any(not(wz_told_at_once), feature = "declaration-refusal-excludes"))]
+    #[cfg(any(
+        not(wz_told_at_once),
+        all(
+            test,
+            feature = "std",
+            feature = "declaration-refusal-excludes",
+            feature = "query"
+        )
+    ))]
     pub(super) fn admits_changes(&self) -> bool {
         #[cfg(feature = "declaration-refusal-excludes")]
         {

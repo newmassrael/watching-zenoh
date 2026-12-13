@@ -538,9 +538,9 @@ fn main() {
         println!("cargo:rustc-cfg=wz_walks_face_sets");
     }
     // A set of the session's faces a write names (`DroppedOn`): a send that may wait for room,
-    // a send under the send lock, whose faces the take that decides it reads, and every write
-    // where each face keeps its own place.
-    if send_waits || send_lock || face_places || in_place {
+    // one written face by face after the take that decides it, and every write where each face
+    // keeps its own place.
+    if send_waits || send_legs || face_places {
         println!("cargo:rustc-cfg=wz_face_sets");
     }
     // The set of a face looked up for a dispatch to lend (`registry::face_set`): what a Push, a

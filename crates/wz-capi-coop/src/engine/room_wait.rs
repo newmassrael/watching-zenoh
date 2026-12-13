@@ -99,6 +99,7 @@ pub(super) struct SendWait {
 #[cfg(all(any(wz_send_waits, wz_send_legs), not(wz_one_link)))]
 impl SendWait {
     /// The wait of a message that may be dropped when `droppable`.
+    #[cfg(any(wz_send_waits, feature = "push"))]
     pub(super) const fn of(droppable: bool) -> Self {
         #[cfg(not(feature = "push"))]
         let _ = droppable;
@@ -141,6 +142,7 @@ impl SendWait {
 
     /// Whether the wait turned into one to the end since its deadline was last read, so the pass
     /// that turned it is not its last, nor that deadline its own.
+    #[cfg(wz_send_waits)]
     fn turned_to_the_end(&self) -> bool {
         #[cfg(wz_promises)]
         {

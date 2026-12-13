@@ -63,7 +63,7 @@ use wz_capi_port::SessionDrive;
 #[cfg(any(
     feature = "push",
     feature = "listen",
-    feature = "queryable",
+    wz_owes_answers,
     wz_initial_final
 ))]
 use wz_capi_port::StepRefused;
@@ -3388,19 +3388,16 @@ impl Sim {
     /// Where the newest stream `host` dialled to `to` is bound on `host`: the peer the streams
     /// of the session it dialled to are read at, which [`Self::withhold_room`] names.
     #[cfg(all(
+        feature = "listen",
         any(
-            feature = "push",
+            all(feature = "push", any(wz_face_joins, not(wz_in_place))),
             all(
-                feature = "listen",
                 feature = "query",
                 feature = "queryable",
                 feature = "threads",
-                feature = "std",
-                wz_send_lock
+                any(feature = "push", all(feature = "std", wz_send_lock))
             )
-        ),
-        any(feature = "threads", wz_face_joins, not(wz_in_place)),
-        feature = "listen"
+        )
     ))]
     pub(super) fn dialled_from(&self, host: IpAddr, to: SocketAddr) -> Option<SocketAddr> {
         self.net.state().dialled_from(host, to)
@@ -3486,7 +3483,12 @@ impl Sim {
     /// takes no more past them and more again as its reader reads, as a host's socket buffers do.
     /// Two sessions that each stop reading the other fill each other's window and are left with no
     /// room either way.
-    #[cfg(all(feature = "queryable", feature = "listen", feature = "query"))]
+    #[cfg(all(
+        feature = "queryable",
+        feature = "listen",
+        feature = "query",
+        any(wz_owes_answers, feature = "push")
+    ))]
     pub(super) fn bound_streams(&self, bytes: usize) {
         self.net.state().window = Some(bytes);
     }
@@ -3690,7 +3692,12 @@ impl Sim {
 
     /// [`Self::turns_until`], the clock moved on by `step_ms` after each turn.
     #[cfg(any(
-        all(feature = "listen", feature = "query", feature = "queryable"),
+        all(
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            any(feature = "threads", wz_owes_answers)
+        ),
         feature = "push"
     ))]
     pub(super) fn turns_with_time(&self, step_ms: u64, what: &str, done: impl FnMut() -> bool) {
@@ -3758,7 +3765,7 @@ impl Sim {
     }
 
     /// What waits at the session's host, read by none of its steps yet (`Net::waiting_on`).
-    #[cfg(any(feature = "queryable", feature = "push"))]
+    #[cfg(any(wz_owes_answers, feature = "push"))]
     pub(super) fn waiting_for_the_session(&self) -> usize {
         self.net.waiting_on(SESSION_HOST)
     }
@@ -3838,7 +3845,7 @@ impl Sim {
     /// Step `engine` bounded at nothing and turn the world until its session has ended, the clock
     /// standing still. The step in which the session ends may be refused as closed: that refusal
     /// is the end the test waits for, and any other fails it.
-    #[cfg(any(feature = "queryable", feature = "push"))]
+    #[cfg(any(wz_owes_answers, feature = "push"))]
     pub(super) fn steps_until_closed<L: CoopLinks + 'static>(
         &self,
         engine: &Session<L, SetClock>,

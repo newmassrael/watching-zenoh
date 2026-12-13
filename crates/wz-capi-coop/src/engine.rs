@@ -175,10 +175,12 @@ use wz_session_core::close_reason::CloseReason;
 use wz_session_core::declare_form::{InterestAsk, InterestForm, RetractionKey};
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
 use wz_session_core::entropy::EntropySource;
+#[cfg(any(feature = "push", all(wz_send_legs, wz_send_lock, wz_in_place)))]
+use wz_session_core::face_send::mark_of_place;
 use wz_session_core::face_send::Holder;
 // What a droppable put meets of a held face's place, a put's alone.
 #[cfg(feature = "push")]
-use wz_session_core::face_send::{mark_of_place, Behind};
+use wz_session_core::face_send::Behind;
 #[cfg(all(
     feature = "push",
     wz_one_lock,
@@ -17138,7 +17140,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Some(_) => FacesSpent::NONE,
             };
             let mut held = self.live()?;
-            held.send = Some(send);
+            held.send = core::mem::ManuallyDrop::new(Some(send));
             let legs = Legs::now(self.every_face(), own);
             #[cfg(feature = "push")]
             let legs = legs.after_waits(spent);
@@ -17966,15 +17968,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if self.joined_window(windowed, || leg.joins_window(at, actions), wait) {
                     return LegSent::of(Ok(0), LegFate::Took);
                 }
-                let _sending = SendingOn::enter(
-                    &self.sending_on,
-                    Holder::Sending(wz_session_core::face_send::mark_of_place(at)),
-                );
+                let _sending =
+                    SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
                 #[cfg(all(test, feature = "std", feature = "push"))]
                 self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
                 leg.send_on(at, actions, wz_session_core::face_send::FaceSend::Send, 0)
             };
-            let Some(sent) = self.lend_after_take(at, to, step) else {
+            let sent = self
+                .direct
+                .get(at)
+                .and_then(|face| self.lend_after_take(face, at, to, step));
+            let Some(sent) = sent else {
                 leg.on_no_link(at);
                 continue;
             };

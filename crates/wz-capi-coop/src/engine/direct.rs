@@ -76,7 +76,7 @@ use wz_runtime_coop::faces::SitePlacing;
 #[cfg(any(
     wz_transmit_hold,
     feature = "group",
-    feature = "queryable",
+    wz_owes_answers,
     not(feature = "listen")
 ))]
 use wz_runtime_coop::faces::SiteSend;
@@ -1989,11 +1989,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let owes_answer = self.records.owed_answer.is_some();
         #[cfg(not(feature = "interest-answer"))]
         let owes_answer = false;
-        #[cfg(feature = "queryable")]
+        #[cfg(wz_owes_answers)]
         let at = self.records.face.at();
-        #[cfg(feature = "queryable")]
+        #[cfg(wz_owes_answers)]
         let no_room = || engine.reads_stop_for_room(at);
-        #[cfg(not(feature = "queryable"))]
+        #[cfg(not(wz_owes_answers))]
         let no_room = || false;
         let stops = || may_stop && (owes_answer || no_room());
         let read = engine.hand_repeats(
@@ -5342,7 +5342,11 @@ unsafe impl Sync for ReadHalf {}
 // with its place waited for, as is what a plan's decision left a face owed.
 #[cfg(all(
     any(wz_send_waits, wz_in_place),
-    any(feature = "router", wz_send_lock, wz_plans)
+    any(
+        feature = "router",
+        all(wz_send_lock, any(wz_send_legs, feature = "queryable")),
+        wz_plans
+    )
 ))]
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> DirectFace<L, C, Abi> {
     /// `f` on the actions of the face's link, the send place waited for, what the lend left owed
@@ -11537,7 +11541,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Have `face`'s pump stepped no later than `at_us`, an earlier due its entry holds kept:
     /// what a sender on another thread that made the pump due arms, beside the holder of the read
     /// slot, which arms the due a step leaves (`Self::arm_pump`).
-    #[cfg(not(wz_told_at_once))]
+    #[cfg(any(not(wz_told_at_once), wz_face_joins))]
     #[inline(always)]
     fn arm_pump_earlier(&self, face: &DirectFace<L, C, Abi>, at_us: u64) {
         #[cfg(any(feature = "listen", feature = "group"))]
