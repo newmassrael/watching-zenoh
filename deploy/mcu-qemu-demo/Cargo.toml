@@ -33,7 +33,7 @@
 # so cargo does not try to pull it into the `crates/` workspace's
 # default-member build. The `wz` path dep crosses the workspace
 # boundary explicitly; cargo resolves the wz crate's workspace
-# inheritance against `crates/Cargo.toml` independently.
+# inheritance against the root `Cargo.toml` independently.
 #
 # # Smoke shape
 #
@@ -71,7 +71,7 @@
 [workspace]
 # Empty workspace table — declares this crate as its own workspace
 # root so cargo does not search upward and try to pull this crate
-# into `crates/Cargo.toml`'s member list (where it would be
+# into the root `Cargo.toml`'s member list (where it would be
 # default-built on the host and fail because thumbv7m-none-eabi
 # is not the host triple).
 
@@ -130,7 +130,7 @@ wz-mcu-stack = { path = "../../crates/wz-mcu-stack" }
 # wz facade — the composable-framework entry point. `runtime-coop`
 # feature pulls wz-runtime-coop + wz-link-lwip. Cross-workspace
 # path dep into `crates/wz`; cargo resolves wz's workspace
-# inheritance against `crates/Cargo.toml` independently.
+# inheritance against the root `Cargo.toml` independently.
 wz = { path = "../../crates/wz", default-features = false, features = ["runtime-coop"] }
 
 [profile.release]

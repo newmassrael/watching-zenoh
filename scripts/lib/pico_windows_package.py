@@ -109,7 +109,7 @@ name says one build. `--release` holds a release to the profiles registered here
 library, which is the cdylib target of `--crate` in the cargo workspace of `--manifest-path` (a
 pinning repository's crate over `wz-capi-pico`, or wz's own), and the file name of wz's own header
 in `include/`. Their defaults are wz's own library (`wz_capi_pico`, `wz-capi-pico-lib`,
-`crates/Cargo.toml`, `zext.h`). Everything a name reaches follows it: the DLL and its import library,
+`Cargo.toml`, `zext.h`). Everything a name reaches follows it: the DLL and its import library,
 which record the target's name (a crate whose cdylib is not `NAME` is refused: a library is never
 renamed after its link), the usage notes, the release notes and notices, the examples' and the check
 program's `#include`, and the manifest (`libraries`, `headers`), from which `--test`, `--size-plan`
@@ -505,7 +505,7 @@ ENGINE_FEATURE = wz_config.BASE_ENGINE_FEATURE
 # The feature of the host's library with `std` (`host-std`), which links `std` and so builds no
 # library of a package.
 STD_FEATURE = "host-std"
-# How a library without `std` is built (crates/Cargo.toml, crates/.cargo/capi-nostd.toml), each build a
+# How a library without `std` is built (Cargo.toml, crates/.cargo/capi-nostd.toml), each build a
 # package ships by the directory it ships in: the release build alone, with the profile of the
 # Windows image's level (`capi_library_build.IMAGES`; abort, since nothing without `std` unwinds,
 # and fat LTO) and its configuration. No debug build ships (owner, 2026-12-08): the DLL links no C
@@ -1147,7 +1147,7 @@ class Naming:
     named and versioned by, None naming it by the ABI major. The default is wz's own library."""
     library: str = LIBRARY
     crate: str = LIB_CRATE
-    manifest: pathlib.Path = CRATES / "Cargo.toml"
+    manifest: pathlib.Path = ROOT / "Cargo.toml"
     ext_header: str = DEFAULT_EXT_HEADER
     ext_library: str = EXT_LIBRARY
     product_version: ProductVersion | None = None
@@ -1496,7 +1496,7 @@ def naming_selection(options: list[str]) -> tuple[list[str], Naming]:
     header = given.get("--ext-header", DEFAULT_EXT_HEADER)
     if not HEADER_NAME_RE.match(header) or header in ("zenoh-pico.h", "config.h"):
         raise Refusal(f"`{header}` is not a header name of wz's own beside zenoh-pico's")
-    manifest = pathlib.Path(given.get("--manifest-path", str(CRATES / "Cargo.toml")))
+    manifest = pathlib.Path(given.get("--manifest-path", str(ROOT / "Cargo.toml")))
     if manifest.name != "Cargo.toml":
         raise Refusal(f"`{manifest}` is not a cargo manifest (Cargo.toml)")
     stated = given.get("--product-version")
@@ -4240,7 +4240,7 @@ def type_check_commands(features: list[str], env: dict[str, str], ext_env: dict[
         profile = profile_args[profile_args.index("--profile") + 1] if "--profile" in profile_args else None
         for crate, args, crate_env in crates:
             checks.append((f"{crate} {where}", capi_library_build.cargo_command(
-                CRATES / "Cargo.toml", crate, target, list(configs), args, profile=profile, tool="check",
+                ROOT / "Cargo.toml", crate, target, list(configs), args, profile=profile, tool="check",
                 target_dir=target_root / TYPE_CHECK_DIR), dict(crate_env)))
     return checks
 
@@ -4272,7 +4272,7 @@ def type_check(profiles: list[str], arches: list[str], forms: list[str]) -> int:
                       "alone, so unset them")
     decl = wz_config.load_decl()
     table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
-    metadata = json.loads(run(members_metadata_command(CRATES / "Cargo.toml"), CRATES))
+    metadata = json.loads(run(members_metadata_command(ROOT / "Cargo.toml"), CRATES))
     ext = next((p for p in metadata["packages"] if p["name"] == EXT_CRATE), None)
     if ext is None:
         raise Refusal(f"{EXT_CRATE} is no package of the crates workspace")
@@ -4316,7 +4316,7 @@ def release_link_commands(features: list[str], env: dict[str, str], target: str,
     for where, profile_args in NOSTD_BUILDS:
         profile = profile_args[profile_args.index("--profile") + 1] if "--profile" in profile_args else None
         out.append((where, capi_library_build.cargo_command(
-            CRATES / "Cargo.toml", LIB_CRATE, target, [capi_library_build.NOSTD_CONFIG, *configs],
+            ROOT / "Cargo.toml", LIB_CRATE, target, [capi_library_build.NOSTD_CONFIG, *configs],
             library_args(features), profile=profile, tool="rustc", target_dir=target_dir,
             message_format="json-render-diagnostics", rustc_args=(*LINK_ARGS, *rustc_args)),
             {**env, **DEBUG_INFO_ENV}))
@@ -4379,7 +4379,7 @@ def dll_check(profiles: list[str], arches: list[str]) -> int:
     for arch in arches:
         target = ARCHES[arch][0]
         try:
-            lib_crate = capi_library_build.library_crate(CRATES / "Cargo.toml", LIB_CRATE, target, LIBRARY)
+            lib_crate = capi_library_build.library_crate(ROOT / "Cargo.toml", LIB_CRATE, target, LIBRARY)
         except capi_library_build.Refusal as err:
             raise Refusal(str(err)) from err
         target_root = pathlib.Path(lib_crate.metadata["target_directory"])
@@ -4457,18 +4457,18 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     libraries = (naming.library,) if form == "single" else (naming.library, naming.ext_library)
     # The additional library is wz's crate, built in wz's own workspace whichever builds the core.
     # Its workspace's members are the core's own crates, which the notices leave out (`notice_rows`).
-    own_workspace = workspace.resolve() == CRATES.resolve()
+    own_workspace = workspace.resolve() == ROOT.resolve()
     ext_metadata = metadata if own_workspace else json.loads(run(
-        build_normalization.metadata_command(CRATES / "Cargo.toml", target), CRATES))
+        build_normalization.metadata_command(ROOT / "Cargo.toml", target), CRATES))
     first_party = frozenset((p["name"], p["version"]) for p in ext_metadata["packages"]
                             if p["id"] in ext_metadata["workspace_members"])
     ext = next((p for p in ext_metadata["packages"]
                 if p["name"] == EXT_CRATE and p["id"] in ext_metadata["workspace_members"]), None)
     if form == "split" and ext is None:
-        raise Refusal(f"{EXT_CRATE} is no package of the crates workspace, and the split form is built with it")
+        raise Refusal(f"{EXT_CRATE} is no package of wz's workspace, and the split form is built with it")
     # Every library of the form, by the crate that builds it, the metadata of its workspace and that
     # workspace's directory.
-    built = [(naming.crate, metadata, workspace)] + ([(EXT_CRATE, ext_metadata, CRATES)] if form == "split" else [])
+    built = [(naming.crate, metadata, workspace)] + ([(EXT_CRATE, ext_metadata, ROOT)] if form == "split" else [])
     # The package is the product of the crate that builds it: its version is the package's, and the
     # wz it is built over is stated beside it.
     try:
@@ -4558,7 +4558,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
 
     # Every library of the form links its own graph; the notices cover what any of them links, and
     # the path budget reads the crates of it whose build scripts drive CMake.
-    graphs = [(naming.crate, lib_args, workspace)] + ([(EXT_CRATE, ext_args, CRATES)] if form == "split" else [])
+    graphs = [(naming.crate, lib_args, workspace)] + ([(EXT_CRATE, ext_args, ROOT)] if form == "split" else [])
     linked_ids: set[tuple[str, str]] = set()
     all_ids: set[tuple[str, str]] = set()
     for crate_name, args, directory in graphs:
@@ -4613,7 +4613,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
 
         def ext_link(extra: tuple[str, ...], configs=tuple(configs), profile=profile, ext_env=ext_env) -> str:
             return run(capi_library_build.cargo_command(
-                CRATES / "Cargo.toml", EXT_CRATE, target, list(configs), ext_args, profile=profile,
+                ROOT / "Cargo.toml", EXT_CRATE, target, list(configs), ext_args, profile=profile,
                 tool="rustc", target_dir=ext_dir, message_format="json-render-diagnostics",
                 rustc_args=tuple(LINK_ARGS) + extra), CRATES, ext_env)
         # Linked as cargo names it, and again under the name the package gives it when that is another.
@@ -4972,7 +4972,7 @@ def size_features(reading_dir: pathlib.Path) -> int:
     # Built as the package's release DLL is, in its target directory, so what the package's build
     # compiled of the crates beneath is not compiled again.
     target = ARCHES[arch][0]
-    metadata = json.loads(run(build_normalization.metadata_command(CRATES / "Cargo.toml", target), CRATES))
+    metadata = json.loads(run(build_normalization.metadata_command(ROOT / "Cargo.toml", target), CRATES))
     target_dir = pathlib.Path(metadata["target_directory"]) / NOSTD_DIR
     release_dirs = [profile_dir(dict(NOSTD_BUILDS)["release"])]
     env = {**os.environ, **like_plan["env"], **DEBUG_INFO_ENV, **toolset_env(instances)}
@@ -7065,11 +7065,11 @@ def selftest() -> int:
         except Refusal:
             pass
     expect("the building crate's manifest is stated by its path from the checkout, and read back",
-           building_manifest(CRATES / "Cargo.toml") == "crates/Cargo.toml"
-           and manifest_crate({"crate": {"name": LIB_CRATE, "manifest": "crates/Cargo.toml"}})
-           == (LIB_CRATE, ROOT / "crates/Cargo.toml")
+           building_manifest(ROOT / "Cargo.toml") == "Cargo.toml"
+           and manifest_crate({"crate": {"name": LIB_CRATE, "manifest": "Cargo.toml"}})
+           == (LIB_CRATE, ROOT / "Cargo.toml")
            and building_manifest(ROOT.parent / "pin" / "Cargo.toml") == "../pin/Cargo.toml")
-    for stated in ({}, {"crate": {"name": LIB_CRATE}}, {"crate": {"name": "", "manifest": "crates/Cargo.toml"}},
+    for stated in ({}, {"crate": {"name": LIB_CRATE}}, {"crate": {"name": "", "manifest": "Cargo.toml"}},
                    {"crate": {"name": LIB_CRATE, "manifest": "/abs/Cargo.toml"}},
                    {"crate": {"name": LIB_CRATE, "manifest": "C:\\abs\\Cargo.toml"}}):
         try:
@@ -7120,7 +7120,7 @@ def selftest() -> int:
     release_cmd, release_env = checked[f"{LIB_CRATE} release"]
     expect("the release check is the library's build command with check in the place of the link",
            release_cmd == capi_library_build.cargo_command(
-               CRATES / "Cargo.toml", LIB_CRATE, "i686-pc-windows-msvc",
+               ROOT / "Cargo.toml", LIB_CRATE, "i686-pc-windows-msvc",
                [capi_library_build.NOSTD_CONFIG, TYPE_CHECK_CONFIG,
                 *(unbuilt_config("i686-pc-windows-msvc", links) for _, links in UNBUILT_LINKS)],
                library_args(["os-host", "door"]),
@@ -7226,7 +7226,7 @@ def selftest() -> int:
            == (["--form", "single"], RUN_TEXT_LIST.resolve()))
     for options, why in ((["--run-text"], "given once"),
                          (["--run-text", str(RUN_TEXT_LIST), "--run-text", str(RUN_TEXT_LIST)], "given once"),
-                         (["--run-text", str(CRATES / "Cargo.toml")], "is no list"),
+                         (["--run-text", str(ROOT / "Cargo.toml")], "is no list"),
                          (["--run-text", "/nonexistent/list.ld"], "is no list")):
         try:
             run_text_selection(options)
@@ -7488,7 +7488,7 @@ def selftest() -> int:
     expect("the DLL check's release link is the package's, the ship rule's configuration and the stand-ins "
            "among its configuration, and the unresolved symbols of what it stands in for allowed",
            linked_cmd["release"][0] == capi_library_build.cargo_command(
-               CRATES / "Cargo.toml", LIB_CRATE, "x86_64-pc-windows-msvc",
+               ROOT / "Cargo.toml", LIB_CRATE, "x86_64-pc-windows-msvc",
                [capi_library_build.NOSTD_CONFIG, ship,
                 *(unbuilt_config("x86_64-pc-windows-msvc", stood_in) for _, stood_in in UNBUILT_LINKS)],
                library_args(["os-host", "door"]), profile=NOSTD_PROFILE, tool="rustc",
@@ -7502,7 +7502,7 @@ def selftest() -> int:
     expect("the release's link takes the configuration a caller adds after the profile's own, and the "
            "arguments a caller adds after the release's",
            [cmd for _, cmd, _ in released] == [capi_library_build.cargo_command(
-               CRATES / "Cargo.toml", LIB_CRATE, "x86_64-pc-windows-msvc", [capi_library_build.NOSTD_CONFIG, "a=b"],
+               ROOT / "Cargo.toml", LIB_CRATE, "x86_64-pc-windows-msvc", [capi_library_build.NOSTD_CONFIG, "a=b"],
                library_args(["os-host"]), profile=NOSTD_PROFILE, tool="rustc", target_dir=pathlib.Path("/t/s"),
                message_format="json-render-diagnostics", rustc_args=(*LINK_ARGS, "-C", "x"))])
     expect("a cl call under a sanitizer opens with it and the debug information its reports read",
@@ -8367,7 +8367,7 @@ def selftest() -> int:
     asked = [note for note in tighter if "taken back is" not in note]
     expect("a release DLL that reads WIN passes, asked only to commit the tighter ratchet, which keeps what "
            "its row owes",
-           won == [] and len(asked) == 1 and '"target": "ratchet"' in asked[0] and "verdict" not in asked[0]
+           won == [] and len(asked) == 1 and '"target": "ratchet"' in asked[0] and '"verdict":' not in asked[0]
            and len(tighter) == (1 if owes is None else 2)
            and (owes is None or json.dumps(release_row[ceiling.OWES]) in asked[0]))
     expect("a release DLL row held to WIN, or a like-for-like row held to no WIN, is a finding",
@@ -8954,7 +8954,7 @@ def selftest() -> int:
            == ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked", "--manifest-path",
                str(pathlib.Path("/w/Cargo.toml"))]
            and "--locked" in build_normalization.metadata_command(pathlib.Path("/w/Cargo.toml"), ARCHES["x64"][0]))
-    members = json.loads(run(members_metadata_command(CRATES / "Cargo.toml"), CRATES))
+    members = json.loads(run(members_metadata_command(ROOT / "Cargo.toml"), CRATES))
     builders = cmake_builders({(p["name"], p["version"]) for p in members["packages"]}, members)
     expect(f"the crates of the workspace whose build scripts drive CMake are found ({builders})",
            "wz-tls-mbedtls" in builders)

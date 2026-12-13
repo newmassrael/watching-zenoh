@@ -20,7 +20,7 @@ pub(crate) const ABOUT: &str = concat!(
 /// invocation before any mode branches.
 ///
 /// WHY THIS EXISTS, and it is not convenience. Every feature-set-specific lane
-/// writes the SAME artifact path (`crates/target/debug/wz-ap-demo`), so whichever
+/// writes the SAME artifact path (`target/debug/wz-ap-demo`), so whichever
 /// `cargo build` ran last wins, and a fixture that needs a different set silently
 /// drives the wrong binary. That cost THREE misdiagnoses in one session: a
 /// `preset-ap-full` reply-err leg read as a wz defect against an ap-client build;

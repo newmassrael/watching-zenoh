@@ -387,6 +387,14 @@ choreography is built once (section 8).
 | GK5b | the group's upkeep as its row's life: the join, the build of an answered join, the end's reading and a join again driven by `SessionState::look` with the read's I/O (`DirectIo`), each duty with a group arm; the open's refusals paced by the life's `open_retry`, given the listen persistence; whether an end warrants a join again is the host's (`MulticastOutcome::warrants_rejoin`) | `Groups::upkeep_group`, `Groups::group_join_judged`, `Groups::group_link_judged`, `Groups::group_refused`, `GroupOpening`, `GroupFace::changes_send_half` | `tests::group_congested`'s two lock-order pins (GK2c), the two deadline tests (below), `tests::group`, `tests::host_group` (lane) | 800 to 1,800 |
 | GK5c | the group's row turned by the row's one turn (`Session::row_turn`) and looked at by the one look of every row's life (`Session::look`): its life brought what the group came to by one early arm of `DirectFace::next_input` (`GroupFace::life_input`), its duties the group arms of `DirectIo`, the join's dial and its giving up written in those arms; the group's reading, seat and placing the look's group arms (`group_first`, `group_locked`, `group_input`, `group_after`, `group_last`); its step the row's step (`Session::row_step`), made at its look's reading, what it came to left in the row's pump for the look after it (`GroupPump::stepped`) as a link's pump leaves its end in the read slot; a step's read bound held by the row's pump (`GroupPump::most`) | `Session::group_row_turn`, `Session::group_look`, `look_group_life`, `group_look_placed`, the turn's own dispatch of the group's step, `join_group_row`, `give_up_group_join`, `RowWalk::read_us`, `RowWalk::most` | `tests::group`, `tests::group_congested`'s lock-order pins, `tests::host_group` (lane), the one-lock and one-thread forms' group tests by name | 700 to 1,200 |
 
+**What GK5c leaves, its own step (`group-turn`, 2026-12-14).** The group's step is still read through
+types of its own: `AwaitedWalk`, `GroupHand`, `AwaitedGroup` and the traits and functions
+`StepReader`, `AwaitedReads`, `AwaitedRun`, `run_awaited` and `read_awaited`. With `Session::group_step`,
+`GroupStep::begin`, `LendTx`'s calls, `LinkRx::leave_group` and the `await_input` bodies they are 10,619 B
+in `pico-api-coop-nostd` on 2026-12-13. The target is 6,000 B or less, the eight named gone: the row's step
+reads a group's datagrams as it reads a link's. The group's arms of the look (4,414 B) are counted
+apart, in `docs/design/d6-one-lock.md` 14.1.
+
 A member's owed answer goes on from where it stopped as a link's does, so the two share the
 rule of section 4.1 and the one scan (`replay::answer_interest`), and differ only in what a row is
 told as and where the reply is written. Its progress is taken at the Interest's reading

@@ -307,7 +307,7 @@ enum Command {
     /// in one batch window, so that one frame carries both, subscriber `.1` on that id of the
     /// RECEIVER's space with no suffix, stamped with the Interest, then the Interest's final. Sent
     /// only by the tests of a routed ping (`tests::routed_ping`), and compiled where they are.
-    #[cfg(all(feature = "threads", feature = "liveliness-get"))]
+    #[cfg(all(feature = "threads", feature = "push", feature = "liveliness-get"))]
     AnswerSubscriberByAlias(u64, u64, wz_session_core::wire_id::ExprId),
     /// Declare the key `.1` under id `.0` in the router's own space, as a peer that names its
     /// keys by alias does.
@@ -1649,7 +1649,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(all(feature = "threads", feature = "push"))]
             Command::AnswerPushes(id) => self.echo.set(Some(id)),
-            #[cfg(all(feature = "threads", feature = "liveliness-get"))]
+            #[cfg(all(feature = "threads", feature = "push", feature = "liveliness-get"))]
             Command::AnswerSubscriberByAlias(interest, id, key) => {
                 let mut subscriber =
                     wz_session_core::declare_build::build_declare_subscriber_nonlocal(
@@ -2203,6 +2203,7 @@ fn client_config() -> CoopConfig {
         usrpwd: None,
         lease_beside_read: None,
         pubkey: None,
+        region: None,
         handshake_offer: None,
         max_links: None,
         traffic_policy: None,
@@ -7416,6 +7417,23 @@ fn runs_are_handed_by_exactly_the_builds_that_name_them_and_step_faces_beside_th
             not(feature = "read-team"),
             not(wz_face_joins)
         )) && steps_beside
+    );
+}
+
+/// A put sent after its take joins the frame its link holds open in the program's batch window
+/// (`wz_window_joins`) in exactly the builds that name `window-joins` among those that send such a
+/// put with nothing of the session taken but its place (`wz_prepared_puts`): each face's own place's
+/// and the send-lock form. Turned red by a script that keeps the join in a build that does not name
+/// the switch, or leaves it out of one of the two forms.
+#[test]
+fn window_joins_are_made_in_exactly_the_prepared_builds_that_name_them() {
+    assert_eq!(
+        cfg!(wz_window_joins),
+        cfg!(feature = "window-joins") && cfg!(wz_prepared_puts)
+    );
+    assert_eq!(
+        cfg!(wz_prepared_puts),
+        cfg!(any(wz_face_places, wz_send_lock))
     );
 }
 

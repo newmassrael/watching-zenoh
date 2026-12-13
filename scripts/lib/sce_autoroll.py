@@ -29,7 +29,7 @@ off each commit after the pin, both of SCE's own making:
   heading names only another backend (C++, C11, Kotlin, Swift, Go, Python,
   TTCN-3) changes nothing wz generates and is listed, not stopped at;
 * the commit changes a package wz COMPILES: an SCE workspace package named in
-  `crates/Cargo.lock` with no `source` (a path package), outside the
+  `Cargo.lock` with no `source` (a path package), outside the
   `tests/`, `benches/` and `examples/` a dependent never builds, or SCE's root
   `Cargo.toml`, whose workspace keys those packages inherit.
 
@@ -71,7 +71,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 GUIDE = "docs/SCE_CODEC_CONSUMER_MIGRATION.md"
-COMPILE_LOCK = "crates/Cargo.lock"
+COMPILE_LOCK = "Cargo.lock"
 GENERATE_LOCK = "xtask/Cargo.lock"
 SUBMODULE = "vendor/sce"
 TEMPLATES = "tools/codegen/templates/"

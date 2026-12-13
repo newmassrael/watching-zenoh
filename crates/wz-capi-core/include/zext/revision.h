@@ -19,7 +19,7 @@
 /* The ABI major and the revision of this header, whose meaning
  * zext/version.h states (THE VERSION). */
 #define ZEXT_ABI_MAJOR 1
-#define ZEXT_ABI_REVISION 86
+#define ZEXT_ABI_REVISION 87
 
 /* The retired capability ids, each with the revision that retired it:
  *   15  advanced-miss-self-retract, revision 52
@@ -179,5 +179,6 @@
 #define ZEXT_CAP_GROUP_TX_COALESCE ((zext_capability_t)152)
 #define ZEXT_CAP_COMMIT_ROWS ((zext_capability_t)153)
 #define ZEXT_CAP_PUSH_RUNS ((zext_capability_t)154)
+#define ZEXT_CAP_WINDOW_JOINS ((zext_capability_t)155)
 
 #endif /* INCLUDE_ZEXT_REVISION_H */

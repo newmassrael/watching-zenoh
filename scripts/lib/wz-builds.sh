@@ -101,8 +101,8 @@ wz_library_leaves_nothing() {
 # (`pico_build_default`). Each its own, so a leg never reads one where its lane built the other.
 pico_library_dir() {
     case "$1" in
-        reference) echo "$WZ_ARTIFACTS/crates/target/wz-capi-pico-coop" ;;
-        default) echo "$WZ_ARTIFACTS/crates/target/wz-capi-pico-default-nostd" ;;
+        reference) echo "$WZ_ARTIFACTS/target/wz-capi-pico-coop" ;;
+        default) echo "$WZ_ARTIFACTS/target/wz-capi-pico-default-nostd" ;;
         *)
             echo "pico_library_dir: '$1' names no form of the pico C library" >&2
             return 1
@@ -129,7 +129,7 @@ pico_build_default() {
 pico_arm_dir() {
     case "$1" in
         st | default | local | mcdecl | reth | integration)
-            echo "$WZ_ARTIFACTS/crates/target/wz-capi-pico-$1-coop"
+            echo "$WZ_ARTIFACTS/target/wz-capi-pico-$1-coop"
             ;;
         *)
             echo "pico_arm_dir: '$1' names no header arm of zenoh-pico" >&2
@@ -256,7 +256,7 @@ wz_capi_c_oracle_dir() {
     local words digest
     words="$(wz_capi_c_oracle_words)" || return 1
     digest="$(printf '%s' "$words" | sha256sum)"
-    echo "$WZ_ARTIFACTS/crates/target/fixtures/wz-capi-c-oracle/$(wz_capi_c_engine)-${digest:0:12}"
+    echo "$WZ_ARTIFACTS/target/fixtures/wz-capi-c-oracle/$(wz_capi_c_engine)-${digest:0:12}"
 }
 
 # wz_build_capi_c_oracle: the oracle form, and beside it `capabilities-on`, the features it adds

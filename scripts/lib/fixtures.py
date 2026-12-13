@@ -898,9 +898,9 @@ def check(host: Host, decl: Path = DECL, checkout: Path = CHECKOUT) -> list[str]
             if f"path = {source}\n" not in gitmodules + "\n":
                 problems.append(f"{fx.name}: source {source} is not a submodule of .gitmodules")
         for product in fx.products:
-            if not product.startswith(("target/", "crates/target/")):
-                problems.append(f"{fx.name}: product {product} is not under target/ or "
-                                "crates/target/, the tree's products")
+            if not product.startswith("target/"):
+                problems.append(f"{fx.name}: product {product} is not under target/, "
+                                "the tree's products")
     return problems
 
 

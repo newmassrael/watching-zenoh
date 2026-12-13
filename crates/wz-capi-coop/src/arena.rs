@@ -48,8 +48,7 @@
 //!   batch of its own, made of the allocator as it opens and given back with it, as zenoh-pico's
 //!   transport takes its buffers (`TransportRows::lent_from`);
 //! - with `group`, a receive buffer for each group the session may join, of the largest batch a
-//!   group it names sends under the build's `PICO_MULTICAST_BATCH_BYTES`, which a group claims
-//!   when it is joined, lent after the links' tables (`TransportRows::group_rx_from`); where the
+//!   group it names sends, which a group claims when it is joined, lent after the links' tables (`TransportRows::group_rx_from`); where the
 //!   tables take their memory on use none is laid out, each group taking its own of that length
 //!   as it is joined (`HeapGroups`);
 //! - with `udp-listen`, for a session that listens on a `udp/` endpoint, the slots its udp ports
@@ -2374,14 +2373,15 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
         // A receive buffer for each group the session may join, lent after the links' tables
         // (`TransportRows::group_rx_from`): as many as the plan counts groups, each of
-        // `GROUP_RX_SLOTS` slots of the largest batch a group the config names sends, held to the
-        // build's multicast batch. A group's datagram longer than a slot is dropped and counted by
-        // its transport. A config that names no group has no table of them in its plan.
+        // `GROUP_RX_SLOTS` slots of the largest batch a group the config names states in its Join.
+        // Every member states the same one, so each may send that much, and a datagram longer than a
+        // slot is dropped: a batch past what an ABI admits is that ABI's to refuse (zenoh-pico's
+        // `PICO_MULTICAST_BATCH_BYTES`), and is not shortened here. A config that names no group has
+        // no table of them.
         #[cfg(feature = "group")]
         if shape.groups > 0 {
             let buffers = group_rows(shape.groups);
-            let bytes = least(shape.group_batch, limits.pico_multicast_batch_bytes())
-                .saturating_mul(GROUP_RX_SLOTS);
+            let bytes = shape.group_batch.saturating_mul(GROUP_RX_SLOTS);
             self.transport.group_rx = (buffers, bytes);
             // A row of the face table's peers for each member each group may hold, lent apart
             // from the table (`Self::face_peer_rows`).
@@ -2548,7 +2548,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 NO_PEER_ROWS
             }
         };
-        let pools = match pool_rows(limits, faces, member_alias_groups(shape.groups)) {
+        let pools = match pool_rows(limits, faces, shape.member_keyexpr_groups()) {
             Ok(pools) => pools,
             Err(refused) => {
                 self.refuse(refused);
@@ -3607,22 +3607,13 @@ const ALIAS_LIMITS: PoolLimit = PoolLimit {
 };
 
 /// The aliases the face of a group holds where each member's keyexprs are its own
-/// (`multicast-declarations`): `MAX_MEMBER_KEYEXPRS` for each of the `MAX_GROUP_MEMBERS` members, so
-/// the session's pool reserves at its open what every member may declare and none runs out after.
+/// (`multicast-declarations`, on a group whose session keeps them:
+/// `GroupDeclarations::keeps_members_keyexprs`): `MAX_MEMBER_KEYEXPRS` for each of the
+/// `MAX_GROUP_MEMBERS` members, so the session's pool reserves at its open what every member may
+/// declare and none runs out after. The face of any other group holds one peer's.
 #[cfg(feature = "multicast-declarations")]
 pub(crate) const GROUP_FACE_ALIASES: usize =
     caps::MAX_GROUP_MEMBERS.saturating_mul(caps::MAX_MEMBER_KEYEXPRS);
-
-/// The groups of a session that joins `groups` whose faces hold `GROUP_FACE_ALIASES`: each one a
-/// task cell holds, as [`PlanShape::faces`] counts them, in a build whose members' keyexprs are their own,
-/// and none in another.
-const fn member_alias_groups(groups: usize) -> usize {
-    if cfg!(feature = "multicast-declarations") {
-        group_rows(groups)
-    } else {
-        0
-    }
-}
 
 /// The aliases `faces` faces hold together at most, `face` each, `groups` of them a group's
 /// `GROUP_FACE_ALIASES` instead.
@@ -3973,6 +3964,11 @@ pub struct PlanShape {
     pub udp_listens: usize,
     /// The multicast groups it joins.
     pub groups: usize,
+    /// How many of those keep the keyexprs their members declare
+    /// (`GroupDeclarations::keeps_members_keyexprs`), whose faces each take `GROUP_FACE_ALIASES`
+    /// rows of the session's alias pool; the face of any other takes one peer's.
+    #[cfg(feature = "multicast-declarations")]
+    pub member_keyexprs: usize,
     /// The faces it admits besides the dial role's ([`CoopConfig::max_faces`]).
     pub max_faces: usize,
     /// The inbound links in their handshake at once ([`CoopConfig::accept_pending`]).
@@ -4020,6 +4016,12 @@ impl PlanShape {
             #[cfg(feature = "udp-listen")]
             udp_listens: config.listen.udp(),
             groups: config.groups.len(),
+            #[cfg(feature = "multicast-declarations")]
+            member_keyexprs: config
+                .groups
+                .iter()
+                .filter(|join| join.declarations.keeps_members_keyexprs())
+                .count(),
             max_faces: config.max_faces,
             accept_pending: config.accept_pending,
             batch: config.batch_size,
@@ -4040,6 +4042,16 @@ impl PlanShape {
             #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
             handshake: handshake_of(config),
         }
+    }
+
+    /// The groups whose faces hold `GROUP_FACE_ALIASES`: as many of [`Self::member_keyexprs`] as
+    /// a task cell holds, as [`Self::faces`] counts them, and none in a build that tells no
+    /// member's keyexprs from another's.
+    const fn member_keyexpr_groups(&self) -> usize {
+        #[cfg(feature = "multicast-declarations")]
+        return group_rows(self.member_keyexprs);
+        #[cfg(not(feature = "multicast-declarations"))]
+        0
     }
 
     /// The most bytes one handshake message of its links takes: the build's own with its
@@ -4068,6 +4080,8 @@ impl PlanShape {
             #[cfg(feature = "udp-listen")]
             udp_listens: 0,
             groups: 0,
+            #[cfg(feature = "multicast-declarations")]
+            member_keyexprs: 0,
             max_faces: 0,
             accept_pending: 0,
             batch,
@@ -4205,15 +4219,20 @@ impl PlanShape {
 
     /// A session that joins one group whose largest batch is `group_batch`, advertising `batch`,
     /// dialling and listening on nothing and admitting no face besides the group's, under
-    /// `policy`: what a member of a group of an ABI holds.
+    /// `policy` and telling the group `declarations`: what a member of a group of an ABI holds.
     #[cfg(feature = "group")]
     pub const fn joining(
         batch: u16,
         group_batch: usize,
+        declarations: wz_capi_port::group::GroupDeclarations,
         policy: &wz_session_core::policy::SessionPolicy,
     ) -> Self {
+        #[cfg(not(feature = "multicast-declarations"))]
+        let _ = declarations;
         Self {
             groups: 1,
+            #[cfg(feature = "multicast-declarations")]
+            member_keyexprs: declarations.keeps_members_keyexprs() as usize,
             group_batch,
             ..Self::dial_only(0, batch, policy)
         }

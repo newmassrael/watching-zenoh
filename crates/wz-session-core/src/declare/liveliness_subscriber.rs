@@ -1332,7 +1332,10 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         if self.slots.iter().any(|s| s.interest_id == interest_id) {
             return Ok(false);
         }
-        if !self.quota.admits(self.slots.len().saturating_add(1)) {
+        if !self
+            .quota
+            .admits_in::<P>(self.slots.len().saturating_add(1))
+        {
             return Err(RegisterError::TableFull);
         }
         if !self.key_quota.admits_in::<P>(keyexpr.len()) {

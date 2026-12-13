@@ -372,7 +372,7 @@ use wz_session_core::declare_ext_keyexpr::resolve_ext_keyexpr;
 use wz_session_core::declare_routing_context::{read_declare_source, set_declare_source};
 #[cfg(feature = "router-multicast-faces")]
 use wz_session_core::driver_loop::MulticastPeerId;
-use wz_session_core::driver_loop::{Admission, EventSink, InPlaceRecord};
+use wz_session_core::driver_loop::{EventSink, InPlaceRecord};
 #[cfg(feature = "router-multicast-faces")]
 use wz_session_core::extbound::multicast_region_and_bound_of;
 use wz_session_core::extbound::{Bound, Region, INITIAL_INTEREST_ID};
@@ -17605,13 +17605,9 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
         self.host.reads_on()
     }
 
-    fn judges(&self) -> bool {
-        self.host.judges()
-    }
-
-    fn admit(&mut self, facts: &JudgedFacts<'_>) -> Admission {
-        self.host.admit(facts)
-    }
+    // `judges` keeps its default: the router judges a record where it routes it, by the keys it
+    // read of the face's peer and ending what it refuses for whoever asked. The host never sees
+    // those declarations, so a key the peer named by id is one its rules cannot resolve.
 }
 
 /// The router as an engine calls it ([`RouterInbound`](crate::router_inbound::RouterInbound)):
@@ -21159,6 +21155,55 @@ mod tests {
             0,
             "a denied ingress Put is not routed to C"
         );
+    }
+
+    /// What a face reads is judged by the router alone: a host whose own rules refuse every record
+    /// is not asked, and the Put is routed under the router's. Turned red by a face's read that
+    /// asks its host first, which drops a record whose key the peer named by an id the router read
+    /// the declaration of, and ends no query it drops for whoever asked.
+    #[cfg(feature = "access-acl")]
+    #[test]
+    fn a_host_that_refuses_every_record_is_not_asked_of_what_the_router_reads() {
+        struct Refusing {
+            asked: usize,
+        }
+        impl EventSink for Refusing {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn judges(&self) -> bool {
+                true
+            }
+
+            fn admit(
+                &mut self,
+                _facts: &JudgedFacts<'_>,
+            ) -> wz_session_core::driver_loop::Admission {
+                self.asked += 1;
+                wz_session_core::driver_loop::Admission::Drop
+            }
+        }
+        let (fwd, _sink_a, sink_c) = router_source_and_subscriber();
+        let before = sink_c.frame_count();
+        let put = NetworkMessage::Push(Box::new(
+            wz_session_core::push_build::build_push_literal("demo/data", b"payload")
+                .expect("build push"),
+        ));
+        let batch = put.encode_to_vec().expect("the Put encodes");
+        let mut host = Refusing { asked: 0 };
+        crate::router_inbound::RouterInbound::read_unit(&fwd, FaceId(0), &mut host, &mut |hand| {
+            wz_session_core::driver_loop::lend_batch(
+                wz_session_core::ext_admit::ChainRules::BUILD,
+                &batch,
+                true,
+                0,
+                Priority::DEFAULT,
+                hand,
+            )
+            .expect("the frame walks");
+        });
+        assert_eq!(host.asked, 0, "the host is asked nothing");
+        assert_eq!(fwd.data_seen(), 1, "the router received the Put");
+        assert!(sink_c.frame_count() > before, "and routed it to C");
     }
 
     #[cfg(feature = "access-acl")]
