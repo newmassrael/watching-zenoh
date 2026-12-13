@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Expect the rows a session with a program queue beside tcp lays, and read what each region reserves.
+'''
+changes = '''
+- test(capi-pico): Read the pools and a dialler beside a listener.
+- test(coop): Lay a program's link queues in the plan of every row.
+'''
+verification = '''
+- arena 1 of 1, region_pages 5 of 5, clippy of three forms, sixteen static gates; tests alone
+'''
+carry = '''
+- none
+'''
