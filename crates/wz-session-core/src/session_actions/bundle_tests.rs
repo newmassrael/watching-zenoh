@@ -12625,6 +12625,225 @@ mod stray_init {
     }
 }
 
+/// A JOIN and a transport OAM, which a unicast session has no use for, as zenoh's established
+/// receive reads them (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+/// `"Transport: {}. Message handling not implemented: {:?}",`): one read whole on an established
+/// session is read past, and one that does not decode, or that reaches the establishment, ends the
+/// link for a framing error.
+#[cfg(all(
+    wz_frame_admission,
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    feature = "codec-push",
+    feature = "rx-push",
+    not(feature = "tx-lend-only")
+))]
+mod no_unicast_use {
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+
+    use super::{bundle, NoEntropy, PlainRuntime, StillClock};
+    use crate::drive::{dispatch_datagram, step_session, DatagramReader, SessionEngine};
+    use crate::driver_loop::IterationEvent;
+    use crate::session_fsm_unicast::{SessionFsmUnicastEvent as E, SessionFsmUnicastState as S};
+    use wz_codecs::wire_const::{
+        FLAG_T_FRAME_R, FLAG_T_JOIN_S, FLAG_T_Z, T_MID_FRAME, T_MID_JOIN, T_MID_OAM,
+    };
+
+    type Actions = super::SessionLinkActions<PlainRuntime, StillClock>;
+    type Machine = SessionEngine<PlainRuntime, StillClock>;
+
+    /// The steps that take a dialled session to Established.
+    const ESTABLISHED: [E; 4] = [
+        E::OutboundStart,
+        E::LinkOpened,
+        E::InitAckReceived,
+        E::OpenAckReceived,
+    ];
+
+    /// A session taken through `steps` of its machine.
+    fn after(steps: &[E]) -> (Arc<Actions>, Machine) {
+        let (actions, _link) = bundle();
+        let mut engine =
+            crate::drive::new_session_engine::<PlainRuntime, StillClock>(&actions, NoEntropy);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        for event in steps {
+            step_session(&mut engine, *event);
+        }
+        (actions, engine)
+    }
+
+    /// `datagram` read by a session taken through `steps`: the state it is left in, how many
+    /// records the session's sink was handed, and the link's last receipt.
+    fn read(steps: &[E], datagram: &[u8]) -> (S, usize, Option<u64>) {
+        let (actions, mut engine) = after(steps);
+        let mut records = 0;
+        dispatch_datagram(
+            datagram,
+            &actions,
+            &mut engine,
+            &mut DatagramReader::default(),
+            7_000,
+            &mut |event: IterationEvent<'_, '_>| {
+                records += usize::from(matches!(event, IterationEvent::InPlace(_)));
+            },
+        );
+        (
+            engine.get_current_state(),
+            records,
+            actions.link.fact_last_inbound_at(|slot| *slot),
+        )
+    }
+
+    /// Each transport OAM by its body's encoding (a unit, a z64, a byte string), then one whose
+    /// chain holds the QoS extension, mandatory and defined for it, and one whose chain holds an
+    /// extension nobody defines, not mandatory.
+    fn oams() -> Vec<Vec<u8>> {
+        Vec::from([
+            Vec::from([T_MID_OAM, 0x01]),
+            Vec::from([T_MID_OAM | 0x20, 0x01, 0x05]),
+            Vec::from([T_MID_OAM | 0x40, 0x01, 0x02, 0xAB, 0xCD]),
+            Vec::from([T_MID_OAM | FLAG_T_Z, 0x01, 0x31, 0x05]),
+            Vec::from([
+                T_MID_OAM | FLAG_T_Z | 0x20,
+                0x01,
+                0x42,
+                0x02,
+                0xAB,
+                0xCD,
+                0x05,
+            ]),
+        ])
+    }
+
+    /// A JOIN of a peer with a 4-byte zid, its sizes and its lease of 10 s, with no chain, then
+    /// with the QoS extension (mandatory, the eight pairs of sequence numbers).
+    fn joins() -> Vec<Vec<u8>> {
+        let body = [
+            0x09, 0x31, 0xA0, 0xA1, 0xA2, 0xA3, 0x00, 0x00, 0x10, 0x90, 0x4E, 0x07, 0x09,
+        ];
+        let plain = [&[T_MID_JOIN | FLAG_T_JOIN_S][..], &body].concat();
+        let qos = [
+            &[T_MID_JOIN | FLAG_T_JOIN_S | FLAG_T_Z][..],
+            &body,
+            &[0x51, 0x10],
+            &[0x01; 16],
+        ]
+        .concat();
+        Vec::from([plain, qos])
+    }
+
+    /// The messages this build reads that a unicast session has no use for.
+    fn messages() -> Vec<Vec<u8>> {
+        let mut messages = oams();
+        if cfg!(feature = "codec-join") {
+            messages.extend(joins());
+        }
+        messages
+    }
+
+    /// A reliable `Frame` at SN 1 that carries one put.
+    fn frame() -> Vec<u8> {
+        let push = crate::push_build::build_push_literal("a/1", b"v")
+            .expect("a literal put")
+            .encode_to_vec();
+        [&[T_MID_FRAME | FLAG_T_FRAME_R, 0x01][..], &push].concat()
+    }
+
+    /// An established session reads past each of them to the `Frame` behind it in the batch,
+    /// whose record it hands its sink. CONTROL: the `Frame` alone hands the one record. Turned red
+    /// by a message that ends the link, or one that ends the walk of its batch.
+    #[test]
+    fn an_established_session_reads_past_it_to_the_frame_behind_it() {
+        let frame = frame();
+        assert_eq!(
+            read(&ESTABLISHED, &frame),
+            (S::Established, 1, Some(7_000)),
+            "CONTROL"
+        );
+        for message in messages() {
+            let batch = [&message[..], &frame].concat();
+            assert_eq!(
+                read(&ESTABLISHED, &batch),
+                (S::Established, 1, Some(7_000)),
+                "{message:02x?}"
+            );
+        }
+    }
+
+    /// One read past is a sign of the peer's life: it stamps the link's last receipt, as each
+    /// batch zenoh reads renews the lease before its messages are read
+    /// (`io/zenoh-transport/src/unicast/universal/link.rs` @ `lease_tracker.reset();`) and each
+    /// message zenoh-pico decodes marks its peer heard
+    /// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `peer->common._received = true;`). The
+    /// session's clock stands at 0. Turned red by a message read past that stamps nothing.
+    #[test]
+    fn one_read_past_keeps_the_peers_lease() {
+        assert_eq!(read(&ESTABLISHED, &[]).2, None, "CONTROL: nothing received");
+        for message in messages() {
+            assert_eq!(
+                read(&ESTABLISHED, &message),
+                (S::Established, 0, Some(0)),
+                "{message:02x?}"
+            );
+        }
+    }
+
+    /// One cut short anywhere, an OAM of the reserved encoding, and one whose chain holds a
+    /// mandatory extension it does not define do not decode, as upstream's read of each fails
+    /// (`commons/zenoh-codec/src/common/extension.rs` @ `if u.is_mandatory() {`), and end the link.
+    /// Turned red by a read that takes any of them as whole.
+    #[test]
+    fn one_that_does_not_decode_ends_the_link() {
+        let mut broken = Vec::new();
+        for message in messages() {
+            broken.extend((1..message.len()).map(|cut| message[..cut].to_vec()));
+            // The chain, where it has none, made of one mandatory unit extension of id 0xE.
+            if message[0] & FLAG_T_Z == 0 && message[0] & 0x1F == T_MID_JOIN {
+                let mut mandatory = message;
+                mandatory[0] |= FLAG_T_Z;
+                mandatory.push(0x1E);
+                broken.push(mandatory);
+            }
+        }
+        broken.push(Vec::from([T_MID_OAM | FLAG_T_Z, 0x01, 0x1E]));
+        broken.push(Vec::from([T_MID_OAM | 0x60, 0x01]));
+        for message in broken {
+            assert_eq!(read(&ESTABLISHED, &message).0, S::Closing, "{message:02x?}");
+        }
+    }
+
+    /// In the establishment, where each step takes one message and no other, a whole one ends the
+    /// attempt, as zenoh's handshake refuses it
+    /// (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+    /// `"Received an invalid message in response to an InitSyn on {}: {:?}",`). Turned red by a
+    /// message read past whatever state the session is in.
+    #[test]
+    fn one_that_reaches_the_establishment_ends_the_attempt() {
+        for message in messages() {
+            for steps in [&ESTABLISHED[..2], &ESTABLISHED[..3]] {
+                assert_eq!(read(steps, &message).0, S::Closing, "{message:02x?}");
+            }
+            #[cfg(feature = "session-unicast-accept")]
+            assert_eq!(
+                read(&[E::InboundStart], &message).0,
+                S::Closing,
+                "{message:02x?}"
+            );
+        }
+    }
+
+    /// A build without the JOIN's codec cannot read where one ends, so it takes a JOIN as it takes
+    /// an id it does not know. Turned red by a JOIN read past at an extent nothing read.
+    #[cfg(not(feature = "codec-join"))]
+    #[test]
+    fn a_join_a_build_cannot_read_ends_the_link() {
+        for join in joins() {
+            assert_eq!(read(&ESTABLISHED, &join).0, S::Closing, "{join:02x?}");
+        }
+    }
+}
+
 /// The build's key table negotiated on a dialled session's handshake (`crate::extkeytable`): its
 /// InitSyn announces the build's digest, and the InitAck its step awaits decides whether a put
 /// names a key of the table by its id on the link.
