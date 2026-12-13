@@ -25,6 +25,7 @@ use crate::face_read::FaceRx;
 use crate::group_hold::{Held, Hold};
 use crate::handshake_encode::encode_multicast_close_into_slice;
 use crate::link::LostCause;
+use crate::member_row::MemberRow;
 use crate::multicast_dispatch::{
     LapseWalk, MulticastDispatcher, MulticastLinkDuties, TableGrowth, TableRef,
 };
@@ -136,7 +137,7 @@ pub trait GroupHost<L: GroupLink + ?Sized> {
 
 /// The members' fragment chains a group's step walks its datagrams against: the Router of a build
 /// that reassembles (`crate::reassembly_dispatch::ReassemblyDispatcher`), or [`NoChains`].
-pub trait GroupChains<const MAX_PEERS: usize, G: TableGrowth, W: WordCell> {
+pub trait GroupChains<const MAX_PEERS: usize, G: TableGrowth, W: MemberRow> {
     /// Where a walk of a datagram the socket keeps stopped, to go on from.
     type Resume: Copy;
     /// Walk `read`'s datagram into `events` from where an earlier walk of it stopped, stopping
@@ -162,7 +163,8 @@ pub trait GroupChains<const MAX_PEERS: usize, G: TableGrowth, W: WordCell> {
     /// The first deadline of a chain, `u64::MAX` for none.
     fn due_ms(&self) -> u64;
     /// Let go of every member's chains: a session of the group ended, or one begins over the rows
-    /// of the member table a session before it left.
+    /// of the member table a session before it left. No member stands in the table meanwhile, so
+    /// what its rows keep of their members' messages was let go of with them.
     fn let_go_every(&mut self);
     /// Bound each message a member's chain rejoins at `max_bytes`, the group's
     /// `transport/link/rx/max_message_size`.
@@ -185,7 +187,7 @@ pub struct GroupRead<'d, P> {
 /// Fragment, and lets a member that closed go before its departure is handed out.
 pub struct NoChains;
 
-impl<const MAX_PEERS: usize, G: TableGrowth, W: WordCell> GroupChains<MAX_PEERS, G, W>
+impl<const MAX_PEERS: usize, G: TableGrowth, W: MemberRow> GroupChains<MAX_PEERS, G, W>
     for NoChains
 {
     type Resume = core::convert::Infallible;
@@ -224,7 +226,7 @@ impl<const MAX_PEERS: usize, G: TableGrowth, W: WordCell> GroupChains<MAX_PEERS,
         while let Some(departed) =
             table
                 .exclusive(events.hold())
-                .sweep_one(now_ms, &mut walk, &mut |_| {})
+                .sweep_one(now_ms, &mut walk, &mut |_, _| {})
         {
             if let Some(lost) = departed {
                 events.event(IterationEvent::MulticastPeerLost(lost));
@@ -250,7 +252,7 @@ impl<const MAX_PEERS: usize, G, W, const SLOTS: usize, const CAP: usize, S, P>
     for crate::reassembly_dispatch::ReassemblyDispatcher<SLOTS, CAP, S, P>
 where
     G: TableGrowth,
-    W: WordCell,
+    W: MemberRow,
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
 {
@@ -301,17 +303,17 @@ where
     }
 }
 
-/// The members' fragments rejoined in each member's own buffers, one for each reliability, keyed by
-/// the member's row (`crate::face_rejoin::MemberRejoin`), as zenoh-pico's member entries hold
+/// The members' fragments rejoined in each member's own buffers, one for each reliability, which
+/// lie in the member's row (`crate::face_rejoin::MemberRejoin`), as zenoh-pico's member entries hold
 /// theirs: a datagram the socket keeps is walked from where it stopped, and no chain has a
 /// deadline.
 #[cfg(feature = "reassembly")]
 impl<const MAX_PEERS: usize, G, W, const SLOTS: usize, const CAP: usize, S>
-    GroupChains<MAX_PEERS, G, W> for crate::face_rejoin::MemberRejoin<MAX_PEERS, SLOTS, CAP, S, G>
+    GroupChains<MAX_PEERS, G, W> for crate::face_rejoin::MemberRejoin<SLOTS, CAP, S>
 where
     G: TableGrowth,
-    W: WordCell,
-    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    W: MemberRow<Chains = crate::face_rejoin::RejoinPair<S::Chain>>,
+    S: crate::chain_staging::ReclaimsChains<SLOTS, CAP>,
 {
     type Resume = crate::multicast_rx::GroupResume;
 
@@ -377,7 +379,7 @@ impl<const MAX_PEERS: usize, G, W, RouterChains, OwnChains> GroupChains<MAX_PEER
     for ChosenChains<'_, RouterChains, OwnChains>
 where
     G: TableGrowth,
-    W: WordCell,
+    W: MemberRow,
     RouterChains: GroupChains<MAX_PEERS, G, W>,
     OwnChains: GroupChains<MAX_PEERS, G, W, Resume = RouterChains::Resume>,
 {
@@ -442,7 +444,7 @@ pub fn perform_link_duties<L, const MAX_PEERS: usize, G, W>(
 where
     L: GroupLink + ?Sized,
     G: TableGrowth,
-    W: WordCell,
+    W: MemberRow,
 {
     let mut opened = true;
     loop {
@@ -478,7 +480,8 @@ pub struct StepInput<'a> {
 
 /// What one step of a group's session steps: the member table, the socket, the holder's parts and
 /// the members' chains, each lent for the step.
-pub struct StepParts<'p, 't, L: ?Sized, H, Q, const MAX_PEERS: usize, G: TableGrowth, W: WordCell> {
+pub struct StepParts<'p, 't, L: ?Sized, H, Q, const MAX_PEERS: usize, G: TableGrowth, W: MemberRow>
+{
     /// The member table, read shared while a record is handed out.
     pub table: &'p mut TableRef<'t, MAX_PEERS, G, W>,
     /// The socket.
@@ -530,7 +533,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     where
         L: GroupLink + ?Sized,
         G: TableGrowth,
-        W2: WordCell,
+        W2: MemberRow,
     {
         let created = dispatcher.create();
         let lost_at_open = !perform_link_duties(dispatcher, link, created);
@@ -611,7 +614,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     ) -> Option<(u64, bool)>
     where
         G: TableGrowth,
-        W2: WordCell,
+        W2: MemberRow,
     {
         let Some(conf) = params.keep_alive() else {
             self.alive_due_ms = u64::MAX;
@@ -649,7 +652,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         H: GroupHost<L>,
         R: MulticastStatsRecorder + ?Sized,
         G: TableGrowth,
-        W2: WordCell,
+        W2: MemberRow,
     {
         let StepInput {
             params,
@@ -754,7 +757,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         R: MulticastStatsRecorder + ?Sized,
         E: EventSink + ?Sized,
         G: TableGrowth,
-        W2: WordCell,
+        W2: MemberRow,
     {
         let table = &mut *parts.table;
         let link = &mut *parts.link;
@@ -810,7 +813,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         Q: GroupChains<MAX_PEERS, G, W2, Resume = P>,
         E: EventSink + ?Sized,
         G: TableGrowth,
-        W2: WordCell,
+        W2: MemberRow,
     {
         self.read_to_bound = read_to_bound;
         let table = &mut *parts.table;
@@ -861,7 +864,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         R: MulticastStatsRecorder + ?Sized,
         E: EventSink + ?Sized,
         G: TableGrowth,
-        W2: WordCell,
+        W2: MemberRow,
     {
         let held = Held::of(&mut *events);
         let begun = match self.begin(input, &mut parts, stats, held.hold()) {
@@ -897,7 +900,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         L: ?Sized,
         R: ?Sized,
         G: TableGrowth,
-        W2: WordCell,
+        W2: MemberRow,
     {
         StepReads {
             step: self,
@@ -955,7 +958,7 @@ pub struct StepReads<
     R: ?Sized,
     const MAX_PEERS: usize,
     G: TableGrowth,
-    W2: WordCell,
+    W2: MemberRow,
 > {
     step: &'s mut GroupStep<W, P>,
     begun: Begun<'b>,
@@ -976,7 +979,7 @@ where
     Q: GroupChains<MAX_PEERS, G, W2, Resume = P>,
     R: ?Sized,
     G: TableGrowth,
-    W2: WordCell,
+    W2: MemberRow,
 {
     /// End the step its reads were walked for ([`GroupStep::settle`]), departures told `events`.
     pub fn settle<E: EventSink + ?Sized>(&mut self, events: &mut E) {
@@ -1023,7 +1026,7 @@ where
     Q: GroupChains<MAX_PEERS, G, W2, Resume = P>,
     R: MulticastStatsRecorder + ?Sized,
     G: TableGrowth,
-    W2: WordCell,
+    W2: MemberRow,
 {
     fn await_input(
         &mut self,
@@ -1054,7 +1057,7 @@ where
     Q: GroupChains<MAX_PEERS, G, W2, Resume = P>,
     R: MulticastStatsRecorder + ?Sized,
     G: TableGrowth,
-    W2: WordCell,
+    W2: MemberRow,
 {
     fn take_held<F: EventSink>(&mut self, _now_ms: u64, sink: &mut F) -> bool {
         if !self.holds_input() || !sink.takes_another() {
@@ -1226,7 +1229,7 @@ mod tests {
     }
 
     #[cfg(feature = "reassembly")]
-    impl<const MAX_PEERS: usize, G: TableGrowth, W: WordCell> GroupChains<MAX_PEERS, G, W>
+    impl<const MAX_PEERS: usize, G: TableGrowth, W: MemberRow> GroupChains<MAX_PEERS, G, W>
         for Recording
     {
         type Resume = u8;

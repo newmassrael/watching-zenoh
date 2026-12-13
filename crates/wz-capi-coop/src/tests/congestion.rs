@@ -2347,6 +2347,84 @@ mod stalled_link {
         });
     }
 
+    /// A get on one face whose link has room goes out by the one pass its decision hands it to: it
+    /// enters no wait for room, and no walk of what the faces are owed is made around its
+    /// decision, as none is owed anything, and its faces are walked once. The same get on a link
+    /// with no room at that pass enters that wait once and answers its caller, and reaches its
+    /// peer, as the first did.
+    /// CONTROL: the second get waited, and was given room inside its wait. Turned red by a get
+    /// with room sent through the wait (`Session::own_after_take` calling `Session::until_room`
+    /// before its first pass), by a walk of the faces owed nothing (`Session::tell_faces_owed`),
+    /// by a second walk of the faces for one past the only one (`FaceWires::next_face_on`),
+    /// and by passes after the first that answer or write the request otherwise than it does.
+    #[cfg(all(feature = "query", wz_send_lock))]
+    #[test]
+    fn a_get_with_room_goes_out_in_one_pass_and_one_without_answers_the_same() {
+        use super::super::get::{ask, remote_get};
+        use std::sync::atomic::Ordering::Relaxed;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let asker = opened_on_a_stalling_link(&sim, 0xcb);
+            let counts = || {
+                (
+                    asker.takes.room_waits.load(Relaxed),
+                    asker.takes.owed_walks.load(Relaxed),
+                    asker.takes.get_face_walks.load(Relaxed),
+                )
+            };
+            let blocking = remote_get().with_congestion_control(CongestionControl::Block);
+            let before = counts();
+            let with_room = ask(&asker, "demo/stall/q", &blocking, None).0;
+            let after = counts();
+            assert_eq!(
+                (after.0 - before.0, after.1 - before.1, after.2 - before.2),
+                (0, 0, 1),
+                "the get with room waits for none, walks no owed face and walks its faces once \
+                 (seed {seed:#x})"
+            );
+            sim.rest(&asker);
+            assert_eq!(
+                peer.seen(|seen| seen.queries),
+                1,
+                "the get with room reaches its peer once (seed {seed:#x})"
+            );
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &asker, seed);
+            let waited = Rc::new(std::cell::Cell::new(false));
+            {
+                let waited = Rc::clone(&waited);
+                sim.beside_withheld_room(move || {
+                    waited.set(true);
+                    super::super::sim::room_again(STAND_IN_AT);
+                });
+            }
+            let before = counts();
+            let without_room = ask(&asker, "demo/stall/q", &blocking, None).0;
+            assert!(
+                waited.get(),
+                "CONTROL: the second get waited for room (seed {seed:#x})"
+            );
+            assert_eq!(
+                counts().0 - before.0,
+                1,
+                "it entered the wait once (seed {seed:#x})"
+            );
+            assert_eq!(
+                without_room, with_room,
+                "both gets answer their caller the same (seed {seed:#x})"
+            );
+            assert_eq!(with_room, Ok(1), "each on its one face (seed {seed:#x})");
+            assert!(rested_with_room(&sim, &asker), "the session is kept");
+            assert_eq!(
+                peer.seen(|seen| seen.queries),
+                2,
+                "the get that waited reaches its peer once (seed {seed:#x})"
+            );
+        });
+    }
+
     /// A get made while its link owes its peer a declaration it had no room for is written after
     /// it, once: inside the get's wait for room the link is given room again, and the peer reads
     /// the declaration and one query. CONTROL: blocking publishes filled the link's queue before
