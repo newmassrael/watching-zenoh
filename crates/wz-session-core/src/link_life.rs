@@ -947,7 +947,7 @@ impl UnicastLink {
     /// ([`Refusal::retries`]): the walk under way dials the endpoints left of it once each and
     /// waits out no retry past the last, as zenoh-pico's open tries no locator again once one met
     /// such an error and answers with it
-    /// (`vendor/zenoh-pico/src/net/session.c:237-238` @ `last_non_retryable_ret = ret;`). Told
+    /// (`vendor/zenoh-pico/src/net/session.c` @ `last_non_retryable_ret = ret;`). Told
     /// by the engine that kept the refusal, before the refused dial is told; a link that was up
     /// redials as it does after any walk, which no retry of the open paces.
     pub fn end_retry(&mut self) {
@@ -4251,9 +4251,9 @@ mod tests {
     /// An open whose retry was ended, as the engine ends it for a dial refused for a reason no
     /// retry answers, dials each endpoint left of its walk once and ends past the last, however
     /// long its retry would have lasted, as zenoh-pico's open tries no locator again after such
-    /// an error (`vendor/zenoh-pico/src/net/session.c:237-238`). The CONTROL refuses the same
-    /// dials with the retry left whole, and waits to dial again. Turned red by `end_retry`
-    /// leaving the retry, or by a walk it cuts short of the endpoints left.
+    /// an error (`vendor/zenoh-pico/src/net/session.c` @ `last_non_retryable_ret = ret;`). The
+    /// CONTROL refuses the same dials with the retry left whole, and waits to dial again. Turned
+    /// red by `end_retry` leaving the retry, or by a walk it cuts short of the endpoints left.
     #[test]
     fn an_open_whose_retry_ended_dials_each_endpoint_left_once_and_ends() {
         let times = LinkTimes {

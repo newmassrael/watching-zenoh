@@ -412,9 +412,10 @@ struct NetState {
     withheld_datagrams: BTreeSet<SocketAddr>,
     /// The peers whose withheld room takes one write more (`room_for_one_write`).
     one_write: BTreeSet<SocketAddr>,
-    /// The peers whose withheld room takes one write more once the clock reaches the time beside
-    /// each (`Sim::room_for_one_write_at`), not reached yet.
-    rooms_at: Vec<(u64, SocketAddr)>,
+    /// The peers whose withheld room is given once the clock reaches the time beside each, not
+    /// reached yet, and whether for good (`Sim::room_again_at`) or for one write more
+    /// (`Sim::room_for_one_write_at`).
+    rooms_at: Vec<(u64, SocketAddr, bool)>,
     /// The peers whose streams take at most the bytes beside each in their next write, and nothing
     /// after it (`Sim::cut_the_next_write`).
     cuts: BTreeMap<SocketAddr, usize>,
@@ -970,21 +971,27 @@ impl Net {
 
     /// Spend `us` of the world's clock: what a wait for room that finds none takes, as a host's
     /// wait on a full stream takes its whole bound. A room given on the clock
-    /// (`Sim::room_for_one_write_at`) whose time the clock reaches is given.
+    /// (`Sim::room_again_at`, `Sim::room_for_one_write_at`) whose time the clock reaches is given.
     fn spend_us(&self, us: u64) {
         uncounted(|| {
             let mut state = self.state();
             state.clock.advance_us(us);
             let now = state.clock.now_us();
             let mut given = Vec::new();
-            state.rooms_at.retain(|&(at, peer)| {
+            state.rooms_at.retain(|&(at, peer, lasts)| {
                 let due = at <= now;
                 if due {
-                    given.push(peer);
+                    given.push((peer, lasts));
                 }
                 !due
             });
-            state.one_write.extend(given);
+            for (peer, lasts) in given {
+                if lasts {
+                    state.withheld.remove(&peer);
+                } else {
+                    state.one_write.insert(peer);
+                }
+            }
         });
     }
 
@@ -1006,8 +1013,8 @@ impl Net {
             state
                 .rooms_at
                 .iter()
-                .filter(|(at, peer)| *at <= until && peers.contains(peer))
-                .map(|&(at, _)| at.saturating_sub(state.clock.now_us()))
+                .filter(|(at, peer, _)| *at <= until && peers.contains(peer))
+                .map(|&(at, ..)| at.saturating_sub(state.clock.now_us()))
                 .min()
         });
         self.spend_us(first.unwrap_or(us));
@@ -1327,17 +1334,7 @@ pub(super) fn room_for_one_write(peer: SocketAddr) {
 /// Give back the room [`Sim::withhold_room`] withheld from the streams to `peer` on this thread's
 /// world, where no borrow of the simulation reaches: inside what a test set beside a wait
 /// (`Sim::beside_withheld_room`), as a peer that starts reading again while a sender waits.
-#[cfg(any(
-    all(
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "std",
-        feature = "threads",
-        wz_send_lock
-    ),
-    feature = "push"
-))]
+#[cfg(feature = "push")]
 pub(super) fn room_again(peer: SocketAddr) {
     WORLD.with(World::net).state().withheld.remove(&peer);
 }
@@ -3368,20 +3365,7 @@ impl Sim {
 
     /// Where the newest stream `host` dialled to `to` is bound on `host`: the peer the streams
     /// of the session it dialled to are read at, which [`Self::withhold_room`] names.
-    #[cfg(all(
-        any(
-            feature = "push",
-            all(
-                feature = "listen",
-                feature = "query",
-                feature = "queryable",
-                feature = "threads",
-                feature = "std",
-                wz_send_lock
-            )
-        ),
-        feature = "listen"
-    ))]
+    #[cfg(all(feature = "push", feature = "listen"))]
     pub(super) fn dialled_from(&self, host: IpAddr, to: SocketAddr) -> Option<SocketAddr> {
         self.net.state().dialled_from(host, to)
     }
@@ -3483,17 +3467,24 @@ impl Sim {
         feature = "listen"
     ))]
     pub(super) fn room_for_one_write_at(&self, peer: SocketAddr, at_us: u64) {
-        self.net.state().rooms_at.push((at_us, peer));
+        self.net.state().rooms_at.push((at_us, peer, false));
     }
 
-    /// How many rooms given on the clock ([`Self::room_for_one_write_at`]) the clock has not
-    /// reached yet.
-    #[cfg(all(
-        any(
-            feature = "push",
-            all(wz_send_lock, feature = "listen", feature = "query")
-        ),
-        feature = "listen"
+    /// Give the streams to `peer`, whose room is withheld, their room back once the world's clock
+    /// reaches `at_us`, as [`room_again`] gives it, as a peer that reads again then: a wait for
+    /// room on a stream to it ends there. What a test gives a send whose wait it reads off the
+    /// clock: room given beside the wait ([`Self::beside_withheld_room`]) is there before the wait
+    /// spends anything, so a session that waits its whole bound at once spends none.
+    #[cfg(feature = "push")]
+    pub(super) fn room_again_at(&self, peer: SocketAddr, at_us: u64) {
+        self.net.state().rooms_at.push((at_us, peer, true));
+    }
+
+    /// How many rooms given on the clock ([`Self::room_again_at`],
+    /// [`Self::room_for_one_write_at`]) the clock has not reached yet.
+    #[cfg(any(
+        feature = "push",
+        all(wz_send_lock, feature = "listen", feature = "query")
     ))]
     pub(super) fn rooms_on_the_clock(&self) -> usize {
         self.net.state().rooms_at.len()
@@ -3975,7 +3966,8 @@ impl HandedSession {
             feature = "listen",
             feature = "query",
             feature = "queryable",
-            feature = "threads"
+            feature = "threads",
+            any(feature = "push", feature = "liveliness", feature = "shared-key-ids")
         )
     ))]
     pub(super) fn holder(&self) -> &EngineHold<IpEngine> {
@@ -4179,7 +4171,8 @@ impl StandIn {
     }
 
     /// Whether the stand-in's session read the Close of the session under test, rather than the end
-    /// of its stream alone.
+    /// of its stream alone: what it recorded of its end ([`Seen::read_a_close`]), as its actions
+    /// go with its task.
     #[cfg(feature = "push")]
     pub(super) fn read_a_close(&self) -> bool {
         self.seen(|seen| seen.read_a_close)

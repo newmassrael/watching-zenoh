@@ -598,8 +598,8 @@ PERF_MATRIX_INSTRUMENT = (
 )
 #: The files of the AP matrix's instrument: its runner and gate, and the rule of the CPUs it runs on.
 AP_INSTRUMENT = ("scripts/host-bench/ap_matrix.py", "scripts/host-bench/cpu_layout.py", "scripts/lib/kit_compare.py")
-WINDOWS_GAP = ("bx.toml declares the Windows platform (with `default_platform = \"linux\"`, bx RFC 0002 section 7.1) "
-               "and one command of it, zenoh-pico's programs on the release DLL (`pico-upstream-windows`), but no "
+WINDOWS_GAP = ("bx.toml declares the Windows platform (its default platform is Linux, bx RFC 0002 section 7.1) "
+               "and one command of it, zenoh-pico's programs on the release DLL, but no "
                "command that builds the commit's packages and runs this board's matrix on a Windows measurement "
                "machine, so the board is not placed")
 

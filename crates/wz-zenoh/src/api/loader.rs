@@ -1,5 +1,6 @@
 //
 // Copyright (c) 2023 ZettaScale Technology
+// Copyright (c) 2024 ZettaScale Technology
 //
 // This program and the accompanying materials are made available under the
 // terms of the Eclipse Public License 2.0 which is available at
@@ -13,7 +14,7 @@
 //
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 // Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh 1.10.2, files
-// src/api/loader.rs and src/net/runtime/adminspace.rs, and from zenoh-plugin-trait 1.10.2, file
+// src/api/loader.rs and src/net/runtime/adminspace.rs; and from zenoh-plugin-trait 1.10.2, file
 // src/manager/dynamic_plugin.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2): the load and
 // the start of each plugin the configuration names, the difference the admin space applies on a
 // change of the `plugins` section, a library's by-path and by-name sources, and the words each step

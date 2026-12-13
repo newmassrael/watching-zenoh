@@ -79,8 +79,15 @@ pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: host::TcpDial
 
 /// The common name of the subject of the server certificate of [`tls_material`].
 #[cfg(all(
-    any(feature = "tls-rustls", feature = "tls-mbedtls"),
-    feature = "listen"
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "quic",
+        all(
+            feature = "threads",
+            any(feature = "tls-rustls", feature = "tls-mbedtls")
+        )
+    )
 ))]
 pub(crate) const SERVER_COMMON_NAME: &str = "router.example";
 
@@ -88,8 +95,15 @@ pub(crate) const SERVER_COMMON_NAME: &str = "router.example";
 /// authority, and the chain and key of a server it issued for 127.0.0.1, named
 /// [`SERVER_COMMON_NAME`], which a dial of that address checks.
 #[cfg(all(
-    any(feature = "tls-rustls", feature = "tls-mbedtls"),
-    feature = "listen"
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "quic",
+        all(
+            feature = "threads",
+            any(feature = "tls-rustls", feature = "tls-mbedtls")
+        )
+    )
 ))]
 pub(crate) fn tls_material() -> wz_platform::tls_material::CapiTlsConfig {
     tls_material_ending(None)
@@ -98,8 +112,15 @@ pub(crate) fn tls_material() -> wz_platform::tls_material::CapiTlsConfig {
 /// [`tls_material`] whose server's certificate ends at the Unix second `ends_at`, when one is
 /// given: with none, at the date the issuer gives a certificate it is told none for.
 #[cfg(all(
-    any(feature = "tls-rustls", feature = "tls-mbedtls"),
-    feature = "listen"
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "quic",
+        all(
+            feature = "threads",
+            any(feature = "tls-rustls", feature = "tls-mbedtls")
+        )
+    )
 ))]
 pub(crate) fn tls_material_ending(
     ends_at: Option<u64>,
@@ -388,7 +409,7 @@ enum Command {
     QueryBatch(wz_session_core::wire_id::RequestId, u8, &'static str),
     /// In one batch window, so that one frame carries all three: push on the key `.0`, ask a
     /// query of request id `.1` on the key `.2`, and push on `.0` again.
-    #[cfg(feature = "queryable")]
+    #[cfg(all(feature = "push", feature = "queryable"))]
     QueryBetweenPushes(
         &'static str,
         wz_session_core::wire_id::RequestId,
@@ -1896,7 +1917,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 }
                 let _ = self.actions.batch_stop();
             }
-            #[cfg(feature = "queryable")]
+            #[cfg(all(feature = "push", feature = "queryable"))]
             Command::QueryBetweenPushes(pushed, rid, asked) => {
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_push_literal(pushed, b"before", true);
@@ -7120,6 +7141,19 @@ mod group_rules;
 mod held_keys;
 #[cfg(feature = "group-host")]
 mod host_group;
+// A session over the host's links driven as a program of its build drives it (`Driven`).
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "quic",
+        all(
+            any(feature = "serial-host", feature = "unixpipe-host"),
+            target_os = "linux"
+        )
+    )
+))]
+mod driven;
 // Two sessions over a QUIC connection of the host's loopback, streamed and of datagrams alone.
 #[cfg(all(feature = "push", all(feature = "quic", feature = "listen")))]
 mod host_quic;

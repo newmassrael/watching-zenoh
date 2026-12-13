@@ -1877,10 +1877,9 @@ def batch_texts(wanted: list[str], blob: bytes) -> dict[str, str]:
     return out
 
 
-def check(root: pathlib.Path = ROOT, texts: dict[str, str] | None = None, tree: str | None | bool = False) -> list[str]:
-    """The findings over the checked files: `texts` (path -> text) when given, else the checkout's;
-    and over the test binaries of the workspace (`alike_findings`), read from `tree` (None the
-    worktree, ":" the index, False, the default, not read)."""
+def check(root: pathlib.Path = ROOT, texts: dict[str, str] | None = None) -> list[str]:
+    """The findings over the checked files: `texts` (path -> text) when given, else the checkout's.
+    The test binaries of the workspace are read from git apart (`alike_findings`)."""
     files = worktree_texts(root) if texts is None else texts
     findings = []
     me = f"scripts/lib/{pathlib.Path(__file__).name}"
@@ -1906,8 +1905,6 @@ def check(root: pathlib.Path = ROOT, texts: dict[str, str] | None = None, tree: 
                                     files["deploy/test-sets/removed.toml"], True)
     findings += unjudged_findings(files)
     findings += census_shard_findings(files)
-    if tree is not False:
-        findings += alike_findings(root, tree)
     return findings
 
 
@@ -2681,7 +2678,8 @@ def main(argv: list[str]) -> int:
             print(f"test-sets: FAIL {line}")
         return 1 if findings else 0
     if args.check:
-        findings = check(ROOT, index_texts(ROOT) if args.tree == ":" else None, args.tree)
+        findings = (check(ROOT, index_texts(ROOT) if args.tree == ":" else None)
+                    + alike_findings(ROOT, args.tree))
         for line in findings:
             print(f"test-sets: FAIL {line}")
         if findings:

@@ -2519,6 +2519,19 @@ after = ["LR-1"]
 estimate = [250, 1270]
 
 [[step]]
+id = "site-R1"
+title = "each step's sink handed the row the turn found, not finding it again by its place"
+design = "docs/size/steps/face-site-lends.md"
+section = "4"
+status = "branch"
+branch = "row-once-main-1216"
+change = "I79ff0f8eff71fbbb9c00f2071e02f04f94415bb6"
+families = ["read-turn", "inbound", "query"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "cp-f2"
+measured = ["pico-api-coop-nostd=-1088", "pico-client-coop-nostd=+0"]
+
+[[step]]
 id = "left-platform"
 title = "the platform's, the tasks' and the admin's rows no step reaches, counted by body"
 design = "docs/size/steps/step-choice.md"
@@ -2636,7 +2649,7 @@ about = "Codec parity: the codec job at zenoh-pico's bytes"
 
 [[document]]
 path = "docs/size/steps/face-site-lends.md"
-about = "the key's naming and the site's lends read by line, and the waker's take in one body"
+about = "the key's naming and the site's lends read by line, the waker's take in one body, a step's row handed to its sink"
 
 [[document]]
 path = "docs/size/steps/fixed-socket-calls.md"

@@ -2,8 +2,9 @@
 (***************************************************************************)
 (* What a program that supplies a session's transport, and the session     *)
 (* that runs over it, may rely on, with no mechanism (SCE ADR 0115, D1):   *)
-(* the contract of zext_transport_t in crates/wz-capi-core/include/zext.h, *)
-(* section "the program's transport".                                      *)
+(* the contract of zext_transport_t in                                     *)
+(* crates/wz-capi-core/include/zext/transport.h, "the program's transport" *)
+(* and the sections this names.                                            *)
 (*                                                                         *)
 (* A link is named by the session before the program is asked to open it  *)
 (* (HANDLES). The session makes one call at a time on a link (open, send,  *)
@@ -35,6 +36,13 @@
 (* go is leaving until any call of the session's still out on it returns.  *)
 (* When the session lets go of a link that is not gone, it calls the       *)
 (* program's close once; until that close returns the link is closing.    *)
+(* The two ends may cross: the program may say a closing link is gone,     *)
+(* before its close is called or while it is out. That changes nothing     *)
+(* here: the link stays closing, and its close is still called once. A     *)
+(* link is gone from when the session hears its end, so a link let go      *)
+(* after the program answered a send closed and before the session heard   *)
+(* the answer is closing too, and a program that ends a link itself may    *)
+(* still meet its close.                                                   *)
 (* While a link is held (closing, gone, leaving) the program's calls on it *)
 (* are refused as closed; once released, as unknown. No call of the        *)
 (* session's is out on a released link.                                    *)
@@ -199,7 +207,8 @@ Up(l) ==
     /\ UNCHANGED pending
 
 \* The link goes: the program said it is gone or refused its open, or the session heard a send
-\* that ended it.
+\* that ended it. Only a link not let go goes: the same said of a closing link is no step here, and
+\* leaves CloseBegin and CloseEnd its one way to released.
 Gone(l) ==
     /\ st[l] \in {"opening", "up"}
     /\ st' = [st EXCEPT ![l] = "gone"]

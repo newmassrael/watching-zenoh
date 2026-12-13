@@ -28,11 +28,9 @@
 //! stand-in's address that takes a set number of the bytes it is offered, after which the streams
 //! to that address take nothing until the test gives their room back (`Sim::cut_the_next_write`).
 
-use std::cell::Cell;
 use std::net::SocketAddr;
 #[cfg(feature = "listen")]
 use std::net::{IpAddr, Ipv4Addr};
-use std::rc::Rc;
 #[cfg(all(feature = "listen", feature = "connectivity"))]
 use std::sync::{Arc, Mutex};
 
@@ -79,11 +77,17 @@ const FILL_AT_MOST: u8 = 8;
 /// it whatever the test spends.
 const DROP_WAIT_US: u64 = 100_000;
 const CLOSE_WAIT_US: u64 = 400_000;
+/// How long after a blocking put begins the peer of a cut stream reads again, in microseconds:
+/// within the put's bound.
+const READS_AGAIN_US: u64 = CLOSE_WAIT_US / 4;
 
 /// pico's queue profile, as the release library opens its sessions, with each message written as
-/// it is sent and the two waits [`DROP_WAIT_US`] and [`CLOSE_WAIT_US`].
+/// it is sent and the two waits [`DROP_WAIT_US`] and [`CLOSE_WAIT_US`]. A lane holds one batch, as
+/// a link of the arena does whatever its queue says, so the rest of a cut frame holds the room of
+/// the next where a link has lanes of its own (`link-pipeline`) too.
 fn queue() -> TxQueueConf {
     TxQueueConf {
+        sizes: [1; wz_session_core::qos::Priority::NUM],
         wait_before_drop_us: DROP_WAIT_US,
         wait_before_close_us: CLOSE_WAIT_US,
         no_progress_us: None,
@@ -207,7 +211,7 @@ struct Cut {
     /// The blocking put made once a droppable one found no room, and the clock it took.
     last: Vec<u8>,
     last_took_us: u64,
-    /// Whether the room was given back inside that put's wait.
+    /// Whether the room was given back by the time that put returned.
     room_given: bool,
 }
 
@@ -269,14 +273,9 @@ fn put_through_a_cut(
             break;
         }
     }
-    let given = Rc::new(Cell::new(false));
-    let giving = Rc::clone(&given);
-    sim.beside_withheld_room(move || {
-        giving.set(true);
-        room_again(at);
-    });
     let last = payload(3, 0, PAYLOAD);
     let started = clock.now_us();
+    sim.room_again_at(at, started + READS_AGAIN_US);
     let answer = publisher.publish_on_wire_all(
         KEY,
         &WireKey::literal(),
@@ -284,6 +283,7 @@ fn put_through_a_cut(
         &put(CongestionControl::Block),
     );
     let last_took_us = clock.now_us() - started;
+    let room_given = sim.rooms_on_the_clock() == 0;
     answer.expect("a blocking put given room within its wait is sent");
     sim.rest(publisher);
     Cut {
@@ -291,7 +291,7 @@ fn put_through_a_cut(
         droppable,
         last,
         last_took_us,
-        room_given: given.get(),
+        room_given,
     }
 }
 
@@ -320,8 +320,9 @@ fn assert_the_waits(sim: &Sim, puts: &Cut, cut: usize) {
         "(cut {cut}) the blocking put returned without waiting for the room the cut took"
     );
     assert!(
-        puts.last_took_us > 0,
-        "(cut {cut}) the blocking put took none of the clock waiting for room"
+        (READS_AGAIN_US..CLOSE_WAIT_US).contains(&puts.last_took_us),
+        "(cut {cut}) the blocking put took {} us of the clock, not what its peer took to read again",
+        puts.last_took_us
     );
 }
 
@@ -390,15 +391,10 @@ fn a_chain_whose_fragment_the_stream_takes_in_part_is_rejoined_whole() {
         put_with_room(&sim, &publisher, &warm);
         let cut = 194;
         sim.cut_the_next_write(STAND_IN_AT, cut);
-        let given = Rc::new(Cell::new(false));
-        let giving = Rc::clone(&given);
-        sim.beside_withheld_room(move || {
-            giving.set(true);
-            room_again(STAND_IN_AT);
-        });
         let chain = payload(4, 0, CHAIN);
         let clock = sim.clock();
         let started = clock.now_us();
+        sim.room_again_at(STAND_IN_AT, started + READS_AGAIN_US);
         let answer = publisher.publish_on_wire_all(
             KEY,
             &WireKey::literal(),
@@ -406,12 +402,13 @@ fn a_chain_whose_fragment_the_stream_takes_in_part_is_rejoined_whole() {
             &put(CongestionControl::Block),
         );
         let took_us = clock.now_us() - started;
+        let given = sim.rooms_on_the_clock() == 0;
         answer.expect("a blocking chain given room within its wait is sent");
         let after = payload(5, 0, PAYLOAD);
         put_with_room(&sim, &publisher, &after);
         assert_one_write_cut(&sim, cut);
         assert!(
-            given.get() && took_us > 0,
+            given && took_us >= READS_AGAIN_US,
             "the chain did not wait for the room its first fragment's rest held (took {took_us} \
              us)"
         );
