@@ -6313,6 +6313,21 @@
       "carry_forward_bullets": [
         "api head build is read on the next size verdict"
       ]
+    },
+    "Round 5595": {
+      "decision_summary": "Mark the router key wire form rows closed by the steps that landed them.",
+      "changes_bullets": [
+        "docs(router): Close the key form rows of the coop router plan."
+      ],
+      "verification_bullets": [
+        "docs only; reason_citation, prose_dep_graph, row_table, gate_provenance, prose_feature, facade_forward 0; size-verdict 0/0/0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
