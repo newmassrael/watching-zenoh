@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Judge a red by its legs, so a leg that turns red inside a red part is told as new and the carried set only shrinks; and let lane_digest narrow wz_package again.
+'''
+changes = '''
+- fix(wz-package): Probe the kept bytecode without sys.modules.
+- docs(red-lifecycle): Say how a red of a leg part is read.
+- feat(red-lanes): Let a hosted row name the legs its part failed.
+- fix(postsubmit): Name a leg that turns red inside a carried part.
+- fix(red-life): Read a red step of a parted lane by its parts.
+- feat(run-ci): Print each failed leg of a red ledger on a line.
+- fix(postsubmit): Say which reds of a tip are new.
+- fix(apt-census): Say why the capability-cost job installs gdb.
+- docs(design): Anchor the zenoh-pico TCP key the link paths cite.
+- build(features): Write the session core's feature model again.
+- fix(size-register): Test bytecode exclusions below the walked root.
+- fix(wz-package): Read the environment by name, never all of it.
+'''
+verification = '''
+- red tests first for new vs carried, a new leg in a carried part, parts split, legs in a row; selftests of postsubmit, red_life, red_lanes, runci_plan; red_lanes --check; runci_plan --check; bash -n run-ci.sh; lane_digest --check OK
+'''
+carry = '''
+- end-to-end hosted run reads the new lines after landing
+'''
