@@ -10190,6 +10190,38 @@
       "carry_forward_bullets": [
         "The two new legs (wz-runtime-coop beed2781, wz-capi-coop 65d3fe41) run first in the C1bnl lane."
       ]
+    },
+    "Round 5818": {
+      "decision_summary": "Ask of a change what it does to the citation ratchet before it lands.",
+      "changes_bullets": [
+        "fix(verify): Take off a count main is off by, by its distance.",
+        "test(verify): Leave a count main is off by to main.",
+        "feat(verify): Ask a change what it does to the citation ratchets."
+      ],
+      "verification_bullets": [
+        "18 change_ tests green with the red control; clippy and 17 gates green; tools only, no image input."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5819": {
+      "decision_summary": "Build the capture crate with its dissector again.",
+      "changes_bullets": [
+        "fix(capture): Build the flag reader of a built message again."
+      ],
+      "verification_bullets": [
+        "cargo check, 29 transport_build tests and clippy of wz-capture with dissect green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
