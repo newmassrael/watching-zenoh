@@ -2336,8 +2336,7 @@
 # client and joins a group routes a put each way between them over the program's transport, and
 # one that joins a second group is refused by its row; a member's query reaches a client's
 # queryable through the node (`query`, `queryable`); a node that governs its group judges it by
-# the group's link (`access-acl-multicast`); a member that names keys by the dictionary of key
-# ids names them on the group whole, which the node reads (`shared-key-ids`).
+# the group's link (`access-acl-multicast`).
 "wz-capi-coop:tests::router_group:::70a0d5ca" = "wz-capi-coop|hook|tests::router_group::|"
 "wz-capi-coop:tests::router_group:::70a0d5ca access-acl-multicast" = ""
 "wz-capi-coop:tests::router_group:::70a0d5ca app-transport" = ""
@@ -2345,7 +2344,6 @@
 "wz-capi-coop:tests::router_group:::70a0d5ca query" = ""
 "wz-capi-coop:tests::router_group:::70a0d5ca queryable" = ""
 "wz-capi-coop:tests::router_group:::70a0d5ca router" = ""
-"wz-capi-coop:tests::router_group:::70a0d5ca shared-key-ids" = ""
 
 # The router role over each link of the host a node listens on (`tests::router_links::`): a node
 # holds the two clients that dial it and routes a put between them, over `tcp/`, a
