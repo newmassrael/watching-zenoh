@@ -10289,6 +10289,67 @@
       "carry_forward_bullets": [
         "The core presets (option C) follow on core-default-pico-1216."
       ]
+    },
+    "Round 5823": {
+      "decision_summary": "Read a Windows size row apart from the table over its switches, and build the table in parallel.",
+      "changes_bullets": [
+        "refactor(size): Read a Windows size row apart from the table over it."
+      ],
+      "verification_bullets": [
+        "selftests of the Windows runner 42/42 and of the packager green, nine of them red without the change; 14 gates green; python, bx.toml and docs only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The first run on Windows reads its time, its memory a build and its disk."
+      ]
+    },
+    "Round 5824": {
+      "decision_summary": "Run the zenoh-c library and its router on the cooperative engine alone.",
+      "changes_bullets": [
+        "docs(deterministic-tests): Drop two rows of deleted tokio tests.",
+        "fix(archive-arm): Port the one-engine selftest of the arm gate.",
+        "refactor(capi-c): Drop what main says of the library's second engine.",
+        "chore(tokio-exit): Hold the zenoh-c library's peer scouting at no engine.",
+        "docs(capi-c): Say what the key list omits, and close the plugins row.",
+        "test(capi-c): Hold a client's close to its link and then its transport.",
+        "docs(t5): Close the router swap's interest timeout row.",
+        "docs(t5): Say what the interest timeout bounded on each engine.",
+        "docs(capi-c): State the build's key ids for the one engine.",
+        "fix(capi-c): Keep the advanced publisher apart from its out slot.",
+        "test(capi-c): read the plain put off the one publisher state.",
+        "docs(logic-census): drop the deleted tokio session file."
+      ],
+      "verification_bullets": [
+        "wz-capi-c and wz-conformance-build compile with all targets on main; 146+2+29 named tests, 12 archive-arm tests, 16 gates and 3 clippy forms green; the ratchet equals its --fill."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The sizes of capic-router-node and capic-default are read after the landing; what is left of the tokio exit is docs/design/tokio-engine-exit.md."
+      ]
+    },
+    "Round 5825": {
+      "decision_summary": "Read and write a package message in one body for each job.",
+      "changes_bullets": [
+        "refactor(app-schema): Judge an endpoint's options by one look.",
+        "refactor(app-schema): Write every sample a transfer puts by one body.",
+        "refactor(app-schema): Read a transfer protocol where it stays.",
+        "refactor(app-schema): Hear a transfer's message by one look-up.",
+        "refactor(app-schema): Read a message by the classes its channel has.",
+        "refactor(app-schema): Join pieces by one body of arrived runs."
+      ],
+      "verification_bullets": [
+        "ship -18332, nostd, pdef, api 0, RAM 0; join -60 percent and transfer -13 percent of the instructions, no line dearer; named tests green, 16 gates green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The refusal sentences, the transfer numbers and the protocol reading follow in the next item."
+      ]
     }
   },
   "inventory_entries": {
