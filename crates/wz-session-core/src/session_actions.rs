@@ -4840,25 +4840,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // inlined this body whole. A call after the step returns adds nothing to the step's stack.
     #[inline(never)]
     pub fn carry_link_intents(&self) {
+        // A link retired under the session is neither opened nor closed through it.
         for intent in self.link.intents.take().in_order() {
-            // The batches the send places keep for the link are offered to it once more before it
-            // closes, behind what it owes and ahead of its Close, as upstream's transmit task,
-            // cancelled, drains its pipeline and writes every batch left
-            // (`io/zenoh-transport/src/unicast/universal/link.rs` @
-            // `// Drain the transmission pipeline and write remaining bytes on the wire`). The link
-            // takes what
-            // its stream takes without waiting, as it writes what it owes.
-            #[cfg(wz_link_keeps)]
-            if matches!(intent, crate::link_intent::LinkIntent::Close) {
-                self.route().offer_kept();
-            }
-            // A link retired under the session is neither opened nor closed through it.
-            let Some(link) = self.link.tx.hold() else {
-                continue;
-            };
             match intent {
-                crate::link_intent::LinkIntent::Open => link.open_blocking(),
-                crate::link_intent::LinkIntent::Close => link.close_blocking(),
+                crate::link_intent::LinkIntent::Open => {
+                    if let Some(link) = self.link.tx.hold() {
+                        link.open_blocking();
+                    }
+                }
+                crate::link_intent::LinkIntent::Close => {
+                    // The batches the send places keep for the link are offered to it once more
+                    // before it closes, behind what it owes and ahead of its Close, as upstream's
+                    // transmit task, cancelled, drains its pipeline and writes every batch left
+                    // (`io/zenoh-transport/src/unicast/universal/link.rs` @
+                    // `// Drain the transmission pipeline and write remaining bytes on the wire`).
+                    // The link takes what its stream takes without waiting, as it writes what it
+                    // owes.
+                    #[cfg(wz_link_keeps)]
+                    self.route().offer_kept();
+                    if let Some(link) = self.link.tx.hold() {
+                        link.close_blocking();
+                    }
+                }
             }
         }
     }
