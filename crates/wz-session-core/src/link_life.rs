@@ -23,7 +23,7 @@
 //! | `Handshaking` | `Established` | `Up` |
 //! | `Handshaking` | `Ended`, or the deadline | end the handshake; dial the next endpoint; none left: back off or end |
 //! | `Up` | `Ended` | lose the link; once its departure is told, dial the first endpoint, or end |
-//! | `Up` | `HeldElsewhere` | the dial role's: lose the link; once its departure is told, stand by (`Held`); else as `Ended` (`session-unicast-accept` only) |
+//! | `Up` | `HeldElsewhere` | the dial role's: lose the link; once its departure is told, stand by (`Held`); else as `Ended` (`link-dial-walk` with `session-unicast-accept` only) |
 //! | `Departing` | `DepartureTold` | dial the first endpoint, or stand by after a link held elsewhere (`face-departures` only) |
 //! | `Backoff` | its end | dial the first endpoint |
 //! | `Idle` | `Taken` | a link accepted on a port: its handshake runs, given up `accept_timeout_ms` from now |
@@ -684,7 +684,11 @@ struct LinkData {
     dial_open_us: Option<u64>,
     /// Whether the departure the life waits for is of a link cut while another face holds its
     /// node, which stands by once it is told rather than dial (`UnicastLink::held_up`).
-    #[cfg(all(feature = "face-departures", feature = "session-unicast-accept"))]
+    #[cfg(all(
+        feature = "face-departures",
+        feature = "link-dial-walk",
+        feature = "session-unicast-accept"
+    ))]
     held_after_departure: bool,
 }
 
@@ -796,7 +800,11 @@ impl UnicastLink {
                 rests_lost: false,
                 #[cfg(feature = "link-settings")]
                 dial_open_us: None,
-                #[cfg(all(feature = "face-departures", feature = "session-unicast-accept"))]
+                #[cfg(all(
+                    feature = "face-departures",
+                    feature = "link-dial-walk",
+                    feature = "session-unicast-accept"
+                ))]
                 held_after_departure: false,
             });
             let engine = &mut *addr_of_mut!((*at).engine)
@@ -1103,7 +1111,7 @@ impl UnicastLink {
                     )),
                     // Only a session that takes faces beside the dial role's has another face
                     // to hold the dial role's node.
-                    #[cfg(feature = "session-unicast-accept")]
+                    #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))]
                     LinkInput::HeldElsewhere => Some(self.held_up(
                         #[cfg(feature = "group-role")]
                         now_us,
@@ -1126,7 +1134,7 @@ impl UnicastLink {
                 },
                 #[cfg(feature = "face-departures")]
                 UnicastLinkState::Departing => match input {
-                    #[cfg(feature = "session-unicast-accept")]
+                    #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))]
                     LinkInput::DepartureTold
                         if core::mem::take(&mut self.data.held_after_departure) =>
                     {
@@ -1293,8 +1301,9 @@ impl UnicastLink {
     /// (`zenoh/src/net/runtime/orchestrator.rs` @ `pub(super) fn closed_session(`). Any other
     /// face's link, and the dial role's of a session that dials nothing again, is lost as any link
     /// that ends (`Self::lost`). A build that takes no face beside the dial role's
-    /// (`session-unicast-accept` off) is never told it: no other face holds a node there.
-    #[cfg(feature = "session-unicast-accept")]
+    /// (`session-unicast-accept` off) is never told it: no other face holds a node there, and
+    /// the machine has no `link.held`.
+    #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))]
     fn held_up(&mut self, #[cfg(feature = "group-role")] now_us: u64) -> UnicastLinkEvent {
         if self.data.role == LinkRole::Dial && self.data.redials() && self.data.endpoints > 0 {
             #[cfg(feature = "face-departures")]
@@ -1348,6 +1357,18 @@ impl UnicastLink {
                 | UnicastLinkEvent::LinkGone
         );
         let goes = self.data.role.goes_with_link();
+        // A link up held elsewhere departs as a lost one does, where the machine holds the hold.
+        #[cfg(all(
+            feature = "face-departures",
+            feature = "link-dial-walk",
+            feature = "session-unicast-accept"
+        ))]
+        let held = event == UnicastLinkEvent::LinkHeld;
+        #[cfg(all(
+            feature = "face-departures",
+            not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))
+        ))]
+        let held = false;
         Effects {
             wake_us: None,
             duties: self.engine.policy().actions().duties.take(),
@@ -1357,10 +1378,7 @@ impl UnicastLink {
             gone: gone && goes,
             rests: gone && !goes,
             #[cfg(feature = "face-departures")]
-            departs: matches!(
-                event,
-                UnicastLinkEvent::LinkLost | UnicastLinkEvent::LinkHeld
-            ),
+            departs: event == UnicastLinkEvent::LinkLost || held,
         }
     }
 }
@@ -3546,7 +3564,7 @@ mod tests {
     /// node is dialled again. Turned red by a link up held elsewhere read as lost
     /// (`UnicastLink::held_up`), or by `link.held` of `sources/session/unicast_link.scxml`
     /// leading anywhere but `Held`.
-    #[cfg(feature = "session-unicast-accept")]
+    #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))]
     #[test]
     fn a_dial_roles_link_up_cut_at_a_held_node_stands_by_for_it() {
         let mut slot = MaybeUninit::uninit();
