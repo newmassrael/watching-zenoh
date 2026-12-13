@@ -477,22 +477,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    LiveCore<'a, L, C, Abi>
-{
-    /// The hold `core`, a take of the session's lock its maker made itself, as an operation's
-    /// hold: a step made under the session's lock (a group's, and a link's in the one-lock form)
-    /// hands the hold it is made under to a Push.
-    #[cfg(feature = "threads")]
-    pub(in crate::engine) fn of(core: CoreGuard<'a, L, C, Abi>) -> Self {
-        Self {
-            core: core::mem::ManuallyDrop::new(core),
-            #[cfg(wz_send_lock)]
-            send: None,
-        }
-    }
-}
-
 /// The row of the image's allowance the session found for face `face`'s peer
 /// (`SubscriberPeer::class`): what the key gate is asked with of a message that peer sent, as the
 /// face's own dispatch asks it. `None` for a peer the image does not declare, and for a face

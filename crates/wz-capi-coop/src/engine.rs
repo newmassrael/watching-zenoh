@@ -6701,6 +6701,18 @@ struct LiveCore<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Ab
 impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     LiveCore<'a, L, C, Abi>
 {
+    /// The hold `core`, a take of the session's lock its maker made itself, as an operation's
+    /// hold: a step made under the session's lock (a group's, and a link's in the one-lock form)
+    /// hands the hold it is made under to the record or event it dispatches.
+    #[cfg(feature = "threads")]
+    fn of(core: CoreGuard<'a, L, C, Abi>) -> Self {
+        Self {
+            core: core::mem::ManuallyDrop::new(core),
+            #[cfg(wz_send_lock)]
+            send: None,
+        }
+    }
+
     /// The proof of the hold this is ([`CoreGuard::keys_locked`]).
     #[cfg(not(wz_on_use))]
     fn keys_locked(&self) -> KeysLocked<'_> {
