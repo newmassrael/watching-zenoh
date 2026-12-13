@@ -27,6 +27,7 @@
 //! afresh each time, so the order of `register` and the node's construction does not matter.
 
 use core::ffi::c_void;
+use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_host_sync::{OnceLock, RwLock};
@@ -173,6 +174,13 @@ impl<S> Default for ClockSlot<S> {
     }
 }
 
+/// Make every one of `slots` empty, the sources they hold dropped.
+fn clear<S>(slots: &mut [ClockSlot<S>]) {
+    for slot in slots {
+        *slot = ClockSlot::new();
+    }
+}
+
 /// The registered sources, the first `len` places of the slots lent in registration order, and
 /// none while no slots are lent.
 struct Table<'s, S> {
@@ -223,35 +231,44 @@ impl<'s, S: EpochSource> ClockRegistry<'s, S> {
     /// sources are dropped: a registry lent new slots starts with no source and with its standing
     /// as no report has moved it, since what the host said was of the clocks it held.
     pub fn lend(&self, slots: &'s mut [ClockSlot<S>]) {
-        for slot in slots.iter_mut() {
-            *slot = ClockSlot::new();
+        clear(slots);
+        let _ = self.exchange(Some(slots));
+    }
+
+    /// [`Self::lend`] places nothing is written in yet, each made an empty one.
+    pub fn lend_unwritten(&self, places: &'s mut [MaybeUninit<ClockSlot<S>>]) {
+        for place in places.iter_mut() {
+            place.write(ClockSlot::new());
         }
-        let mut table = self.table.write();
-        Self::empty(&mut table);
-        table.entries = Some(slots);
-        self.count.store(0, Ordering::Release);
-        self.standing().reset();
+        // SAFETY: every place is written, and one lies as the slot it holds does; the reference
+        // is made from the only one there is to them.
+        let slots = unsafe { &mut *(places as *mut [_] as *mut [ClockSlot<S>]) };
+        let _ = self.exchange(Some(slots));
     }
 
     /// Give the slots back, their sources dropped: once it returns no reader is in them and none
     /// will be, so their memory may go. The registry accepts no source until it is lent slots
     /// again. A reader reading a source when it is called holds the slots until it is done.
     pub fn take_back(&self) -> Option<&'s mut [ClockSlot<S>]> {
-        let mut table = self.table.write();
-        Self::empty(&mut table);
-        self.count.store(0, Ordering::Release);
-        table.entries.take()
+        self.exchange(None)
     }
 
-    /// Drop every source the table holds.
-    fn empty(table: &mut Table<'s, S>) {
-        let len = table.len;
-        if let Some(entries) = table.entries.as_deref_mut() {
-            for slot in &mut entries[..len] {
-                *slot = ClockSlot::new();
-            }
+    /// Hold `slots`, every one empty, in place of those held, which are given back empty.
+    // Out of line: a lend and a giving back are the same change of the table, under its lock.
+    #[inline(never)]
+    fn exchange(&self, slots: Option<&'s mut [ClockSlot<S>]>) -> Option<&'s mut [ClockSlot<S>]> {
+        let lent = slots.is_some();
+        let mut table = self.table.write();
+        let mut held = core::mem::replace(&mut table.entries, slots);
+        if let Some(held) = held.as_deref_mut() {
+            clear(held);
         }
         table.len = 0;
+        self.count.store(0, Ordering::Release);
+        if lent {
+            self.standing().reset();
+        }
+        held
     }
 
     /// Register `source` after the ones already here.
@@ -403,6 +420,33 @@ mod tests {
 
     fn leaked(n: usize) -> &'static ClockRegistry<'static, Scripted> {
         Box::leak(Box::new(ClockRegistry::over(slots(n))))
+    }
+
+    /// Places nothing was written in hold sources as slots do, and come back with every source
+    /// dropped. Turned red by a lend that leaves the places unwritten or the slots not lent, and by
+    /// a giving back that keeps a source.
+    #[test]
+    fn unwritten_places_hold_sources_and_come_back_empty() {
+        let places: &'static mut [MaybeUninit<ClockSlot<Scripted>>] = (0..2)
+            .map(|_| MaybeUninit::uninit())
+            .collect::<Vec<_>>()
+            .leak();
+        let registry = ClockRegistry::new();
+        registry.lend_unwritten(places);
+        let source = Scripted::at(7);
+        let held = Arc::clone(&source.available);
+        registry.register(source).expect("the first place is free");
+        registry
+            .register(Scripted::at(8))
+            .expect("so is the second");
+        assert!(registry.register(Scripted::at(9)).is_err(), "two places");
+        assert_eq!(Arc::strong_count(&held), 2);
+        let back = registry.take_back().expect("the places lent");
+        assert_eq!(back.len(), 2);
+        assert!(back.iter().all(|slot| slot.0.is_none()));
+        assert_eq!(Arc::strong_count(&held), 1, "its source was dropped");
+        assert!(registry.is_empty());
+        assert!(registry.take_back().is_none(), "nothing is lent any more");
     }
 
     #[test]
