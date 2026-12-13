@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Hold every function a shipped header's comment names to one that exists, and mend the two that did not.
+'''
+changes = '''
+- feat(abi-register): Hold the names headers tell to what exists.
+- docs(capi-c): Name the group join a program can call.
+'''
+verification = '''
+- abi_register check and selftest 320, 27 cases of them new; 2 findings before and none after; 16 static gates
+'''
+carry = '''
+- uppercase constants in comments are not read
+'''
