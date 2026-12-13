@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Give the pico door the memory its sessions hold, read from the block each open took, and drop the second account kept beside it.
+'''
+changes = '''
+- docs(census): Name the row of what a session's open took.
+- fix(capi-pico): Report a session's memory off its open's layout.
+'''
+verification = '''
+- named tests on the merged tip: 1 in wz-capi-coop, 4 in wz-capi-pico; 16 static gates; size judged before the merge
+'''
+carry = '''
+- the rows of pages never touched are read by the commit-on-use item
+'''
