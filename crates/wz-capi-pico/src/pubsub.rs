@@ -67,9 +67,7 @@ use crate::result::{
     Z_OK,
 };
 use crate::session::{engine_ref, session_handle, z_loaned_session_t};
-#[cfg(feature = "advanced")]
-use crate::write_filter::PicoSession;
-use crate::write_filter::{FilterOn, WriteFilter};
+use crate::write_filter::{FilterOn, PicoSession, WriteFilter};
 // The cooperative engine is its own type, so the operations it does not name itself are the
 // trait's methods in scope: a key's loan, read by the advanced publisher, and the session's zid,
 // read by the unstable API.
