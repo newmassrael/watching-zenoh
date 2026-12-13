@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Drop the host thread bound, and let each link take its queues from the session's memory when it gets a row, so a listener reserves its row table only.
+'''
+changes = '''
+- test(capi-c): Wait for a task's thread to end without a clock.
+- test(pico): Open listeners over the program's transport at once.
+- fix(pico): Keep a provided memory's link queues in its arena.
+- fix(coop): Reserve no queue of a program link the open has not got.
+- feat(session-core): Give a link its queues as it takes its row.
+- test(coop): Bound what a listener reserves for its links' queues.
+- build(config): Write the fixtures the dropped thread bound derives.
+- docs(logic-census): Follow the lines the thread record moved.
+- chore(census): Name wz-host-sync's alloc on the feature surface.
+- build(config): Drop the host's thread bound with the pool it sized.
+- refactor(capi-c): Keep a task's thread record in the task's own block.
+- refactor(capi-pico): Name the heap record of the library's host threads.
+'''
+verification = '''
+- red test first: 8 listeners reserved 4.78 GB before the fix; session-core 8/8, coop 4/4, pico 1/1; clippy six forms; task tests without a clock 5/5; size-verdict -24/-184/-144
+'''
+carry = '''
+- pc3-win x86 open test and the reserve perf cell follow
+'''
