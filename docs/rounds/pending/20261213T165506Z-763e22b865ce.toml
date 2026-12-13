@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Keep one maker of a step's hold: main does not compile with two.
+'''
+changes = '''
+- fix(capi-coop): Keep one maker of a step's hold.
+'''
+verification = '''
+- check of wz-capi-pico; clippy of wz-capi-coop with threads
+'''
+carry = '''
+- twelve deleted lines
+'''
