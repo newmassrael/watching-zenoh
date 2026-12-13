@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Judge a lease on the grid of the open time and let a group member go once a lease.
+'''
+changes = '''
+- build(config): Write what the lease-expiry policy derives.
+- refactor(policy): Count a link's once-a-lease judgments from its open.
+- refactor(policy): Set a group's next lease judgment in its walk again.
+- refactor(policy): Set a group's next lease judgment out of line.
+- refactor(policy): Keep a link's last passed lease judgment again.
+- refactor(policy): Keep a link's next lease judgment and not its last.
+- refactor(policy): Move a passed lease judgment on with a store.
+- fix(policy): Count a receipt at a lease judgment for that judgment.
+- fix(policy): Judge once-a-lease a lease after the judgment before.
+- fix(policy): Divide the grid by a lease that cannot be zero by type.
+- fix(policy): Take the grid's remainder by operations that do not trap.
+- refactor(policy): Judge once-a-lease with one division and no branch.
+'''
+verification = '''
+- session-core 294, 114, 233; lease 56; coop 14; clippy; 18 static gates; size -112, -80, -64
+'''
+carry = '''
+- two reds of main in session-core all-features forms are repaid on their own branch
+'''
