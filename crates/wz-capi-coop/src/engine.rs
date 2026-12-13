@@ -10556,6 +10556,9 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     LinkPlan<L, C, Abi> for EngineState<L, C, Abi>
 {
+    // Out of line where the build listens: what listening on the ports makes, a refusal among it,
+    // is no value of the frame the open's reads lie under (`Session::open_links_seated`).
+    #[cfg_attr(feature = "listen", inline(never))]
     fn open_ports(&mut self) -> Result<(), OpenError> {
         // A port, or a link the stack dials, whose work moves where no wait on it finds it wakes
         // the session's reader: given before the first port and the first dial.

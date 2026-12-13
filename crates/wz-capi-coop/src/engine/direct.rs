@@ -7025,20 +7025,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "group"))]
             core.join_groups()?;
         }
-        // Each group is joined in its row of the reads (`Self::open_groups`), and its first step
-        // sends its first JOIN, with the session let go of as a read steps it; a group whose link
-        // did not open fails the open.
-        // A node's router, made before the links are opened, holds the groups as faces before
-        // their first step reads what a member sends (`Self::route_groups`).
         #[cfg(feature = "group")]
-        {
-            self.open_groups()?;
-            #[cfg(feature = "router")]
-            self.route_groups();
-            #[cfg(all(feature = "router", feature = "access-acl-multicast"))]
-            self.tell_group_links();
-            self.first_group_steps()?;
-        }
+        self.settle_groups()?;
         let face = self.direct.dial();
         let partial = {
             let mut core = self.lock_called();
@@ -7090,7 +7078,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A look that ended the session, the open's own or a read's, kept why: the open's refusal.
         if ended {
             let why = self.lock_called().0.engine.ended_by.take();
-            return Err(why.map_or(OpenError::NoEndpoint, |why| dial_refusal(why, partial)));
+            return Err(dial_refusal(why.unwrap_or(OpenError::NoEndpoint), partial));
         }
         #[cfg(feature = "listen")]
         self.open_besides(
@@ -7098,6 +7086,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             own,
         )?;
         Ok(())
+    }
+
+    /// The groups of the open: each joined in its row of the reads (`Self::open_groups`), then its
+    /// first step made, which sends its first JOIN with the session let go of as a read steps it
+    /// (`Self::first_group_steps`). A node's router, made before the links are opened, holds the
+    /// groups as faces before that step reads what a member sends (`Self::route_groups`).
+    // Out of line: the joins' and the steps' values are the open's alone, never in the frame its
+    // reads lie under (`Self::open_links_seated`).
+    #[cfg(feature = "group")]
+    #[inline(never)]
+    fn settle_groups(&self) -> Result<(), OpenError> {
+        self.open_groups()?;
+        #[cfg(feature = "router")]
+        self.route_groups();
+        #[cfg(all(feature = "router", feature = "access-acl-multicast"))]
+        self.tell_group_links();
+        self.first_group_steps()
     }
 
     /// One read of the open's, made as a program's read is: from the reader's seat the open holds
