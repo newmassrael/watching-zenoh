@@ -30,7 +30,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     Fresh<'a, L, C, Abi>
 {
     /// [`Session::live`], for a put decided before anything else reads it.
-    #[cfg(not(wz_one_link))]
     #[inline(always)]
     pub(in crate::engine) fn live(session: &'a Session<L, C, Abi>) -> Option<Self> {
         session.live().map(Self)
@@ -38,8 +37,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// [`Session::live_to_publish`], for a put decided before anything else reads it: the take is
     /// made one where it is taken, so the answer is the one that function builds. Where the faces
-    /// share a send lock the put holds that first, and takes the session after it ([`Self::live`]).
-    #[cfg(not(wz_send_lock))]
+    /// share a send lock, and where one thread runs the one link, the put holds that first, and
+    /// takes the session after it ([`Self::live`]).
+    #[cfg(not(any(wz_send_lock, wz_one_link)))]
     #[inline(always)]
     pub(in crate::engine) fn to_publish(
         session: &'a Session<L, C, Abi>,

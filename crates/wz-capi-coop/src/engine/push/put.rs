@@ -316,6 +316,7 @@ pub(in crate::engine) enum Answer<'p> {
     NotPlain,
     /// Dropped before any take could ask its filter or name its key (`Session::dropped_answer`):
     /// answered as its drop, and handed to none of the session's own subscribers.
+    #[cfg(not(wz_one_link))]
     Dropped,
     /// Addressed to a set of nodes one of which no face it may use reached when its take decided
     /// it (`wz_session_core::peer_target::Target::faces`): sent to no face and handed to none of the session's own
@@ -332,12 +333,12 @@ pub(in crate::engine) enum Answer<'p> {
 /// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`). Where each
 /// face's leg is sent apart, the one take of the faces decides a put whole and hands its answer
 /// back (`Session::put_on_faces`), so no leg asks.
-#[cfg(not(any(wz_face_places, wz_send_lock)))]
+#[cfg(not(any(wz_face_places, wz_send_lock, wz_one_link)))]
 pub(in crate::engine) struct Asked<'p> {
     pub(in crate::engine) answer: core::cell::Cell<Option<Answer<'p>>>,
 }
 
-#[cfg(not(any(wz_face_places, wz_send_lock)))]
+#[cfg(not(any(wz_face_places, wz_send_lock, wz_one_link)))]
 impl<'p> Asked<'p> {
     /// A put no leg answered yet.
     pub(in crate::engine) fn new() -> Self {
@@ -374,7 +375,6 @@ impl<'p> Asked<'p> {
     }
 
     /// The put's answer: an earlier leg's, or else `decide`'s, which answers it from here on.
-    #[cfg(not(wz_one_link))]
     pub(in crate::engine) fn answer_or(&self, decide: impl FnOnce() -> Answer<'p>) -> Answer<'p> {
         if let Some(answer) = self.answer.get() {
             return answer;
@@ -382,14 +382,6 @@ impl<'p> Asked<'p> {
         let answer = decide();
         self.answer_first(answer);
         answer
-    }
-
-    /// The put's answer where its one leg's take decides every put (`Session::put_legs`): that
-    /// leg answers it on every way out of it, so no put is left unanswered and the drop named
-    /// here is never read.
-    #[cfg(wz_one_link)]
-    pub(in crate::engine) fn answered(&self) -> Answer<'p> {
-        self.answer.get().unwrap_or(Answer::Dropped)
     }
 }
 
@@ -977,8 +969,8 @@ impl LinkLeg<'_> {
     /// take the plain form (one that rewrites the keys the session originates) is sent the owned
     /// message in its place.
     // Out of line: the session's sends are inlined into this one body, and each caller pays only
-    // the call and the name set around it.
-    #[inline(never)]
+    // the call and the name set around it. One thread's one link has one caller.
+    #[cfg_attr(not(wz_one_link), inline(never))]
     pub(in crate::engine) fn send_as<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         actions: &LinkActions<C, D>,
@@ -1052,7 +1044,7 @@ impl LinkLeg<'_> {
 /// before the session's lock (`Session::on_faces`), and by a
 /// try of the face's place otherwise ([`publish_on`]). `None` while the face's place holds no
 /// wire, or is not lent. A build that sends each face's leg alone sends no put under the session.
-#[cfg(not(any(wz_face_places, wz_send_lock)))]
+#[cfg(not(any(wz_face_places, wz_send_lock, wz_one_link)))]
 #[inline(always)]
 pub(in crate::engine) fn publish_through<
     L: CoopLinks + 'static,
@@ -1073,7 +1065,7 @@ pub(in crate::engine) fn publish_through<
 
 /// Send `leg` over the link `wire` holds as `how` says, the link's session lent as [`send_on`]
 /// lends it. `None` while the link is not lent.
-#[cfg(not(any(wz_face_places, wz_send_lock)))]
+#[cfg(not(any(wz_face_places, wz_send_lock, wz_one_link)))]
 pub(in crate::engine) fn publish_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
     wire: &impl LendsSession<Session = LinkSession<C, D>>,
     leg: &LinkLeg<'_>,
@@ -1272,13 +1264,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Where the faces share the session's lock or the dial role's face is the only face, the
         // first leg that holds the session answers the put for the legs after it (`Asked`), and the
         // one leg reaches the groups' rows too (`Self::put_on_group_rows_held`).
-        #[cfg(not(any(wz_face_places, wz_send_lock)))]
+        #[cfg(not(any(wz_face_places, wz_send_lock, wz_one_link)))]
         let (answer, sent) = {
             let asked = Asked::new();
             // The put's one wait, which every pass of its legs spends.
             #[cfg(not(wz_dial_alone))]
             let wait = SendWait::of(droppable);
-            #[cfg(not(wz_one_link))]
             let sent = if remote {
                 self.put_legs(
                     put,
@@ -1290,26 +1281,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else {
                 Ok(0)
             };
-            // Where one thread sends on the dial role's one face, the take of the put's one leg
-            // decides every put, one that reaches no peer too, which that leg sends to no face.
-            #[cfg(wz_one_link)]
-            let sent = self.put_legs(put, &asked, droppable, remote);
             // Told of a drop on a face only where no face's link took the put
             // (`SendWait::answer`).
             #[cfg(not(wz_dial_alone))]
             let sent = wait.answer(sent);
-            #[cfg(not(wz_one_link))]
-            let answer = asked.answer_or(|| self.decide_alone(put));
-            #[cfg(wz_one_link)]
-            let answer = asked.answered();
-            (answer, sent)
+            (asked.answer_or(|| self.decide_alone(put)), sent)
         };
+        // Where one thread sends on the dial role's one face, one take decides every put, one that
+        // reaches no peer too, and sends it there.
+        #[cfg(wz_one_link)]
+        let (answer, sent) = self.put_on_dial(put, droppable, remote);
         // The key a put let through was named on is read where the session's own subscribers are
         // handed it.
         #[cfg(feature = "local-subscriber")]
         let keyexpr = match answer {
             Answer::HeldBack => return self.count_held_back(put),
             Answer::NotPlain => return FilteredPut::NotPlain,
+            #[cfg(not(wz_one_link))]
             Answer::Dropped => return FilteredPut::Sent(sent),
             #[cfg(feature = "publish-targets")]
             Answer::NodesUnreached => return Self::nodes_unreached(),
@@ -1319,6 +1307,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match answer {
             Answer::HeldBack => return self.count_held_back(put),
             Answer::NotPlain => return FilteredPut::NotPlain,
+            #[cfg(not(wz_one_link))]
             Answer::Dropped => return FilteredPut::Sent(sent),
             #[cfg(feature = "publish-targets")]
             Answer::NodesUnreached => return Self::nodes_unreached(),
@@ -1387,6 +1376,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// to none of the session's own subscribers, as zenoh-pico delivers locally only a put its
     /// transport took (`vendor/zenoh-pico/src/net/primitives.c` @
     /// `if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {`).
+    #[cfg(not(wz_one_link))]
     pub(in crate::engine) fn dropped_answer<'p>(put: &PutOn<'p>) -> Answer<'p> {
         match put.named {
             PutNamed::Given { keyexpr, .. } => Answer::Through(keyexpr),
@@ -1560,6 +1550,121 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// `put` where one thread runs the dial role's one face (`Self::put_on_links`), in one body
+    /// under that face's place and one take of the session, as zenoh-pico's put on one link writes
+    /// its transport: decided whether or not it is `remote` (`Self::decide_put`), and sent where
+    /// it is, from its plan, its plain way or its options. Nothing else holds the place or the
+    /// session, so nothing is tried, and the link is asked for room as `Self::on_dial` names. The
+    /// answer to the put, with what its send came to.
+    #[cfg(wz_one_link)]
+    fn put_on_dial<'p>(
+        &self,
+        put: &PutOn<'p>,
+        droppable: bool,
+        remote: bool,
+    ) -> (Answer<'p>, Result<usize, FanoutError>) {
+        let ((answer, sent), refused) = self.on_dial(|tx: LinkTxOf<'_, C, L>| {
+            let Some(fresh) = Fresh::live(self) else {
+                return (self.closed_answer(put), Ok(0));
+            };
+            let (core, goes) = fresh.decide(|state| {
+                Self::decide_put(
+                    state,
+                    put,
+                    #[cfg(feature = "publish-targets")]
+                    self.own_node(),
+                )
+            });
+            let decided = match &goes {
+                PutGoes::Unsent(answer) => return (*answer, Ok(0)),
+                PutGoes::Sent(decided) => decided,
+            };
+            // Read where the decision wrote it: the record is a put's largest value.
+            let Decided {
+                put: publication,
+                planned,
+                plans,
+            } = decided;
+            let answer = Answer::Through(publication.keyexpr);
+            if !remote {
+                return (answer, Ok(0));
+            }
+            // Named in the session's tables by this leg alone, a plain put that reaches a face up
+            // is counted for the tests, as the face places' leg counts one.
+            #[cfg(test)]
+            if planned.is_some() {
+                self.takes.plans.fetch_add(1, Ordering::Relaxed);
+            } else if matches!(put.by, PutBy::Plain { .. }) && core.0.up_wires_at().next().is_some()
+            {
+                self.takes.namings.fetch_add(1, Ordering::Relaxed);
+            }
+            // The plan's own leg while the plan stands, else the key named now; an empty key names
+            // nothing a link carries.
+            let leg = match planned {
+                Some(planned) => LinkLeg {
+                    put: &publication.body,
+                    named: planned.key(),
+                    planned: true,
+                    #[cfg(wz_write_reports)]
+                    report: None,
+                },
+                None => match Self::leg_of(&core.0, publication) {
+                    Some(leg) => leg,
+                    None => return (answer, Err(FanoutError::ExceedsCapacity)),
+                },
+            };
+            // What the link is owed of the declarations leaves before the put; a build that tells
+            // each change as it is made owes it nothing.
+            #[cfg(not(wz_told_at_once))]
+            let core = {
+                let mut core = core;
+                self.write_told_under(&mut core.0, tx);
+                core
+            };
+            // A bare put that found no plan plans its way.
+            if *plans {
+                Self::keep_plan(&core.0, put, leg.named, tx);
+            }
+            // The link is sent the put while the session's record of it is up, as every form sends
+            // only the faces that are. One that still owes its peer a declaration is sent nothing,
+            // the refusal of that declaration being the put's want of room.
+            #[cfg(not(wz_told_at_once))]
+            let up = Self::up_alone(&core.0, leg.put.reach) && !self.told_owes(0);
+            #[cfg(wz_told_at_once)]
+            let up = Self::up_alone(&core.0, leg.put.reach);
+            let Some(alone) = tx.alone_wire().filter(|_| up) else {
+                return (answer, Ok(0));
+            };
+            let sent = leg.send_to(&alone.actions, FaceSend::Send, 0);
+            debug_assert_ne!(
+                sent.fate,
+                LegFate::NoRoom,
+                "a link that waits for its room in place has room or refuses the send"
+            );
+            #[cfg(test)]
+            {
+                self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
+                self.takes
+                    .planned
+                    .fetch_add(usize::from(sent.planned), Ordering::Relaxed);
+            }
+            (answer, sent.outcome)
+        });
+        // A face with no room for a sender that waits for none (`Self::waits_for_no_room`) drops
+        // the put, or refuses one that may not be dropped.
+        let sent = if !refused {
+            sent
+        } else {
+            self.count_unsent_drop();
+            if droppable {
+                Ok(0)
+            } else {
+                Err(FanoutError::NoRoom)
+            }
+        };
+        (answer, sent)
+    }
+
     /// What a leg of `put` answers when the put was dropped before anything of the session was
     /// taken: behind a send that holds the session (`ToPublish::DroppedOn`), or at the one face's
     /// place another send holds (`direct`), `told` when its caller is told (the pico profile).
@@ -1570,7 +1675,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of the same put; a bare put of a filter that keeps no plain way is not plain here, and is
     /// answered so before anything of it is dropped or counted, its caller's put by options being
     /// the one that is. Otherwise it is the one drop counted, and answered as its drop.
-    #[cfg(not(any(wz_face_places, wz_send_lock)))]
+    #[cfg(not(any(wz_face_places, wz_send_lock, wz_one_link)))]
     pub(in crate::engine) fn dropped_leg<'p>(
         &self,
         put: &PutOn<'p>,
@@ -1624,16 +1729,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// face (`Self::put_on_links`), each through `Self::put_leg`. Where the dial role's face is
     /// the only face, a put waits for its face's room as every send that waits does, with nothing
     /// held, within its own wait (`Self::on_dial_unheld`); elsewhere within `wait`, the put's.
-    /// Where one thread sends on that face, the leg is made whether or not the put is `remote`,
-    /// its take deciding the put, and sent only where it is.
-    #[cfg(not(any(wz_face_places, wz_send_lock)))]
+    /// Where one thread sends on that face, `Self::put_on_dial` sends the put instead.
+    #[cfg(not(any(wz_face_places, wz_send_lock, wz_one_link)))]
     pub(in crate::engine) fn put_legs<'p>(
         &self,
         put: &PutOn<'p>,
         asked: &Asked<'p>,
         droppable: bool,
         #[cfg(not(wz_dial_alone))] wait: &SendWait,
-        #[cfg(wz_one_link)] remote: bool,
     ) -> Result<usize, FanoutError> {
         // A put dropped at a face's place another send holds, before anything of the session is
         // taken, is answered as one dropped behind the session. The one-lock form holds no place
@@ -1654,16 +1757,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             self.on_dial_unheld(
                 droppable,
-                |tx: LinkTxOf<'_, C, L>, first_pass| {
-                    self.put_leg(
-                        put,
-                        asked,
-                        tx,
-                        first_pass,
-                        #[cfg(wz_one_link)]
-                        remote,
-                    )
-                },
+                |tx: LinkTxOf<'_, C, L>, first_pass| self.put_leg(put, asked, tx, first_pass),
                 dropped,
             )
         }
@@ -1686,7 +1780,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// is every leg's where the leg's own passes wait for room (`wait`). A build that sends each
     /// face's leg apart, or every face under the session's send lock, decides a put once for its
     /// faces instead (`Self::put_on_faces`).
-    #[cfg(not(any(wz_face_places, wz_send_lock)))]
+    #[cfg(not(any(wz_face_places, wz_send_lock, wz_one_link)))]
     #[inline(always)]
     pub(in crate::engine) fn put_leg<'p>(
         &self,
@@ -1695,7 +1789,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         tx: LinkTxOf<'_, C, L>,
         #[cfg(wz_dial_alone)] first_pass: bool,
         #[cfg(not(wz_dial_alone))] wait: &SendWait,
-        #[cfg(wz_one_link)] remote: bool,
     ) -> Result<usize, FanoutError> {
         if asked.stops() {
             return Ok(0);
@@ -1793,11 +1886,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         asked.answer_first(Answer::Through(keyexpr));
-        // A put that reaches no peer is decided by this take alone.
-        #[cfg(wz_one_link)]
-        if !remote {
-            return Ok(0);
-        }
         #[cfg(test)]
         if planned.is_some() {
             self.takes.plans.fetch_add(1, Ordering::Relaxed);
@@ -3906,7 +3994,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// as a fan-out sends only the faces that are. A bare put that found no plan (`plan`, its
     /// put) plans its way under `core`, with the key its leg named, before the session is let go
     /// of.
-    #[cfg(not(any(wz_face_places, wz_send_lock)))]
+    #[cfg(not(any(wz_face_places, wz_send_lock, wz_one_link)))]
     #[inline(never)]
     pub(in crate::engine) fn publish_alone(
         &self,
@@ -3966,7 +4054,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::on_dial_unheld`); a put whose faces' legs are each sent apart is sent by passes of
     /// its own (`Self::legs_unheld`). `outcome` is what the publish came to before the leg, which
     /// a failed send replaces.
-    #[cfg(not(any(wz_face_places, wz_send_lock)))]
+    #[cfg(not(any(wz_face_places, wz_send_lock, wz_one_link)))]
     pub(in crate::engine) fn send_leg_alone(
         &self,
         leg: &LinkLeg<'_>,
@@ -3983,7 +4071,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Send `leg` over `alone` as `how` says, under the name `sender` (`Self::chain_sender`),
     /// with nothing of the session held, the failure kept in `outcome`: what the link made of it,
     /// [`LegFate::NoRoom`] where it had no room for a send that waits for none.
-    #[cfg(not(wz_send_lock))]
+    #[cfg(not(any(wz_send_lock, wz_one_link)))]
     pub(in crate::engine) fn send_alone(
         &self,
         leg: &LinkLeg<'_>,
@@ -4008,7 +4096,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// waits for it (`Self::on_dial_unheld`). The face is marked as the session's holder's send on
     /// it while it is sent (`SendingOn`). A face whose link still owes its peer a declaration is
     /// sent nothing, the refusal of that declaration being the pass's want of room.
-    #[cfg(wz_dial_alone)]
+    #[cfg(all(wz_dial_alone, not(wz_one_link)))]
     pub(in crate::engine) fn send_on_dial(
         &self,
         core: &EngineState<L, C, Abi>,
@@ -4437,7 +4525,10 @@ pub(in crate::engine) type ToPublish<Live> = face_send::ToPublish<Live, DroppedO
 
 /// What a publish's leg to the links finds of the session ([`Session::live_to_publish`]): a drop
 /// names no face, since the one the session's holder holds is the one it is on.
-#[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
+#[cfg(not(any(
+    wz_one_link,
+    all(wz_one_lock, any(feature = "listen", feature = "group"))
+)))]
 pub(in crate::engine) type ToPublish<Live> = face_send::ToPublish<Live, ()>;
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -4465,7 +4556,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ([`face_send::ToPublish::DroppedOn`], [`Self::hand_off`]). The take is handed out as `live` makes it
     /// where it is taken (`deciding::Fresh::to_publish`), so no caller rebuilds the answer.
     // Out of line: the loop that asks the faces for room is taken only when the session is held.
-    #[cfg(not(wz_send_lock))]
+    #[cfg(not(any(wz_send_lock, wz_one_link)))]
     #[inline(never)]
     pub(in crate::engine) fn live_to_publish<'s, T>(
         &'s self,
@@ -4570,6 +4661,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Who holds the session now, as its holder marked itself ([`SendingOn`]).
+    #[cfg(not(wz_one_link))]
     fn holder(&self) -> Holder {
         // Acquire, as the marks are released ([`SendingOn`] says why that is enough).
         Holder::of_mark(self.sending_on.load(Ordering::Acquire))
@@ -4661,7 +4753,7 @@ fn put_key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     key_on_link(actions, key)
 }
 
-#[cfg(all(test, not(any(wz_face_places, wz_send_lock))))]
+#[cfg(all(test, not(any(wz_face_places, wz_send_lock, wz_one_link))))]
 mod asked_tests {
     use super::{Answer, Asked};
 

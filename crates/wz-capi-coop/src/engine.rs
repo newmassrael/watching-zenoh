@@ -104,8 +104,9 @@ use wz_session_core::round::RowReleases;
 use wz_session_core::row_callback::{
     EntityCallback, Finish, Latched, Listener, ListenerKind, RowCallback,
 };
-// Every form but the send lock's asks whether a put's leg's calls may run on other threads.
-#[cfg(all(feature = "push", not(wz_send_lock)))]
+// Every form but the send lock's and one thread's asks whether a put's leg's calls may run on
+// other threads.
+#[cfg(all(feature = "push", not(any(wz_send_lock, wz_one_link))))]
 use wz_session_core::row_callback::ThreadForm;
 use wz_session_core::session_state::{MatchingRead, SessionParts};
 use wz_session_core::session_tables::own_key::{
@@ -186,7 +187,7 @@ use wz_session_core::driver_loop::{EventSink, IterationEvent};
 use wz_session_core::entropy::EntropySource;
 use wz_session_core::face_send::Holder;
 // What a droppable put meets of a held face's place, a put's alone.
-#[cfg(feature = "push")]
+#[cfg(all(feature = "push", not(wz_one_link)))]
 use wz_session_core::face_send::{mark_of_place, Behind};
 #[cfg(all(
     feature = "push",
@@ -3242,7 +3243,7 @@ pub(crate) struct Takes {
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     pub(crate) handed: core::sync::atomic::AtomicUsize,
     /// The turns a droppable publish spun on a held session before it tried the session again.
-    #[cfg(feature = "push")]
+    #[cfg(all(feature = "push", not(wz_one_link)))]
     pub(crate) spins: core::sync::atomic::AtomicUsize,
     /// The faces a send that may not be dropped passed over in a pass for another send's wait for
     /// their room, which stands ahead of it.
@@ -4227,7 +4228,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of a test's script.
     #[cfg(all(
         feature = "push",
-        all(test, feature = "std", feature = "threads", feature = "tx-held-wait")
+        all(test, feature = "std", feature = "threads", wz_held_waits)
     ))]
     pub(crate) fn lock_is_free(&self) -> bool {
         self.try_lock().is_some()
@@ -4648,7 +4649,7 @@ impl RoomTable {
     #[cfg(all(
         feature = "push",
         any(
-            feature = "tx-held-wait",
+            wz_held_waits,
             all(wz_one_lock, any(feature = "listen", feature = "group")),
             wz_behind_waiters
         )
@@ -4670,11 +4671,7 @@ impl RoomTable {
     /// storage holds, so it is one body whatever the build's bound of faces, where a walk of the
     /// bound's places was compiled to the bound.
     #[cfg(any(
-        all(
-            wz_send_waits,
-            not(wz_one_link),
-            any(feature = "tx-held-wait", wz_behind_waiters)
-        ),
+        all(wz_send_waits, not(wz_one_link), any(wz_held_waits, wz_behind_waiters)),
         all(
             feature = "push",
             wz_one_lock,
@@ -4787,7 +4784,7 @@ pub(crate) const fn link_rooms_bytes<L: CoopLinks>() -> usize {
 pub(crate) struct RoomPlace {
     /// What a wait for the face's room waits on, which the held-conduit wait asks, and the handle
     /// a blocking send's look waits on for the face (`Session::look_for_room`).
-    #[cfg(any(feature = "tx-held-wait", wz_behind_waiters))]
+    #[cfg(any(wz_held_waits, wz_behind_waiters))]
     on: WaitOn,
     /// The table's mark when the face took the place.
     #[cfg(all(
@@ -4972,7 +4969,7 @@ impl Again {
 /// What a droppable publish that found the session held is told of the faces it would be sent
 /// to, the faces that took no bytes named by their places in the table of rooms: what the face's
 /// send value reads into what the publish does ([`face_send::Room::behind`]).
-#[cfg(feature = "push")]
+#[cfg(all(feature = "push", wz_face_sets))]
 pub(crate) type Room = wz_session_core::face_send::Room<DroppedOn>;
 
 /// A blocking send's wait for its faces' room with nothing held: what its passes are handed, and
@@ -5266,17 +5263,17 @@ impl<W: LinkWaits> LinkRooms<W> {
         let Some(on) = on else {
             return;
         };
-        #[cfg(not(any(feature = "tx-held-wait", wz_behind_waiters)))]
+        #[cfg(not(any(wz_held_waits, wz_behind_waiters)))]
         let _ = on;
         if place.is_some() {
-            #[cfg(any(feature = "tx-held-wait", wz_behind_waiters))]
+            #[cfg(any(wz_held_waits, wz_behind_waiters))]
             if let Some(held) = place.as_mut() {
                 held.on = on;
             }
             return;
         }
         *place = Some(RoomPlace {
-            #[cfg(any(feature = "tx-held-wait", wz_behind_waiters))]
+            #[cfg(any(wz_held_waits, wz_behind_waiters))]
             on,
             #[cfg(all(
                 feature = "push",
@@ -5347,7 +5344,7 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// one link has none of: its send waits on that link.
     #[cfg(all(
         wz_send_waits,
-        all(not(wz_one_link), any(feature = "tx-held-wait", wz_behind_waiters))
+        all(not(wz_one_link), any(wz_held_waits, wz_behind_waiters))
     ))]
     pub(crate) fn wait_of_first(&self, set: &DroppedOn) -> Option<WaitOn> {
         lock(&self.rooms)
@@ -5506,7 +5503,7 @@ impl<W: LinkWaits> LinkRooms<W> {
     ///
     /// A build without the held-conduit wait (`tx-held-wait`) answers every profile as pico's,
     /// and asks no face for room.
-    #[cfg(feature = "push")]
+    #[cfg(all(feature = "push", wz_face_sets))]
     pub(crate) fn for_held(
         &self,
         held_drop: HeldDrop,
@@ -5516,14 +5513,14 @@ impl<W: LinkWaits> LinkRooms<W> {
     ) -> Room {
         // Under either profile a read working out its wait waits on no face and lets go in a
         // moment, so no link is asked for room and nothing blocks on the session's lock.
-        #[cfg(feature = "tx-held-wait")]
+        #[cfg(wz_held_waits)]
         if holder.asks_room(held_drop) {
             return match leg {
                 Some(at) => self.within_face(at, wait_us),
                 None => self.within(wait_us),
             };
         }
-        #[cfg(not(feature = "tx-held-wait"))]
+        #[cfg(not(wz_held_waits))]
         let _ = (held_drop, wait_us);
         holder.room(leg)
     }
@@ -5553,13 +5550,13 @@ impl<W: LinkWaits> LinkRooms<W> {
 
     /// The place `at` of the table, read under the lock, which goes before the caller waits on
     /// what it names: `None` past the table, and a free place as `Some(None)`.
-    #[cfg(all(feature = "push", feature = "tx-held-wait"))]
+    #[cfg(all(feature = "push", wz_held_waits))]
     fn room_at(&self, at: usize) -> Option<Option<RoomPlace>> {
         lock(&self.rooms).place(at)
     }
 
     /// The table's mark now.
-    #[cfg(all(feature = "push", feature = "tx-held-wait"))]
+    #[cfg(all(feature = "push", wz_held_waits))]
     fn mark(&self) -> u64 {
         lock(&self.rooms).mark
     }
@@ -5571,7 +5568,7 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// A face that comes up or goes meanwhile may be asked or passed over, a hint as every answer
     /// is; nothing is copied out of the lock but one handle at a time, and the faces that took no
     /// bytes are named by their places, with nothing of the heap.
-    #[cfg(all(feature = "push", feature = "tx-held-wait"))]
+    #[cfg(all(feature = "push", wz_held_waits))]
     pub(crate) fn within(&self, wait_us: u64) -> Room {
         let mut left_us = wait_us;
         let mut congested = DroppedOn::none(self.mark());
@@ -5603,7 +5600,7 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// taken on its own, behind another send of that place or behind the session's holder
     /// ([`Self::for_held`]). The face's place alone is named when it took none, and `Unasked`
     /// answered when the place names no wait.
-    #[cfg(all(feature = "push", feature = "tx-held-wait"))]
+    #[cfg(all(feature = "push", wz_held_waits))]
     pub(crate) fn within_face(&self, at: usize, wait_us: u64) -> Room {
         let Some(Some(RoomPlace { on, .. })) = self.room_at(at) else {
             return Room::Unasked;
@@ -10290,7 +10287,7 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
         // Where the link waits for its room in place, the sends a session makes of its own, a read's
         // answers among them, and the program's sends inside a callback wait for nothing, as they
         // do where the link answers at once; the program's own name the wait as they are made
-        // (`Session::on_dial_unheld`).
+        // (`Session::on_dial`).
         #[cfg(wz_one_link)]
         actions.set_room_ask(wz_session_core::session_actions::RoomAsk::Tries);
         // A session its program drives is one sender, which drops nothing for room: the link's
@@ -13860,7 +13857,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             keep_alive: self.config.keep_alive,
             initial_sn: 0,
             cookie: Default::default(),
-            // Where the link waits for its room in place (`Session::on_dial_unheld`), a message
+            // Where the link waits for its room in place (`Session::on_dial`), a message
             // that may not be dropped waits within the lease, by the end of which a link whose
             // peer reads nothing is ended anyway, as a send that waits with nothing held does.
             #[cfg(wz_one_link)]
@@ -15911,7 +15908,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "std",
         feature = "group",
         feature = "app-transport",
-        feature = "tx-held-wait",
+        wz_held_waits,
         feature = "multicast-send-hold"
     ))]
     pub(crate) fn rooms(&self) -> &LinkRooms<L::Waits> {

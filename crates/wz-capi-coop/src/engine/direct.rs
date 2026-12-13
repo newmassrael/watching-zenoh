@@ -3901,7 +3901,10 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     }
 
     /// The dial role's face, at the first place, which every leg holds alone.
-    #[cfg(all(feature = "push", not(any(feature = "listen", feature = "group"))))]
+    #[cfg(all(
+        feature = "push",
+        not(any(wz_one_link, feature = "listen", feature = "group"))
+    ))]
     pub(super) fn leg_place(&self) -> Option<usize> {
         Some(0)
     }
@@ -14961,28 +14964,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
-    /// A publish's leg on the dial role's face, the one face of a session one thread runs: `leg`
-    /// under a hold of the face's send place, sent once. Nothing runs beside the send, so its link
-    /// waits for its room in place within the put's deadline (`SessionRuntime::LINKS_WAIT_FOR_ROOM`),
-    /// asked as one that waits (`RoomAsk::Waits`), and the session settles the put's congestion
-    /// once that wait is spent: a chain goes on within it fragment by fragment, nothing kept for
-    /// the sender to come back for. A sender that waits for no room (`Self::waits_for_no_room`)
-    /// asks once (`RoomAsk::Tries`) and is refused a put that may not be dropped
-    /// (`FanoutError::NoRoom`). What the leg came to; `leg` is told its pass is the first. A
-    /// place that holds no link is handed to `leg` as one whose link has no wire, which decides
-    /// the put and sends it nowhere, and no other send holds one, so no put is answered as
-    /// `_dropped` behind it.
+    /// `put` on the dial role's face, the one face of a session one thread runs, under a hold of
+    /// the face's send place, run once: what it answered, and whether the link refused its send
+    /// for want of room. Nothing runs beside the send, so its link waits for its room in place
+    /// within the put's deadline (`SessionRuntime::LINKS_WAIT_FOR_ROOM`), asked as one that waits
+    /// (`RoomAsk::Waits`), and the session settles the put's congestion once that wait is spent: a
+    /// chain goes on within it fragment by fragment, nothing kept for the sender to come back for.
+    /// A sender that waits for no room (`Self::waits_for_no_room`) asks once (`RoomAsk::Tries`),
+    /// and a refusal is its caller's to settle. A place that holds no link is handed to `put` as
+    /// one whose link has no wire, which decides the put and sends it nowhere.
     #[cfg(all(feature = "push", wz_one_link))]
     #[inline(always)]
-    pub(super) fn on_dial_unheld(
-        &self,
-        droppable: bool,
-        leg: impl FnOnce(LinkTxOf<'_, C, L>, bool) -> Result<usize, FanoutError>,
-        _dropped: impl FnOnce(bool) -> Result<usize, FanoutError>,
-    ) -> Result<usize, FanoutError> {
+    pub(super) fn on_dial<U>(&self, put: impl FnOnce(LinkTxOf<'_, C, L>) -> U) -> (U, bool) {
         use wz_session_core::session_actions::RoomAsk;
 
-        // SAFETY: as in `Self::hold_dial`: `leg` reaches the send part only as `LinkTx`.
+        // SAFETY: as in `Self::hold_dial`: `put` reaches the send part only as `LinkTx`.
         let mut held = unsafe { self.direct.dial().site.hold_send() };
         let tx = FaceTx {
             wire: held
@@ -14991,31 +14987,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .and_then(|tx| tx.wire()),
         };
         let Some(alone) = tx.alone_wire() else {
-            return leg(tx, true);
+            return (put(tx), false);
         };
         // The way is named under the face's place, which every send on the link takes, and named
         // back before the place is let go of.
         let actions = &alone.actions;
-        let tries = self.waits_for_no_room();
-        let before = actions.set_room_ask(if tries {
+        let before = actions.set_room_ask(if self.waits_for_no_room() {
             RoomAsk::Tries
         } else {
             RoomAsk::Waits
         });
-        // A refusal before this leg was another send's.
+        // A refusal before this put was another send's.
         let _ = actions.take_room_refused();
-        let sent = leg(tx, true);
+        let answered = put(tx);
         let refused = actions.take_room_refused();
         actions.set_room_ask(before);
-        if !refused {
-            return sent;
-        }
-        self.count_unsent_drop();
-        if droppable {
-            Ok(0)
-        } else {
-            Err(FanoutError::NoRoom)
-        }
+        (answered, refused)
     }
 
     /// `f` on the session's state where an operation writes no plan and takes more than the dial
@@ -15655,7 +15642,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// those legs reach between them: where each face's leg is sent apart, the walk of the faces a
     /// take found up (`Self::faces_reached`, `Self::on_face_legs`); elsewhere the walk
     /// `Self::on_faces` makes, or, where the dial role's face is the only face, the pass
-    /// `Self::on_dial_unheld` makes.
+    /// `Self::on_dial_unheld` makes, the one hold `Self::on_dial` makes where one thread runs.
     #[cfg(all(feature = "push", all(test, feature = "std")))]
     pub(crate) fn legs_of_a_publish(&self) -> (usize, usize) {
         // Counted in cells, which the leg's closure shares with the caller.
@@ -15694,8 +15681,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = self.on_faces(false, leg, |_| Ok(0));
         #[cfg(wz_send_lock)]
         let _ = leg(self.every_face());
-        #[cfg(wz_dial_alone)]
+        #[cfg(all(wz_dial_alone, not(wz_one_link)))]
         let _ = self.on_dial_unheld(false, |tx: LinkTxOf<'_, C, L>, _| leg(tx), |_| Ok(0));
+        #[cfg(wz_one_link)]
+        let _ = self.on_dial(leg);
         (legs.get(), reached.get())
     }
 
