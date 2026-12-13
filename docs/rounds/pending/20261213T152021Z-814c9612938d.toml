@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Pin what a cut write owes before the next batch, KeepAlive or Close, and what a half batch costs its peer.
+'''
+changes = '''
+- test(capi-coop): Cut a window's batch, a KeepAlive and a close.
+'''
+verification = '''
+- short_writes and reader_room 9 and 13; the writer side red when a short write is counted whole; 14 static gates
+'''
+carry = '''
+- the two reading tests were not shown red
+'''

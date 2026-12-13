@@ -33,18 +33,29 @@ use std::net::SocketAddr;
 #[cfg(feature = "listen")]
 use std::net::{IpAddr, Ipv4Addr};
 use std::rc::Rc;
+#[cfg(all(feature = "listen", feature = "connectivity"))]
+use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{SessionDrive, WireKey};
+use wz_capi_port::{BatchStep, SessionDrive, WireKey};
+#[cfg(all(feature = "listen", feature = "connectivity"))]
+use wz_capi_port::{EntityOrder, SubscriberSink};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::limits::SessionLimits;
+#[cfg(all(feature = "listen", feature = "connectivity"))]
+use wz_session_core::link::{LinkCause, LinkCauseKind};
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
+#[cfg(all(feature = "listen", feature = "connectivity"))]
+use wz_session_core::sink::SampleRef;
 use wz_session_core::tx_deadline::PushDeadline;
+use wz_session_core::wire_dialect::WireDialect;
 use wz_session_core::WhatAmI;
 
+#[cfg(all(feature = "listen", feature = "connectivity"))]
+use super::reader_room::departure_causes;
 use super::sim::{each_seed, room_again, IpEngine, Sim, StandIn, STAND_IN_AT};
 use super::{config_zid, CatchAll, ROUTER_ZID};
 use crate::{CoopConfig, EngineHold};
@@ -101,17 +112,27 @@ fn payload(tag: u8, n: u8, len: usize) -> Vec<u8> {
 
 /// A peer on pico's queue profile dialling the peer stand-in at [`STAND_IN_AT`].
 fn publisher(sim: &Sim) -> EngineHold<IpEngine> {
+    sim.open_ip(publisher_config(sim))
+}
+
+/// [`publisher`] whose session speaks `dialect`.
+fn publisher_in(sim: &Sim, dialect: WireDialect) -> EngineHold<IpEngine> {
+    sim.open_ip(publisher_config(sim).spoken_in(dialect))
+}
+
+/// What [`publisher`] opens with.
+fn publisher_config(sim: &Sim) -> CoopConfig {
     let tx_queue = queue();
     tx_queue
         .validate()
         .expect("CONTROL: the queue the tests open with is one a session takes");
-    sim.open_ip(CoopConfig {
+    CoopConfig {
         whatami: WhatAmI::Peer,
         zid: config_zid(0xa5),
         tx_queue,
         endpoints: vec![format!("tcp/{STAND_IN_AT}")],
         ..sim.config()
-    })
+    }
 }
 
 /// A peer stand-in listening on TCP at `at`, as the node `zid`, that records every sample.
@@ -149,6 +170,16 @@ fn assert_heard(heard: &[Vec<u8>], expected: &[Vec<u8>], what: &str) {
         "{what}: heard {:?}, put {:?} (tag, n, bytes)",
         named(heard),
         named(expected)
+    );
+}
+
+/// That one write was cut at `cut` bytes, offered more than the stream took (CONTROL).
+#[track_caller]
+fn assert_one_write_cut(sim: &Sim, cut: usize) {
+    let cuts = sim.cut_writes();
+    assert!(
+        cuts.len() == 1 && cuts[0].1 == cut && cuts[0].0 > cut,
+        "CONTROL (cut {cut}): one write was cut, offered more than it took: {cuts:?}"
     );
 }
 
@@ -268,11 +299,7 @@ fn put_through_a_cut(
 /// bound for room and no longer than a blocking put's; and the blocking put after it waited, the
 /// room given back inside its wait.
 fn assert_the_waits(sim: &Sim, puts: &Cut, cut: usize) {
-    let cuts = sim.cut_writes();
-    assert!(
-        cuts.len() == 1 && cuts[0].1 == cut && cuts[0].0 > cut,
-        "CONTROL (cut {cut}): one write was cut, offered more than it took: {cuts:?}"
-    );
+    assert_one_write_cut(sim, cut);
     let (_, waited_us) = puts
         .droppable
         .last()
@@ -381,11 +408,7 @@ fn a_chain_whose_fragment_the_stream_takes_in_part_is_rejoined_whole() {
         answer.expect("a blocking chain given room within its wait is sent");
         let after = payload(5, 0, PAYLOAD);
         put_with_room(&sim, &publisher, &after);
-        let cuts = sim.cut_writes();
-        assert!(
-            cuts.len() == 1 && cuts[0].1 == cut && cuts[0].0 > cut,
-            "CONTROL: one write was cut, offered more than it took: {cuts:?}"
-        );
+        assert_one_write_cut(&sim, cut);
         assert!(
             given.get() && took_us > 0,
             "the chain did not wait for the room its first fragment's rest held (took {took_us} \
@@ -401,6 +424,164 @@ fn a_chain_whose_fragment_the_stream_takes_in_part_is_rejoined_whole() {
             !SessionDrive::is_closed(&*publisher),
             "the publisher's session closed"
         );
+    });
+}
+
+/// The bytes of a put made into a batch window: three of them are one batch, longer than every cut
+/// of [`CUTS`].
+const WINDOWED: usize = 250;
+
+/// A window's batch, written by a flush and taken by the stream in part wherever it is cut, is
+/// finished before the window's next batch, written by the stop that closes it: the peer hears
+/// every put of both, each whole and in order, and its session stands. CONTROL: one write was cut,
+/// longer than what the stream took. Turned red by a write of a batch counted whole when the
+/// stream took part of it (`StreamFlow::hand_over`, `StreamFlow::write_owed`), which puts the
+/// next batch behind a torn one.
+#[test]
+fn a_windows_batch_the_stream_takes_in_part_is_finished_before_the_next_batch() {
+    each_seed(|seed| {
+        for cut in CUTS {
+            let sim = Sim::new(seed);
+            let peer = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
+            let publisher = publisher(&sim);
+            sim.rest(&publisher);
+            let windowed = |n: u8| {
+                let payload = payload(6, n, WINDOWED);
+                publisher
+                    .publish_on_wire_all(
+                        KEY,
+                        &WireKey::literal(),
+                        &payload,
+                        &put(CongestionControl::Block),
+                    )
+                    .expect("a put into the window is taken");
+                payload
+            };
+            assert_eq!(publisher.batch_all(BatchStep::Start), 1);
+            let mut expected: Vec<_> = (0..3).map(windowed).collect();
+            sim.cut_the_next_write(STAND_IN_AT, cut);
+            publisher.batch_all(BatchStep::Flush);
+            assert_one_write_cut(&sim, cut);
+            sim.beside_withheld_room(|| room_again(STAND_IN_AT));
+            expected.push(windowed(3));
+            publisher.batch_all(BatchStep::Stop);
+            // Given here where neither waited for the room the rest of the first batch holds.
+            room_again(STAND_IN_AT);
+            sim.rest(&publisher);
+            assert_heard(
+                &heard(&peer),
+                &expected,
+                &format!("(cut {cut}) the peer hears every put of the two batches, each whole"),
+            );
+            assert!(!peer.ended(), "(cut {cut}) the peer's session ended");
+        }
+    });
+}
+
+/// A KeepAlive the stream takes in part, inside its length or behind it, is finished before the
+/// put behind it: the peer hears that put whole and its session stands. CONTROL: the write cut is
+/// the KeepAlive's, a length of two bytes and the message's one. Turned red by a control write
+/// counted whole when the stream took part of it (`StreamFlow::hand_over`).
+#[test]
+fn a_keep_alive_the_stream_takes_in_part_is_finished_before_the_put_behind_it() {
+    each_seed(|seed| {
+        for cut in [1, 2] {
+            let sim = Sim::new(seed);
+            let peer = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
+            let publisher = publisher(&sim);
+            sim.rest(&publisher);
+            sim.cut_the_next_write(STAND_IN_AT, cut);
+            assert_eq!(SessionDrive::send_keep_alive(&*publisher), Ok(()));
+            assert_eq!(
+                sim.cut_writes(),
+                [(3, cut)],
+                "CONTROL: the KeepAlive is cut"
+            );
+            let behind = payload(7, 0, PAYLOAD);
+            sim.beside_withheld_room(|| room_again(STAND_IN_AT));
+            publisher
+                .publish_on_wire_all(
+                    KEY,
+                    &WireKey::literal(),
+                    &behind,
+                    &put(CongestionControl::Block),
+                )
+                .expect("the put behind the rest of the KeepAlive is sent");
+            // Given here where the put waited for no room.
+            room_again(STAND_IN_AT);
+            sim.rest(&publisher);
+            assert_heard(
+                &heard(&peer),
+                &[behind],
+                &format!("(cut {cut}) the peer hears the put behind the KeepAlive, whole"),
+            );
+            assert!(!peer.ended(), "(cut {cut}) the peer's session ended");
+        }
+    });
+}
+
+/// A session that closes while the stream holds part of a put's frame writes the rest of it, then,
+/// in zenoh's dialect, its Close, once the peer reads again within the close's window: the peer
+/// hears the put whole and is told the Close, and in zenoh-pico's dialect, whose close writes none,
+/// hears the put whole and reads the stream's end. A Close cut itself is finished likewise. CONTROL:
+/// one write was cut, longer than what the stream took. Turned red by a close that writes its
+/// Close inside the rest of a frame, or lets the stream go with part of a frame on it
+/// (`LinkSupervisor::end_faces`).
+#[test]
+fn a_close_finishes_the_frame_the_stream_took_in_part() {
+    each_seed(|seed| {
+        for dialect in [WireDialect::Zenoh, WireDialect::Pico] {
+            let tells = dialect.tells_peers_of_a_close();
+            // Where the put's frame is cut, then where the Close's is: inside its length, right
+            // behind it, and inside the message.
+            let of_the_put = CUTS.map(|cut| (true, cut));
+            let of_the_close = [1, 2, 3].map(|cut| (false, cut));
+            for (cuts_put, cut) in of_the_put.into_iter().chain(of_the_close) {
+                if !cuts_put && !tells {
+                    continue;
+                }
+                let sim = Sim::new(seed);
+                let peer = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
+                let publisher = publisher_in(&sim, dialect);
+                sim.rest(&publisher);
+                if cuts_put {
+                    sim.cut_the_next_write(STAND_IN_AT, cut);
+                }
+                let last = payload(8, 0, PAYLOAD);
+                publisher
+                    .publish_on_wire_all(
+                        KEY,
+                        &WireKey::literal(),
+                        &last,
+                        &put(CongestionControl::Block),
+                    )
+                    .expect("the put before the close is sent");
+                if !cuts_put {
+                    sim.rest(&publisher);
+                    sim.cut_the_next_write(STAND_IN_AT, cut);
+                }
+                sim.beside_withheld_room(|| room_again(STAND_IN_AT));
+                SessionDrive::close(&*publisher);
+                assert_one_write_cut(&sim, cut);
+                sim.turns_to_rest();
+                assert_heard(
+                    &heard(&peer),
+                    &[last],
+                    &format!(
+                        "({dialect:?}, put {cuts_put}, cut {cut}) the peer hears the put whole"
+                    ),
+                );
+                assert!(
+                    peer.ended(),
+                    "({dialect:?}, cut {cut}) the peer's session goes on"
+                );
+                assert_eq!(
+                    peer.read_a_close(),
+                    tells,
+                    "({dialect:?}, put {cuts_put}, cut {cut}) whether the peer read a Close"
+                );
+            }
+        }
     });
 }
 
@@ -464,5 +645,181 @@ fn a_cut_stream_to_one_peer_tears_no_frame_on_it_and_holds_no_put_from_the_other
             "a peer's session ended"
         );
         assert_eq!(publisher.faces_up(), 2, "a face is down");
+    });
+}
+
+/// The most pushes a torn stream's peer makes before the session's reader must have ended the
+/// link: enough to fill the longest batch a length read out of place can name.
+#[cfg(all(feature = "listen", feature = "connectivity"))]
+const TORN_PUSHES: usize = 1 + 0xFFFF / PAYLOAD;
+
+/// What [`KEY`]'s subscriber on the session under test heard.
+#[cfg(all(feature = "listen", feature = "connectivity"))]
+type Heard = Arc<Mutex<Vec<Vec<u8>>>>;
+
+/// A session with a subscriber on [`KEY`] and two peer faces up, the stand-ins behind them, the
+/// first at [`STAND_IN_AT`], what the subscriber hears, and why each face that goes did.
+#[cfg(all(feature = "listen", feature = "connectivity"))]
+struct Reading {
+    sim: Sim,
+    tearing: StandIn,
+    whole: StandIn,
+    session: EngineHold<IpEngine>,
+    heard: Heard,
+    departures: Arc<Mutex<Vec<LinkCause>>>,
+}
+
+#[cfg(all(feature = "listen", feature = "connectivity"))]
+impl Reading {
+    fn new(seed: u64) -> Self {
+        let sim = Sim::new(seed);
+        let tearing = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
+        let whole = stand_in(&sim, SECOND_AT, 0xc8);
+        let session = publisher(&sim);
+        session
+            .attach_face(&format!("tcp/{SECOND_AT}"))
+            .expect("the second peer is dialled");
+        sim.steps_until(&session, 0, "both faces to be up", || {
+            session.faces_up() == 2
+        });
+        let heard = Heard::default();
+        let into = Arc::clone(&heard);
+        session
+            .declare_entity_on_wire(
+                KEY,
+                WireKey::literal(),
+                None,
+                EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.payload.to_vec());
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        let departures = departure_causes(&session);
+        sim.rest(&session);
+        Self {
+            sim,
+            tearing,
+            whole,
+            session,
+            heard,
+            departures,
+        }
+    }
+
+    /// Have `peer` push [`PUSHED`], and rest the session: how many puts its subscriber has heard
+    /// then.
+    fn push_from(&self, peer: &StandIn) -> usize {
+        peer.push(KEY, &PUSHED);
+        self.sim.rest(&self.session);
+        self.heard.lock().unwrap().len()
+    }
+}
+
+/// What the peers of these tests push to the session under test, each push a batch of its own.
+#[cfg(all(feature = "listen", feature = "connectivity"))]
+static PUSHED: [u8; PAYLOAD] = [0xa5; PAYLOAD];
+
+/// A session that reads a batch its peer wrote in part, as zenoh-pico's peer does where its stream
+/// takes part of one and it goes on to the next, ends that peer's link and no other: nothing of
+/// the link is heard past the batch the torn one's length takes in, which no reader can tell from
+/// a whole one, the watcher of the faces is told the one departure with a cause, and the other
+/// peer's puts go on being heard. CONTROLS: a push of each peer is heard before; one write was
+/// torn. Turned red by a reader that goes on past a batch that does not decode, or by one that ends
+/// the session for it.
+#[cfg(all(feature = "listen", feature = "connectivity"))]
+#[test]
+fn a_batch_a_peer_wrote_in_part_ends_that_peers_link_alone() {
+    each_seed(|seed| {
+        for kept in CUTS {
+            let reading = Reading::new(seed);
+            reading.push_from(&reading.tearing);
+            assert_eq!(
+                reading.push_from(&reading.whole),
+                2,
+                "CONTROL: both peers' pushes are heard"
+            );
+            reading.sim.tear_the_next_write_of(STAND_IN_AT, kept);
+            for _ in 0..TORN_PUSHES {
+                reading.push_from(&reading.tearing);
+                if reading.session.faces_up() == 1 {
+                    break;
+                }
+            }
+            let torn = reading.sim.torn_writes();
+            assert!(
+                torn.len() == 1 && torn[0].1 == kept && torn[0].0 > kept,
+                "CONTROL (kept {kept}): one write was torn, offered more than went: {torn:?}"
+            );
+            assert_eq!(
+                reading.session.faces_up(),
+                1,
+                "(kept {kept}) the torn link stands"
+            );
+            let told = reading.departures.lock().unwrap().clone();
+            assert!(
+                told.len() == 1 && told[0] != LinkCause::UNSTATED,
+                "(kept {kept}) one departure is told, with a cause: {told:?}"
+            );
+            let heard = reading.heard.lock().unwrap().len();
+            assert!(
+                heard <= 3,
+                "(kept {kept}) {heard} puts are heard, past the batch the torn length takes in"
+            );
+            assert_eq!(
+                reading.push_from(&reading.whole),
+                heard + 1,
+                "(kept {kept}) the other peer's put is heard"
+            );
+            assert!(
+                !SessionDrive::is_closed(&*reading.session) && !reading.whole.ended(),
+                "(kept {kept}) the session or the other peer's ended"
+            );
+        }
+    });
+}
+
+/// A stream that ends inside a batch hands none of it on: that link alone ends, told as closed by
+/// its peer, and the other peer's puts go on being heard. CONTROLS: one write was torn, and the
+/// part alone ends no link. Turned red by a reader that hands on the part it holds when the stream
+/// ends.
+#[cfg(all(feature = "listen", feature = "connectivity"))]
+#[test]
+fn a_stream_that_ends_inside_a_batch_hands_none_of_it_on() {
+    each_seed(|seed| {
+        for kept in CUTS {
+            let reading = Reading::new(seed);
+            reading.sim.tear_the_next_write_of(STAND_IN_AT, kept);
+            reading.push_from(&reading.tearing);
+            assert_eq!(
+                reading.sim.torn_writes().len(),
+                1,
+                "CONTROL: one torn write"
+            );
+            assert_eq!(
+                reading.session.faces_up(),
+                2,
+                "CONTROL (kept {kept}): the part alone ends no link"
+            );
+            reading.sim.end_stream_at(STAND_IN_AT);
+            reading.sim.rest(&reading.session);
+            assert_eq!(
+                reading.session.faces_up(),
+                1,
+                "(kept {kept}) the ended stream's link stands"
+            );
+            assert_eq!(
+                *reading.departures.lock().unwrap(),
+                [LinkCause::new(LinkCauseKind::ClosedByPeer, 0)],
+                "(kept {kept}) the departure's cause"
+            );
+            assert_eq!(
+                reading.push_from(&reading.whole),
+                1,
+                "(kept {kept}) the other peer's put alone is heard"
+            );
+        }
     });
 }
