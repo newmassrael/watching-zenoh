@@ -10655,7 +10655,8 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// Judge the join of the group of the config's row `at` (`joined`) as the open judges a port
     /// it could not listen on: a group the stack did not join, or whose link did not open, is
     /// passed over where the session goes on without it (`Self::goes_on_without`), what the open
-    /// still dials or joins past it counted as ahead; any other refusal is the open's.
+    /// still dials (`LinkPlan::dial_walks`) or joins past it counted as ahead; any other refusal
+    /// is the open's.
     #[cfg(feature = "group")]
     fn group_judged(&self, at: usize, joined: Result<(), OpenError>) -> Result<(), OpenError>
     where
@@ -10916,8 +10917,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         let Err(refused) = joined else {
             return Ok(());
         };
-        let ahead = self.engine.transport.endpoints.dials() > 0
-            || at.saturating_add(1) < self.engine.config.groups.len();
+        // The dial role's walk is ahead of a group whatever it walks: the endpoints the config
+        // lists, or those of the node it looks up, which the open has written none of yet.
+        let ahead = self.dial_walks() || at.saturating_add(1) < self.engine.config.groups.len();
         if matches!(refused, OpenError::Group(_))
             && self.goes_on_without(Without::Listen(None), ahead)
         {
