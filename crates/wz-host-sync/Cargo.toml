@@ -49,6 +49,14 @@ alloc = []
 # threads are left out of a build with it.
 one-thread = []
 
+# `thread-names`: a thread of a role (`ThreadRole`, `spawn_as`) names itself by the role and how
+# many of the role's threads were spawned before it, before its body runs, as zenoh names each
+# thread of its runtimes. Off, as zenoh-pico starts its tasks with no name, a thread of a role is
+# spawned as any other, keeping its maker's name, and a role holds no name. The C ABIs'
+# capability of the same name (deploy/wz-config.toml) turns it on through `wz-platform`'s. A
+# thread of a role is one `spawn_fn` starts, so it carries what that needs.
+thread-names = ["alloc"]
+
 # `model`: the model checker (`src/model.rs`). A test runs a scenario of threads under every
 # schedule of them up to a bound, one at a time on a clock of the model's own that moves only when
 # every thread sleeps, and a deadlock, a panic or a schedule the scenario does not reproduce fails

@@ -32,6 +32,13 @@ refused there.
 `--only tests/z_perf_tx --no-control --measure 3 --measure-bound 900`), which bx places on a
 measurement machine alone (`only_on = ["measure"]`).
 
+Both read what the tree is first (`pico_windows_package.py --source`), which a machine bx sends the files
+and no `.git` is told by `WZ_BUILD_SOURCE`, so the caller states it:
+
+    WZ_BUILD_SOURCE="$(python3 scripts/lib/pico_windows_package.py --source)" bx --command pico-size-windows
+
+and a run told nothing, or of a tree with a change where it reads sizes, is refused before it builds.
+
 `--run-size` reads every Windows row of `deploy/pico_host_ceiling.json` of one width, as the Platform
 workflow's `package-windows` and `package-windows-single-thread` jobs read them: for each threading
 arm a release ships (`SIZE_PROFILES`) it builds the package, plans the same build of zenoh-pico from
@@ -141,9 +148,17 @@ def call(argv: list, env: dict) -> int:
     return subprocess.run([str(a) for a in argv], cwd=ROOT, env=env).returncode
 
 
-def build_environment(out: pathlib.Path) -> tuple[pathlib.Path, dict]:
+def source_command(sizes: bool) -> list:
+    """The command that says what the tree is, or refuses it: a size's tree is a commit's, unchanged."""
+    return [sys.executable, LIB / "pico_windows_package.py", "--source", *(["--clean"] if sizes else [])]
+
+
+def build_environment(out: pathlib.Path, sizes: bool) -> tuple[pathlib.Path, dict]:
     """The interpreter of the run's venv, with the pinned CMake and Kconfig interpreter in it, and the
-    environment its commands run in, on a host held to the pinned MSVC toolset and CMake."""
+    environment its commands run in, on a host held to the pinned MSVC toolset and CMake and of a tree
+    whose source is known (`source_command`)."""
+    if call(source_command(sizes), dict(os.environ)) != 0:
+        raise Refusal("the tree's source is not one the run can build from")
     venv = out / "venv"
     if not venv_python(venv).is_file() and call([sys.executable, "-m", "venv", venv], dict(os.environ)) != 0:
         raise Refusal(f"no venv could be made at {venv}")
@@ -204,7 +219,7 @@ def run_size(out: pathlib.Path) -> int:
         raise Refusal("WZ_PICO_PROGRAMS names programs, and a reading of sizes runs none")
     if sys.platform != "win32":
         raise Refusal("the run builds and reads Windows DLLs: a Windows host makes them")
-    python, env = build_environment(out)
+    python, env = build_environment(out, sizes=True)
 
     def rustc(*words: str) -> str:
         return subprocess.run(["rustc", *words], cwd=ROOT, env=env, check=True, capture_output=True,
@@ -238,7 +253,7 @@ def run(out: pathlib.Path, measure: bool) -> int:
                          pathlib.Path.home())
     if not zenohd.is_file():
         raise Refusal(f"no router at {zenohd}: bx installs it as [platform.windows.tools.zenohd]")
-    python, env = build_environment(out)
+    python, env = build_environment(out, sizes=False)
     built = built_package(python, env, out / "package", PROFILE, arch)
     if call([python, LIB / "pico_windows_package.py", "--test", built], env) != 0:
         raise Refusal("the package failed its regression test, so its DLL is not one a release ships")
@@ -359,6 +374,18 @@ def selftest() -> int:
         expect("a rustc that names no host is refused", False)
     except Refusal:
         expect("a rustc that names no host is refused", True)
+    passed = re.search(r"^pass = \[(.*)\]$", (ROOT / "bx.toml").read_text(encoding="utf-8"), re.MULTILINE)
+    # Red when bx keeps from the run what its caller states, so a run with no .git is refused whatever is stated.
+    expect("bx.toml gives the run the width, the programs and the source its caller states",
+           passed is not None and {f'"{name}"' for name in ("WZ_PICO_ARCH", "WZ_PICO_PROGRAMS",
+                                                            pico_windows_package.SOURCE_ENV)}
+           <= set(passed.group(1).split(", ")), passed and passed.group(1))
+    told = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    for sizes in (False, True):
+        done = subprocess.run([str(a) for a in source_command(sizes)], capture_output=True, text=True,
+                              env={**told, pico_windows_package.SOURCE_ENV: "HEAD"})
+        expect(f"the packager answers the run's question of the tree, and refuses a word that is no source ({sizes})",
+               done.returncode == 2 and "--source" in done.stderr, done.stderr)
     for name in ("python", "rust", "zenohd"):
         expect(f"bx.toml declares the Windows tool {name} the run needs, for this run",
                "pico_upstream_windows_run.py" in (ROOT / "bx.toml").read_text(encoding="utf-8")

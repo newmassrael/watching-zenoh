@@ -71,6 +71,8 @@
 #          seeds drawn from the crate's sources find, waits for the night (world-seeds).
 #   C1mc   the pico C ABI's sessions under the model checker run at no push: each search takes
 #          minutes, so the lane's parts are judged at night (model-checks).
+#   Msr    each measurement prints its figures from an `#[ignore]`d test that no push runs; the
+#          measurements run at night, each by itself (measurements).
 #   FM     no push builds the judge and runs TLC; every model of docs/formal is judged at night
 #          (formal-models), by the judge of the SCE revision wz pins (docs/formal/README.md,
 #          section 6).
@@ -150,7 +152,7 @@ jobs:
     outputs:
       # A plan step that wrote no outputs (a planner that did not plan) runs every job and every
       # row of each matrix; a plan job that did not pass runs every job by each job's guard.
-      jobs: ${{ steps.plan.outputs.jobs || '["capi-c-arms","dissect","e2e-demo","e2e-demo-pico","e2e-router-scale","each-feature","formal-models","model-checks","nondefault","nondefault-builds","nondefault-census-join","nondefault-legs","offline-build","pico-upstream-linux","pico-windows-release","pinned-library","portability","preflight-lints","python-determinism","reduced-docs","reduced-docs-settle","verdict-legs","verify-asan","verify-coverage","verify-miri","verify-tsan","world-seeds","z8-examples","z8-upstream","z8c-upstream"]' }}
+      jobs: ${{ steps.plan.outputs.jobs || '["capi-c-arms","dissect","e2e-demo","e2e-demo-pico","e2e-router-scale","each-feature","formal-models","measurements","model-checks","nondefault","nondefault-builds","nondefault-census-join","nondefault-legs","offline-build","pico-upstream-linux","pico-windows-release","pinned-library","portability","preflight-lints","python-determinism","reduced-docs","reduced-docs-settle","verdict-legs","verify-asan","verify-coverage","verify-miri","verify-tsan","world-seeds","z8-examples","z8-upstream","z8c-upstream"]' }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
       # The census's shards, read from the commit this run judges by a step of its own before the
@@ -1063,9 +1065,9 @@ jobs:
           name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
   # Layers C1pw and C1pd, in a job of their own: each release profile's library (the two arms of
-  # configs/profiles/host-peer-ext-admin*.conf) compiled for x64 Windows, its debug and its release
-  # build (C1pw), then linked for x64 and x86 Windows as the packager links its DLL and read as the
-  # packager reads it (C1pd), on Linux. A Windows package job reads the whole DLL on a Windows runner; these two are
+  # configs/profiles/host-peer-ext-admin*.conf) compiled for x64 and x86 Windows, its debug and its
+  # release build (C1pw), then linked for x64 and x86 Windows as the packager links its DLL and read
+  # as the packager reads it (C1pd), on Linux. A Windows package job reads the whole DLL on a Windows runner; these two are
   # where a release profile that stops compiling or linking for Windows reds on Linux, every night.
   #
   # NO apt step, as C1pl: the link is the pinned toolchain's own `rust-lld` with no library of
@@ -1078,7 +1080,7 @@ jobs:
   # measurement, and `timeout-minutes` is a ceiling until then. Each release profile is built in its
   # debug and its release form for a target no cache entry holds, compiled from nothing.
   pico-windows-release:
-    name: the release profiles' library for x64 Windows, compiled and linked on Linux (Layers C1pw, C1pd)
+    name: the release profiles' library for x64 and x86 Windows, compiled and linked on Linux (Layers C1pw, C1pd)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-windows-release')) }}
     runs-on: ubuntu-22.04
@@ -1117,7 +1119,7 @@ jobs:
           echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
           exit 1
 
-      - name: Layer C1pw — each release profile's library compiles for x64 Windows
+      - name: Layer C1pw — each release profile's library compiles for x64 and x86 Windows
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'pico-windows-release/C1pw') }}
         run: bash scripts/run-ci.sh --layer C1pw
 
@@ -1932,6 +1934,49 @@ jobs:
       - name: Layer C1det — the simulated world under its seeds
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'world-seeds/C1det') }}
         run: bash scripts/run-ci.sh --layer C1det
+
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
+  # Layer Msr, the measurements; scripts/run-ci.sh says what it runs. A job of its own: its legs
+  # build four crates, two in the release profile, and run each measurement by itself, so that none
+  # measures another's load. What it costs on a hosted runner is read from the first run rather than
+  # stated here, and the timeout is the change run's bound.
+  measurements:
+    name: the measurements, each run by itself (Layer Msr)
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'measurements')) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          submodules: recursive
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
+      - name: Layer Msr — the measurements, each run by itself
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'measurements/Msr') }}
+        run: bash scripts/run-ci.sh --layer Msr
 
       - name: Keep the run-ci logs of a failed lane
         if: failure()

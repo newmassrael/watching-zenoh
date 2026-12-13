@@ -1348,7 +1348,8 @@ mod link_peer_tests {
         };
         let mut hold = HeldReplies::<Static>::default();
         let mut get = HeldChain::default();
-        ReplyHold::hold(&mut hold.of(&mut get), &linked, true).expect("held");
+        let offered = hold.of(&mut get).offer(&linked, true);
+        assert_eq!(offered, Ok(Offered::Held));
         let lent = hold.lend_next(&mut get).expect("the reply held");
         // SAFETY: the row is lent out of the hold, which nothing changes while it is read.
         assert_eq!(unsafe { lent.reply() }.record().link_peer, Some(peer));

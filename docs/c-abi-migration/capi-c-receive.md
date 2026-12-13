@@ -147,8 +147,8 @@ Each a single command from the tree's root:
 - `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib a_frame_gathered_in_the_lists_of_the_frame_before_delivers_its_own_keys`
 - `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --test deferred_fire_allocations` (one test)
 - `cargo test --manifest-path crates/Cargo.toml -p wz-capi-core --lib only_a_per_face_node_moves_an_accepted_faces_socket_to_the_faces_thread`
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --test it deferred_fire` (the queue's existing order and settle tests)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --test it link_pipeline`
+- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --test wz_runtime_tokio_it deferred_fire` (the queue's existing order and settle tests)
+- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --test wz_runtime_tokio_it link_pipeline`
 - `cargo test --manifest-path crates/Cargo.toml -p wz-capi-c`
 - `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-tokio --all-targets -- -D warnings`
 - `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --features deferred-fire --all-targets -- -D warnings`

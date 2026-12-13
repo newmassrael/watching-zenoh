@@ -788,8 +788,7 @@ impl<S, O: SerialOpen, N: CountKind> SerialLinks<S, O, N> {
         O: Clone,
         O::Device: 'static,
     {
-        let cell = CellRc::<DialCell<O::Device, N>, N>::claim_of(&self.shape.cells)
-            .ok_or(LinkOpenError::Exhausted)?;
+        let cell = CellRc::<DialCell<O::Device, N>, N>::try_claim_of(&self.shape.cells)?;
         let line = LineLease::owned(self.opener.open(&at)?);
         line.discard_queued().map_err(|_| LinkOpenError::Refused)?;
         let (rx, tx) = self.shape.buffers()?;
@@ -990,12 +989,11 @@ where
             at,
             shape: self.shape,
             waiting: RefCell::new(None),
-            // A heap with no room for the home refuses the listener, as a stack with no line
-            // left does.
+            // A heap with no room for the home refuses the listener for want of memory.
             home: CellRc::try_on_heap(<N::Shared as CountKind>::new_local(LineHome::new(
                 !at.options.release_on_close,
             )))
-            .ok_or(LinkOpenError::Exhausted)?,
+            .ok_or(LinkOpenError::NoMemory)?,
             placing: PhantomData,
         };
         // The line is open, and cleared once, before the listen is answered: a peer that dials

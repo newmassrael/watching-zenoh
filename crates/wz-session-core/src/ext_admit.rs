@@ -2203,9 +2203,9 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         Ok((self.verdict(), self.answers))
     }
 
-    /// [`Self::finish`] for an Init, whose region name is read off `walk`, the walk of the chain
-    /// the read showed, at the last region entry it showed: a walk to that entry, and none for a
-    /// chain that carries no region.
+    /// [`Self::finish`] with the region name read off `walk`, the walk of the chain the read showed,
+    /// at the last region entry it showed: a walk to that entry, and none for a chain that carries
+    /// no region.
     #[cfg(all(
         feature = "codec-frame",
         feature = "session-unicast",
@@ -2213,7 +2213,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         feature = "codec-init-body",
         feature = "handshake-regions"
     ))]
-    pub(crate) fn finish_init(
+    pub(crate) fn finish_over(
         self,
         mut walk: impl Iterator<Item = wz_codecs::ext_entry::ExtEntryView<'a>>,
     ) -> Result<
@@ -2350,8 +2350,8 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::query_ext_entry::Que
 }
 
 /// The hook a transport message's read shows its chain to where no step waits on the chain's
-/// verdict: a JOIN or a transport OAM a participant refuses whatever it says, and a group's JOIN,
-/// whose terms the group's own rule judges. It is the crate's one chain hook, so every read of an
+/// verdict: a JOIN or a transport OAM whose extent alone is asked, and a group's JOIN, whose terms
+/// the group's own rule judges. It is the crate's one chain hook, so every read of an
 /// extension chain in the build is the generated walk of one hook type, of which the build links
 /// one copy. The hook refuses no entry while the read runs, so the read refuses what a read with
 /// no hook refuses; its verdict is not asked.
@@ -2535,7 +2535,7 @@ pub(crate) type TransportReadHook<'a> = ChainAdmission<'a, 'a>;
 
 /// Whether the slot profile keeps the chain of the message `carrier` names, and so refuses an
 /// entry its keeping refuses: a handshake message's, whose read the step takes the chain of. A
-/// JOIN or a transport OAM is refused whatever it says and keeps nothing, and a network message's
+/// JOIN or a transport OAM is read past and keeps nothing, and a network message's
 /// chain is kept by its own read, so the keeping is neither asked of them nor paid for.
 #[cfg(all(
     feature = "codec-frame",
@@ -3174,7 +3174,7 @@ mod tests {
     use crate::ext_header::EXT_ENC_MASK;
 
     /// The slot profile's keeping of a chain entry is asked of the chain of a handshake message,
-    /// whose read the step takes, and of no other: a refused JOIN or OAM keeps nothing, so its
+    /// whose read the step takes, and of no other: a JOIN or an OAM read past keeps nothing, so its
     /// read costs the heap nothing. Turned red by a `keeps_chain` that answers `true` for every
     /// transport message.
     #[cfg(all(
@@ -3201,7 +3201,7 @@ mod tests {
         for mid in [wire_const::T_MID_OAM, wire_const::T_MID_JOIN] {
             assert!(
                 !keeps_chain(ExtCarrier::Transport(mid)),
-                "a refused message keeps nothing: mid {mid:#x}"
+                "a message read past keeps nothing: mid {mid:#x}"
             );
         }
         assert!(!keeps_chain(ExtCarrier::Network(NetworkEnvelope::Push)));

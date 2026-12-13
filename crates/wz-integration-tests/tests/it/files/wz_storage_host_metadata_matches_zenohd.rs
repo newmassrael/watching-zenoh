@@ -37,8 +37,8 @@ use std::time::Duration;
 
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, spawn_zenohd_dialer_on_ephemeral_tcp_with_cfgs,
-    wait_for_substring, wait_for_zenohd_handshake_ready, wz_ap_demo_binary, zenoh_pico_cli_binary,
-    zenohd_binary, ChildGuard, PortReservation,
+    wait_for_substring, wait_for_zenohd_handshake_ready, zenoh_pico_cli_binary, zenohd_binary,
+    ChildGuard, DemoRun, PortReservation, COOP_RUN, TOKIO_RUN,
 };
 
 /// The value both nodes are configured with, as an operator would write it.
@@ -109,7 +109,23 @@ fn served_metadata(out: &str) -> String {
 #[test]
 #[ignore = "binary-dep e2e (zenohd + wz-ap-demo --features adminspace-config-hotreload,zenoh-config + zenoh-pico z_get); Layer E6h runs via --ignored"]
 fn wz_storage_host_serves_its_config_metadata_as_zenohd_does() {
-    let demo = wz_ap_demo_binary();
+    metadata_served_as_zenohd_serves_it(TOKIO_RUN);
+}
+
+/// The same file on the cooperative engine's storage host, whose admin space is the zenoh
+/// crate's: it serves the configuration's `metadata` in its `local_data` as upstream's node does.
+// The demo of this form is built without `adminspace-config-hotreload`, through which the atom's
+// host serves the value; the cooperative node's answer is the zenoh crate's admin space.
+// wz-proves: none -- the cooperative node's local_data is the zenoh crate's admin space, not the atom's host
+#[test]
+#[ignore = "binary-dep e2e (zenohd + wz-ap-demo --features engine-coop,zenoh-config + zenoh-pico z_get); Layer E6h runs via --ignored"]
+fn wz_storage_host_serves_its_config_metadata_as_zenohd_does_coop_engine() {
+    metadata_served_as_zenohd_serves_it(COOP_RUN);
+}
+
+/// The leg's script, its storage host on `run`'s engine.
+fn metadata_served_as_zenohd_serves_it(run: DemoRun) {
+    let demo = (run.demo)();
     assert_demo_binary_newer_than_sources(&demo);
     let z_get = zenoh_pico_cli_binary("z_get");
 
@@ -146,8 +162,8 @@ fn wz_storage_host_serves_its_config_metadata_as_zenohd_does() {
         .expect("dup storage-host stderr handle");
     let mut h_reader = h_stderr;
     let mut host = ChildGuard::wrap(
-        "wz-ap-demo --storage-host --config (adminspace-config-hotreload,zenoh-config)",
-        Command::new(&demo)
+        "wz-ap-demo --storage-host --config",
+        run.command(&demo)
             .arg("--storage-host")
             .arg(&addr)
             .arg("--config")
