@@ -1055,6 +1055,7 @@ dependencies = [
  "wz-host-sync",
  "wz-node-time",
  "wz-open-plan",
+ "wz-platform",
  "wz-runtime-posix",
  "wz-session-core",
 ]
