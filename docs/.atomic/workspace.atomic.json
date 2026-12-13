@@ -8099,6 +8099,186 @@
       "carry_forward_bullets": [
         "whether slots share it is read from the round chain's time after this landing"
       ]
+    },
+    "Round 5696": {
+      "decision_summary": "Ship the metrics encoder only where its capability is on, and keep one body for a reply, a message's role and a declared quality of service.",
+      "changes_bullets": [
+        "test(admin): Run the metrics leg with and without the stats encoder.",
+        "fix(admin): Pick the metrics body by the build's encoder, not a None.",
+        "refactor(capi-pico): Print a lent link report by its name alone.",
+        "refactor(session-core): Read ext_qos by one body for every message.",
+        "refactor(app-frame): Keep one body of the reply queue and role read.",
+        "fix(admin): Link the metrics registry encoder only where a host fills it."
+      ],
+      "verification_bullets": [
+        "named tests 10+11+6+77+33+3; clippy in six crates; size-verdict 0/0/0, RAM 0; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the bytes the shipped library loses are read from the attribution runs"
+      ]
+    },
+    "Round 5697": {
+      "decision_summary": "Name the engine's row by its pointer rather than by its address as a number, so only the one public C word exposes its provenance.",
+      "changes_bullets": [
+        "fix(capi-coop): Name an engine's row by a pointer, not its address."
+      ],
+      "verification_bullets": [
+        "21 named tests in three crates; clippy; size-verdict nostd 0, RAM 0; 15 static gates pass and prose_feature_gate is red on three rows of the base that main has since repaired"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "pdef and api sizes and the Miri lane are read after this landing"
+      ]
+    },
+    "Round 5698": {
+      "decision_summary": "Keep a group's put beside the links under the one send lock, behind a switch that is off by default.",
+      "changes_bullets": [
+        "feat(capi-coop): Keep a group's put beside links under one send lock."
+      ],
+      "verification_bullets": [
+        "five named test sets; clippy in 13 forms; size-verdict 0/0/0, RAM 0; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "whether a shipped profile turns the switch on is judged by the package measurement under way"
+      ]
+    },
+    "Round 5699": {
+      "decision_summary": "Name each Windows section by its own symbol in the link order, and refuse a capability the build already has.",
+      "changes_bullets": [
+        "fix(size): Refuse a capability the build already has on.",
+        "fix(size): Order a Windows link by the name each section has."
+      ],
+      "verification_bullets": [
+        "run_text selftest 39, capi_library_build 59, wz_package selftest; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "LNK4037 at 0 is read from the next Windows run"
+      ]
+    },
+    "Round 5700": {
+      "decision_summary": "Encrypt with the processor's AES instructions where the platform has them, and stop a build whose library lost them.",
+      "changes_bullets": [
+        "fix(tls): Compute AES by the processor where the host can."
+      ],
+      "verification_bullets": [
+        "aes_paths 4, keeps_aes_round_tables 1, archive 3; clippy in two crates; size-verdict 0/0/0, RAM 0; both red gates are repaired on main"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the Windows, aarch64 and macOS builds and the record cost are read after this landing"
+      ]
+    },
+    "Round 5701": {
+      "decision_summary": "Skip the walk of the faces that owe a declaration where none owes one.",
+      "changes_bullets": [
+        "feat(capi-coop): Skip the walk of the owed faces where none is owed."
+      ],
+      "verification_bullets": [
+        "73 and 74 named tests in two lock forms; three clippy forms; cargo check of zenoh; size-verdict api -64, pdef -64 before the last rebase; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the instruction count saved is read after this landing"
+      ]
+    },
+    "Round 5702": {
+      "decision_summary": "Have the non-default test gate print every leg's record, and hold the records to the table in the check every push plays.",
+      "changes_bullets": [
+        "test(legs): Hold the gate's record of every leg to the table."
+      ],
+      "verification_bullets": [
+        "the selftest and the check over 942 legs on the merge; shellcheck; 15 static gates, the red one being two stale declarations on main"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the lane itself is played after this landing"
+      ]
+    },
+    "Round 5703": {
+      "decision_summary": "Draw the keys of a namespace's and a router's tables from the engine's own entropy source.",
+      "changes_bullets": [
+        "test(capi-coop): Refuse a dry source where the open draws table keys.",
+        "fix(capi-coop): Make no router for a session closed before it.",
+        "test(router-core): Split the namespace test by what the build reads.",
+        "test(capi-coop): Bind the draws a key-order test skips.",
+        "test(capi-coop): Pin where the open draws its namespace and router keys.",
+        "feat(router-core): Take the router's table keys from the engine.",
+        "feat(session-core): Key a namespace's ingress tables from the source."
+      ],
+      "verification_bullets": [
+        "named tests in four crates; clippy in 13 forms; size-verdict 0/0/0, RAM 0; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the shipped library's size on the merged main"
+      ]
+    },
+    "Round 5704": {
+      "decision_summary": "Give each formal unit the memory its run needs, from what was measured, with 8 GB while nothing was.",
+      "changes_bullets": [
+        "fix(formal): Say a unit's GB in its entry, beside its name.",
+        "feat(formal): Give each unit of Layer FM a memory of its own."
+      ],
+      "verification_bullets": [
+        "unit_memory selftest 23; wz-plan formal_units 5 and digest 1; clippy of wz-plan; formal_units 120, runci_plan 107, lane_digest 504"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the per-unit values are measured after this landing"
+      ]
+    },
+    "Round 5705": {
+      "decision_summary": "Drop two declared names of the prose gate whose text is no longer in the file.",
+      "changes_bullets": [
+        "fix(wz-verify): Drop two declared features leg_forms no longer spells."
+      ],
+      "verification_bullets": [
+        "prose_feature_gate --check over 2489 names; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5706": {
+      "decision_summary": "Measure the shipped library itself at every size verdict, by its Linux build.",
+      "changes_bullets": [
+        "fix(size): Hold the packager by its text in the DLL's selftest.",
+        "fix(size): Read a symbol's name without its crates' hashes.",
+        "feat(size): Judge the release's DLL at every landing."
+      ],
+      "verification_bullets": [
+        "three selftests; its delta read +8,708 where the Windows library read +9,212, and +144,404 where Windows read +147,088"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "absolute sizes differ by 216 to 219 KB between the two systems, so the row judges a change and not a size"
+      ]
     }
   },
   "inventory_entries": {

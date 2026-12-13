@@ -198,7 +198,7 @@ use crate::declaration_sync::DeclarationSync;
 #[cfg(feature = "routing-namespace")]
 use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
 #[cfg(feature = "routing-namespace")]
-use crate::namespace::NamespaceIngress;
+use crate::namespace::{Namespace, NamespaceIngress};
 #[cfg(feature = "alloc")]
 use crate::reconnect::{CachedDeclaration, ReplayDeclarationsError, ReplayTurn};
 #[cfg(feature = "session-reconnect")]
@@ -8920,12 +8920,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// halves can never disagree on the prefix. zenoh installs the
     /// `Namespace`/`ENamespace` pair on the session's own face at open
     /// (`api/session.rs`).
+    ///
+    /// The ingress's tables hash the ids the peer chooses under the namespace's keys, which the
+    /// caller drew of the session's source ([`Namespace::draw`]).
     #[cfg(feature = "routing-namespace")]
-    pub fn set_namespace(&self, namespace: OwnedNonWildKeyExpr) {
+    pub fn set_namespace(&self, namespace: Namespace) {
         self.fact_namespace_ingress(|s| {
             *s = Some(NamespaceIngress::new(namespace.clone()));
         });
-        self.fact_namespace_egress(|s| *s = Some(namespace));
+        self.fact_namespace_egress(|s| *s = Some(namespace.into_prefix()));
     }
 
     /// §5.21 routing-namespace — run `ingress` on the session's INGRESS decorator, under the facts'

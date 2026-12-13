@@ -2391,6 +2391,46 @@ mod stalled_link {
         });
     }
 
+    /// A get sent while no face is owed a declaration walks no face for what it is owed, before it
+    /// or after it. CONTROL: the peer reads the query, and one sent while its link owes the peer a
+    /// declaration it had no room for walks the faces. Turned red by a send that walks the faces
+    /// where none is owed anything (`Session::tell_faces_owed`).
+    #[cfg(all(feature = "query", not(wz_plans), not(wz_told_at_once)))]
+    #[test]
+    fn a_get_sent_while_no_face_is_owed_walks_no_face() {
+        use super::super::get::{ask, remote_get};
+        use std::sync::atomic::Ordering::SeqCst;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let asker = opened_on_a_stalling_link(&sim, 0xc5);
+            let walks = || asker.takes.owed_walks.load(SeqCst);
+            let before = walks();
+            assert_eq!(ask(&asker, "demo/q", &remote_get(), None).0, Ok(1));
+            assert_eq!(
+                walks() - before,
+                0,
+                "no face is owed anything (seed {seed:#x})"
+            );
+            sim.rest(&asker);
+            assert_eq!(
+                peer.seen(|seen| seen.queries),
+                1,
+                "CONTROL: the query is read"
+            );
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &asker, seed);
+            subscribe(&asker, "demo/stall/s").expect("the subscriber is declared");
+            let before = walks();
+            let _ = ask(&asker, "demo/q", &remote_get(), None);
+            assert!(
+                walks() > before,
+                "CONTROL: a declaration is owed (seed {seed:#x})"
+            );
+        });
+    }
+
     /// A declaration whose link has no room for it waits for none, in every form: the face is owed
     /// it, and the peer reads it once the link has room again, written by the face's read. No wait
     /// for room runs, so a try of the session's lock armed inside one never runs.
