@@ -92,6 +92,16 @@ pub struct zext_advanced_publisher_options_t {
     pub struct_size: usize,
     /// The bytes the publisher's cache keeps its samples in; none: the session's ring.
     pub storage: zext_history_storage_t,
+    /// The milliseconds each link that comes up after the declaration waits at most for the
+    /// cache's queryable to answer a query of the node at its far end before it carries the
+    /// publisher's puts (`link-history-gate`); 0: no link is gated. A build without the gate ends
+    /// the struct before it, so a program's wait there is a byte past its struct, refused as any
+    /// other.
+    #[cfg(feature = "link-history-gate")]
+    pub link_history_ms: u32,
+    /// Zero.
+    #[cfg(feature = "link-history-gate")]
+    pub reserved_link_history: [u8; 4],
 }
 
 /// What `zext_declare_advanced_subscriber` adds to `ze_declare_advanced_subscriber`, sized by
@@ -115,10 +125,14 @@ pub struct zext_advanced_subscriber_options_t {
 }
 
 impl zext_advanced_publisher_options_t {
-    /// No lent bytes, in a struct of this build's size.
+    /// No lent bytes and no link gated, in a struct of this build's size.
     pub const DEFAULT: Self = Self {
         struct_size: core::mem::size_of::<Self>(),
         storage: zext_history_storage_t::NONE,
+        #[cfg(feature = "link-history-gate")]
+        link_history_ms: 0,
+        #[cfg(feature = "link-history-gate")]
+        reserved_link_history: [0; 4],
     };
 }
 
@@ -149,6 +163,13 @@ const _: () = {
     assert!(size_of::<zext_history_storage_t>() == 4 * W + 8);
     assert!(align_of::<zext_history_storage_t>() == W);
     assert!(offset_of!(zext_advanced_publisher_options_t, storage) == W);
+    #[cfg(feature = "link-history-gate")]
+    {
+        assert!(offset_of!(zext_advanced_publisher_options_t, link_history_ms) == 5 * W + 8);
+        assert!(offset_of!(zext_advanced_publisher_options_t, reserved_link_history) == 5 * W + 12);
+        assert!(size_of::<zext_advanced_publisher_options_t>() == 5 * W + 16);
+    }
+    #[cfg(not(feature = "link-history-gate"))]
     assert!(size_of::<zext_advanced_publisher_options_t>() == 5 * W + 8);
     assert!(offset_of!(zext_advanced_subscriber_options_t, storage) == W);
     #[cfg(feature = "link-history-gate")]
@@ -161,8 +182,13 @@ const _: () = {
     assert!(size_of::<zext_advanced_subscriber_options_t>() == 5 * W + 8);
 };
 
-// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are no lent bytes.
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are no lent bytes and no link
+// gated. A program built before the gate ends its struct where `link_history_ms` begins, and asks
+// none.
 unsafe impl crate::sized_in::SizedIn for zext_advanced_publisher_options_t {
+    #[cfg(feature = "link-history-gate")]
+    const BASE: usize = core::mem::offset_of!(Self, link_history_ms);
+    #[cfg(not(feature = "link-history-gate"))]
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
@@ -234,6 +260,8 @@ pub(crate) unsafe fn take(
 ///
 /// # Safety
 /// `ext` is null or holds its `struct_size` readable bytes; lent bytes as [`take`]'s.
+// A build with the gate reads both doors' options with their gate members beside the storage.
+#[cfg(any(not(feature = "link-history-gate"), test))]
 unsafe fn lent_by<T: crate::sized_in::SizedIn>(
     ext: *const T,
     storage: impl FnOnce(&T) -> zext_history_storage_t,
@@ -317,8 +345,17 @@ pub unsafe extern "C" fn zext_advanced_subscriber_options_default(
 /// `Z_OK`; every code `ze_declare_advanced_publisher` answers; `Z_EINVAL` for an `ext` whose
 /// `struct_size` is short of the struct, a storage with no bytes and another member set, an
 /// unknown overflow, a reserved byte set, bytes off `ZEXT_HISTORY_STORAGE_ALIGN` or too few, or
-/// options that enable no cache; `ZEXT_ERR_UNSUPPORTED` for a longer `ext` with a member this
-/// build lacks. Options the size rule refuses are not read, and their bytes not released.
+/// options that enable no cache, or a link gate asked of options that enable no cache;
+/// `ZEXT_ERR_UNSUPPORTED` for a longer `ext` with a member this build lacks, a reserved byte of
+/// the gate set, a gate asked of a build without `link-history-gate`, or a gate the session's
+/// engine keeps none of; `Z_ERR_SYSTEM_OUT_OF_MEMORY` for a gate past the session's table of
+/// gated publishers. Options the size rule refuses are not read, and their bytes not released.
+///
+/// With `link_history_ms` above 0, each link that comes up after the declaration carries none of
+/// the publisher's puts until the cache's queryable has returned from a query that came over it,
+/// or `link_history_ms` has passed since it came up; while that queryable answers such a query,
+/// the link stays closed past the wait. The links that stand at the declaration are not gated,
+/// and neither is a group.
 ///
 /// # Safety
 /// As `ze_declare_advanced_publisher`'s; `ext` is null or holds its `struct_size` readable
@@ -333,8 +370,13 @@ pub unsafe extern "C" fn zext_declare_advanced_publisher(
 ) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
-        let storage = match unsafe { lent_by(ext, |ext| ext.storage) } {
-            Ok(storage) => storage,
+        #[cfg(feature = "link-history-gate")]
+        let read = unsafe { publisher_ext(ext) };
+        // SAFETY: the caller's.
+        #[cfg(not(feature = "link-history-gate"))]
+        let read = unsafe { lent_by(ext, |ext| ext.storage) };
+        let read = match read {
+            Ok(read) => read,
             Err(code) => {
                 if !publisher.is_null() {
                     // SAFETY: the caller's: a non-null handle is writable.
@@ -345,13 +387,48 @@ pub unsafe extern "C" fn zext_declare_advanced_publisher(
                 return code;
             }
         };
+        #[cfg(feature = "link-history-gate")]
+        let (storage, link_history) = read;
+        #[cfg(not(feature = "link-history-gate"))]
+        let storage = read;
         // SAFETY: the caller's.
         unsafe {
             crate::advanced::declare_advanced_publisher(
-                session, publisher, keyexpr, options, storage,
+                session,
+                publisher,
+                keyexpr,
+                options,
+                storage,
+                #[cfg(feature = "link-history-gate")]
+                link_history,
             )
         }
     })
+}
+
+/// What the publisher options at `ext` ask beside zenoh-pico's: the bytes their storage lends, as
+/// [`take`] takes them, and the wait of each new link's gate, `None` for none. `(None, None)`
+/// for a null `ext`. After the bytes were taken, so that their release runs on it:
+/// `ZEXT_ERR_UNSUPPORTED` for a reserved byte set. A build without `link-history-gate` reads the
+/// storage alone, and refuses a wait as a byte past its struct (`crate::sized_in::read_in`).
+///
+/// # Safety
+/// `ext` is null or holds its `struct_size` readable bytes; lent bytes as [`take`]'s.
+#[cfg(feature = "link-history-gate")]
+unsafe fn publisher_ext(
+    ext: *const zext_advanced_publisher_options_t,
+) -> Result<(Option<HistoryStorage>, Option<core::num::NonZeroU32>), ZResult> {
+    if ext.is_null() {
+        return Ok((None, None));
+    }
+    // SAFETY: the caller's.
+    let ext = unsafe { crate::sized_in::read_in(ext) }?;
+    // SAFETY: the caller's.
+    let storage = unsafe { take(&ext.storage) }?;
+    if ext.reserved_link_history != [0; 4] {
+        return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
+    }
+    Ok((storage, core::num::NonZeroU32::new(ext.link_history_ms)))
 }
 
 /// The bytes of storage a history of `samples` samples (one at least) takes when each sample's
@@ -461,14 +538,14 @@ pub unsafe extern "C" fn zext_declare_advanced_subscriber(
 }
 
 /// What the subscriber options at `ext` ask beside zenoh-pico's: the bytes their storage lends,
-/// as [`lent_by`] reads them, and whether each new link is gated on its history. `(None, false)`
+/// as [`take`] takes them, and whether each new link is gated on its history. `(None, false)`
 /// for a null `ext`. After the bytes were taken, so that their release runs on each: `Z_EINVAL`
 /// for a `link_history` other than 0 and 1; `ZEXT_ERR_UNSUPPORTED` for a reserved byte set. A
 /// build without `link-history-gate` reads the storage alone, and refuses a gate as a byte past
 /// its struct (`crate::sized_in::read_in`).
 ///
 /// # Safety
-/// As [`lent_by`]'s.
+/// `ext` is null or holds its `struct_size` readable bytes; lent bytes as [`take`]'s.
 #[cfg(feature = "link-history-gate")]
 unsafe fn subscriber_ext(
     ext: *const zext_advanced_subscriber_options_t,
@@ -675,6 +752,7 @@ mod tests {
         let whole = zext_advanced_publisher_options_t {
             struct_size: core::mem::size_of::<zext_advanced_publisher_options_t>(),
             storage: storage(&mut words, 0, 512, ZEXT_HISTORY_EVICT_OLDEST, &released),
+            ..zext_advanced_publisher_options_t::DEFAULT
         };
         let mut taken = 0;
         crate::sized_in::the_size_rule_holds(&whole, Z_OK, |at| {
@@ -803,6 +881,172 @@ mod tests {
         assert_eq!(read(&program(0)), Ok(true));
     }
 
+    /// The publisher's options read with the wait of each link's gate: none for null options and
+    /// for a wait of 0; the wait as asked, with the storage taken whole; a reserved byte of the
+    /// gate set refused with `ZEXT_ERR_UNSUPPORTED` after the storage was taken, so its release
+    /// runs; options that end where the gate begins gate nothing. Turned red by a refusal that
+    /// leaves the bytes unreleased (the reserved bytes checked before `take`), a wait of 0 read as
+    /// a gate, or the wait read past a program's `struct_size`.
+    #[cfg(feature = "link-history-gate")]
+    #[test]
+    fn the_publisher_options_read_the_link_gate_and_release_the_bytes_of_a_refused_one() {
+        use crate::result::ZEXT_ERR_UNSUPPORTED;
+        let released = Released(AtomicUsize::new(0));
+        let mut words = vec![0u64; 64];
+        let lent = storage(&mut words, 0, 512, ZEXT_HISTORY_EVICT_OLDEST, &released);
+        // The wait each read answers, the storage it took let go of at once.
+        let gate = |ext: &zext_advanced_publisher_options_t| {
+            // SAFETY: `ext` and the bytes it lends are live.
+            unsafe { publisher_ext(ext) }.map(|(storage, gate)| {
+                drop(storage);
+                gate.map(core::num::NonZeroU32::get)
+            })
+        };
+        let none: *const zext_advanced_publisher_options_t = core::ptr::null();
+        // SAFETY: null options are the case under test.
+        assert!(matches!(unsafe { publisher_ext(none) }, Ok((None, None))));
+        assert_eq!(gate(&zext_advanced_publisher_options_t::DEFAULT), Ok(None));
+
+        let gated = zext_advanced_publisher_options_t {
+            storage: lent,
+            link_history_ms: 1_500,
+            ..zext_advanced_publisher_options_t::DEFAULT
+        };
+        assert_eq!(gate(&gated), Ok(Some(1_500)));
+        assert_eq!(released.0.load(Ordering::SeqCst), 1, "taken, then let go");
+
+        let mut reserved = gated;
+        reserved.reserved_link_history[2] = 1;
+        assert_eq!(gate(&reserved), Err(ZEXT_ERR_UNSUPPORTED));
+        assert_eq!(
+            released.0.load(Ordering::SeqCst),
+            2,
+            "released by the refusal"
+        );
+
+        let older = zext_advanced_publisher_options_t {
+            struct_size: <zext_advanced_publisher_options_t as crate::sized_in::SizedIn>::BASE,
+            storage: zext_history_storage_t::NONE,
+            ..gated
+        };
+        assert_eq!(
+            gate(&older),
+            Ok(None),
+            "a wait past the program's size is not read"
+        );
+    }
+
+    /// A build without `link-history-gate` ends the publisher's options before the gate, so a
+    /// program's wait is a byte past the struct: refused with `ZEXT_ERR_UNSUPPORTED` when set, and
+    /// taken as no gate when zero. Turned red by a build that keeps the gate's bytes in its struct
+    /// and reads them, or by a tail check that lets a set byte through.
+    #[cfg(not(feature = "link-history-gate"))]
+    #[test]
+    fn a_build_without_the_link_gate_refuses_one_past_the_publisher_options() {
+        use crate::result::ZEXT_ERR_UNSUPPORTED;
+        /// The struct of a program built with the gate.
+        #[repr(C)]
+        struct WithGate {
+            options: zext_advanced_publisher_options_t,
+            link_history_ms: u32,
+            reserved_link_history: [u8; 4],
+        }
+        let program = |link_history_ms| WithGate {
+            options: zext_advanced_publisher_options_t {
+                struct_size: core::mem::size_of::<WithGate>(),
+                ..zext_advanced_publisher_options_t::DEFAULT
+            },
+            link_history_ms,
+            reserved_link_history: [0; 4],
+        };
+        let read = |ext: &WithGate| {
+            let at = core::ptr::from_ref(ext).cast::<zext_advanced_publisher_options_t>();
+            // SAFETY: `at` holds its `struct_size` readable bytes and lends none.
+            unsafe { lent_by(at, |ext| ext.storage) }.map(|storage| storage.is_none())
+        };
+        assert_eq!(read(&program(500)), Err(ZEXT_ERR_UNSUPPORTED));
+        assert_eq!(read(&program(0)), Ok(true));
+    }
+
+    /// A gate of each link asked of publisher options that enable no cache is refused with
+    /// `Z_EINVAL` and no handle written, as the gate names the cache's queryable; asked with the
+    /// cache, the publisher is declared, its gate stated on the session's engine, and undeclared as
+    /// any other, and a second gated publisher of the session is declared beside it. Turned red by
+    /// the cache check missing (the gate then refused by the engine, a code other than
+    /// `Z_EINVAL`), or a gate the engine refuses (`gate_write_filter_links` not carried out),
+    /// which declares neither.
+    #[cfg(all(feature = "peer", feature = "link-tcp", feature = "link-history-gate"))]
+    #[test]
+    fn a_publisher_link_gate_is_declared_with_the_cache_and_refused_without_it() {
+        use crate::advanced::{
+            ze_advanced_publisher_move, ze_advanced_publisher_options_default,
+            ze_advanced_publisher_options_t, ze_owned_advanced_publisher_t,
+            ze_undeclare_advanced_publisher,
+        };
+        use crate::session::{
+            listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        let ext = zext_advanced_publisher_options_t {
+            link_history_ms: 500,
+            ..zext_advanced_publisher_options_t::DEFAULT
+        };
+        let declare = |publisher: &mut ze_owned_advanced_publisher_t,
+                       key: &core::ffi::CStr,
+                       options: &ze_advanced_publisher_options_t| {
+            // SAFETY: a view is plain data, and the text is a live C string.
+            let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+            // SAFETY: as above.
+            let viewed =
+                unsafe { crate::keyexpr::z_view_keyexpr_from_str(&mut view, key.as_ptr()) };
+            assert_eq!(viewed, Z_OK);
+            // SAFETY: the view is live for the declaration, which copies the key, and every
+            // other pointer is the frame's.
+            unsafe {
+                zext_declare_advanced_publisher(
+                    loaned,
+                    publisher,
+                    crate::keyexpr::z_view_keyexpr_loan(&view),
+                    options,
+                    &ext,
+                )
+            }
+        };
+        // SAFETY: the options are plain data, filled by their default before they are read.
+        let mut options: ze_advanced_publisher_options_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        unsafe { ze_advanced_publisher_options_default(&mut options) };
+        let mut first = ze_owned_advanced_publisher_t::null_value();
+        assert_eq!(
+            declare(&mut first, c"demo/adv/pub/gated", &options),
+            Z_EINVAL,
+            "no cache to gate on"
+        );
+        assert!(first.handle.is_null());
+
+        options.cache.is_enabled = true;
+        options.cache.max_samples = 2;
+        assert_eq!(declare(&mut first, c"demo/adv/pub/gated", &options), Z_OK);
+        assert!(!first.handle.is_null());
+        let mut second = ze_owned_advanced_publisher_t::null_value();
+        assert_eq!(
+            declare(&mut second, c"demo/adv/pub/gated/too", &options),
+            Z_OK,
+            "a second gated publisher"
+        );
+        for publisher in [&mut first, &mut second] {
+            // SAFETY: the publisher is live and owned here, and given up by this call.
+            let code =
+                unsafe { ze_undeclare_advanced_publisher(ze_advanced_publisher_move(publisher)) };
+            assert_eq!(code, Z_OK);
+        }
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
     /// The defaults lend nothing and are written no further than the program's size. Turned red
     /// by a default that names bytes, or one written past `struct_size`.
     #[test]
@@ -818,7 +1062,14 @@ mod tests {
         crate::sized_options::the_default_writes_no_further_than_its_size(
             &ADVANCED_PUBLISHER_DEFAULTS,
             &zext_advanced_publisher_options_t::DEFAULT,
-            |a, b| same(&a.storage, &b.storage),
+            |a, b| {
+                #[cfg(feature = "link-history-gate")]
+                let gate = a.link_history_ms == b.link_history_ms
+                    && a.reserved_link_history == b.reserved_link_history;
+                #[cfg(not(feature = "link-history-gate"))]
+                let gate = true;
+                same(&a.storage, &b.storage) && gate
+            },
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
             |at| unsafe { zext_advanced_publisher_options_default(at) },
         );

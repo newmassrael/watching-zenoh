@@ -1630,19 +1630,23 @@ impl PlainQueryable {
         Ok(Self { row })
     }
 
-    /// The queryable's row, for a test that reads the set it was declared on.
-    #[cfg(all(
-        test,
-        feature = "entity-link-table",
-        feature = "link-set-reads",
-        feature = "peer",
-        feature = "config-policy",
-        feature = "config-limits",
-        feature = "app-transport",
-        feature = "session-step",
-        feature = "config-drive",
-        feature = "connectivity",
-        feature = "time-base"
+    /// The queryable's row: the one an advanced publisher's gate names its cache by
+    /// (`link-history-gate`), and for a test that reads the set it was declared on.
+    #[cfg(any(
+        feature = "link-history-gate",
+        all(
+            test,
+            feature = "entity-link-table",
+            feature = "link-set-reads",
+            feature = "peer",
+            feature = "config-policy",
+            feature = "config-limits",
+            feature = "app-transport",
+            feature = "session-step",
+            feature = "config-drive",
+            feature = "connectivity",
+            feature = "time-base"
+        )
     ))]
     pub(crate) fn row(&self) -> wz_capi_port::EntityRow {
         self.row

@@ -4163,8 +4163,9 @@
 "wz-capi-pico:handlers::tests:::015a9756 peer" = ""
 "wz-capi-pico:handlers::tests:::015a9756 query" = ""
 
-# The `link_history` member of an advanced subscriber's options (`link-history-gate`): the door's
-# reading of it, the gate and its refusals.
+# The `link_history` member of an advanced subscriber's options and the `link_history_ms` member of
+# an advanced publisher's (`link-history-gate`): the doors' reading of them, the gates and their
+# refusals.
 "wz-capi-pico:history_storage::tests:::140143c2" = "wz-capi-pico|hook|history_storage::tests::|"
 "wz-capi-pico:history_storage::tests:::140143c2 link-history-gate" = ""
 

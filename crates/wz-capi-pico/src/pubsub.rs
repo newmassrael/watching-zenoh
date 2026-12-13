@@ -2072,6 +2072,13 @@ impl PlainPublisher {
         ))
     }
 
+    /// The engine's name of the publisher's write filter, which an advanced publisher's gate on its
+    /// links is stated on (`link-history-gate`).
+    #[cfg(feature = "link-history-gate")]
+    pub(crate) fn filter_id(&self) -> wz_capi_port::FilterId {
+        self.filter.id()
+    }
+
     /// The publisher over the write filter declared for it (`filtered`), which counts
     /// subscribers, keeps the schema of the encoding it is declared with, the loan of its key and
     /// its id — pico's order in `z_declare_publisher`, the key's declaration then the filter — and

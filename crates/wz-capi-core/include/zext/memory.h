@@ -777,10 +777,19 @@ typedef struct zext_history_storage_t {
 
 /* What zext_declare_advanced_publisher adds to ze_declare_advanced_publisher,
  * sized by the program (SIZED STRUCTS, in zext.h); written by
- * zext_advanced_publisher_options_default. */
+ * zext_advanced_publisher_options_default. A program built before
+ * link_history_ms ends its struct where it begins, and gates no link. */
 typedef struct zext_advanced_publisher_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   zext_history_storage_t storage; /* bytes NULL: the session's cache memory */
+  uint32_t link_history_ms; /* above 0: each link that comes up after the
+                               declaration takes none of the publisher's
+                               puts until its cache has answered a query
+                               of that link's node, or this many ms have
+                               passed (link-history-gate); 0: no link is
+                               gated. Since revision
+                               @abi-revision(publisher-link-history). */
+  uint8_t reserved_link_history[4]; /* zero */
 } zext_advanced_publisher_options_t;
 
 /* What zext_declare_advanced_subscriber adds to
@@ -834,9 +843,14 @@ ZEXT_API void ZEXT_CALL zext_advanced_publisher_options_default(
  * Z_OK; what ze_declare_advanced_publisher answers; Z_EINVAL for an ext
  * whose struct_size is short of the struct, a storage with no bytes and
  * another member set, an unknown overflow, a reserved byte set, bytes off
- * their alignment or too few, or options with no cache; ZEXT_ERR_UNSUPPORTED
- * for a longer ext with a member this build lacks. publisher is null on
- * every path that declares nothing.
+ * their alignment or too few, or options with no cache, lent bytes or a
+ * link_history_ms; ZEXT_ERR_UNSUPPORTED for a longer ext with a member this
+ * build lacks, a reserved byte of the gate set, or a gate this build or its
+ * engine keeps none of; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a gate past the
+ * session's table of gated publishers. publisher is null on every path that
+ * declares nothing. The links that stand at the declaration are not gated;
+ * while the cache answers a gated link's query that link stays closed past
+ * the wait.
  * Requires: Z_FEATURE_ADVANCED_PUBLICATION. */
 ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_publisher(
     const z_loaned_session_t *session,

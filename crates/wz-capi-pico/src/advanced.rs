@@ -513,6 +513,9 @@ unsafe fn advanced_publisher_options<'a>(
         time_grammar: false,
         // The options state no gate; the door gives the one its session holds.
         key_gate: wz_session_core::session_init_params::OutboundKeyGate::AsHeld,
+        // zenoh-pico's options gate no link; the door gives the wait its ext states.
+        #[cfg(feature = "link-history-gate")]
+        link_history: None,
     };
     // R2485 — NONE is what a publisher with neither switch gets, and pico spells
     // that rule in one place: `vendor/zenoh-pico/src/api/advanced_publisher.c` @
@@ -644,7 +647,17 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
     keyexpr: *const z_loaned_keyexpr_t,
     options: *const ze_advanced_publisher_options_t,
 ) -> ZResult {
-    guarded(|| declare_advanced_publisher(zs, pub_, keyexpr, options, None))
+    guarded(|| {
+        declare_advanced_publisher(
+            zs,
+            pub_,
+            keyexpr,
+            options,
+            None,
+            #[cfg(feature = "link-history-gate")]
+            None,
+        )
+    })
 }
 
 /// The body of every door that declares an advanced publisher: pico's, and the one whose cache
@@ -659,6 +672,7 @@ pub(crate) unsafe fn declare_advanced_publisher(
     keyexpr: *const z_loaned_keyexpr_t,
     options: *const ze_advanced_publisher_options_t,
     storage: Option<crate::history_storage::HistoryStorage>,
+    #[cfg(feature = "link-history-gate")] link_history: Option<core::num::NonZeroU32>,
 ) -> ZResult {
     {
         if pub_.is_null() {
@@ -711,6 +725,8 @@ pub(crate) unsafe fn declare_advanced_publisher(
         let block_options = BlockOptions {
             time_grammar: handle.ext.time_grammar,
             key_gate: handle.ext.key_gate(),
+            #[cfg(feature = "link-history-gate")]
+            link_history,
             ..advanced_publisher_options(options)
         };
         // The set its session's config gives the publisher's key, which every part of it takes.
