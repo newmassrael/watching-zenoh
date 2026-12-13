@@ -113,7 +113,7 @@ fn a_refused_scouting_locator_is_told_by_its_cause_and_the_key_it_names() {
 fn hello(zid: u8) -> ScoutedHello {
     ScoutedHello {
         version: 0x09,
-        whatami: None,
+        whatami: WhatAmI::Peer,
         zid: [zid].into(),
         locators: Vec::new(),
     }
@@ -177,7 +177,7 @@ fn a_hello_of_no_role_is_not_a_scouted_hello() {
     assert!(of_role(0b11).is_none());
     for role in [WhatAmI::Router, WhatAmI::Peer, WhatAmI::Client] {
         let hello = of_role(role.to_wire()).expect("CONTROL: a Hello of a role");
-        assert_eq!(hello.whatami, Some(role));
+        assert_eq!(hello.whatami, role);
     }
 }
 

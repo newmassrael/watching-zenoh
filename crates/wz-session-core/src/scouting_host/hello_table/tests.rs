@@ -48,7 +48,7 @@ fn a_hello_is_kept_whole_and_read_back() {
     let mut views = [""; caps::SCOUT_HELLO_LOCATORS];
     let summary = hello.read(&mut views).expect("it reads");
     assert_eq!(summary.version, wz_codecs::wire_const::PROTOCOL_VERSION);
-    assert_eq!(summary.whatami, WhatAmI::from_wire(1));
+    assert_eq!(summary.whatami, WhatAmI::Peer);
     assert_eq!(summary.zid, [0x42, 0x01]);
     assert_eq!((summary.kept, summary.skipped), (3, 0));
     assert_eq!(

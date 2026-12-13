@@ -2728,15 +2728,17 @@ fn read_keep_alive<'a>(
     Ok(())
 }
 
-/// A participant's refusal of an Init or a JOIN whose role, in its 2-bit wire form, is none of the
-/// three, as zenoh's decoder refuses it (`commons/zenoh-codec/src/transport/init.rs` @
+/// A participant's refusal of an Init, a JOIN or a Hello whose role, in its 2-bit wire form, is
+/// none of the three, as zenoh's decoder refuses it (`commons/zenoh-codec/src/transport/init.rs` @
 /// `_ => return Err(DidntRead),`, `commons/zenoh-codec/src/transport/join.rs` @
+/// `_ => return Err(DidntRead),`, `commons/zenoh-codec/src/scouting/hello.rs` @
 /// `_ => return Err(DidntRead),`). The one judge of those bits for every participant's read of a
 /// message; the group's reader judges them with the announcement's other terms
-/// (`crate::multicast_join::judge_join`), by the same
-/// [`wz_codecs::whatami::WhatAmI::from_wire`].
+/// (`crate::multicast_join::judge_join`), and a scouting window's keeps the role it reads
+/// (`crate::scouting_host`), each by the same [`wz_codecs::whatami::WhatAmI::from_wire`].
 #[cfg(any(
     feature = "codec-init-body",
+    all(feature = "alloc", feature = "codec-hello"),
     all(
         feature = "codec-join",
         any(
@@ -2745,7 +2747,7 @@ fn read_keep_alive<'a>(
         )
     )
 ))]
-fn refuse_undefined_role(whatami: u8) -> Result<(), InboundParseError> {
+pub(crate) fn refuse_undefined_role(whatami: u8) -> Result<(), InboundParseError> {
     match wz_codecs::whatami::WhatAmI::from_wire(whatami) {
         Some(_) => Ok(()),
         None => Err(InboundParseError::UndefinedRole),

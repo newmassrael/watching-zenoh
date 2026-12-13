@@ -369,7 +369,7 @@ fn hand_over(
 ) -> bool {
     for hello in hellos.hellos().iter().skip(*handed) {
         *handed += 1;
-        if !hello.whatami.is_some_and(|role| what & role.to_api() != 0) {
+        if what & hello.whatami.to_api() == 0 {
             continue;
         }
         if !each(Delivery {

@@ -117,10 +117,14 @@ pub fn parse_scouting(bytes: &[u8]) -> Result<ScoutingFrame, InboundParseError> 
     // zenoh's decoder refuses it: it reads the id's bytes and refuses the message
     // when they are not a non-zero id (`commons/zenoh-codec/src/core/zenohid.rs` @
     // `ZenohIdProto::try_from(&id[..size]).map_err(|_| DidntRead)`).
-    match frame.names_no_zid() {
-        Some(refused) => Err(InboundParseError::InvalidZid(refused)),
-        None => Ok(frame),
+    if let Some(refused) = frame.names_no_zid() {
+        return Err(InboundParseError::InvalidZid(refused));
     }
+    #[cfg(feature = "codec-hello")]
+    if let ScoutingFrame::Hello { body, .. } = &frame {
+        crate::inbound::refuse_undefined_role(body.whatami())?;
+    }
+    Ok(frame)
 }
 
 /// [`parse_scouting`], and how many bytes of `bytes` the message took: the

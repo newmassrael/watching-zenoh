@@ -1410,18 +1410,18 @@ pub(super) fn start_scout(
     }))
 }
 
-/// A Hello as this crate tells it, or `None` for one that names no role or an id of no length.
+/// A Hello as this crate tells it, or `None` for one whose id zenoh's own type does not hold.
 fn hello_of(
     hello: &wz_session_core::scouting_host::ScoutedHello,
 ) -> Option<zenoh_config::wrappers::Hello> {
+    use wz_session_core::WhatAmI as EngineWhatAmI;
     use zenoh_protocol::core::{Locator, ZenohIdProto};
     use zenoh_protocol::scouting::HelloProto;
 
-    let whatami = match hello.whatami.map(|role| role.to_api()) {
-        Some(1) => WhatAmI::Router,
-        Some(2) => WhatAmI::Peer,
-        Some(4) => WhatAmI::Client,
-        _ => return None,
+    let whatami = match hello.whatami {
+        EngineWhatAmI::Router => WhatAmI::Router,
+        EngineWhatAmI::Peer => WhatAmI::Peer,
+        EngineWhatAmI::Client => WhatAmI::Client,
     };
     let zid = ZenohIdProto::try_from(hello.zid.as_slice()).ok()?;
     let locators = hello

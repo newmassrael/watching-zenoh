@@ -953,6 +953,48 @@ fn the_two_agree_on_the_scouting_namespaces_extensions() {
     );
 }
 
+/// An InitSyn and a Hello whose two role bits are `0b11`, which name no role: pico reads both, the
+/// bits as a role none of its three values is, and wz refuses both as zenoh's decoders do
+/// (`commons/zenoh-codec/src/transport/init.rs` and `commons/zenoh-codec/src/scouting/hello.rs` @
+/// `_ => return Err(DidntRead),`). CONTROL: the same two of each of the three roles are read by
+/// both. Turned red by a wz decoder that hands the bits on unjudged.
+// wz-proves: codec-init-body codec-parity partial
+// wz-proves: codec-hello codec-parity partial
+#[test]
+#[ignore = "needs libzenohpico.so (CMake build product); Layer E runs via --ignored"]
+fn a_message_of_no_role_is_read_by_pico_and_refused_by_wz() {
+    let pico = unsafe { open(&zenoh_pico_shared_library()) };
+    for role in 0b00..=0b11u8 {
+        let expected = if role == 0b11 {
+            WzVerdict::Refused
+        } else {
+            WzVerdict::Named
+        };
+        // The version, the role in the low two bits with a zid of one byte, and the zid.
+        let body = [0x09, role, 0xAA];
+        let init = alloc_wire(wz_session_core::wire_const::T_MID_INIT, &body);
+        assert!(
+            unsafe { pico_accepts(&pico, &init) },
+            "an InitSyn of role {role:#04b}"
+        );
+        assert_eq!(
+            wz_verdict(&init),
+            expected,
+            "an InitSyn of role {role:#04b}"
+        );
+        let hello = alloc_wire(wz_session_core::wire_const::S_MID_HELLO, &body);
+        assert!(
+            unsafe { pico_accepts_scouting(&pico, &hello) },
+            "a Hello of role {role:#04b}"
+        );
+        assert_eq!(
+            wz_scouting_verdict(&hello),
+            expected,
+            "a Hello of role {role:#04b}"
+        );
+    }
+}
+
 /// Hand `bytes` to pico's SCOUTING decoder — the sibling entry point to
 /// `_z_transport_message_decode`, with the same slot discipline.
 ///
