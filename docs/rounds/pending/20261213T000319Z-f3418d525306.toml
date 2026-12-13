@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Lay the library's log in its context, let a release wait for the log's writers instead of refusing them, and start the host's pages left as words of zero.
+'''
+changes = '''
+- refactor(capi-coop): Start the host's pages left as words of zero.
+- fix(capi-pico): Wait for the log's writers before its context goes.
+- refactor(capi-pico): Lay the library's log in its context.
+- test(capi-pico): Drop the slot measurement that compares nothing now.
+- test(config): Refuse a taken default beside a derivation per a limit.
+- refactor(capi-pico): Lay the library context at its region's head.
+- docs(census): Cite the sorted-vector tables in slice S3.
+- fix(host-sync): Give a record back whole when no thread started.
+- fix(host-sync): Take a record without masking the pool's bits.
+- refactor(app): Keep the schema and stream tables in sorted vectors.
+- fix(limits): Derive the host's threads from the sessions held.
+- fix(tls): Take PSA key slots from the arena, not a static store.
+'''
+verification = '''
+- log_sink and process_pool lib tests 68 and 11, log_sink integration 5, the release wait shown by a test hook; clippy four forms; size-verdict on one fingerprint nostd -32 pdef -56 api -40; pico_windows_package selftest after the merge
+'''
+carry = '''
+- L4 thread records next
+'''
