@@ -48,7 +48,7 @@ fn a_hello_is_kept_whole_and_read_back() {
     let mut views = [""; caps::SCOUT_HELLO_LOCATORS];
     let summary = hello.read(&mut views).expect("it reads");
     assert_eq!(summary.version, wz_codecs::wire_const::PROTOCOL_VERSION);
-    assert_eq!(summary.whatami, WhatAmI::from_wire(1));
+    assert_eq!(summary.whatami, WhatAmI::Peer);
     assert_eq!(summary.zid, [0x42, 0x01]);
     assert_eq!((summary.kept, summary.skipped), (3, 0));
     assert_eq!(
@@ -182,14 +182,15 @@ fn a_hello_past_the_bytes_is_refused_and_counted() {
 }
 
 /// What a window does not take stages nothing: a Hello that does not decode, one naming a zero
-/// zid, and, for a lookup, one with no locator, which a survey takes. Turned red by a record that
-/// stages a Hello the window must not advance on.
+/// zid, one whose role bits name no role, and, for a lookup, one with no locator, which a survey
+/// takes. Turned red by a record that stages a Hello the window must not advance on.
 #[test]
 fn a_hello_the_window_does_not_take_stages_nothing() {
     let mut bytes = alloc::vec![0; TEST_TABLE_BYTES];
     let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     assert!(!table.stage(&[wz_codecs::wire_const::S_MID_HELLO, 0x09], false));
     assert!(!table.stage(&hello_wire(0, &[0, 0], &["tcp/10.0.0.1:7447"]), false));
+    assert!(!table.stage(&hello_wire(0b11, &[0x32], &["tcp/10.0.0.1:7447"]), false));
     let locatorless = hello_wire(0, &[0x33], &[]);
     assert!(!table.stage(&locatorless, true));
     assert!(table.stage(&locatorless, false));
@@ -509,9 +510,9 @@ fn a_lookups_record_holds_one_hello_of_the_builds_largest() {
 }
 
 /// A lookup's record does not advance its window on a Hello it cannot use or keep: one with no
-/// locator, one naming a zero zid, and one longer than its bytes, so the window waits for one it
-/// can keep; the CONTROL, a Hello that fits, is taken. Turned red by a record that keeps any of
-/// them.
+/// locator, one naming a zero zid, one whose role bits name no role, and one longer than its bytes,
+/// so the window waits for one it can keep; the CONTROL, a Hello that fits, is taken. Turned red by
+/// a record that keeps any of them.
 #[test]
 fn a_lookups_record_waits_past_a_hello_it_cannot_keep() {
     let mut record = FirstHello::new();
@@ -524,10 +525,11 @@ fn a_lookups_record_waits_past_a_hello_it_cannot_keep() {
     let unusable = [
         hello_wire(0, &[0x33], &[]),
         hello_wire(0, &[0, 0], &["tcp/10.0.0.1:7447"]),
+        hello_wire(0b11, &[0x32], &["tcp/10.0.0.1:7447"]),
         too_long,
     ];
     let unusable: Vec<&[u8]> = unusable.iter().map(|wire| &wire[..]).collect();
-    assert_eq!(read_first(&mut record, &unusable), 2, "the long one is not");
+    assert_eq!(read_first(&mut record, &unusable), 3, "the long one is not");
     assert!(record.hello().is_none());
     let fits = hello_wire(0, &[0x35], &["tcp/10.0.0.1:7447"]);
     assert_eq!(read_first(&mut record, &[&fits]), 1);

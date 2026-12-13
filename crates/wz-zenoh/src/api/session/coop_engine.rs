@@ -1378,8 +1378,9 @@ pub(super) fn start_scout(
     let stopped = std::sync::Arc::clone(&stop);
     // In the span of the code that asked for the scout, as upstream's scout task is spawned in it.
     let caller = wz_platform::caller_span::CallerSpan::current();
-    let thread = std::thread::Builder::new()
-        .name("wz-scout".to_owned())
+    static SCOUT: wz_host_sync::ThreadRole = wz_host_sync::ThreadRole::new("zext-scout");
+    let thread = SCOUT
+        .builder()
         .spawn(move || {
             caller.in_scope(|| {
                 let sockets = wz_capi_coop::scout::AskSockets {
@@ -1410,18 +1411,18 @@ pub(super) fn start_scout(
     }))
 }
 
-/// A Hello as this crate tells it, or `None` for one that names no role or an id of no length.
+/// A Hello as this crate tells it, or `None` for one whose id zenoh's own type does not hold.
 fn hello_of(
     hello: &wz_session_core::scouting_host::ScoutedHello,
 ) -> Option<zenoh_config::wrappers::Hello> {
+    use wz_session_core::WhatAmI as EngineWhatAmI;
     use zenoh_protocol::core::{Locator, ZenohIdProto};
     use zenoh_protocol::scouting::HelloProto;
 
-    let whatami = match hello.whatami.map(|role| role.to_api()) {
-        Some(1) => WhatAmI::Router,
-        Some(2) => WhatAmI::Peer,
-        Some(4) => WhatAmI::Client,
-        _ => return None,
+    let whatami = match hello.whatami {
+        EngineWhatAmI::Router => WhatAmI::Router,
+        EngineWhatAmI::Peer => WhatAmI::Peer,
+        EngineWhatAmI::Client => WhatAmI::Client,
     };
     let zid = ZenohIdProto::try_from(hello.zid.as_slice()).ok()?;
     let locators = hello

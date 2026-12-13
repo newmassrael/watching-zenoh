@@ -1,0 +1,506 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A block whose addresses are reserved whole and whose pages are committed in two steps
+//! (`commit-rows`): at the reservation everything but the rows past each table's guaranteed count,
+//! and those a chunk at a time, as the table first adds a slot that lies past what is committed.
+//!
+//! # Who commits
+//!
+//! The memory that reserved the block hands out the function that commits a part of it
+//! ([`CommitDoor`]): `VirtualAlloc` with `MEM_COMMIT` on Windows; on a POSIX host a function that
+//! answers yes, as the system finds a private page as it is first written. The block's account
+//! ([`LateBlock`]) holds the door and the bytes not committed yet, so a report states what is reserved
+//! and what is committed apart. [`OpenCommit`] commits a block as it is laid, in one walk over its
+//! columns in address order, and leaves each column what it needs to commit the rest
+//! ([`LateRows`]). Nothing is given back before the block is, and nothing commits from a fault: a
+//! refused commit is the answer of the call that asked for the row, which changes nothing.
+//!
+//! # What is whole pages
+//!
+//! Only a page that lies wholly past a column's guaranteed rows and wholly before its end waits: a
+//! page shared with the next column is committed with it. So each page is committed once, and the
+//! bytes waiting are a count of pages.
+
+use core::ptr::NonNull;
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+/// The bytes a commit is counted in: the smallest page of every host whose memory has a door.
+pub const PAGE: usize = 4096;
+
+/// The start of the page byte `at` lies in.
+const fn page_of(at: usize) -> usize {
+    const WITHIN: usize = PAGE - 1;
+    at & !WITHIN
+}
+
+/// The least bytes a table commits at once past its guaranteed rows, where so many wait: 64 KiB, so
+/// a table that fills its rows asks the system once for each chunk and not once for each row.
+pub const CHUNK: usize = 16 * PAGE;
+
+/// Commit the bytes from the address, on a page, of a block the memory that hands this out
+/// reserved: `false`, with nothing changed, when the system has none to give. Once it answers
+/// `true` they read zero until they are written.
+///
+/// # Safety
+/// The bytes lie in a block that memory reserved and has not been given back, rounded out to whole
+/// pages.
+pub type CommitDoor = unsafe fn(NonNull<u8>, usize) -> bool;
+
+/// Commit the bytes from `from` to `to` of the block at `base`, rounded out to whole pages: `false`
+/// when the memory of `door` has none to give.
+///
+/// # Safety
+/// `base` is a block the memory of `door` reserved, on a page and not given back, of `to` bytes at
+/// least.
+pub unsafe fn commit_span(door: CommitDoor, base: NonNull<u8>, from: usize, to: usize) -> bool {
+    let start = page_of(from);
+    // SAFETY: the caller's: the bytes lie in the block, from a page.
+    to <= from || unsafe { door(base.add(start), to.wrapping_sub(start)) }
+}
+
+/// The account of one reserved block: the door its pages are committed by and the bytes of it that
+/// wait, not committed yet.
+#[derive(Debug)]
+pub struct LateBlock {
+    door: CommitDoor,
+    waiting: AtomicUsize,
+}
+
+impl LateBlock {
+    /// The account of a block committed through `door`, nothing of it waiting until its walk says
+    /// so ([`OpenCommit::column`]).
+    pub const fn new(door: CommitDoor) -> Self {
+        Self {
+            door,
+            waiting: AtomicUsize::new(0),
+        }
+    }
+
+    /// The bytes of the block reserved and not committed yet: whole pages.
+    pub fn waiting(&self) -> usize {
+        self.waiting.load(Ordering::Relaxed)
+    }
+
+    /// Commit `bytes` from `at`, which were counted waiting.
+    ///
+    /// # Safety
+    /// As the door's ([`CommitDoor`]); one call of a block's at a time, as its tables grow under
+    /// their owner's exclusive hold.
+    unsafe fn commit(&self, at: NonNull<u8>, bytes: usize) -> bool {
+        // SAFETY: the caller's contract.
+        if !unsafe { (self.door)(at, bytes) } {
+            return false;
+        }
+        // One writer at a time (the caller's contract), so the count needs no read-modify-write.
+        self.waiting
+            .store(self.waiting().saturating_sub(bytes), Ordering::Relaxed);
+        true
+    }
+}
+
+/// Where a block's account lies, named by each column that commits by it and by the report that
+/// reads it.
+#[derive(Clone, Copy, Debug)]
+#[repr(transparent)]
+pub struct LateRef(NonNull<LateBlock>);
+
+// SAFETY: the account is an atomic count and a function pointer, shared by every thread that holds
+// the block (`LateRef::new`).
+unsafe impl Send for LateRef {}
+// SAFETY: as above.
+unsafe impl Sync for LateRef {}
+
+impl LateRef {
+    /// The account at `at`.
+    ///
+    /// # Safety
+    /// A [`LateBlock`] lies at `at`, written by nothing but through this name, for as long as any copy
+    /// of the name is held.
+    pub const unsafe fn new(at: NonNull<LateBlock>) -> Self {
+        Self(at)
+    }
+
+    /// The account.
+    pub fn block(&self) -> &LateBlock {
+        // SAFETY: the account stands while the name is held (`Self::new`).
+        unsafe { self.0.as_ref() }
+    }
+}
+
+/// How far one column of rows is committed: the bytes from its first row, up to its last whole
+/// page. All zero bytes are a column committed whole, with nothing to ask at a growth.
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
+pub struct LateRows {
+    block: Option<LateRef>,
+    /// The bytes from the first row that are committed, ending on a page.
+    till: u32,
+    /// The bytes from the first row to the last whole page of the column's own: past it every byte
+    /// was committed with the column after it.
+    end: u32,
+}
+
+// SAFETY: an `Option` of a `NonNull`, whose none is null, and two `u32`s.
+unsafe impl crate::bounded::ZeroEmpty for LateRows {}
+
+impl LateRows {
+    /// A column committed whole.
+    pub const WHOLE: Self = Self {
+        block: None,
+        till: 0,
+        end: 0,
+    };
+
+    /// The bytes of the column reserved and not committed yet.
+    pub const fn waiting(&self) -> usize {
+        self.end.saturating_sub(self.till) as usize
+    }
+
+    /// The first rows of `stride` bytes that lie whole in what is committed, at most `room`, the
+    /// rows of the column.
+    pub const fn committed_rows(&self, stride: usize, room: usize) -> usize {
+        if self.waiting() == 0 {
+            return room;
+        }
+        match (self.till as usize).checked_div(stride) {
+            Some(rows) if rows < room => rows,
+            _ => room,
+        }
+    }
+
+    /// Whether the first `needed` bytes of the column whose first row is at `rows` are committed, the
+    /// next chunk committed here where they are not: `false`, with nothing changed, when the system
+    /// has none to give. Asked as a slot is added to the table, and at no other step of it.
+    ///
+    /// # Safety
+    /// `rows` is the first row of the column this was made for by [`OpenCommit::column`], whose block
+    /// stands; `needed` bytes lie in the column; and no other column of the block grows during the
+    /// call.
+    pub unsafe fn reach(&mut self, rows: NonNull<u8>, needed: usize) -> bool {
+        let Some(block) = self.block else {
+            return true;
+        };
+        let waiting = self.waiting();
+        let till = self.till as usize;
+        if needed <= till || waiting == 0 {
+            return true;
+        }
+        let bytes = needed
+            .saturating_sub(till)
+            .max(CHUNK)
+            .checked_next_multiple_of(PAGE)
+            .map_or(waiting, |bytes| bytes.min(waiting));
+        // SAFETY: the caller's contract: the bytes past `till` are the column's, inside its block,
+        // from a page to a page, and were counted waiting.
+        if !unsafe { block.block().commit(rows.add(till), bytes) } {
+            return false;
+        }
+        // At most `end`, a `u32`.
+        self.till = self.till.saturating_add(bytes as u32);
+        true
+    }
+}
+
+/// The walk that commits a block as it is laid: what lies between the columns and each column's
+/// guaranteed rows in as few calls as the pages that wait leave, and nothing of those.
+pub struct OpenCommit {
+    base: NonNull<u8>,
+    /// The first byte not walked yet, from `base`.
+    from: usize,
+    block: LateRef,
+}
+
+impl OpenCommit {
+    /// A walk from `from` bytes into the block at `base`, whose account is `block`.
+    ///
+    /// # Safety
+    /// `base` is a block reserved by the memory whose door the account holds, on a page, standing for
+    /// as long as any [`LateRows`] of the walk.
+    pub const unsafe fn new(base: NonNull<u8>, from: usize, block: LateRef) -> Self {
+        Self { base, from, block }
+    }
+
+    /// Commit from the walk's place to `to`, and go on from there.
+    fn commit_to(&mut self, to: usize) -> bool {
+        // Rounded out to the pages it shares with its neighbours, so the door is asked from a page
+        // and the count of the bytes waiting is untouched by them.
+        // SAFETY: the bytes lie in the block (`Self::new`, and the caller's offsets).
+        let whole = unsafe { commit_span(self.block.block().door, self.base, self.from, to) };
+        if whole {
+            self.from = to;
+        }
+        whole
+    }
+
+    /// Walk past the column of `room` rows of `stride` bytes each that starts `at` bytes into the
+    /// block: everything before it and its first `kept` rows are committed, and the whole pages of
+    /// the rest wait, as what is handed back says. `None` when the system refused the pages.
+    ///
+    /// # Safety
+    /// The column lies in the block, after every column walked before it, and starts at least
+    /// aligned to its rows.
+    pub unsafe fn column(
+        &mut self,
+        at: usize,
+        stride: usize,
+        room: usize,
+        kept: usize,
+    ) -> Option<LateRows> {
+        let end = at.saturating_add(stride.saturating_mul(room));
+        let guaranteed = at.saturating_add(stride.saturating_mul(kept.min(room)));
+        let last = page_of(end);
+        // A column of guaranteed rows to its last page, or whose offsets no row counts, waits for
+        // nothing, and is committed with what follows it.
+        let late = guaranteed
+            .checked_next_multiple_of(PAGE)
+            .filter(|first| *first < last)
+            .and_then(|first| {
+                Some((
+                    first,
+                    u32::try_from(first.checked_sub(at)?).ok()?,
+                    u32::try_from(last.checked_sub(at)?).ok()?,
+                ))
+            });
+        let Some((first, till, end)) = late else {
+            return Some(LateRows::WHOLE);
+        };
+        if !self.commit_to(first) {
+            return None;
+        }
+        self.from = last;
+        let account = self.block.block();
+        let waiting = account.waiting().saturating_add(last.wrapping_sub(first));
+        account.waiting.store(waiting, Ordering::Relaxed);
+        Some(LateRows {
+            block: Some(self.block),
+            till,
+            end,
+        })
+    }
+
+    /// Commit the rest of the block, up to `bytes`: `false` when the system refused the pages.
+    pub fn finish(mut self, bytes: usize) -> bool {
+        self.commit_to(bytes)
+    }
+}
+
+/// A memory of a test's that commits as a door does, and says in what order: each commit it was
+/// asked, as the first page and the pages from the block's start, and the one it refuses.
+#[cfg(test)]
+pub(crate) mod recorded {
+    use super::*;
+    use std::cell::RefCell;
+    use std::vec::Vec;
+
+    /// What the door was asked on this thread, and the call it refuses, counted from zero.
+    #[derive(Default)]
+    pub(crate) struct Asked {
+        pub(crate) base: usize,
+        pub(crate) commits: Vec<(usize, usize)>,
+        pub(crate) refuse: Option<usize>,
+        calls: usize,
+    }
+
+    std::thread_local! {
+        pub(crate) static ASKED: RefCell<Asked> = RefCell::default();
+    }
+
+    /// Start over for a block at `base`.
+    pub(crate) fn start(base: NonNull<u8>) {
+        ASKED.with_borrow_mut(|asked| {
+            *asked = Asked {
+                base: base.as_ptr() as usize,
+                ..Asked::default()
+            }
+        });
+    }
+
+    /// Refuse the call after `more` more, or none.
+    pub(crate) fn refuse_after(more: Option<usize>) {
+        ASKED.with_borrow_mut(|asked| asked.refuse = more.map(|more| asked.calls + more));
+    }
+
+    /// What was committed since the last reading, in order: each call's first byte and its bytes.
+    pub(crate) fn taken() -> Vec<(usize, usize)> {
+        ASKED.with_borrow_mut(|asked| core::mem::take(&mut asked.commits))
+    }
+
+    /// The door.
+    pub(crate) unsafe fn door(at: NonNull<u8>, bytes: usize) -> bool {
+        ASKED.with_borrow_mut(|asked| {
+            let call = asked.calls;
+            asked.calls += 1;
+            if asked.refuse == Some(call) {
+                return false;
+            }
+            asked
+                .commits
+                .push((at.as_ptr() as usize - asked.base, bytes));
+            true
+        })
+    }
+
+    /// A zeroed block of whole pages on a page, given back when dropped.
+    pub(crate) struct Block(pub(crate) NonNull<u8>, std::alloc::Layout);
+
+    impl Block {
+        pub(crate) fn of(pages: usize) -> Self {
+            let layout = std::alloc::Layout::from_size_align(pages * PAGE, PAGE).expect("a layout");
+            // SAFETY: a layout of some bytes.
+            let base = unsafe { std::alloc::alloc_zeroed(layout) };
+            let base = NonNull::new(base).expect("the test allocator answers");
+            start(base);
+            Self(base, layout)
+        }
+    }
+
+    impl Drop for Block {
+        fn drop(&mut self) {
+            // SAFETY: allocated with this layout, given back once.
+            unsafe { std::alloc::dealloc(self.0.as_ptr(), self.1) }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::recorded::{door, refuse_after, taken, Block};
+    use super::*;
+
+    /// The walk of a block of 100 pages whose one late column starts at page 2 and a half and ends
+    /// at page 80 and a half, its first `kept` rows of 1,000 bytes guaranteed.
+    fn walked(block: &Block, account: &LateBlock, kept: usize) -> Option<LateRows> {
+        let at = 2 * PAGE + PAGE / 2;
+        // SAFETY: the account and the block outlive what the walk hands back.
+        unsafe {
+            let account = LateRef::new(NonNull::from(account));
+            let mut walk = OpenCommit::new(block.0, 100, account);
+            let rows = walk.column(at, 1000, 78 * PAGE / 1000, kept)?;
+            walk.finish(100 * PAGE).then_some(rows)
+        }
+    }
+
+    /// Everything before the guaranteed rows' last page and after the column's last whole page is
+    /// committed, in two calls and in order, and what is left between is what waits. Turned red by a
+    /// walk that commits the rest, that leaves a page shared with the next column out, or that
+    /// counts the waiting bytes otherwise.
+    #[test]
+    fn the_walk_commits_all_but_the_whole_pages_past_the_guaranteed_rows() {
+        let block = Block::of(100);
+        let account = LateBlock::new(door);
+        let rows = walked(&block, &account, 10).expect("the door answers");
+        // 2.5 pages and 10,000 bytes end in page 4, so page 5 is the first to wait; the column of
+        // 319 rows ends in page 80.
+        assert_eq!(taken(), [(0, 5 * PAGE), (80 * PAGE, 20 * PAGE)]);
+        assert_eq!(account.waiting(), 75 * PAGE);
+        assert_eq!(rows.waiting(), 75 * PAGE);
+        assert_eq!(
+            rows.committed_rows(1000, 319),
+            (5 * PAGE - 5 * PAGE / 2) / 1000
+        );
+    }
+
+    /// A column guaranteed whole waits for nothing: the block is committed by one call, and a growth
+    /// of it asks nothing. Turned red by a walk that splits where nothing waits.
+    #[test]
+    fn a_column_guaranteed_whole_is_committed_with_its_block() {
+        let block = Block::of(100);
+        let account = LateBlock::new(door);
+        let mut rows = walked(&block, &account, usize::MAX).expect("the door answers");
+        assert_eq!(taken(), [(0, 100 * PAGE)]);
+        assert_eq!((account.waiting(), rows.waiting()), (0, 0));
+        assert_eq!(rows.committed_rows(1000, 319), 319);
+        // SAFETY: the rows lie in the block, which stands.
+        assert!(unsafe { rows.reach(block.0, 319_000) });
+        assert_eq!(taken(), []);
+    }
+
+    /// A row past what is committed commits one chunk, once, and every row in it asks nothing; the
+    /// last chunk ends at the column's last whole page. Turned red by a growth that commits a page
+    /// for each row, that commits twice, or that passes the column's end.
+    #[test]
+    fn a_column_grows_a_chunk_at_a_time_up_to_its_last_page() {
+        let block = Block::of(100);
+        let account = LateBlock::new(door);
+        let mut rows = walked(&block, &account, 10).expect("the door answers");
+        taken();
+        let at = 2 * PAGE + PAGE / 2;
+        // SAFETY: a byte of the block.
+        let first = unsafe { block.0.add(at) };
+        for row in 0..319 {
+            // SAFETY: the column's first row, in the block, which stands; nothing else grows.
+            assert!(unsafe { rows.reach(first, (row + 1) * 1000) });
+        }
+        let mut chunks = std::vec![];
+        let mut from = 5 * PAGE;
+        while from < 80 * PAGE {
+            let bytes = CHUNK.min(80 * PAGE - from);
+            chunks.push((from, bytes));
+            from += bytes;
+        }
+        assert_eq!(taken(), chunks);
+        assert_eq!((account.waiting(), rows.waiting()), (0, 0));
+    }
+
+    /// A row wider than a chunk commits every page it lies in at once. Turned red by a growth that
+    /// commits one chunk whatever is asked.
+    #[test]
+    fn a_row_wider_than_a_chunk_is_committed_whole() {
+        let block = Block::of(100);
+        let account = LateBlock::new(door);
+        let wide = 2 * CHUNK + 1;
+        // SAFETY: the account and the block outlive the walk and its rows.
+        let mut rows = unsafe {
+            let account = LateRef::new(NonNull::from(&account));
+            let mut walk = OpenCommit::new(block.0, 0, account);
+            walk.column(PAGE, wide, 3, 0).expect("the door answers")
+        };
+        assert_eq!(taken(), [(0, PAGE)], "the page before the column alone");
+        assert_eq!(rows.committed_rows(wide, 3), 0);
+        // SAFETY: the column's first row, in the block, which stands; nothing else grows.
+        assert!(unsafe { rows.reach(block.0.add(PAGE), wide) });
+        assert_eq!(taken(), [(PAGE, 2 * CHUNK + PAGE)]);
+        assert_eq!(rows.committed_rows(wide, 3), 1);
+    }
+
+    /// A commit the system refuses changes nothing: the row is refused, what waits is as it was, and
+    /// the same row asked again is committed. The walk's own refusal hands no column back. Turned
+    /// red by a growth that counts the chunk before the door answers.
+    #[test]
+    fn a_refused_commit_changes_nothing() {
+        let block = Block::of(100);
+        let account = LateBlock::new(door);
+        let mut rows = walked(&block, &account, 10).expect("the door answers");
+        let waiting = account.waiting();
+        taken();
+        refuse_after(Some(0));
+        // SAFETY: the column's first row, in the block, which stands; nothing else grows.
+        let first = unsafe { block.0.add(2 * PAGE + PAGE / 2) };
+        // SAFETY: as above.
+        assert!(!unsafe { rows.reach(first, 20_000) });
+        assert_eq!(taken(), []);
+        assert_eq!((account.waiting(), rows.waiting()), (waiting, waiting));
+        // SAFETY: as above.
+        assert!(unsafe { rows.reach(first, 20_000) }, "asked again");
+        assert_eq!(taken(), [(5 * PAGE, CHUNK)]);
+        assert_eq!(account.waiting(), waiting - CHUNK);
+        for refused in 0..2 {
+            super::recorded::start(block.0);
+            refuse_after(Some(refused));
+            assert!(walked(&block, &LateBlock::new(door), 10).is_none());
+            assert_eq!(taken().len(), refused, "the walk stops at the refusal");
+        }
+    }
+
+    /// The zero bytes of a column's place are a column committed whole, which asks no door. Turned
+    /// red by a none that is not zero.
+    #[test]
+    fn zero_bytes_are_a_column_committed_whole() {
+        // SAFETY: `LateRows` is `ZeroEmpty`.
+        let mut rows: LateRows = unsafe { core::mem::zeroed() };
+        assert_eq!(rows.waiting(), 0);
+        // SAFETY: no block is named, so nothing is reached.
+        assert!(unsafe { rows.reach(NonNull::dangling(), usize::MAX) });
+    }
+}

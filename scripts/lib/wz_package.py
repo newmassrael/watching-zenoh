@@ -92,8 +92,10 @@ defconfig, or the profile), in the library of each ABI it reaches and no other, 
 `CONFIG_<symbol>=y` merged last would; an executable is built as before. The features of each
 library record it, as they record every build. It is how a package carries a door its defconfig
 leaves off for a judge that holds runs to that door (Layer C1st), while the package a deployer
-receives and the size ledgers stay the defconfig's. A capability the declaration does not have, or
-one that reaches none of the libraries named, is refused.
+receives and the size ledgers stay the defconfig's. A capability the declaration does not have, one
+that reaches none of the libraries named, or one the build already has on is refused: the library
+would be the one built without the word, and its size would be read as the capability's.
+`--print-cargo-argv` prints the features each build of a comparison resolves to before any is made.
 
 ## Under an artifact root
 
@@ -652,6 +654,11 @@ def artifact_build(decl: dict, row: dict, profile_id: str | None,
     # that selects a shared capability would otherwise change the other library's build too.
     mine = [cid for cid in capabilities or [] if row["abi"] in decl["caps"][cid]["abis"]]
     try:
+        already = sorted(set(mine) & wz_config.resolved_caps(decl, wz_config.configuration_of(row["abi"], presets)))
+        if already:
+            raise Refusal(f"capability `{already[0]}` is already on in the build of {row['id']}"
+                          + (f" under the profile {profile_id}" if profile_id is not None else "")
+                          + ": turning it on changes nothing, so the library would not say what it adds")
         args, env = wz_config.build_of(decl, row["abi"], presets, mine)
     except wz_config.PresetError as err:
         raise Refusal(f"the build of {row['id']} does not resolve: {err}") from err
@@ -3029,6 +3036,10 @@ def _selftest_cases() -> int:
                "device-requires" in built_features(pico_doors) - built_features(pico_plain)
                and built_features(c_doors) - built_features(c_plain) == {"config-verdict"}
                and built_features(pico_plain) <= built_features(pico_doors))
+        refuses("a capability the ABI's own build has on", "is already on in the build",
+                lambda: artifact_build(decl, pico, None, ["device-requires", "query"]))
+        refuses("a capability the profile turned on", "under the profile host-peer-raweth",
+                lambda: artifact_build(decl, pico, "host-peer-raweth", ["raweth-transport"]))
         expect("an executable is built as its package states whatever is turned on",
                artifact_build(decl, demo, None, doors) is None)
     else:

@@ -762,6 +762,23 @@ pub(crate) fn map_pages(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
     core::ptr::NonNull::new(at.cast::<u8>())
 }
 
+/// The addresses of a block whose pages are committed part by part ([`commit_pages`]): mapped as
+/// [`map_pages`] maps one, as a private mapping's page is taken where it is first written and what
+/// the system charges for one is settled at the mapping.
+#[cfg(feature = "commit-rows")]
+pub(crate) fn map_addresses(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
+    map_pages(bytes)
+}
+
+/// Commit pages of a block [`map_addresses`] mapped: they were taken by the mapping.
+///
+/// # Safety
+/// None this host needs; the other host's is `crate::pages::commit`'s.
+#[cfg(feature = "commit-rows")]
+pub(crate) unsafe fn commit_pages(_at: core::ptr::NonNull<u8>, _bytes: usize) -> bool {
+    true
+}
+
 /// Unmap what [`map_pages`] mapped; its pages go back to the system at once.
 ///
 /// # Safety

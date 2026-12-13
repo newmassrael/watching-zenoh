@@ -357,11 +357,18 @@ pub trait FanCanceller: Send + Sync {
 /// The port only hands it back to that crate ([`Canceller::Engine`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EngineAt {
-    /// The row of the table.
-    pub row: usize,
+    /// The row of the table, null for none: a pointer and not an address, so that the crate that
+    /// reads the row through it still may.
+    pub row: *const (),
     /// The generation of the row the engine was put in at.
     pub generation: u32,
 }
+
+// SAFETY: the name is copied and compared, and nothing here reads through `row`; the crate that
+// does answers for the row it named and for what it reads there.
+unsafe impl Send for EngineAt {}
+// SAFETY: as for `Send`.
+unsafe impl Sync for EngineAt {}
 
 /// What a link tells the engine that ends its get's legs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1200,8 +1207,9 @@ mod tests {
     /// engine end told of the wrong engine, or the two ends swapped.
     #[test]
     fn an_engine_named_in_its_crates_table_is_told_the_links_end_through_its_crate() {
+        let row = 3_u32;
         let at = EngineAt {
-            row: 3,
+            row: core::ptr::from_ref(&row).cast(),
             generation: 8,
         };
         let key = FanKey::of_row(0x0003_0007);

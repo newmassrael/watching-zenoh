@@ -86,6 +86,14 @@ pico_build_header_arm() {
     wz_library_leaves_nothing "$3/$(rust_host_triple)/capi-nostd/libwz_capi_pico.so"
 }
 
+# wz_library_leaves_nothing <library>: a C library a program links leaves it no symbol to define
+# (`shipped_names.py --imports`): every strong symbol it leaves undefined is one a library it needs
+# defines. A link-time hook of a crate of its graph that no crate implements (`critical-section`'s)
+# would refuse every program that links it, so a build that leaves one is refused where it is made.
+wz_library_leaves_nothing() {
+    python3 scripts/lib/shipped_names.py --imports "$1"
+}
+
 # The directory under the artifact root a form of the pico C library is built into, by the word a
 # lane states it with (`WZ_PICO_LIBRARY_FORM`, `PicoLibraryForm` in wz-integration-tests, which
 # reads the same directories): `reference`, the build of the reference header

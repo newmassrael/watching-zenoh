@@ -687,7 +687,7 @@ def ordered_link_args(target: str, run_text_list: pathlib.Path, link_map: pathli
         listing = link_map.read_text(encoding="utf-8", errors="replace")
     except OSError as err:
         raise Refusal(f"the first link wrote no map at {link_map}: {err.strerror}") from err
-    names = run_text.order_names(lines, run_text.link_names(listing, underscored=target.startswith("i686-")))
+    names = run_text.order_names(lines, run_text.link_sections(listing, underscored=target.startswith("i686-")))
     if not names:
         raise Refusal(f"{link_map} names no function {run_text_list} lists")
     order = kept_by_content("".join(f"{name}\n" for name in names), out_dir, ".order")

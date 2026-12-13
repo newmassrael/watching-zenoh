@@ -77,8 +77,6 @@ const UNRESOLVED_DECLARED: &[((&str, &str), &str)] = &[
     (("scripts/lib/preflight_shapes.py", "y"), "the same fixture, the second feature of that set"),
     (("scripts/lib/preflight_shapes.py", "q"), "the same fixture, a build of `wz-a` with a test file stating another feature"),
     (("scripts/lib/preflight_shapes.py", "both"), "the same fixture's build that its lane refuses to see succeed, of an invented package named wz-refused, which the selftest asserts is no shape"),
-    (("scripts/lib/leg_forms.py", "group"), "a FIXTURE in that module's `--selftest`, the command it expects for a change of the invented package `engine`, whose manifest is the fixture tree's `w/Cargo.toml`"),
-    (("scripts/lib/leg_forms.py", "team"), "the same fixture, the second invented feature of `engine`"),
     (("scripts/run-ci.sh", "scouting-static"), concat!("a layer BANNER (`scripts/run-ci.sh` @ `Layer C1k — car", "go test ... --features scouting-static`), which names the lane rather than issuing it")),
     (("scripts/run-ci.sh", "transport-multilink"), "prose quoting the demo-cfg-site clippy step, again without a `-p`"),
 ];

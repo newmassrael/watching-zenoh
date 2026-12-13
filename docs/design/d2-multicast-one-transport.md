@@ -1,6 +1,6 @@
 # Multicast as the session's one transport (design D2)
 
-Status: design, written 2026-12-02 on `origin/main` `0e84586930` and re-read 2026-12-03 on
+Status: built but for what section 8.3 names. Design written 2026-12-02 on `origin/main` `0e84586930` and re-read 2026-12-03 on
 `origin/main` `ab0226c5d6` (merged into the lane). The readings of section 1 are main `7e1cd6bf3e`'s
 (the size justification reading of 2026-12-03, its `nm -S` and the size ledger's explain of the
 twin); between `7e1cd6bf3e` and `ab0226c5d6` the group's files changed by one line of a comment

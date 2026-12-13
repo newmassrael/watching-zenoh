@@ -8099,6 +8099,590 @@
       "carry_forward_bullets": [
         "whether slots share it is read from the round chain's time after this landing"
       ]
+    },
+    "Round 5696": {
+      "decision_summary": "Ship the metrics encoder only where its capability is on, and keep one body for a reply, a message's role and a declared quality of service.",
+      "changes_bullets": [
+        "test(admin): Run the metrics leg with and without the stats encoder.",
+        "fix(admin): Pick the metrics body by the build's encoder, not a None.",
+        "refactor(capi-pico): Print a lent link report by its name alone.",
+        "refactor(session-core): Read ext_qos by one body for every message.",
+        "refactor(app-frame): Keep one body of the reply queue and role read.",
+        "fix(admin): Link the metrics registry encoder only where a host fills it."
+      ],
+      "verification_bullets": [
+        "named tests 10+11+6+77+33+3; clippy in six crates; size-verdict 0/0/0, RAM 0; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the bytes the shipped library loses are read from the attribution runs"
+      ]
+    },
+    "Round 5697": {
+      "decision_summary": "Name the engine's row by its pointer rather than by its address as a number, so only the one public C word exposes its provenance.",
+      "changes_bullets": [
+        "fix(capi-coop): Name an engine's row by a pointer, not its address."
+      ],
+      "verification_bullets": [
+        "21 named tests in three crates; clippy; size-verdict nostd 0, RAM 0; 15 static gates pass and prose_feature_gate is red on three rows of the base that main has since repaired"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "pdef and api sizes and the Miri lane are read after this landing"
+      ]
+    },
+    "Round 5698": {
+      "decision_summary": "Keep a group's put beside the links under the one send lock, behind a switch that is off by default.",
+      "changes_bullets": [
+        "feat(capi-coop): Keep a group's put beside links under one send lock."
+      ],
+      "verification_bullets": [
+        "five named test sets; clippy in 13 forms; size-verdict 0/0/0, RAM 0; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "whether a shipped profile turns the switch on is judged by the package measurement under way"
+      ]
+    },
+    "Round 5699": {
+      "decision_summary": "Name each Windows section by its own symbol in the link order, and refuse a capability the build already has.",
+      "changes_bullets": [
+        "fix(size): Refuse a capability the build already has on.",
+        "fix(size): Order a Windows link by the name each section has."
+      ],
+      "verification_bullets": [
+        "run_text selftest 39, capi_library_build 59, wz_package selftest; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "LNK4037 at 0 is read from the next Windows run"
+      ]
+    },
+    "Round 5700": {
+      "decision_summary": "Encrypt with the processor's AES instructions where the platform has them, and stop a build whose library lost them.",
+      "changes_bullets": [
+        "fix(tls): Compute AES by the processor where the host can."
+      ],
+      "verification_bullets": [
+        "aes_paths 4, keeps_aes_round_tables 1, archive 3; clippy in two crates; size-verdict 0/0/0, RAM 0; both red gates are repaired on main"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the Windows, aarch64 and macOS builds and the record cost are read after this landing"
+      ]
+    },
+    "Round 5701": {
+      "decision_summary": "Skip the walk of the faces that owe a declaration where none owes one.",
+      "changes_bullets": [
+        "feat(capi-coop): Skip the walk of the owed faces where none is owed."
+      ],
+      "verification_bullets": [
+        "73 and 74 named tests in two lock forms; three clippy forms; cargo check of zenoh; size-verdict api -64, pdef -64 before the last rebase; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the instruction count saved is read after this landing"
+      ]
+    },
+    "Round 5702": {
+      "decision_summary": "Have the non-default test gate print every leg's record, and hold the records to the table in the check every push plays.",
+      "changes_bullets": [
+        "test(legs): Hold the gate's record of every leg to the table."
+      ],
+      "verification_bullets": [
+        "the selftest and the check over 942 legs on the merge; shellcheck; 15 static gates, the red one being two stale declarations on main"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the lane itself is played after this landing"
+      ]
+    },
+    "Round 5703": {
+      "decision_summary": "Draw the keys of a namespace's and a router's tables from the engine's own entropy source.",
+      "changes_bullets": [
+        "test(capi-coop): Refuse a dry source where the open draws table keys.",
+        "fix(capi-coop): Make no router for a session closed before it.",
+        "test(router-core): Split the namespace test by what the build reads.",
+        "test(capi-coop): Bind the draws a key-order test skips.",
+        "test(capi-coop): Pin where the open draws its namespace and router keys.",
+        "feat(router-core): Take the router's table keys from the engine.",
+        "feat(session-core): Key a namespace's ingress tables from the source."
+      ],
+      "verification_bullets": [
+        "named tests in four crates; clippy in 13 forms; size-verdict 0/0/0, RAM 0; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the shipped library's size on the merged main"
+      ]
+    },
+    "Round 5704": {
+      "decision_summary": "Give each formal unit the memory its run needs, from what was measured, with 8 GB while nothing was.",
+      "changes_bullets": [
+        "fix(formal): Say a unit's GB in its entry, beside its name.",
+        "feat(formal): Give each unit of Layer FM a memory of its own."
+      ],
+      "verification_bullets": [
+        "unit_memory selftest 23; wz-plan formal_units 5 and digest 1; clippy of wz-plan; formal_units 120, runci_plan 107, lane_digest 504"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the per-unit values are measured after this landing"
+      ]
+    },
+    "Round 5705": {
+      "decision_summary": "Drop two declared names of the prose gate whose text is no longer in the file.",
+      "changes_bullets": [
+        "fix(wz-verify): Drop two declared features leg_forms no longer spells."
+      ],
+      "verification_bullets": [
+        "prose_feature_gate --check over 2489 names; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5706": {
+      "decision_summary": "Measure the shipped library itself at every size verdict, by its Linux build.",
+      "changes_bullets": [
+        "fix(size): Hold the packager by its text in the DLL's selftest.",
+        "fix(size): Read a symbol's name without its crates' hashes.",
+        "feat(size): Judge the release's DLL at every landing."
+      ],
+      "verification_bullets": [
+        "three selftests; its delta read +8,708 where the Windows library read +9,212, and +144,404 where Windows read +147,088"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "absolute sizes differ by 216 to 219 KB between the two systems, so the row judges a change and not a size"
+      ]
+    },
+    "Round 5707": {
+      "decision_summary": "Send the kept group puts of two tests as puts that wait, so their result does not hang on the time.",
+      "changes_bullets": [
+        "test(capi-coop): Send the kept group puts as puts that wait."
+      ],
+      "verification_bullets": [
+        "21,520 of 200,000 droppable puts dropped with a JOIN each millisecond and none of the blocking ones; both tests passed 30 times over at that interval; clippy in four forms; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5708": {
+      "decision_summary": "Answer a configuration or certificate file with an error where the heap has no room for it, through one door that opens files.",
+      "changes_bullets": [
+        "fix(platform): Answer a full heap when a file is read, not abort.",
+        "test(capi-c): Refuse a config file of a long path on a full heap."
+      ],
+      "verification_bullets": [
+        "the abort seen before the fix on Linux; 1, 3, 1 and 12 named tests; clippy of four crates, one for Windows too; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "sizes were not read, and the two tests are run on Windows after this landing"
+      ]
+    },
+    "Round 5709": {
+      "decision_summary": "Keep the whole output of an upstream program that did not pass, and upload it from the Windows action.",
+      "changes_bullets": [
+        "fix(ci): Keep a failed pico program's whole output, not its tail."
+      ],
+      "verification_bullets": [
+        "selftest 390/390; two mutations go red; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the Windows action and Zpu are first run by CI"
+      ]
+    },
+    "Round 5710": {
+      "decision_summary": "Let a library with the history of a rejoined link get from one peer, which that history is asked for through.",
+      "changes_bullets": [
+        "fix(capi-pico): Ask a new link's history where gates are built."
+      ],
+      "verification_bullets": [
+        "the history test red before and green after in the form that does not name get-to-peer; clippy of that form; size 0/0/0, RAM 0; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the Windows image with that gate alone grows by the addressed get and its row has no number yet"
+      ]
+    },
+    "Round 5711": {
+      "decision_summary": "Read every library's session memory through one door, and drop the per-table report it replaces.",
+      "changes_bullets": [
+        "fix(capi-coop): Read an image's count through its hold.",
+        "docs(census): Name the row of what a session's open took.",
+        "fix(capi-pico): Report a session's memory off its open's layout."
+      ],
+      "verification_bullets": [
+        "2, 19, 7 and 5 named tests in four forms; clippy of three crates in four forms; size 0/0/0, RAM 0 on ce6d2cf000; 15 static gates, and the sixteenth was red on main and is paid there"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5712": {
+      "decision_summary": "Size the group sockets' receive buffers from the build's own limits, and send and read a group's datagrams in bursts behind switches that are off.",
+      "changes_bullets": [
+        "build(session-core): Regenerate three machines from the feature list.",
+        "docs(group): Wrap the burst and coalesce comments to the column.",
+        "fix(runtime-posix): Log a burst read's failure by call and code.",
+        "fix(engine): Wait out the session's own hold of a face's place.",
+        "fix(group): Wait out the session's own hold of a group's place.",
+        "test(group): Judge the run of puts by the wait, not the host's load.",
+        "feat(group): Read a group in bursts only under group-rx-burst.",
+        "refactor(net): Make a receive's one room a fold of the burst body.",
+        "feat(policy): Carry group-tx-coalesce as a capability, off by default.",
+        "refactor(net): Read a socket's receives and bursts by one body.",
+        "fix(group): Wait for a frame's drive, never drop a put behind it.",
+        "feat(group): Send a put's open frame at the waiting read's step."
+      ],
+      "verification_bullets": [
+        "279 and 219 tests in two forms and the conformance digest on the merge; posix, mcu and policy tests before it; clippy of nine crates; size-verdict 0/0/0, RAM 0; 14 static gates; regen-codegen"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "clippy and size were not read again on the merged tip"
+      ]
+    },
+    "Round 5713": {
+      "decision_summary": "Ask for a kept generation under the toolchain a fleet run binds, so a result another machine made is found before a landing.",
+      "changes_bullets": [
+        "fix(land): Look a generator's result up as the runs keep it."
+      ],
+      "verification_bullets": [
+        "selftest, with a red where the bound line is taken out; the real item that was refused answers 0 in 0.8 s; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5714": {
+      "decision_summary": "Send a session's messages through the lent path alone, and drop the copies that own what they send.",
+      "changes_bullets": [
+        "fix(capi-coop): Link no owned send for a promise that holds no message."
+      ],
+      "verification_bullets": [
+        "the named tests and clippy of the branch; the shipped Linux library -16,440 bytes of text; no owned send name is left in it"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the largest share left of the publication targets is the pass over the nodes, 6,104 bytes"
+      ]
+    },
+    "Round 5715": {
+      "decision_summary": "Say one warning when a liveliness query ends by the time its document gives it.",
+      "changes_bullets": [
+        "feat(capi-coop): Warn where a snapshot ends by the document's wait."
+      ],
+      "verification_bullets": [
+        "13 named tests, red where the warning is off; clippy in three forms; size 0/0/0, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the bytes of a build with its log on were not read"
+      ]
+    },
+    "Round 5716": {
+      "decision_summary": "Name every library thread by its role, and refuse a name given past one.",
+      "changes_bullets": [
+        "docs(abi): Record the names of the engine's other threads.",
+        "feat(abi-register): Refuse a library thread named past its role.",
+        "fix(capi-c): Name a made certificate by the extension.",
+        "refactor(runtime): Name every library thread by its role.",
+        "refactor(host-sync): Name a std thread by its role in every build."
+      ],
+      "verification_bullets": [
+        "tests in four crates, abi_register selftest 282; clippy in nine crates before the merge; check of wz-capi-c and abi_register on it; size nostd and pdef 0, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the api size is read after this landing"
+      ]
+    },
+    "Round 5717": {
+      "decision_summary": "Let the size register take a landed change by its commit, and refuse one that is not on main.",
+      "changes_bullets": [
+        "build(size): File GK5a, GK5b and GK5c by the commits that landed them.",
+        "feat(size): File a step whose change landed before its record."
+      ],
+      "verification_bullets": [
+        "size_register_gate selftest and check, three mutations red; 5 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a late row may give its reason in place of a number"
+      ]
+    },
+    "Round 5718": {
+      "decision_summary": "Run a retried put over a group in each form that sends one.",
+      "changes_bullets": [
+        "test(capi-coop): Run a retried put over a group in each send form."
+      ],
+      "verification_bullets": [
+        "two new tests that take the retry path, red with a write each pass or with none; 50 runs at a JOIN each millisecond; clippy in five forms; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the time of the two new legs is not measured"
+      ]
+    },
+    "Round 5719": {
+      "decision_summary": "Define again the check that each C library build ends with, which its six callers could not find.",
+      "changes_bullets": [
+        "fix(ci): Define the check each C library build ends with."
+      ],
+      "verification_bullets": [
+        "the script sources and names the function; Layer Epico runs on this commit"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5720": {
+      "decision_summary": "Take this repository's own paths and module names out of the dissector and replay headers, and hold both headers to that rule.",
+      "changes_bullets": [
+        "feat(abi-register): Read the headers no register numbers.",
+        "docs(dissect): Say the dissection and replay headers in public names."
+      ],
+      "verification_bullets": [
+        "11 and 6 findings before the change and none after; 15, 1 and 7 named tests; abi_register selftest 293; clippy of wz-verify; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5721": {
+      "decision_summary": "Build the base of a size verdict with its lints as warnings where the head's compiler builds it, so a newer compiler does not refuse it.",
+      "changes_bullets": [
+        "fix(size): Build the head first when the toolchain moved.",
+        "docs(size): Say what serialize-quota is of the DLL rows' growth.",
+        "fix(size): Build a moved toolchain's base with its lints as warnings."
+      ],
+      "verification_bullets": [
+        "four images of one commit built both ways are the same line by line, the shipped one among them; size_verdict selftest; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5722": {
+      "decision_summary": "Hold every function a shipped header's comment names to one that exists, and mend the two that did not.",
+      "changes_bullets": [
+        "feat(abi-register): Hold the names headers tell to what exists.",
+        "docs(capi-c): Name the group join a program can call."
+      ],
+      "verification_bullets": [
+        "abi_register check and selftest 320, 27 cases of them new; 2 findings before and none after; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "uppercase constants in comments are not read"
+      ]
+    },
+    "Round 5723": {
+      "decision_summary": "Mark in the group's own record a member that was let go for a gap, and tell it once as returning; write the MCU records that shrank.",
+      "changes_bullets": [
+        "build(mcu): Record the MCU figures main and the group change read.",
+        "build(capi-pico): Leave the run-text list to its generator.",
+        "refactor(group): Tell a member's return after a gap by the row it left.",
+        "fix(capi-coop): Ask again for every member let go past the rows kept."
+      ],
+      "verification_bullets": [
+        "32 and 32 named tests on the merge, 84 in the core before it, four mutations each red in its own test; clippy in three forms on the merge; size 0/-1,726/-1,742 before it; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the thumbv7em image is 12 bytes over its base and the thumbv7m image 4 under"
+      ]
+    },
+    "Round 5724": {
+      "decision_summary": "Size the programs a tool starts by the cores and memory it was given, not by the tool's own budget, and build the upstream programs side by side.",
+      "changes_bullets": [
+        "feat(scripts): Build pico's programs side by side.",
+        "fix(scripts): Count a tool's builds by what its run was given."
+      ],
+      "verification_bullets": [
+        "runner selftest 393, jobs selftest; two new cases red before the change; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the time saved is not measured, nor is the Windows path run"
+      ]
+    },
+    "Round 5725": {
+      "decision_summary": "Commit the rows a session does not guarantee only when they are used, in the host-peer-all profiles, and report committed bytes apart from reserved.",
+      "changes_bullets": [
+        "docs(capi-core): Name the guaranteed pool slots as the headers do.",
+        "feat(capi-pico): Commit the process pools' slots as they are taken.",
+        "feat(capi-coop): Commit a session's rows as they are first used.",
+        "feat(config): Declare commit-rows and the counts it guarantees.",
+        "feat(host-sync): Reserve a block's addresses and commit its pages.",
+        "feat(session-core): Commit a pool's chunks as they are taken.",
+        "feat(session-core): Commit a table's rows past a count on use."
+      ],
+      "verification_bullets": [
+        "named tests 41, 8, 4, 3, 14 and 7; clippy in 11 forms; off builds 0/0/0 in flash and RAM; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the Windows door is not compiled by the author; the gain of the switched-on build is not measured"
+      ]
+    },
+    "Round 5726": {
+      "decision_summary": "Say an endpoint's replies through one body each and compile the instruments' clock readings once: the release library is 4,948 bytes smaller.",
+      "changes_bullets": [
+        "refactor(node-time): Compile the instruments' clock readings once.",
+        "refactor(app-frame): Say an endpoint's replies through one body each."
+      ],
+      "verification_bullets": [
+        "named tests 77, 14, 7, 14, 5 and 1; clippy in seven forms; 16 static gates; size 0/0/0; the Linux release library .text -4,928, .text.run -16, .rodata -4"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5727": {
+      "decision_summary": "Hand a publisher's Pushes as runs under a capability of its own, in the builds whose send takes one lock too.",
+      "changes_bullets": [
+        "feat(capi-coop): Hand a publisher's Pushes as runs under push-runs."
+      ],
+      "verification_bullets": [
+        "named tests 7, 51, 51 and 44, one red before the change; clippy in eight forms; size 0/0/0 with the capability off; 15 of 16 static gates, the last red on main already"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the shipped profile does not turn it on yet"
+      ]
+    },
+    "Round 5728": {
+      "decision_summary": "File forty-five size steps that were on main without a record, refuse a branch row whose change is already in history, and state how a size step is chosen.",
+      "changes_bullets": [
+        "fix(size): Say why a step filed late is unmeasured as it was read.",
+        "docs(design): State what is built at the head of eleven size designs.",
+        "fix(size): Refuse a step whose landed change nothing files."
+      ],
+      "verification_bullets": [
+        "size_register_gate check and selftest, land_preflight selftest; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "thirty-seven of the filed steps are unmeasured"
+      ]
+    },
+    "Round 5729": {
+      "decision_summary": "Refuse a Hello whose role bits name no role, judge the role once, and pin the two Inits pico alone reads.",
+      "changes_bullets": [
+        "fix(session-core): Judge a Hello's role bits in its one read.",
+        "test(session-core): Refuse a Hello whose role bits name no role.",
+        "test(integration): Pin the two Inits of no role pico alone reads.",
+        "fix(session-core): Judge a message's role bits for every reader.",
+        "test(session-core): Refuse an Init whose role bits name no role.",
+        "docs(wire-spec): Say a build that reads no JOIN ends the link on one.",
+        "fix(wz-session-core): Refuse a JOIN whose role bits name no role.",
+        "test(wz-session-core): Send a JOIN of no role to an open link."
+      ],
+      "verification_bullets": [
+        "named tests 58, 51, 19 and 3; clippy in twelve forms; nostd +32, pdef +96, api +96 flash and no RAM, accepted for the correctness fix; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the decode differential against pico runs in its own lane"
+      ]
+    },
+    "Round 5730": {
+      "decision_summary": "Resolve a group's interface by the adapter table on Windows and send an unpinned group by the routing, not the loopback.",
+      "changes_bullets": [
+        "fix(multicast): Send an unpinned group by the routing on Windows.",
+        "fix(multicast): Resolve #iface= on Windows from the adapter table."
+      ],
+      "verification_bullets": [
+        "named tests 54 and 26; clippy on Linux and for the Windows target; size 0/0/0; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "not run on Windows yet"
+      ]
     }
   },
   "inventory_entries": {

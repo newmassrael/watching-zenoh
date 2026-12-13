@@ -287,6 +287,11 @@ pub mod byte_cells;
 // session's arena, bytes a program lent. Unconditional, as `byte_cells` is: it allocates nothing.
 pub mod chunks;
 
+// A block reserved whole whose rows past a table's guaranteed count are committed as the table first
+// adds a slot there. Documented from inside.
+#[cfg(feature = "commit-rows")]
+pub mod late_commit;
+
 // `try_update` on portable-atomic's words, for the modules that take one where the core has none
 // (`counter` on a core without compare-and-swap); the 64-bit word of `atomic64` has its own.
 // Documented in its own `//!`.
@@ -2398,10 +2403,8 @@ pub mod owed_replies;
 #[cfg(feature = "alloc")]
 pub mod observer;
 
-// The most memory a session's tables can hold, computed from the limits it runs under: the rows a
-// C ABI reports through its door and adds its own to. Over the observer's tables, so gated as the
-// observer is. Documented from inside.
-#[cfg(feature = "alloc")]
+// The rows a report of a session's memory is made of, and their sum: an engine hands its rows out
+// in them, and a C ABI adds its own. Documented from inside.
 pub mod session_memory;
 
 // Fixed-memory step S9a — the observer of the fixed-memory profile: what the

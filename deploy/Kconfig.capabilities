@@ -232,7 +232,14 @@ config WZ_CAP_SESSION_MEMORY
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  Report the most memory a session holds, part by part, computed from the limits it opened under: its tables, its handle and the queues and buffers of its links (zext_session_get_memory, zext_session_get_memory_row, wz-own doors).
+	  Report the most memory a session holds, part by part, read off the layout its open reserved by: its state, its tables, its links' buffers and the places of its objects (zext_session_get_memory, zext_session_get_memory_row, wz-own doors).
+	  Exported by: pico.
+
+config WZ_CAP_COMMIT_ROWS
+	bool "commit-rows"
+	default n
+	help
+	  Commit the memory of a session's tables, and of the pools of the objects a program holds, past a guaranteed number of rows each (WZ_LIMIT_OPEN_COMMITTED_ROWS, WZ_LIMIT_HELD_COMMITTED_SLOTS) as the rows are first used, in chunks (wz-own). The addresses are reserved whole either way. A row past the guaranteed ones is refused with an out-of-memory error where the system has no page left for it, and one a peer asks for as at capacity. Off, the whole reservation is committed at once.
 	  Exported by: pico.
 
 config WZ_CAP_PANIC_REPORT_FORMATTED
@@ -1191,6 +1198,20 @@ config WZ_CAP_MULTICAST_SEND_HOLD
 	  A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits on the socket until it takes the datagram, as zenoh-pico's group send blocks on its socket.
 	  Exported by: pico.
 
+config WZ_CAP_GROUP_TX_COALESCE
+	bool "group-tx-coalesce"
+	default n
+	help
+	  A message a session sends on a multicast group may leave its frame open for the messages sent after it, the frame sent at the next step of the session's waiting reader, as zenoh's transmit task takes a batch (wz-own). Off, each message leaves in a datagram of its own unless the program opened a batch window, as zenoh-pico's group send writes.
+	  Exported by: pico.
+
+config WZ_CAP_GROUP_RX_BURST
+	bool "group-rx-burst"
+	default n
+	help
+	  A group's joined socket is read in bursts: one call of a host that can (recvmmsg on Linux and Android) takes up to the GROUP_RECEIVE_BURST limit's datagrams into a buffer the session lays out that many batches long, lent one a receive (wz-own). Off, a group's socket is read a datagram a call into a buffer of one batch, as zenoh-pico's group read takes one.
+	  Exported by: pico.
+
 config WZ_CAP_MULTICAST_BESIDE_UNICAST
 	bool "multicast-beside-unicast"
 	default n
@@ -1266,7 +1287,7 @@ config WZ_CAP_PREPARED_GROUP_PUTS
 	bool "prepared-group-puts"
 	default n
 	help
-	  A bare put a take sent to every group of the session kept for the bare puts after it, which send it with nothing of the session taken but the place it is sent under: each group's own where each face has its place, the session's send lock in the multi-threaded library where the session's transport is its groups (wz-own). Off, each put to the groups is decided by a take of the session before it is sent, and the library keeps none. A build with no group builds nothing of it.
+	  A bare put a take sent to every group of the session kept for the bare puts after it, which send it with nothing of the session taken but the place it is sent under: each group's own where each face has its place, the session's send lock in the multi-threaded library (wz-own). A session with groups beside its links keeps one only while no link is up. Off, each put to the groups is decided by a take of the session before it is sent, and the library keeps none. A build with no group builds nothing of it.
 	  Exported by: pico.
 
 config WZ_CAP_RX_KEY_PLANS
@@ -1274,6 +1295,14 @@ config WZ_CAP_RX_KEY_PLANS
 	default n
 	help
 	  A delivery plan in the row of each key a peer declared: a message that names the key by its alias reaches the subscribers the plan names, compiled again only after a subscriber came or went, and matches no subscriber's key (wz-own). Off, as zenoh-pico matches each subscription against the key of every message, the library carries no plan and each message walks the subscribers, which reaches the same subscribers in the same order.
+	  Exported by: pico.
+
+config WZ_CAP_PUSH_RUNS
+	bool "push-runs"
+	default n
+	select WZ_CAP_MULTI_THREAD
+	help
+	  The Pushes of one publisher on one link handed as a run: a message that begins with the bytes of one of the last its link handed is handed to the same subscriber with its own payload, its key not read and no subscriber matched, until a subscriber comes or goes or the peer sends anything but a put (wz-own). Off, as zenoh-pico reads each message and matches each subscription against its key, the library keeps none and reads each, which hands the same subscribers the same samples in the same order.
 	  Exported by: pico.
 
 config WZ_CAP_CONCURRENT_READS

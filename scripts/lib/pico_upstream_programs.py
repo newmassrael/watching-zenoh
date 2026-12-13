@@ -5,19 +5,19 @@
 pico C ABI library.
 
     pico_upstream_programs.py --package ZIP --zenohd EXE [--sets SETS] [--only IDS] [--no-control]
-                              [--until EPOCH]
+                              [--until EPOCH] [--keep-output DIR]
     pico_upstream_programs.py --host-library PROFILE [--zenohd EXE] [--mbedtls PREFIX] [--sets SETS]
                               [--sanitizer address|thread]
-                              [--only IDS] [--no-control] [--until EPOCH]
+                              [--only IDS] [--no-control] [--until EPOCH] [--keep-output DIR]
     pico_upstream_programs.py --host-library PROFILE --sanitizer address --zenohd EXE [--sets SETS]
                               [--only IDS] [--no-control] [--until EPOCH]      (on Windows)
     pico_upstream_programs.py --package ZIP --zenohd EXE --only IDS --measure N --measure-bound S
-                              [--no-control] [--until EPOCH]
+                              [--no-control] [--until EPOCH] [--keep-output DIR]
     pico_upstream_programs.py --host-library PROFILE --build-into DIR [--mbedtls PREFIX] [--sets SETS]
                               [--sanitizer address|thread]                      (on Linux)
     pico_upstream_programs.py --package ZIP --build-into DIR [--sets SETS]     (on Windows)
     pico_upstream_programs.py --prebuilt DIR [--zenohd EXE] [--sets SETS] [--only IDS] [--part K/N]
-                              [--no-control] [--until EPOCH] [--measure N --measure-bound S]
+                              [--no-control] [--until EPOCH] [--measure N --measure-bound S] [--keep-output DIR]
                               [--package ZIP] [--width x64|x86]                (both on Windows alone)
     pico_upstream_programs.py --list [--host-library PROFILE | --prebuilt DIR] [--sets SETS] [--only IDS]
                               [--part K/N] [--no-control] [--seconds]
@@ -174,6 +174,12 @@ against its own bound: ended within it, ended late (every process that ends ende
 past it), stalled (one did not end within S), ended failing, or measured nothing, with when each
 process ended (`Runner.timed`). Exit 0 when every play was played and measured something, else 1.
 
+WHAT IS KEPT (`--keep-output DIR`): a line that is not a pass is read with the last `TAIL_LINES` lines of
+each process, which is its end and not its cause; with the option, every output of each play that is
+not a pass, its control's among them, is copied whole to `DIR/<scenario>/<play>`, one file a start of
+each process and one a router, as the play ends, so a caller's limit that cuts the run leaves what was
+played before it.
+
 THE DEADLINE (`--until`, seconds since the epoch) is the caller's own limit: a scenario whose plays
 could outlast it is not started and is NOT-MEASURED with the reason, so the limit never cuts a play
 and every scenario still has its line and the run its tally.
@@ -200,7 +206,8 @@ provided by its action and provides nothing.
 A run's builds and its plays can be split: `--build-into DIR` builds zenoh-pico as the control of the
 library (on Linux the library of the profile too; on Windows the library is the package's) and every
 program the scenarios of the sets asked in the library's arm build against either (`builds_of`), in a
-directory of their own, and copies what a play reads into DIR: the headers of the two libraries, each
+directory of their own, as many side by side as the run was given room for (`wz_jobs.programs`), and copies
+what a play reads into DIR: the headers of the two libraries, each
 program, and the libraries, at the same paths under it, each program loading them by a path from its own
 directory on Linux (`$ORIGIN`, `run_path_words`) and from beside it on Windows, so DIR plays from wherever
 it is moved. `DIR/manifest.json` names every path from DIR and records
@@ -288,6 +295,7 @@ from __future__ import annotations
 import argparse
 import ast
 import base64
+import concurrent.futures
 import contextlib
 import hashlib
 import io
@@ -383,6 +391,9 @@ TEST_BOUND_S = 400.0
 # What the stub `main` of a test or an example prints when its header lacks a switch it needs.
 STUB_MARKERS = ("Missing config token to build this test", "ERROR: Zenoh pico was compiled without")
 TAIL_LINES = 40
+# The files a play writes what its processes and its routers print to, in the play's own directory, one
+# a start of each: what `--keep-output` keeps whole of a play that is not a pass.
+OUTPUT_SUFFIXES = (".log", ".out", ".err")
 # What a program that did not compile or link is read with: the end of what the compiler and the
 # linker printed, which holds their error and the command that failed.
 COMPILE_TAIL_LINES = 20
@@ -2325,6 +2336,17 @@ def diagnostics(sc: Scenario | ScriptCase, tag: str, records: list[Record], rout
     return "\n".join(parts)
 
 
+def keep_output(work: pathlib.Path, kept: pathlib.Path) -> int:
+    """Copy every output of the play whose directory is `work` whole into `kept`, made where there is
+    one to copy: how many there were."""
+    files = sorted(p for p in work.rglob("*") if p.suffix in OUTPUT_SUFFIXES and p.is_file())
+    for path in files:
+        to = kept / path.relative_to(work)
+        to.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, to)
+    return len(files)
+
+
 def selected(host: str, sets: list[str] | None, only: list[str] | None,
              multi: bool = True) -> list[Scenario | ScriptCase]:
     """The scenarios and script cases a run on `host` plays against a library of the threading arm
@@ -3558,7 +3580,7 @@ def reference_library(host, features: list[str], target: str, scratch: pathlib.P
             found = [env["PKG_CONFIG_PATH"]] if env.get("PKG_CONFIG_PATH") else []
             env["PKG_CONFIG_PATH"] = os.pathsep.join([str(tls_prefix / "lib" / "pkgconfig")] + found)
         built = (subprocess.run(configure, env=env).returncode == 0
-                 and subprocess.run(["cmake", "--build", str(build), "--parallel", str(wz_jobs.jobs())])
+                 and subprocess.run(["cmake", "--build", str(build), "--parallel", str(wz_jobs.programs())])
                  .returncode == 0)
     if not built:
         raise Refusal("zenoh-pico did not build as the reference")
@@ -3639,7 +3661,7 @@ def vendored_crypto(host, scratch: pathlib.Path) -> Crypto:
                                                     f'cmake --build "{build}"', f'cmake --install "{build}"'])
     else:
         built = (subprocess.run(configure).returncode == 0
-                 and subprocess.run(["cmake", "--build", str(build), "--parallel", str(wz_jobs.jobs())])
+                 and subprocess.run(["cmake", "--build", str(build), "--parallel", str(wz_jobs.programs())])
                  .returncode == 0
                  and subprocess.run(["cmake", "--install", str(build)]).returncode == 0)
     if not built:
@@ -4927,12 +4949,22 @@ class Builder:
         self.built[key] = done
         return done
 
+    def build_all(self, keys: list[tuple[str, str]], pool: wz_jobs.PoolOf) -> None:
+        """Every build of `keys` (`builds_of`), side by side on `pool` (`wz_jobs.program_pool` for a run):
+        each is written in a directory of its own, so none reads what another makes. A refusal of one is
+        raised once those running have ended."""
+        with pool(len(keys)) as building:
+            for _ in building.map(lambda key: self.build(*key), keys):
+                pass
+
 
 class Runner:
     def __init__(self, host, subject: Library, reference: Library, zenohd: pathlib.Path, scratch: pathlib.Path,
                  control: bool, network: Network | None = None, group_batch: int | None = None,
-                 until: float | None = None, prebuilt: Prebuilt | None = None):
+                 until: float | None = None, prebuilt: Prebuilt | None = None, keep: pathlib.Path | None = None):
         self.host = host
+        # Where every output of a play that is not a pass is kept whole (None: nowhere).
+        self.keep = keep
         # The wall clock (seconds since the epoch) past which no play may run: a scenario whose plays
         # could outlast it is not started, so a caller's own time limit never cuts a play and every
         # scenario still gets its line.
@@ -4978,12 +5010,10 @@ class Runner:
             exes[role] = built.exe
         played = self.played(sc, exes, tag)
         if played.unmeasured:
-            return (played.unmeasured, False, diagnostics(sc, tag, played.records, played.router_log),
-                    played.records)
+            return played.unmeasured, False, self.shown(sc, tag, played), played.records
         why = judge(sc, played.records, sc.bound_s, played.port) + self.reported(
             played.records, {role for role, _ in order_of(sc) if letters[role] == LIBRARY})
-        return ("; ".join(why), True, diagnostics(sc, tag, played.records, played.router_log) if why else "",
-                played.records)
+        return "; ".join(why), True, self.shown(sc, tag, played) if why else "", played.records
 
     def script_attempt(self, case: ScriptCase, letter: str, tag: str) -> tuple[str, bool, str]:
         """One play of a script case with every program it starts built against the library `letter`
@@ -4996,16 +5026,34 @@ class Runner:
             exes[proc.role] = built.exe
         played = self.played(case, exes, tag)
         if played.unmeasured:
-            return played.unmeasured, False, diagnostics(case, tag, played.records, played.router_log)
+            return played.unmeasured, False, self.shown(case, tag, played)
         why = played.findings + self.reported(played.records,
                                               {proc.role for proc in case.procs} if letter == LIBRARY else set())
-        return "; ".join(why), True, diagnostics(case, tag, played.records, played.router_log) if why else ""
+        return "; ".join(why), True, self.shown(case, tag, played) if why else ""
+
+    def work(self, sc: Scenario | ScriptCase, tag: str) -> pathlib.Path:
+        """The directory of one play, `tag`'s of the scenario: what its processes write lies in it."""
+        return self.scratch / "runs" / sc.id.replace("/", "-") / tag
+
+    def shown(self, sc: Scenario | ScriptCase, tag: str, played: PlayResult) -> str:
+        """What the line of a play that is not a pass is read with (`diagnostics`), every output of the
+        play kept whole first where the run keeps them (`--keep-output`). A copy that fails is said
+        there and changes no verdict."""
+        text = diagnostics(sc, tag, played.records, played.router_log)
+        if self.keep is None:
+            return text
+        kept = self.keep / sc.id.replace("/", "-") / tag
+        try:
+            said = f"{keep_output(self.work(sc, tag), kept)} output(s) of this play kept whole in {kept}"
+        except OSError as err:
+            said = f"the outputs of this play could not be kept whole in {kept}: {err}"
+        return "\n".join(part for part in (text, f"--- {said}") if part)
 
     def played(self, sc: Scenario | ScriptCase, exes: dict[str, pathlib.Path], tag: str) -> PlayResult:
         """One play of the programs `exes`, in a sandbox or on this process's network, where the interface
         `lo` a program names is, on a host that has none, the adapter this host sends the group by, asked
         of the host now and never of the one that built the program."""
-        work = self.scratch / "runs" / sc.id.replace("/", "-") / tag
+        work = self.work(sc, tag)
         work.mkdir(parents=True, exist_ok=True)
         if self.network.sandbox:
             return play_sandboxed(sc, exes, self.zenohd, work, self.group_batch)
@@ -5154,7 +5202,8 @@ class Runner:
         """A scenario judged on pairs in its turn: pairs until it is decided or the fewest that can
         decide it are played (`deciding_pairs`), each started only where the run's deadline leaves a
         pair's plays; then its verdict, or, undecided with `opened` given and its pairs not stopped by
-        the deadline, a place on `opened` and no verdict yet (None)."""
+        the deadline, a place on `opened` and no verdict yet (None), said: the further pairs of a long
+        scenario print nothing for many minutes, and a run cut in them would not say what it was at."""
         fewest = deciding_pairs(paired.declared)
         need = self.need_s(paired.sc, False)
         while not paired.decided() and paired.pairs < fewest:
@@ -5167,6 +5216,8 @@ class Runner:
         if opened is None or paired.decided() or paired.stopped:
             return self.pairs(paired, 1)
         opened.append(paired)
+        say(f"pico-upstream on {self.host.name} {self.host.width}: {paired.sc.id}: no verdict yet, {paired.counts()}; "
+            f"further pairs play after every other scenario, up to {SEQUENTIAL_PAIRS} in all")
         return None
 
     def pairs(self, paired: Paired, share: int) -> str:
@@ -5444,7 +5495,7 @@ def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] 
         values = library_values(subject)
         reference = prepared_reference(host, subject, features, target, scratch, values, provisions.tls, scenarios)
         runner = Runner(host, subject, reference, zenohd, scratch, not args.no_control, network,
-                        library_group_batch(wz_config.load_decl(), values), args.until)
+                        library_group_batch(wz_config.load_decl(), values), args.until, keep=output_kept(args))
         return judged(args, runner, host, subject, scenarios)
 
 
@@ -5491,6 +5542,12 @@ def prepared_reference(host, subject: Library, features: list[str], target: str,
            for _, proc in order_of(sc)):
         provide_crypto(subject, lambda: vendored_crypto(host, scratch), f"{host.name} {host.width}")
     return reference
+
+
+def output_kept(args: argparse.Namespace) -> pathlib.Path | None:
+    """Where the run keeps every output of a play that is not a pass (`--keep-output`; None: nowhere)."""
+    keep = getattr(args, "keep_output", None)
+    return pathlib.Path(keep) if keep else None
 
 
 def judged(args: argparse.Namespace, runner: Runner, host, subject: Library,
@@ -5780,6 +5837,7 @@ def cmd_build(args: argparse.Namespace, sets: list[str] | None, run: Callable[[s
     if refusal:
         raise Refusal(refusal)
     sanitizer = getattr(args, "sanitizer", None) or ""
+    began = time.monotonic()
     provisions = Provisions(None, pathlib.Path(args.mbedtls) if args.mbedtls else None, None if on_windows else run)
     provisions.configuration()
     with tempfile.TemporaryDirectory(prefix="pico-upstream-build-", ignore_cleanup_errors=True) as tmp:
@@ -5805,15 +5863,14 @@ def cmd_build(args: argparse.Namespace, sets: list[str] | None, run: Callable[[s
         reference = prepared_reference(host, subject, features, target, scratch, library_values(subject),
                                        provisions.tls, scenarios)
         builder = Builder(host, {LIBRARY: subject, REFERENCE: reference}, scratch)
-        for path, letter in builds_of(scenarios):
-            builder.build(path, letter)
+        builder.build_all(builds_of(scenarios), wz_jobs.program_pool)
         manifest = prebuilt_manifest(scratch, inputs, sets or list(HOST_SETS[host_name]), builder.libs, builder.built)
         place_prebuilt(scratch, top, manifest, builder.libs)
     unbuilt = sum(1 for doc in manifest["built"] if doc["exe"] is None)
     say(f"pico-upstream on {host.name} {host.width}: {top} holds {len(manifest['built']) - unbuilt} build(s) of the "
         f"programs of {len(scenarios)} scenario(s) of the {ARM_WORDS[subject.multi]} arm against {subject.label} "
         f"and {reference.label}, and {unbuilt} that did not build, with why (digest {manifest['digest']}); "
-        f"play them with --prebuilt {top}")
+        f"built in {time.monotonic() - began:.1f} s; play them with --prebuilt {top}")
     return 0
 
 
@@ -5887,7 +5944,8 @@ def cmd_replay(args: argparse.Namespace, sets: list[str] | None, only: list[str]
             + ", and none is built")
         say_arm(host, subject, network, len(scenarios))
         runner = Runner(host, subject, reference, zenohd, scratch, not args.no_control, network,
-                        library_group_batch(wz_config.load_decl(), library_values(subject)), args.until, prebuilt)
+                        library_group_batch(wz_config.load_decl(), library_values(subject)), args.until, prebuilt,
+                        output_kept(args))
         return judged(args, runner, host, subject, scenarios)
 
 
@@ -7100,7 +7158,11 @@ def selftest() -> int:
                (starved.played, starved.lines))
         undecided = {"control": ["the peer did not end", ""], "subject": ""}
         shared = Played(True, undecided, until=time.time() + 3.5 * pair_s)
-        first = shared.scenario(uncarried, opened)
+        with contextlib.redirect_stdout(io.StringIO()) as waiting:
+            first = shared.scenario(uncarried, opened)
+        expect("a scenario left without a verdict in its turn says that further pairs of it play after the others",
+               [line for line in waiting.getvalue().splitlines() if f": {uncarried.id}: no verdict yet, in 3 " in line
+                and "further pairs play after" in line] == waiting.getvalue().splitlines() != [], waiting.getvalue())
         expect("a declared scenario plays the three pairs that can decide it in its turn, and waits on the run's "
                "list where they do not, without a verdict yet",
                first is None and len(opened) == 1 and shared.played == pairs_of(3), shared.played)
@@ -7604,6 +7666,14 @@ def selftest() -> int:
            and len(action_call_findings(step.replace("        timeout-minutes: 9\n", ""), "w")) == 1
            and len(action_call_findings(step.replace("        timeout-minutes: 9\n", "") + "  next:\n"
                                         "    timeout-minutes: 9\n", "w")) == 1)
+    # Red where the action's run keeps its outputs in one directory and the upload reads another, or where
+    # the night's Linux parts keep none.
+    action = (ROOT / PROGRAMS_ACTION / "action.yml").read_text(encoding="utf-8")
+    expect("the Windows runs and the night's Linux parts keep every output of a play that is not a pass, and the "
+           "action uploads what it kept",
+           action.count('--keep-output "$WZ_PROGRAMS_OUTPUT"') == 1 and "path: ${{ env.WZ_PROGRAMS_OUTPUT }}\n" in action
+           and (ROOT / "scripts" / "run-ci.sh").read_text(encoding="utf-8").count(
+               '--until "$until" --keep-output "$RUNCI_FAILED_DIR/pico-upstream"') == 2)
     expect("the harness units exist",
            UNBUFFERED.is_file() and (MSVC_POSIX / "unistd.h").is_file() and (MSVC_POSIX / "getopt.h").is_file()
            and TASK_CALLS.is_file() and PLAY_ADDRESSES.is_file() and PROXY_PORT.is_file())
@@ -8081,6 +8151,55 @@ def selftest() -> int:
     expect("a line that is not a pass is read with the tail of each process",
            "--- peer examples/unix/c11/z_queryable.c" in shown and "--- subject examples/unix/c11/z_get.c" in shown
            and "exit 0" in shown and "stopped" in shown and "Queryable handler" in shown, shown)
+    # Red where only the tail of a play that is not a pass is left once its directory is gone, or where a
+    # run of passes keeps anything.
+    with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as tmp:
+        keep = pathlib.Path(tmp) / "keep"
+        keeper = Runner(Linux(), Library(LIBRARY, "w", [], [], []), Library(REFERENCE, "p", [], [], []),
+                        pathlib.Path("zenohd"), pathlib.Path(tmp) / "scratch", True, keep=keep)
+        keeper.build = lambda path, letter: Built(pathlib.Path("exe"))  # type: ignore[method-assign]
+        whole = {name: "".join(f"{name} line {n}\n" for n in range(3 * TAIL_LINES))
+                 for name in ("subject-1.log", "subject-2.log", "peer-1.out", "peer-1.err", "zenohd.log")}
+
+        def play_of(result: PlayResult) -> Callable[..., PlayResult]:
+            def played(sc: Scenario | ScriptCase, exes: dict[str, pathlib.Path], tag: str) -> PlayResult:
+                work = keeper.work(sc, tag)
+                work.mkdir(parents=True)
+                for name, text in (*whole.items(), ("play.json", "{}")):
+                    (work / name).write_text(text, encoding="utf-8")
+                return result
+            return played
+
+        letters = {"subject": LIBRARY, "peer": REFERENCE}
+        case = SCRIPT_CASES[0]
+        keeper.played = play_of(PlayResult("", good, 7447, None))  # type: ignore[method-assign]
+        passed = keeper.attempt(sc, letters, "passed")
+        kept_by_a_pass = keep.exists()
+        failing = [good[0], replace(good[1], status=1, text=whole["subject-2.log"])]
+        keeper.played = play_of(PlayResult("", failing, 7447, None))  # type: ignore[method-assign]
+        failed = keeper.attempt(sc, letters, "failed")
+        keeper.played = play_of(PlayResult("no router", [], None, None))  # type: ignore[method-assign]
+        unmeasured = [keeper.attempt(one, letters, "unmeasured") for one in (sc, case)]
+        kept_at = {tag: keep / one.id.replace("/", "-") / tag
+                   for one, tag in ((sc, "failed"), (sc, "unmeasured"), (case, "unmeasured"))}
+        held = {tag: {p.name: p.read_text(encoding="utf-8") for p in at.iterdir()} if at.is_dir() else {}
+                for tag, at in kept_at.items()}
+        keeper.keep = None
+        unkept = keeper.attempt(sc, letters, "unkept")
+        expect("every output of a play that is not a pass is kept whole, its earlier starts and its router's among "
+               "them, a play that measured nothing and a script case's too, and where is said; a pass keeps nothing",
+               passed == ("", True, "") and not kept_by_a_pass
+               and failed[0] != "" and held["failed"] == whole and str(kept_at["failed"]) in failed[2]
+               and "subject line 0\n" not in failed[2]
+               and all(not measured and "5 output(s)" in text for _, measured, text in unmeasured)
+               and (keep / case.id.replace("/", "-") / "unmeasured" / "zenohd.log").is_file()
+               and "kept whole" not in unkept[2], (passed, failed, unmeasured, held.keys()))
+        keeper.keep = pathlib.Path(tmp) / "a-file"
+        keeper.keep.write_text("", encoding="utf-8")
+        keeper.played = play_of(PlayResult("", failing, 7447, None))  # type: ignore[method-assign]
+        unheld = keeper.attempt(sc, letters, "unheld")
+        expect("outputs that cannot be kept are said so and leave the verdict as it is",
+               unheld[:2] == failed[:2] and "could not be kept whole" in unheld[2], unheld)
     expect("a rate of the throughput pair", re.search(RATES, "x\n1234.567\n", re.M) is not None
            and re.search(RATES, "0.5\n", re.M) is None)
     expect("a status a script holds a program to is its exit byte, its SIGINT read as stopped",
@@ -8251,6 +8370,42 @@ def selftest() -> int:
                                    (pub_sc.peer.program, REFERENCE)})
            and script_keys == sorted({(p, letter) for p in SCRIPT_CASES[0].programs for letter in (LIBRARY, REFERENCE)}),
            (pub_keys, script_keys))
+    class Meets(Linux):
+        """Compiles nothing: a call ends once another is running beside it, and one no other joins says
+        so; `broken` raises."""
+
+        def __init__(self, broken: str = "") -> None:
+            self.beside = threading.Barrier(2, timeout=10.0)
+            self.broken = broken
+
+        def compile(self, program: Program, lib: Library, work: pathlib.Path) -> Compiled:
+            if program.path == self.broken:
+                raise Refusal(f"{program.path} is missing")
+            try:
+                self.beside.wait()
+            except threading.BrokenBarrierError:
+                return Compiled(None, "it was built alone")
+            return Compiled(work / program.name)
+
+        def imports(self, exe: pathlib.Path, work: pathlib.Path) -> set[str] | None:
+            return {program.body for program in PROGRAMS.values() if program.body}
+
+    def two_at_once(_items: int) -> concurrent.futures.ThreadPoolExecutor:
+        return concurrent.futures.ThreadPoolExecutor(max_workers=2)
+
+    both_libs = {letter: Library(letter, letter, [], [], [], True, crypto_missing="none") for letter in (LIBRARY, REFERENCE)}
+    with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as tmp:
+        meeting = Builder(Meets(), both_libs, pathlib.Path(tmp))
+        meeting.build_all(pub_keys[:2], two_at_once)
+        lost = refused(lambda: Builder(Meets(pub_keys[0][0]), both_libs, pathlib.Path(tmp)).build_all(
+            pub_keys[:1], wz_jobs.SerialPool))
+    expect("the programs of a tree built once are built side by side, every one of them, and one that cannot be "
+           "asked of the compiler refuses the build",
+           sorted(meeting.built) == pub_keys[:2] and all(b.exe is not None for b in meeting.built.values()) and lost,
+           meeting.built)
+    places = [(program.set, program.name) for program in PROGRAMS.values()]
+    expect("no two programs are built in one directory", len(set(places)) == len(places),
+           sorted({place for place in places if places.count(place) > 1}))
     with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as tmp:
         base = pathlib.Path(tmp)
         scratch = base / "scratch"
@@ -8371,6 +8526,8 @@ def selftest() -> int:
            not arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd=None, build_into="d"))
            and arguments_refused(argparse.Namespace(package=None, host_library=None, zenohd=None, build_into="d"))
            and arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd="z", build_into="d"))
+           and arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd=None, build_into="d",
+                                                    keep_output="k"))
            and arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd=None, build_into="d",
                                                     only="c11/z_pub"))
            and not arguments_refused(argparse.Namespace(package=None, host_library=None, zenohd="z", prebuilt="d"))
@@ -8521,7 +8678,7 @@ def arguments_refused(args: argparse.Namespace) -> bool:
     """Whether a run's arguments name no single library, or a package with no router: a host
     library's run provides its router where it is handed none (`Provisions`); or a sanitizer for
     a package, whose DLL is run as it ships. A build into a directory (`--build-into`) is of one library
-    and plays nothing, so it takes no router, no ids, no part, no deadline, no timing and no `--no-control` (its
+    and plays nothing, so it takes no router, no ids, no part, no deadline, no timing, no outputs to keep and no `--no-control` (its
     replays split and time the run); a replay (`--prebuilt`) is of the tree it reads, so it names no
     host library, no sanitizer and no Mbed TLS to build over, and a package or a width only to hold the
     tree to (`read_asked`). A width is asked of nothing else."""
@@ -8532,7 +8689,8 @@ def arguments_refused(args: argparse.Namespace) -> bool:
                 or bool(getattr(args, "width", None)) or bool(getattr(args, "host_network", False))
                 or bool(getattr(args, "only", None)) or getattr(args, "part", None) is not None
                 or getattr(args, "until", None) is not None
-                or getattr(args, "measure", None) is not None or bool(getattr(args, "no_control", False)))
+                or getattr(args, "measure", None) is not None or bool(getattr(args, "keep_output", None))
+                or bool(getattr(args, "no_control", False)))
     if prebuilt:
         return (bool(args.host_library) or bool(getattr(args, "sanitizer", None))
                 or bool(getattr(args, "mbedtls", None)))
@@ -8559,6 +8717,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--until", type=float)
     parser.add_argument("--measure", type=int)
     parser.add_argument("--measure-bound", type=float)
+    parser.add_argument("--keep-output")
     parser.add_argument("--mbedtls")
     parser.add_argument("--sanitizer", choices=sorted(SANITIZERS))
     parser.add_argument("--list", action="store_true")

@@ -58,6 +58,8 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
+use wz_host_sync::ThreadRole;
+
 use crate::sync::PlainMutex;
 
 /// The threshold until a host sets one: half of the ten-second lease every upstream preset
@@ -365,9 +367,8 @@ impl Watcher {
         self.state.with(|state| {
             if state.thread.is_none() {
                 let generation = state.generation;
-                let started = std::thread::Builder::new()
-                    .name(String::from("wz-liveness"))
-                    .spawn(move || self.run(generation));
+                static WATCHER: ThreadRole = ThreadRole::new("zext-watch");
+                let started = WATCHER.builder().spawn(move || self.run(generation));
                 match started {
                     Ok(thread) => state.thread = Some(thread),
                     Err(e) => {

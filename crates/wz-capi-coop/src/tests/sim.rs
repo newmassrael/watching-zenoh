@@ -2412,7 +2412,7 @@ struct Handed {
 }
 
 /// Record that `engine` was opened on `host` ([`host_of`]); the record is the world's.
-fn opened_on<L: CoopLinks + 'static>(engine: &Session<L, SetClock>, host: IpAddr) {
+pub(super) fn opened_on<L: CoopLinks + 'static>(engine: &Session<L, SetClock>, host: IpAddr) {
     uncounted(|| {
         WORLD.with(|world| {
             world.hosts.borrow_mut().insert(engine_key(engine), host);
@@ -2904,7 +2904,7 @@ impl Sim {
 
     /// The entropy the seed gives a session on `host`: the seed itself on the session's host, a
     /// stream of its own on every other, so two sessions of one world draw apart.
-    fn entropy_on(&self, host: IpAddr) -> SeededEntropy {
+    pub(super) fn entropy_on(&self, host: IpAddr) -> SeededEntropy {
         SeededEntropy(self.seed ^ host_stream(host) ^ host_stream(SESSION_HOST))
     }
 

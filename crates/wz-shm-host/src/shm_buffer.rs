@@ -38,6 +38,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use wz_host_sync::ThreadRole;
 use wz_session_core::extshm::{ShmDescriptor, ShmReservation, ShmSendBuffer, ShmSendHandle};
 use wz_session_core::link::{RxBytes, RxStorage, ShmChunkView};
 use zenoh_core::Wait;
@@ -860,10 +861,8 @@ impl Reactor {
         state.holds += 1;
         if state.thread.is_none() {
             let generation = state.generation;
-            state.thread = std::thread::Builder::new()
-                .name("wz-shm-reactor".to_owned())
-                .spawn(move || self.run(generation))
-                .ok();
+            static REACTOR: ThreadRole = ThreadRole::new("zext-shm");
+            state.thread = REACTOR.builder().spawn(move || self.run(generation)).ok();
         }
         ReactorHold { reactor: self }
     }

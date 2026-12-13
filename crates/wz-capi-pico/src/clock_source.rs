@@ -26,7 +26,6 @@
 
 use core::ffi::c_void;
 
-use wz_node_time::clock_registry::RegisteredOrSystem;
 use wz_node_time::observation::clock::{self, ClockRefusal};
 use wz_session_core::epoch::{EpochSource, SinceEpoch};
 
@@ -143,13 +142,7 @@ pub extern "C" fn zext_clock_report(event: zext_clock_event_t) -> ZResult {
 pub unsafe extern "C" fn zext_clock_get_time(secs: *mut u64, nanos: *mut u32) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
-        unsafe {
-            write_time(
-                RegisteredOrSystem(wz_node_time::instruments::clocks()),
-                secs,
-                nanos,
-            )
-        }
+        unsafe { write_time(wz_node_time::instruments::epoch(), secs, nanos) }
     })
 }
 
@@ -181,6 +174,7 @@ unsafe fn write_time(source: impl EpochSource, secs: *mut u64, nanos: *mut u32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wz_node_time::clock_registry::RegisteredOrSystem;
 
     #[test]
     fn a_null_callback_is_refused() {

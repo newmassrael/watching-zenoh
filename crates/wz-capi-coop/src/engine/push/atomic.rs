@@ -28,18 +28,37 @@ use wz_session_core::link::RoomPermit;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::qos::Priority;
 use wz_session_core::session_actions::{EgressAsk, PushRoom};
+use wz_session_core::session_tables::Presence;
 
 use crate::arena::DroppedOn;
 #[cfg(not(wz_on_use))]
 use crate::arena::MAX_FACE_SETS;
 
+/// The puts this build sends a link as an owned message under a promise, as a kind: the descriptor
+/// of a buffer of shared memory, and a Push its link does not take from the put's parts. A build
+/// with neither keeps none, so no promise holds a message, and the owned send and the drop of a
+/// message are not in it.
+#[cfg(feature = "transport-shm")]
+pub(in crate::engine) type OwnedPushes = wz_session_core::session_tables::Present;
+/// See the form of a build with `transport-shm`.
+#[cfg(not(feature = "transport-shm"))]
+pub(in crate::engine) type OwnedPushes = wz_session_core::lent_push::DeclinedPublications;
+
 /// One face's promise, given back as it drops unless the put's Push is sent under it: the room its
 /// link promised for every frame of the Push the link writes from the put's parts, which holds
 /// nothing of the Push; or, for a put the link is sent as an owned message, that message and its
-/// room.
+/// room, in a build that sends one ([`OwnedPushes`]).
 pub(in crate::engine) enum Promised {
     Parts(PushRoom),
-    Owned(Box<OwnedPush>),
+    Owned(<OwnedPushes as Presence>::Record<Box<OwnedPush>>),
+}
+
+impl Promised {
+    /// The promise that holds `push`: `None`, the message and its room given back, in a build
+    /// that sends no owned message under a promise, which makes none to hold.
+    pub(in crate::engine) fn owned(push: OwnedPush) -> Option<Self> {
+        <OwnedPushes as Presence>::record(Box::new(push)).map(Self::Owned)
+    }
 }
 
 /// The promise of a face whose Push is an owned message: the descriptor of a buffer of shared
@@ -363,6 +382,25 @@ mod promises_tests {
         assert!(promises.keep(1, Held::new(&count)));
         drop(promises);
         assert_eq!(count.get(), 0, "the publish ended");
+    }
+
+    /// A promise holds an owned message exactly where a build may send one under it: a link that
+    /// may decline a put's parts, or the descriptor of a buffer of shared memory. Turned red by a
+    /// build that links the owned send for puts it never sends so, or by one that has no promise
+    /// to keep a declined put by.
+    #[test]
+    fn a_promise_holds_a_message_only_where_the_build_sends_one() {
+        let sends_one = wz_session_core::lent_push::LENT_PUBLICATION_MAY_DECLINE
+            || cfg!(feature = "transport-shm");
+        assert_eq!(<OwnedPushes as Presence>::KEPT, sends_one);
+        assert_eq!(<OwnedPushes as Presence>::record(()).is_some(), sends_one);
+        if !sends_one {
+            assert_eq!(
+                core::mem::size_of::<Promised>(),
+                core::mem::size_of::<PushRoom>(),
+                "the room alone"
+            );
+        }
     }
 
     /// A place past the faces a session holds keeps no promise and gives it back at once. Turned
