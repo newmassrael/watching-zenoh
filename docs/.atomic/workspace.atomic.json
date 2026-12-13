@@ -9639,6 +9639,21 @@
       "carry_forward_bullets": [
         "the lane C1g is run on main after the landing"
       ]
+    },
+    "Round 5787": {
+      "decision_summary": "Read a lane's cargo call from the workspace cargo itself would find.",
+      "changes_bullets": [
+        "fix(lanes): Read a cargo call in crates/ as the root workspace's."
+      ],
+      "verification_bullets": [
+        "lane_digest selftest 516; wz-plan two named tests over six places; clippy; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the whole lane_digest --check is read beside this landing"
+      ]
     }
   },
   "inventory_entries": {
