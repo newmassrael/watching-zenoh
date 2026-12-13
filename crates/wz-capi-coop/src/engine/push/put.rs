@@ -1617,6 +1617,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
                 faces,
                 told,
+                ..
             } => {
                 return self.dropped_leg(
                     put,
@@ -2005,7 +2006,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let fresh = match Fresh::to_publish(self, droppable, leg_place) {
             ToPublish::Live(fresh) => fresh,
             ToPublish::Closed => return (None, Ok(0)),
-            ToPublish::DroppedOn { told } => {
+            ToPublish::DroppedOn { told, .. } => {
                 self.count_unsent_drop();
                 let answer = Some(Self::dropped_answer(put));
                 return if told {
@@ -2279,7 +2280,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let fresh = match Fresh::to_publish(self, droppable, None) {
             ToPublish::Live(fresh) => fresh,
             ToPublish::Closed => return (None, Ok(0)),
-            ToPublish::DroppedOn { told } => {
+            ToPublish::DroppedOn { told, .. } => {
                 self.count_unsent_drop();
                 let answer = Some(Self::dropped_answer(put));
                 return if told {
@@ -4250,21 +4251,15 @@ fn send_promised<C: ClockSource + 'static, D: ?Sized + DynSink>(
     leg_outcome(sent)
 }
 
-/// What a publish's leg to the links finds of the session ([`Session::live_to_publish`]).
-pub(in crate::engine) enum ToPublish<Live> {
-    /// The session, held for the publish.
-    Live(Live),
-    /// The session is closed.
-    Closed,
-    /// The publish may be dropped, and found the session held by a send that waits on `faces`:
-    /// it is dropped on them, and the caller is told when `told` (the pico profile). A build of
-    /// the dial face alone names no face: the one it holds is the one the publish is dropped on.
-    DroppedOn {
-        #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-        faces: DroppedOn,
-        told: bool,
-    },
-}
+/// What a publish's leg to the links finds of the session ([`Session::live_to_publish`]), the
+/// faces a drop is on named by their places in the table of rooms.
+#[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+pub(in crate::engine) type ToPublish<Live> = face_send::ToPublish<Live, DroppedOn>;
+
+/// What a publish's leg to the links finds of the session ([`Session::live_to_publish`]): a drop
+/// names no face, since the one the session's holder holds is the one it is on.
+#[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
+pub(in crate::engine) type ToPublish<Live> = face_send::ToPublish<Live, ()>;
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
@@ -4288,7 +4283,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// behind what is not a publish it waits for the session, blocked, since that holder holds no
     /// send and lets go once its step is done. Either drop is the faces' it names alone, as each
     /// of zenoh's transports drops on its own queue: the publish is still owed to the others
-    /// ([`ToPublish::DroppedOn`], [`Self::hand_off`]). The take is handed out as `live` makes it
+    /// ([`face_send::ToPublish::DroppedOn`], [`Self::hand_off`]). The take is handed out as `live` makes it
     /// where it is taken (`deciding::Fresh::to_publish`), so no caller rebuilds the answer.
     // Out of line: the loop that asks the faces for room is taken only when the session is held.
     #[inline(never)]
@@ -4358,7 +4353,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // The dial face alone: the face congested, or held by another publish's send, is
                 // that face, and there is no other to owe the publish to.
                 #[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
-                Behind::Dropped { told, .. } => ToPublish::DroppedOn { told },
+                Behind::Dropped { told, .. } => ToPublish::DroppedOn { faces: (), told },
             };
             return dropped;
         }

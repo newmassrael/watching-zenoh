@@ -502,18 +502,18 @@ literal through a call (`text_out::piece`), which no constant is made of, so the
 is computed by the code that says the sentence (Drepper's PC-relative addressing, section 2.4), at
 every place at once and with no message moved out of the place that says it.
 
-**D3, the PSA key store: no change.** The static store's 1,024 slots (57,352 B of `.bss`) are
-virtual size, not resident set. The library writes none at its start (`psa_initialize_key_slots`
-does nothing for a static store: the zeroed `.bss` is the empty state), a key takes the first empty
-slot from the front (`psa_reserve_free_key_slot`), so the pages written are those up to the highest
-slot in use, four keys a held session and four a handshake in flight, 56 B a slot, and wz never
-calls `mbedtls_psa_crypto_free`, whose wipe would write every slot. A read of a slot never written
-maps the zero page, which the resident set does not count. The dynamic store
-(`MBEDTLS_PSA_KEY_STORE_DYNAMIC`) would take its slices from the channel's static arena
-(`HOST_ARENA`, every Mbed TLS allocation of the program, no heap), so it would be resident in the
-same pages, plus its slice code; and the count derived from the sessions the arena holds (4 MiB at
-about 20 KB a session, four keys each, four more a handshake) is the 1,024 the static store has. The
-lever moves no resident page, so it is not pulled.
+**D3, the PSA key store: in the arena.** The static store's 1,024 slots (57,352 B of `.bss`) were
+virtual size more than resident set (a key takes the first empty slot from the front, so the pages
+written are those up to the highest slot in use), but they were a second bound on sessions beside
+the arena, and static memory of every program that links the channel, whether or not it ever holds
+a key: the section sizes a library image is judged by count it whole. The store is the library's
+default dynamic one (`MBEDTLS_PSA_KEY_STORE_DYNAMIC`), which zenoh-pico's `tls/` link runs on, as
+it links the platform's Mbed TLS as built: slices of 16, 32, 64 and on taken from the channel's
+arena as keys are made, so the arena is the one bound, and the cache of persistent and built-in
+keys, which the channel never holds, is one slot (`wz_tls_crypto_config.h`). The resident set is
+what it was within a slice's rounding, as the slices lie in pages of the arena the keys write;
+`.bss` is 57,352 B smaller. The unit test `the_key_store_takes_its_slots_from_the_arena_as_keys_are_made`
+(`wz-tls-mbedtls`) holds that keys past the free slots grow the store and the arena's use.
 
 **D5, a profile's CRC table where it rests.** The deepest chain of direct calls from `z_open` is a
 config's `zext/e2e` read (`SessionE2e::make`, the catalog's `receiver` and `protected`,
