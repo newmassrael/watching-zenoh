@@ -887,6 +887,16 @@ pub struct CoopConfig<E = Vec<String>> {
     /// its peers alone, and always in a build without `liveliness-to-self`, whose
     /// [`LivelinessToSelf`] has no value, so neither the telling nor the leg is in the text.
     pub liveliness_to_self: Option<LivelinessToSelf>,
+    /// How long a current interest of the session's own waits for its end, beside the wait its
+    /// caller gives it (zenoh's `routing/interests/timeout`): a liveliness get whose peers have
+    /// not ended it by then ends as if they had, with no reply of a timeout, where its own timeout
+    /// is later. Upstream ends it so in the hat of whatever role the session has
+    /// (`zenoh/src/net/routing/dispatcher/interests.rs` @
+    /// `_ = tokio::time::sleep(cleanup.interests_timeout) => { cleanup.run().await }`), and
+    /// zenoh-pico has no such wait, so a session opened with no document states none. `None`
+    /// leaves a get its own timeout alone, and always in a build that opens from no document or
+    /// asks no liveliness get, whose [`InterestTimeout`] has no value.
+    pub interest_timeout: Option<InterestTimeout>,
     /// The routing namespace of the session (zenoh's `namespace`), which each of its links
     /// carries from its making, and on a node its router's face for the session in their stead
     /// (`CoopConfig::link_namespace`): what the session originates goes out under it and what a
@@ -1144,6 +1154,7 @@ impl CoopConfig {
             reply_keys,
             wire_dialect,
             liveliness_to_self,
+            interest_timeout,
             namespace,
             gossip,
             node,
@@ -1190,6 +1201,7 @@ impl CoopConfig {
             reply_keys,
             wire_dialect,
             liveliness_to_self,
+            interest_timeout,
             namespace,
             gossip,
             node,
@@ -1508,6 +1520,38 @@ pub struct LivelinessToSelf;
 #[cfg(not(feature = "liveliness-to-self"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LivelinessToSelf {}
+
+/// What [`CoopConfig::interest_timeout`] holds: how long a current interest of the session's own
+/// waits for its end (`open-plan` with `liveliness-get`).
+#[cfg(all(feature = "open-plan", feature = "liveliness-get"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InterestTimeout {
+    /// In the milliseconds a get's own timeout is stated in.
+    ms: u32,
+}
+
+#[cfg(all(feature = "open-plan", feature = "liveliness-get"))]
+impl InterestTimeout {
+    /// `wait`, or the longest timeout a get can state where it is longer, which bounds none.
+    pub fn of(wait: core::time::Duration) -> Self {
+        Self {
+            ms: u32::try_from(wait.as_millis()).unwrap_or(u32::MAX),
+        }
+    }
+
+    /// How long a get that waits `timeout_ms` on its own waits under this: `None` where its own
+    /// timeout comes first, or with this one.
+    fn before(self, timeout_ms: u32) -> Option<u32> {
+        (self.ms < timeout_ms).then_some(self.ms)
+    }
+}
+
+/// What [`CoopConfig::interest_timeout`] holds in a build that opens from no document or asks no
+/// liveliness get: the type has no value and the field is `None`, as [`LivelinessToSelf`] is
+/// without `liveliness-to-self`.
+#[cfg(not(all(feature = "open-plan", feature = "liveliness-get")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InterestTimeout {}
 
 /// What [`CoopConfig::gossip`] holds: the policy the session gossips under (`gossip`).
 #[cfg(feature = "gossip")]
@@ -18811,6 +18855,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let timeout_ms = asked_for.timeout_ms;
             ask.deadline_us =
                 (timeout_ms > 0).then(|| leg_deadline_us(core.engine.clock.now_us(), timeout_ms));
+            // A snapshot is a current interest of the session's, which the session ends where its
+            // peers have not by the bound its document gives such a wait. It ends as their
+            // DeclFinal ends it, so its caller is told of no timeout.
+            #[cfg(all(feature = "open-plan", feature = "liveliness-get"))]
+            if let Some(ms) = core
+                .engine
+                .config
+                .interest_timeout
+                .filter(|_| asked_for.query.is_none())
+                .and_then(|bound| bound.before(timeout_ms))
+            {
+                ask.deadline_us = Some(leg_deadline_us(core.engine.clock.now_us(), ms));
+                ask.told = DeadlineTold::Silent;
+            }
             // The session's own queryables are asked under the get's own request id,
             // answered under the local generation (`query::LOCAL_QUERY`), so the get's
             // row is read off a reply's id as a peer's: the leg is held first, which
