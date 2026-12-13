@@ -399,11 +399,19 @@ filter-listeners = []
 # cooperative engine's `get-to-peer`.
 addressed-gets = []
 
-# `link-report`: a get's options may carry the caller's report of what became of each of its
-# sends, link by link (`link_report::LinkReport`), which the engine notes an entry in for each
-# face or group a send was decided for. Off by default, as upstream reports no link apart; named
-# by the cooperative engine's `link-report`.
+# `link-report`: a get's or a write's options may carry the caller's report of what became of each
+# of its sends, link by link (`link_report::LinkReport`), which the engine notes an entry in for
+# each face or group a send was decided for. Off by default, as upstream reports no link apart;
+# named by the cooperative engine's `link-report`.
 link-report = []
+
+# `publish-fallback`: a publish addressed to one node may fall back to one multicast group whose
+# member table holds the node where no link reaches it (`PublishOptions::node_fallback`,
+# `peer_target::fallback_leg`), a statement beside the target node of `publish-statements`, which
+# it takes. Without it the options hold no fallback, so no publish states one and an engine has
+# none to refuse. Off by default, as upstream restricts a write by its locality alone; named by the
+# cooperative engine's `publish-fallback`.
+publish-fallback = ["publish-statements"]
 
 # `link-history-gate`: a gate on each link an entity's live traffic crosses (`link_gate`), closed
 # when the link comes up and opened once the history that link owes the entity is in, or at a

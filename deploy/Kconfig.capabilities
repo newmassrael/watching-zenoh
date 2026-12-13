@@ -527,6 +527,15 @@ config WZ_CAP_PUBLICATION_TARGETS
 	  One write to a set of nodes, sent to all of them or to none, the session's own subscribers among them where the set names its own node (the targets and target_count members of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, wz-own doors).
 	  Exported by: pico.
 
+config WZ_CAP_PUBLICATION_FALLBACK
+	bool "publication-fallback"
+	default n
+	select WZ_CAP_PUBLICATION_TARGETS
+	select WZ_CAP_LINK_REPORT
+	help
+	  A write to one node that no link reaches sent to the one multicast group holding it, and what became of each send of a write, link by link (the fallback and link_report members of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, wz-own doors).
+	  Exported by: pico.
+
 config WZ_CAP_PUBLISHER_SETTINGS
 	bool "publisher-settings"
 	default n

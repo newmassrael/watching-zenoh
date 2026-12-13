@@ -7066,6 +7066,17 @@ mod host_unixsock;
 ))]
 #[cfg(feature = "push")]
 mod host_app;
+// A publish to one node that falls back to its groups, over a program that carries a stream
+// beside the groups, the sessions stepped by the test's turns on the simulated world's clock.
+#[cfg(all(
+    unix,
+    feature = "publish-fallback",
+    feature = "app-transport",
+    feature = "listen",
+    feature = "multicast-beside-unicast",
+    feature = "threads"
+))]
+mod publish_fallback;
 // Two sessions over a serial wire of two pty pairs, the line's links composed as every ABI's are.
 #[cfg(all(
     feature = "push",

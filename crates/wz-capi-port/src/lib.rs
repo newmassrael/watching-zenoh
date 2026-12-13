@@ -1509,9 +1509,9 @@ pub enum StatementNotHonoured {
     /// out whole now.
     #[cfg(feature = "publish-targets")]
     NodesUnreached,
-    /// A report of what became of each send of a query, link by link: an engine that cannot tell
-    /// one link's send from another's would leave it empty, which reads as a query that reached
-    /// no link.
+    /// A report of what became of each send of a query or a publish, link by link: an engine that
+    /// cannot tell one link's send from another's would leave it empty, which reads as a call that
+    /// reached no link.
     LinkReport,
     /// A publisher gated on each link by its history (`link-history-gate`): an engine that
     /// gates none would send a new link its live puts before the history that link owes.
@@ -1527,6 +1527,7 @@ impl StatementNotHonoured {
     pub fn of_publish(opts: &wz_session_core::publish_options::PublishOptions) -> Result<(), Self> {
         use wz_session_core::publish_options::PublishStatement;
         match opts.statement() {
+            None if opts.states_link_report() => Err(Self::LinkReport),
             None => Ok(()),
             Some(PublishStatement::Links) => Err(Self::Links),
             Some(PublishStatement::AdmissionRetry) => Err(Self::AdmissionRetry),
@@ -1534,6 +1535,24 @@ impl StatementNotHonoured {
             Some(PublishStatement::TargetPeer) => Err(Self::TargetPeer),
             #[cfg(feature = "publish-targets")]
             Some(PublishStatement::TargetNodes) => Err(Self::TargetNodes),
+        }
+    }
+
+    /// The answer of an engine that sends a publish addressed to one node on that node's link
+    /// alone and tells its caller nothing of a link apart: a fallback to the node's groups where
+    /// no link reaches it is refused as the address it widens ([`Self::TargetPeer`]), as a query's
+    /// is where no group is joined, and a report of the sends by its own name; a publish that
+    /// states neither passes. A build of the session core without those statements holds neither,
+    /// and every publish passes.
+    pub fn of_fallback_or_report(
+        opts: &wz_session_core::publish_options::PublishOptions,
+    ) -> Result<(), Self> {
+        if opts.node_fallback() != wz_session_core::peer_target::NodeFallback::Nothing {
+            Err(Self::TargetPeer)
+        } else if opts.states_link_report() {
+            Err(Self::LinkReport)
+        } else {
+            Ok(())
         }
     }
 
@@ -1602,7 +1621,9 @@ impl core::fmt::Display for StatementNotHonoured {
                 "a node the publish is addressed to is reached by none of its links, \
                  so it was sent to none"
             }
-            Self::LinkReport => "this engine does not report a query's sends link by link",
+            Self::LinkReport => {
+                "this engine does not report a query's or a publish's sends link by link"
+            }
             #[cfg(feature = "link-history-gate")]
             Self::LinkHistory => {
                 "this engine does not gate a publisher on each link by its history"
@@ -3765,6 +3786,68 @@ mod tests {
         assert_eq!(
             FanoutError::from(StatementNotHonoured::AtomicTx),
             FanoutError::NotHonoured(StatementNotHonoured::AtomicTx)
+        );
+    }
+
+    /// A fallback of a publish's node to its groups and a report of its sends are refused by an
+    /// engine that honours no statement, the fallback under the address it widens, and by one that
+    /// addresses a node but sends to its link alone, the report by its own name; a publish
+    /// addressed to one node with no fallback passes the second. Turned red by `of_publish`
+    /// passing a publish whose only statement is its report, or by `of_fallback_or_report`
+    /// passing a fallback.
+    #[test]
+    fn a_publishs_fallback_and_report_are_refused_by_an_engine_that_sends_neither() {
+        use alloc::string::ToString;
+        use wz_session_core::link_report::{LinkOutcome, LinkReport};
+        use wz_session_core::link_restriction::LinkSlot;
+        use wz_session_core::peer_target::NodeFallback;
+        use wz_session_core::publish_options::PublishOptions;
+        #[derive(Debug)]
+        struct Nothing;
+        impl LinkReport for Nothing {
+            fn note(
+                &self,
+                _: Option<LinkSlot>,
+                _: Option<&wz_session_core::session_zid::SessionZid>,
+                _: LinkOutcome,
+            ) -> Option<usize> {
+                None
+            }
+            fn settle(&self, _: usize, _: LinkOutcome) {}
+        }
+        let report = Nothing;
+        let node = wz_session_core::session_zid::SessionZid::new(&[0xc7]).expect("a zid");
+        let addressed = PublishOptions::put().with_target_peer(node);
+        let fallback = addressed.clone().with_node_fallback(NodeFallback::Groups);
+        let reported = PublishOptions::put().with_link_report(&report);
+        assert_eq!(
+            StatementNotHonoured::of_fallback_or_report(&PublishOptions::put()),
+            Ok(()),
+            "CONTROL"
+        );
+        assert_eq!(
+            StatementNotHonoured::of_fallback_or_report(&addressed),
+            Ok(())
+        );
+        assert_eq!(
+            StatementNotHonoured::of_fallback_or_report(&fallback),
+            Err(StatementNotHonoured::TargetPeer)
+        );
+        assert_eq!(
+            StatementNotHonoured::of_fallback_or_report(&reported),
+            Err(StatementNotHonoured::LinkReport)
+        );
+        assert_eq!(
+            StatementNotHonoured::of_publish(&fallback),
+            Err(StatementNotHonoured::TargetPeer)
+        );
+        assert_eq!(
+            StatementNotHonoured::of_publish(&reported),
+            Err(StatementNotHonoured::LinkReport)
+        );
+        assert_ne!(
+            StatementNotHonoured::LinkReport.to_string(),
+            StatementNotHonoured::TargetPeer.to_string()
         );
     }
 

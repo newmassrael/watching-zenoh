@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What became of each send of one get, link by link: the caller's report, which the engine that
-//! sends the get notes an entry in for each face or group a send of it was decided for, in the
-//! order it decides them. Upstream reports no link apart; a get that states no report is
-//! upstream's get.
+//! What became of each send of one get or one write, link by link: the caller's report, which the
+//! engine that sends it notes an entry in for each face or group a send of it was decided for, in
+//! the order it decides them. Upstream reports no link apart; a get or a write that states no
+//! report is upstream's. The shape is upstream's router's own: it sends each face its own push and
+//! reads whether that face took it (`zenoh/src/net/routing/dispatcher/pubsub.rs` @
+//! `if dst_face.primitives.send_push(msg, reliability) {`), and keeps the answer to itself.
 //!
 //! The report is the caller's and lives for the call alone: options kept past their call
-//! (`QueryOptionsOf::into_owned`) keep none, and an engine that cannot say what became of a send
-//! link by link refuses a report by name rather than leave it empty. Nothing here allocates.
+//! (`QueryOptionsOf::into_owned`, `PublishOptions::lend_apart`) keep none, and an engine that
+//! cannot say what became of a send link by link refuses a report by name rather than leave it
+//! empty. Nothing here allocates.
 
 use crate::link_restriction::LinkSlot;
 use crate::session_zid::SessionZid;

@@ -723,6 +723,7 @@
 # by default, as upstream has no such doors and a schema is otherwise read from the
 # `FileDescriptorSet` `protoc` compiled.
 "off_axis wz-capi-pico proto-text" = ""
+"off_axis wz-capi-pico publication-fallback" = ""
 "off_axis wz-capi-pico publication-options" = ""
 
 # `publish-retry` gates, beside `publication-options`, the write doors of

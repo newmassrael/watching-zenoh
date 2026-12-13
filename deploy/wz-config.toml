@@ -1922,6 +1922,22 @@ abis = ["core", "pico"]
 implies = ["publication-options"]
 help = "One write to a set of nodes, sent to all of them or to none, the session's own subscribers among them where the set names its own node (the targets and target_count members of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, wz-own doors)."
 
+# A write to one node that no established link reaches, sent to the one multicast group whose
+# members include the node, and what became of each send of a write, link by link (the fallback
+# and link_report members of the options of the write doors, past their targets). Off by default:
+# zenoh-pico sends a write to one node on the link to it alone. Its members lie past the set's
+# and its report is the get's, so it implies both families. The cooperative engine sends the
+# fallback to the lowest group holding the node and never beside a link up to it.
+[[capability]]
+id = "publication-fallback"
+kconfig = "WZ_CAP_PUBLICATION_FALLBACK"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["publication-targets", "link-report"]
+help = "A write to one node that no link reaches sent to the one multicast group holding it, and what became of each send of a write, link by link (the fallback and link_report members of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, wz-own doors)."
+
 # A live publisher's settings, read back and changed for its next writes, and the encoding its
 # puts go with read as its parts (zext_publisher_get_settings, zext_publisher_set_settings,
 # zext_publisher_get_encoding). Off by default (docs/design/zext-publication-options.md,
