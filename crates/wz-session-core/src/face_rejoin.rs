@@ -275,7 +275,7 @@ impl<C> MemberColumn for RejoinPair<C> {
 
 /// What [`RejoinPair::fragment`] read: its answer, or the chain of the message its fragment
 /// completed, with the partial message it superseded on the way.
-enum FragmentRead<C> {
+pub(crate) enum FragmentRead<C> {
     Answered(Rejoined),
     Completed {
         chain: C,
@@ -442,34 +442,27 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>>
         frag: FaceFragment<'_>,
         deliver: impl FnOnce(ChainBytes<'_>),
     ) -> Rejoined {
-        let read = member.fragment(&mut self.staging, frag, self.max_bytes);
-        hand_completed(&mut self.staging, read, deliver)
+        let read = self.read(member, frag);
+        self.hand(read, deliver)
     }
 
-    /// [`Self::fragment`] up to what it hands: the fragment, at `sn` of its channel, read into
-    /// `member`, whose row is done with before the message it completed is handed
-    /// ([`Self::hand_staged`]).
-    #[cfg(feature = "session-multicast")]
-    pub(crate) fn read_fragment(
+    /// [`Self::fragment`] up to what it hands: `frag` read into `member`, whose row is done with
+    /// before the message it completed is handed ([`Self::hand`]).
+    pub(crate) fn read(
         &mut self,
         member: &mut RejoinPair<S::Chain>,
-        sn: u64,
         frag: FaceFragment<'_>,
-    ) -> StagedMember<S::Chain> {
-        StagedMember {
-            channel: (frag.reliable, sn, frag.priority),
-            read: member.fragment(&mut self.staging, frag, self.max_bytes),
-        }
+    ) -> FragmentRead<S::Chain> {
+        member.fragment(&mut self.staging, frag, self.max_bytes)
     }
 
-    /// Hand the message `staged`'s fragment completed to `deliver`, or answer what it did.
-    #[cfg(feature = "session-multicast")]
-    pub(crate) fn hand_staged(
+    /// Hand the message `read` completed to `deliver`, or answer what its fragment did.
+    pub(crate) fn hand(
         &mut self,
-        staged: StagedMember<S::Chain>,
+        read: FragmentRead<S::Chain>,
         deliver: impl FnOnce(ChainBytes<'_>),
     ) -> Rejoined {
-        hand_completed(&mut self.staging, staged.read, deliver)
+        hand_completed(&mut self.staging, read, deliver)
     }
 }
 
@@ -480,24 +473,6 @@ impl<const SLOTS: usize, const CAP: usize, S: ReclaimsChains<SLOTS, CAP>>
     /// rows a session before it left, whose release emptied each row with its member.
     pub fn let_go_every(&mut self) {
         self.staging.reclaim();
-    }
-}
-
-/// A group member's fragment read into its row ([`MemberRejoin::read_fragment`]), which no
-/// longer needs the row: the channel it came on, its sequence number and priority, and what was
-/// read.
-#[cfg(feature = "session-multicast")]
-pub(crate) struct StagedMember<C> {
-    channel: (bool, u64, Priority),
-    read: FragmentRead<C>,
-}
-
-#[cfg(feature = "session-multicast")]
-impl<C> StagedMember<C> {
-    /// Whether the fragment came on the reliable channel, its sequence number there and its
-    /// priority.
-    pub(crate) const fn channel(&self) -> (bool, u64, Priority) {
-        self.channel
     }
 }
 
