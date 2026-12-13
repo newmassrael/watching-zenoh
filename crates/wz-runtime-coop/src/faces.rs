@@ -4509,9 +4509,7 @@ impl<
     /// (`io/zenoh-transport/src/unicast/manager.rs` @ `let _ = pl.del_listener(ep).await;`), so
     /// a closed session is reached at none whatever still holds it; then every face's link,
     /// whatever it is doing, after `each` is shown the face, its established session told it
-    /// ends ([`FaceSession::tell_end`]). Whether that tell writes a Close is the link's session's
-    /// to say, as the session's dialect set it: a session whose original closes with nothing said
-    /// leaves its peers to read the end of the link. Either way every link writes what it holds
+    /// ends ([`FaceSession::tell_end`]), which writes the link's Close. Every link writes what it holds
     /// before its stream ends, as zenoh's link drains its pipeline onto the wire before it goes
     /// (`io/zenoh-transport/src/unicast/universal/link.rs` @
     /// `// Drain the transmission pipeline and write remaining bytes on the wire`), and as
@@ -7150,11 +7148,9 @@ mod tests {
     }
 
     /// An end of the faces ends every established link through its session, once, and then aborts
-    /// it: whether that end writes a Close is the link's session's to say, as the session's
-    /// dialect set it, so no link is aborted with what it holds unwritten because its peer is told
-    /// nothing. The CONTROL is the link before the end, neither ended nor aborted. Turned red by
-    /// an end of the faces that aborts a link it did not end first (`LinkSupervisor::end_faces`),
-    /// which loses what a session that says nothing at its close still held.
+    /// it, so no link is aborted with what it holds unwritten. The CONTROL is the link before the
+    /// end, neither ended nor aborted. Turned red by an end of the faces that aborts a link it did
+    /// not end first (`LinkSupervisor::end_faces`), which loses what the link still held.
     #[test]
     fn an_end_of_the_faces_ends_each_link_through_its_session_then_aborts_it() {
         let aborted = Rc::new(Cell::new(0));

@@ -29,7 +29,7 @@ const DIALLER_HOST: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::
 /// Turned red by a close that tells the peer nothing in either dialect (`end_links` in
 /// `engine.rs`), or one that leaves the link held (`EndIo`).
 #[test]
-fn a_close_tells_the_peer_of_each_link_as_the_dialect_says() {
+fn a_close_tells_the_peer_of_each_link_in_either_dialect() {
     let cases = [
         (WireDialect::Zenoh, WhatAmI::Client, true),
         (WireDialect::Zenoh, WhatAmI::Peer, true),
