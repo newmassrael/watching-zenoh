@@ -2754,14 +2754,22 @@ def cmd_selftest() -> int:
     expect("a cell read on one engine fewer times than an interval needs is named with that engine",
            set(swept["not_measured"]) == {"heap-peak"} and "the cooperative engine" in short
            and "the tokio engine" not in short)
+    # The cell as a table holds it before a run: the live table's has figures, or the other mark, once
+    # one has read it.
+    unread = esg.parse_table(swap_text)
+    cells_of_swap = unread["swaps"]["router"]["cells"]
+    cells_of_swap["core-scaling-2-cores"] = {
+        **{k: v for k, v in cells_of_swap["core-scaling-2-cores"].items()
+           if k not in (esg.LOSES, esg.UNREAD, esg.UNMEASURED)},
+        **dict.fromkeys(esg.CELL_FIGURES), esg.UNREAD: {"why": "no machine reads it"}}
     scaled_cells = engine_swap_figures([ran("router/scaling/r1/2", arm, {"msgs_per_s": v})
                                         for arm, v in (("U", 4.0), ("U", 5.0), ("W", 2.0), ("W", 2.5))],
-                                       "run-2", table)
+                                       "run-2", unread)
     scaled = scaled_cells["swaps"]["router"].get("core-scaling-2-cores", {})
-    filled = esg.parse_table(esg.fill_table(swap_text, scaled_cells))
+    filled = esg.parse_table(esg.fill_table(esg.table_text(unread), scaled_cells))
     expect("--fill takes the engine cells as they are written, a cell's unread mark taken off, "
            "and the gate reads the cell",
-           "unread" in table["swaps"]["router"]["cells"]["core-scaling-2-cores"] and scaled and "unread" not in scaled
+           bool(scaled) and esg.UNREAD not in scaled
            and filled["swaps"]["router"]["cells"]["core-scaling-2-cores"] == scaled
            and esg.cell_state(scaled) == "lost")
     with tempfile.TemporaryDirectory() as scratch:

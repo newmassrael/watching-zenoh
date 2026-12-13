@@ -563,6 +563,18 @@ filter-links = ["link-sets"]
 # its row (`wz_capi_port::SessionApi::entity_link_set`, `wz_capi_port::SessionApi::write_filter_link_set`). Without it
 # the engine reads none back, as the port provides.
 set-reads = ["link-sets"]
+# `link-history-gate`: a publisher gated on each link by its history
+# (`wz_capi_port::SessionApi::gate_write_filter_links`, the rule of `wz-session-core`'s
+# `link_gate`): a link that comes up takes none of its puts until the publisher's history
+# queryable has answered a query that came over it, or the publisher's wait has passed; a put is
+# not sent on a link whose gate is closed, and no group is gated. The gates lie in a table of their
+# own beside the write filters'. Without it the engine refuses a gate by name, as the port
+# provides, and keeps no byte of one. Off by default, as zenoh-pico's publisher gates no link.
+link-history-gate = [
+    "queryable",
+    "wz-session-core/link-history-gate",
+    "wz-capi-port/link-history-gate",
+]
 
 # `entity-change`: a standing subscriber's origin and a queryable's completeness and origin, read
 # and changed in place (`wz_capi_port::SessionApi::entity_settings`,

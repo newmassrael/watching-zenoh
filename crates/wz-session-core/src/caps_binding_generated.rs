@@ -754,6 +754,30 @@ pub const MAX_TICKERS: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::MAX_GATED_PUBLISHERS`] is bound.
+pub const MAX_GATED_PUBLISHERS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Local),
+    range: None,
+    storage: Storage::Capacity,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
+/// Where [`super::MAX_GATED_LINKS`] is bound.
+pub const MAX_GATED_LINKS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Remote),
+    range: None,
+    storage: Storage::Capacity,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
 /// Where [`super::GROUP_READS_PER_MOVE`] is bound.
 pub const GROUP_READS_PER_MOVE: LimitBinding = LimitBinding {
     kind: LimitKind::Parameter,
