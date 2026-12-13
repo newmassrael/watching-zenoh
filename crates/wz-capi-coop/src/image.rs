@@ -283,7 +283,7 @@ impl<S: ZeroEmpty> ImageState<S> {
         // SAFETY: the hold's count is the first field of the `ImageKept` `take_block` wrote at the
         // start of the block, which stands while this hold does and writes its layout no more.
         unsafe {
-            (*self._hold.kept.cast::<ImageKept>().as_ptr())
+            (*self._hold.kept().cast::<ImageKept>().as_ptr())
                 .layout
                 .size()
         }
