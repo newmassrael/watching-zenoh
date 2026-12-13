@@ -12,8 +12,8 @@ use std::vec::Vec;
 use wz_session_core::credential_identity::zid_from_spki_der;
 
 use crate::channel::{
-    arena_peak, arena_peak_reset, key_store_slots, make_identity_der, pem, start, Identity,
-    IdentitySlot, Io, PemLabel, Role, Session, Step, TlsError, Transport, Want, MADE_CERT_DER_MAX,
+    arena_peak, arena_peak_reset, key_store, make_identity_der, pem, start, Identity, IdentitySlot,
+    Io, PemLabel, Role, Session, Step, TlsError, Transport, Want, MADE_CERT_DER_MAX,
     MADE_KEY_DER_MAX,
 };
 
@@ -299,31 +299,86 @@ fn two_threads_filling_one_identity_slot_make_one_identity() {
     }
 }
 
+/// PSA's key store keeps no slots of its own: it takes them from the arena as keys are made, so the
+/// library's static memory holds no store and the arena is the one bound on the keys a program
+/// holds. Made past the slots it holds, the store holds more slots, the arena's use rises with
+/// them, and the keys leave the store with their identities.
 #[test]
-fn the_library_holds_the_key_store_the_channels_configuration_declares() {
+fn the_key_store_takes_its_slots_from_the_arena_as_keys_are_made() {
     let _library = library();
-    let slots = key_store_slots().expect("this crate's configuration keeps a store of fixed size");
+    let before = key_store();
+    let made = before.slots.saturating_sub(before.keys).saturating_add(1);
+    arena_peak_reset();
+    let (arena_before, _) = arena_peak().expect("the build measures the arena");
+    let identities: Vec<Identity> = (0..made)
+        .map(|_| Identity::generate(c"CN=wz-key-store").expect("the arena has room for the keys"))
+        .collect();
+    let held = key_store();
+    let (arena_held, _) = arena_peak().expect("the build measures the arena");
+    assert!(
+        held.keys >= before.keys.saturating_add(made),
+        "{made} identities hold a key each: {before:?} then {held:?}"
+    );
+    assert!(
+        held.slots > before.slots,
+        "a store of fixed size: {made} keys past its free slots did not grow it ({before:?} then \
+         {held:?})"
+    );
+    assert!(
+        arena_held > arena_before,
+        "the keys took nothing of the arena: {arena_before} then {arena_held}"
+    );
+    drop(identities);
     assert_eq!(
-        slots.built, slots.declared,
-        "the library was compiled to another key store than the channel's C side was"
+        key_store().keys,
+        before.keys,
+        "each identity's key leaves the store with it"
     );
 }
 
-#[cfg(feature = "host-lock")]
+/// AES's round tables are constants of the image in every build of the channel: the configuration
+/// `vendored` builds with and each Zephyr image that wants AES state it, so no build computes
+/// them into zeroed static memory before its first record.
 #[test]
-fn the_host_build_holds_the_key_store_the_host_declares() {
-    use crate::channel::HOST_KEY_SLOTS;
-
-    let _library = library();
-    let slots = key_store_slots().expect("this crate's configuration keeps a store of fixed size");
-    assert_eq!(
-        slots.declared, HOST_KEY_SLOTS,
-        "the channel's C side was not compiled with the host's key store (WZ_TLS_HOST)"
+fn every_build_of_the_channel_keeps_aes_round_tables_as_constants() {
+    const HOST: &str = include_str!("../config/wz_tls_crypto_config.h");
+    const ZEPHYR: [(&str, &str); 5] = [
+        (
+            "zephyr-tls-fit",
+            include_str!("../../../deploy/zephyr-tls-fit/prj.conf"),
+        ),
+        (
+            "zephyr-tls-loopback",
+            include_str!("../../../deploy/zephyr-tls-loopback/prj.conf"),
+        ),
+        (
+            "zephyr-admin-loopback",
+            include_str!("../../../deploy/zephyr-admin-loopback/prj.conf"),
+        ),
+        (
+            "zephyr-admin-node t2g_client_tls",
+            include_str!("../../../deploy/zephyr-admin-node/overlays/t2g_client_tls.conf"),
+        ),
+        (
+            "zephyr-admin-node qemu_admin_fixed_tls",
+            include_str!("../../../deploy/zephyr-admin-node/overlays/qemu_admin_fixed_tls.conf"),
+        ),
+    ];
+    let states = |text: &str, line: &str| text.lines().any(|l| l.trim() == line);
+    assert!(
+        states(HOST, "#define MBEDTLS_AES_ROM_TABLES"),
+        "the vendored configuration computes AES's tables into RAM"
     );
-    assert_eq!(
-        slots.built, HOST_KEY_SLOTS,
-        "the library was not compiled with the host's key store (WZ_TLS_HOST)"
-    );
+    for (image, conf) in ZEPHYR {
+        assert!(
+            states(conf, "CONFIG_PSA_WANT_KEY_TYPE_AES=y"),
+            "{image} no longer wants AES: drop it from this list"
+        );
+        assert!(
+            states(conf, "CONFIG_MBEDTLS_AES_ROM_TABLES=y"),
+            "{image} computes AES's tables into RAM"
+        );
+    }
 }
 
 /// ES256 by the library's PSA Crypto against signatures `ring` made: a genuine one verifies, and a

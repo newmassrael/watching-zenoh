@@ -214,6 +214,29 @@ impl<const N: usize> LinkGates<N> {
         }
     }
 
+    /// What the gate of `peer` says of its traffic at `now_ms`, read without writing: a closed
+    /// gate whose deadline has come reads open, as [`Self::admits`] would leave it. For a reader
+    /// that holds the table shared, as a put decided under a shared hold of its session does.
+    pub fn admission(&self, peer: &GatePeer, now_ms: u64) -> Admission {
+        match self.rows.iter().find(|gate| gate.names(peer)) {
+            None => Admission::Unknown,
+            Some(&Gate::Closed { until_ms, .. }) if now_ms < until_ms => Admission::Closed,
+            Some(_) => Admission::Open,
+        }
+    }
+
+    /// Let go of every row but the gates still closed at `now_ms`: for an entity to which an open
+    /// gate and no gate say the same, a sender that lets every link no gate names pass, so a row
+    /// that opened does not keep the place of a link that comes up after it. The ticket of a row
+    /// let go of opens nothing.
+    pub fn retain_closed(&mut self, now_ms: u64) {
+        for gate in &mut self.rows {
+            if !matches!(*gate, Gate::Closed { until_ms, .. } if now_ms < until_ms) {
+                *gate = Gate::Free;
+            }
+        }
+    }
+
     /// What the gate of `peer` says of its traffic at `now_ms`: a closed gate whose deadline has
     /// come stands open from here on.
     pub fn admits(&mut self, peer: &GatePeer, now_ms: u64) -> Admission {
@@ -336,6 +359,41 @@ mod tests {
             "generation zero is no closing's"
         );
         assert_eq!(GateTicket::of_word(u64::MAX), None);
+    }
+
+    #[test]
+    fn an_admission_read_shared_opens_nothing_and_says_what_admits_says() {
+        let mut gates = LinkGates::<2>::new();
+        gates.close(node(1), 100).unwrap();
+        assert!(gates.open_known(node(2)));
+        assert_eq!(gates.admission(&node(1), 99), Admission::Closed);
+        assert_eq!(gates.admission(&node(1), 100), Admission::Open);
+        assert_eq!(gates.admission(&node(2), 0), Admission::Open);
+        assert_eq!(gates.admission(&node(3), 0), Admission::Unknown);
+        // The shared read past the deadline wrote nothing: an earlier time reads it closed still.
+        assert_eq!(gates.admission(&node(1), 50), Admission::Closed);
+        assert_eq!(gates.admits(&node(1), 50), Admission::Closed);
+    }
+
+    #[test]
+    fn retaining_the_closed_rows_frees_the_open_and_the_lapsed() {
+        let mut gates = LinkGates::<3>::new();
+        let lapsing = gates.close(node(1), 100).unwrap();
+        let standing = gates.close(node(2), 300).unwrap();
+        assert!(gates.open_known(node(3)));
+        gates.retain_closed(200);
+        assert_eq!(gates.admission(&node(1), 0), Admission::Unknown);
+        assert_eq!(gates.admission(&node(3), 0), Admission::Unknown);
+        assert_eq!(gates.admission(&node(2), 200), Admission::Closed);
+        assert!(
+            !gates.open(lapsing),
+            "a row let go of is opened by no ticket of it"
+        );
+        // The freed rows take the next links.
+        gates.close(node(4), 400).unwrap();
+        gates.close(node(5), 400).unwrap();
+        assert_eq!(gates.close(node(6), 400), Err(GateRefusal::Full));
+        assert!(gates.open(standing));
     }
 
     #[test]

@@ -260,6 +260,8 @@ remnants); its 1,276 B are U2's door lines and stay.
 
 Steps: CP-E1 to CP-E5. They replace U6-1 to U6-5.
 
+CP-E5's remainder (a token joined, left and told by one body each) read -88 B api, -56 B pdef and 0 nostd, where -200 to -300 was expected: the three bodies it made (205 B api) took back about two thirds of what its callers gave up.
+
 ### 1.8 F: the session's life and the pump's session half (tightens U1 R1, S1, P)
 
 **zenoh-pico.** `_z_open` (558) reads the config and opens the transport by its locators

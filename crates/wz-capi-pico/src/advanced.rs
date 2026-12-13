@@ -513,6 +513,9 @@ unsafe fn advanced_publisher_options<'a>(
         time_grammar: false,
         // The options state no gate; the door gives the one its session holds.
         key_gate: wz_session_core::session_init_params::OutboundKeyGate::AsHeld,
+        // zenoh-pico's options gate no link; the door gives the wait its ext states.
+        #[cfg(feature = "link-history-gate")]
+        link_history: None,
     };
     // R2485 — NONE is what a publisher with neither switch gets, and pico spells
     // that rule in one place: `vendor/zenoh-pico/src/api/advanced_publisher.c` @
@@ -644,7 +647,17 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
     keyexpr: *const z_loaned_keyexpr_t,
     options: *const ze_advanced_publisher_options_t,
 ) -> ZResult {
-    guarded(|| declare_advanced_publisher(zs, pub_, keyexpr, options, None))
+    guarded(|| {
+        declare_advanced_publisher(
+            zs,
+            pub_,
+            keyexpr,
+            options,
+            None,
+            #[cfg(feature = "link-history-gate")]
+            None,
+        )
+    })
 }
 
 /// The body of every door that declares an advanced publisher: pico's, and the one whose cache
@@ -659,6 +672,7 @@ pub(crate) unsafe fn declare_advanced_publisher(
     keyexpr: *const z_loaned_keyexpr_t,
     options: *const ze_advanced_publisher_options_t,
     storage: Option<crate::history_storage::HistoryStorage>,
+    #[cfg(feature = "link-history-gate")] link_history: Option<core::num::NonZeroU32>,
 ) -> ZResult {
     {
         if pub_.is_null() {
@@ -711,6 +725,8 @@ pub(crate) unsafe fn declare_advanced_publisher(
         let block_options = BlockOptions {
             time_grammar: handle.ext.time_grammar,
             key_gate: handle.ext.key_gate(),
+            #[cfg(feature = "link-history-gate")]
+            link_history,
             ..advanced_publisher_options(options)
         };
         // The set its session's config gives the publisher's key, which every part of it takes.
@@ -5277,6 +5293,84 @@ mod tests {
         };
         assert_eq!(code, Z_OK);
         assert_eq!(drops.load(Ordering::SeqCst), 2, "with the closure");
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A gate of each link asked of publisher options that enable no cache is refused with
+    /// `Z_EINVAL` and no handle written, as the gate names the cache's queryable; asked with the
+    /// cache, the publisher is declared, its gate stated on the session's engine, and undeclared as
+    /// any other, and a second gated publisher of the session is declared beside it. Turned red by
+    /// the cache check missing (the gate then refused by the engine, a code other than
+    /// `Z_EINVAL`), or a gate the engine refuses (`gate_write_filter_links` not carried out),
+    /// which declares neither.
+    #[cfg(all(feature = "peer", feature = "link-tcp", feature = "link-history-gate"))]
+    #[test]
+    fn a_publisher_link_gate_is_declared_with_the_cache_and_refused_without_it() {
+        use crate::history_storage::{
+            zext_advanced_publisher_options_t, zext_declare_advanced_publisher,
+        };
+        use crate::result::Z_EINVAL;
+        use crate::session::{
+            listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        let ext = zext_advanced_publisher_options_t {
+            link_history_ms: 500,
+            ..zext_advanced_publisher_options_t::DEFAULT
+        };
+        let declare = |publisher: &mut ze_owned_advanced_publisher_t,
+                       key: &core::ffi::CStr,
+                       options: &ze_advanced_publisher_options_t| {
+            // SAFETY: a view is plain data, and the text is a live C string.
+            let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+            // SAFETY: as above.
+            let viewed =
+                unsafe { crate::keyexpr::z_view_keyexpr_from_str(&mut view, key.as_ptr()) };
+            assert_eq!(viewed, Z_OK);
+            // SAFETY: the view is live for the declaration, which copies the key, and every
+            // other pointer is the frame's.
+            unsafe {
+                zext_declare_advanced_publisher(
+                    loaned,
+                    publisher,
+                    crate::keyexpr::z_view_keyexpr_loan(&view),
+                    options,
+                    &ext,
+                )
+            }
+        };
+        // SAFETY: the options are plain data, filled by their default before they are read.
+        let mut options: ze_advanced_publisher_options_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        unsafe { ze_advanced_publisher_options_default(&mut options) };
+        let mut first = ze_owned_advanced_publisher_t::null_value();
+        assert_eq!(
+            declare(&mut first, c"demo/adv/pub/gated", &options),
+            Z_EINVAL,
+            "no cache to gate on"
+        );
+        assert!(first.handle.is_null());
+
+        options.cache.is_enabled = true;
+        options.cache.max_samples = 2;
+        assert_eq!(declare(&mut first, c"demo/adv/pub/gated", &options), Z_OK);
+        assert!(!first.handle.is_null());
+        let mut second = ze_owned_advanced_publisher_t::null_value();
+        assert_eq!(
+            declare(&mut second, c"demo/adv/pub/gated/too", &options),
+            Z_OK,
+            "a second gated publisher"
+        );
+        for publisher in [&mut first, &mut second] {
+            // SAFETY: the publisher is live and owned here, and given up by this call.
+            let code =
+                unsafe { ze_undeclare_advanced_publisher(ze_advanced_publisher_move(publisher)) };
+            assert_eq!(code, Z_OK);
+        }
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }

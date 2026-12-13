@@ -334,18 +334,6 @@ pub const ENGINE_ROWS: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
-/// Where [`super::HOST_THREADS`] is bound.
-pub const HOST_THREADS: LimitBinding = LimitBinding {
-    kind: LimitKind::Bound,
-    driven: Some(Driven::Local),
-    range: None,
-    storage: Storage::Capacity,
-    scope: &[Scope::Runtime],
-    binding_heap: Some(Binding::Build),
-    binding_fixed: Some(Binding::Build),
-    wire: Wire::None,
-};
-
 /// Where [`super::HELD_SAMPLES`] is bound.
 pub const HELD_SAMPLES: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
@@ -758,6 +746,30 @@ pub const MAX_TIMERS: LimitBinding = LimitBinding {
 pub const MAX_TICKERS: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
     driven: Some(Driven::Local),
+    range: None,
+    storage: Storage::Capacity,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
+/// Where [`super::MAX_GATED_PUBLISHERS`] is bound.
+pub const MAX_GATED_PUBLISHERS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Local),
+    range: None,
+    storage: Storage::Capacity,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
+/// Where [`super::MAX_GATED_LINKS`] is bound.
+pub const MAX_GATED_LINKS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Remote),
     range: None,
     storage: Storage::Capacity,
     scope: &[Scope::Session],
