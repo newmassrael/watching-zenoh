@@ -2393,16 +2393,22 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             }
         }
         // The two id spaces this session resolves through, as the subscriber side just refreshed
-        // them: an `M=0` alias names an id WE declared and is answered out of the right table.
+        // them: an `M=0` alias names an id WE declared and is answered out of the right table,
+        // which is lent for a declaration that names one alone.
         #[cfg(any(
             feature = "declare-subscriber",
             feature = "declare-queryable",
             feature = "liveliness-token",
             feature = "liveliness-get",
         ))]
-        let peer_table = peers
-            .subscribers
-            .mapping_spaces_over(&peers.keys, self.tables.own_space());
+        let peer_table = peers.subscribers.mapping_spaces_over(
+            &peers.keys,
+            if declare.names_own_space() {
+                self.tables.own_space()
+            } else {
+                None
+            },
+        );
         #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
         let own_tables = &self.tables;
         #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
@@ -3471,7 +3477,8 @@ mod tests {
     /// The CONTROL is the subscriber on a key the filter meets. Turned red by an entry that answers
     /// a move whatever key it read, tables that read every key as met
     /// (`SessionTables::write_filters_meet`), or a filter declared that moves no count
-    /// (`SessionTables::filter_moves`).
+    /// (`SessionTables::filter_moves`), or a declaration naming a key of our own space handed none
+    /// of it (`LentDeclare::names_own_space`).
     #[cfg(feature = "rx-control")]
     #[test]
     fn a_declares_own_entry_moves_the_filters_only_where_its_key_meets_one() {
@@ -3482,6 +3489,7 @@ mod tests {
         use wz_codecs::undecl_subscriber::UndeclSubscriberView;
         use wz_codecs::wireexpr::{WireexprView, WireexprViewVariant};
         use wz_codecs::wireexpr_local::WireexprLocalView;
+        use wz_codecs::wireexpr_nonlocal::WireexprNonlocalView;
         let mut observer = crate::slot_observer::tests::observer_of_build::<LoggedTableSinks>();
         let mut peers = PeerTables::new();
         let mut requesters = Req::new();
@@ -3573,6 +3581,26 @@ mod tests {
         assert!(
             moves(&mut observer, undeclare(4), None),
             "a filter declared since its declaration reads the key again"
+        );
+        let own = observer
+            .tables
+            .declare_keyexpr("topic/a")
+            .expect("a table of the build's bound has room");
+        let ours = DeclareViewVariant::CodecZenohDeclSubscriber(DeclSubscriberView {
+            id: 5,
+            keyexpr: WireexprView {
+                body: WireexprViewVariant::WireexprNonlocal(WireexprNonlocalView {
+                    id: own.id,
+                    suffix_len: Default::default(),
+                    suffix: Default::default(),
+                }),
+            },
+            ..Default::default()
+        });
+        moves(&mut observer, ours, None);
+        assert!(
+            moves(&mut observer, undeclare(5), None),
+            "a key named by an id of our own space is the key we declared"
         );
     }
 

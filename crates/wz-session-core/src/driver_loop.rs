@@ -2177,6 +2177,23 @@ impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
         self.record.sender()
     }
 
+    /// Whether its declaration names its key by an id of the reader's own space (`M=0`), so a
+    /// dispatch lends that space to resolve it. An undeclaration and a Final name no key of it,
+    /// what an undeclaration carries beside its id being the sender's space alone.
+    #[inline(always)]
+    pub fn names_own_space(self) -> bool {
+        use wz_codecs::declare::DeclareViewVariant as V;
+        use wz_codecs::wireexpr::WireexprViewVariant;
+        let keyexpr = match &self.declare.body {
+            V::CodecZenohDeclKexpr(decl) => &decl.keyexpr,
+            V::CodecZenohDeclSubscriber(decl) => &decl.keyexpr,
+            V::CodecZenohDeclQueryable(decl) => &decl.keyexpr,
+            V::CodecZenohDeclToken(decl) => &decl.keyexpr,
+            _ => return false,
+        };
+        matches!(keyexpr.body, WireexprViewVariant::WireexprNonlocal(_))
+    }
+
     /// The record it is, for a reader of every kind.
     #[inline(always)]
     pub fn record(self) -> &'r InPlaceRecord<'a, 'f> {
@@ -3637,6 +3654,10 @@ mod record_view_tests {
         assert!(core::ptr::eq(told.view(), &view), "the view it is");
         assert!(core::ptr::eq(told.record(), &record), "the record it is");
         assert_eq!(told.sender(), record.sender());
+        assert!(
+            !told.names_own_space(),
+            "a key spelt out names no id of the reader's"
+        );
         match record.to_message() {
             Some(crate::network_message::NetworkMessage::Declare(declare)) => {
                 assert_eq!(
