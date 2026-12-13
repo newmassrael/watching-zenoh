@@ -37,8 +37,8 @@ fn joined(at: &str) -> crate::Session {
 }
 
 /// The second peer joins the port the first was given. Turned red by a group joined on port 0
-/// whose session does not say the port it was given, or by a put whose fragments the group's
-/// other end does not put together.
+/// whose session does not say the port it was given, by a put whose fragments the group's other
+/// end does not put together, or by one that reads a datagram into less than the group's batch.
 #[test]
 fn a_put_of_a_datagram_and_one_of_many_each_cross_a_group() {
     let putting_to = joined("udp/224.0.0.1:0");

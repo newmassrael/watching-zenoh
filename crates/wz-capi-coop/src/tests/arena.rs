@@ -1043,8 +1043,8 @@ const PORT_PARTS: [&str; 4] = [
 ];
 
 /// A session that joins groups is lent a receive buffer for each group it may join, of the largest
-/// batch a group it names sends, under the build's multicast batch, after the links' tables: the
-/// stack claims one when a group is joined. Turned red by a buffer for each group asked past the
+/// batch a group it names sends, after the links' tables: the stack claims one when a group is
+/// joined. Turned red by a buffer for each group asked past the
 /// groups the plan counts (`GROUP_FACES`), or one shorter than the largest group's batch.
 #[cfg(all(feature = "group", not(wz_on_use)))]
 #[test]
@@ -1059,7 +1059,7 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
         &SessionLimits::defaults(),
     )
     .expect("lays an arena out");
-    let bytes = 2_048_usize.min(caps::PICO_MULTICAST_BATCH_BYTES);
+    let bytes = 2_048;
     let buffers = row(&plan, "link group receive buffers");
     assert_eq!(buffers.count, asked);
     assert_eq!(buffers.entry_bytes, bytes, "the largest group's batch");
@@ -1269,9 +1269,34 @@ pub(super) fn group_join(batch_size: u16) -> wz_capi_port::group::GroupJoin {
     }
 }
 
+/// A group whose Join states a batch past the zenoh-pico interface's bound
+/// (`PICO_MULTICAST_BATCH_BYTES`), as zenoh's 8192 is past its default, has a receive buffer of
+/// that batch: each member of the group may send that much. Turned red by a buffer held to the
+/// bound, which drops every datagram between the two.
+#[cfg(feature = "group")]
+#[test]
+fn a_groups_buffer_holds_the_batch_its_join_states_past_the_pico_interfaces_bound() {
+    let stated = caps::PICO_MULTICAST_BATCH_BYTES + 1;
+    let batch = u16::try_from(stated).expect("the bound is under a Join's widest batch");
+    let plan = ArenaPlan::of(
+        &CoopConfig {
+            groups: vec![group_join(batch)],
+            ..client_config()
+        },
+        &SessionLimits::defaults(),
+    )
+    .expect("lays an arena out");
+    #[cfg(not(wz_on_use))]
+    assert_eq!(row(&plan, "link group receive buffers").entry_bytes, stated);
+    #[cfg(wz_on_use)]
+    assert_eq!(
+        plan.transport().groups_sized(),
+        wz_runtime_coop::group_transport::HeapGroups::sized(stated)
+    );
+}
+
 /// Where the tables take their memory on use, a session that joins groups lays out no buffer for
-/// them and sizes each group's own to the largest group's batch under the build's multicast batch,
-/// the length the arena would lend; one that names no group sizes none. Turned red by a plan that
+/// them and sizes each group's own to the largest group's batch, the length the arena would lend; one that names no group sizes none. Turned red by a plan that
 /// still lays the groups' buffers out on use, or a source sized to another length.
 #[cfg(all(feature = "group", wz_on_use))]
 #[test]
@@ -1291,7 +1316,7 @@ fn an_on_use_session_sizes_its_groups_buffers_and_lays_out_none() {
             .all(|row| !row.part().starts_with("link group receive")),
         "an on-use plan lays out no buffer of a group: {plan:?}"
     );
-    let bytes = 2_048_usize.min(caps::PICO_MULTICAST_BATCH_BYTES);
+    let bytes = 2_048;
     assert_eq!(plan.transport().groups_sized(), HeapGroups::sized(bytes));
 
     let none = ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("a plan");
