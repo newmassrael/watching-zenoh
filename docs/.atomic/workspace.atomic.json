@@ -9978,6 +9978,22 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5806": {
+      "decision_summary": "Hand each step of a turn the row the turn found.",
+      "changes_bullets": [
+        "docs(size): Record the row step and its measured bytes.",
+        "refactor(coop): Hand each step's sink the row the turn found."
+      ],
+      "verification_bullets": [
+        "363 coop named tests in five forms; clippy in three forms; 15 static gates; size 0, -896, -976 before the merge with main"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the doors are read body by body next"
+      ]
     }
   },
   "inventory_entries": {
