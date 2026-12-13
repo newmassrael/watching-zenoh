@@ -94,6 +94,11 @@ fn open_filling_with(
         return None;
     }
     selected.expect("a build carrying multicast-send-hold admits it on");
+    // On for every member: only a put that states a retry reads it.
+    #[cfg(all(feature = "admission-retry", feature = "listen"))]
+    policy
+        .select_publisher_admission_retry(wz_session_core::policy::PublisherAdmissionRetry::On)
+        .expect("a build carrying admission-retry admits it on");
     let stack = Arc::new(Filling::default());
     let transport = Arc::new(AppTransport::new(
         Box::new(Table(Mutex::new(AppLinkTable::new()))),
@@ -261,6 +266,45 @@ fn without_the_hold_a_put_on_a_full_socket_waits_until_the_socket_takes_it() {
         0,
         "a put that waited for the socket is no drop"
     );
+    SessionDrive::close(&*member);
+}
+
+/// A put that states an admission retry, on a session that holds no link beside its group, is the
+/// group's one write, made on the first pass, and pauses for nothing, in every form that keeps the
+/// session's links under one send place. CONTROL: a put that states none is sent. Turned red by a
+/// retry that offers the put to the links alone, or that sends the group the put again
+/// (`Session::retry_on_links`).
+#[cfg(all(feature = "admission-retry", feature = "listen"))]
+#[test]
+fn a_put_that_states_a_retry_is_sent_to_its_group_once_and_pauses_for_nothing() {
+    use wz_session_core::admission_retry::AdmissionRetry;
+
+    // No beacon is due but the first JOIN, which leaves by the first put.
+    let (member, stack, _transport) = open_filling_with(false, |config| {
+        config.groups[0].profile.join_interval_ms = 600_000;
+    })
+    .expect("off is in every build's domain");
+    put_with(&member, CongestionControl::Drop);
+    let sent = || stack.sent.load(Ordering::SeqCst);
+    let pauses = || member.takes.retry_pauses.load(Ordering::Relaxed);
+    assert!(sent() > 0, "CONTROL: a put that states no retry is sent");
+
+    let (before, paused) = (sent(), pauses());
+    let answer = member.publish_on_wire_all(
+        "demo/group/retried",
+        &WireKey::literal(),
+        b"once",
+        &PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(CongestionControl::Block)
+            .with_admission_retry(AdmissionRetry {
+                attempts: 3,
+                delay_ms: 1,
+            }),
+    );
+    assert_eq!(answer, Ok(0), "the group took the retried put");
+    assert_eq!(sent(), before + 1, "in one datagram");
+    assert_eq!(pauses(), paused, "and no pass followed the first");
     SessionDrive::close(&*member);
 }
 

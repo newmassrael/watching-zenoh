@@ -1209,6 +1209,7 @@ dependencies = [
  "wz-codecs",
  "wz-codegen-build",
  "wz-ext-pubsub",
+ "wz-host-sync",
  "wz-link-cause",
  "wz-node-time",
  "wz-open-plan",

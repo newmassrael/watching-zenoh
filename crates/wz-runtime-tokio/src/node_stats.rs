@@ -500,6 +500,7 @@ mod tests {
             peer,
             whatami: WhatAmI::Peer,
             locator: std::net::SocketAddr::from(([10, 0, 0, 2], 7446)),
+            after_gap: false,
         });
 
         let all = MetricsQuery {

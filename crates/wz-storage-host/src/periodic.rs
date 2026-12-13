@@ -8,6 +8,8 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use wz_host_sync::ThreadRole;
+
 /// A thread that runs a storage's periodic work until the handle is dropped. The drop wakes the
 /// thread from the sleep it is in and waits for it to end, so the work never runs past its handle.
 pub(crate) struct Periodic {
@@ -27,19 +29,17 @@ struct Stop {
 }
 
 impl Periodic {
-    /// Run `work` on a thread named `name`. The work returns once a sleep reports the handle
+    /// Run `work` on a thread of `role`. The work returns once a sleep reports the handle
     /// dropped, or earlier of its own accord.
     pub(crate) fn spawn(
-        name: &str,
+        role: &ThreadRole,
         work: impl FnOnce(&Sleeper) + Send + 'static,
     ) -> io::Result<Self> {
         let stop = Arc::new(Stop::default());
         let sleeper = Sleeper {
             stop: Arc::clone(&stop),
         };
-        let thread = std::thread::Builder::new()
-            .name(name.to_string())
-            .spawn(move || work(&sleeper))?;
+        let thread = role.builder().spawn(move || work(&sleeper))?;
         Ok(Self {
             stop,
             thread: Some(thread),
@@ -114,12 +114,14 @@ mod tests {
 
     use super::*;
 
+    static TEST: ThreadRole = ThreadRole::new("periodic");
+
     /// Turned red by a sleep that reports `false` for time that passed, or ends before it.
     #[test]
     fn a_sleep_that_passes_reports_it() {
         let slept = Arc::new(AtomicBool::new(false));
         let observed = Arc::clone(&slept);
-        let periodic = Periodic::spawn("periodic-test", move |sleeper| {
+        let periodic = Periodic::spawn(&TEST, move |sleeper| {
             let start = Instant::now();
             let passed = sleeper.sleep(20);
             observed.store(
@@ -142,7 +144,7 @@ mod tests {
     fn dropping_the_handle_ends_a_sleep_and_waits_for_the_work() {
         let woke = Arc::new(AtomicUsize::new(0));
         let observed = Arc::clone(&woke);
-        let periodic = Periodic::spawn("periodic-test", move |sleeper| {
+        let periodic = Periodic::spawn(&TEST, move |sleeper| {
             while sleeper.sleep(u64::MAX) {}
             observed.fetch_add(1, Ordering::SeqCst);
         })

@@ -91,6 +91,14 @@ impl<W: WordCell> PeerRx<W> {
             .store(u64::from(crate::extpatch::NO_PATCH), Ordering::Relaxed);
     }
 
+    /// Keep the id of the peer that left a row just cleared: what a group's table tells that
+    /// peer's return by ([`crate::multicast_dispatch`]). The row holds no peer by it; the table's
+    /// own address of the row says whether one does.
+    #[cfg(feature = "session-multicast")]
+    pub(crate) fn keep_id(&mut self, left: SessionZid) {
+        self.zid = Some(left);
+    }
+
     /// The peer's zenoh id, `None` while the row holds no peer.
     pub fn zid(&self) -> Option<&SessionZid> {
         self.zid.as_ref()

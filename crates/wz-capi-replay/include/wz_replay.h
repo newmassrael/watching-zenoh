@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * The C ABI over wz-replay's PLAN half.
+ * The C ABI over the replay engine's PLAN half.
  *
  * MEMORY RULE, and it is the whole contract: NOTHING CROSSES THIS BOUNDARY
  * ALLOCATED. No strings, no handles, no callbacks. Every function writes into a
@@ -16,12 +16,12 @@
  * A promise that can be kept absolutely is worth more than one carrying an
  * exception. wz_replay_abi_version moves if this paragraph ever does.
  *
- * WHAT THIS LIBRARY IS FOR. wz-replay decides how fast a capture plays back
+ * WHAT THIS LIBRARY IS FOR. The replay engine decides how fast a capture plays back
  * and what a fuzzing run does to a payload. Both are pure functions of values
  * you already hold, and until this ABI existed a product linking C could call
  * neither — so one wrote the pacing judgement a second time. Two
  * implementations of one judgement drift. Everything below is wz's own
- * answer; nothing here decides anything the wz-replay command line would
+ * answer; nothing here decides anything the replay command line would
  * decide differently.
  *
  * WHAT IT IS NOT. It opens no socket, starts no thread and sends nothing. It
@@ -89,7 +89,7 @@ extern "C" {
  * the UNITS DIFFER. A captured_at_millis entry is MILLISECONDS since the Unix
  * epoch; wz_dissect_record.ts_ns is NANOSECONDS since it. So a record's ts_ns is
  * not fed straight in, only its "no reading" is. Convert a real reading by
- * dividing by 1000000 and truncating, which is the rule wz_dissect's own clock
+ * dividing by 1000000 and truncating, which is the rule the dissector's own clock
  * applies when it narrows a pushed ts_ns (a record's ts_ns is already that
  * millisecond widened back, so for a record the division is exact), and pass the
  * sentinel through UNDIVIDED:
@@ -113,23 +113,23 @@ extern "C" {
 
 /* ------------------------------------------------------------- vocabulary
  *
- * Each block below mirrors one Rust enum in wz-replay's plan half, and the
- * WZ-ABI-MIRRORS line is machine-read: scripts/lib/capi_replay_vocabulary.py
- * DERIVES the variant set from that crate's source and fails if this file does
+ * Each block below names every value of one kind the replay engine answers or
+ * takes, and its @mirrors line is machine-read: a check of the library's
+ * DERIVES the values of that kind from the engine and fails if this file does
  * not name a constant for each. A header naming five of six values compiles,
  * links, passes every ABI test, and tells you that a value you will receive
- * does not exist — which is what the gate is for, and what wz-capi-dissect
+ * does not exist — which is what the check is for, and what wz_dissect.h
  * paid for first.
  */
 
-/* WZ-ABI-MIRRORS: Timing -> WZ_REPLAY_TIMING_ */
+/* @mirrors Timing -> WZ_REPLAY_TIMING_ */
 /* Every gap is `gap_millis`. The DEFAULT the command line keeps. */
 #define WZ_REPLAY_TIMING_DECLARED 0
 /* Use the interval the CAPTURE recorded between consecutive samples, falling
  * back to `gap_millis` for a pair with no resolvable time. */
 #define WZ_REPLAY_TIMING_CAPTURE 1
 
-/* WZ-ABI-MIRRORS: TimingSource -> WZ_REPLAY_SOURCE_ */
+/* @mirrors TimingSource -> WZ_REPLAY_SOURCE_ */
 /* The declared gap. */
 #define WZ_REPLAY_SOURCE_DECLARED 0
 /* The interval between this sample's capture time and the previous one's. */
@@ -142,7 +142,7 @@ extern "C" {
  * evidence that your replay was not the capture's pace. */
 #define WZ_REPLAY_SOURCE_UNMEASURABLE 2
 
-/* WZ-ABI-MIRRORS: Mutation -> WZ_REPLAY_MUTATION_
+/* @mirrors Mutation -> WZ_REPLAY_MUTATION_
  *
  * `operand` and `seed` are wz_replay_mutate's two parameters; which one an arm
  * reads is stated per arm. An arm that reads neither ignores both. Every
@@ -163,7 +163,7 @@ extern "C" {
 /* Rewrite every byte from `seed`, keeping the length. */
 #define WZ_REPLAY_MUTATION_SCRAMBLE 4
 
-/* WZ-ABI-MIRRORS: ScheduleError -> WZ_REPLAY_ERR_
+/* @mirrors ScheduleError -> WZ_REPLAY_ERR_
  *
  * The two refusals a schedule can carry, mirrored onto the result codes above
  * rather than onto a family of their own: a caller reads one int from
@@ -208,9 +208,9 @@ typedef struct wz_replay_emission {
  *
  * Adding the macro does NOT move the revision. A define is compiled in, not
  * linked, and the revision moves for a symbol, a vocabulary constant or the
- * memory rule. It moves WITH the function and never on its own:
- * capi_replay_abi_pin.py reads this define, loads the library, calls the
- * function, and refuses when the two disagree. */
+ * memory rule. It moves WITH the function and never on its own: a check of the
+ * library's reads this define, loads the library, calls the function, and
+ * refuses when the two disagree. */
 #define WZ_REPLAY_ABI_REVISION 1
 
 /* The ABI revision this build implements. Moves when a symbol, a vocabulary

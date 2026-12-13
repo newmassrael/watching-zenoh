@@ -46,7 +46,7 @@ use crate::sub::{declare_subscriber_delivered, offload_of, z_subscriber_options_
 use std::sync::Arc;
 
 use std::thread::JoinHandle;
-use wz_host_sync::{Condvar, Mutex, MutexGuard};
+use wz_host_sync::{Condvar, Mutex, MutexGuard, ThreadRole};
 
 use wz_session_core::delivery_lane::copied::{Admission, CopiedLane, CopiedStats, LaneSample};
 use wz_session_core::limits::SessionLimits;
@@ -217,8 +217,9 @@ impl SubscriberLane {
             wake: Condvar::new(),
         });
         let consumed = shared.clone();
-        let consumer = std::thread::Builder::new()
-            .name("wz-capi-c-offload".to_owned())
+        static OFFLOAD: ThreadRole = ThreadRole::new("zext-offload");
+        let consumer = OFFLOAD
+            .builder()
             .spawn(move || consume(&consumed, callback))
             .ok()?;
         Some(Self {

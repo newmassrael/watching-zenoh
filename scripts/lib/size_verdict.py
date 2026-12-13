@@ -80,7 +80,8 @@ judging it as one is wrong both ways. So a receipt names what wrote the image: t
 library (`getconf GNU_LIBC_VERSION`), the digest of each start file and static library the C
 driver links into a shared library (`crt`), the linker cargo was pointed at (`linker`), and the
 digest of the library's `.comment`, where its compiler and linker name themselves. Two receipts
-whose fingerprints differ in any line are not compared: exit 2, with the lines that differ.
+whose fingerprints differ in any line are not compared: exit 2, with the lines that differ. One
+line is of the base alone, `lints` (see "A base a new compiler would refuse").
 
 ## A pair is chosen, or built, under one fingerprint
 
@@ -125,6 +126,20 @@ is its own, so a head is not built to a fingerprint it cannot have. The base bui
 compiler gives the toolchain's share (`share`): one line of each image, the flash and RAM the
 compiler moved, which the landing's record keeps and nothing judges.
 
+## A base a new compiler would refuse
+
+wz's workspace denies every warning, and a newer compiler warns of code an older one took: the base
+of a landing that moves the toolchain then does not compile by the head's, whatever it weighs
+(rust 1.100 deprecated `fetch_update`, which a base of 1.97 calls). So a base built by the head's
+toolchain is built with the lints its workspace denies or forbids brought down to warnings
+(`warned`), in the manifest of the base worktree for that build alone. A lint level is no argument
+of code generation, and the same tree built both ways has the same sections and the same symbols.
+
+The build is said in its receipt: `FP lints warned`. So it is a receipt of its own beside one of the
+same tree with its lints held, and it stands for a base alone (`stands_for`): it compares with a
+head whose every other line it shares, and a receipt that has the line is never a head, whose lints
+hold as the landing's own build holds them. The head is always built as its tree states it.
+
 bx places a run by the machine's room and the tree's needs, and takes no version of a system tool
 as a need (bx docs/rfc/0078, 8: a declared expected version is an open decision of its owner), so
 the machine is named with `--host`, and the receipt the build leaves is
@@ -161,6 +176,8 @@ compared with a receipt of another fingerprint.
   tab-separated line: `share <line>`, or `build <host|-> <why>` to build the base by its own
   toolchain where JUDGED was built (`-`: where bx places it), or, with `--built` (that build was
   made), `none <why>`; exit 2 when a receipt cannot be read.
+- `warned`: the workspace manifest on stdin, printed with the lints it denies or forbids brought
+  down to warnings.
 - `--selftest`: the verdict of synthetic receipts, a literal moved into a named table among them,
   and the plans of synthetic stores of receipts.
 """
@@ -216,6 +233,13 @@ HERE = "."
 #: The fingerprint's lines a toolchain move changes: the compiler, and the digest of the library's
 #: `.comment`, where the compiler names itself.
 TOOLCHAIN_KEYS = frozenset(("rustc", "comment"))
+
+
+#: The fingerprint's line of a base built with its denied lints brought down to warnings, and its value.
+LINTS_KEY, LINTS_WARNED = "lints", "warned"
+#: The header of a manifest's table, and one that states lint levels.
+_TABLE = re.compile(r"^\s*\[")
+_LINT_TABLE = re.compile(r"^\s*\[(?:workspace\.)?lints[.\]]")
 
 
 class Unreadable(Exception):
@@ -342,11 +366,32 @@ def moved_symbols(base: Receipt, head: Receipt) -> list[tuple[int, str]]:
     return sorted(moved, key=lambda m: (-m[0], m[1]))
 
 
+def stands_for(fingerprint: dict[str, list[str]], side: str) -> dict[str, list[str]] | None:
+    """The fingerprint a receipt compares by as `side`: its own less `LINTS_KEY` for the base;
+    `None` for a head that has that line, which is no head (see "A base a new compiler would refuse")."""
+    if LINTS_KEY not in fingerprint:
+        return fingerprint
+    return {k: v for k, v in fingerprint.items() if k != LINTS_KEY} if side == "base" else None
+
+
 def unlike(base: Receipt, head: Receipt) -> list[str]:
-    """Each line of the fingerprint the two receipts do not share, `<key>: <base> | <head>`."""
+    """Each line of the fingerprint that keeps the two receipts apart, `<key>: <base> | <head>`."""
     keys = list(base.fingerprint) + [k for k in head.fingerprint if k not in base.fingerprint]
     return [f"{k}: {'; '.join(base.fingerprint.get(k, ['-']))} | {'; '.join(head.fingerprint.get(k, ['-']))}"
-            for k in keys if base.fingerprint.get(k) != head.fingerprint.get(k)]
+            for k in keys if (k in head.fingerprint if k == LINTS_KEY
+                              else base.fingerprint.get(k) != head.fingerprint.get(k))]
+
+
+def warned(manifest: str) -> str:
+    """`manifest` with every lint its lint tables deny or forbid brought down to a warning."""
+    out, lints = [], False
+    for line in manifest.splitlines(keepends=True):
+        if _TABLE.match(line):
+            lints = _LINT_TABLE.match(line) is not None
+        elif lints and not line.lstrip().startswith("#"):
+            line = re.sub(r'"(?:deny|forbid)"', '"warn"', line)
+        out.append(line)
+    return "".join(out)
 
 
 def verdict(label: str, base: Receipt, head: Receipt) -> tuple[bool, list[str]]:
@@ -724,14 +769,17 @@ def plan(base: list[Kept], head: list[Kept], built: dict[str, list[str]], versio
     `("ask-candidates",)`, `("ask-versions",)` or `("cannot", why)`. Two receipts of different keys
     are never given to compare, and no machine is named to bx before bx said it takes the run there.
     `versions` and `candidates` are `None` until bx was asked. When the toolchain moved, a base
-    receipt is never wanted for the head (see "A landing that moves the toolchain")."""
-    pairs = [(min(b.mtime, h.mtime), b.key, b, h) for b in base for h in head if b.key == h.key]
+    receipt is never wanted for the head (see "A landing that moves the toolchain"), and one whose
+    lints were warned never is: the toolchain that built it is not its tree's."""
+    head = [h for h in head if stands_for(h.fingerprint, "head") is not None]
+    pairs = [(min(b.mtime, h.mtime), b.key, b, h) for b in base for h in head
+             if stands_for(b.fingerprint, "base") == h.fingerprint]
     if pairs:
         _, _, b, h = max(pairs, key=lambda p: (p[0], p[1]))
         return ("compare", str(b.path), str(h.path))
     trees = {"base": base, "head": head}
     wanted = sorted(((k, side) for side in SIDES for k in trees[side]
-                     if not (toolchain_moved and side == "base")), key=lambda t: (-t[0].mtime, t[1]))
+                     if side == "head" or not (toolchain_moved or LINTS_KEY in k.fingerprint)), key=lambda t: (-t[0].mtime, t[1]))
     looked: list[str] = []
     for want, side in wanted:
         build = other_side(side)
@@ -749,12 +797,15 @@ def plan(base: list[Kept], head: list[Kept], built: dict[str, list[str]], versio
     # on one of those is the common case, and it proves its fingerprint by its receipt.
     if wanted and versions is None:
         return ("ask-versions",)
-    order = sorted(SIDES, key=lambda s: (bool(trees[s]), SIDES.index(s)))
+    # Where the toolchain moved, a base first is built for a head that can still land under another
+    # fingerprint and is never built to the base's.
+    order = sorted(reversed(SIDES) if toolchain_moved else SIDES, key=lambda s: bool(trees[s]))
     for side in order:
         if (side, "-") not in tried:
             return ("build", side, "-", f"the {side} where bx places it: no machine is left for a "
                     "fingerprint of the other side's receipts" if wanted else
-                    f"the {side} where bx places it: neither tree has a receipt")
+                    f"the {side} where bx places it: " + ("no receipt is one a head is built to" if trees["base"]
+                                                          else "neither tree has a receipt"))
     for side in SIDES:
         if tried[(side, "-")]:
             looked.append(f"the {side} where bx places it: {tried[(side, '-')]}")
@@ -798,9 +849,9 @@ def plan_main(args: argparse.Namespace) -> int:
 # -- the toolchain's share -----------------------------------------------------------------------
 
 def toolchain_only(a: dict[str, list[str]], b: dict[str, list[str]]) -> bool:
-    """Whether two fingerprints differ, and only in the toolchain's lines."""
-    keys = set(a) | set(b)
-    moved = {k for k in keys if a.get(k) != b.get(k)}
+    """Whether two fingerprints of one base differ, and only in the toolchain's lines."""
+    a, b = (stands_for(f, "base") or {} for f in (a, b))
+    moved = {k for k in set(a) | set(b) if a.get(k) != b.get(k)}
     return bool(moved) and moved <= TOOLCHAIN_KEYS
 
 
@@ -876,12 +927,45 @@ BASE_SYMBOLS = {"T wz::step": 4000, "r wz::ENCODING_NAMES": 140, "d wz::TABLE": 
                 "D wz::CONFIG": 64, "B wz::STATE": 128}
 
 
+MANIFEST = """[workspace]
+members = ["a"]  # "deny" is a word of a member's here
+[workspace.lints.rust]
+# "deny" in a comment stays
+warnings = "deny"
+unsafe_code = { level = "forbid", priority = 1 }
+unused = "allow"
+[workspace.lints.clippy]
+all = "deny"
+[profile.release]
+panic = "deny"
+"""
+
+
 def selftest() -> int:
     failures: list[str] = []
 
     def expect(what: str, ok: bool, got: object = "") -> None:
         if not ok:
             failures.append(f"{what}: {got!r}")
+
+    changed = [(a, b) for a, b in zip(MANIFEST.splitlines(), warned(MANIFEST).splitlines()) if a != b]
+    expect("each lint denied or forbidden is warned of, in the lint tables alone",
+           len(warned(MANIFEST).splitlines()) == len(MANIFEST.splitlines())
+           and [b for _, b in changed] == ['warnings = "warn"', 'unsafe_code = { level = "warn", priority = 1 }',
+                                           'all = "warn"'], changed)
+    expect("a package's own lint table is read as the workspace's",
+           warned('[lints.rust]\nwarnings = "deny"\n') == '[lints.rust]\nwarnings = "warn"\n')
+    expect("a manifest that denies nothing stays as it is", warned("[package]\nname = \"deny\"\n")
+           == "[package]\nname = \"deny\"\n")
+    said_manifest, stdin = io.StringIO(), sys.stdin
+    sys.stdin = io.StringIO(MANIFEST)
+    try:
+        with contextlib.redirect_stdout(said_manifest):
+            warned_rc = main(["warned"])
+    finally:
+        sys.stdin = stdin
+    expect("warned prints the manifest of its stdin", warned_rc == 0 and said_manifest.getvalue() == warned(MANIFEST),
+           said_manifest.getvalue())
 
     def judge(sections: dict[str, int], symbols: dict[str, int]) -> tuple[bool, Receipt, Receipt]:
         base = Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS), "base")
@@ -1185,6 +1269,42 @@ def selftest() -> int:
         got = share_step(kept(store, "T16", "x", []), judged_of(here_base), everyone, False)
         expect("a judged base built here gives a build bx places", got[:2] == ("build", "-"), got)
 
+        # A base the head's compiler would refuse, built with its denied lints as warnings.
+        fp_warned = fp_new + f"FP {LINTS_KEY} {LINTS_WARNED}\n"
+        new_head18 = put("T18", fp_new, "pc2")
+        own_base17 = put("T17", fp_a, "pc1")
+        lax_base = put("T17", fp_warned, "pc2")
+        expect("a base whose lints were warned is a receipt of its own", lax_base.name != new_head18.name
+               and own_base17 != lax_base, lax_base)
+        got = step("T21", "T22", moved=True)
+        expect("with no receipt of either, the head is built first when the toolchain moved",
+               got[:3] == ("build", "head", "-") and "neither tree has a receipt" in got[3], got)
+        expect("... and the base when it stays", step("T21", "T22")[:3] == ("build", "base", "-"))
+        got = step("T17", "T22", moved=True)
+        expect("... and a base's receipt is not said to be missing", got[:3] == ("build", "head", "-")
+               and "neither" not in got[3], got)
+        got = step("T17", "T18", moved=True)
+        expect("... which the head whose every other line it shares is judged against",
+               got == ("compare", str(lax_base), str(new_head18)), got)
+        got = share_step(kept(store, "T17", "x", []), judged_of(lax_base), everyone, False)
+        expect("... and the toolchain's share is read from it", got[0] == "share", got)
+        held_base = put("T17", fp_new, "pc2")
+        got = share_step([k for k in kept(store, "T17", "x", []) if k.path != own_base17], judged_of(lax_base),
+                         everyone, True)
+        expect("the same base with its lints held is no base by another toolchain",
+               got[0] == "none" and held_base.exists(), got)
+        put("T19", fp_warned, "pc2")
+        got = step("T18", "T19", moved=True)
+        expect("a receipt whose lints were warned is never the head: the head is built as its tree states it",
+               got[:2] == ("build", "head"), got)
+        got = step("T19", "T20")
+        expect("... and, built by another toolchain than its tree's, is never wanted for a head",
+               got[0] == "build" and got[2] == "-", got)
+        lax, strict = (Receipt(p.read_text(), str(p)) for p in (lax_base, new_head18))
+        expect("compare takes the lints' line from the base alone",
+               unlike(lax, strict) == [] and unlike(strict, lax) == ["lints: - | warned"]
+               and unlike(lax, lax) == ["lints: warned | warned"], (unlike(strict, lax), unlike(lax, lax)))
+
         legacy = store / "T7" / f"x.{FORM}"
         legacy.parent.mkdir(parents=True)
         legacy.write_text(_receipt(BASE_SECTIONS, BASE_SYMBOLS, fp_b))
@@ -1357,6 +1477,7 @@ def main(argv: list[str]) -> int:
         return selftest()
     parser = argparse.ArgumentParser(prog="size_verdict.py")
     sub = parser.add_subparsers(dest="mode", required=True)
+    sub.add_parser("warned")
     cmp = sub.add_parser("compare")
     cmp.add_argument("--label", required=True)
     cmp.add_argument("--diff", required=True, type=Path)
@@ -1397,6 +1518,9 @@ def main(argv: list[str]) -> int:
     sh.add_argument("base")
     sh.add_argument("judged", type=Path)
     args = parser.parse_args(argv)
+    if args.mode == "warned":
+        sys.stdout.write(warned(sys.stdin.read()))
+        return 0
     if args.mode == "plan":
         return plan_main(args)
     if args.mode == "share":
