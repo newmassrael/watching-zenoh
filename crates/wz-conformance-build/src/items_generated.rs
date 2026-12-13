@@ -84,6 +84,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("encoding-parts", &["core", "pico"]),
     ("publication-options", &["core", "pico"]),
     ("publication-targets", &["core", "pico"]),
+    ("publication-fallback", &["core", "pico"]),
     ("publisher-settings", &["core", "pico"]),
     ("publisher-metadata", &["core", "pico"]),
     ("link-tls", &["core", "pico"]),
