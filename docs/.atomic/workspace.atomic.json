@@ -9537,6 +9537,138 @@
       "carry_forward_bullets": [
         "108 empty places are written as rows by name; the legs to fill them have an owner"
       ]
+    },
+    "Round 5781": {
+      "decision_summary": "Write the session core's model from its manifest.",
+      "changes_bullets": [
+        "build(features): Write the session core's model from its manifest."
+      ],
+      "verification_bullets": [
+        "sce_feature_model wrote it"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5782": {
+      "decision_summary": "File each new foreign witness at its landing.",
+      "changes_bullets": [
+        "feat(land): File each new foreign witness at its landing."
+      ],
+      "verification_bullets": [
+        "the filing command puts back a row taken away, leaves a whole list alone and refuses a lost witness; selftest; derive_outputs_gate; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the action itself first runs at the landing after this one"
+      ]
+    },
+    "Round 5783": {
+      "decision_summary": "Write and judge the C ABI baselines of a profile the core does not own.",
+      "changes_bullets": [
+        "feat(tools): Hold a profile file's C ABI to its keeper's baselines."
+      ],
+      "verification_bullets": [
+        "selftest; two mutations red; with the real compilers on both Windows targets: absent refused, written, judged equal, a macro turned off refused, and not written without a reason"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5784": {
+      "decision_summary": "Give a link's once-only work, the end of a session's hold and the end's reason one body each.",
+      "changes_bullets": [
+        "docs(size): Measure the look's and the read's steps over the new main.",
+        "docs(size): Count what is left of entering and leaving as calls.",
+        "docs(size): File the look's and the read's one-body steps as one.",
+        "refactor(coop): Reach a face once as its link comes up or goes.",
+        "refactor(coop): Let a hold of a group's row go in one body.",
+        "refactor(session): Tell a row's kind by one bit of its mark.",
+        "refactor(coop): Read why a link ended once in a look.",
+        "refactor(coop): Write a link's facts where its face keeps them.",
+        "refactor(coop): Take a due job and read a wait's dues at one place.",
+        "refactor(coop): Let a hold of the session go in one body.",
+        "refactor(coop): Give what a link does once one body each.",
+        "docs(design): Say what the life's own step spends its bytes on."
+      ],
+      "verification_bullets": [
+        "coop 935, session-core and runtime-coop named tests; clippy in four forms; 16 static gates and the size register; size -160, -3,776, -5,144 and the release -1,888, no RAM"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the receive instruction counts are read beside this landing"
+      ]
+    },
+    "Round 5785": {
+      "decision_summary": "Step a group by one turn and one stop.",
+      "changes_bullets": [
+        "refactor(group): Step a group by one turn and one stop.",
+        "test(capi-coop): Hold the order a group's session sends in."
+      ],
+      "verification_bullets": [
+        "session-core group 151, coop group 163 in two forms, posix host-multicast 35; six mutations red; host-group over real sockets; clippy in ten forms; 14 static gates; size 0, -1,296, -1,616 and no RAM"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the group's put and receive instructions are counted after the landing"
+      ]
+    },
+    "Round 5786": {
+      "decision_summary": "Keep a fragment's channel with the group's receive: a build with joins alone compiles.",
+      "changes_bullets": [
+        "fix(session-core): Keep a fragment's channel with the group's receive."
+      ],
+      "verification_bullets": [
+        "the red form's clippy and tests; session-core group 148; coop group 166; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the lane C1g is run on main after the landing"
+      ]
+    },
+    "Round 5787": {
+      "decision_summary": "Read a lane's cargo call from the workspace cargo itself would find.",
+      "changes_bullets": [
+        "fix(lanes): Read a cargo call in crates/ as the root workspace's."
+      ],
+      "verification_bullets": [
+        "lane_digest selftest 516; wz-plan two named tests over six places; clippy; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the whole lane_digest --check is read beside this landing"
+      ]
+    },
+    "Round 5788": {
+      "decision_summary": "Build the group row's hold in one constructor: main compiles again.",
+      "changes_bullets": [
+        "fix(coop): Build the group row's hold in one place."
+      ],
+      "verification_bullets": [
+        "coop clippy in two forms and check of every feature; the pico and zenoh-c libraries check; 53 group tests"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

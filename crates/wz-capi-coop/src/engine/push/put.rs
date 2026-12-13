@@ -5060,7 +5060,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return ToPublish::Live(live(LiveCore {
                     core: core::mem::ManuallyDrop::new(guard),
                     #[cfg(wz_send_lock)]
-                    send,
+                    send: core::mem::ManuallyDrop::new(send),
                 }));
             }
             #[cfg(wz_send_lock)]

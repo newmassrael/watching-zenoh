@@ -17,7 +17,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import crossimpl_corpus as corpus  # noqa: E402
-import crossimpl_links  # noqa: E402
 import feature_closure as fc  # noqa: E402
 import inventory_kinds  # noqa: E402
 from runci_plan import HOSTED_WORKFLOWS  # noqa: E402
@@ -391,7 +390,7 @@ def impl_tag(reason: str | None) -> str | None:
     return inventory_kinds.reason_head_tag(reason)
 
 
-def main(write: bool = False) -> int:
+def main() -> int:
     inv = json.load(open(os.environ["INV_FILE"]))
     entries = inv if isinstance(inv, list) else inv.get("entries", inv.get("inventory", []))
 
@@ -670,17 +669,6 @@ def main(write: bool = False) -> int:
         print("     immediately above the #[test] / #[tokio::test] attribute; kind in %s)"
               % "/".join(sorted(corpus.KINDS)))
 
-    links = [crossimpl_links.Link(atom, rel, test) for atom, held in adjudicators.items() for rel, test in held]
-    record = REPO_ROOT / crossimpl_links.RECORD
-    text = record.read_text(encoding="utf-8") if record.is_file() else None
-    if write:
-        text = crossimpl_links.render(text or "# The foreign witnesses of Layer A4.\n\n", links)
-        record.write_text(text, encoding="utf-8")
-    links_held, said = crossimpl_links.report(text, links)
-    ok = ok and links_held
-    for line in said:
-        print(line)
-
     if fail_name:
         ok = False
         print("FAIL [A4-1] claimed atom is not in the inventory: %d" % len(fail_name))
@@ -771,7 +759,4 @@ if __name__ == "__main__":
     import tool_memory
 
     tool_memory.hold(__file__)
-    if sys.argv[1:] not in ([], ["--write"]):
-        print("usage: crossimpl_audit.py [--write]", file=sys.stderr)
-        sys.exit(2)
-    sys.exit(main(write=bool(sys.argv[1:])))
+    sys.exit(main())

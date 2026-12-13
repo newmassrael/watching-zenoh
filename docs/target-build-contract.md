@@ -474,7 +474,9 @@ both for every tool that builds a library or judges one (`scripts/lib/profile_in
 `pico_windows_package.py --build`, `wz_package.py`, `ship_image.py build`, the package
 arm of `pico-compare.sh`, and the run of zenoh-pico's own programs on a library built here,
 `pico_upstream_programs.py --host-library`, whose one value is a registered profile's name or
-the path of a file), and refuses a file whose name is a registered profile's, which
+the path of a file), and the C ABI baselines of a profile file are written and held where its
+keeper says (`capi_abi_baseline_gate.py --profile-file`, docs/design/capi-abi-baseline.md
+section 12). The module refuses a file whose name is a registered profile's, which
 would make one name two builds, and a pico library that links `std` or carries wz's test
 doors. A tool that adds fragments to either profile (`pico_windows_package.resolve_profile`,
 `resolve_profile_file`) merges the base original's defconfig, the profile, then each fragment in

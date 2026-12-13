@@ -1,9 +1,8 @@
 # The foreign witnesses Layer A4 holds: a row table (scripts/lib/row_table.py), sorted by key,
 # "<atom> <file under crates/>::<test>" = "", one row for each atom and each test that a foreign
-# implementation answers it through (a `wz-proves:` claim the audit accepted). A row no test gives
-# now is red ([A4-9]), so a commit that retires a witness takes its rows out; one this list lacks is
-# said and not red. `bash scripts/audit-crossimpl-proof.sh --write` writes it
-# (scripts/lib/crossimpl_links.py).
+# implementation answers it through (a `wz-proves:` claim). A row no test gives now is red ([A4-9]),
+# so a commit that retires a witness takes its rows out. No commit adds one: the landing writes the
+# row of each new witness (bx.toml, [actions.crossimpl-links]; scripts/lib/crossimpl_links.py).
 
 "access-acl wz-integration-tests/tests/it/files/wz_peer_acl_liveliness_pico_interop.rs::wz_peer_acl_denies_pico_liveliness_token_and_get" = ""
 "access-acl wz-integration-tests/tests/it/files/wz_peer_acl_pico_interop.rs::wz_peer_acl_denies_pico_zput_to_denied_keyexpr" = ""

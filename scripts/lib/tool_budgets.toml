@@ -431,7 +431,7 @@ mem_mb = 128
 where = "local"
 
 [tool."crossimpl_links.py"]
-mem_mb = 128
+mem_mb = 512
 where = "local"
 
 [tool."crossimpl_links.py --selftest"]
