@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Promise a put its room on each link from the parts of the Push it writes, so a put to a set of nodes and an all-or-none put take nothing from the heap.
+'''
+changes = '''
+- docs(capi-coop): Name the promises' judges where they now lie.
+- test(deploy): Hold a put to a set of nodes to no heap.
+- test(capi-coop): Read the program's table where its rows are lent.
+- test(capi-pico): Count the heap of a put to a set of nodes.
+- test(capi-coop): Run the heap counts in the shipped publish form.
+- fix(capi-coop): Send an all-or-none put without taking the heap.
+- fix(session-core): Promise a link room for a Push from its parts.
+'''
+verification = '''
+- 161 named tests in three crates, clippy of two; size-verdict -16/-16/-16, RAM 0; on the merge, every target of wz-capi-coop with listen and of wz-capi-pico checked
+'''
+carry = '''
+- a put larger than a batch is never sent by a promise today; the next item repairs it
+'''
