@@ -795,6 +795,25 @@ two fifths of zenoh-pico's or under it. Two do not: the group's arms (1,600 B ov
 step (4,664 B over), which holds what zenoh-pico's lease task does not do, the life read, told and
 carried out by duties (`LinkDuties`), and the reading of what the look came to.
 
+**The 5,891 B of the life's own step, by what they are for** (`Session::look` without the group's
+arms 4,669, the rest of `SessionState::look` 1,222):
+
+| part | B | whose |
+|---|---:|---|
+| a link judged by the node it reached, and the face that stands by (`read_node`, `settled_without_link`, the dial's checks) | 794 | an ability zenoh-pico has not |
+| the link and the dial read without waiting (`read_face` without the node, the rest of `look_input`) | 696 | the reader that never waits; zenoh-pico blocks in its handshake and its reopen |
+| the life told and its answer carried out (`tell`, `carry`'s own lines) | 716 | the lease task's work |
+| the life's timers and wakes (`after_look`, `arm_life`) | 237 | the lease task's work |
+| the replay's due turn (`carry_look`) | 398 | the declarations' replay, which zenoh-pico's row above counts |
+| what a face's end says to its watchers (`end_closed_facts` and what it reads) | 367 | the events zenoh-pico's row above counts |
+| a refusal kept, at three places, and read at the end | 318 | LR-2 |
+| the look's own lines, the let-go's glue, the same finds and walks again (`retracting`, `end_with_links`) | 2,040 | LR-1, LR-2 |
+| not told apart | 325 | |
+
+Of the 4,664 B over zenoh-pico's 1,227, 1,490 are the first two rows: no copy, and they stay here while
+the reader never waits. 765 are work zenoh-pico does in functions the rows above count. The other 2,409 are the
+same work in more bytes, and these steps'.
+
 ### 14.2 What repeats
 
 1. **Among the four bodies.** Entering, finding, holding and leaving are 4,516 B of the 27,266 (the
