@@ -873,14 +873,15 @@ instructions a message not above their parent's. It is reached by the end this n
 
 | body | before | target | after LR-1 to LR-5 | by |
 |---|---:|---:|---:|---|
-| `Session::look` | 9,083 | 8,100 | 8,081 | LR-1, LR-2 |
+| `Session::look` | 9,083 | 8,100 | 8,139 | LR-1, LR-2 |
 | `SessionState::look` | 7,329 | 6,000 | 5,813 | LR-1 to LR-4 |
 | `session_turn` | 6,161 | 5,000 | 5,089 | LR-1, LR-5 |
 | `pump` | 4,693 | 4,500 | 4,523 | LR-1 |
-| **sum** | **27,266** | **23,600** | **23,506** | |
+| **sum** | **27,266** | **23,600** | **23,564** | |
 
-The four lost 3,760 B and the api image 5,476 of flash, its RAM unmoved: what went out of line is in
-the image once, and is counted there. `link_wait`, which `pump` calls, lost 433 of it. The target of
+Against the main these steps were measured over, which already held one body of LR-4 and of a link's
+claim, the four lost 3,359 B (of 26,923) and the api image 5,144 of flash, its RAM unmoved: what went
+out of line is in the image once, and is counted there. `link_wait`, which `pump` calls, lost 433 of it. The target of
 section 14.3 is not claimed: the whole image lost less than the 5,634 B entering and leaving were to
 give, and no reading by line of this image says how much of it was theirs.
 
