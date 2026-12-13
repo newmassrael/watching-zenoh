@@ -476,8 +476,9 @@ Each unit is judged at a memory of its own, `--memory`, from which the judge siz
 tools, so the heap is the unit's and not the machine's. The memory is the least whole GB above the
 most the unit was measured to hold at which the judge also ended as declared, read from
 `unit-memory.json`. A unit that file does not hold, or holds under another key because a file it
-reads has changed, is given 8 GB, and the product of the action `formal-units` says so
-(`"basis": "unmeasured"` or `"stale"`, with `samples`, `max_kb` and `commit` where there are any).
+reads has changed, is given 8 GB. The product of the action `formal-units` says each unit's `mem_gb`, and under
+`memory` whether it is `measured`, `stale` or `unmeasured`, with the `samples`, `max_kb` and
+`commit` of the measurement where there is one.
 `bx --command formal-unit-memory` measures the units that have no measurement; its artifact,
 `target/formal-unit-memory/unit-memory.json`, is committed here as `unit-memory.json`.
 

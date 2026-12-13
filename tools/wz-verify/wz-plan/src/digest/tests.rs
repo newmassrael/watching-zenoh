@@ -1767,7 +1767,7 @@ fn digest_a_unit_part_reads_what_its_judge_says_it_reads() {
                 serde_json::json!({
                     "part": formal_units::part_name(manifest, unit).expect("a part"),
                     "manifest": manifest, "unit": unit, "kind": "run", "weight": 1, "key": "k",
-                    "inputs": inputs, "memory": {"mem_gb": mem_gb, "basis": "unmeasured"},
+                    "inputs": inputs, "mem_gb": mem_gb, "memory": {"basis": "unmeasured"},
                 })
             })
             .collect();

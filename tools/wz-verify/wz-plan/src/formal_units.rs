@@ -41,8 +41,8 @@ const LANE: &str = "FM";
 const SUFFIX_HEX: usize = 10;
 
 /// One unit of the product: its part, its manifest, the judge's name of it, its kind and weight,
-/// its key, each file the judge reads for it with the sha256 of its content, and the GB its
-/// `memory` says, none in a product of before it was said.
+/// its key, each file the judge reads for it with the sha256 of its content, and the GB it says,
+/// none in a product of before they were said.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unit {
     pub part: String,
@@ -146,18 +146,24 @@ fn is_sha256(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// `_entry_memory`: the GB the `memory` of an entry says, whose fields this reader does not know it
-/// leaves unread; refused for one that does not say its GB, what they rest on, or the measurement
-/// that basis has.
-fn entry_memory(manifest: &str, unit: &str, said: &Value) -> Result<i64, Refused> {
-    let count = |k: &str| said.get(k).and_then(Value::as_i64).filter(|n| *n >= 1);
+/// `_entry_memory`: the GB an entry says (`mem_gb`), the fields of its `memory` this reader does not
+/// know left unread; none for an entry that says neither. Refused for one that does not say both its
+/// GB and what they rest on, or lacks the measurement that basis has.
+fn entry_memory(manifest: &str, unit: &str, entry: &Value) -> Result<Option<i64>, Refused> {
+    let (mem_gb, said) = (entry.get("mem_gb"), entry.get("memory"));
+    if mem_gb.is_none() && said.is_none() {
+        return Ok(None);
+    }
+    let (mem_gb, said) = (mem_gb.unwrap_or(&Value::Null), said.unwrap_or(&Value::Null));
+    let whole = |v: &Value| v.as_i64().filter(|n| *n >= 1);
+    let count = |k: &str| said.get(k).and_then(whole);
     let basis = said
         .get("basis")
         .and_then(Value::as_str)
         .filter(|b| BASES.contains(b));
-    let (Some(mem_gb), Some(basis)) = (count("mem_gb"), basis) else {
+    let (Some(gb), Some(basis)) = (whole(mem_gb), basis) else {
         return Err(refused(format!(
-            "{manifest}: unit {unit}: memory {said} says no GB and what they rest on"
+            "{manifest}: unit {unit}: memory {mem_gb}, {said} says no GB and what they rest on"
         )));
     };
     let commit = said.get("commit").and_then(Value::as_str).unwrap_or("");
@@ -172,7 +178,7 @@ fn entry_memory(manifest: &str, unit: &str, said: &Value) -> Result<i64, Refused
             "{manifest}: unit {unit}: memory {said} names no measurement"
         )));
     }
-    Ok(mem_gb)
+    Ok(Some(gb))
 }
 
 /// One entry of the product as a [`Unit`].
@@ -239,10 +245,7 @@ fn read_entry(entry: &Value) -> Result<Unit, Refused> {
             entry.get("part").unwrap_or(&Value::Null)
         )));
     }
-    let mem_gb = entry
-        .get("memory")
-        .map(|said| entry_memory(manifest, unit, said))
-        .transpose()?;
+    let mem_gb = entry_memory(manifest, unit, entry)?;
     Ok(Unit {
         part,
         manifest: manifest.to_string(),
@@ -628,9 +631,11 @@ mod tests {
             "ConnEvents/ConnEvents.cfg",
             &[("docs/formal/conn-events/ConnEvents.tla", &a)],
         );
-        let with = |memory: Value| {
+        let with = |said: Value| {
             let mut e = one.clone();
-            e["memory"] = memory;
+            for (field, value) in said.as_object().expect("the fields of an entry") {
+                e[field] = value.clone();
+            }
             read_product(&product(vec![e]))
         };
         let commit = "1".repeat(40);
@@ -638,44 +643,51 @@ mod tests {
         assert_eq!((bare[0].mem_gb, mem_of(&bare).len()), (None, 0));
         for (memory, gb) in [
             (
-                serde_json::json!({"mem_gb": 4, "basis": "measured", "samples": 3, "max_kb": 5, "commit": commit, "later": 1}),
+                serde_json::json!({"mem_gb": 4, "memory": {"basis": "measured", "samples": 3, "max_kb": 5, "commit": commit, "later": 1}}),
                 4,
             ),
             (
-                serde_json::json!({"mem_gb": 9, "basis": "stale", "samples": 3, "max_kb": 5, "commit": commit}),
+                serde_json::json!({"mem_gb": 9, "memory": {"basis": "stale", "samples": 3, "max_kb": 5, "commit": commit}}),
                 9,
             ),
-            (serde_json::json!({"mem_gb": 8, "basis": "unmeasured"}), 8),
+            (
+                serde_json::json!({"mem_gb": 8, "memory": {"basis": "unmeasured"}}),
+                8,
+            ),
         ] {
             let units = with(memory).unwrap();
             assert_eq!(mem_of(&units)[units[0].part.as_str()], gb);
             assert_eq!(unit_line(&units[0]), unit_line(&bare[0]));
         }
         for (broken, says) in [
-            (serde_json::json!(4), "says no GB"),
-            (serde_json::json!({"basis": "unmeasured"}), "says no GB"),
+            (serde_json::json!({"mem_gb": 4, "memory": 4}), "says no GB"),
+            (serde_json::json!({"mem_gb": 4}), "says no GB"),
             (
-                serde_json::json!({"mem_gb": 0, "basis": "unmeasured"}),
+                serde_json::json!({"memory": {"basis": "unmeasured"}}),
                 "says no GB",
             ),
             (
-                serde_json::json!({"mem_gb": 2.5, "basis": "unmeasured"}),
+                serde_json::json!({"mem_gb": 0, "memory": {"basis": "unmeasured"}}),
                 "says no GB",
             ),
             (
-                serde_json::json!({"mem_gb": 4, "basis": "guessed"}),
+                serde_json::json!({"mem_gb": 2.5, "memory": {"basis": "unmeasured"}}),
                 "says no GB",
             ),
             (
-                serde_json::json!({"mem_gb": 4, "basis": "measured", "max_kb": 5, "commit": commit}),
+                serde_json::json!({"mem_gb": 4, "memory": {"basis": "guessed"}}),
+                "says no GB",
+            ),
+            (
+                serde_json::json!({"mem_gb": 4, "memory": {"basis": "measured", "max_kb": 5, "commit": commit}}),
                 "names no measurement",
             ),
             (
-                serde_json::json!({"mem_gb": 4, "basis": "stale", "samples": 3, "commit": commit}),
+                serde_json::json!({"mem_gb": 4, "memory": {"basis": "stale", "samples": 3, "commit": commit}}),
                 "names no measurement",
             ),
             (
-                serde_json::json!({"mem_gb": 4, "basis": "measured", "samples": 3, "max_kb": 5, "commit": "main"}),
+                serde_json::json!({"mem_gb": 4, "memory": {"basis": "measured", "samples": 3, "max_kb": 5, "commit": "main"}}),
                 "names no measurement",
             ),
         ] {

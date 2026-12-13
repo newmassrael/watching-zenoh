@@ -27,8 +27,9 @@ fleet runs has them laid in its copy (`parts`).
 
 THE MEMORY OF A UNIT. The judge gives the tools it runs a heap of the memory it is told (`formal
 models --memory`), so what a unit is given is said here, with the unit, and is the same on every
-machine: an entry of the product carries `memory`, the whole GB the unit's plan line asks and the
-lane hands the judge, and what that rests on (`BASES`):
+machine: an entry of the product carries `mem_gb`, the whole GB the unit's plan line asks and the
+lane hands the judge, and `memory`, what that rests on (`basis`, one of `BASES`) with the
+measurement there is:
 
     measured    the judge ended as declared at `mem_gb`, which is above `max_kb`, the most KB
                 `samples` runs of this very unit (its `key`) held, measured at `commit`;
@@ -42,8 +43,9 @@ them; scripts/formal/unit_memory.py takes them and no hand writes one. `read_mem
 
 A READER OF THE PRODUCT IGNORES A FIELD IT DOES NOT KNOW, of the document and of an entry: a field
 is added under the same schema word, and the word moves only when a field a reader has is taken
-away or comes to say something else. `memory` was added so. An entry without it is one a commit
-from before it made, and its unit asks what the lane's entry of lanes.toml declares.
+away or comes to say something else. `mem_gb` and `memory` were added so, neither without the
+other. An entry with neither is one a commit from before them made, and its unit asks what the
+lane's entry of lanes.toml declares.
 
 A PART is the name a unit is planned by, `FM:<part>`: `<manifest>.<module>.<unit>`, the
 manifest its directory under docs/formal (`root` for docs/formal/models.json), when that is of
@@ -174,6 +176,11 @@ class Unit(NamedTuple):
     key: str
     inputs: tuple[tuple[str, str], ...]
     memory: Memory | None = None
+
+    @property
+    def mem_gb(self) -> int | None:
+        """The GB its memory is, None where it says none."""
+        return None if self.memory is None else self.memory.mem_gb
 
 
 class Refused(ValueError):
@@ -381,22 +388,26 @@ def document(units: list[Unit]) -> dict:
             "units": [{"part": u.part, "manifest": u.manifest, "unit": u.unit, "kind": u.kind,
                        "weight": u.weight, "key": u.key,
                        "inputs": [{"path": p, "sha256": h} for p, h in u.inputs],
-                       **({} if u.memory is None else {"memory": {
-                           k: v for k, v in u.memory._asdict().items() if v is not None}})} for u in units]}
+                       **({} if u.memory is None else {"mem_gb": u.memory.mem_gb, "memory": {
+                           k: v for k, v in u.memory._asdict().items() if k != "mem_gb" and v is not None}})}
+                      for u in units]}
 
 
-def _entry_memory(manifest: str, unit: str, said: object) -> Memory:
-    """The `memory` of an entry of the product, whose fields this reader does not know it leaves
-    unread; Refused for one that does not say its GB, what they rest on, or the measurement that
-    basis has."""
-    if not isinstance(said, dict) or not _whole(said.get("mem_gb")) or said.get("basis") not in BASES:
-        raise Refused(f"{manifest}: unit {unit}: memory {said!r} says no GB and what they rest on")
+def _entry_memory(manifest: str, unit: str, entry: dict) -> Memory | None:
+    """The memory an entry of the product says, the fields of `memory` this reader does not know left
+    unread; None for an entry that says none. Refused for one that does not say both its GB and what
+    they rest on, or lacks the measurement that basis has."""
+    if "mem_gb" not in entry and "memory" not in entry:
+        return None
+    mem_gb, said = entry.get("mem_gb"), entry.get("memory")
+    if not isinstance(said, dict) or not _whole(mem_gb) or said.get("basis") not in BASES:
+        raise Refused(f"{manifest}: unit {unit}: memory {mem_gb!r}, {said!r} says no GB and what they rest on")
     if said["basis"] == UNMEASURED:
-        return Memory(said["mem_gb"], UNMEASURED)
+        return Memory(mem_gb, UNMEASURED)
     samples, max_kb, commit = (said.get(k) for k in ("samples", "max_kb", "commit"))
     if not _whole(samples) or not _whole(max_kb) or not _is_commit(commit):
         raise Refused(f"{manifest}: unit {unit}: memory {said!r} names no measurement")
-    return Memory(said["mem_gb"], said["basis"], samples, max_kb, commit)
+    return Memory(mem_gb, said["basis"], samples, max_kb, commit)
 
 
 def _product_unit(entry: object) -> Unit:
@@ -430,8 +441,7 @@ def _product_unit(entry: object) -> Unit:
         inputs.append((path, digest))
     if entry.get("part") != part_name(manifest, unit):
         raise Refused(f"{manifest}: unit {unit} is part {entry.get('part')!r}, not {part_name(manifest, unit)!r}")
-    memory = _entry_memory(manifest, unit, entry["memory"]) if "memory" in entry else None
-    return Unit(entry["part"], manifest, unit, kind, weight, key, tuple(inputs), memory)
+    return Unit(entry["part"], manifest, unit, kind, weight, key, tuple(inputs), _entry_memory(manifest, unit, entry))
 
 
 def _distinct(units: list[Unit]) -> None:
@@ -478,7 +488,7 @@ def parts_of(units: list[Unit]) -> list[str]:
 def mem_of(units: list[Unit]) -> dict[str, int]:
     """The GB of each part whose unit says its memory; the trace checker's, and a unit of a product
     from before it was said, ask what the lane declares."""
-    return {u.part: u.memory.mem_gb for u in units if u.memory is not None}
+    return {u.part: u.mem_gb for u in units if u.mem_gb is not None}
 
 
 def slice_units(units: list[Unit], shard: int, shards: int) -> list[Unit]:
@@ -793,8 +803,12 @@ def selftest() -> int:
     samples_at = (root, "WzApi/WzApi_samples.cfg")
     expect("a unit nothing measured is given the bound, and says so",
            {u.memory for u in units} == {Memory(UNMEASURED_GB, UNMEASURED)}
-           and all(e["memory"] == {"mem_gb": 8, "basis": "unmeasured"} for e in made["units"]), units[0].memory)
-    held = read_product(json.dumps(product(plans, {samples_at: row})))
+           and all((e["mem_gb"], e["memory"]) == (8, {"basis": "unmeasured"}) for e in made["units"]), made["units"][0])
+    weighed = product(plans, {samples_at: row})
+    expect("an entry says its GB itself, and its evidence under memory",
+           (weighed["units"][1]["mem_gb"], weighed["units"][1]["memory"]) == (
+               4, {"basis": "measured", "samples": 3, "max_kb": 3 * KB_OF_GB + 5, "commit": at}), weighed["units"][1])
+    held = read_product(json.dumps(weighed))
     expect("a measured unit is given its own, with its evidence, and the others are not",
            held[1].memory == Memory(4, MEASURED, 3, 3 * KB_OF_GB + 5, at)
            and {u.memory for u in held if u is not held[1]} == {Memory(UNMEASURED_GB, UNMEASURED)}, held[1])
@@ -817,19 +831,22 @@ def selftest() -> int:
     expect("a field this reader does not know is left unread", read_product(json.dumps(more)) == held)
     before = json.loads(json.dumps(made))
     for entry in before["units"]:
-        del entry["memory"]
+        del entry["memory"], entry["mem_gb"]
     bare = read_product(json.dumps(before))
     expect("an entry that says no memory asks the lane's, and is written as it was read",
-           {u.memory for u in bare} == {None} and mem_of(bare) == {} and document(bare) == before, bare[0])
-    for name, said in [("no object", 4), ("no GB", {"basis": "unmeasured"}), ("a GB of none", {"mem_gb": 0, "basis": "unmeasured"}),
-                       ("a GB that is a boolean", {"mem_gb": True, "basis": "unmeasured"}),
-                       ("another basis", {"mem_gb": 4, "basis": "guessed"})]:
-        before["units"][0]["memory"] = said
-        got = refused(lambda: read_product(json.dumps(before)))
+           {(u.memory, u.mem_gb) for u in bare} == {(None, None)} and mem_of(bare) == {}
+           and document(bare) == before, bare[0])
+    bound = {"basis": "unmeasured"}
+    for name, said in [("no object", {"mem_gb": 4, "memory": 4}), ("no GB", {"memory": bound}),
+                       ("no basis", {"mem_gb": 4}), ("a GB of none", {"mem_gb": 0, "memory": bound}),
+                       ("a GB that is a boolean", {"mem_gb": True, "memory": bound}),
+                       ("another basis", {"mem_gb": 4, "memory": {"basis": "guessed"}})]:
+        spoiled = {**before, "units": [{**before["units"][0], **said}]}
+        got = refused(lambda: read_product(json.dumps(spoiled)))
         expect(f"a memory of {name} is refused", "says no GB" in got, got)
     for lost in ("samples", "max_kb", "commit"):
-        whole_memory = {"mem_gb": 4, "basis": "measured", "samples": 3, "max_kb": 5, "commit": at}
-        before["units"][0]["memory"] = {k: v for k, v in whole_memory.items() if k != lost}
+        evidence = {"basis": "measured", "samples": 3, "max_kb": 5, "commit": at}
+        before["units"][0] |= {"mem_gb": 4, "memory": {k: v for k, v in evidence.items() if k != lost}}
         got = refused(lambda: read_product(json.dumps(before)))
         expect(f"a measured memory without its {lost} is refused", "names no measurement" in got, got)
     # The record. Red if its text does not read back, or a row that is no measurement, or whose GB
