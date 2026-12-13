@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Have the non-default test gate print every leg's record, and hold the records to the table in the check every push plays.
+'''
+changes = '''
+- test(legs): Hold the gate's record of every leg to the table.
+'''
+verification = '''
+- the selftest and the check over 942 legs on the merge; shellcheck; 15 static gates, the red one being two stale declarations on main
+'''
+carry = '''
+- the lane itself is played after this landing
+'''
