@@ -103,14 +103,30 @@ fn put_sent(engine: &IpEngine, filter: FilterId) {
     );
 }
 
-/// What each of `routers` was sent since the last reading, read once every one of them received a
-/// barrier sent after it, on a key no filter names, and the session rests, the barrier left out.
+/// The puts each of `routers` was sent so far.
+fn pushes_of<const N: usize>(routers: [&StandIn; N]) -> [usize; N] {
+    routers.map(|router| router.seen(|s| s.pushes))
+}
+
+/// What each of `routers` was sent from now on, read once every one of them received a barrier
+/// sent after it, on a key no filter names, and the session rests, the barrier left out.
 fn pushes_after_a_barrier<const N: usize>(
     sim: &Sim,
     engine: &EngineHold<IpEngine>,
     routers: [&StandIn; N],
 ) -> [usize; N] {
-    let before = routers.map(|router| router.seen(|s| s.pushes));
+    pushes_since_after_a_barrier(sim, engine, routers, pushes_of(routers))
+}
+
+/// What each of `routers` was sent since it had been sent `before`, read as
+/// [`pushes_after_a_barrier`] reads it: for a put the session makes while the world turns.
+fn pushes_since_after_a_barrier<const N: usize>(
+    sim: &Sim,
+    engine: &EngineHold<IpEngine>,
+    routers: [&StandIn; N],
+    before: [usize; N],
+) -> [usize; N] {
+    let at_barrier = pushes_of(routers);
     engine
         .publish_on_wire_all(
             "demo/gate/barrier",
@@ -122,8 +138,8 @@ fn pushes_after_a_barrier<const N: usize>(
     sim.reads_until(engine, "every router to receive the barrier", || {
         routers
             .iter()
-            .zip(before)
-            .all(|(router, before)| router.seen(|s| s.pushes) > before)
+            .zip(at_barrier)
+            .all(|(router, at)| router.seen(|s| s.pushes) > at)
     });
     sim.rest(engine);
     let mut sent = [0; N];
@@ -272,6 +288,8 @@ fn a_put_the_history_makes_while_it_answers_does_not_leak_onto_the_asking_link()
         // Half the wait passes before the query: the callback begins short of the deadline.
         sim.advance_ms(u64::from(WAIT_MS) / 2);
         pushes_after_a_barrier(&sim, engine, [first, second, third]);
+        // The callback's put reaches the routers while the world turns for the query's answer.
+        let before = pushes_of([first, second, third]);
         second.send(Command::Query(7, ASKED));
         sim.reads_until(engine, "the history's final", || {
             second.seen(|s| s.answers.contains(&"final"))
@@ -282,7 +300,7 @@ fn a_put_the_history_makes_while_it_answers_does_not_leak_onto_the_asking_link()
             "seed {seed:#x}: the callback put: {answered:?}"
         );
         assert_eq!(
-            pushes_after_a_barrier(&sim, engine, [first, second, third]),
+            pushes_since_after_a_barrier(&sim, engine, [first, second, third], before),
             [1, 0, 1],
             "seed {seed:#x}: the callback's put kept off the link it answers alone"
         );
