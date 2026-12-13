@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 3485a86e052b6e3787c51ba506dcb8b1a9f6ae62140ff8007799e0ef07240959
+// source-hash: 98020fa7adc1210643786cce691b6a0d92ff5101967d64d17b14b2fb62bf9ebe
 // source: keyexpr_relation.scxml
 // SCE-MAP: keyexpr_relation.scxml:53 :: _forge_body
 
@@ -19,7 +19,7 @@ use super::keyexpr_relation_dp;
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x3485a86e052b6e37;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x98020fa7adc12106;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
@@ -28,7 +28,24 @@ pub fn keyexpr_relation(a: &[u8], b: &[u8], relation: u8, wild_single: bool, wil
     while (at as usize) < a.len() && (at as usize) < b.len() && sce_forge_runtime::algorithm::proven::at(&a, at) == sce_forge_runtime::algorithm::proven::at(&b, at) && sce_forge_runtime::algorithm::proven::at(&a, at) != 42 {
         at = sce_forge_runtime::algorithm::proven::add::<u32>(at, 1);
     }
-    if (at as usize) < a.len() && (at as usize) < b.len() && sce_forge_runtime::algorithm::proven::at(&a, at) >= 48 && sce_forge_runtime::algorithm::proven::at(&b, at) >= 48 {
+    let mut parts: bool = (at as usize) < a.len() || (at as usize) < b.len();
+    if (at as usize) < a.len() {
+        if sce_forge_runtime::algorithm::proven::at(&a, at) == 42 {
+            parts = false;
+        }
+        if (sce_forge_runtime::algorithm::proven::add::<u32>(at, 1) as usize) < a.len() && sce_forge_runtime::algorithm::proven::at(&a, sce_forge_runtime::algorithm::proven::add::<u32>(at, 1)) == 42 {
+            parts = false;
+        }
+    }
+    if (at as usize) < b.len() {
+        if sce_forge_runtime::algorithm::proven::at(&b, at) == 42 {
+            parts = false;
+        }
+        if (sce_forge_runtime::algorithm::proven::add::<u32>(at, 1) as usize) < b.len() && sce_forge_runtime::algorithm::proven::at(&b, sce_forge_runtime::algorithm::proven::add::<u32>(at, 1)) == 42 {
+            parts = false;
+        }
+    }
+    if parts {
         return false;
     }
     if !bounded {
