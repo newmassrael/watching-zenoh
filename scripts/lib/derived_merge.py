@@ -143,6 +143,18 @@ pattern there may not cover a path another merge covers. --check holds both list
 this tree derives, read off git and the declaration, so a new workspace or a new generated file is
 not left to git's text merge unseen.
 
+## The tools of a generator
+
+A generator may fail without a program that is neither python, git nor the account's Rust: both
+resolve a library's build with the pinned kconfiglib, and an integrator's account that lacked it
+returned every item whose generated files met another's as a conflict. `GENERATORS` names the
+tools of bx.toml each one fails without. bx builds a tool in the integrator's account when its
+`needed_by` names a hook, before each git command that may run the hook, so --check holds each such
+tool's `needed_by` to a hook `git merge` runs, where the drivers run, and to pre-push, whose gate 0m
+makes a pushed merge again at the pins of the pushed tree. The other way round, a tool whose
+`needed_by` names a generator's script is one `GENERATORS` gives it. A tool a generator comes to
+call that neither names is found by neither: its first run without it says so.
+
 ## Interface
 
     Malformed                       a ValueError: a text that is no lock this merge reads
@@ -169,8 +181,10 @@ not left to git's text merge unseen.
     python3 scripts/lib/derived_merge.py --selftest
     python3 scripts/lib/derived_merge.py --check       .gitattributes and [land.merge.derived]
                                                        name exactly the files this tree derives,
-                                                       and the table gives each generated file
-                                                       to the program that writes it
+                                                       the table gives each generated file to
+                                                       the program that writes it, and bx.toml
+                                                       gives the integrator each tool the table
+                                                       names
     python3 scripts/lib/derived_merge.py --merge O A B P [--marker-size=N]
                                                        a text merge left with markers of N
                                                        characters (7)
@@ -214,7 +228,7 @@ from typing import Iterator
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from git_tree import FIXTURE_COMMIT_ENV, Fixture, clean_env, git, glob_regex, links_beside  # noqa: E402
 import pinning_layout  # noqa: E402  (a workspace that holds wz under its root, laid out in a tree)
-from wz_config import read_decl_toml  # noqa: E402
+from wz_config import BX_PLATFORM, KCONFIG_TOOL, read_decl_toml, tool_entry  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -258,20 +272,31 @@ _REPO_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "G
 class Generator:
     """A program of the merged tree that writes derived files: `argv` from the root of a tree, the
     paths it writes (`writes`, globs; empty for every derived file no other generator's globs
-    match), and the generators a run of it runs too (`covers`)."""
+    match), the generators a run of it runs too (`covers`), and the tools of bx.toml a run of it
+    fails without (`tools`, `tool_findings`)."""
     name: str
     argv: tuple[str, ...]
     writes: tuple[str, ...] = ()
     covers: tuple[str, ...] = ()
+    tools: tuple[str, ...] = ()
 
 
 #: The generators, in the order a merge runs them. wz_config.py --write writes the package
 #: fixtures after its own files (`write_package_fixtures`), so a merge that runs it does not run
 #: wz_package.py again.
 GENERATORS = (
-    Generator("wz_config", (WZ_CONFIG, "--write"), covers=("wz_package",)),
-    Generator("wz_package", (WZ_PACKAGE, "--write-fixtures"), (f"{FIXTURES}/synthetic/**", f"{FIXTURES}/index.json")),
+    Generator("wz_config", (WZ_CONFIG, "--write"), covers=("wz_package",), tools=(KCONFIG_TOOL,)),
+    Generator("wz_package", (WZ_PACKAGE, "--write-fixtures"), (f"{FIXTURES}/synthetic/**", f"{FIXTURES}/index.json"),
+              tools=(KCONFIG_TOOL,)),
 )
+
+#: Where git finds the repository's hooks (`core.hooksPath`), from the root of a tree.
+HOOKS_DIR = ".githooks"
+#: The hooks a `git merge` runs (githooks(5)). bx gives a git command the tools of the hooks it runs
+#: before the command starts, so a tool one of these names is there when the merge runs its drivers.
+MERGE_HOOKS = ("pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-merge")
+#: The hook whose gate 0m makes a pushed merge again with the drivers, on the pushed tree's pins.
+PUSH_HOOK = "pre-push"
 
 
 def generator_of(path: str) -> Generator:
@@ -1262,6 +1287,47 @@ def generator_findings(generated: dict[str, str]) -> list[str]:
             for p, name in sorted(generated.items()) if generator_of(p).name != name]
 
 
+def tool_names(bx_text: str) -> list[str]:
+    """Every tool a bx.toml text declares for the platform the integrator runs on."""
+    return re.findall(rf"(?m)^\[(?:platform\.{re.escape(BX_PLATFORM)}\.)?tools\.([^\].]+)\]$", bx_text)
+
+
+def tool_findings(bx_text: str, hooks: frozenset[str]) -> list[str]:
+    """Where the integrator's account may lack a tool the driver's generators fail without (the
+    module's docstring, "The tools of a generator"). `hooks` are the hooks the tree has. ValueError
+    where a tool's table does not read."""
+    needed = {name: frozenset(_strings(tool_entry(bx_text, name) or {}, "needed_by", f"tools.{name}"))
+              for name in tool_names(bx_text)}
+    out: list[str] = []
+    for generator in GENERATORS:
+        script = pathlib.PurePosixPath(generator.argv[0]).name
+        for name in sorted(set(generator.tools) - set(needed)):
+            out.append(f"{BX_TOML}: {script} fails without {name}, and no [tools.{name}] declares it")
+        for name in sorted(set(generator.tools) & set(needed)):
+            if script not in needed[name]:
+                out.append(f"{BX_TOML}: {script} fails without {name}, and needed_by of [tools.{name}] does not "
+                           f"name {script}")
+        for name in sorted(n for n, by in needed.items() if script in by and n not in generator.tools):
+            out.append(f"{BX_TOML}: needed_by of [tools.{name}] names {script}, and GENERATORS gives "
+                       f"{generator.name} no such tool")
+    for name in sorted({t for g in GENERATORS for t in g.tools} & set(needed)):
+        for what, names in (("git merge runs the merge drivers with", MERGE_HOOKS),
+                            ("gate 0m makes a merge again in", (PUSH_HOOK,))):
+            here = [f"{HOOKS_DIR}/{h}" for h in names if h in hooks]
+            if not needed[name] & set(here):
+                out.append(f"{BX_TOML}: needed_by of [tools.{name}] names no hook {what} "
+                           f"({', '.join(here) or f'{HOOKS_DIR} has none'}), so the landing queue's integrator is "
+                           f"not given it there, and a merge of the generated files fails")
+    return out
+
+
+def hooks_here(root: pathlib.Path) -> frozenset[str]:
+    """The hooks of the tree at `root` git would run: the executable files of its hooks directory."""
+    place = root / HOOKS_DIR
+    return frozenset(p.name for p in place.iterdir() if p.is_file() and os.access(p, os.X_OK)) \
+        if place.is_dir() else frozenset()
+
+
 def check(root: pathlib.Path = ROOT) -> list[str]:
     try:
         generated = generated_paths(root)
@@ -1269,10 +1335,16 @@ def check(root: pathlib.Path = ROOT) -> list[str]:
     except ValueError as err:
         return [f"what this tree derives does not read: {err}"]
     try:
-        bx = merge_table((root / BX_TOML).read_text(encoding="utf-8"))
+        bx_text = (root / BX_TOML).read_text(encoding="utf-8")
+        bx = merge_table(bx_text)
     except ValueError as err:
         return [f"{BX_TOML}: [land.merge.{BX_MERGE}] does not read: {err}"]
-    return generator_findings(generated) + declaration_findings(derived, attributed_paths(root, derived), bx)
+    try:
+        tools = tool_findings(bx_text, hooks_here(root))
+    except ValueError as err:
+        tools = [f"{BX_TOML}: the tools of the generators do not read: {err}"]
+    return (generator_findings(generated) + declaration_findings(derived, attributed_paths(root, derived), bx)
+            + tools)
 
 
 # --- the replay -----------------------------------------------------------------------------------
@@ -2064,6 +2136,46 @@ def selftest() -> int:
            generator_findings({corpus: "wz_config", "deploy/Kconfig": "wz_config"})
            == [f"{corpus}: wz_config writes it, but GENERATORS gives it to wz_package"])
 
+    def tools_bx(name: str = KCONFIG_TOOL, **by: list[str]) -> str:
+        named = by.get("by", ["wz_config.py", "wz_package.py", ".githooks/commit-msg", ".githooks/pre-push"])
+        return (f"[platform.{BX_PLATFORM}.tools.zig]\nneeded_by = [\"abi-file\"]\n\n"
+                f"[platform.{BX_PLATFORM}.tools.{name}]\npackages = [\"p\"]\nneeded_by = {json.dumps(named)}\n\n"
+                "[land]\nremote = \"origin\"\n")
+
+    here = frozenset({"commit-msg", "pre-commit", "pre-push"})
+    expect("a tool named for the generators, the merge's hook and the push's has no finding",
+           tool_findings(tools_bx(), here) == [], tool_findings(tools_bx(), here))
+    for name, bx_tools_text, hooks, words in (
+        # The state the integrator returned items in: the generators named, no hook.
+        ("a tool no hook of a merge is given", tools_bx(by=["wz_config.py", "wz_package.py", ".githooks/pre-push"]), here,
+         ["git merge runs the merge drivers with (.githooks/commit-msg)"]),
+        ("a tool the push's hook is not given", tools_bx(by=["wz_config.py", "wz_package.py", ".githooks/commit-msg"]),
+         here, ["gate 0m makes a merge again in (.githooks/pre-push)"]),
+        # A hook git does not find is one it never runs, so bx gives its tools to no command.
+        ("a hook named that the tree does not have", tools_bx(), frozenset({"pre-push"}), [".githooks has none"]),
+        ("a pre-commit hook, which git merge does not run",
+         tools_bx(by=["wz_config.py", "wz_package.py", ".githooks/pre-commit", ".githooks/pre-push"]), here,
+         ["git merge runs the merge drivers with"]),
+        ("a generator the tool does not name", tools_bx(by=["wz_config.py", ".githooks/commit-msg", ".githooks/pre-push"]),
+         here, ["does not name wz_package.py"]),
+        ("a tool no table declares", tools_bx(name="other", by=["x.py"]), here,
+         [f"wz_config.py fails without {KCONFIG_TOOL}", f"wz_package.py fails without {KCONFIG_TOOL}"]),
+        ("a tool for a generator the table does not give it",
+         tools_bx() + '\n[tools.more]\nneeded_by = ["wz_package.py"]\n', here,
+         ["[tools.more] names wz_package.py, and GENERATORS gives"]),
+    ):
+        got = tool_findings(bx_tools_text, hooks)
+        expect(f"found: {name}", len(got) == len(words) and all(w in g for w, g in zip(words, got)), got)
+    with tempfile.TemporaryDirectory(prefix="wz-derived-hooks-") as held:
+        place = pathlib.Path(held, HOOKS_DIR)
+        expect("a tree with no hooks directory has no hook", hooks_here(pathlib.Path(held)) == frozenset())
+        place.mkdir()
+        for name, mode in (("commit-msg", 0o755), ("pre-push", 0o644)):
+            (place / name).write_text("", encoding="utf-8")
+            (place / name).chmod(mode)
+        # Red if a file git would not run counts as a hook.
+        expect("a hook git does not run is none", hooks_here(pathlib.Path(held)) == frozenset({"commit-msg"}))
+
     # git's own merge of two branches that each turn on a switch and write the package fixtures
     # again: the generators are the fixture's, each run counted.
     package = '''import os, pathlib
@@ -2194,7 +2306,8 @@ def main(argv: list[str]) -> int:
         print(f"derived_merge: FAIL {line}")
     if findings:
         return 1
-    print("derived_merge: PASS -- .gitattributes and [land.merge.derived] name every derived file")
+    print("derived_merge: PASS -- .gitattributes and [land.merge.derived] name every derived file, and the "
+          "integrator is given every tool the generators fail without")
     return 0
 
 
