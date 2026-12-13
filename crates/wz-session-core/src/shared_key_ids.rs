@@ -1163,21 +1163,18 @@ fn lexed_dictionary(
         entries.push((entries.len(), id, key));
         after_in(lex, b']')?;
     }
-    let read: Vec<(usize, ExprId, &str)> = entries
-        .iter()
-        .map(|(at, id, key)| (*at, *id, key.as_str()))
-        .collect();
-    let mut faulty = false;
-    dictionary_faults(&read, |_| faulty = true);
-    if faulty {
-        return Err(MemberRefused);
-    }
-    if read.is_empty() {
+    if entries.is_empty() {
         return Ok(None);
     }
-    KeyIds::new(read.iter().map(|&(_, id, key)| (id, key)))
-        .map(|ids| Some(alloc::sync::Arc::new(ids)))
-        .map_err(|_| MemberRefused)
+    // The dictionary's own making refuses the first fault of its entries, which is this member's.
+    KeyIds::from_given(
+        entries
+            .iter()
+            .map(|(at, id, key)| (*at, *id, key.as_str()))
+            .collect(),
+    )
+    .map(|ids| Some(alloc::sync::Arc::new(ids)))
+    .map_err(|_| MemberRefused)
 }
 
 /// `zext/key-ids/links` at `lex`, in its order.
