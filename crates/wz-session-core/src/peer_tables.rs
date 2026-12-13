@@ -1856,6 +1856,84 @@ mod lent_tests {
         );
     }
 
+    /// What the alias table `table` of the lent policy binds to `id`, read in one call
+    /// (`PeerIds::find_lent`) and through the table it lends (`PeerIds::lend_ref`).
+    #[cfg(feature = "peer-row-pools")]
+    fn found_both_ways(
+        table: &crate::id_map::PeerAliases<Lent>,
+        keys: &crate::key_arena::LentKeys,
+        id: u64,
+    ) -> (Option<std::string::String>, Option<std::string::String>) {
+        use crate::id_map::{IdRead, PeerIds};
+        // SAFETY: each caller passes the keys that name the space the table's rows lie in for the
+        // aliases' slot, or a table that holds no row.
+        unsafe {
+            (
+                PeerIds::find_lent(table, keys, PeerSlot::Aliases, id).map(|k| k.as_str().into()),
+                PeerIds::lend_ref(table, keys, PeerSlot::Aliases)
+                    .find(id)
+                    .map(|k| k.as_str().into()),
+            )
+        }
+    }
+
+    /// A peer's alias table whose rows lie in the session's pools finds an id in one call as the
+    /// table it lends finds it: a bound id its key, an id never bound and one unbound nothing, and
+    /// a table that holds no row nothing whatever its keys name. Turned red by a one-call find
+    /// that reads another slot's space, finds the wrong row, or finds an id after its unbinding.
+    #[cfg(feature = "peer-row-pools")]
+    #[test]
+    fn a_lent_table_finds_in_one_call_what_the_table_it_lends_finds() {
+        use crate::id_map::{key_text_as, IdMap, PeerAliases, PeerIds};
+
+        let space = keys(256);
+        pools(4, space);
+        let keys = crate::key_arena::LentKeys::from(space);
+        let mut table = PeerAliases::<Lent>::default();
+        {
+            // SAFETY: the table's rows lie in the space the keys name for the aliases' slot.
+            let mut lent = unsafe { PeerIds::lend(&mut table, &keys, PeerSlot::Aliases) };
+            for (id, text) in [(3, "demo/three"), (5, "demo/five")] {
+                let key = key_text_as::<Lent>(&keys, text).expect("room for the key");
+                assert!(lent.bind(id, key).is_ok(), "room for the row");
+            }
+        }
+        let text = |s: &str| Some(std::string::String::from(s));
+        assert_eq!(
+            found_both_ways(&table, &keys, 3),
+            (text("demo/three"), text("demo/three"))
+        );
+        assert_eq!(
+            found_both_ways(&table, &keys, 5),
+            (text("demo/five"), text("demo/five"))
+        );
+        assert_eq!(
+            found_both_ways(&table, &keys, 4),
+            (None, None),
+            "never bound"
+        );
+        {
+            // SAFETY: as above.
+            let mut lent = unsafe { PeerIds::lend(&mut table, &keys, PeerSlot::Aliases) };
+            assert!(lent.unbind(3).is_some(), "CONTROL: the id was bound");
+        }
+        assert_eq!(found_both_ways(&table, &keys, 3), (None, None), "unbound");
+        assert_eq!(
+            found_both_ways(&table, &keys, 5),
+            (text("demo/five"), text("demo/five")),
+            "the other row kept"
+        );
+        let empty = PeerAliases::<Lent>::default();
+        assert_eq!(
+            found_both_ways(&empty, &crate::key_arena::LentKeys::default(), 5),
+            (None, None),
+            "a table of no row, lent no space"
+        );
+        // SAFETY: as above.
+        unsafe { PeerIds::release(&mut table, &keys, PeerSlot::Aliases) };
+        assert_eq!(space.counts().used, 0, "every key given back");
+    }
+
     fn lent(rows: PeerRows) -> PeerTables<Lent> {
         let keys = keys(1024);
         pools(16, keys);
