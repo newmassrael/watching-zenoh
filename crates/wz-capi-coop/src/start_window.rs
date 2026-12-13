@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The window the open of a peer or a router made from its plan (`open-plan`) is held for, as
-//! zenoh's runtime holds it (`zenoh/src/net/runtime/orchestrator.rs`). It is the role's and not its
-//! scouting's: a peer that only dials waits for what it dials behind its open, and a router waits
-//! whatever it does.
+//! zenoh's runtime holds it (`zenoh/src/net/runtime/orchestrator.rs` @ `self.state.start_conditions.notified()`).
+//! It is the role's and not its scouting's: a peer that only dials waits for what it dials behind its
+//! open, and a router waits whatever it does.
 
 use core::time::Duration;
 
