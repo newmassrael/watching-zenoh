@@ -1,7 +1,0 @@
-summary = '''
-A retraction of a token the session does not hold (the unheld-token-retraction capability): told to
-the liveliness subscribers as a delete under the key it carries, as zenoh's session tells it. Off,
-as in the zenoh-pico preset, such a retraction tells nothing, as zenoh-pico's session drops it.
-'''
-change = "addition"
-adds = ["unheld-token-retraction"]
