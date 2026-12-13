@@ -5095,7 +5095,7 @@ def judged(args: argparse.Namespace, runner: Runner, host, subject: Library,
 PREBUILT_SCHEMA = "pico-upstream-prebuilt/1"
 PREBUILT_MANIFEST = "manifest.json"
 PREBUILT_HOST = ("a tree built once and played elsewhere is a Linux host's: a Windows program names the host's "
-                 "loopback adapter in its text (`with_loopback`), so it is built on the host that plays it, and "
+                 "loopback adapter in its text, so it is built on the host that plays it, and "
                  "a Windows release plays from its package (--package)")
 # The tools a tree built once is made with, besides the source: each one's own words of what it is.
 TOOLCHAIN_COMMANDS = (("rustc", ("rustc", "-vV")), ("cargo", ("cargo", "-V")), ("cc", ("cc", "--version")),

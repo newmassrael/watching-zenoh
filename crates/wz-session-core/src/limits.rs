@@ -389,7 +389,9 @@ mod enforcement {
             return;
         }
         let session = app_transport(&SessionLimits::defaults());
-        let link = session.begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447");
+        let link = session
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
+            .expect("a row for the link");
         let transport = &session.transport;
         transport
             .received(link, &std::vec![0u8; build - 1], None)
@@ -435,7 +437,9 @@ mod enforcement {
             .select_app_link_queue_bytes(Quota::at_most(least))
             .expect("the least itself is inside the domain");
         let session = app_transport(&limits);
-        let link = session.begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447");
+        let link = session
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
+            .expect("a row for the link");
         let transport = &session.transport;
         transport
             .received(link, &std::vec![0u8; least - 1], None)
@@ -452,7 +456,9 @@ mod enforcement {
             std::sync::Arc::clone(transport),
             &SessionLimits::defaults(),
         );
-        let wide = other.begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.2:7447");
+        let wide = other
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.2:7447")
+            .expect("a row for the link");
         transport
             .received(wide, &std::vec![0u8; least], None)
             .expect("under the quota");

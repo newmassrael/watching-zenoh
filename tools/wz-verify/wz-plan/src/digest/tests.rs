@@ -3490,6 +3490,87 @@ fn digest_a_lane_reads_what_its_features_build_and_no_other_members_manifest() {
     );
 }
 
+/// A unit whose hosted job runs in the build image names the image by its lock, so the line the
+/// lock holds is its environment and keys it; a unit on the runner is keyed by neither.
+#[test]
+fn digest_a_unit_in_the_build_image_is_keyed_by_the_line_its_lock_holds() {
+    let machine: Machine = [("rustc", "rustc 1.0.0 (fixture)"), ("cargo", "cargo 1.0.0")]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    let lock = "scripts/image/image.lock";
+    let ci = CI_FIXTURE.replace("      - run: bash scripts/run-ci.sh --layer C\n", "")
+        + "  cost:\n    needs: image\n    container: ${{ needs.image.outputs.container }}\n    steps:\n      - run: bash scripts/run-ci.sh --layer C\n";
+    let bx = format!(
+        "[image]\nlock = \"{lock}\"\nselect = [\"noble\", \"build\"]\nrepository = \"images/x\"\n"
+    );
+    let built = format!("noble build {} sha256:{}\n", "a".repeat(64), "b".repeat(64));
+    let other = format!(
+        "noble reference {} sha256:{}\n",
+        "c".repeat(64),
+        "d".repeat(64)
+    );
+    let mut files = fixture();
+    files.retain(|(p, _)| p != WORKFLOW && p != BX_TOML);
+    files.extend([
+        (WORKFLOW.to_string(), ci),
+        (BX_TOML.to_string(), bx),
+        (lock.to_string(), "# no line\n".to_string()),
+    ]);
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let bare = fx.commit(&first_files, &links);
+    let line = format!("# no line\n{built}");
+    let locked = fx.commit(&[(lock, Some(&line))], &[]);
+    let more = fx.commit(&[(lock, Some(&format!("{line}{other}")))], &[]);
+    let none = fx.commit(&[(BX_TOML, Some(""))], &[]);
+    let mut dg = Digester::new(fx.root());
+    let mut spec_image = |rev: &str, lane: &str| {
+        let rec = dg
+            .record(rev, lane, Some(reader), None)
+            .expect("the record");
+        let spec = rec.get("spec").expect("its spec");
+        (
+            spec.get("image").and_then(J::as_str).map(str::to_string),
+            spec.get("unit").and_then(|u| u.get("image")).is_some(),
+        )
+    };
+    assert_eq!(spec_image(&bare, "C"), (Some(String::new()), true));
+    assert_eq!(
+        spec_image(&locked, "C"),
+        (Some(built.trim_end().to_string()), true)
+    );
+    assert_eq!(spec_image(&locked, "G"), (None, false));
+    let mut d = |rev: &str, lane: &str| dg.digest(rev, lane, Some(reader), None).expect("a digest");
+    // Red if the line the lock gains, which is what the unit then runs in, does not move it.
+    assert_ne!(d(&bare, "C"), d(&locked, "C"));
+    // Red if a unit on the runner is keyed by the image's lock.
+    assert_eq!(d(&bare, "G"), d(&locked, "G"));
+    // Red if a line for another variant moves the unit.
+    assert_eq!(d(&locked, "C"), d(&more, "C"));
+    // Red if a tree with a lane in the image and no [image] is planned.
+    let refused = dg.lanes(&none, &empty_tables(), None, true);
+    assert!(
+        matches!(&refused, Err(Error::Digest(m)) if m.contains("declares no [image]")),
+        "{refused:?}"
+    );
+    let units = dg
+        .lanes(&locked, &empty_tables(), None, true)
+        .expect("the units");
+    let imaged: Vec<&str> = units
+        .iter()
+        .filter(|u| u.get("unit").and_then(|u| u.get("image")).is_some())
+        .filter_map(|u| u.get("id").and_then(J::as_str))
+        .collect();
+    assert_eq!(imaged, ["C"]);
+}
+
 /// What a lane's builds name outside their packages (an `include_str!` of a generated file) is an
 /// input of the lane, and a file nothing names is not.
 #[test]
