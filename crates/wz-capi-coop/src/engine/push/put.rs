@@ -6,6 +6,16 @@
 //! to send.
 
 use super::*;
+#[cfg(wz_prepared_group_puts)]
+use wz_session_core::session_tables::Presence;
+
+/// Whether this build keeps a bare put a take sent to every group for the bare puts after it
+/// (`prepared-group-puts`): where it keeps none, the facts a take would keep it by take no byte,
+/// and the code that would keep, read or send it is not in the build.
+#[cfg(all(wz_prepared_group_puts, feature = "prepared-group-puts"))]
+type GroupPutsKept = wz_session_core::session_tables::Present;
+#[cfg(all(wz_prepared_group_puts, not(feature = "prepared-group-puts")))]
+type GroupPutsKept = wz_session_core::session_tables::Absent;
 
 /// One publish as its leg to the links sends it (`Session::fan_out`): its key as its caller named
 /// it, which each link's leg is named from (`Session::leg_of`), and what every leg sends.
@@ -278,7 +288,7 @@ impl<'a> PutOn<'a> {
             reach,
             #[cfg(wz_prepared_group_puts)]
             plain: match facts {
-                PutFacts::Plain(params) => Some(params),
+                PutFacts::Plain(params) => <GroupPutsKept as Presence>::record(params),
                 PutFacts::Options(_) => None,
             },
         }
@@ -409,7 +419,7 @@ pub(in crate::engine) struct Decided<'r> {
     /// its groups alone keeps for the bare puts after it (`Session::keep_group_put`); `None` for a
     /// put by options.
     #[cfg(wz_prepared_group_puts)]
-    pub(in crate::engine) plain: Option<PlainPutParams>,
+    pub(in crate::engine) plain: Option<<GroupPutsKept as Presence>::Record<PlainPutParams>>,
 }
 
 /// What a decided put's record is made from (`PutOn::decided`): the facts of a plain Put, its
@@ -1911,6 +1921,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &PutOn<'p>,
         droppable: bool,
     ) -> Option<(Option<Answer<'p>>, Result<usize, FanoutError>)> {
+        // A build that keeps none sends every put by a take, and builds none of what follows.
+        if !<GroupPutsKept as Presence>::KEPT {
+            return None;
+        }
         let PutBy::Plain { given: None, .. } = put.by else {
             return None;
         };
@@ -1978,12 +1992,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &PutOn<'_>,
         keyexpr: &str,
         wire: &WireKey,
-        plain: Option<PlainPutParams>,
+        plain: Option<<GroupPutsKept as Presence>::Record<PlainPutParams>>,
     ) {
         if let (true, Some(filter), Some(params)) = (
             matches!(put.by, PutBy::Plain { given: None, .. }),
             put.filter().and_then(row_of),
-            plain,
+            plain.map(<GroupPutsKept as Presence>::take),
         ) {
             let (mapping_id, rest) = wire.names_in(keyexpr);
             if mapping_id == 0 || rest.is_none() {

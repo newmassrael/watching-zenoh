@@ -1016,7 +1016,7 @@ fn a_plain_put_on_a_group_session_is_one_write() {
 /// is never sent as kept. Turned red by a kept put sent under a take
 /// (`Session::put_prepared_group`), by one kept past a hold that moved its way
 /// (`PreparedPuts::forget_all`), or by one never kept (`Session::put_on_faces`).
-#[cfg(wz_prepared_puts)]
+#[cfg(all(wz_prepared_puts, feature = "prepared-group-puts"))]
 #[test]
 fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
     use wz_capi_port::FilteredPut;
@@ -1113,6 +1113,82 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
     SessionDrive::close(&*member);
 }
 
+/// Where the build keeps no put for the groups (`prepared-group-puts` off), each bare put on a group
+/// session takes the session, none is kept, and each is sent to the group all the same. CONTROL: the
+/// first plain put is sent. Turned red by a take that keeps a put the build has no use for
+/// (`Session::keep_group_put`), or one sent as kept in such a build (`Session::put_prepared_group`).
+#[cfg(all(wz_prepared_puts, not(feature = "prepared-group-puts")))]
+#[test]
+fn a_bare_put_on_a_group_session_takes_the_session_where_the_build_keeps_none() {
+    use wz_capi_port::FilteredPut;
+    use wz_session_core::wire_const::T_MID_JOIN;
+
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let filter = member
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            "demo/group/unkept",
+            &WireKey::literal(),
+            None,
+            Locality::Remote,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    assert_eq!(
+        member.put_plain_filtered(filter, b"control", &params),
+        FilteredPut::Sent(Ok(0)),
+        "CONTROL: the first plain put is sent"
+    );
+    member.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
+    let frames = || {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, datagram)| {
+                *from == 1
+                    && datagram
+                        .first()
+                        .is_some_and(|head| head & 0x1f != T_MID_JOIN)
+            })
+            .count()
+    };
+    let (taken, ready, sent) = (
+        member.takes.core.load(Ordering::SeqCst),
+        member.takes.prepared.load(Ordering::SeqCst),
+        frames(),
+    );
+    for _ in 0..3 {
+        assert_eq!(
+            member.publish_filtered(filter, b"v", super::bare()),
+            FilteredPut::Sent(Ok(0))
+        );
+    }
+    assert_eq!(
+        member.takes.core.load(Ordering::SeqCst) - taken,
+        3,
+        "each bare put takes the session"
+    );
+    assert_eq!(
+        member.takes.prepared.load(Ordering::SeqCst),
+        ready,
+        "and none is sent as kept"
+    );
+    assert!(!member.prepared_stands(filter), "no put is kept");
+    assert_eq!(
+        frames(),
+        sent + 3,
+        "a datagram of the member's carries each put"
+    );
+    SessionDrive::close(&*member);
+}
+
 /// A put kept for the groups is forgotten by each write it stands on as the hold that wrote lets
 /// go, and the next bare put takes the session: a declaration of the session's own, and a
 /// member's declaration or retraction that moves a filter's verdict, its own filter's or
@@ -1121,7 +1197,7 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
 /// member is stepped by its read task. Turned red by a write that moves none of the inputs the
 /// let-go compares (`VerdictInputs`), by a let-go that leaves the put kept after one
 /// (`Declarations::publish_verdicts_at`), or by a member's join or leave that forgets it.
-#[cfg(all(wz_prepared_puts, feature = "std"))]
+#[cfg(all(wz_prepared_puts, feature = "prepared-group-puts", feature = "std"))]
 #[test]
 fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
     use wz_capi_port::FilteredPut;
