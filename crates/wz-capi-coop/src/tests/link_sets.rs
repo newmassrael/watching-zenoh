@@ -404,7 +404,7 @@ fn a_publisher_on_a_set_names_its_key_and_asks_its_interest_on_its_set_alone() {
             .declare_filtered(request("demo/pub/away", slots([1])))
             .expect("declared on its set");
         fence("demo/fence/1");
-        let away_key = u64::from(away.wire.mapping_id);
+        let away_key = u64::from(away.own.id);
         assert_ne!(
             away_key, 0,
             "the publisher's key is a declaration of its own"
@@ -423,7 +423,7 @@ fn a_publisher_on_a_set_names_its_key_and_asks_its_interest_on_its_set_alone() {
             .declare_filtered(request("demo/pub/here", slots([0])))
             .expect("declared on its set");
         fence("demo/fence/2");
-        let here_key = u64::from(here.wire.mapping_id);
+        let here_key = u64::from(here.own.id);
         assert!(
             router.seen(|s| s.keyexprs.contains(&here_key)),
             "CONTROL: the key of the publisher on slot 0 is declared to the dial role's face"

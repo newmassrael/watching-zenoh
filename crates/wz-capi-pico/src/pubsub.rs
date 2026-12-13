@@ -646,31 +646,30 @@ impl SampleParts {
                 core::slice::from_raw_parts(start, len)
             };
             let key = core::str::from_utf8_unchecked(at(key_at, sample.keyexpr.len()));
-            let mut kept = SampleRef::new(
-                key,
-                at(payload_at, sample.payload.len()),
-                sample.kind,
-                sample.reliability,
-            );
-            kept.qos = sample.qos;
-            kept.payload_cell = shared.as_ref().and(sample.payload_cell);
-            kept.attachment = sample
-                .attachment
-                .map(|attachment| at(attachment_at, attachment.len()));
-            kept.encoding = sample
-                .encoding
-                .map(|(packed_id, schema)| (packed_id, schema.map(|s| at(schema_at, s.len()))));
-            kept.timestamp = timestamp.map(|(time, zid)| (time, at(zid_at, zid.len())));
-            #[cfg(feature = "link-peer")]
-            {
-                kept.link_peer = sample.link_peer;
-            }
-            parts_at.write(Self {
-                sample: kept,
-                source_info: sample.source_info.cloned(),
-                _block: block,
-                _payload: shared,
+            // Each part is written once, where it lies: the sample made beside them all would be
+            // copied over whole.
+            core::ptr::addr_of_mut!((*parts_at).sample).write(SampleRef {
+                qos: sample.qos,
+                payload_cell: shared.as_ref().and(sample.payload_cell),
+                attachment: sample
+                    .attachment
+                    .map(|attachment| at(attachment_at, attachment.len())),
+                encoding: sample
+                    .encoding
+                    .map(|(packed_id, schema)| (packed_id, schema.map(|s| at(schema_at, s.len())))),
+                timestamp: timestamp.map(|(time, zid)| (time, at(zid_at, zid.len()))),
+                #[cfg(feature = "link-peer")]
+                link_peer: sample.link_peer,
+                ..SampleRef::new(
+                    key,
+                    at(payload_at, sample.payload.len()),
+                    sample.kind,
+                    sample.reliability,
+                )
             });
+            core::ptr::addr_of_mut!((*parts_at).source_info).write(sample.source_info.cloned());
+            core::ptr::addr_of_mut!((*parts_at)._block).write(block);
+            core::ptr::addr_of_mut!((*parts_at)._payload).write(shared);
         }
         Ok(())
     }
@@ -2044,38 +2043,58 @@ impl PublisherBits {
 }
 
 impl PlainPublisher {
-    /// Declare a publisher on `keyexpr` that sends with `declared`, for a composite that holds it
-    /// itself, its key declared on its own, on the links of `links` (the composite's set, `Any`
-    /// for none).
-    // Out of line: an advanced publisher declares its own publisher and its heartbeat's through
-    // this one body, and each copy inlined carried the key's declaration and the filter's.
-    #[cfg(feature = "advanced")]
+    /// Declare a publisher on `keyexpr` (`existing` when the caller's key is that declaration
+    /// already) that sends with `declared`, on the links of `links`, addressed to `node` alone
+    /// (`None` for every node): its write filter, which counts subscribers, keeps the schema of the
+    /// encoding it is declared with, the loan of its key and its id — pico's order in
+    /// `z_declare_publisher`, the key's declaration then the filter — and is told here the plain way
+    /// a put that brings nothing of its own is sent; the QoS and the encoding's packed id are the
+    /// publisher's own ([`PublisherBits`]). A publisher addressed to a node keeps no plain way, as
+    /// the plain way writes to every face.
+    // Out of line: the publisher's door, and an advanced publisher for its own publisher and for
+    // its heartbeat's, declare through this one body.
     #[inline(never)]
     pub(crate) fn declare(
         session: PicoSession<'_>,
         keyexpr: &str,
-        declared: PublisherQos,
-        links: wz_session_core::link_restriction::LinkRestriction,
+        existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
+        declared: &PublisherQos,
+        links: wz_session_core::link_restriction::EntityLinks,
+        node: Option<wz_session_core::session_zid::SessionZid>,
     ) -> Result<Self, ZResult> {
-        let bits = PublisherBits::declared(&declared)?;
-        let filtered = crate::write_filter::declare_filtered(
+        let bits = PublisherBits::declared(declared)?;
+        let crate::write_filter::Filtered {
+            filter,
+            loan,
+            declared: entity,
+        } = crate::write_filter::declare_filtered(
             session,
             FilterPlane::Subscribers,
             keyexpr,
-            None,
+            existing,
             declared.destination(),
             declared.schema(),
-            wz_session_core::link_restriction::EntityLinks::of(links),
-            None,
+            links,
+            node,
         )?;
-        Ok(Self::of_filtered(
+        // How a put that brings nothing of its own is sent plain, worked out once from the QoS it
+        // was declared with, when a declaration names the whole key: the filter's row keeps it.
+        filter.keep_plain(
             session.engine,
-            keyexpr,
-            declared,
-            bits,
-            None,
-            filtered,
-        ))
+            (node.is_none() && entity.own.id != 0)
+                .then(|| {
+                    let mut bare = put_options();
+                    declared.apply(&mut bare);
+                    bare.plain_put_params()
+                })
+                .flatten()
+                .map(|params| (params, entity.own)),
+        );
+        Ok(Self {
+            filter,
+            bits: AtomicU32::new(bits.0),
+            loan,
+        })
     }
 
     /// The engine's name of the publisher's write filter, which an advanced publisher's gate on its
@@ -2083,47 +2102,6 @@ impl PlainPublisher {
     #[cfg(feature = "link-history-gate")]
     pub(crate) fn filter_id(&self) -> wz_capi_port::FilterId {
         self.filter.id()
-    }
-
-    /// The publisher over the write filter declared for it (`filtered`), which counts
-    /// subscribers, keeps the schema of the encoding it is declared with, the loan of its key and
-    /// its id — pico's order in `z_declare_publisher`, the key's declaration then the filter — and
-    /// is told here the plain way a put that brings nothing of its own is sent, worked out from
-    /// `declared`, which is let go of once read; the QoS and the encoding's packed id are the
-    /// publisher's own (`bits`, [`PublisherBits`]). A publisher addressed to `node` keeps no
-    /// plain way, as the plain way writes to every face.
-    fn of_filtered(
-        engine: &crate::session::EngineHold,
-        keyexpr: &str,
-        declared: PublisherQos,
-        bits: PublisherBits,
-        node: Option<wz_session_core::session_zid::SessionZid>,
-        filtered: crate::write_filter::Filtered,
-    ) -> Self {
-        let crate::write_filter::Filtered {
-            filter,
-            loan,
-            declared: entity,
-        } = filtered;
-        // How a put that brings nothing of its own is sent plain, worked out once from the QoS it
-        // was declared with, when a declaration names the whole key: the filter's row keeps it.
-        let wire = &entity.wire;
-        filter.keep_plain(
-            engine,
-            (node.is_none() && matches!(wire.names_in(keyexpr), (id, None) if id != 0))
-                .then(|| {
-                    let mut bare = put_options();
-                    declared.apply(&mut bare);
-                    bare.plain_put_params()
-                })
-                .flatten()
-                .map(|params| (params, wire.declared())),
-        );
-        Self {
-            filter,
-            bits: AtomicU32::new(bits.0),
-            loan,
-        }
     }
 
     /// The publisher, keeping whether its session lets a publish state a retry (`admits`, the
@@ -5357,7 +5335,7 @@ pub(crate) static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
 /// (nothing from `z_declare_publisher`; `zext_declare_publisher`'s set of links and the one node
 /// every put and delete of the publisher is addressed to): the options' moved encoding taken
 /// first, then the set's and the node's admissions, then the publisher declared
-/// (`crate::write_filter::declare_door_filtered`), whose filter's row is all there is of it and keeps the set
+/// ([`PlainPublisher::declare`]), whose filter's row is all there is of it and keeps the set
 /// and the node, and its handle written whole into `out`; refused, by an admission or the
 /// declaration, nothing is declared or written.
 ///
@@ -5380,31 +5358,18 @@ unsafe fn declare_publisher_into(
         Some(_) => declared.addressed()?,
         None => declared,
     };
-    let bits = PublisherBits::declared(&declared)?;
     // A closed session is met by the declaration.
     // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
-    let entity = unsafe {
-        crate::write_filter::declare_door_filtered(
-            zs,
-            keyexpr,
-            links,
-            crate::write_filter::FilteredAsk {
-                plane: FilterPlane::Subscribers,
-                destination: declared.destination(),
-                schema: declared.schema(),
-                node,
-            },
-        )
-    }?;
+    let entity = unsafe { crate::write_filter::door_entity(zs, keyexpr, links) }?;
     let session = entity.session;
-    let publisher = PlainPublisher::of_filtered(
-        session.engine,
+    let publisher = PlainPublisher::declare(
+        session,
         entity.key,
-        declared,
-        bits,
+        entity.existing,
+        &declared,
+        entity.links,
         node,
-        entity.filtered,
-    );
+    )?;
     // The session's policy stands for its life, so the publisher keeps what its doors admit by.
     #[cfg(feature = "publish-retry")]
     let publisher = publisher.admitting_retry(entity.handle.ext.policy.publisher_admission_retry());

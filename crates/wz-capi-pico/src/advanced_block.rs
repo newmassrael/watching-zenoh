@@ -32,7 +32,7 @@ use wz_ext_pubsub::advanced_publisher::{
     heartbeat_due, publish_sample, AdvancedPutOptions, NumberOrder, OnePut, SamplePayload,
     SampleStamps, Sequencing,
 };
-use wz_session_core::link_restriction::LinkRestriction;
+use wz_session_core::link_restriction::{EntityLinks, LinkRestriction};
 use wz_session_core::publish_options::{PublishError, PublishOptions};
 use wz_session_core::query_sink::QueryRef;
 use wz_session_core::reliability::Reliability;
@@ -638,7 +638,14 @@ impl Block {
             None if storage.is_some() => return Err(Z_EINVAL),
             None => None,
         };
-        let publisher = match PlainPublisher::declare(session, keyexpr, declared, options.links) {
+        let publisher = match PlainPublisher::declare(
+            session,
+            keyexpr,
+            None,
+            &declared,
+            EntityLinks::of(options.links),
+            None,
+        ) {
             Ok(publisher) => publisher,
             Err(code) => {
                 if let Some(MadeCache { store, back }) = cache {
@@ -753,8 +760,14 @@ impl Block {
         let Some((period_ms, sporadic)) = options.heartbeat else {
             return Ok(());
         };
-        let beacon =
-            PlainPublisher::declare(session, adv_keyexpr, beacon_qos(sporadic), options.links)?;
+        let beacon = PlainPublisher::declare(
+            session,
+            adv_keyexpr,
+            None,
+            &beacon_qos(sporadic),
+            EntityLinks::of(options.links),
+            None,
+        )?;
         // SAFETY: the caller's: the beacon is written once, before the job that reads it stands;
         // the job's keep, parted into its context, holds the place until `beacon_let_go` takes it
         // back, once, after the last run, and the beacon's atomics and publisher may be used from
@@ -810,13 +823,7 @@ impl Block {
         attachment: Option<&[u8]>,
         kind: SampleKind,
     ) -> ZResult {
-        let mut options = AdvancedPutOptions::default();
-        if let Some(encoding) = encoding {
-            options = options.with_encoding_ref(encoding);
-        }
-        if let Some(attachment) = attachment {
-            options = options.with_attachment_lent(attachment);
-        }
+        let options = AdvancedPutOptions::lent(encoding, attachment);
         let zid = engine.session_zid();
         let clock = self.clock.view(EngineHold::as_ref(engine));
         let mut wire = PublishOptions::put();
@@ -1330,8 +1337,10 @@ mod tests {
             let publisher = PlainPublisher::declare(
                 pico,
                 "demo/beacon/@adv/pub/1/2/_",
-                beacon_qos(sporadic),
-                LinkRestriction::Any,
+                None,
+                &beacon_qos(sporadic),
+                EntityLinks::ANY,
+                None,
             )
             .expect("the beacon's publisher");
             let kept = AdvPubKept {

@@ -494,25 +494,22 @@ unsafe fn declare_querier_into(
     // complete (`vendor/zenoh-pico/src/api/api.c` @
     // `querier->_val._target == Z_QUERY_TARGET_ALL_COMPLETE`).
     // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
-    let declared = unsafe {
-        crate::write_filter::declare_door_filtered(
-            zs,
-            keyexpr,
-            links,
-            crate::write_filter::FilteredAsk {
-                plane: FilterPlane::Queryables {
-                    complete_required: shape.target == crate::get::Z_QUERY_TARGET_ALL_COMPLETE,
-                },
-                destination: shape.qos.destination,
-                schema: None,
-                node: None,
-            },
-        )
-    }?;
-    let crate::write_filter::Filtered { filter, loan, .. } = declared.filtered;
-    let engine = declared.session.engine;
+    let entity = unsafe { crate::write_filter::door_entity(zs, keyexpr, links) }?;
+    let crate::write_filter::Filtered { filter, loan, .. } = crate::write_filter::declare_filtered(
+        entity.session,
+        FilterPlane::Queryables {
+            complete_required: shape.target == crate::get::Z_QUERY_TARGET_ALL_COMPLETE,
+        },
+        entity.key,
+        entity.existing,
+        shape.qos.destination,
+        None,
+        entity.links,
+        None,
+    )?;
+    let engine = entity.session.engine;
     #[cfg(feature = "switch-doors")]
-    let links = declared.links;
+    let links = entity.links;
     // SAFETY: the caller's: `out` is a writable block that holds a handle (the size and alignment
     // assertion of `QuerierHandle`).
     unsafe {

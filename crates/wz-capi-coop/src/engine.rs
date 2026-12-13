@@ -6272,11 +6272,10 @@ fn refused_at(naming: &KeyNaming<'_>, why: Declined) -> DeclareRefusal {
 
 /// A declaration made ([`Session::declare_row`]): the entity, and what of its key step a write
 /// filter's caller reads: the declaration of its own key (the default for a key the caller
-/// named), whether the step took a hold of it, and the id the filter's entity took after it.
+/// named), and the id the filter's entity took after it.
 struct RowMade {
     declared: Declared<EntityRow>,
     own: KeyexprRef,
-    handed: bool,
     entity: EntityId,
 }
 
@@ -18789,7 +18788,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 key: lent,
             },
             own: stepped.own.unwrap_or_default(),
-            handed: stepped.handed,
             entity: stepped.entity,
         })
     }
@@ -21757,7 +21755,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             key: made.declared.key,
             // Every write names the key as the filter's own declaration does, holding nothing:
             // the filter's row holds the declaration, which covers the whole key.
-            wire: wz_capi_port::OwnDeclaration::named(made.own, "", made.handed).wire(),
+            own: made.own,
         })
     }
 
