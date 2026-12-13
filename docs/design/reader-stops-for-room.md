@@ -425,7 +425,7 @@ zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s fea
 | | zenoh-pico (the pinned version) | this build |
 |---|---|---|
 | A client's link with no room | the socket blocks and the write waits in it (`vendor/zenoh-pico/src/link/link.c` @ `size_t wb = link->_write_f(link, bs.start, n, socket);`), no send timeout being set on it; the read task waits so for a reply it makes | the same wait, in the send |
-| Its bound | none: two peers that fill each other's stream wait until another party ends the connection | `wait_before_close`, never past the lease, then the close of clause 2 |
+| Its bound | none: the write waits as long as the other end does not read. Two zenoh-pico sessions do not wait on each other, since the listener's accepted sockets do not block (next row) | `wait_before_close`, never past the lease, then the close of clause 2 |
 | A link to a peer with no room | the socket does not block (`vendor/zenoh-pico/src/transport/manager.c` @ `_z_socket_set_blocking(_z_link_get_socket(zl), false)`); the write that took a part or nothing is a failure (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`) the send to the peers does not read, so the message is lost with no word and the next batch follows a torn one on the stream | the wait of a client's link |
 | A sender behind another | a blocking one waits for the transmit lock, a droppable one tries it (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`) | clause 4 and clause 5 |
 
@@ -435,6 +435,22 @@ a message lost with no word are faults of the reference, not a contract a progra
 zenoh-pico drops what the socket did not take, because that drop leaves a torn batch on the stream,
 past which the peer reads nothing right. A message to a group is a datagram and tears nothing: a
 reply or a Final the group's socket has no room for is dropped and counted.
+
+What the third row comes to was measured on 2026-12-14 with the pinned zenoh-pico on both ends: four
+sessions, three dialling the fourth, each putting with `Z_CONGESTION_CONTROL_BLOCK` and asking gets
+for 10 seconds over TCP sockets held to 64 KB of buffer, the load of `coop_sends_overlap`
+(`wz-capi-pico`).
+
+- No call stopped the run. The longest blocking put took 462 ms, and every thread ended.
+- With the three as peers, the fourth last heard two of them 0.8 s and 0.6 s into the 10, while their
+  puts went on answering `Z_OK` to the end and no session closed. Those peers heard about 220 of the
+  12,000 puts the fourth made.
+- With the three as clients, each putter had between 190 and 520 blocking puts answered `Z_OK` that
+  the fourth did not hear.
+- Two gets had no answer within their 30 seconds.
+
+So the reference passes where this build's links close after `wait_before_close`, and passes by
+losing what it answered as sent. Under this load clause 6 is what this build does instead.
 
 ### The locks, form by form
 
