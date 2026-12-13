@@ -406,6 +406,18 @@ pub mod admin_space;
 pub mod advanced;
 #[cfg(feature = "advanced")]
 mod advanced_block;
+// What the advanced doors answer a refused call, beside the plain doors, in the simulated world.
+#[cfg(all(
+    test,
+    feature = "advanced",
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+mod advanced_refusals;
 // The history doors: an advanced publisher's cache in bytes the program lends, and a clock one
 // session's history stamps are read from (`zext.h`).
 #[cfg(feature = "advanced")]

@@ -43,10 +43,13 @@ pub(in crate::engine) const fn image_block_layout<
 
 /// Lay out the plan of the session opened with `config` from `from` (`OpenFrom::plan`), then
 /// reserve its arena in `memory`, after the session's state and the place of its engine in the
-/// session's image, and lend from it every table of the session. One lender lends each layer its
+/// session's image, and place in it every table of the session. One placer places each layer's
 /// plain tables from the rows the plan counts for it: the transport's links, cells, reassembly and
-/// endpoints, the state's gossip, and the ABI's places; it gives the tables after a
-/// refusal no rows and is asked once, after them all. The region holds the state's own tables in
+/// endpoints, the state's gossip, and the ABI's places. The plan asked every limit and sized the
+/// arena to the tables before it was taken, so the placer tests each span against what is left
+/// alone; it gives the tables after one short of it no rows and is asked once, after them all, a
+/// plan that counted less than its tables take refusing the open rather than writing past the
+/// arena. The region holds the state's own tables in
 /// fields of it (`StatePlaces`), and the application's tables, which their maker binds. What was
 /// lent before a refusal goes back with the arena. Out of line, one body for every source the open
 /// is made over. The plan is read where it lies, so the open's frame never holds or moves it. What
@@ -77,8 +80,6 @@ pub(in crate::engine) fn lend_session<
     #[cfg(any(feature = "runtime-plan", test))]
     let mut laid_out = core::mem::MaybeUninit::uninit();
     let plan = from.plan(
-        #[cfg(any(feature = "runtime-plan", test))]
-        crate::arena::PlanShape::of(config).over::<L>(),
         #[cfg(any(feature = "runtime-plan", test))]
         config,
         #[cfg(any(feature = "runtime-plan", test))]
@@ -112,7 +113,7 @@ pub(in crate::engine) fn lend_session<
         memory,
     )?;
     let mut arena = SessionArena::over(tail);
-    let mut lend = arena.lender();
+    let mut lend = arena.placer();
     // Held whole to the end, as the value handed back holds it.
     #[cfg(not(feature = "grow-with-peers"))]
     let transport = plan.transport().lent_from(&mut lend);
@@ -141,10 +142,22 @@ pub(in crate::engine) fn lend_session<
     // Where the plan laid out no table of its own for the looks, each takes a transmit slot.
     #[cfg(all(feature = "lookup-walk", wz_links_lent))]
     let lookup = lookup.or(Some(transport.links.tables.tx()));
-    // The span of the session's runtime, the last of the arena's tables: none with a refusal,
-    // which the lender answers below.
+    // The rows of the faces and of the groups, the plan's count of each, none made: the open makes
+    // each where it lies once the keys and the Routers it is made with are drawn (`LentRows`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    let rows = LentRows {
+        // The first row is the dial role's, which every table holds (`PumpRows::dial`).
+        faces: direct::FaceSlots::<L, C, Abi>::placed(&mut lend, plan.peers().sets().max(1)),
+        #[cfg(feature = "group")]
+        groups: group::GroupTable::<SinkOf<L>, C, GroupOf<L>, Abi>::lent_rows(
+            &mut lend,
+            plan.transport().group_rows(),
+        ),
+    };
+    // The span of the session's runtime, the last of the arena's tables: none once a table was
+    // short, which the placer answers below.
     let runtime = lend.span(from.runtime_bytes());
-    lend.finish().map_err(ArenaRefused::Lend)?;
+    lend.whole().map_err(ArenaRefused::Lend)?;
     // SAFETY: the span is the one lent above, to the runtime alone.
     let runtime = runtime.map(|at| unsafe { arena.runtime_place(at, from.runtime_bytes()) });
     // SAFETY: the block is a zeroed state (`StateLayout`) this open alone reaches; it neither moves
@@ -332,7 +345,7 @@ pub(in crate::engine) fn lend_session<
                 feature = "reassembly-router"
             ))]
             router,
-            #[cfg(any(feature = "listen", feature = "group"))]
+            #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
             face_rows: plan.peers().sets(),
             #[cfg(feature = "link-admission")]
             link_rows: plan.links(),
@@ -340,8 +353,27 @@ pub(in crate::engine) fn lend_session<
             #[cfg(wz_gossip_rows)]
             gossip,
         }),
+        #[cfg(any(feature = "listen", feature = "group"))]
+        rows,
         claim,
     })
+}
+
+/// The rows of the session's faces and groups the lend lent in its one pass, no table made over
+/// them, held by the open until it makes the tables where they lie (`OpenHold::face_slots`,
+/// `OpenHold::group_table`). They hold no value and drop none, so a refusal of the open before
+/// then owes nothing for them: the arena they lie in goes back whole.
+#[cfg(any(feature = "listen", feature = "group"))]
+pub(in crate::engine) struct LentRows<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+> {
+    /// The read slots and send places of the faces, the dial role's first.
+    faces: direct::UnmadeFaceSlots<L, C, Abi>,
+    /// The rows of the groups the plan counts.
+    #[cfg(feature = "group")]
+    groups: group::LentGroupRows<SinkOf<L>, C, GroupOf<L>, Abi>,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -353,25 +385,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         unsafe { &mut (*self.state_at()).holds.arena }
     }
 
-    /// The arena and the table of chain buffers the faces' Routers stage their chains in, to lend
-    /// the faces' rows from and over.
-    #[cfg(any(
-        feature = "group",
-        all(feature = "listen", feature = "reassembly-router")
-    ))]
-    fn arena_and_chains(&mut self) -> (&mut SessionArena, &ChainSource) {
-        let core = self.state_at();
-        // SAFETY: as `Self::endpoints`, for two fields apart.
-        unsafe { (&mut (*core).holds.arena, &(*core).engine.face_chains) }
-    }
-
-    /// A place for one `T` the session keeps for its life, nothing written in it yet: lent by the
-    /// session's arena, as the plan laid it out. Refused past what the arena has left.
+    /// A place for one `T` the session keeps for its life, nothing written in it yet: placed in
+    /// the session's arena, as the plan laid it out. Refused past what the arena has left, a plan
+    /// that counted less than the session takes.
     pub(in crate::engine) fn vacant<T>(
         &mut self,
     ) -> Result<wz_session_core::placed::Vacant<T>, ArenaRefused> {
         self.arena()
-            .arena_mut()
+            .placer()
             .vacant::<T>()
             .map_err(ArenaRefused::Lend)
     }
@@ -380,52 +401,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Refused past what the arena has left.
     #[cfg(feature = "link-admission")]
     pub(in crate::engine) fn place<T>(&mut self, value: T) -> Result<Placed<T>, ArenaRefused> {
-        self.arena()
-            .arena_mut()
-            .place(value)
-            .map_err(ArenaRefused::Lend)
+        let vacant = self.vacant::<T>()?;
+        // SAFETY: the closure writes a whole `T` where the place lies.
+        Ok(unsafe { vacant.fill(|at: *mut T| at.write(value)) })
     }
 
-    /// The read slots and send places of the faces, lent by the arena, the dial role's first,
-    /// each with a Router of its own under `policy` where faces hold one, over the session's chain
-    /// buffers (`direct::lend_face_rows`).
+    /// The read slots and send places of the faces, the rows the lend lent, the dial role's first,
+    /// made there with a Router of its own under `policy` where faces hold one, over the session's
+    /// chain buffers (`direct::with_dial_row`). Never refused: the lend answered for the rows.
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(in crate::engine) fn face_slots(
         &mut self,
         #[cfg(feature = "reassembly-router")] policy: &SessionPolicy,
-    ) -> Result<direct::FaceSlots<L, C, Abi>, ArenaRefused> {
-        let face_rows = self.beside.face_rows;
-        #[cfg(feature = "reassembly-router")]
-        let (arena, chains) = self.arena_and_chains();
-        #[cfg(not(feature = "reassembly-router"))]
-        let arena = self.arena();
-        direct::lend_face_rows::<L, C, Abi>(
-            arena.arena_mut(),
-            face_rows,
+    ) -> direct::FaceSlots<L, C, Abi> {
+        let rows = core::mem::take(&mut self.rows.faces);
+        direct::with_dial_row::<L, C, Abi>(
+            rows,
             #[cfg(feature = "reassembly-router")]
             policy,
             #[cfg(feature = "reassembly-router")]
-            chains,
+            self.chains(),
         )
-        .map_err(ArenaRefused::Lend)
     }
 
-    /// The table of `rows` groups' rows, lent by the arena, each made where it lies and kept there
-    /// for the session's life, their member tables hashing under `member_keys`.
+    /// The table of the config's `rows` groups over the rows the lend lent, each made where it
+    /// lies and kept there for the session's life, their member tables hashing under
+    /// `member_keys`. Never refused: the lend answered for the rows.
     #[cfg(feature = "group")]
     pub(in crate::engine) fn group_table(
         &mut self,
         rows: usize,
         member_keys: group::MemberKeys,
-    ) -> Result<group::GroupTable<SinkOf<L>, C, GroupOf<L>, Abi>, ArenaRefused> {
-        let (arena, chains) = self.arena_and_chains();
-        group::GroupTable::<SinkOf<L>, C, GroupOf<L>, Abi>::lent_in(
-            arena.arena_mut(),
+    ) -> group::GroupTable<SinkOf<L>, C, GroupOf<L>, Abi> {
+        let lent = core::mem::take(&mut self.rows.groups);
+        group::GroupTable::<SinkOf<L>, C, GroupOf<L>, Abi>::over(
+            lent,
             rows,
-            chains,
+            self.chains(),
             member_keys,
         )
-        .map_err(ArenaRefused::Lend)
     }
 
     /// The rows of the ports the config lists, one for each port, lent by the arena as the plan

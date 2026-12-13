@@ -1285,17 +1285,6 @@ pub struct HandshakeFacts {
     /// `params.cookie` on the OpenSyn outbound, implementing the
     /// RFC §5.M echo contract on the Initiator side.
     pub inbound_cookie: Option<SessionBytes<COOKIE_MAX>>,
-    /// R2782 — whether this initiator has sent its OpenSyn and not yet taken
-    /// an OpenAck: the one window in which an OpenAck means anything.
-    ///
-    /// The initiator's twin of the acceptor's spent cookie nonce. Upstream's
-    /// opener awaits exactly one OpenAck after its OpenSyn, inside one call,
-    /// and a second has no reader. wz's parse step used to apply every
-    /// OpenAck's `initial_sn` and lease, so a replay after `Established`
-    /// was MEASURED to reset the RX SN baseline and re-deliver a frame the
-    /// session had already delivered. Set by the OpenSyn send, read by the
-    /// admission predicate, cleared by the admission it grants.
-    pub awaiting_open_ack: bool,
     /// R86 — `zid` field captured from the most recent inbound
     /// `InitSyn` frame (`InboundFrame::Init { is_ack: false, .. }`).
     /// The Accepting side reads this slot inside
@@ -1505,26 +1494,6 @@ impl HandshakeFacts {
             ..caps
         }
     }
-}
-
-/// What an OpenAck's admission answered (`SessionLinkActions::admit_open_ack`), under the
-/// condition of the admission that returns it.
-#[cfg(all(
-    feature = "codec-open-body",
-    any(
-        wz_frame_admission,
-        all(test, feature = "alloc", not(feature = "session-slot"))
-    )
-))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OpenAckAdmission {
-    /// It was the one awaited, and the session took it.
-    Taken,
-    /// None was awaited: it is dropped and nothing of it is taken.
-    NotAwaited,
-    /// Its remote bound is present and invalid: the handshake is refused and nothing of it is
-    /// taken.
-    BoundRefused,
 }
 
 /// Every fact a session keeps under a lock, under its one lock (`SessionCore`'s `facts`), as
@@ -1790,7 +1759,6 @@ fact_doors! {
     #[cfg(feature = "action-trace")]
     fact_trace => trace: ActionTrace,
     fact_inbound_cookie => handshake.inbound_cookie: Option<SessionBytes<COOKIE_MAX>>,
-    fact_awaiting_open_ack => handshake.awaiting_open_ack: bool,
     fact_inbound_peer_zid => handshake.inbound_peer_zid: Option<SessionZid>,
     fact_remote_peer_zid => handshake.remote_peer_zid: Option<SessionZid>,
     fact_peer_whatami => handshake.peer_whatami: Option<u8>,
@@ -2525,6 +2493,12 @@ impl<R: SessionRuntime> LinkState<R> {
             .is_some_and(|kind| kind.is_reliable())
     }
 }
+
+/// The bit of a session's end cause word (`SessionLinkActions::end_cause`) that marks the end as
+/// the peer's Close, apart from a link its peer let go of, which ends as the peer's too: above the
+/// cause's own bits (`LinkCause::to_bits`, its number and kind below bit 40) and below its mark
+/// (bit 63).
+const PEER_CLOSE_MARK: u64 = 1 << 40;
 
 /// R311il / R311y205 — the runtime-agnostic session action bundle one logical
 /// FSM instance drives. Consumers hold it as
@@ -4311,7 +4285,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         inbound_peer_zid: None::<SessionZid>,
                         #[cfg(feature = "session-unicast-accept")]
                         inbound_opensyn_cookie: None::<SessionBytes<COOKIE_MAX>>,
-                        awaiting_open_ack: false,
                         inbound_peer_init_caps: None::<PeerInitCaps>,
                         // R311y578 — NOT YET NEGOTIATED. The first admitted Init
                         // seeds it from wz's own announced level and caps it at the
@@ -9707,15 +9680,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         });
     }
 
-    /// R2782 — the initiator's admission predicate for an OpenAck: one is
-    /// awaited only between sending the OpenSyn and taking an OpenAck. A
-    /// question, so it only reads; `admit_open_ack` (crate-private, so a
-    /// code span rather than a link) asks it again in the hold in which it
-    /// takes the OpenAck.
-    pub fn open_ack_awaited(&self) -> bool {
-        self.fact_awaiting_open_ack(|s| *s)
-    }
-
     /// Hold `bytes`, the establishment answer this session just sent, for a replay
     /// ([`Self::resend_held_answer`]). Nothing is held in a build whose domain leaves
     /// `ignore-and-replay` out, nor for a session that runs under another value; on
@@ -9819,18 +9783,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// R2782 — everything an ADMITTED OpenAck does to the initiator: stop
-    /// awaiting one, then take the acceptor's `initial_sn` and lease. The
-    /// mirror of [`Self::admit_open_syn`], and applied for the same reason:
-    /// at parse time these ran on every OpenAck, and a replay after
-    /// `Established` reset the RX SN baseline (MEASURED at R2782). The
-    /// initiator's caps come off the InitAck and are held, so its seed has
-    /// nothing to wait for but admission.
+    /// Everything the OpenAck its step awaits does to the initiator: the session takes the
+    /// acceptor's `initial_sn`, its lease and its bound. The mirror of [`Self::admit_open_syn`],
+    /// and applied only once the machine's step has taken the message
+    /// (`drive::judge_handshake_step`), since a replay after `Established` applied as it is read
+    /// resets the RX SN baseline. The initiator's caps come off the InitAck and are held, so its
+    /// seed has nothing to wait for but admission.
     ///
-    /// The OpenAck is judged in the same hold: refused, and nothing of it taken, when no OpenAck
-    /// is awaited (`open_ack_awaited`'s question) or when its `0x7` REMOTE-BOUND is present and
-    /// invalid (`admit_peer_remote_bound`'s refusal). Its bound is taken with the rest; a session
-    /// that does not read the regions takes none and refuses none.
+    /// `false`, and nothing of it taken, when its `0x7` REMOTE-BOUND is present and invalid
+    /// (`admit_peer_remote_bound`'s refusal), judged in the same hold. A session that does not read
+    /// the regions takes no bound and refuses none.
     // Called from the admission of a frame walk alone (`drive::decide_admitted`) and by the
     // bundle's tests, in the builds those compile in.
     #[cfg(all(
@@ -9845,21 +9807,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         lease: u64,
         initial_sn: u64,
         bound: Result<Option<crate::extbound::Bound>, crate::extbound::InvalidBound>,
-    ) -> OpenAckAdmission {
+    ) -> bool {
         self.with_facts(|f| {
-            if !f.handshake.awaiting_open_ack {
-                return OpenAckAdmission::NotAwaited;
-            }
             let bound = if self.reads_handshake_regions() {
                 let Ok(bound) = bound else {
-                    return OpenAckAdmission::BoundRefused;
+                    return false;
                 };
                 bound
             } else {
                 None
             };
             f.handshake.peer_remote_bound = bound;
-            f.handshake.awaiting_open_ack = false;
             // R311ke — pico captures `_initial_sn_rx` from either Open body
             // (transport.c:196/270).
             self.seed_rx_sn(f, initial_sn);
@@ -9868,7 +9826,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.fact_peer_open_lease_ms(|slot| *slot = Some(lease));
             // A shorter lease adopted brings both deadlines earlier.
             self.link.rearm();
-            OpenAckAdmission::Taken
+            true
         })
     }
 
@@ -10668,9 +10626,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Why the session's link ended is `cause`, unless a cause was told already: the first is
     /// kept, so a teardown that follows a loss does not tell over it.
     pub fn note_end_cause(&self, cause: crate::link::LinkCause) {
+        self.note_end(cause, false);
+    }
+
+    /// [`Self::note_end_cause`], with the end marked as the Close its peer sent where
+    /// `peer_close`: the one record of why the link ended, which the cause and how a handshake
+    /// ended ([`Self::handshake_loss`]) are both read from.
+    pub(crate) fn note_end(&self, cause: crate::link::LinkCause, peer_close: bool) {
+        let mark = if peer_close { PEER_CLOSE_MARK } else { 0 };
         let _ = self.end_cause.compare_exchange(
             0,
-            cause.to_bits(),
+            cause.to_bits() | mark,
             Ordering::AcqRel,
             Ordering::Acquire,
         );
@@ -10678,8 +10644,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Why the session's link ended ([`Self::note_end_cause`]); unstated while nothing was told.
     pub fn end_cause(&self) -> crate::link::LinkCause {
-        crate::link::LinkCause::from_bits(self.end_cause.load(Ordering::Acquire))
+        let word = self.end_cause.load(Ordering::Acquire);
+        crate::link::LinkCause::from_bits(word & !PEER_CLOSE_MARK)
             .unwrap_or(crate::link::LinkCause::UNSTATED)
+    }
+
+    /// How the handshake of the session's link ended that this end did not close, read off the
+    /// one record of why its link ended (`Self::note_end`): the peer's Close where the end is
+    /// marked so, its link lost where another cause was told, and unanswered where none was, as
+    /// nothing ended it before the deadline it was given up at.
+    pub fn handshake_loss(&self) -> crate::transport_refusal::HandshakeLoss {
+        use crate::transport_refusal::HandshakeLoss;
+        let word = self.end_cause.load(Ordering::Acquire);
+        if word & PEER_CLOSE_MARK != 0 {
+            HandshakeLoss::ClosedByPeer
+        } else if word != 0 {
+            HandshakeLoss::LinkLost
+        } else {
+            HandshakeLoss::Unanswered
+        }
     }
 
     /// The session's transport is closed whole: by this side, by the peer's Close of the
@@ -18546,10 +18529,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 {
                     f.handshake.inbound_opensyn_cookie = None;
                 }
-                // R2782 — a reopen awaits no OpenAck until its own OpenSyn is out;
-                // one left standing would admit a stray OpenAck into the new
-                // handshake.
-                f.handshake.awaiting_open_ack = false;
                 f.handshake.inbound_peer_zid = None;
                 f.handshake.remote_peer_zid = None;
                 f.handshake.peer_whatami = None;
@@ -19358,6 +19337,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionActionsBinding<R, T> {
         self.inner.note_end_cause(cause);
     }
 
+    /// Tell the bundle this binding acts on why the session's link ended, marked as its peer's
+    /// Close where `peer_close` ([`SessionLinkActions::note_end`]).
+    pub(crate) fn note_end(&self, cause: crate::link::LinkCause, peer_close: bool) {
+        self.inner.note_end(cause, peer_close);
+    }
+
     /// The four `set_close_reason_*` actions: stage the reason the link's
     /// Close frame will carry, where `send_close_frame_with_reason` reads it.
     // Out of line: each of the actions inlined it whole.
@@ -19621,8 +19606,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
                 /*echo_inbound_cookie=*/ true,
                 ExtChainRole::OpenSyn,
             );
-            // R2782 — the one OpenAck this OpenSyn asks for is now awaited.
-            a.fact_awaiting_open_ack(|s| *s = true);
         }
     }
 

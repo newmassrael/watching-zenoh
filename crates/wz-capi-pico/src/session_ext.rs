@@ -25,10 +25,12 @@
 
 #[cfg(feature = "admin-space")]
 use crate::prelude::String;
+use core::ptr::{addr_of_mut, NonNull};
 #[cfg(feature = "advanced")]
 use wz_node_time::node_clock::NodeHlcRef;
 #[cfg(feature = "connectivity")]
 use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
+
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_init_params::OutboundKeyGate;
@@ -57,10 +59,9 @@ pub(crate) struct PicoSessionExt {
     pub(crate) time: crate::session_value::TimeHold,
     /// The engine whose faces this session's connectivity hub watches, which keeps the hub for its
     /// life (`crate::session_value::SessionValue`), and the id it watches under, so the watch can be dropped
-    /// with the session; the engine's refusal when it would not watch, which the open answers by
-    /// refusing the session.
+    /// with the session.
     #[cfg(feature = "connectivity")]
-    watch: (EngineHold, Result<u64, wz_capi_port::Refusal>),
+    watch: (EngineHold, u64),
     /// Whether the admin space runs, and what it reports as the transport's link.
     #[cfg(feature = "admin-space")]
     pub(crate) admin_space: crate::admin_space::AdminSpaceSlot,
@@ -139,10 +140,70 @@ pub(crate) fn holds_node_clock(policy: &SessionPolicy) -> bool {
         || (cfg!(feature = "advanced-node-clock") && policy.advanced_node_clock())
 }
 
+/// What making a session's state was refused for ([`PicoSessionExt::make_in`]), nothing of it
+/// written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExtRefused {
+    /// The heap had no room for the last time given, or the session keeps no place for its value:
+    /// pico's out of memory. A build with neither the advanced plane nor a value the engine keeps
+    /// makes the state with nothing that may be refused.
+    #[cfg(any(
+        feature = "advanced",
+        feature = "connectivity",
+        feature = "publisher-settings"
+    ))]
+    NoRoom,
+    /// The engine would not tell the connectivity plane its faces.
+    #[cfg(feature = "connectivity")]
+    FaceWatch(wz_capi_port::Refusal),
+}
+
+impl ExtRefused {
+    /// The code pico answers an open whose session's state was refused with.
+    pub(crate) fn code(self) -> crate::result::ZResult {
+        match self {
+            #[cfg(any(
+                feature = "advanced",
+                feature = "connectivity",
+                feature = "publisher-settings"
+            ))]
+            Self::NoRoom => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+            #[cfg(feature = "connectivity")]
+            Self::FaceWatch(refused) => {
+                crate::refusal::refusal_code(refused, crate::refusal::Door::Session)
+            }
+        }
+    }
+}
+
+/// What the open hands a session's state to be made of ([`PicoSessionExt::make_in`]): its role
+/// and identity, the snapshots its open resolved, and what the config states of it apart.
+pub(crate) struct ExtParts<'a> {
+    /// The session's own role.
+    pub(crate) mode: WhatAmI,
+    /// The session's id.
+    pub(crate) zid: &'a [u8],
+    /// The policies the session runs under.
+    pub(crate) policy: SessionPolicy,
+    /// The session limits the session runs under, copied into the state only where a door reads
+    /// them.
+    pub(crate) limits: &'a SessionLimits,
+    /// The rows that give an entity declared with no set of links its set.
+    #[cfg(feature = "entity-link-table")]
+    pub(crate) entity_links: crate::link_table::LinkTable,
+    /// What the session runs of its config's `zext/e2e`.
+    #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
+    pub(crate) e2e: Option<alloc::sync::Arc<crate::config_e2e::SessionE2e>>,
+    /// The locator the session was opened on, which its admin space reports as its transport's
+    /// link.
+    #[cfg(feature = "admin-space")]
+    pub(crate) transport_endpoint: Option<String>,
+}
+
 impl PicoSessionExt {
-    /// A session of role `mode` and identity `zid`, under `policy` and `limits`, the snapshots its
-    /// open resolved; with the connectivity plane, over the faces of `engine`, the engine that runs
-    /// it.
+    /// Make the state of the session `parts` names where it lies, at `at`: over the faces of
+    /// `engine`, the engine that runs it, with the connectivity plane. Each part is written once
+    /// into its field, so the state, its limits among it, is never a value on the open's stack.
     ///
     /// The session holds a node clock where [`holds_node_clock`] says so, and it
     /// STAMPS whatever the role, which is pico's: a pico session's timestamps come
@@ -157,27 +218,37 @@ impl PicoSessionExt {
     /// listener itself, in an order of its own (see `Connectivity`), and a
     /// registration per listener would leave that order to the engine.
     ///
-    /// Its clock may have been refused (`UHLC_MAX_DELTA_MS` states a bound the clock does not
-    /// honour): the open asks `clock_refused` and refuses such a session, which would stamp
-    /// nothing in place of the clock pico always gives one. Dropping it lets go of the watch.
+    /// Refused, with nothing written at `at`, as [`ExtRefused`] says: the heap with no room for
+    /// the last time given the session shares with the advanced plane, or a session that keeps no
+    /// place for its value (`crate::session_value::SessionValue::keep_in`), which the open answers
+    /// as pico answers a session it cannot allocate; or an engine that would not tell the
+    /// connectivity plane its faces, whose plane would list no transport and tell no listener
+    /// anything.
     ///
-    /// `None`, with the advanced plane, when the heap has no room for the last time given the
-    /// session shares with it, or, with the connectivity plane or `publisher-settings`, when the
-    /// session keeps no place for the session's value
-    /// (`crate::session_value::SessionValue::keep_in`), which the open answers as pico answers a session it
-    /// cannot allocate; nothing is watched then.
-    pub(crate) fn new(
-        mode: WhatAmI,
-        zid: &[u8],
-        policy: SessionPolicy,
-        limits: SessionLimits,
+    /// # Safety
+    /// `at` is valid for writes of a `Self` and aligned for it.
+    pub(crate) unsafe fn make_in(
+        at: NonNull<Self>,
+        parts: ExtParts<'_>,
         #[cfg(any(feature = "connectivity", feature = "publisher-settings"))] engine: &EngineHold,
-    ) -> Option<Self> {
+    ) -> Result<(), ExtRefused> {
+        let ExtParts {
+            mode,
+            zid,
+            policy,
+            limits,
+            #[cfg(feature = "entity-link-table")]
+            entity_links,
+            #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
+            e2e,
+            #[cfg(feature = "admin-space")]
+            transport_endpoint,
+        } = parts;
         // Shared with the advanced plane's publishers, the last time given is a block of the heap;
         // a build without the plane holds it in the session's own state, or in the value the
         // session's engine keeps where a publisher stamps its writes with it.
         #[cfg(feature = "advanced")]
-        let time = crate::last_timestamp::SessionTime::try_new()?;
+        let time = crate::last_timestamp::SessionTime::try_new().ok_or(ExtRefused::NoRoom)?;
         #[cfg(not(feature = "advanced"))]
         let time = crate::last_timestamp::SessionTime::new();
         // The snapshot is read by the clock and by a door a policy governs: a build with neither
@@ -220,35 +291,98 @@ impl PicoSessionExt {
         #[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
         let value = crate::session_value::SessionValue::keep_in(
             engine,
-            &limits,
+            limits,
             #[cfg(feature = "publisher-settings")]
             time,
-        )?;
+        )
+        .ok_or(ExtRefused::NoRoom)?;
         #[cfg(feature = "publisher-settings")]
         let time = crate::session_value::TimeHold::of(value);
+        // A refused watch watches nothing, and the hub it would have fed was made with no listener
+        // (`SessionValue::keep_in`), so there is none to let go of: it goes with the session.
         #[cfg(feature = "connectivity")]
         let watch_id = wz_capi_port::SessionApi::watch_face_rows(
             crate::session::EngineHold::as_ref(engine),
             hub_watch(value.hub()),
-        );
+        )
+        .map_err(ExtRefused::FaceWatch)?;
         // Without the advanced plane or a registrable clock nothing stamps, so there is no clock to
         // build; the cooperative engine's open built the session's in its place.
         let _ = zid;
         #[cfg(feature = "advanced")]
-        let clock = NodeClockHold {};
-        #[cfg(feature = "advanced")]
         let sweeps_sources = crate::advanced::sweeps_sources(&policy);
         #[cfg(feature = "advanced")]
         let time_grammar = crate::advanced_block::reads_time_grammar(&policy);
-        Some(Self {
-            mode,
+        #[cfg(feature = "outbound-key-canon")]
+        let key_gate = OutboundKeyGate::of_policy(&policy);
+        // Every field named, so a field added to the state and not written here does not compile.
+        let _every_field = |ext: &Self| {
+            let Self {
+                mode: _,
+                #[cfg(feature = "advanced")]
+                    clock: _,
+                time: _,
+                #[cfg(feature = "connectivity")]
+                    watch: _,
+                #[cfg(feature = "admin-space")]
+                    admin_space: _,
+                #[cfg(any(
+                    feature = "get-to-peer",
+                    feature = "publish-retry",
+                    feature = "publication-options",
+                    all(
+                        feature = "query",
+                        any(
+                            feature = "switch-doors",
+                            feature = "e2e-sender",
+                            feature = "e2e-receiver",
+                            feature = "e2e-supervision",
+                            feature = "instance-key",
+                            feature = "message-catalog",
+                            feature = "replay-cache",
+                            feature = "transfer-endpoint"
+                        )
+                    )
+                ))]
+                    policy: _,
+                #[cfg(all(
+                    feature = "query",
+                    any(
+                        feature = "e2e-sender",
+                        feature = "e2e-receiver",
+                        feature = "e2e-supervision",
+                        feature = "instance-key",
+                        feature = "message-catalog",
+                        feature = "replay-cache",
+                        feature = "transfer-endpoint"
+                    )
+                ))]
+                    limits: _,
+                #[cfg(feature = "entity-link-table")]
+                    entity_links: _,
+                #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
+                    e2e: _,
+                #[cfg(feature = "advanced")]
+                    sweeps_sources: _,
+                #[cfg(feature = "advanced")]
+                    time_grammar: _,
+                #[cfg(feature = "outbound-key-canon")]
+                    key_gate: _,
+            } = ext;
+        };
+        let at = at.as_ptr();
+        // SAFETY: the caller's: each field is written once through a pointer to it, after every
+        // refusal, so a refused state leaves nothing written.
+        unsafe {
+            addr_of_mut!((*at).mode).write(mode);
             #[cfg(feature = "advanced")]
-            clock,
-            time,
+            addr_of_mut!((*at).clock).write(NodeClockHold {});
+            addr_of_mut!((*at).time).write(time);
             #[cfg(feature = "connectivity")]
-            watch: (crate::session::EngineHold::clone(engine), watch_id),
+            addr_of_mut!((*at).watch).write((crate::session::EngineHold::clone(engine), watch_id));
             #[cfg(feature = "admin-space")]
-            admin_space: crate::admin_space::AdminSpaceSlot::new(None),
+            addr_of_mut!((*at).admin_space)
+                .write(crate::admin_space::AdminSpaceSlot::new(transport_endpoint));
             #[cfg(any(
                 feature = "get-to-peer",
                 feature = "publish-retry",
@@ -267,7 +401,7 @@ impl PicoSessionExt {
                     )
                 )
             ))]
-            policy,
+            addr_of_mut!((*at).policy).write(policy);
             #[cfg(all(
                 feature = "query",
                 any(
@@ -280,18 +414,19 @@ impl PicoSessionExt {
                     feature = "transfer-endpoint"
                 )
             ))]
-            limits,
+            addr_of_mut!((*at).limits).write(*limits);
             #[cfg(feature = "entity-link-table")]
-            entity_links: crate::link_table::LinkTable::EMPTY,
+            addr_of_mut!((*at).entity_links).write(entity_links);
             #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
-            e2e: None,
+            addr_of_mut!((*at).e2e).write(e2e);
             #[cfg(feature = "advanced")]
-            sweeps_sources,
+            addr_of_mut!((*at).sweeps_sources).write(sweeps_sources);
             #[cfg(feature = "advanced")]
-            time_grammar,
+            addr_of_mut!((*at).time_grammar).write(time_grammar);
             #[cfg(feature = "outbound-key-canon")]
-            key_gate: OutboundKeyGate::of_policy(&policy),
-        })
+            addr_of_mut!((*at).key_gate).write(key_gate);
+        }
+        Ok(())
     }
 
     /// The gate the session holds a key a door declares, asks or sends to: its policy's where the
@@ -308,32 +443,6 @@ impl PicoSessionExt {
         }
     }
 
-    /// The same session, whose entities declared with no set of links take the set of the first
-    /// row of `table` that includes their key.
-    #[cfg(feature = "entity-link-table")]
-    pub(crate) fn with_entity_links(mut self, table: crate::link_table::LinkTable) -> Self {
-        self.entity_links = table;
-        self
-    }
-
-    /// The same session, which runs `e2e` of its config's `zext/e2e`.
-    #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
-    pub(crate) fn with_e2e(
-        mut self,
-        e2e: Option<alloc::sync::Arc<crate::config_e2e::SessionE2e>>,
-    ) -> Self {
-        self.e2e = e2e;
-        self
-    }
-
-    /// Why the engine would not tell the connectivity plane its faces: `None` when it watches
-    /// them. The open refuses a session for which this is `Some`, whose plane would list no
-    /// transport and tell no listener anything.
-    #[cfg(feature = "connectivity")]
-    pub(crate) fn face_watch_refused(&self) -> Option<wz_capi_port::Refusal> {
-        self.watch.1.err()
-    }
-
     /// The session was closed: let go of its connectivity listeners, which runs their closures'
     /// `drop(context)` now and not when the session handle is dropped. A closed session
     /// delivers nothing, and pico clears its listener maps in `z_close`.
@@ -342,14 +451,6 @@ impl PicoSessionExt {
         if let Some(hub) = Connectivity::of(&self.watch.0) {
             hub.shutdown();
         }
-    }
-
-    /// The same session, whose admin space reports `transport_endpoint` (the
-    /// locator the session was opened on) as its transport's link.
-    #[cfg(feature = "admin-space")]
-    pub(crate) fn with_transport_endpoint(mut self, transport_endpoint: Option<String>) -> Self {
-        self.admin_space = crate::admin_space::AdminSpaceSlot::new(transport_endpoint);
-        self
     }
 }
 
@@ -414,12 +515,7 @@ impl Drop for PicoSessionExt {
     /// session's listener maps.
     fn drop(&mut self) {
         let (engine, id) = &self.watch;
-        if let Ok(id) = id {
-            wz_capi_port::SessionApi::unwatch_faces(
-                crate::session::EngineHold::as_ref(engine),
-                *id,
-            );
-        }
+        wz_capi_port::SessionApi::unwatch_faces(crate::session::EngineHold::as_ref(engine), *id);
         self.close_listeners();
     }
 }
@@ -473,7 +569,9 @@ mod node_clock_policy_tests {
     ))
 ))]
 mod heapless_tests {
-    use super::PicoSessionExt;
+    use super::{ExtParts, PicoSessionExt};
+    use core::mem::MaybeUninit;
+    use core::ptr::NonNull;
     use wz_session_core::limits::SessionLimits;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::WhatAmI;
@@ -481,21 +579,85 @@ mod heapless_tests {
     /// A build without the advanced plane makes the session's state with the heap full, so its
     /// open has no refusal of memory here, and the state's time gives from the session's own last
     /// time given. Turned red by the last time given taken from the heap again
-    /// (`SessionTime::try_new` in `PicoSessionExt::new` whatever the build), which the refusal
-    /// answers with `None`.
+    /// (`SessionTime::try_new` in `PicoSessionExt::make_in` whatever the build), which the
+    /// refusal answers with `ExtRefused::NoRoom`.
     #[test]
     fn a_sessions_state_without_the_advanced_plane_is_made_with_the_heap_full() {
-        let ext = crate::test_heap::refused(|| {
-            PicoSessionExt::new(
-                WhatAmI::Client,
-                &[0x2d; 16],
-                SessionPolicy::defaults(),
-                SessionLimits::defaults(),
-            )
-        })
-        .expect("no part of the state is of the heap");
+        let mut place = MaybeUninit::<PicoSessionExt>::uninit();
+        let limits = SessionLimits::defaults();
+        let made = crate::test_heap::refused(|| {
+            // SAFETY: the place is a `PicoSessionExt`'s, aligned for it.
+            unsafe {
+                PicoSessionExt::make_in(
+                    NonNull::from(&mut place).cast(),
+                    ExtParts {
+                        mode: WhatAmI::Client,
+                        zid: &[0x2d; 16],
+                        policy: SessionPolicy::defaults(),
+                        limits: &limits,
+                        #[cfg(feature = "entity-link-table")]
+                        entity_links: crate::link_table::LinkTable::EMPTY,
+                        #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
+                        e2e: None,
+                    },
+                )
+            }
+        });
+        assert_eq!(made, Ok(()), "no part of the state is of the heap");
+        // SAFETY: the state was made in the place.
+        let ext = unsafe { place.assume_init() };
         assert!(ext.mode == WhatAmI::Client);
         assert_eq!(ext.time.give(7), Some(7));
         assert_eq!(ext.time.give(7), Some(8));
+    }
+}
+
+/// A session's state whose last time given the heap has no room for.
+#[cfg(all(
+    test,
+    feature = "advanced",
+    not(any(feature = "connectivity", feature = "publisher-settings"))
+))]
+mod refused_tests {
+    use super::{ExtParts, ExtRefused, PicoSessionExt};
+    use core::mem::MaybeUninit;
+    use core::ptr::NonNull;
+    use wz_session_core::limits::SessionLimits;
+    use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::WhatAmI;
+
+    /// The advanced plane's last time given is a block of the heap: a heap with no room for it
+    /// refuses the state as pico's out of memory, before any of it is written. Turned red by a
+    /// state made with no last time given, or a refusal read as another.
+    #[test]
+    fn a_sessions_state_the_heap_has_no_room_for_is_refused_before_it_is_written() {
+        let mut place = MaybeUninit::<PicoSessionExt>::uninit();
+        let limits = SessionLimits::defaults();
+        let made = crate::test_heap::refused(|| {
+            // SAFETY: the place is a `PicoSessionExt`'s, aligned for it.
+            unsafe {
+                PicoSessionExt::make_in(
+                    NonNull::from(&mut place).cast(),
+                    ExtParts {
+                        mode: WhatAmI::Peer,
+                        zid: &[0x2d; 16],
+                        policy: SessionPolicy::defaults(),
+                        limits: &limits,
+                        #[cfg(feature = "entity-link-table")]
+                        entity_links: crate::link_table::LinkTable::EMPTY,
+                        #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
+                        e2e: None,
+                        #[cfg(feature = "admin-space")]
+                        transport_endpoint: None,
+                    },
+                )
+            }
+        });
+        assert_eq!(made, Err(ExtRefused::NoRoom));
+        assert_eq!(
+            ExtRefused::NoRoom.code(),
+            crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+            "no room is pico's out of memory"
+        );
     }
 }

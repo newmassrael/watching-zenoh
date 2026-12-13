@@ -20,9 +20,19 @@
               session's sends go to the program.
     Blocked - the program answered a send with would-block. The session sends nothing until the
               program says the link is writable again.
-    Closing - the session let the link go; the program is asked to close it.
-    Closed  - the link is gone, by the program's word, a send that found it closed or failed, or
-              the program's close returning. Bytes handed in are refused.
+    Closing - the session let go of a link that came up; the program is asked to close it.
+    Closed  - a link that came up is gone, by the program's word, a send that found it closed or
+              failed, or the program's close returning. Bytes handed in are refused.
+    Withdrawing - the session let go of a link that never came up; the program is asked to
+              close it.
+    Refused - a link that never came up is gone: the program refused its open or said it is
+              gone, or its close returned after the session let it go.
+
+  Whether a link came up before it ended is a state of its own and not a fact read off its
+  history: an open the session waits on reads a link that came up and ended since as one that
+  came up, whose end its reads then meet, and only a link that never came up as refused, whenever
+  the session looks. The open of a socket answers the same: a connect that succeeded stays
+  succeeded once the peer closes, and the first read meets the close.
 
   Division of labour with the host (the machine owns the states, the host owns the bytes):
     - The receive queue, the handles and the race between a send that would block and a writable
@@ -36,10 +46,10 @@
   generated `AppLinkPolicy<A>` carries no script engine and compiles `no_std`.
 
   Host duties (the generated `AppLinkActions` trait):
-    wake_waiters   - entered Open or Closed: whoever waits on the link (the opener, the reader,
-                     the writer) looks at it again.
-    close_program  - entered Closing: call the program's close for the link, outside any lock,
-                     then raise `close.done`.
+    wake_waiters   - entered Open, Closed or Refused: whoever waits on the link (the opener, the
+                     reader, the writer) looks at it again.
+    close_program  - entered Closing or Withdrawing: call the program's close for the link,
+                     outside any lock, then raise `close.done`.
 
   Events fed by the host:
     link.connected - the program says the link is up (or its open answered that it is).
@@ -64,8 +74,8 @@
   <state id="Opening">
     <transition event="link.connected" target="Open"/>
     <transition event="link.accepted" target="Open"/>
-    <transition event="link.closed" target="Closed"/>
-    <transition event="session.close" target="Closing"/>
+    <transition event="link.closed" target="Refused"/>
+    <transition event="session.close" target="Withdrawing"/>
   </state>
 
   <state id="Open">
@@ -96,6 +106,22 @@
 
   <!-- No transition out: a link that closed is not opened again; a new open is a new link. -->
   <state id="Closed">
+    <onentry>
+      <sce:action name="wake_waiters" effect="duty"/>
+    </onentry>
+  </state>
+
+  <!-- An up the program reports after the session let go is not heard: the link is let go. -->
+  <state id="Withdrawing">
+    <onentry>
+      <sce:action name="close_program" effect="duty"/>
+    </onentry>
+    <transition event="close.done" target="Refused"/>
+    <transition event="link.closed" target="Refused"/>
+  </state>
+
+  <!-- No transition out, as Closed. -->
+  <state id="Refused">
     <onentry>
       <sce:action name="wake_waiters" effect="duty"/>
     </onentry>

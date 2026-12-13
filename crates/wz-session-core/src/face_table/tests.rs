@@ -131,7 +131,9 @@ fn every_held_place_is_walked_to_write_in_place_order() {
 #[test]
 fn the_kinds_end_at_the_last_place_held() {
     let dropped = Rc::new(Cell::new(0));
-    let (mut lender, _) = arena(16 * 1024);
+    // A place's size is the build's: a build with more of a face's state has larger places.
+    let place = Arena::span(core::mem::size_of::<Place>()).expect("a place's span");
+    let (mut lender, _) = arena(64 * place);
     let store = strided(&mut lender, 64, 0);
     let mut table = FaceTable::<Place, _, 64>::over(store);
     assert_eq!((table.kinds.len(), table.places()), (0, 64));

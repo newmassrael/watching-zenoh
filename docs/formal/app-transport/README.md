@@ -84,11 +84,27 @@ of `proof/` and the inductive runs read none of them.
 | `TypeEC` | `AppTransportEndCause_mutant_unnamed_cause.cfg` | `DecideUnnamed` for `Decide`: an end recorded with a cause no reach names | kept: a superposition |
 | `CloseOnce` | `AppTransport_without_one_call_per_link_mutant_close_kept_due.cfg`, `AppTransportEndCause_without_one_call_per_link_mutant_close_kept_due.cfg` | `HostTakeCloseKeepsDue` for `HostTakeClose` (next_due leaves a close it handed out due), with `OneCallPerLink` out | broken |
 | `Forgotten` | `AppTransport_live_without_fairness.cfg` | nothing: `Spec`, without the fairness of `LiveSpec` | kept: the promise is of safety |
+| `OpenAnswerKept` | `AppTransport_mutant_end_forgets_up.cfg` | `ProgramClosedForgetsUp` for `ProgramClosed`: an end that forgets whether the link came up, as a table with one closed state | kept: the mapping reads an ended link alike whether it came up |
 
 `CloseOnce` is kept twice: next_due marks a close taken when it hands it out, and with
 `OneCallPerLink` it passes over a link with a call out. With either alone taken out TLC finds no
 violation to the end at `AppTransport.cfg`'s bounds (without `OneCallPerLink`, 144,126 distinct
 states; the mutant alone, 74,586); with both, a close is asked twice in a trace of a few steps.
+
+## An open answered the same however late it is asked (2026-12-12)
+
+A link that ends keeps whether it came up first: the machine has two states for each end, Closing
+and Closed for a link that came up, Withdrawing and Refused for one that never did
+(`sources/session/app_link.scxml`). The table answers an open the session waits on by them
+(`poll_open`, `OpenAnswer`): up for a link that came up, whatever ended it since, so its reads
+meet that end; refused for one that never came up. With one closed state, a link the program
+reported up and then said is gone answered its open refused, and a session that asked after the
+end read a dial that came up as one the other end did not take, where a session that asked before
+it read the link up and its end in the handshake: the answer depended on when the session looked.
+`OpenAnswerKept` states that an answer once given stays; `AppTransport_mutant_end_forgets_up.cfg`
+puts the one closed state back and fails it. The runs that hold check it beside `Refines`. The
+proofs of `proof/` name the new states in their case splits and definitions; they were not run
+again with them.
 
 ## The defects the model found, fixed 2026-12-01
 
