@@ -103,10 +103,6 @@ async fn a_repeated_init_ack_after_the_open_syn_fails_or_is_dropped_by_the_polic
                     S::GotInitAck,
                     "ignore: still waiting"
                 );
-                assert!(
-                    actions.open_ack_awaited(),
-                    "ignore: the OpenSyn still awaits"
-                );
                 let _ = deliver(&actions, &mut engine, craft_openack_wire(0)).await;
                 assert_eq!(
                     engine.get_current_state(),

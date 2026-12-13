@@ -245,7 +245,8 @@ a stress run of seconds, run by Layer S with --ignored (3 passed guarded); this 
 a stress run of seconds, run by Layer S with --ignored (3 passed guarded); this table never passes --ignored"
     "wz-capi-pico|sessions_opened_and_closed_in_sequence_leave_no_allocation_behind|\
 a stress run of seconds, run by Layer S with --ignored (3 passed guarded); this table never passes --ignored"
-    # The pico ABI's memory legs (`tests/allocation_faults.rs`, needs `app-transport`): `#[ignore]`
+    # The pico ABI's memory legs (`tests/allocation_faults.rs`, needs `app-transport` and
+    # `thread-names`): `#[ignore]`
     # because each sweep starts a process for every point of its call, and the traffic counts read
     # the process's allocations, so a leg of this table would run none of them. Layer S runs the
     # ten with --ignored on each engine, 10 passed guarded each time.

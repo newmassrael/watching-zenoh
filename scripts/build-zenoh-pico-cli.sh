@@ -569,6 +569,8 @@ export PKG_CONFIG_PATH="$MBEDTLS_PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CO
 # — UNSTABLE_API is ON directly above — but "satisfied today" is exactly the
 # thing a read-back exists to keep true, because the failure is a warning in a
 # build log and a silently stubbed binary downstream.
+# One array, filled through its name for each arm built below.
+arm_options=()
 pico_arm_options reference arm_options || exit 1
 cmake -B "$BUILD_DIR" -S "$EXAMPLES_DIR" "${arm_options[@]}" >&2
 

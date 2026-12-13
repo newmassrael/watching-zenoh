@@ -668,9 +668,9 @@ mod tests {
         );
         let at = tail.at();
         let (mut arena, hold) = tail.into_arena();
-        let mut lend = wz_session_core::bounded::TableLender::new(&mut arena);
+        let mut lend = wz_session_core::bounded::Placer::over(&mut arena);
         let _cells = lend.byte_cells(1024, 3);
-        lend.finish().expect("the arena holds the table");
+        lend.whole().expect("the arena holds the table");
         assert!(arena.high_water() > 3 * 1024, "the table was lent");
         let record = wz_session_core::byte_cells::LentByteCells::RECORD_BYTES;
         assert!(

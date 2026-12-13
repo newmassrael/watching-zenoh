@@ -639,7 +639,7 @@ fn a_buffer_put_by_passes_of_a_retry_goes_as_its_descriptor_where_the_peer_reads
 /// memory as its descriptor, promised and sent under the promise as a Push of bytes is: upstream
 /// maps the message its transport schedules, not the way it is admitted. The CONTROL is the same
 /// put over a link that did not negotiate it, which goes as the bytes. Turned red by a promised
-/// Push that is the bytes on every link (`LinkLeg::atomic_push` passing over `shm_push`: the
+/// Push that is the bytes on every link (`LinkLeg::promise_on` passing over `shm_push`: the
 /// owner then holds the buffer alone).
 #[cfg(wz_atomic_tx)]
 #[test]

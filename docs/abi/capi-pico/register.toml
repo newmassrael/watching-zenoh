@@ -1314,6 +1314,20 @@ The close-tells-peers capability: a session's close tells the peer of each of it
 The initial-final-every-peer-link capability: every link a peer session meets a peer on, its first transport too, is told the end of the session's initial declarations, as zenoh's peer tells every new face, in a build with initial-final-every-peer-link (off by default, where the first transport is told none, as zenoh-pico pushes nothing to it).
 '''
 
+[[revision]]
+revision = 82
+major = 1
+records = ["prepared-group-puts", "thread-names"]
+summary = '''
+A bare put to the groups kept for the puts after it (prepared-group-puts, off by default): a bare put a take sent to every group of the session is sent after it with nothing of the session taken but the place it is sent under, to the same groups, named and stated as the take sent it, which a build without it sends by a take of the session.
+
+Each thread the library starts named by its role and how many of the role's threads were started
+before it (the thread-names capability): the read task's threads read wz-read-00 and on, a team's
+owners wz-owner-00 and on, a stream's supervision wz-stream-00 and on. No function, type or value
+a program uses changes. Off, as in the zenoh-pico preset, a thread keeps the name of the thread
+that started it, as zenoh-pico's tasks are started with no name.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -2719,3 +2733,13 @@ since = 81
 id = 146
 name = "initial-final-every-peer-link"
 since = 81
+
+[[capability]]
+id = 147
+name = "prepared-group-puts"
+since = 82
+
+[[capability]]
+id = 148
+name = "thread-names"
+since = 82
