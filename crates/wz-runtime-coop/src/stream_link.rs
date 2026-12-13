@@ -1695,6 +1695,11 @@ const CLOSE_LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
 /// any linger holds, which its due bounds.
 pub(crate) const LOOKS_LINGERING: u32 = u32::MAX;
 
+/// Whether the build ends links side by side, by turns that may leave one's close owing to whoever
+/// closes it next (`crate::faces::FacePlaces::closes_side_by_side`). A build without closes each
+/// link whole, in one call.
+const DRAINS_BESIDE: bool = cfg!(any(test, feature = "listen", feature = "group"));
+
 /// Whether the build has a stream whose protocol runs in the link itself, which says itself when
 /// its peer has every byte (`StreamSocket::delivered`): QUIC's.
 const DELIVERS_IN_LINK: bool = cfg!(any(
@@ -3492,7 +3497,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // compiler write the loop twice.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn close_blocking(&self, mut looks: u32) {
-        {
+        if DRAINS_BESIDE {
             let tx = self.tx.hold();
             if tx.close_due_us() != CLOSE_ENDED {
                 tx.set_close_due_us(CLOSE_UNTIMED);
@@ -3561,18 +3566,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // (`StreamSocket::CLOSE_WITH_UNREAD_RESETS`) is let go of once delivered. A close that lets
     // go before its peer's end tells it as the link's loss (`LostCause::CloseExpired`), which a
     // face's departure carries, and in the library's log.
-    //
-    // A build with no drain of links side by side has one caller, the close's own loop, which is
-    // smaller with the turn in it than with the turn's answer passed back.
-    #[cfg_attr(
-        all(
-            any(test, feature = "listen", feature = "group"),
-            feature = "alloc",
-            not(feature = "session-slot")
-        ),
-        inline(never)
-    )]
-    #[cfg_attr(not(any(test, feature = "listen", feature = "group")), inline(always))]
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn close_turn(&self, now_us: u64) -> CloseTurn {
         let tx = self.tx.hold();
         let due_us = tx.close_due_us();

@@ -553,7 +553,9 @@ impl<
         on_flow!(self, flow => flow.open_blocking())
     }
 
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Inlined, as `close_lingering` is: each has one caller, `SessionLinkActions`'s carry of the
+    // machine's intents and its end of one link.
+    #[inline(always)]
     fn close_blocking(&self) {
         match self {
             LinkBody::Datagram(flow) => flow.close_blocking(),
@@ -562,8 +564,6 @@ impl<
         }
     }
 
-    // One caller ends a link by itself (`SessionLinkActions::end_link`), in a build of one face
-    // alone.
     #[inline(always)]
     fn close_lingering(&self) {
         match self {
