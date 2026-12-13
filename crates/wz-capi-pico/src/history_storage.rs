@@ -750,7 +750,6 @@ mod tests {
         let released = Released(AtomicUsize::new(0));
         let mut words = vec![0u64; 64];
         let whole = zext_advanced_publisher_options_t {
-            struct_size: core::mem::size_of::<zext_advanced_publisher_options_t>(),
             storage: storage(&mut words, 0, 512, ZEXT_HISTORY_EVICT_OLDEST, &released),
             ..zext_advanced_publisher_options_t::DEFAULT
         };
