@@ -9763,6 +9763,93 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5794": {
+      "decision_summary": "Lend a reply's parts to what sends them.",
+      "changes_bullets": [
+        "docs(size): Say why a pinned call stays a pointer, not a place.",
+        "refactor(session-core): Lend a reply's parts to what sends them."
+      ],
+      "verification_bullets": [
+        "session-core 6, coop 68 and 65, pico 28; clippy; 14 static gates; size 0, -112, -80"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the frames are read again after the landing"
+      ]
+    },
+    "Round 5795": {
+      "decision_summary": "Write a group member's answer by the one resumable body and hold its datagram once.",
+      "changes_bullets": [
+        "fix(runtime-posix): Keep no datagram a dropped one wrote over.",
+        "refactor(group): Leave a session's end in its cells alone.",
+        "refactor(runtime-posix): Hold a group's datagram once.",
+        "refactor(capi-coop): Answer a group member by one resumable body.",
+        "refactor(session-core): Compare two node identities in place."
+      ],
+      "verification_bullets": [
+        "posix 36 and 38, session-core 151, coop 163 in two forms; four mutations red; size 0, -960, -480 and the release -3,316"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5796": {
+      "decision_summary": "Judge a face's node and gate, a key id map and the write doors' options in one body each.",
+      "changes_bullets": [
+        "docs(size): File the release DLL's third capability step.",
+        "fix(capi-coop): Read a session's own link slots as one answer.",
+        "refactor(capi-coop): Ask a face's node and gate in one body.",
+        "docs(size): File the release DLL's first two capability steps.",
+        "docs(size): Register the release DLL's six capability steps.",
+        "refactor(capi-pico): Read every write door's options in one body.",
+        "refactor(session-core): Judge a document's key-id dictionary once.",
+        "refactor(ext-pubsub): Watch the faces by their rows for the link gate."
+      ],
+      "verification_bullets": [
+        "coop 59, session-core 65, pico 36 and pubsub 9 named tests; clippy; 16 static gates; size 0, 0, -16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the release image and its put are measured beside this landing"
+      ]
+    },
+    "Round 5797": {
+      "decision_summary": "Declare this tree's pinned Rust toolchain as a tool of its own.",
+      "changes_bullets": [
+        "build(bx): Give each machine this tree's Rust whole, as a tool."
+      ],
+      "verification_bullets": [
+        "the tool built on two build machines and a crate checked with it there; the declaration valid; shellcheck; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the other machines build it from their queues"
+      ]
+    },
+    "Round 5798": {
+      "decision_summary": "Name the size reader main has in the performance notes.",
+      "changes_bullets": [
+        "docs(perf): Name no reader of main's sizes that is not there."
+      ],
+      "verification_bullets": [
+        "perf_landings selftest 106 arms and --check; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "release DLL: read on Windows the working set under the committed run-text list and under its own profile's, before the release traces"
+      ]
     }
   },
   "inventory_entries": {
