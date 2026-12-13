@@ -1,8 +1,0 @@
-summary = '''
-A library with the commit-rows capability commits the rows of a session's
-tables and the slots of the pools of the objects a program holds past a
-guaranteed count as they are first used; the reports of both state the bytes
-committed apart from the bytes reserved (committed_bytes).
-'''
-change = "addition"
-adds = ["commit-rows"]

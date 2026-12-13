@@ -1,7 +1,0 @@
-summary = '''
-The Pushes of one publisher on one link handed as a run (push-runs, off by default): a message that
-begins with the bytes of one of the last its link handed is handed to the same subscriber with no key
-read and none matched, the same samples in the same order as a build without it hands.
-'''
-change = "addition"
-adds = ["push-runs"]
