@@ -1108,6 +1108,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "close-with-reason",
     ),
     (
+        "establishment-failure",
+        "WZ_POLICY_ESTABLISHMENT_FAILURE",
+        &["close-with-reason", "fin"],
+        "close-with-reason",
+    ),
+    (
         "link-activation",
         "WZ_POLICY_LINK_ACTIVATION",
         &["at-open", "at-first-run"],
@@ -1215,6 +1221,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_REDECLARED_KEY_ANNOUNCE", "zenoh-pico", "again"),
     ("WZ_POLICY_REPLY_ERR_KEY", "zenoh-pico", "empty"),
     ("WZ_POLICY_LINK_REFUSAL", "zenoh-pico", "fin"),
+    ("WZ_POLICY_ESTABLISHMENT_FAILURE", "zenoh-pico", "fin"),
     ("WZ_POLICY_LEASE_EXPIRY", "zenoh-pico", "once-a-lease"),
 ];
 

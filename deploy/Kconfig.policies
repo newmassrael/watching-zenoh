@@ -3099,6 +3099,48 @@ config WZ_POLICY_LINK_REFUSAL_ALLOWS_FIN
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_ESTABLISHMENT_FAILURE
+	prompt "establishment-failure"
+	default WZ_POLICY_ESTABLISHMENT_FAILURE_FIN
+	help
+	  What a session tells its peer when the establishment of a unicast link fails:
+	  a message out of its step, sizes or extensions it refuses, or an answer that
+	  does not come in time. `close-with-reason` is upstream's: the peer is sent a
+	  Close with the reason, then the link is closed. `fin`, as zenoh-pico's dial
+	  and accept do, writes nothing and closes the link, and the peer reads the end
+	  of the stream. The session's own record of why the link ended is the same
+	  under either value. An established session that closes tells its peer under
+	  either value, a peer a full listener has no room for is answered by
+	  link-refusal, and a link refused for another to the same node by link-admission.
+	  Upstream: Closes the link of a unicast establishment that fails with a Close
+	  that says why, at either end
+	  (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+	  `let _ = link_unicast.close(reason).await;`).
+
+config WZ_POLICY_ESTABLISHMENT_FAILURE_CLOSE_WITH_REASON
+	bool "close-with-reason"
+
+config WZ_POLICY_ESTABLISHMENT_FAILURE_FIN
+	bool "fin"
+
+endchoice
+
+config WZ_POLICY_ESTABLISHMENT_FAILURE_ALLOWS_CLOSE_WITH_REASON
+	bool "establishment-failure allows close-with-reason" if !WZ_POLICY_ESTABLISHMENT_FAILURE_CLOSE_WITH_REASON
+	default y
+	help
+	  Whether `close-with-reason` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_ESTABLISHMENT_FAILURE_ALLOWS_FIN
+	bool "establishment-failure allows fin" if !WZ_POLICY_ESTABLISHMENT_FAILURE_FIN
+	default y
+	help
+	  Whether `fin` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 choice WZ_POLICY_LINK_ACTIVATION
 	prompt "link-activation"
 	default WZ_POLICY_LINK_ACTIVATION_AT_OPEN

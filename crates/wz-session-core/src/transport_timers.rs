@@ -119,25 +119,29 @@ impl TransportTimers {
         let judging = judge.is_some();
         // In Established the handshake tracker disarms and the lease's deadline applies: the later
         // of the session's establishment and its last input, plus the adopted window.
-        let handshake_ms = match self.handshake.poll(engine.get_current_state(), now_ms) {
-            Some((deadline_ms, event)) => {
-                if judging && now_ms >= deadline_ms {
-                    crate::drive::step_session(engine, event);
+        let handshake_ms =
+            match self
+                .handshake
+                .poll_link(engine.get_current_state(), now_ms, actions)
+            {
+                Some((deadline_ms, event)) => {
+                    if judging && now_ms >= deadline_ms {
+                        crate::drive::step_session(engine, event);
+                    }
+                    Some(deadline_ms)
                 }
-                Some(deadline_ms)
-            }
-            None => {
-                if judging
-                    && actions
-                        .link
-                        .held_due_ms()
-                        .is_some_and(|due_ms| now_ms < due_ms)
-                {
-                    return;
+                None => {
+                    if judging
+                        && actions
+                            .link
+                            .held_due_ms()
+                            .is_some_and(|due_ms| now_ms < due_ms)
+                    {
+                        return;
+                    }
+                    None
                 }
-                None
-            }
-        };
+            };
         actions.link.begin_due_read();
         let due_ms = check_link_deadlines(engine, actions, now_ms, handshake_ms.is_some(), judge)
             .min(handshake_ms.unwrap_or(u64::MAX));

@@ -10560,6 +10560,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Whether this link, closed now, is closed with nothing on the wire: it never reached a
+    /// session, and the `establishment-failure` policy says nothing to the peer of one that fails.
+    /// The reason stays staged for the link's owner ([`Self::close_reason`]).
+    pub(crate) fn ends_establishment_silently(&self) -> bool {
+        !self.link.reached_session()
+            && self.params.policy.establishment_failure()
+                == crate::policy::EstablishmentFailure::Fin
+    }
+
     /// The node refused this link during its handshake: the peer is told why, with the reason
     /// zenoh gives a link refused for the node it already holds (`MAX_LINKS`), and nothing was
     /// declared over it by either end.
@@ -20387,6 +20396,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             // Every transition into Closing stages a reason first; the
             // wire's own default answers an entry driven without one.
             let staged = self.link().close_reason();
+            // What a failed establishment tells its peer is `establishment-failure`'s; the reason
+            // stays staged for the link's owner.
+            if self.inner.ends_establishment_silently() {
+                return;
+            }
             // The close rides the link whose drive loop reached Closing, and its scope follows
             // that: the sibling `release_link` action removes only this link.
             self.inner

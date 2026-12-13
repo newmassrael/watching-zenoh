@@ -35,10 +35,11 @@ use wz_runtime_tokio::session_fsm_unicast::{
 };
 use wz_runtime_tokio::session_glue::{
     new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver, CloseReason,
-    DriverLoopOutcome,
+    DriverLoopOutcome, SessionInitParams,
 };
 use wz_runtime_tokio::{LinkEvent, RxFrame};
 use wz_runtime_tokio_test_support::{
+    close_the_peer_reads, fixture_params_of_each_establishment_failure,
     fixture_session_init_params, LifecycleRecordingDriver, QueueDriver,
 };
 use wz_session_wire_fixtures::{
@@ -68,13 +69,17 @@ struct Answer {
     close_byte: Option<u8>,
 }
 
-/// Drive an initiator with an authenticator installed through `init_ack` and
-/// then `open_ack`.
-async fn shm_initiator_answers(init_ack: Vec<u8>, open_ack: Vec<u8>) -> Answer {
+/// Drive an initiator of `params` with an authenticator installed through
+/// `init_ack` and then `open_ack`.
+async fn shm_initiator_answers(
+    params: SessionInitParams,
+    init_ack: Vec<u8>,
+    open_ack: Vec<u8>,
+) -> Answer {
     let driver = Arc::new(LifecycleRecordingDriver::default());
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = driver.clone();
-    let actions = new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
-        .expect("the heap has room");
+    let actions =
+        new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
     actions.set_shm_offer(true);
     actions.install_shm_auth(Box::new(
         PosixShmAuthenticator::new().expect("publish an auth segment"),
@@ -115,32 +120,36 @@ async fn shm_initiator_answers(init_ack: Vec<u8>, open_ack: Vec<u8>) -> Answer {
 
 /// The acceptor offered shared memory the initiator could not use, then
 /// committed to it: the dispatch names the shared-memory reject, the session
-/// does not establish, and the Close it sends says GENERIC.
+/// does not establish, it records GENERIC, and the Close it sends, under an
+/// `establishment-failure` that sends one, says so.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_commitment_the_initiator_cannot_honour_closes_generic_on_the_wire() {
-    let answer = shm_initiator_answers(
-        craft_initack_wire_with_shm(&COOKIE, &UNUSABLE_OFFER),
-        craft_openack_wire_with_shm(0, &COMMITMENT),
-    )
-    .await;
-    assert!(
-        matches!(answer.outcome, DriverLoopOutcome::ShmChallengeRejected),
-        "an OpenAck commitment the initiator cannot honour must surface \
-         ShmChallengeRejected; got {:?}",
-        answer.outcome
-    );
-    assert_eq!(answer.state, S::Closing);
-    assert_eq!(
-        answer.recorded,
-        Some(CloseReason::Generic),
-        "a shared-memory reject is an establishment-EXTENSION failure, so it \
-         closes GENERIC rather than the body family's INVALID"
-    );
-    assert_eq!(
-        answer.close_byte,
-        Some(CloseReason::Generic as u8),
-        "the byte the peer reads must be GENERIC"
-    );
+    for (failure, params) in fixture_params_of_each_establishment_failure() {
+        let answer = shm_initiator_answers(
+            params,
+            craft_initack_wire_with_shm(&COOKIE, &UNUSABLE_OFFER),
+            craft_openack_wire_with_shm(0, &COMMITMENT),
+        )
+        .await;
+        assert!(
+            matches!(answer.outcome, DriverLoopOutcome::ShmChallengeRejected),
+            "{failure:?}: an OpenAck commitment the initiator cannot honour must surface \
+             ShmChallengeRejected; got {:?}",
+            answer.outcome
+        );
+        assert_eq!(answer.state, S::Closing, "{failure:?}");
+        assert_eq!(
+            answer.recorded,
+            Some(CloseReason::Generic),
+            "{failure:?}: a shared-memory reject is an establishment-EXTENSION failure, so it \
+             closes GENERIC rather than the body family's INVALID"
+        );
+        assert_eq!(
+            answer.close_byte,
+            close_the_peer_reads(failure, CloseReason::Generic),
+            "{failure:?}: the byte the peer reads must be GENERIC"
+        );
+    }
 }
 
 /// The control: the same OpenAck from an acceptor that offered nothing on its
@@ -151,6 +160,7 @@ async fn a_commitment_the_initiator_cannot_honour_closes_generic_on_the_wire() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_same_commitment_without_an_offer_is_ignored() {
     let answer = shm_initiator_answers(
+        fixture_session_init_params(),
         craft_initack_wire(&COOKIE),
         craft_openack_wire_with_shm(0, &COMMITMENT),
     )

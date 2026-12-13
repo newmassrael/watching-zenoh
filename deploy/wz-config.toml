@@ -10268,6 +10268,39 @@ accept_pending admits is not refused here (accept-pending-close).
 # `_Z_INFO("Refusing connection as max connections currently reached");`).
 zenoh-pico = "fin"
 
+[[policy]]
+id = "establishment-failure"
+kind = "choice"
+kconfig = "WZ_POLICY_ESTABLISHMENT_FAILURE"
+choices = ["close-with-reason", "fin"]
+default = "close-with-reason"
+upstream = "Closes the link of a unicast establishment that fails with a Close that says why, at either end (`io/zenoh-transport/src/unicast/establishment/accept.rs` @ `let _ = link_unicast.close(reason).await;`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the peer reads a Close with its reason, or the stream's end alone.
+wire = "visible"
+since = 2
+help = '''
+What a session tells its peer when the establishment of a unicast link fails:
+a message out of its step, sizes or extensions it refuses, or an answer that
+does not come in time. `close-with-reason` is upstream's: the peer is sent a
+Close with the reason, then the link is closed. `fin`, as zenoh-pico's dial
+and accept do, writes nothing and closes the link, and the peer reads the end
+of the stream. The session's own record of why the link ended is the same
+under either value. An established session that closes tells its peer under
+either value, a peer a full listener has no room for is answered by
+link-refusal, and a link refused for another to the same node by link-admission.
+'''
+
+[policy.original_default]
+# zenoh-pico's accept task closes the socket of a handshake that failed
+# (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+# `_Z_INFO("Connection accept handshake failed with error %d", ret);`), and its dial lets the link
+# go (`vendor/zenoh-pico/src/transport/manager.c` @
+# `ret = _z_unicast_open_client(&tp_param, zl, local_zid);`): neither writes a Close.
+zenoh-pico = "fin"
+
 # zenoh-pico opens the session's transport in its open, before the read task the options may start
 # (`vendor/zenoh-pico/src/api/api.c` @ `ret = _z_open(&zs->_rc, cfg, &zid);`), so its own value is
 # the default and no original states another.
@@ -10436,6 +10469,7 @@ liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
 link-refusal = "close-with-reason"
+establishment-failure = "close-with-reason"
 link-activation = "at-open"
 
 # `fixed-keys` is `standard` but for the seven values a deployment whose nodes share fixed key ids
@@ -10531,6 +10565,7 @@ liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
 link-refusal = "close-with-reason"
+establishment-failure = "close-with-reason"
 link-activation = "at-open"
 
 # `extended` is `standard` but for every behaviour a capability carries, each on, so a document turns
@@ -10623,6 +10658,7 @@ liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-first-entity"
 declared-key-retire = "at-close"
 link-refusal = "close-with-reason"
+establishment-failure = "close-with-reason"
 link-activation = "at-open"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────

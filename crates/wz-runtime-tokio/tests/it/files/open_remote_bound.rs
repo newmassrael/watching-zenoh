@@ -47,12 +47,13 @@ use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_fsm_unicast::{
     SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
 };
-use wz_runtime_tokio::session_glue::CloseReason;
 use wz_runtime_tokio::session_glue::{
     new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver,
 };
+use wz_runtime_tokio::session_glue::{CloseReason, SessionInitParams};
 use wz_runtime_tokio::{LinkEvent, Reliability, RxFrame};
 use wz_runtime_tokio_test_support::{
+    close_the_peer_reads, fixture_params_of_each_establishment_failure,
     fixture_session_init_params, LifecycleRecordingDriver, QueueDriver,
 };
 use wz_session_core::extbound::{peer_remote_bound, Bound};
@@ -75,10 +76,18 @@ struct Outcome {
 /// Drive a peer acceptor through a client's InitSyn and then the OpenSyn
 /// `open_syn(cookie)` builds from the InitAck's cookie.
 async fn acceptor_opens(open_syn: impl Fn(&[u8]) -> Vec<u8>) -> Outcome {
+    acceptor_of_opens(fixture_session_init_params(), open_syn).await
+}
+
+/// [`acceptor_opens`] by an acceptor of `params`.
+async fn acceptor_of_opens(
+    params: SessionInitParams,
+    open_syn: impl Fn(&[u8]) -> Vec<u8>,
+) -> Outcome {
     let driver = Arc::new(LifecycleRecordingDriver::default());
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = driver.clone();
-    let actions = new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
-        .expect("the heap has room");
+    let actions =
+        new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     engine.process_event(E::InboundStart);
@@ -150,16 +159,18 @@ async fn a_value_past_one_byte_is_truncated_as_upstream_truncates_it() {
 /// not admitted with the value ignored.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_invalid_bound_refuses_the_handshake() {
-    let out = acceptor_opens(|c| craft_opensyn_wire_with_remote_bound(c, 2)).await;
-    assert!(
-        !out.established,
-        "an invalid bound must not reach Established"
-    );
-    assert_eq!(
-        out.close_reason,
-        Some(CloseReason::Generic as u8),
-        "an extension reject closes GENERIC"
-    );
+    for (failure, params) in fixture_params_of_each_establishment_failure() {
+        let out = acceptor_of_opens(params, |c| craft_opensyn_wire_with_remote_bound(c, 2)).await;
+        assert!(
+            !out.established,
+            "an invalid bound must not reach Established"
+        );
+        assert_eq!(
+            out.close_reason,
+            close_the_peer_reads(failure, CloseReason::Generic),
+            "{failure:?}: an extension reject closes GENERIC"
+        );
+    }
 }
 
 // ── the send half (open-debt item 751) ──
@@ -206,9 +217,18 @@ async fn initiator_answers(
     partition: SouthPartition,
     remote: WhatAmI,
 ) -> (Option<Option<Bound>>, Option<u8>, String) {
+    initiator_of_answers(fixture_session_init_params(), whatami, partition, remote).await
+}
+
+/// [`initiator_answers`] by an initiator of `params`.
+async fn initiator_of_answers(
+    mut params: SessionInitParams,
+    whatami: WhatAmI,
+    partition: SouthPartition,
+    remote: WhatAmI,
+) -> (Option<Option<Bound>>, Option<u8>, String) {
     let driver = Arc::new(LifecycleRecordingDriver::default());
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = driver.clone();
-    let mut params = fixture_session_init_params();
     params.whatami = whatami;
     let actions =
         new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
@@ -344,14 +364,21 @@ async fn an_acceptor_announces_its_bound_on_the_open_ack() {
 /// sending its Open, and so does wz.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_peer_whose_rule_places_a_router_in_its_south_refuses_the_handshake() {
-    let (announced, close, outcome) =
-        initiator_answers(WhatAmI::Peer, one_open_subregion(), WhatAmI::Router).await;
-    assert_eq!(announced, None, "no OpenSyn is sent");
-    assert_eq!(close, Some(CloseReason::Generic as u8));
-    assert!(
-        outcome.starts_with("OpenLocalBoundUnplaceable(RouterSubregionOfNonRouter"),
-        "{outcome}"
-    );
+    for (failure, params) in fixture_params_of_each_establishment_failure() {
+        let (announced, close, outcome) =
+            initiator_of_answers(params, WhatAmI::Peer, one_open_subregion(), WhatAmI::Router)
+                .await;
+        assert_eq!(announced, None, "{failure:?}: no OpenSyn is sent");
+        assert_eq!(
+            close,
+            close_the_peer_reads(failure, CloseReason::Generic),
+            "{failure:?}"
+        );
+        assert!(
+            outcome.starts_with("OpenLocalBoundUnplaceable(RouterSubregionOfNonRouter"),
+            "{failure:?}: {outcome}"
+        );
+    }
     // The same peer with a remote PEER is placed and announces south: the
     // refusal is the router's, not the rule's.
     let (announced, close, _) =
