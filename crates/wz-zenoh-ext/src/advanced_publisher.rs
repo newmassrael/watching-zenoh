@@ -448,9 +448,12 @@ impl<'a> AdvancedPublisher<'a> {
             .priority(conf.priority)
             .express(conf.is_express)
             .wait()?;
-        // A refusal retracts what the host declared, and the plain publisher with it.
+        // A refusal retracts what the host declared, and the plain publisher with it. The plain
+        // publisher's id is its write filter's on each engine that keeps a filter for it; a
+        // router's engine keeps none and gates no link, so it refuses a gate whatever it is named.
+        let eid = publisher.id().eid();
         let (block, entities) =
-            PublisherEntities::declare(host.engine(), plan, publisher.id().eid(), refused)
+            PublisherEntities::declare(host.engine(), plan, eid, Some(eid), refused)
                 .map_err(|error| declaration_error(&key_expr, error))?;
         Ok(AdvancedPublisher {
             publisher,
