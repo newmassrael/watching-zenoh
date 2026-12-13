@@ -145,7 +145,9 @@ pub fn command(root: &Path, gates: &[&'static dyn Gate], args: &[String]) -> Rep
             Ok(found) if found.is_empty() => {
                 report.out(format!("change: {name}: OK ({took})"));
             }
-            Ok(found) => {
+            Ok(mut found) => {
+                // A count off by several is as many findings of one sentence.
+                found.dedup_by(|a, b| a.text == b.text);
                 report.err(format!(
                     "change: {name}: FAIL -- {} finding(s) no parent of this change has ({took}):",
                     found.len()
@@ -262,7 +264,8 @@ mod tests {
             [
                 "change: prose_feature_gate: OK",
                 "change: python_selftest_layer_gate: OK",
-                "change: round_fed_gate_reach: OK"
+                "change: round_fed_gate_reach: OK",
+                "change: upstream_citation_anchor_gate: OK"
             ]
         );
     }
@@ -356,7 +359,8 @@ mod tests {
             untimed(&judged(&fx, &fourth, &[&third]).stdout),
             [
                 "change: prose_feature_gate: OK",
-                "change: python_selftest_layer_gate: OK"
+                "change: python_selftest_layer_gate: OK",
+                "change: upstream_citation_anchor_gate: OK"
             ]
         );
     }
@@ -459,6 +463,33 @@ mod tests {
         assert_eq!(judged(&fx, &third, &[&second]).code, 0);
         let fourth = fx.commit(&[("docs/run.md", Some(&says("std")))], &[]);
         assert_eq!(judged(&fx, &fourth, &[&first]).code, 0);
+    }
+
+    #[test]
+    fn change_refuses_a_citation_removed_with_its_budget_left() {
+        let (fx, _) = repository();
+        let cited = ["io", "zenoh-link", "src", "lib.rs"].join("/");
+        let held = fx.commit(
+            &[("docs/up.md", Some(&format!("{cited}:1 and {cited}:2\n")))],
+            &[],
+        );
+        let gone = fx.commit(&[("docs/up.md", Some("prose\n"))], &[]);
+        let report = judged(&fx, &gone, &[&held]);
+        assert_eq!(report.code, 1, "{}", report.stdout);
+        let said = untimed(&report.stderr);
+        // Red when a count off by two is told twice.
+        let lines: Vec<&String> = said
+            .iter()
+            .filter(|s| s.contains(" line-form citation"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{said:?}");
+        assert!(
+            lines[0].starts_with("  - 0 line-form citation(s), budget "),
+            "{said:?}"
+        );
+        // Red when an edit that moves no citation is told of the counts main is off by.
+        let next = fx.commit(&[("docs/up.md", Some("more prose\n"))], &[]);
+        assert_eq!(judged(&fx, &next, &[&gone]).code, 0);
     }
 
     #[test]
