@@ -6183,8 +6183,10 @@ this session at a time, to name them by a short id of its own. Each member
 holds its own, and they are let go of when it leaves. One more is refused
 and counted, and a message that names it is dropped, as one naming an
 undeclared id is. The group's face reserves this many aliases for each of
-its MAX_GROUP_MEMBERS members when the session opens. The default is
-MAX_PEER_KEYEXPR_ALIASES, one peer's.
+its MAX_GROUP_MEMBERS members when a session that keeps them opens, as
+zenoh's does, and zenoh-pico's with the multicast-declarations policy on.
+A session with that policy off reserves MAX_PEER_KEYEXPR_ALIASES, one
+peer's, for the whole group. The default is MAX_PEER_KEYEXPR_ALIASES.
 '''
 
 [limit.upstream]

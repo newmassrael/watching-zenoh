@@ -1035,8 +1035,11 @@ raweth = ["group-host", "wz-runtime-coop/raweth", "wz-runtime-posix/raweth"]
 # the same counter, so the group's face reads each record under the tag of the member that sent it
 # (the session core's lent group walk, `MemberRecords`) and keys its aliases by tag and id; the walk
 # stays where the datagram lies. The face holds `MAX_MEMBER_KEYEXPRS` aliases for each of its
-# `MAX_GROUP_MEMBERS` members, reserved in the session's pool at the open. Off, which is pico's
-# default build, whose members declare no keyexpr on a group, the face holds one peer's aliases.
+# `MAX_GROUP_MEMBERS` members, reserved in the session's pool at the open, on a group whose session
+# keeps them (`GroupDeclarations::keeps_members_keyexprs`): zenoh's, and pico's whose
+# `multicast-declarations` policy is on. Off, which is pico's default build, whose members declare
+# no keyexpr on a group, and on a group of a session that keeps them not, the face holds one peer's
+# aliases.
 multicast-declarations = ["group", "wz-session-core/carries-multicast-declarations"]
 # The `tls/` link on a host (`tls::HostTls`): the secure channel `wz-tls-mbedtls` runs, made from
 # the PEM material a C ABI resolved, for both roles. The library is built from the pinned

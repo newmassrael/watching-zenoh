@@ -4369,21 +4369,85 @@ fn a_listeners_shape_is_the_shape_of_its_config() {
 #[test]
 fn a_group_members_shape_is_the_shape_of_its_config() {
     use crate::arena::PlanShape;
+    use wz_capi_port::group::GroupDeclarations;
 
-    let config = CoopConfig {
-        endpoints: Vec::new(),
-        groups: vec![group_join(2_048)],
-        max_faces: 0,
-        ..client_config()
+    for told in [GroupDeclarations::Entities, GroupDeclarations::Mapped] {
+        let config = CoopConfig {
+            endpoints: Vec::new(),
+            groups: vec![wz_capi_port::group::GroupJoin {
+                declarations: told,
+                ..group_join(2_048)
+            }],
+            max_faces: 0,
+            ..client_config()
+        };
+        // The member dials and listens on nothing, so its links are datagrams alone.
+        assert_eq!(
+            PlanShape::joining(config.batch_size, 2_048, told, &SessionPolicy::defaults())
+                .datagrams_only(),
+            PlanShape {
+                accept_pending: 0,
+                ..PlanShape::of(&config)
+            },
+            "{told:?}"
+        );
+    }
+}
+
+/// A session reserves rows for the keyexprs of a group's members only where it keeps them: two
+/// groups told its entities alone, zenoh-pico's default, take one peer's aliases each, and each
+/// told its keyexprs, or told as zenoh tells one, takes every member's. Turned red by a pool laid
+/// out by the build's capability whatever the session tells its groups.
+#[cfg(feature = "multicast-declarations")]
+#[test]
+fn a_session_reserves_its_groups_members_aliases_only_where_it_keeps_them() {
+    use crate::arena::PlanShape;
+    use wz_capi_port::group::{GroupDeclarations, GroupJoin};
+
+    let keeping = |told: &[GroupDeclarations]| {
+        PlanShape::of(&CoopConfig {
+            groups: told
+                .iter()
+                .map(|declarations| GroupJoin {
+                    declarations: *declarations,
+                    ..group_join(2_048)
+                })
+                .collect(),
+            // No face beside the groups', whose aliases would fill the pool to the session's bound.
+            max_faces: 0,
+            ..client_config()
+        })
     };
-    // The member dials and listens on nothing, so its links are datagrams alone.
-    assert_eq!(
-        PlanShape::joining(config.batch_size, 2_048, &SessionPolicy::defaults()).datagrams_only(),
-        PlanShape {
-            accept_pending: 0,
-            ..PlanShape::of(&config)
-        }
-    );
+    let off = keeping(&[GroupDeclarations::Entities]);
+    assert_eq!((off.groups, off.member_keyexprs), (1, 0));
+    for told in [
+        GroupDeclarations::Mapped,
+        GroupDeclarations::Subscribers,
+        GroupDeclarations::None,
+    ] {
+        assert_eq!(keeping(&[told]).member_keyexprs, 1, "{told:?}");
+        assert_eq!(
+            keeping(&[GroupDeclarations::Entities, told]).member_keyexprs,
+            1,
+            "{told:?} beside one told the entities alone"
+        );
+    }
+
+    // Where the pool is laid out at the open, its bytes are the difference.
+    #[cfg(all(wz_face_spans, not(wz_on_use)))]
+    {
+        let pool = |shape: PlanShape| {
+            let plan = ArenaPlan::planned(shape, &SessionLimits::defaults())
+                .expect("the build lays its group's member out");
+            let pool = plan.rows().find(|row| row.part() == "peer alias pool");
+            pool.map(|row| row.entry_bytes)
+        };
+        let (held, kept) = (pool(off), pool(keeping(&[GroupDeclarations::Mapped])));
+        assert!(
+            held < kept,
+            "one peer's aliases take {held:?} bytes and every member's {kept:?}"
+        );
+    }
 }
 
 /// A group whose members' keyexprs are each their own counts every member's aliases at its face's

@@ -730,7 +730,10 @@ engine's until it is rebuilt as `SlotObserverOf<HeapSinks>` over one `PeerTables
     reads each member's keyexprs by that member's own declarations, as the tokio engine's group
     does: the group's records are still read where the datagram lies, each under the tag of the
     member that sent it, and the face keys its aliases by tag and id, `MAX_MEMBER_KEYEXPRS` of them
-    for each member, reserved at the open and let go of when the member leaves. A `listen` that names a group
+    for each member, reserved at the open of a session whose `multicast-declarations` policy is on
+    and let go of when the member leaves; a session whose policy is off, the default, reserves one
+    peer's for the whole group. The policy is fixed at the open, so a session never changes between
+    the two. A `listen` that names a group
     joins it, on either engine, in a build with `multicast-transport`, and is refused as an
     unknown locator scheme in one without it.
   - `open_on_coop` hands the config's `listen` to the engine, with the handshake bound pico's
