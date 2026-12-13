@@ -85,6 +85,8 @@ wz-storage-volumes = { path = "../wz-storage-volumes" }
 # The lock the storage's data is shared under is the host's: wz-storage leaves the choice to the
 # build, and a session of the Rust API runs on a host.
 wz-platform = { path = "../wz-platform" }
+# The roles its threads are named by (`ThreadRole`), the one place a thread of a library is named.
+wz-host-sync = { path = "../wz-host-sync", features = ["std-thread"] }
 # The record a capture is handed, the view of a query and the sink its replies go to. The default
 # features carry the wildcard matcher, which a storage answering `demo/**` needs.
 wz-session-core = { path = "../wz-session-core" }

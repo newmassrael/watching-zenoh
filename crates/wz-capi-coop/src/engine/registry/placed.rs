@@ -70,6 +70,27 @@ pub(crate) const fn app_row_bytes<Abi: EngineCallbacks>() -> usize {
     }
 }
 
+/// The rows the application's half of callback set `Abi` lays out for the table `count` counts, and
+/// the bytes of one over the table's columns, read off the description [`app_row_bytes`] sums
+/// ([`app_lines`]): what a report of the session's memory states of them. Watchers of every list
+/// are the rows of one table here, as one limit counts each list's.
+#[cfg(feature = "memory-rows")]
+pub(crate) const fn app_table<Abi: EngineCallbacks>(
+    count: wz_session_core::bounded::RowCount,
+) -> (usize, usize) {
+    let described = app_lines::<Abi>();
+    let mut lines = described.seq_lines();
+    let (mut rows, mut bytes) = (0, 0_usize);
+    while let [line, rest @ ..] = lines {
+        if line.count as u8 == count as u8 {
+            rows = line.room as usize;
+            bytes = bytes.saturating_add(line.stride as usize);
+        }
+        lines = rest;
+    }
+    (rows, bytes)
+}
+
 /// The application's half of a session of the build's shape, a field of the session's region, and,
 /// for a session of its dial role's face alone, the places of its table of faces. The half's rows
 /// lie in the session's image after its head (`RegistryRegion::open`); where faces come and go a

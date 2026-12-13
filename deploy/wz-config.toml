@@ -1359,9 +1359,8 @@ abis = ["core"]
 implies = []
 help = "Record how full each of the node's fixed pools has been and list every pool's occupancy and refusals."
 
-# The most memory a session holds, part by part, computed from the limits it opened under: each
-# table the session keeps to a limit (its entries times the bytes of one, read from the table's own
-# row type) and what the ABI and each link hold, summed. A program reads it once its session is
+# The most memory a session holds, part by part, read off the layout its open reserved by: its
+# state, each table it keeps to a limit, its links' buffers and the ABI's places, summed. A program reads it once its session is
 # open, to know what the limits it chose cost before the session runs. wz's own, with no
 # counterpart in an upstream library, so off in every original; a build without it links none of
 # the computation. The pico ABI's doors are zext_* and part of its unstable surface.
@@ -1373,7 +1372,7 @@ upstream_off = ["zenoh-pico"]
 default = "off"
 abis = ["core", "pico"]
 implies = ["unstable-api"]
-help = "Report the most memory a session holds, part by part, computed from the limits it opened under: its tables, its handle and the queues and buffers of its links (zext_session_get_memory, zext_session_get_memory_row, wz-own doors)."
+help = "Report the most memory a session holds, part by part, read off the layout its open reserved by: its state, its tables, its links' buffers and the places of its objects (zext_session_get_memory, zext_session_get_memory_row, wz-own doors)."
 
 # The report a panic of the C library on a host writes before it ends the process, formatted whole
 # with `core::fmt` (its message's arguments written out), for a debug build. The shipped library
@@ -3179,6 +3178,35 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
 help = "A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits on the socket until it takes the datagram, as zenoh-pico's group send blocks on its socket."
+
+# zenoh-pico preset: zenoh-pico's group send writes the batch at each message outside a batch
+# window (`vendor/zenoh-pico/src/transport/common/tx.c` @
+# `static z_result_t _z_transport_tx_flush_or_incr_batch(`). A behaviour of a group's sends, not a
+# door, so it implies nothing. Off in a build that names nothing, as a switch a profile turns on.
+[[capability]]
+id = "group-tx-coalesce"
+kconfig = "WZ_CAP_GROUP_TX_COALESCE"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A message a session sends on a multicast group may leave its frame open for the messages sent after it, the frame sent at the next step of the session's waiting reader, as zenoh's transmit task takes a batch (wz-own). Off, each message leaves in a datagram of its own unless the program opened a batch window, as zenoh-pico's group send writes."
+
+# zenoh-pico preset: zenoh-pico's group read takes one datagram a call
+# (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+# `z_result_t _z_multicast_recv_zbuf(_z_transport_multicast_t *ztm, size_t *to_read) {`). A
+# behaviour of a group's reads, not a door, so it implies nothing. Off in a build that names nothing,
+# as a switch a profile turns on.
+[[capability]]
+id = "group-rx-burst"
+kconfig = "WZ_CAP_GROUP_RX_BURST"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A group's joined socket is read in bursts: one call of a host that can (recvmmsg on Linux and Android) takes up to the GROUP_RECEIVE_BURST limit's datagrams into a buffer the session lays out that many batches long, lent one a receive (wz-own). Off, a group's socket is read a datagram a call into a buffer of one batch, as zenoh-pico's group read takes one."
 
 [[capability]]
 id = "multicast-beside-unicast"
@@ -5713,6 +5741,32 @@ at most. At least 1, which moves the links after each datagram.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: zenoh-pico's multicast read task reads one datagram and then looks at its lease, and upstream's group link is read by a task of its own. The bound is the cooperative engine's, which reads a group's input under the session's lock."
+
+[[limit]]
+id = "GROUP_RECEIVE_BURST"
+kconfig = "WZ_LIMIT_GROUP_RECEIVE_BURST"
+kind = "parameter"
+range = [1, 1024]
+default = 16
+storage = "capacity"
+scope = "runtime"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "none"
+help = '''
+How many datagrams of a multicast group the C ABI's cooperative engine takes
+off the group's joined socket in one call, in a build with the group-rx-burst
+capability on a host whose sockets take several at once (recvmmsg on Linux and
+Android), and the slots of the group's batch each group's receive buffer holds
+for them: a session lays out this many batches for each group it may join. A
+burst costs the reader one call where each datagram cost one. Elsewhere a
+datagram is read a call and a buffer holds one batch. From 1, which reads a
+datagram a call, to 1024, the most one call takes.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: upstream's multicast link reads one datagram a receive (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @ `self.mcast_sock.recv_from(buffer)`), and so does zenoh-pico's (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @ `rb = recvfrom(sock._fd, ptr, len, 0, (struct sockaddr *)&raddr, &replen);`). The default is GROUP_READS_PER_MOVE's, so the reads of one move cost one call."
 
 [[limit]]
 id = "ADVANCED_CACHE_BYTES"
@@ -9645,6 +9699,38 @@ the wait ends. A build without the multicast-send-hold capability has only off.
 '''
 
 [[policy]]
+id = "group-tx-coalesce"
+kind = "bool"
+kconfig = "WZ_POLICY_GROUP_TX_COALESCE"
+default = "off"
+capability = "group-tx-coalesce"
+upstream = "zenoh-pico writes each message into a datagram of its own unless its program opened a batch window (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_or_incr_batch(`): off. zenoh's group link is handed what its transmit queue holds by a task of its own, which takes the batch once nothing was written into it since its last look, so messages put in a row share a datagram (`io/zenoh-transport/src/common/pipeline.rs` @ `fn try_pull_deep(&mut self) -> Pull {`): on."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is timing: the members read the same messages, in fewer datagrams.
+wire = "timing"
+since = 2
+help = '''
+Whether a message the session sends on a multicast group leaves its frame open
+for the messages sent after it. Off, as zenoh-pico's group send, the batch is
+sent at each message unless the program opened a batch window. On, as zenoh's
+transmit task, the batch leaves once it is full, at an express message, ahead of
+the group's JOIN, KeepAlive or Close, and at the next step of the session's
+reader, which a message that left the frame open wakes; a droppable put that
+finds the group held by that step waits for it within its wait before a drop.
+A message sent while no reader of the session waits on the session's wake (none
+runs, or it waits in the group's receive) is sent at once, as off. A build
+without the group-tx-coalesce capability has only off.
+'''
+
+[policy.original_default]
+# zenoh's transmit task takes a group's batch once nothing more was written into it
+# (`io/zenoh-transport/src/common/pipeline.rs` @ `fn try_pull_deep(&mut self) -> Pull {`). The
+# zenoh-c ABI carries no group-tx-coalesce capability, so its sessions have only off.
+zenoh = "on"
+
+[[policy]]
 id = "govern-multicast"
 kind = "bool"
 kconfig = "WZ_POLICY_GOVERN_MULTICAST"
@@ -10135,6 +10221,7 @@ routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
 link-tie-order = "zid-number"
 crossing-links = "tie-by-zid"
+group-tx-coalesce = "off"
 query-unanswerable-final = "none"
 zid-derivation = "random"
 handshake-stray-message = "fail"
@@ -10229,6 +10316,7 @@ routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
 link-tie-order = "zid-bytes"
 crossing-links = "tie-by-zid"
+group-tx-coalesce = "off"
 query-unanswerable-final = "empty-final"
 zid-derivation = "address-ports"
 handshake-stray-message = "fail"
@@ -10320,6 +10408,7 @@ routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
 link-tie-order = "zid-number"
 crossing-links = "tie-by-zid"
+group-tx-coalesce = "off"
 query-unanswerable-final = "none"
 zid-derivation = "random"
 handshake-stray-message = "fail"
