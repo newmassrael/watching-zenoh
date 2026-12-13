@@ -246,10 +246,12 @@ DropAfterCalls == ~early
 \* Once a close has begun no row is live.
 ClosedHoldsNothing == session # "open" => \A e \in Entities : row[e] # "live"
 
-\* Every undeclaration and close returns, every drop owed is made, every get ends.
+\* Every undeclaration and close returns, every drop owed is made, every get ends. The gets are
+\* picked out of the rows, which no configuration leaves empty: TLC refuses a property that
+\* quantifies over an empty set, and some configurations have no get.
 Ends == /\ \A t \in Threads : Waiting(t) ~> ~Waiting(t)
-        /\ \A r \in Rows : (owed[r] > 0) ~> (owed[r] = 0)
-        /\ \A g \in Gets : (row[g] = "live") ~> (row[g] # "live")
+        /\ \A r \in Rows : /\ (owed[r] > 0) ~> (owed[r] = 0)
+                          /\ (r \in Gets /\ row[r] = "live") ~> (row[r] # "live")
 
 Service == INSTANCE EntityLifecycleService WITH
     life <- [e \in Entities |->
