@@ -10222,6 +10222,32 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5820": {
+      "decision_summary": "Bring the static gates of layer C0 back to green.",
+      "changes_bullets": [
+        "test(legs): Drop the exemption of the listening node a leg now builds.",
+        "test(legs): Carry the two values the registry's tests ask their sessions.",
+        "test(legs): Build the arms no form compiled of four crates.",
+        "fix(form-coverage): Ask a patched crate's copy for a build, not its arms.",
+        "feat(land): Ask a landing for its tools' budgets and their holds.",
+        "feat(arms): Audit each declared arm a landing runs, not the lane alone.",
+        "fix(accept-deadline): Pass a non-blocking listener asked once.",
+        "fix(barrier-needle): Let a declaration name a line of the zenoh family.",
+        "fix(ship-image): Hold the tool first, and load it as a module to size.",
+        "fix(path-independence): Hold the tool and judge without readelf.",
+        "docs(capi-coop): Anchor the start window to the wait upstream makes.",
+        "docs(merge-tests): Say where a file's tests are with no placeholder."
+      ],
+      "verification_bullets": [
+        "python_selftest_layer, artifact_root_lint, crate_layer, accept_deadline_lint, upstream_citation_anchor, barrier_needle, gate_reason_claims, leg_filter, lock_form, lane_digest rc 0; nostd, pdef, api, ship and RAM all 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "completeness of the store is the one C0 red left; the retired scripts refuse their judging mode on c0-retired-1218."
+      ]
     }
   },
   "inventory_entries": {
