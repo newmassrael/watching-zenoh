@@ -1,4 +1,0 @@
-step = "heap-T2"
-change = "I356da5173e8d6160fd6bc541ee9adeeddec7b9a9"
-commit = "a2dc6cb74d"
-unmeasured = "its figure is RAM and of no case here: read with its lane in run 20261211T103038, docs/size/steps/mcu-heap-over-pico.md 1.3"

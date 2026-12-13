@@ -248,6 +248,13 @@ fn main() {
     if matches!(policy, TablePolicy::Region) && set("CARGO_FEATURE_MEMORY_ROWS") {
         println!("cargo:rustc-cfg=wz_rows_held");
     }
+    // Whether a session commits the rows past its tables' guaranteed counts as they are first used
+    // (`commit-rows`): where its open places its tables, as a table that takes its memory on use
+    // reserves none.
+    println!("cargo:rustc-check-cfg=cfg(wz_rows_late)");
+    if matches!(policy, TablePolicy::Region) && set("CARGO_FEATURE_COMMIT_ROWS") {
+        println!("cargo:rustc-cfg=wz_rows_late");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_links_lent)");
     println!("cargo:rustc-check-cfg=cfg(wz_link_pipeline)");
     match link_supply(&policy) {
@@ -331,10 +338,17 @@ fn main() {
         }
     }
     // The Pushes of one publisher on one link are handed as a run, known by their bytes
-    // (`src/engine/push/repeats.rs`), where a read task beside the program's calls reads a host's faces.
-    // A read team hands a Push with nothing of the session held instead, and a build whose faces
-    // join a second link keeps none, its peer naming keys over a link another read reads.
-    if pushes && threads && face_places && !face_joins && !set("CARGO_FEATURE_READ_TEAM") {
+    // (`src/engine/push/repeats.rs`), in a build that names `push-runs`, where a read task beside
+    // the program's calls steps a host's faces with the session's lock let go of. How a send holds
+    // its face (`face_places`, `send_lock`) is nothing to a run. A read team hands a Push with
+    // nothing of the session held instead, and a build whose faces join a second link keeps none,
+    // its peer naming keys over a link another read reads.
+    if pushes
+        && set("CARGO_FEATURE_PUSH_RUNS")
+        && (face_places || send_lock)
+        && !face_joins
+        && !set("CARGO_FEATURE_READ_TEAM")
+    {
         println!("cargo:rustc-cfg=wz_push_runs");
     }
     // A bare put sent as the take of its plan prepared it, with nothing of the session taken but

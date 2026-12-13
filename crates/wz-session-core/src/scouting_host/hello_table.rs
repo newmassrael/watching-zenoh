@@ -383,10 +383,10 @@ impl HelloRecord for HelloTable<'_> {
 }
 
 /// How many locators the Hello `bytes` advertises, or `None` when it is no Hello a window takes:
-/// one that does not read, whose chain `chains` refuses as `rules` judge it, or that names a zid
-/// no node has.
+/// one that does not read, whose chain `chains` refuses as `rules` judge it, or that names no role
+/// or a zid no node has.
 fn advertised_locators(bytes: &[u8], chains: ScoutingExtRule, rules: ChainRules) -> Option<usize> {
-    let hello = read_hello(bytes, chains, rules)?.body;
+    let hello = read_hello(bytes, chains, rules)?.1.body;
     SessionZid::new(hello.zid.into_inner().as_slice()).ok()?;
     Some(
         hello
@@ -535,8 +535,8 @@ pub struct TableHello<'a> {
 pub struct HelloSummary<'a> {
     /// Protocol version byte, verbatim from the wire.
     pub version: u8,
-    /// The peer's role, `None` for bits no role maps to.
-    pub whatami: Option<WhatAmI>,
+    /// The peer's role.
+    pub whatami: WhatAmI,
     /// The peer's zid, as the Hello carries it where the table keeps it: one that names a node,
     /// as a table takes no other ([`HelloRecord::stage`]).
     pub zid: &'a [u8],
@@ -572,7 +572,8 @@ impl<'a> TableHello<'a> {
         most: usize,
         lend: &mut dyn FnMut(usize, &'a str),
     ) -> Option<HelloSummary<'a>> {
-        let hello = read_hello(self.bytes, self.chains, self.rules)?.body;
+        let (whatami, hello) = read_hello(self.bytes, self.chains, self.rules)?;
+        let hello = hello.body;
         // Lent, not checked again: `stage` took the Hello only when its zid names a node.
         let zid: &'a [u8] = hello.zid.into_inner().as_slice();
         let locator_len = RuntimeLimits::BUILD.max_locator_len_held();
@@ -591,7 +592,7 @@ impl<'a> TableHello<'a> {
         }
         Some(HelloSummary {
             version: hello.version,
-            whatami: WhatAmI::from_wire(hello.cbyte),
+            whatami,
             zid,
             kept,
             skipped,

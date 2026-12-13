@@ -1377,6 +1377,21 @@ said a word of the library's own sources, which no file of a release may hold, a
 library whose capability says it names no thread.
 '''
 
+[[revision]]
+revision = 86
+major = 1
+records = ["commit-rows", "push-runs"]
+summary = '''
+A library with the commit-rows capability commits the rows of a session's
+tables and the slots of the pools of the objects a program holds past a
+guaranteed count as they are first used; the reports of both state the bytes
+committed apart from the bytes reserved (committed_bytes).
+
+The Pushes of one publisher on one link handed as a run (push-runs, off by default): a message that
+begins with the bytes of one of the last its link handed is handed to the same subscriber with no key
+read and none matched, the same samples in the same order as a build without it hands.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -2830,3 +2845,13 @@ since = 84
 id = 152
 name = "group-tx-coalesce"
 since = 84
+
+[[capability]]
+id = 153
+name = "commit-rows"
+since = 86
+
+[[capability]]
+id = 154
+name = "push-runs"
+since = 86
