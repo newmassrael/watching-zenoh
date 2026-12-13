@@ -6099,6 +6099,77 @@ mod in_place {
         );
     }
 
+    /// A run of waits in a group's receive takes the session's lock once a datagram it reads, and
+    /// once for the step's end: the walk of a datagram takes it, the datagram's Push lets it go
+    /// for its callback, and the next wait holds nothing. CONTROL: every frame's sample, each by a
+    /// unit of the run's walks. Turned red by a step that takes the lock again after a record or a
+    /// wait for nothing that reads under it (`DirectSink::record`, `AwaitedWalk::await_input`),
+    /// two takes a datagram.
+    #[test]
+    fn a_run_of_waits_takes_the_sessions_lock_once_a_datagram() {
+        use std::sync::atomic::Ordering::SeqCst;
+        const FRAMES: u64 = 4;
+        let network = Arc::new(Network::default());
+        let session = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+        let heard = subscribe(&session, "demo/waited/**");
+        let mut first = beacon(7);
+        first.extend_from_slice(&frame_of_puts(0, &["demo/waited/0"]));
+        hand_in(&network, 1, 7, &first);
+        for _ in 0..200 {
+            if !heard.lock().unwrap().is_empty() {
+                break;
+            }
+            SessionDrive::read(&*session, false).expect("the session reads");
+        }
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1,
+            "CONTROL: the member's first put"
+        );
+        let takes = &session.takes;
+        let (units, retakes) = (
+            takes.group_walk_units.load(SeqCst),
+            takes.group_retakes.load(SeqCst),
+        );
+        let frames: Arc<std::sync::Mutex<Vec<Vec<u8>>>> = Arc::new(std::sync::Mutex::new(
+            (1..=FRAMES)
+                .rev()
+                .map(|sn| frame_of_puts(sn, &[&format!("demo/waited/{sn}")]))
+                .collect(),
+        ));
+        // A run ends early where a timer of the session's fell due meanwhile, and another goes on.
+        let mut runs = 0;
+        while !frames.lock().unwrap().is_empty() {
+            let (network, frames) = (network.clone(), frames.clone());
+            session
+                .reading_a_group_run(move || {
+                    let Some(frame) = frames.lock().unwrap().pop() else {
+                        return false;
+                    };
+                    hand_in(&network, 1, 7, &frame);
+                    true
+                })
+                .expect("the member's group holds its session and no read holds its slot");
+            runs += 1;
+        }
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1 + FRAMES as usize,
+            "CONTROL: every frame's sample"
+        );
+        assert_eq!(
+            takes.group_walk_units.load(SeqCst) - units,
+            FRAMES as usize,
+            "CONTROL: each datagram a unit of the runs' walks"
+        );
+        assert_eq!(
+            takes.group_retakes.load(SeqCst) - retakes,
+            FRAMES as usize + runs,
+            "one take a datagram and one for each step's end"
+        );
+        SessionDrive::close(&*session);
+    }
+
     /// A member's declaration is handed under the hold the group's step is made under, which the
     /// Declare's arm takes over and lets go of before it calls out (`DirectSink::take_session`):
     /// the record takes the session's lock no time of its own. CONTROL: the declaration reached

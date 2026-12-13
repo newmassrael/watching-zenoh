@@ -107,7 +107,7 @@ run() {
         WZ_ZEPHYR_PASSIVE_QEMU_ELF="$elf" \
         WZ_ZEPHYR_PASSIVE_COMMANDER_CERT="$dir/commander.pem" \
         WZ_ZEPHYR_PASSIVE_COMMANDER_KEY="$dir/commander.key" \
-        cargo test -p wz-integration-tests --test it "$MATRIX_TESTS" -- \
+        cargo test -p wz-integration-tests --test wz_integration_tests_it "$MATRIX_TESTS" -- \
         --ignored --test-threads=1 >"$dir/run.log" 2>&1; then
         echo "zephyr-passive-witness: the passive hold held and the sealed commands were verified on the image under QEMU ($dir/run.log)"
         return 0
