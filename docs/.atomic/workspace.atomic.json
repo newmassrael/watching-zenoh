@@ -7653,6 +7653,68 @@
       "carry_forward_bullets": [
         "the instruction count after it is still to be read"
       ]
+    },
+    "Round 5672": {
+      "decision_summary": "Key a kept build of the cost gate by the tools that made it, so a changed compiler is never answered from another one's build.",
+      "changes_bullets": [
+        "fix(size): Key kept builds by the tools that made them."
+      ],
+      "verification_bullets": [
+        "selftests of the two modules, static gates; no crate changed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5673": {
+      "decision_summary": "Promise a put its room on each link from the parts of the Push it writes, so a put to a set of nodes and an all-or-none put take nothing from the heap.",
+      "changes_bullets": [
+        "docs(capi-coop): Name the promises' judges where they now lie.",
+        "test(deploy): Hold a put to a set of nodes to no heap.",
+        "test(capi-coop): Read the program's table where its rows are lent.",
+        "test(capi-pico): Count the heap of a put to a set of nodes.",
+        "test(capi-coop): Run the heap counts in the shipped publish form.",
+        "fix(capi-coop): Send an all-or-none put without taking the heap.",
+        "fix(session-core): Promise a link room for a Push from its parts."
+      ],
+      "verification_bullets": [
+        "161 named tests in three crates, clippy of two; size-verdict -16/-16/-16, RAM 0; on the merge, every target of wz-capi-coop with listen and of wz-capi-pico checked"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a put larger than a batch is never sent by a promise today; the next item repairs it"
+      ]
+    },
+    "Round 5674": {
+      "decision_summary": "Name each package's test targets after the package, count a test no record runs as no verdict, and run each ignored measurement in a lane of its own.",
+      "changes_bullets": [
+        "test(platform): Take the process source out of the sync tests' row.",
+        "fix(wz-verify): Declare the features leg_forms invents in its fixture.",
+        "docs(tests): Run a crate's merged tests by the target's new name.",
+        "fix(verify): follow a bx action a lane asks for or the landing derives.",
+        "feat(ci): run each ignored measurement in a lane of its own.",
+        "test(capture): keep a differing capture's bytes for one bless command.",
+        "build(tests): name each package's test targets after the package.",
+        "fix(lane-graph): read a declared test root as one target, by its name.",
+        "test(platform): run the retake child through the one child helper.",
+        "fix(verify): read a run of a test binary by itself as a run of it.",
+        "feat(verify): count an ignored test no record runs as no verdict.",
+        "feat(postsubmit): pend the tests the tier ran at each tip it judges."
+      ],
+      "verification_bullets": [
+        "on the merge, every target of wz-replay checked and the script exercise census; each other crate's targets were checked on the merge before"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
