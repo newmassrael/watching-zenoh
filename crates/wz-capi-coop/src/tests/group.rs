@@ -1016,7 +1016,7 @@ fn a_plain_put_on_a_group_session_is_one_write() {
 /// is never sent as kept. Turned red by a kept put sent under a take
 /// (`Session::put_prepared_group`), by one kept past a hold that moved its way
 /// (`PreparedPuts::forget_all`), or by one never kept (`Session::put_on_faces`).
-#[cfg(wz_face_places)]
+#[cfg(wz_prepared_puts)]
 #[test]
 fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
     use wz_capi_port::FilteredPut;
@@ -1116,12 +1116,12 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
 /// A put kept for the groups is forgotten by each write it stands on as the hold that wrote lets
 /// go, and the next bare put takes the session: a declaration of the session's own, and a
 /// member's declaration or retraction that moves a filter's verdict, its own filter's or
-/// another's, as every verdict published forgets every kept put. A member that joins leaves it
-/// kept: its key, its way and the groups it goes to are the session's alone. Each member is
-/// stepped by its read task. Turned red by a write that moves none of the inputs the let-go
-/// compares (`VerdictInputs`), by a let-go that leaves the put kept after one
-/// (`Declarations::publish_verdicts_at`), or by a member's join that forgets it.
-#[cfg(all(wz_face_places, feature = "std"))]
+/// another's, as every verdict published forgets every kept put. A member that joins or leaves
+/// leaves it kept: its key, its way and the groups it goes to are the session's alone. Each
+/// member is stepped by its read task. Turned red by a write that moves none of the inputs the
+/// let-go compares (`VerdictInputs`), by a let-go that leaves the put kept after one
+/// (`Declarations::publish_verdicts_at`), or by a member's join or leave that forgets it.
+#[cfg(all(wz_prepared_puts, feature = "std"))]
 #[test]
 fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
     use wz_capi_port::FilteredPut;
@@ -1248,7 +1248,21 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
         "a third member joined: the put after it is sent as kept"
     );
 
+    // A member that leaves writes the groups' member table alone too.
+    kept_now("the third member left");
     SessionDrive::close(&*third);
+    eventually("the first to drop the third", || {
+        first.group_member_zids().len() == 1
+    });
+    assert!(
+        first.prepared_stands(filter),
+        "the third member left: the put stays kept"
+    );
+    assert!(
+        sent_as_kept("the third member left"),
+        "the third member left: the put after it is sent as kept"
+    );
+
     SessionDrive::close(&*second);
     SessionDrive::close(&*first);
 }
