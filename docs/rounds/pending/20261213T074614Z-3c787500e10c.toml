@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Let the operation bench turn a capability on, and build its wz arm again where its level or its switches move.
+'''
+changes = '''
+- fix(bench): Build the wz arm again where its level or switches move.
+- feat(bench): Build the shipped wz arm with capabilities turned on.
+'''
+verification = '''
+- pico-compare selftest and perf_matrix selftest pass; eight static gates
+'''
+carry = '''
+- none
+'''
