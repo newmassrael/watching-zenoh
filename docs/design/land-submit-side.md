@@ -66,8 +66,12 @@ cargo configuration, the flags cargo reads and the C library it links, so it is 
 - the key is the content of the inputs as the checkout holds them, staged into a scratch index, so
   a checkout with changes of its own has a key too and is built once for that content, not once per
   call; the machine's C library is a part of the key;
-- one key is made once at a time: a lock of the key, and a second caller waits for the first;
-- the store keeps the entries used in the last seven days and at least the eight used last.
+- one key is made once at a time: a lock of the key, and a second caller waits for the first. An
+  entry is written under a name of its writer's own and renamed in, so no caller reads half of one;
+- the slots of a build machine share the store (`[view] shared` in bx.toml), so a run in a fresh
+  slot finds the binary another slot built;
+- keeping an entry prunes the store: the 32 entries used last stay, of those only what was used in
+  the last seven days, and past the 32 what was used within the hour.
 
 Making a missing entry is a placement, so it is bx's (owner rule: heavy builds go to bx):
 `[actions.wz-verify]` in bx.toml is a product action (bx RFC 0105), keyed by the same inputs, whose
