@@ -6773,6 +6773,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.open_groups()?;
             #[cfg(feature = "router")]
             self.route_groups();
+            #[cfg(all(feature = "router", feature = "access-acl-multicast"))]
+            self.tell_group_links();
             self.first_group_steps()?;
         }
         let face = self.direct.dial();

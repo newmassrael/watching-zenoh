@@ -801,14 +801,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         for (at, row) in self.direct.group_rows() {
-            // A router left without the group's link holds every rule narrowed by protocol or NIC
-            // as one that may judge the group, as it holds a face's link it cannot tell.
-            #[cfg(feature = "access-acl-multicast")]
+            role.router
+                .attach_mcast_group(CoopFace::of(row), self.group_reads_shm(at));
+        }
+        #[cfg(feature = "access-acl-multicast")]
+        self.tell_group_links();
+    }
+
+    /// Tell the engine's router the link of each group the session governs as the join read it
+    /// (`FaceRouter::set_mcast_group_link`): a router left without it holds every rule narrowed
+    /// by protocol or NIC as one that may judge the group, as it holds a face's link it cannot
+    /// tell. Called where the router takes the groups and where the groups are joined, since a
+    /// node's router is made before its groups are, and the later call tells it.
+    #[cfg(feature = "access-acl-multicast")]
+    pub(super) fn tell_group_links(&self) {
+        let Some(role) = self.router.get() else {
+            return;
+        };
+        for (_, row) in self.direct.group_rows() {
             if let Some(subject) = row.group_link_subject() {
                 role.router.set_mcast_group_link(subject);
             }
-            role.router
-                .attach_mcast_group(CoopFace::of(row), self.group_reads_shm(at));
         }
     }
 
