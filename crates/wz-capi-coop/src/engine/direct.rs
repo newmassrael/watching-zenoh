@@ -11287,22 +11287,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // ended its session: the face no longer stands from here on. Read off the read's own
             // handle on the link's actions, so the look lends nothing of the face's send place.
             // A face whose link ended while links of other rows joined it goes on over them.
+            #[cfg(wz_face_joins)]
+            let carried = face.carry_over(slot);
+            let cause = end_cause_of(slot);
             #[cfg(all(wz_face_joins, feature = "connectivity"))]
-            if face.carry_over(slot) {
-                core.own_link_left(face.at(), end_cause_of(slot));
+            if carried {
+                core.own_link_left(face.at(), cause);
             }
             #[cfg(all(wz_face_joins, not(feature = "connectivity")))]
-            face.carry_over(slot);
+            let _ = carried;
             #[cfg(wz_face_joins)]
             let established = established_of(slot) || face.carried.load(Ordering::Acquire);
             #[cfg(not(wz_face_joins))]
             let established = established_of(slot);
-            core.end_closed_facts(
-                face.at(),
-                established,
-                end_cause_of(slot),
-                closed_whole_of(slot),
-            );
+            core.end_closed_facts(face.at(), established, cause, closed_whole_of(slot));
         }
         if let LookOf::Read(Some(wait)) = of {
             self.tell_found(core, wait);
