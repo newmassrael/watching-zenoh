@@ -11585,12 +11585,29 @@ impl<
         T: std::ops::DerefMut,
     {
         let form = self.declare_form();
+        #[cfg(feature = "router-multicast-faces")]
+        let group_subs = &self.fwd.group_subs;
         let tables: &mut Tables<F, L> = &mut self.tables;
         let hats = &tables.hats;
-        let forgets = Arc::make_mut(&mut tables.future_subs)
-            .forgets_for_withdrawn(withdrawn_ke, |rk, aggregate| {
+        let forgets = Arc::make_mut(&mut tables.future_subs).forgets_for_withdrawn(
+            withdrawn_ke,
+            |rk, aggregate| {
+                // The router's multicast group holds its subscribers apart from every hat.
+                #[cfg(feature = "router-multicast-faces")]
+                if L::read(group_subs, |group_subs| {
+                    group_subs.iter().any(|declared| {
+                        if aggregate {
+                            keyexpr_intersects(declared, rk)
+                        } else {
+                            declared == rk
+                        }
+                    })
+                }) {
+                    return true;
+                }
                 any_sub_matches_in(hats, rk, aggregate)
-            });
+            },
+        );
         for (face, reply_ke, id) in forgets {
             self.send_one_to_face_about(
                 face,
@@ -17018,12 +17035,18 @@ impl<
         let new: HashSet<String> = subs.iter().cloned().collect();
         // Diff against the current set, snapshot every keyexpr it changes,
         // then COMMIT the new set (move — no clone).
-        let changed: Vec<Snapshot<SubPlane>> = {
+        let (added, removed): (Vec<String>, Vec<String>) = {
             let old = L::read_guard(&self.group_subs);
-            new.symmetric_difference(&old)
-                .map(|keyexpr| self.snapshot(keyexpr))
-                .collect()
+            (
+                new.difference(&old).cloned().collect(),
+                old.difference(&new).cloned().collect(),
+            )
         };
+        let changed: Vec<Snapshot<SubPlane>> = added
+            .iter()
+            .chain(&removed)
+            .map(|keyexpr| self.snapshot(keyexpr))
+            .collect();
         L::write(&self.group_subs, |group_subs| *group_subs = new);
         // S3 reachability witness: high-water of DISTINCT group subs advertised, so a
         // cross-impl test can gate a mesh-side publisher on this router provably
@@ -17032,6 +17055,14 @@ impl<
         self.group_subs_advertised_peak.raise_to(live);
         for snapshot in changed {
             self.repropagate(snapshot);
+        }
+        // The faces that asked to be told of subscribers like these are told, as of a
+        // subscriber a client declared, and told of each one gone unless another holds its key.
+        for keyexpr in &added {
+            self.push_future_subscription(keyexpr, MCAST_INGRESS_FACE);
+        }
+        for keyexpr in &removed {
+            self.undeclare_push_subs(keyexpr);
         }
     }
 }
