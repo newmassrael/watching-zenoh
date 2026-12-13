@@ -3279,6 +3279,13 @@ pub(crate) struct Takes {
     /// (`Session::hand_out_mid_issue`).
     #[cfg(feature = "query")]
     pub(crate) hands_out_mid_issue: core::sync::atomic::AtomicBool,
+    /// The walks of the faces a get's decision made for the next face to ask
+    /// (`FaceWires::next_face_on`).
+    #[cfg(feature = "query")]
+    pub(crate) get_face_walks: core::sync::atomic::AtomicUsize,
+    /// The sends that entered the wait for their links' room (`Session::until_room`).
+    #[cfg(all(wz_send_waits, not(wz_one_link)))]
+    pub(crate) room_waits: core::sync::atomic::AtomicUsize,
     /// The takes of the session a walk of the ended gets made to hand them out
     /// (`Session::retire_gets_by`).
     #[cfg(feature = "query")]
@@ -19430,6 +19437,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(wz_send_lock))]
             let mut entry = None;
             while let Some(face) = core.next_face_on(remote, asked, reach) {
+                #[cfg(test)]
+                self.takes.get_face_walks.fetch_add(1, Ordering::Relaxed);
                 asked = Some(face.id());
                 // A face whose link went since the walk found it is not asked.
                 if core.up_wire(face).is_none() {
