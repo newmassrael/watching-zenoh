@@ -47,7 +47,7 @@ use wz_session_core::group_hold::Hold;
 #[cfg(feature = "reassembly-router")]
 use wz_session_core::group_step::ChosenChains;
 use wz_session_core::interest_build::InterestKinds;
-use wz_session_core::lent_control::{declare_kexpr, interest_exact, interest_final};
+use wz_session_core::lent_control::{interest_exact, interest_final};
 use wz_session_core::link_life::{LinkInput, LinkPhase};
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::multicast_dispatch::MulticastConfig;
@@ -3611,11 +3611,12 @@ impl<
     /// Answer `ask`, a member's Interest the group's read hands out, from `tables` through `tx`,
     /// the group's send part as a hold of its row's send place lends it, under the session's lock
     /// taken after that place, as every send on the row takes them: the group's JOIN ahead of it,
-    /// then the rest of the answer owed before, then this one. Each answer is written whole, its
-    /// `DeclareFinal` last, or stops at the reply the socket refused with no Final sent, as a
-    /// member told the Final of an answer that misses a row believes it holds the whole set. What
-    /// is left is then owed in the row's cells (`RowCells::owed`), and gone on with from the refused reply by the row's next walk (`Self::answer_owed`), as a
-    /// link's is, which waits for the place too: a read waits behind a sender held on a full
+    /// then the rest of the answer owed before, then this one, which is owed whole in the row's cells
+    /// (`RowCells::owed`) and written from there (`Self::answer_owed`). Each answer is written
+    /// whole, its `DeclareFinal` last, or stops at the reply the socket refused with no Final sent,
+    /// as a member told the Final of an answer that misses a row believes it holds the whole set.
+    /// What is left stays owed, and is gone on with from the refused reply by the row's next walk,
+    /// as a link's is, which waits for the place too: a read waits behind a sender held on a full
     /// socket, as a link's does. One answer is owed at most: a new ask that finds the owed one
     /// still refused is answered with nothing, no Final, and counted as a dropped reply, so its
     /// member's Interest ends unanswered rather than wrong; a group's read, which serves every
@@ -3631,15 +3632,14 @@ impl<
             tx.count_reply_drop();
             return;
         }
-        let mut progress = AnswerProgress::start(tables);
-        if self.write_answer(tx, tables, ask, &mut progress) {
+        // SAFETY: as `Self::owed`'s; the reach `Self::answer_owed` made of it has ended, and this
+        // one ends before the next.
+        let owed = unsafe { self.owed() };
+        if !OwedAnswer::keep_member(owed, ask, AnswerProgress::start(tables)) {
+            tx.count_reply_drop();
             return;
         }
-        // SAFETY: as `Self::owed`'s; the reach `Self::answer_owed` made of it has ended.
-        let owed = unsafe { self.owed() };
-        if !OwedAnswer::keep_member(owed, ask, progress) {
-            tx.count_reply_drop();
-        }
+        let _ = self.answer_owed(tx, tables);
     }
 
     /// Whether the group owes a member the rest of an answer (`RowCells::owed`), which makes the
@@ -3671,38 +3671,24 @@ impl<
         tx: &GroupTx<K, C, G>,
         tables: &super::CoopTables<Abi>,
     ) -> bool {
-        // SAFETY: as `Self::owed`'s; `Self::write_answer` reaches nothing of the notes.
+        // SAFETY: as `Self::owed`'s; the answer's writer reaches nothing of the notes.
         let owed = unsafe { self.owed() };
         // Gone on with where it is kept: the key's buffer is its largest part.
         let Some(kept) = owed.as_mut() else {
             return true;
         };
         let (ask, progress) = kept.member_answer();
-        if !self.write_answer(tx, tables, &ask, progress) {
-            return false;
-        }
-        *owed = None;
-        true
-    }
-
-    /// Write the answer to `ask` from `tables` through `tx` from where `progress` says, which it
-    /// moves to where the answer stopped (`replay::answer_member`): whether it is written whole.
-    /// Out of line: a new ask and an owed one are written by this one body.
-    #[inline(never)]
-    fn write_answer(
-        &self,
-        tx: &GroupTx<K, C, G>,
-        tables: &super::CoopTables<Abi>,
-        ask: &MemberAsk<'_>,
-        progress: &mut AnswerProgress,
-    ) -> bool {
-        super::replay::answer_member(
+        let whole = super::replay::answer_member(
             tables,
-            ask,
+            &ask,
             progress,
             self.reads.answering,
             &StageReplies(tx),
-        )
+        );
+        if whole {
+            *owed = None;
+        }
+        whole
     }
 }
 
@@ -4450,11 +4436,10 @@ fn tell_group(told: GroupDeclarations, push: &dyn GroupPush, change: &Delta<'_>)
             let Some(declared) = core::num::NonZero::new(id) else {
                 return;
             };
-            // A keyexpr the wire cannot carry is not sent.
-            if !told.declares_keyexprs() || declare_kexpr(declare_form, declared, keyexpr).is_err()
-            {
+            if !told.declares_keyexprs() {
                 return;
             }
+            // One the wire cannot carry is not sent.
             multicast_tx_declaration(
                 declare_form,
                 GroupDeclare::Keyexpr {
