@@ -8847,6 +8847,56 @@
       "carry_forward_bullets": [
         "size not measured: the code of a build with push is unchanged"
       ]
+    },
+    "Round 5740": {
+      "decision_summary": "Hold a growing table to the row count its build fixes, and a lent Hello locator to its bound.",
+      "changes_bullets": [
+        "test(session-core): Hold a table to the count a build fixes.",
+        "fix(session-core): Hold a lent Hello locator to a bound the build fixes.",
+        "fix(session-core): Hold a growable table to a bound the build fixes."
+      ],
+      "verification_bullets": [
+        "named tests 69 in the kit form; clippy in two forms; the tree equals the merged tip that measured 0/0/0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "size was not read again after main moved 26 files of the crate"
+      ]
+    },
+    "Round 5741": {
+      "decision_summary": "Set the read walk's four bodies and the enter and leave code against zenoh-pico's same work, with targets.",
+      "changes_bullets": [
+        "docs(size): File the group's turn, the querier's door and LR-1 to LR-5.",
+        "docs(design): Read the four large bodies and set entry's target."
+      ],
+      "verification_bullets": [
+        "size_register_gate --check and 16 static gates rc 0; documents and register only"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the savings named are estimates read from the line records"
+      ]
+    },
+    "Round 5742": {
+      "decision_summary": "Bind a group's key aliases up to the rows the session holds, and hold them only where members' keys are read.",
+      "changes_bullets": [
+        "fix(session-core): Keep the reserving bind in every build.",
+        "fix(capi-coop): Reserve members' keyexprs only where they are kept.",
+        "fix(session-core): Bind a group's keyexprs past one peer's in a pool."
+      ],
+      "verification_bullets": [
+        "id_map 41, coop group and arena 246, pico 1; clippy in seven forms; size 0/0/0 and the ship library -8"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "not run on Windows"
+      ]
     }
   },
   "inventory_entries": {
