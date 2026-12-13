@@ -5956,6 +5956,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5576": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "refactor(session-core): Read a lent reply's shared parts once."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -8/-224/-144; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
