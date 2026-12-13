@@ -371,7 +371,7 @@ one place more, and for each group asked its own count of member Finals, kept by
 The tables answer by place alone (`owe_leg`, `answer_leg`, `unsent_leg`, `lose_face_legs`,
 `forget_face_legs`); a snapshot is asked under `snapshot_interest_of(handle)` (the snapshots' bit, the
 generation's low bits, the slot, bit split const-asserted from `PENDING_GET_ROWS`) and read back by
-`snapshot_get`, a stale answer dropped and counted (`count_stale_answer`). The Interest counter
+`snapshot_get`, a stale answer dropped. The Interest counter
 hands out no id from `SNAPSHOT_INTERESTS` up. The coop engine still sets `GetLegs = OwedLegs<0, 0>`
 and keeps the relation chained by face (`get_legs::Legs`); the switch below moves it onto the column
 and deletes the relation in the same commit, on the region form R1 lays out.

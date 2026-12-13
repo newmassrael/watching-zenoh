@@ -162,6 +162,13 @@ typedef uint8_t zext_link_address_family_t;
  * returned, the transport holds the handle no more and the call answers
  * ZEXT_ERR_LINK_UNKNOWN. A program whose receive runs on a thread of its own
  * can meet either while its close runs, and reads both as the end of the link.
+ * The session calls no close for a link whose end the program told it first (a
+ * CLOSED event, zext_transport_failed, or an open or a send answered CLOSED,
+ * FAILED or anything else that ends the link): freeing that link's socket, and
+ * whatever else the program holds for it, is the program's part. Every other
+ * link is closed exactly once, and so is one whose end the program tells while
+ * the session is already letting it go, so a program whose stack can end a link
+ * on its own frees the link at whichever comes first.
  *
  * BUFFERS. The bytes of send are valid only during the call: the program
  * copies what it keeps. The bytes of zext_transport_received are copied

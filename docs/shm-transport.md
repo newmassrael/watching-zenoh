@@ -146,8 +146,11 @@ it: the owner's reference is moved into a frame rather than copied beside it.
 
 - Under the take that decides the put, the engine counts the references the put's legs may take:
   each face its legs go to, each group its group legs go to, and one for the session's own
-  subscribers when one of them matches the key then (`Session::plan_shm_uses`). A face is read by
-  the rule the legs walk the faces by (`leg_goes_to`): a set of the faces reached that names a
+  subscribers when one of them matches the key then (`Session::plan_shm_uses`). Every form of
+  the session's locks plans so, whichever lock its legs are sent under. A face is read by
+  the rule the legs walk the faces by: where the legs are sent under the session's lock, the faces
+  found up that the put's reach takes (`up_wires_on`); where the take lets the session go first,
+  the set it read (`leg_goes_to`), and a set of the faces reached that names a
   place it has no word for stands for every face, and then the legs, and so the count, go to each
   face whose link is up, and to no face whose link is not. A face is counted only when
   its leg sends the descriptor: the face's tables are stamped with what its link negotiated and

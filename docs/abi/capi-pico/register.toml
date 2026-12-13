@@ -1426,6 +1426,22 @@ order as before, and no subscriber's key is matched against it. The capability h
 is no difference in what a session sends or answers for one to choose.
 '''
 
+[[revision]]
+revision = 89
+major = 1
+records = ["prepared-group-puts-in-release", "window-joins-in-release"]
+summary = '''
+The extension profiles and both libraries of the release keep a bare put sent to every group of the
+session for the bare puts after it (prepared-group-puts), which go to the same groups with the same
+message for less time each. The capability has no policy: there is no difference in what a session
+sends or answers for one to choose.
+
+The extension profiles and both libraries of the release carry window-joins: a put of the program's
+batch window is appended to the frame its peer's link holds open, with nothing asked of the link.
+What reaches the peer is the same with it and without, for less time each. The capability has no
+policy: there is no difference in what a session sends or answers for one to choose.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
