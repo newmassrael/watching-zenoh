@@ -9058,6 +9058,22 @@
       "carry_forward_bullets": [
         "pico-compare and perf_matrix selftests are run beside the landing"
       ]
+    },
+    "Round 5752": {
+      "decision_summary": "Refuse a script that calls a shell function nothing it sources defines.",
+      "changes_bullets": [
+        "feat(ci): Refuse a shell call of a function nothing defines.",
+        "fix(ci): Read the shell's process id as no expansion."
+      ],
+      "verification_bullets": [
+        "gate tests 6, change tests 10; deleting three definitions turns it red; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "no lane was run"
+      ]
     }
   },
   "inventory_entries": {
