@@ -355,8 +355,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut pass: impl FnMut(bool, Option<&Again>, &mut DroppedOn) -> O,
         to_reader: impl FnOnce(O) -> O,
     ) -> O {
-        #[cfg(test)]
-        self.takes.room_waits.fetch_add(1, Ordering::Relaxed);
         let mut pass = SendPass::new(&mut pass);
         let (mut out, no_room) = match first {
             Some(made) => made,
@@ -368,6 +366,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if no_room.is_empty() {
             return out;
         }
+        #[cfg(test)]
+        self.takes.room_waits.fetch_add(1, Ordering::Relaxed);
         let ended = self.passes_until_room(
             mark,
             wait,

@@ -37,7 +37,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// [`Session::live_to_publish`], for a put decided before anything else reads it: the take is
-    /// made one where it is taken, so the answer is the one that function builds.
+    /// made one where it is taken, so the answer is the one that function builds. Where the faces
+    /// share a send lock the put holds that first, and takes the session after it ([`Self::live`]).
+    #[cfg(not(wz_send_lock))]
     #[inline(always)]
     pub(in crate::engine) fn to_publish(
         session: &'a Session<L, C, Abi>,

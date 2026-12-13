@@ -467,8 +467,9 @@ fn main() {
         println!("cargo:rustc-cfg=wz_blocking_waits");
     }
     // A try of the session's lock that waits for nothing (`Session::try_lock`): a put's take
-    // where another thread may hold the session, and the one-lock form's look at a QUIC stack.
-    if pushes || (one_lock && takes_faces && set("CARGO_FEATURE_QUIC")) {
+    // where another thread may hold the session and no send lock is tried before it, and the
+    // one-lock form's look at a QUIC stack.
+    if (pushes && !send_lock) || (one_lock && takes_faces && set("CARGO_FEATURE_QUIC")) {
         println!("cargo:rustc-cfg=wz_session_tries");
     }
     // The program's own writes, a put and a get: each names a key of the program's (`sent_wire`)

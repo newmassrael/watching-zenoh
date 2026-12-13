@@ -2805,6 +2805,10 @@ pub enum PushAsk {
     /// Offered with no wait for room of any kind, the gate asked as the [`EgressAsk`] says: a
     /// link with no room leaves it the caller's ([`Probed::NoRoom`]).
     Offer(EgressAsk),
+    /// A pass of a put its sender comes back with: offered as under [`Self::Offer`], the gate asked
+    /// whether it leaves, and a chain of fragments, which no offer begins, gone on with in the same
+    /// call as the caller's own send, the gate asked nothing again.
+    Pass,
     /// Offered with no wait for a slot, a want of room the link's own stack answers waited for as
     /// the caller's own send waits; the gate asked whether it leaves.
     Try,
@@ -6591,7 +6595,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ([`Self::keeps_chain_for`]), `None` where none is kept for it: what a droppable message's
     /// wait for room is extended by, as upstream extends it for each fragment that went out
     /// ([`crate::tx_deadline::PushDeadline::drop_wait_us`]).
+    // Out of line: asked between a message's passes alone, by every walk that waits.
     #[cfg(feature = "alloc")]
+    #[cfg_attr(feature = "tx-kept-chain", inline(never))]
     pub fn kept_chain_sent(&self, sender: u64) -> Option<usize> {
         #[cfg(feature = "tx-kept-chain")]
         {
@@ -14000,10 +14006,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the gate refuses is answered [`Probed::Sent`]: it is dropped by a rule that is not
     /// congestion.
     ///
-    /// One body for every way a Push is asked of its link, so a sender that asks it in several
-    /// ways (a probe, then its own send) calls this one body and inlines none of it.
+    /// One body for every way a Push is asked of its link, and one call of the send in it: a pass
+    /// whose Push is a chain, and a try its link's own stack had no room for, go round to it as the
+    /// caller's own send.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
-    #[inline(never)]
     pub fn push_as(
         &self,
         key: crate::named_key::NamedKey<'_>,
@@ -14021,7 +14027,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(wz_egress_gate)]
         let gate = match how {
             PushAsk::Send(ask) | PushAsk::Offer(ask) => Some(ask),
-            PushAsk::Try => Some(EgressAsk::Admission),
+            PushAsk::Pass | PushAsk::Try => Some(EgressAsk::Admission),
             PushAsk::Spent => cfg!(wz_egress_qos).then_some(EgressAsk::Qos),
         };
         #[cfg(wz_egress_gate)]
@@ -14033,34 +14039,34 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             None => (parts, send),
         };
         let form = parts.form(key)?;
-        let stage = match how {
+        let mut stage = match how {
             PushAsk::Send(_) => DispatchStage::Fresh,
-            PushAsk::Offer(_) | PushAsk::Try => DispatchStage::Probe,
+            PushAsk::Offer(_) | PushAsk::Pass | PushAsk::Try => DispatchStage::Probe,
             PushAsk::Spent => DispatchStage::Spent,
         };
-        let sent = self.send_push_at(stage, key, parts.value, parts.meta.qos, form, send);
-        if how != PushAsk::Try {
-            return sent.map(|sent| sent.map(Probed::of));
+        loop {
+            let sent = self.send_push_at(stage, key, parts.value, parts.meta.qos, form, send)?;
+            let own = match sent {
+                #[cfg(feature = "transport-fragmentation")]
+                Ok(Dispatched::Chain) => how == PushAsk::Pass,
+                // No room for a reason the link's own stack answers is the caller's own send, which
+                // waits for that stack as the queue profile says; only a pool with no slot is left
+                // the caller's.
+                Ok(Dispatched::NoRoom) => {
+                    how == PushAsk::Try && stage == DispatchStage::Probe && self.tx_slot_claimable()
+                }
+                // A session whose owner asks its sends to try answers the second send's want of
+                // room as a refusal, which is this call's `Probed::NoRoom`.
+                Err(SendWireError::NoRoom) if how == PushAsk::Try => {
+                    return Some(Ok(Probed::NoRoom));
+                }
+                _ => false,
+            };
+            if !own {
+                return Some(sent.map(Probed::of));
+            }
+            stage = DispatchStage::Fresh;
         }
-        // No room for a reason the link's own stack answers is the caller's own send, which waits
-        // for that stack as the queue profile says; only a pool with no slot is left the caller's.
-        let sent = match sent {
-            Some(Ok(Dispatched::NoRoom)) if self.tx_slot_claimable() => self.send_push_at(
-                DispatchStage::Fresh,
-                key,
-                parts.value,
-                parts.meta.qos,
-                form,
-                send,
-            ),
-            other => other,
-        };
-        // A session whose owner asks its sends to try answers the second send's want of room as
-        // a refusal, which is this call's `Probed::NoRoom`.
-        sent.map(|sent| match sent {
-            Err(SendWireError::NoRoom) => Ok(Probed::NoRoom),
-            sent => sent.map(Probed::of),
-        })
     }
 
     /// The caller's own send of the Put or the Del `parts` hold, on `key`, in the one form its
