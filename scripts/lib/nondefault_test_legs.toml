@@ -152,6 +152,13 @@
 "wz-ap-demo:*:c1ddd554 ws" = ""
 "wz-ap-demo:*:c1ddd554 zenoh-config" = ""
 
+# The same module in the build whose storage host and admin space are the cooperative engine's
+# alone: which keys of a file that build has a sink for, none of the tokio engine's hosts being in
+# it.
+"wz-ap-demo:args::stock_config_tests:::dbf99876" = "wz-ap-demo|lane|args::stock_config_tests::|"
+"wz-ap-demo:args::stock_config_tests:::dbf99876 engine-coop" = ""
+"wz-ap-demo:args::stock_config_tests:::dbf99876 zenoh-config" = ""
+
 # The demo's half of the same surface. Its
 # `a_key_that_is_read_while_reaching_nothing_is_not_reported_as_applied` is a
 # ZERO-POPULATION guard over the keys this build drops, which is exactly why

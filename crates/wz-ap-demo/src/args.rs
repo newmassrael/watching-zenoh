@@ -5572,6 +5572,53 @@ mod stock_config_tests {
         assert_eq!(pairs(&kept), Vec::<String>::new(), "{:?}", kept.added);
     }
 
+    /// A file's `metadata` reaches the node of the `--coop-engine` storage host, in the form
+    /// upstream's configuration holds it and its admin space serves it: keys sorted at every depth
+    /// and numbers as `serde_json` writes them. Turned red by a sink list that counts the tokio
+    /// engine's admin hosts alone, under which the key is named as one the build has no sink for
+    /// and the node answers `null`.
+    #[cfg(feature = "engine-coop")]
+    #[test]
+    fn a_files_metadata_reaches_the_coop_storage_host() {
+        let ex = expand(
+            &[
+                "--config",
+                "z.json5",
+                "--coop-engine",
+                "--storage-host",
+                "tcp/127.0.0.1:0",
+            ],
+            r#"{ mode: "peer", metadata: { zeta: 1, floor: 1.50,
+                 nested: { b: [1e30, "tab\there"], a: null } } }"#,
+        )
+        .expect("a valid file");
+        assert_eq!(
+            ex.effect("metadata"),
+            Some(KeyEffect::Expanded),
+            "{:?}",
+            ex.effects
+        );
+        let host = crate::coop_storage_host::CoopStorageHost {
+            listen: String::from("127.0.0.1:0"),
+            storage_dir: None,
+            admin: SessionAdminSpec {
+                read: true,
+                write: false,
+                metadata: metadata_flag(&ex.argv).expect("main accepts the value"),
+            },
+            plugins: None,
+            cfg: Vec::new(),
+            tuning: TransportTuning::default(),
+            aggregation: false,
+            uncarried: Vec::new(),
+        };
+        let held = host.config().expect("a configuration").get_json("metadata");
+        assert_eq!(
+            held.expect("the configuration holds the key"),
+            r#"{"floor":1.5,"nested":{"a":null,"b":[1e+30,"tab\there"]},"zeta":1}"#
+        );
+    }
+
     /// The search dirs of a file reach the node of the `--coop-engine` storage host as zenohd's
     /// `--cfg`, and a pair the operator typed for the key with another list overrides them.
     #[test]
