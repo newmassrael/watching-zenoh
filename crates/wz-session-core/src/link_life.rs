@@ -1726,6 +1726,9 @@ impl<P: FaceLives> SessionState<P> {
     }
 
     /// Keep why `endpoint` came to no link, `why`, in the place of the face at `at`.
+    // Out of line: the look keeps a refusal at three of its moves, each once a link.
+    #[cold]
+    #[inline(never)]
     fn keep(&mut self, at: usize, endpoint: EndpointAt, why: Refusal) {
         if let Some(up) = P::up_mut(&mut self.faces, at) {
             up.keep(endpoint, why);

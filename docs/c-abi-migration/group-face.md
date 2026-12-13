@@ -341,7 +341,7 @@ G4's row, item by item:
 | `poll_groups` outside the work form, `Core::dues`' group arm | compiled in the work form alone (`wz_round`); the direct form reads a group's due off its row with every face's | done |
 | the rejoin's time the group row's due | the row's due word holds the join again's time (`face.read.due.set_pump_us(GroupFace::due_us)`) | `a_lost_group_is_joined_again_at_its_rows_due`, no longer ignored, green |
 | `turn_rows`' group branch, `group_turn` as a second turn body, `upkeep_group` entered twice by it | gone: one turn body over the row's kind, below | `every_row_a_read_walks_is_turned_by_the_one_row_turn` |
-| `read_awaited`'s own lend (`AwaitedReads`, `AwaitedGroup`) | still there | kept, below |
+| `read_awaited`'s own lend (`AwaitedReads`, `AwaitedGroup`) | gone: a run of the step's own reads (`StepReads::run`) | below |
 | the rejoin the row's life (`FaceRow::life`) | the group row's life is written idle at the join and read by no one | moved to TR6, below |
 
 What G4 does: **one turn body over the row's kind.** A read's walk (`turn_rows`) turns every
@@ -359,7 +359,7 @@ the row's kind (`RowKind` in the row's marks):
   session, where an end or a join's time gives it work. A look that finds the session closed leaves the group through its row's place and
   ends the read as a face's look ends it (`SessionClosed`);
 - the step: a face's is `pump_turn`; a group's is `step_group`, or the reads in the group's receive
-  where the read's wait was left to the group (`read_awaited`), then the replies owed drained
+  where the read's wait was left to the group (`StepReads::run`), then the replies owed drained
   (`group_step`); where the session ended, the second look closes its link under the row's place
   and lets its pump go before it reads the end;
 - the second look: a face's where its step moved it (its life due, its session established); a
@@ -379,10 +379,10 @@ its own.
 
 Kept, and why:
 
-- `read_awaited` over `AwaitedReads` is the rule of the reads in a group's receive (a datagram a step,
-  the read's turn owed ending them) written apart from the engine, so its scripted tests
-  (`group.rs`: the deadline, the owed turn, the end, the empty wait) judge the rule with no socket.
-  `AwaitedGroup` is its one adapter onto the row's pump; the group's step arm calls it.
+- The rule of the reads in a group's receive (a datagram a wait, the read's turn owed ending them)
+  is written apart from the engine, in the session core's step (`StepReads::run`), so its scripted
+  tests (`group_step.rs`: the deadline, the owed turn, the end, the empty wait) judge the rule
+  with no socket. The engine's read is its one reader (`RunReader`, `direct.rs` `GroupHand`).
 - The rejoin as the row's life: the life column is `unicast_link`'s machine (`link_life.rs`), whose
   lost link is dialled again at once and whose taken face goes with its link; a group's end is joined
   again `redial_ms` later and the row stays. Bending that chart to a group would put a group's states
