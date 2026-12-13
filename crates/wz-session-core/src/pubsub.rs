@@ -1019,10 +1019,6 @@ impl<C, P: Storage, I> SubscriberTable<C, P, I> {
 }
 
 impl<C, P: Storage, I: EntityIdSource> SubscriberTable<C, P, I> {
-    /// The bytes one subscription takes in the table's storage: its pattern's text with it where
-    /// the storage policy keeps the text in the row, and its sink as the table holds it.
-    pub const ROW_BYTES: usize = core::mem::size_of::<Subscriber<C, P>>();
-
     /// Keep a row of each subscriber Interest a peer asks, for its FUTURE half and its AGGREGATE
     /// form, or answer it by subscription and keep nothing of it, as zenoh-pico's multicast answer
     /// does, as `keeps` says: whether the session answers its peers' Interests or its

@@ -241,6 +241,74 @@ fn an_open_reserves_one_block_of_its_region_and_its_plan() {
     );
 }
 
+/// The rows a session reports of its memory are the parts of the block its open took: they add up to
+/// the bytes the memory was asked for, and what no table, key or plan row states of them, the row of
+/// the state, is the image's head (the keys lie in it) and what aligning the parts leaves. Turned
+/// red by a block reported at anything but its layout, by a table counted at another stride or
+/// another count than the open laid out, which moves the state's row by the difference, or by a plan
+/// row the report leaves out.
+#[cfg(feature = "memory-rows")]
+#[test]
+fn the_memory_rows_are_the_parts_of_the_block_the_open_took() {
+    use super::sim::{IpEngine, Sim, SESSION_HOST};
+    use super::CatchAll;
+    use crate::arena::{HeldPlaces, OpenRegion, OpenStorage, PlanFrom};
+    use wz_session_core::bounded::ARENA_ALIGN;
+    use wz_session_core::caps;
+    use wz_session_core::session_memory::{MemoryRow, MemoryTotal};
+
+    static BLOCK: Counted = Counted::new();
+    let sim = Sim::new(0x5eed_9e62);
+    let _router = sim.stand_in(CatchAll::None);
+    let region: &'static OpenRegion = Box::leak(Box::new(
+        IpEngine::open_region(region_of(&sim.config()), HeldPlaces::NONE)
+            .expect("the engine's places lay out"),
+    ));
+    let engine = IpEngine::open_made_in(
+        sim.ip_links(SESSION_HOST),
+        sim.clock(),
+        sim.entropy(),
+        || sim.config(),
+        wz_session_core::policy::SessionPolicy::defaults(),
+        crate::OpenKeyIds::none(),
+        OpenStorage {
+            memory: &BLOCK,
+            plan: PlanFrom::Regions(region),
+        },
+    )
+    .expect("the session opens in its region");
+    let mut total = MemoryTotal::NONE;
+    let mut rows: Vec<MemoryRow> = Vec::new();
+    engine.memory_rows(&mut |row| {
+        total.add(&row);
+        rows.push(row);
+    });
+    let bytes_of = |part: &core::ffi::CStr| {
+        rows.iter()
+            .find(|row| row.part == part)
+            .and_then(MemoryRow::total)
+            .unwrap_or_else(|| panic!("the report has a row of {part:?}"))
+    };
+    assert_eq!(BLOCK.counts(), (1, 0), "CONTROL: one block was taken");
+    assert_eq!(total.bytes, Some(BLOCK.last.load(Ordering::SeqCst)));
+    let keys = bytes_of(c"session keys");
+    assert_eq!(keys, caps::KEY_ARENA_BYTES);
+    let head = bytes_of(c"session state") + keys;
+    // A part is aligned where it starts, and a table over several columns at each of them.
+    let aligned = ARENA_ALIGN * rows.len() * 8;
+    assert!(
+        (IpEngine::IMAGE_BYTES..IpEngine::IMAGE_BYTES + aligned).contains(&head),
+        "{head} bytes of state and keys beside an image of {}: {rows:?}",
+        IpEngine::IMAGE_BYTES
+    );
+    // CONTROL: the slack told apart from a table counted wrongly is less than one of them.
+    let tables = crate::engine::app_row_bytes::<wz_capi_port::PortCallbacks>();
+    assert!(
+        tables > aligned,
+        "{tables} bytes of tables, {aligned} of slack"
+    );
+}
+
 /// What the state owns and its tasks reach by handles that count nothing (the planes of its gets,
 /// its queryables and its faces' watchers, the places it lends its Router and its registry in for a
 /// step) lies in its region (`crate::engine::StatePlaces`), so the arena an open lays out holds no

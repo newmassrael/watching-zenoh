@@ -151,6 +151,14 @@ pub(in crate::engine) fn lend_session<
     // each of its places an allocation of its own made at its first face, the groups' members'
     // rows taken at the first member.
     let sets = registry::Sets::counted(keys, &plan.peers(), resolve_limits(config));
+    #[cfg(feature = "memory-rows")]
+    let held = crate::held_memory::HeldMemory::of::<Abi>(
+        state.block_bytes(),
+        plan,
+        registry::App::<Abi>::decl_watcher_rows(resolve_limits(config))
+            .map_err(ArenaRefused::Lend)?,
+        core::mem::size_of::<registry::FacePlace<FaceRec<C, L, Abi>>>(),
+    );
     let engine_at = claim.value().as_ptr();
     // SAFETY: the claim's place is valid for writes of an engine and aligned for it, so the place
     // of its lock lies inside it and is not null.
@@ -221,6 +229,8 @@ pub(in crate::engine) fn lend_session<
             NonNull::new_unchecked(addr_of_mut!((*engine_at).requests_kept)),
             kept,
         );
+        #[cfg(feature = "memory-rows")]
+        addr_of_mut!((*engine_at).memory).write(held);
         addr_of_mut!((*core).holds.places).write(abi_places);
         addr_of_mut!((*core).holds._state).write(state);
     }

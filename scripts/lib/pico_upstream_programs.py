@@ -5,19 +5,19 @@
 pico C ABI library.
 
     pico_upstream_programs.py --package ZIP --zenohd EXE [--sets SETS] [--only IDS] [--no-control]
-                              [--until EPOCH]
+                              [--until EPOCH] [--keep-output DIR]
     pico_upstream_programs.py --host-library PROFILE [--zenohd EXE] [--mbedtls PREFIX] [--sets SETS]
                               [--sanitizer address|thread]
-                              [--only IDS] [--no-control] [--until EPOCH]
+                              [--only IDS] [--no-control] [--until EPOCH] [--keep-output DIR]
     pico_upstream_programs.py --host-library PROFILE --sanitizer address --zenohd EXE [--sets SETS]
                               [--only IDS] [--no-control] [--until EPOCH]      (on Windows)
     pico_upstream_programs.py --package ZIP --zenohd EXE --only IDS --measure N --measure-bound S
-                              [--no-control] [--until EPOCH]
+                              [--no-control] [--until EPOCH] [--keep-output DIR]
     pico_upstream_programs.py --host-library PROFILE --build-into DIR [--mbedtls PREFIX] [--sets SETS]
                               [--sanitizer address|thread]                      (on Linux)
     pico_upstream_programs.py --package ZIP --build-into DIR [--sets SETS]     (on Windows)
     pico_upstream_programs.py --prebuilt DIR [--zenohd EXE] [--sets SETS] [--only IDS] [--part K/N]
-                              [--no-control] [--until EPOCH] [--measure N --measure-bound S]
+                              [--no-control] [--until EPOCH] [--measure N --measure-bound S] [--keep-output DIR]
                               [--package ZIP] [--width x64|x86]                (both on Windows alone)
     pico_upstream_programs.py --list [--host-library PROFILE | --prebuilt DIR] [--sets SETS] [--only IDS]
                               [--part K/N] [--no-control] [--seconds]
@@ -173,6 +173,12 @@ play and the library's in turn (the library's alone with `--no-control`), and ea
 against its own bound: ended within it, ended late (every process that ends ended, passing, the last
 past it), stalled (one did not end within S), ended failing, or measured nothing, with when each
 process ended (`Runner.timed`). Exit 0 when every play was played and measured something, else 1.
+
+WHAT IS KEPT (`--keep-output DIR`): a line that is not a pass is read with the last `TAIL_LINES` lines of
+each process, which is its end and not its cause; with the option, every output of each play that is
+not a pass, its control's among them, is copied whole to `DIR/<scenario>/<play>`, one file a start of
+each process and one a router, as the play ends, so a caller's limit that cuts the run leaves what was
+played before it.
 
 THE DEADLINE (`--until`, seconds since the epoch) is the caller's own limit: a scenario whose plays
 could outlast it is not started and is NOT-MEASURED with the reason, so the limit never cuts a play
@@ -383,6 +389,9 @@ TEST_BOUND_S = 400.0
 # What the stub `main` of a test or an example prints when its header lacks a switch it needs.
 STUB_MARKERS = ("Missing config token to build this test", "ERROR: Zenoh pico was compiled without")
 TAIL_LINES = 40
+# The files a play writes what its processes and its routers print to, in the play's own directory, one
+# a start of each: what `--keep-output` keeps whole of a play that is not a pass.
+OUTPUT_SUFFIXES = (".log", ".out", ".err")
 # What a program that did not compile or link is read with: the end of what the compiler and the
 # linker printed, which holds their error and the command that failed.
 COMPILE_TAIL_LINES = 20
@@ -2323,6 +2332,17 @@ def diagnostics(sc: Scenario | ScriptCase, tag: str, records: list[Record], rout
     if router_log is not None:
         parts.append(f"--- zenohd ({sc.id}, {tag}): its last {TAIL_LINES} lines\n{tail(router_log)}")
     return "\n".join(parts)
+
+
+def keep_output(work: pathlib.Path, kept: pathlib.Path) -> int:
+    """Copy every output of the play whose directory is `work` whole into `kept`, made where there is
+    one to copy: how many there were."""
+    files = sorted(p for p in work.rglob("*") if p.suffix in OUTPUT_SUFFIXES and p.is_file())
+    for path in files:
+        to = kept / path.relative_to(work)
+        to.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, to)
+    return len(files)
 
 
 def selected(host: str, sets: list[str] | None, only: list[str] | None,
@@ -4931,8 +4951,10 @@ class Builder:
 class Runner:
     def __init__(self, host, subject: Library, reference: Library, zenohd: pathlib.Path, scratch: pathlib.Path,
                  control: bool, network: Network | None = None, group_batch: int | None = None,
-                 until: float | None = None, prebuilt: Prebuilt | None = None):
+                 until: float | None = None, prebuilt: Prebuilt | None = None, keep: pathlib.Path | None = None):
         self.host = host
+        # Where every output of a play that is not a pass is kept whole (None: nowhere).
+        self.keep = keep
         # The wall clock (seconds since the epoch) past which no play may run: a scenario whose plays
         # could outlast it is not started, so a caller's own time limit never cuts a play and every
         # scenario still gets its line.
@@ -4978,12 +5000,10 @@ class Runner:
             exes[role] = built.exe
         played = self.played(sc, exes, tag)
         if played.unmeasured:
-            return (played.unmeasured, False, diagnostics(sc, tag, played.records, played.router_log),
-                    played.records)
+            return played.unmeasured, False, self.shown(sc, tag, played), played.records
         why = judge(sc, played.records, sc.bound_s, played.port) + self.reported(
             played.records, {role for role, _ in order_of(sc) if letters[role] == LIBRARY})
-        return ("; ".join(why), True, diagnostics(sc, tag, played.records, played.router_log) if why else "",
-                played.records)
+        return "; ".join(why), True, self.shown(sc, tag, played) if why else "", played.records
 
     def script_attempt(self, case: ScriptCase, letter: str, tag: str) -> tuple[str, bool, str]:
         """One play of a script case with every program it starts built against the library `letter`
@@ -4996,16 +5016,34 @@ class Runner:
             exes[proc.role] = built.exe
         played = self.played(case, exes, tag)
         if played.unmeasured:
-            return played.unmeasured, False, diagnostics(case, tag, played.records, played.router_log)
+            return played.unmeasured, False, self.shown(case, tag, played)
         why = played.findings + self.reported(played.records,
                                               {proc.role for proc in case.procs} if letter == LIBRARY else set())
-        return "; ".join(why), True, diagnostics(case, tag, played.records, played.router_log) if why else ""
+        return "; ".join(why), True, self.shown(case, tag, played) if why else ""
+
+    def work(self, sc: Scenario | ScriptCase, tag: str) -> pathlib.Path:
+        """The directory of one play, `tag`'s of the scenario: what its processes write lies in it."""
+        return self.scratch / "runs" / sc.id.replace("/", "-") / tag
+
+    def shown(self, sc: Scenario | ScriptCase, tag: str, played: PlayResult) -> str:
+        """What the line of a play that is not a pass is read with (`diagnostics`), every output of the
+        play kept whole first where the run keeps them (`--keep-output`). A copy that fails is said
+        there and changes no verdict."""
+        text = diagnostics(sc, tag, played.records, played.router_log)
+        if self.keep is None:
+            return text
+        kept = self.keep / sc.id.replace("/", "-") / tag
+        try:
+            said = f"{keep_output(self.work(sc, tag), kept)} output(s) of this play kept whole in {kept}"
+        except OSError as err:
+            said = f"the outputs of this play could not be kept whole in {kept}: {err}"
+        return "\n".join(part for part in (text, f"--- {said}") if part)
 
     def played(self, sc: Scenario | ScriptCase, exes: dict[str, pathlib.Path], tag: str) -> PlayResult:
         """One play of the programs `exes`, in a sandbox or on this process's network, where the interface
         `lo` a program names is, on a host that has none, the adapter this host sends the group by, asked
         of the host now and never of the one that built the program."""
-        work = self.scratch / "runs" / sc.id.replace("/", "-") / tag
+        work = self.work(sc, tag)
         work.mkdir(parents=True, exist_ok=True)
         if self.network.sandbox:
             return play_sandboxed(sc, exes, self.zenohd, work, self.group_batch)
@@ -5444,7 +5482,7 @@ def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] 
         values = library_values(subject)
         reference = prepared_reference(host, subject, features, target, scratch, values, provisions.tls, scenarios)
         runner = Runner(host, subject, reference, zenohd, scratch, not args.no_control, network,
-                        library_group_batch(wz_config.load_decl(), values), args.until)
+                        library_group_batch(wz_config.load_decl(), values), args.until, keep=output_kept(args))
         return judged(args, runner, host, subject, scenarios)
 
 
@@ -5491,6 +5529,12 @@ def prepared_reference(host, subject: Library, features: list[str], target: str,
            for _, proc in order_of(sc)):
         provide_crypto(subject, lambda: vendored_crypto(host, scratch), f"{host.name} {host.width}")
     return reference
+
+
+def output_kept(args: argparse.Namespace) -> pathlib.Path | None:
+    """Where the run keeps every output of a play that is not a pass (`--keep-output`; None: nowhere)."""
+    keep = getattr(args, "keep_output", None)
+    return pathlib.Path(keep) if keep else None
 
 
 def judged(args: argparse.Namespace, runner: Runner, host, subject: Library,
@@ -5887,7 +5931,8 @@ def cmd_replay(args: argparse.Namespace, sets: list[str] | None, only: list[str]
             + ", and none is built")
         say_arm(host, subject, network, len(scenarios))
         runner = Runner(host, subject, reference, zenohd, scratch, not args.no_control, network,
-                        library_group_batch(wz_config.load_decl(), library_values(subject)), args.until, prebuilt)
+                        library_group_batch(wz_config.load_decl(), library_values(subject)), args.until, prebuilt,
+                        output_kept(args))
         return judged(args, runner, host, subject, scenarios)
 
 
@@ -7604,6 +7649,14 @@ def selftest() -> int:
            and len(action_call_findings(step.replace("        timeout-minutes: 9\n", ""), "w")) == 1
            and len(action_call_findings(step.replace("        timeout-minutes: 9\n", "") + "  next:\n"
                                         "    timeout-minutes: 9\n", "w")) == 1)
+    # Red where the action's run keeps its outputs in one directory and the upload reads another, or where
+    # the night's Linux parts keep none.
+    action = (ROOT / PROGRAMS_ACTION / "action.yml").read_text(encoding="utf-8")
+    expect("the Windows runs and the night's Linux parts keep every output of a play that is not a pass, and the "
+           "action uploads what it kept",
+           action.count('--keep-output "$WZ_PROGRAMS_OUTPUT"') == 1 and "path: ${{ env.WZ_PROGRAMS_OUTPUT }}\n" in action
+           and (ROOT / "scripts" / "run-ci.sh").read_text(encoding="utf-8").count(
+               '--until "$until" --keep-output "$RUNCI_FAILED_DIR/pico-upstream"') == 2)
     expect("the harness units exist",
            UNBUFFERED.is_file() and (MSVC_POSIX / "unistd.h").is_file() and (MSVC_POSIX / "getopt.h").is_file()
            and TASK_CALLS.is_file() and PLAY_ADDRESSES.is_file() and PROXY_PORT.is_file())
@@ -8081,6 +8134,55 @@ def selftest() -> int:
     expect("a line that is not a pass is read with the tail of each process",
            "--- peer examples/unix/c11/z_queryable.c" in shown and "--- subject examples/unix/c11/z_get.c" in shown
            and "exit 0" in shown and "stopped" in shown and "Queryable handler" in shown, shown)
+    # Red where only the tail of a play that is not a pass is left once its directory is gone, or where a
+    # run of passes keeps anything.
+    with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as tmp:
+        keep = pathlib.Path(tmp) / "keep"
+        keeper = Runner(Linux(), Library(LIBRARY, "w", [], [], []), Library(REFERENCE, "p", [], [], []),
+                        pathlib.Path("zenohd"), pathlib.Path(tmp) / "scratch", True, keep=keep)
+        keeper.build = lambda path, letter: Built(pathlib.Path("exe"))  # type: ignore[method-assign]
+        whole = {name: "".join(f"{name} line {n}\n" for n in range(3 * TAIL_LINES))
+                 for name in ("subject-1.log", "subject-2.log", "peer-1.out", "peer-1.err", "zenohd.log")}
+
+        def play_of(result: PlayResult) -> Callable[..., PlayResult]:
+            def played(sc: Scenario | ScriptCase, exes: dict[str, pathlib.Path], tag: str) -> PlayResult:
+                work = keeper.work(sc, tag)
+                work.mkdir(parents=True)
+                for name, text in (*whole.items(), ("play.json", "{}")):
+                    (work / name).write_text(text, encoding="utf-8")
+                return result
+            return played
+
+        letters = {"subject": LIBRARY, "peer": REFERENCE}
+        case = SCRIPT_CASES[0]
+        keeper.played = play_of(PlayResult("", good, 7447, None))  # type: ignore[method-assign]
+        passed = keeper.attempt(sc, letters, "passed")
+        kept_by_a_pass = keep.exists()
+        failing = [good[0], replace(good[1], status=1, text=whole["subject-2.log"])]
+        keeper.played = play_of(PlayResult("", failing, 7447, None))  # type: ignore[method-assign]
+        failed = keeper.attempt(sc, letters, "failed")
+        keeper.played = play_of(PlayResult("no router", [], None, None))  # type: ignore[method-assign]
+        unmeasured = [keeper.attempt(one, letters, "unmeasured") for one in (sc, case)]
+        kept_at = {tag: keep / one.id.replace("/", "-") / tag
+                   for one, tag in ((sc, "failed"), (sc, "unmeasured"), (case, "unmeasured"))}
+        held = {tag: {p.name: p.read_text(encoding="utf-8") for p in at.iterdir()} if at.is_dir() else {}
+                for tag, at in kept_at.items()}
+        keeper.keep = None
+        unkept = keeper.attempt(sc, letters, "unkept")
+        expect("every output of a play that is not a pass is kept whole, its earlier starts and its router's among "
+               "them, a play that measured nothing and a script case's too, and where is said; a pass keeps nothing",
+               passed == ("", True, "") and not kept_by_a_pass
+               and failed[0] != "" and held["failed"] == whole and str(kept_at["failed"]) in failed[2]
+               and "subject line 0\n" not in failed[2]
+               and all(not measured and "5 output(s)" in text for _, measured, text in unmeasured)
+               and (keep / case.id.replace("/", "-") / "unmeasured" / "zenohd.log").is_file()
+               and "kept whole" not in unkept[2], (passed, failed, unmeasured, held.keys()))
+        keeper.keep = pathlib.Path(tmp) / "a-file"
+        keeper.keep.write_text("", encoding="utf-8")
+        keeper.played = play_of(PlayResult("", failing, 7447, None))  # type: ignore[method-assign]
+        unheld = keeper.attempt(sc, letters, "unheld")
+        expect("outputs that cannot be kept are said so and leave the verdict as it is",
+               unheld[:2] == failed[:2] and "could not be kept whole" in unheld[2], unheld)
     expect("a rate of the throughput pair", re.search(RATES, "x\n1234.567\n", re.M) is not None
            and re.search(RATES, "0.5\n", re.M) is None)
     expect("a status a script holds a program to is its exit byte, its SIGINT read as stopped",
@@ -8372,6 +8474,8 @@ def selftest() -> int:
            and arguments_refused(argparse.Namespace(package=None, host_library=None, zenohd=None, build_into="d"))
            and arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd="z", build_into="d"))
            and arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd=None, build_into="d",
+                                                    keep_output="k"))
+           and arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd=None, build_into="d",
                                                     only="c11/z_pub"))
            and not arguments_refused(argparse.Namespace(package=None, host_library=None, zenohd="z", prebuilt="d"))
            and not arguments_refused(argparse.Namespace(package=None, host_library=None, zenohd=None, prebuilt="d"))
@@ -8521,7 +8625,7 @@ def arguments_refused(args: argparse.Namespace) -> bool:
     """Whether a run's arguments name no single library, or a package with no router: a host
     library's run provides its router where it is handed none (`Provisions`); or a sanitizer for
     a package, whose DLL is run as it ships. A build into a directory (`--build-into`) is of one library
-    and plays nothing, so it takes no router, no ids, no part, no deadline, no timing and no `--no-control` (its
+    and plays nothing, so it takes no router, no ids, no part, no deadline, no timing, no outputs to keep and no `--no-control` (its
     replays split and time the run); a replay (`--prebuilt`) is of the tree it reads, so it names no
     host library, no sanitizer and no Mbed TLS to build over, and a package or a width only to hold the
     tree to (`read_asked`). A width is asked of nothing else."""
@@ -8532,7 +8636,8 @@ def arguments_refused(args: argparse.Namespace) -> bool:
                 or bool(getattr(args, "width", None)) or bool(getattr(args, "host_network", False))
                 or bool(getattr(args, "only", None)) or getattr(args, "part", None) is not None
                 or getattr(args, "until", None) is not None
-                or getattr(args, "measure", None) is not None or bool(getattr(args, "no_control", False)))
+                or getattr(args, "measure", None) is not None or bool(getattr(args, "keep_output", None))
+                or bool(getattr(args, "no_control", False)))
     if prebuilt:
         return (bool(args.host_library) or bool(getattr(args, "sanitizer", None))
                 or bool(getattr(args, "mbedtls", None)))
@@ -8559,6 +8664,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--until", type=float)
     parser.add_argument("--measure", type=int)
     parser.add_argument("--measure-bound", type=float)
+    parser.add_argument("--keep-output")
     parser.add_argument("--mbedtls")
     parser.add_argument("--sanitizer", choices=sorted(SANITIZERS))
     parser.add_argument("--list", action="store_true")
