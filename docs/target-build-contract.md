@@ -465,10 +465,18 @@ there; the submodule stays on an upstream commit with no patch, and a pin moves 
 to a commit that has the repair. Rejected: a fork or a patch series in wz's tree (two
 copies of the port knowledge, and a conflict at every pin move).
 
-**T13. A registered profile is an input of the entry, and a library is built from it.**
+**T13. A profile is an input of the entry, and a library is built from it.**
 `--profile NAME` takes the NAME of a profile registered under `configs/profiles/`,
-never a path, so what a consumer asks for is a versioned contract and not a file anyone
-wrote. The entry resolves it strictly with the pinned Kconfig interpreter, an unknown symbol or an
+never a path: a combination wz's own lanes build, versioned with the tree.
+`--profile-file PATH` takes a profile kept outside this tree (`<ID>.conf`), because which
+extensions a library turns on is the input of the repository that ships it. One module reads
+both for every tool that builds a library or judges one (`scripts/lib/profile_input.py`:
+`pico_windows_package.py --build`, `wz_package.py`, `ship_image.py build` and the package
+arm of `pico-compare.sh`), and refuses a file whose name is a registered profile's, which
+would make one name two builds, and a pico library that links `std` or carries wz's test
+doors. The package carries a profile file (`profile/<ID>.conf`, the manifest's `inputs`
+with its digest), so `--verify` resolves it from the package's own bytes; a registered
+profile's content is the one `built_from` names. The entry resolves a profile strictly with the pinned Kconfig interpreter, an unknown symbol or an
 out-of-range value being an error:
 the capabilities that are on once the base original's defaults and the profile are merged,
 and the limits it sets off their defaults. A library is then built with no default
@@ -591,8 +599,9 @@ entry reads `{ "soname": "libc++_shared.so", "provided_by": "bundled", "artifact
 is the NDK 30 file's, read by `--sdk-bundle-check`; no wz artifact needs it today, so no
 manifest of the lanes bundles it. `inputs`, added the same way, lists what the package was
 made from and carries beside it: for a node, its declaration (`{ "kind": "node-declaration",
-"id": "<node id>", "path": "node/<id>.toml", "sha256": "...", "size": N }`, see 5b); it is
-empty for a package with no node. `headers`, the last key, added the same way, lists every file
+"id": "<node id>", "path": "node/<id>.toml", "sha256": "...", "size": N }`, see 5b), and for
+a library built by a profile kept outside this tree, that file (`"kind": "profile"`,
+`"path": "profile/<id>.conf"`, T13); it is empty for any other package. `headers`, the last key, added the same way, lists every file
 under `include/` of a package that holds a pico library, in path order, each `{ "path": ...,
 "sha256": ..., "size": N }`: zenoh-pico's API as its install lays it out, wz's own headers
 (`zext.h`, `zext/`, `zext_spi.h`) and `include/zenoh-pico/config.h`, the header of that

@@ -537,6 +537,18 @@ needed_by = ["pico_upstream_windows_run.py"]
 [env]
 pass = ["WZ_BUILD_SOURCE", "WZ_PICO_ARCH", "WZ_PICO_PROGRAMS"]
 
+# A PROFILE KEPT OUTSIDE THIS TREE, for a run that builds a library from it on another machine (bx
+# RFC 0011): the file the repository that ships the library keeps, put in this checkout by
+# `python3 scripts/lib/profile_input.py --carry PATH`, git-ignored, and sent by its content to a run
+# that names it and to no other:
+# `bx --untracked-inputs profile-file -- <command> --profile-file profile-input/<ID>.conf`. What the
+# run builds records the digest of the file's bytes (`profile_input.py`, whose selftest holds the name
+# and the place here to its own). A repository that pins this one and keeps the profile in its own
+# tree sends it with that tree and needs none of this.
+[[untracked_input]]
+name = "profile-file"
+paths = ["profile-input/*.conf"]
+
 # ZENOH-PICO'S PROGRAMS ON THE RELEASE DLL, ON WINDOWS: what the Platform workflow's `package-windows` and
 # `pico-upstream-windows` jobs make on a hosted runner (the package of host-peer-ext-admin without `std`,
 # its regression test, zenoh-pico's own programs on it through the stock zenohd of the pin), on the
