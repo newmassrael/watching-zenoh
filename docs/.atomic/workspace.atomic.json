@@ -9157,6 +9157,22 @@
       "carry_forward_bullets": [
         "lane_digest --check and the perf_matrix selftest are run beside the landing"
       ]
+    },
+    "Round 5758": {
+      "decision_summary": "Forget what a key was called by once a second link has come and gone.",
+      "changes_bullets": [
+        "fix(capi-coop): Forget a peer's kept naming once a link joined its face.",
+        "test(capi-coop): Compile a test's hold of a place where its test is."
+      ],
+      "verification_bullets": [
+        "the new test was red before; multilink tests 16; clippy in three forms; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "size not read: the code is built only with read-team, which no judged image has"
+      ]
     }
   },
   "inventory_entries": {
