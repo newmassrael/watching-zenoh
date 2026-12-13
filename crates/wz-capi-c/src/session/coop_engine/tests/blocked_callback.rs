@@ -204,10 +204,13 @@ fn subscribe_blocking(
 }
 
 /// The dialer: a client of `endpoint` that publishes on [`KEY`] every 200 ms until `stop`, once
-/// it lists the listener (`ready`), and writes when a face of its session first goes (`ended`).
+/// it lists the listener (`ready`) and every other dialer does (`begin`), and writes when a face of
+/// its session first goes (`ended`). A dialer that published sooner would block the thread of the
+/// listener's read that another dialer's handshake waits for.
 fn dialer(
     endpoint: String,
     ready: Arc<AtomicBool>,
+    begin: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     ended: Arc<Mutex<Option<Instant>>>,
 ) {
@@ -243,6 +246,9 @@ fn dialer(
             panic!("the dialer's faces are watched");
         };
         ready.store(true, Ordering::SeqCst);
+        while !begin.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let mut view: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
         while !stop.load(Ordering::SeqCst) {
@@ -291,15 +297,21 @@ fn run(lease: Option<LeaseBesideRead>) -> Run {
     let mut listening = listener(&endpoint, lease);
     leave_the_dialers_an_owner();
     let mut subscriber = subscribe_blocking(&listening, blocked);
+    let begin = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
     let dialers: Vec<_> = (0..READERS)
         .map(|_| {
             let ready = Arc::new(AtomicBool::new(false));
             let ended = Arc::new(Mutex::new(None));
             let thread = {
-                let (endpoint, ready, stop, ended) =
-                    (endpoint.clone(), ready.clone(), stop.clone(), ended.clone());
-                std::thread::spawn(move || dialer(endpoint, ready, stop, ended))
+                let (endpoint, ready, begin, stop, ended) = (
+                    endpoint.clone(),
+                    ready.clone(),
+                    begin.clone(),
+                    stop.clone(),
+                    ended.clone(),
+                );
+                std::thread::spawn(move || dialer(endpoint, ready, begin, stop, ended))
             };
             (ready, ended, thread)
         })
@@ -310,6 +322,7 @@ fn run(lease: Option<LeaseBesideRead>) -> Run {
             .all(|(ready, _, _)| ready.load(Ordering::SeqCst))),
         "a dialer never held a link to the listener"
     );
+    begin.store(true, Ordering::SeqCst);
     assert!(
         within(Duration::from_secs(20), || blocked
             .entered
