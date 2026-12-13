@@ -5,9 +5,9 @@
 //! the read of each message's head: one body for a link's receive (`drive`) and a group
 //! member's (`multicast_rx`), each reading the messages the walk hands it ([`Units`]).
 //!
-//! Where a build reads both kinds (`wz_group_walk`), both reach the walk through `dyn Units`
-//! and the head read is out of line, so each is one body in the image. Where it reads one kind,
-//! the walk and the head read are inlined into that receive.
+//! The walk is generic over its reader and inlined into each receive, so a message is read by a
+//! direct call; where a build reads both kinds (`wz_group_walk`) the head read is out of line,
+//! one body in the image.
 
 use wz_codecs::wire_const;
 
@@ -101,8 +101,7 @@ pub(crate) type UnitsStop = (usize, Option<usize>);
 /// another, and a datagram read to its end has nothing left; without it the first message is read
 /// whatever the datagram holds, an empty one too. Answers where the walk stopped, `None` where it
 /// went to the end.
-// Out of line where both kinds walk here, through `dyn Units`: one body for both.
-#[cfg_attr(wz_group_walk, inline(never))]
+#[inline]
 pub(crate) fn walk_units<U: Units + ?Sized>(
     datagram: &[u8],
     from: Option<UnitsStop>,

@@ -1505,15 +1505,6 @@ where
     let from = if kept { resume.at.take() } else { None };
     #[cfg(not(feature = "alloc"))]
     let from: Option<crate::unit_walk::UnitsStop> = None;
-    // Where the build walks a group member's datagram too, both walks are the one body.
-    #[cfg(wz_group_walk)]
-    let stop = crate::unit_walk::walk_units(
-        datagram,
-        from,
-        kept,
-        &mut *units as &mut dyn crate::unit_walk::Units,
-    );
-    #[cfg(not(wz_group_walk))]
     let stop = crate::unit_walk::walk_units(datagram, from, kept, &mut *units);
     #[cfg(feature = "alloc")]
     {

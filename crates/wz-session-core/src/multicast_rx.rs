@@ -1655,15 +1655,6 @@ where
         stats,
     };
     let from = resume.map(|resume| (resume.message, resume.record));
-    // Where the build walks a link's datagram too, both walks are the one body.
-    #[cfg(wz_group_walk)]
-    let stop = crate::unit_walk::walk_units(
-        bytes,
-        from,
-        may_stop,
-        &mut units as &mut dyn crate::unit_walk::Units,
-    );
-    #[cfg(not(wz_group_walk))]
     let stop = crate::unit_walk::walk_units(bytes, from, may_stop, &mut units);
     stop.map(|(message, record)| GroupResume { message, record })
 }
