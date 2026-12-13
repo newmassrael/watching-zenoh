@@ -75,8 +75,8 @@
                                        the same for the change from A to B applied to R
                                        (`plan_for_diff`); with --explain, why that unit
                                        moves there or not
-    python3 scripts/lib/lane_digest.py --check      every declared lane of HEAD has a digest, no
-                                                    presubmit lane is opaque, and a line added to
+    python3 scripts/lib/lane_digest.py --check      every declared lane of HEAD has a digest and
+                                                    names what HEAD holds, no presubmit lane is opaque, and a line added to
                                                     one crate's tests moves some unit and not a
                                                     unit of `_GUARD_UNMOVED`, explaining one it
                                                     moves (`_guard_selection`); prints the plan's
@@ -339,7 +339,8 @@ import jobs as wz_jobs  # noqa: E402  (the one count of every pool's workers)
 import tool_memory  # noqa: E402
 from wz_config import bx_tools, read_decl_toml  # noqa: E402
 import git_tree  # noqa: E402
-from git_tree import Fixture, GitError, GitTree, git, glob_regex, in_scratch, repo_env, scratch_objects  # noqa: E402
+from git_tree import (Fixture, GitError, GitTree, MemoryTree, git, glob_regex, in_scratch, repo_env,  # noqa: E402
+                      scratch_objects)
 
 SCHEMA = "wz-lane-digest/3"
 #: The form of a stored analysis (`_store`): one that holds what its making asked the tree's guard
@@ -11785,6 +11786,14 @@ def selftest() -> int:
     expect("an opaque lane is refused presubmit, and only that lane, with why it is opaque",
            len(got) == 1 and got[0].startswith("lane P is presubmit and opaque")
            and got[0].endswith("; no package a; no package b"), got)
+    stale_tree = MemoryTree(lane_graph.FIXTURE, lane_graph.FIXTURE_LINKS)
+    stale = {lane: lane_decl.LaneDecl(lane, "layer_x", "D", "", (), (), (spec,), "", tier) for lane, spec, tier in
+             (("P", "crates:app", "presubmit"), ("Q", "crates:gone", "postsubmit"), ("R", "gone:*", "presubmit"))}
+    got = declaration_findings(stale, stale_tree, lane_graph.workspaces(stale_tree))
+    # Red if a postsubmit lane's stale declaration is passed over, as its opacity is.
+    expect("a package no workspace has is refused in a lane of either tier",
+           [f.split(";")[0] for f in got] == ["lane Q: package `crates:gone` is a local package of no workspace",
+                                              "lane R: package `gone:*` is a local package of no workspace"], got)
     # Red if `--check` reads a lane of legs whole beside the legs, or leaves a lane or a leg unread.
     units_asked = _asked_of_lanes(["C0", "C7", "C1bnl", "C1mc"],
                                   [("C0", "a"), ("C0", "b"), ("C7", None), ("C1bnl", "core.x"), ("C1mc", None)])
@@ -12770,6 +12779,16 @@ def tier_findings(decls: dict[str, lane_decl.LaneDecl], opaque: dict[str, list[s
             for lane, why in opaque.items() if lane in decls and decls[lane].tier == "presubmit"]
 
 
+def declaration_findings(decls: dict[str, lane_decl.LaneDecl], tree, spaces: dict[str, lane_graph.Workspace],
+                         ) -> list[str]:
+    """What an entry of any tier names that the tree does not hold. A package no workspace has makes
+    its lane opaque, which a postsubmit lane may be for a command this reader cannot read; a name
+    that went stale is no such debt, and `tier_findings` says nothing of a postsubmit lane."""
+    return [f"lane {lane}: {why}; its key does not hold what that stood for: correct it in {lane_decl.DECL_PATH}"
+            for lane, entry in decls.items()
+            for why in lane_decl.unresolved(entry, tree, lambda spec: bool(lane_graph.resolve(spaces, spec)))]
+
+
 def _asked_of_lanes(lanes: list[str], units: list[tuple[str, str | None]]) -> dict[str, list[tuple[str, str | None]]]:
     """{lane: the (lane, part) whose analyses say what the lane reads}: a lane parted by its leg
     ledger (`runci_plan.LEG_PARTED`) is read by its parts among `units`, which run every leg of
@@ -12783,7 +12802,7 @@ def _asked_of_lanes(lanes: list[str], units: list[tuple[str, str | None]]) -> di
 
 def check(root: Path) -> int:
     """Every declared lane of HEAD has a digest, read with a fixed machine so the check asks the
-    tree and not this host, and no presubmit lane is opaque; prints how many lanes are opaque,
+    tree and not this host, every entry names what HEAD holds, and no presubmit lane is opaque; prints how many lanes are opaque,
     each a debt of its entry."""
     def fixed(channel: str | None) -> dict[str, str]:
         return {"rustc": "check", "cargo": "check", "cc": "check", "python": "check", "machine": "check"}
@@ -12823,7 +12842,7 @@ def check(root: Path) -> int:
         why = list(dict.fromkeys(reason for rec in recs for reason in rec["opaque"]))
         if why:
             opaque[lane] = why
-    for finding in tier_findings(ctx.decls, opaque):
+    for finding in declaration_findings(ctx.decls, ctx.tree, ctx.spaces) + tier_findings(ctx.decls, opaque):
         print(f"lane_digest: FAIL -- {finding}", file=sys.stderr)
         failed += 1
     step("digesting the lanes")
