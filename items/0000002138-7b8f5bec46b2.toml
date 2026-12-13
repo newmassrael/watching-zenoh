@@ -6,3 +6,9 @@ commit = "390940271a01488859f68a1f66fdb754a8c4fad8"
 base = "3de1d874213c9d76f8ad8f87e700c04898ae19cf"
 machine = "mf977c53d872e"
 at = 1797169493
+
+[return]
+reason = "conflict"
+detail = "crates/wz-capi-c/Cargo.toml"
+report = "m4ebcafa55b94:0000002138-7b8f5bec46b2/attempt-2.log"
+at = 1797169792
