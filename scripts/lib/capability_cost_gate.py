@@ -2666,7 +2666,7 @@ def run_text_lines(script: str) -> int:
 
 def discards_unwind_tables(link: tuple[str, ...]) -> bool:
     """Whether linker arguments name the script that discards the unwind tables, by its path from
-    `crates/` (a wz library) or by its absolute path (a reference)."""
+    the tree's root (a wz library) or by its absolute path (a reference)."""
     return any(a.startswith("-Wl,-T,") and a.endswith(DISCARD_UNWIND_SCRIPT) for a in link)
 
 
