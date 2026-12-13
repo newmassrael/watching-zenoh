@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+x
+'''
+changes = '''
+- refactor(session-core): Read a lent reply's shared parts once.
+'''
+verification = '''
+- size verdict nostd/pdef/api -8/-224/-144; x
+'''
+carry = '''
+- none
+'''
