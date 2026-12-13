@@ -16352,6 +16352,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.takes.held_answers.load(Ordering::Relaxed)
     }
 
+    /// Raise (`raise`), or let go of, the hold on the replies of the link the kept query `row`
+    /// names came on, as a turn of its answer on another thread does between its first reply and
+    /// its end ([`Self::answer`]): whether this call raised one.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "queryable",
+        feature = "query-replies-with-final",
+        any(feature = "threads", feature = "listen", feature = "group")
+    ))]
+    pub(crate) fn hold_replies_beside(&self, row: wz_capi_port::QueryRow, raise: bool) -> bool {
+        let raised = core::cell::Cell::new(false);
+        let turn = |actions: &LinkActions<C, SinkOf<L>>| {
+            if raise {
+                raised.set(actions.hold_replies());
+            } else {
+                actions.release_replies(true);
+            }
+            true
+        };
+        let _ = self.write_at_query_place(row.generation, &turn, &mut |_| {
+            self.plane
+                .with_holds(|holds| holds.place_of(row.generation, row.rid))
+        });
+        raised.get()
+    }
+
     /// How often the list of the threads delivering beside the first was taken since the open
     /// ([`Deliveries`]): what a test of the cost of one received sample counts.
     #[cfg(all(feature = "push", all(test, feature = "std")))]
@@ -17166,15 +17193,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         found
     }
 
-    /// Run the callback `call` was begun for on `query`, which arrived on the link of
-    /// `generation`, and send what it answered: its replies go out, then the hold its arrival took
-    /// on the Final is let go. A queryable undeclared since lets go of the hold all the same. The
-    /// caller ends the call.
+    /// Run the callback `call` was begun for on `query`, answered under `generation`, unless its
+    /// queryable was undeclared since: whether a reply it made raised the hold on its link's
+    /// replies, which the caller lets go of. The caller ends the call.
     #[cfg(feature = "queryable")]
-    fn run_queryable(&self, call: &QueryableCall<Abi>, query: &QueryRef<'_>, generation: u64) {
+    fn ask_queryable(
+        &self,
+        call: &QueryableCall<Abi>,
+        query: &QueryRef<'_>,
+        generation: u64,
+    ) -> bool {
         // The record of the answer lies in this frame for the call, so every reply the callback
         // makes by its row is built from it and joins one turn.
-        let raised = !call.retired() && {
+        !call.retired() && {
             let answer = self.answer_of(query, generation);
             let row = wz_capi_port::QueryRow {
                 generation,
@@ -17190,7 +17221,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.history_returned(held);
             }
             answer.raised.get()
-        };
+        }
+    }
+
+    /// Hand `query` to the queryable `call` was begun for ([`Self::ask_queryable`]), then end the
+    /// turn and the hold its call took on the query's Final ([`Self::answer`]): the session's own
+    /// get, whose Final may end it, and a query the router handed. A peer's query is held by its
+    /// arrival alone (`Self::run_peer_queryable`).
+    #[cfg(all(
+        feature = "queryable",
+        any(feature = "local-queryable", feature = "router")
+    ))]
+    fn run_queryable(&self, call: &QueryableCall<Abi>, query: &QueryRef<'_>, generation: u64) {
+        let raised = self.ask_queryable(call, query, generation);
         self.answer(generation, query.rid, query::Release::Hold, raised);
     }
 
@@ -19967,6 +20010,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the link took it, by the table's one body for a turn's end (`FinalHolds::let_go`). A turn
         // of a kept query holds nothing of the table and lets go of nothing there.
         let kept = match release {
+            #[cfg(any(feature = "local-queryable", feature = "router"))]
             query::Release::Hold => Some(false),
             query::Release::Kept => Some(true),
             query::Release::Turn => None,
