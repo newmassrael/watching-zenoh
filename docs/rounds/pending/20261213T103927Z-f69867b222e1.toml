@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Name each package's test targets after the package, count a test no record runs as no verdict, and run each ignored measurement in a lane of its own.
+'''
+changes = '''
+- test(platform): Take the process source out of the sync tests' row.
+- fix(wz-verify): Declare the features leg_forms invents in its fixture.
+- docs(tests): Run a crate's merged tests by the target's new name.
+- fix(verify): follow a bx action a lane asks for or the landing derives.
+- feat(ci): run each ignored measurement in a lane of its own.
+- test(capture): keep a differing capture's bytes for one bless command.
+- build(tests): name each package's test targets after the package.
+- fix(lane-graph): read a declared test root as one target, by its name.
+- test(platform): run the retake child through the one child helper.
+- fix(verify): read a run of a test binary by itself as a run of it.
+- feat(verify): count an ignored test no record runs as no verdict.
+- feat(postsubmit): pend the tests the tier ran at each tip it judges.
+'''
+verification = '''
+- on the merge, every target of wz-replay checked and the script exercise census; each other crate's targets were checked on the merge before
+'''
+carry = '''
+- none
+'''
