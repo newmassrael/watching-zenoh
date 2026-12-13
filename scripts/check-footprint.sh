@@ -1232,8 +1232,15 @@ declare -A BASELINE_MC_TEXT=(
     # and multicast_join::judge_join +144; the rest is depart +28, walk_records +26, read_head
     # +20, fragment_head_in_place +16 against the reassembly walk -52 and read_folded -20.
     # data reads 4; bss reads 270120 (INFO). Old: 59884/59900.
-    ["thumbv7m-none-eabi"]=60212
-    ["thumbv7em-none-eabihf"]=60132
+    #
+    # 2026-12-13 -- thumbv7m 60212 -> 59012 (-1200), thumbv7em-hf 60132 -> 58972 (-1160), read by
+    # Layer Q at 3c8e26eb8d, the tree that tells a group member's return after a gap by the row it
+    # left. Layer Q at its base 588b5c261c reads 59016 / 58960, so -1196 / -1172 is main's, between
+    # the reading above and that base, and -4 / +12 is that change's. The same rustc 1.100.0 and
+    # gcc 13.2.1 read both; neither term is split by commit or symbol. data reads 4; bss reads
+    # 270112 in both (INFO). Old: 60212/60132.
+    ["thumbv7m-none-eabi"]=59012
+    ["thumbv7em-none-eabihf"]=58972
 )
 # shellcheck disable=SC2034  # resolved through the `declare -n _bt/_bd/_bb`
                             # namerefs in the `case "$artifact"` dispatch below; shellcheck

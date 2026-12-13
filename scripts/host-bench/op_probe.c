@@ -6,10 +6,14 @@
 // once against zenoh-pico and once against libwz_capi_pico, so the two counts are of the libraries.
 //
 //   op_probe -o OP -m peer (-e ENDPOINT | -l ENDPOINT) [-n COUNT] [-t SECONDS] [-w SECONDS] [-s SIZE]
-//            [-k KEY] [-d SECONDS] [-a START|-] [-g MS] [-r SECONDS]
+//            [-k KEY] [-d SECONDS] [-a START|-] [-g MS] [-r SECONDS] [-b PUTS]
 //
 // OP is one of
 //   put          a publisher's put of SIZE bytes (the publisher declared once, before the count);
+//   put-batched  the same put in the session's batch window, which -b PUTS (required, and refused with any
+//                other OP) sizes: zp_batch_start before the first put of every PUTS and zp_batch_stop after
+//                the last of them or of the count, so a put's figure is one that joins the frame the window
+//                holds open, with its share of the window's start and of the stop that sends it;
 //   get          a get and the wait for its final notification (the replies are counted);
 //   declare-sub  a subscriber declared and undeclared;
 //   declare-pub  a publisher declared and undeclared;
@@ -49,13 +53,14 @@
 // no delivery, so that call says the peer is done and not that every declaration came, which the one who counts
 // them says (pico-compare.sh, THE DECLARATIONS).
 //
-// The count is spread over -t SECONDS (10): operation i starts at i * SECONDS / COUNT, and after the last
-// the program sleeps to the end of SECONDS, so two runs of different counts take the same time and what a
-// session does by the clock (its lease, its keep-alives) is the same in both. The waits sleep: a spin
-// would be counted as instructions. Two runs under callgrind then differ by the operations alone. An
-// operation that starts a slot or more late is counted in late=; the operations after it catch up, so a
-// late one moves when the session's clock work falls between the operations and not how much of it the
-// run does. What does move it is a count that ends a slot or more past SECONDS: overrun_us= says by how
+// The count is spread over -t SECONDS (10): operation i starts at i * SECONDS / COUNT (for put-batched every
+// put of a window at its first put's start, the puts of a window following one another as a program that
+// batches makes them), and after the last the program sleeps to the end of SECONDS, so two runs of different
+// counts take the same time and what a session does by the clock (its lease, its keep-alives) is the same in
+// both. The waits sleep: a spin would be counted as instructions. Two runs under callgrind then differ by
+// the operations alone. An operation that starts a slot or more late (a put of put-batched past its window's
+// slots) is counted in late=; the operations after it catch up, so a late one moves when the session's clock
+// work falls between the operations and not how much of it the run does. What does move it is a count that ends a slot or more past SECONDS: overrun_us= says by how
 // much, 0 for a count that ended within that, which kept the time of both runs equal. A COUNT of 0 does
 // no operation and keeps the same time: the idle run.
 //
@@ -266,6 +271,27 @@ static int op_put(void) {
     return z_publisher_put(z_loan(publisher), z_move(p), NULL);
 }
 
+// put-batched's operation i (see the header). Its code is the first refusal of the window's start, the put
+// and the window's stop.
+static int put_in_window(unsigned long i, unsigned long count, unsigned long window) {
+#if Z_FEATURE_BATCHING == 1
+    int rc = 0;
+    if (i % window == 0) rc = zp_batch_start(z_loan(session));
+    const int put = op_put();
+    if (rc == 0) rc = put;
+    if (i % window == window - 1 || i + 1 == count) {
+        const int stop = zp_batch_stop(z_loan(session));
+        if (rc == 0) rc = stop;
+    }
+    return rc;
+#else
+    (void)i;
+    (void)count;
+    (void)window;
+    return -1;
+#endif
+}
+
 static int op_get(void) {
     z_owned_closure_reply_t callback;
     z_closure(&callback, on_reply, on_reply_final, NULL);
@@ -325,6 +351,7 @@ static const struct {
 } OPS[] = {
     {"none", op_none},
     {"put", op_put},
+    {"put-batched", op_put},
     {"get", op_get},
     {"declare-sub", op_declare_sub},
     {"declare-pub", op_declare_pub},
@@ -335,7 +362,7 @@ static const struct {
 static int usage(void) {
     fprintf(stderr,
             "usage: op_probe -o OP -m peer (-e ENDPOINT | -l ENDPOINT) [-n COUNT] [-t SECONDS] [-w SECONDS] "
-            "[-s SIZE] [-k KEY] [-d SECONDS] [-a START|-] [-g MS] [-r SECONDS]\n");
+            "[-s SIZE] [-k KEY] [-d SECONDS] [-a START|-] [-g MS] [-r SECONDS] [-b PUTS]\n");
     return 2;
 }
 
@@ -586,8 +613,9 @@ int main(int argc, char **argv) {
     uint64_t start_ns = 0;
     int start_on_input = 0;
     unsigned margin_ms = 0;
+    unsigned long window = 0;
     int opt;
-    while ((opt = getopt(argc, argv, "o:m:e:l:n:t:w:s:k:d:a:g:r:")) != -1) {
+    while ((opt = getopt(argc, argv, "o:m:e:l:n:t:w:s:k:d:a:g:r:b:")) != -1) {
         switch (opt) {
             case 'o':
                 op = optarg;
@@ -633,6 +661,9 @@ int main(int argc, char **argv) {
             case 'r':
                 ready_s = (unsigned)strtoul(optarg, NULL, 10);
                 break;
+            case 'b':
+                window = strtoul(optarg, NULL, 10);
+                break;
             default:
                 return usage();
         }
@@ -646,6 +677,14 @@ int main(int argc, char **argv) {
     const int receives = strcmp(op, "declare-recv") == 0;
     if (run == NULL && !serves && !receives) return usage();
     if (receives && start_ns == 0 && !start_on_input) return usage();
+    const int batched = strcmp(op, "put-batched") == 0;
+    if (batched != (window != 0)) return usage();
+#if Z_FEATURE_BATCHING != 1
+    if (batched) {
+        printf("op_probe: this library is built without Z_FEATURE_BATCHING, so put-batched has no window\n");
+        return 1;
+    }
+#endif
     if (z_view_keyexpr_from_str(&key, keyexpr) < 0) {
         printf("op_probe: %s is not a key expression\n", keyexpr);
         return 1;
@@ -743,16 +782,19 @@ int main(int argc, char **argv) {
     int first_error = 0;
     const uint64_t span = (uint64_t)seconds * 1000000000ULL;
     const uint64_t slot = count > 0 ? span / count : span;
+    // A window's later puts start after its earlier ones and not at a slot of their own, so one is late only
+    // past the window's slots.
+    const uint64_t late_after = batched ? slot * window : slot;
     for (unsigned long i = 0; i < count; i++) {
-        const uint64_t target = t0 + span * i / count;
+        const uint64_t target = t0 + span * (batched ? i - i % window : i) / count;
         const uint64_t now = bench_now_ns();
         if (now < target) {
             bench_sleep_until_ns(target);
-        } else if (now - target >= slot) {
+        } else if (now - target >= late_after) {
             late++;
         }
         atomic_store_explicit(&begun, i + 1, memory_order_relaxed);
-        const int rc = run();
+        const int rc = batched ? put_in_window(i, count, window) : run();
         if (rc == 0) {
             done++;
         } else {

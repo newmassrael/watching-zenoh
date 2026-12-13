@@ -225,9 +225,9 @@ by section 5's rule. "Est." is this note's estimate unless a note is cited. A st
 | A1 | one declare and one undeclare in the core, the kind as `KindFacts` | `CoopEngine::declare_row`, `undeclare_row`, `SessionEngine::declare_entity`, `undeclare_retracted` per kind | -13,614 to -15,564 (`l3-parity.md` 8) | U1 S2 (closed), entity-machine E1 | L3P E1, E2 |
 | A2 | the record hand and the delivery pass: one owed list handed out once | `CoopEngine::deliver`'s closure, `hand_lent`, `DirectSink`'s record and event bodies, `call_queryables`'s closures | -31,449 to -35,439 (`l3-parity.md` 8; H1 and H2 built, to be read again at O) | U1 S1g (closed) | L3P D1, D2, D3a, D3b |
 | A3 | the put decided once, one leg per face row | `put_on_faces`, `decide_put`, `put_on_links`, `decide_alone` | -4,600 to -5,400 (`l3-parity.md` 8) | U1 K4 | L3P P2 |
-| A4 | the get one row with its legs, one reply admit | `get_on`, `get_door`'s session half, the four holders of a get | -13,500 to -21,500 (`u456-advanced-group-kinds.md` 4, U6-1 to U6-3b, U6-2b) | U1 K2, U2 A1 | U6 |
+| A4 | the get one row with its legs, one reply admit | `get_on`, `get_door`'s session half, the four holders of a get | -13,500 to -21,500 (`u456-advanced-group-kinds.md` 4, U6-1 to U6-3b, U6-2b) | U1 K2, U2 A1 | open, 2026-12-14: U6-1 to U6-5, U6-2b and U6-3b are done (`u456-advanced-group-kinds.md` 4.1) and zenoh-pico's bytes are not reached. At `6e81be7263` a get's issue is `get_on` 8,418, `hold_leg` 2,361 and the door's `get_family` 3,532, `session_source` 614, `GetMoved::of` 380 and `GetShape::of` 120: 15,425 B by symbol against zenoh-pico's 5,011 for the same job (`docs/size/steps/get-one-life.md` 1), 10,414 B left |
 | A5 | the open a const region plan; the close a Close per face under the one lock | `lend_session`, `assemble`, `Registry::init_at`, `engine::plan`, `SessionDrive::close` | -13,000 to -19,000 (U1 R1 -10,000 to -14,000, S3c -3,000 to -5,000) | U1 K3 | U1 R1, S3 |
-| A6 | the tell and the replay over the face rows: one walk tells a face or a group what the tables hold | `wz_capi_coop::engine::replay` 7,228, `told` 3,557, `registry` 3,671, `faces_added`, `pinned` (reading O) | -10,000 to -14,000 | A1, S-D D1 | **unowned** (nearest: L3P L1 to L3) |
+| A6 | the tell and the replay over the face rows: one walk tells a face or a group what the tables hold | `wz_capi_coop::engine::replay` 7,228, `told` 3,557, `registry` 3,671, `faces_added`, `pinned` (reading O) | -10,000 to -14,000 | A1, S-D D1 | closed, 2026-12-13: every face is told by the one `tell_owed` (4,576 B), and `told_of` and `Told::delta` are 0 B (read at `31b7dd7981`); the group's own tell that is left is 376 B, about what its arm in the faces' walk would cost |
 | A7 | `CoopEngine`, `Core`, `CoreLock` and the port's `SessionEngine` as types; the advanced host bound to the core | the type layer, D3-8 | -5,000 to -8,000 (U1 S3a/b -3,000 to -5,000, P2 -2,000 to -3,000) | A1 to A6 | U1 S3, P2 |
 
 Sum: -91,000 to -119,000 on 198,294. The session job then reads 79,000 to 107,000 against 55,865.
@@ -282,7 +282,7 @@ estimate, not set against MP11 alone. Order: D4a, D4c, D4d, then D5.
 | step | change | deletes | est. B | waits on | lane |
 |---|---|---|---:|---|---|
 | E1 | the supervisor's link, dial and backoff a column of the face row; `LinkSupervisor` gone | `wz_runtime_coop::faces` 12,734 (reading O) less the column's reads | 0 to -6,000 (section 3.7: `faces.rs` owns 7,773 B by line; R2) | A5, S-D D4 | **unowned** (U1 S1g left the supervisor its link and dial, `u1-one-session-core.md:1120-1127`) |
-| E2 | one executor loop: the read, the lease and the reopen as tasks of one spin | `driver_loop`'s and `session_drive`'s own loops, `transport::state`'s turn | -3,000 to -5,000 | E1 | **unowned** |
+| E2 | one executor loop: the read, the lease and the reopen as tasks of one spin | `driver_loop`'s and `session_drive`'s own loops, `transport::state`'s turn | -3,000 to -5,000 | E1 | closed, 2026-12-13: the cooperative engine links no loop of `driver_loop` or `session_drive` (`run_session` 0 B, read at `31b7dd7981`); what is left of an executor is 89 B of empty rows |
 
 Read 2026-12-07 at `8e0b3c7fac`, body by body (`drive`, `transport::state`, `driver_loop`, `session_drive`, `faces`): no two bodies of the tasks job do one job. `TransportState::open_group`'s 1,392 B are `state.rs` lines inlined into the group's open, a multicast job's work the line rule files under tasks.
 
@@ -293,7 +293,7 @@ Read 2026-12-07 at `8e0b3c7fac`, body by body (`drive`, `transport::state`, `dri
 | F1 | codec | one chain walk over one visitor type (`walk_chain_with` 2 instances, 1,025 B, reading O) | -1,000 to -3,000 | SCE (size-closure-ledger 2) |
 | F2 | codec | codec-scale S1 to S3, W3 to W6 | to 32,000 to 45,000 for the area (closure.md 3) | codec-scale, SCE |
 | F3 | codec | read where 12-05's +8,000 came from (the jump between `mlis-1204` and `int-batch-1204` coincides with the SCE pin `47a3e50b32b`) before F2 is priced again | 0 | this note's bisection (5.3) |
-| G1 | text, collections | `core::fmt` out of the twin: a panic without its message, text written by the core's writers | -6,000 to -8,000 (the panic handler's message read kept every panic's `fmt::Arguments`, `f64fee8057`; reading O: `core::fmt` 1,345, `fmt::num` 1,012, `str` 1,803, `memchr` 554, `unicode::printable` 395, `escape` 336) | **unowned** |
+| G1 | text, collections | `core::fmt` out of the twin: a panic without its message, text written by the core's writers | -6,000 to -8,000 (the panic handler's message read kept every panic's `fmt::Arguments`, `f64fee8057`; reading O: `core::fmt` 1,345, `fmt::num` 1,012, `str` 1,803, `memchr` 554, `unicode::printable` 395, `escape` 336) | closed, 2026-12-13: `core::fmt`, `fmt::num`, `memchr` and `unicode` are 0 B in the twin (read at `31b7dd7981`); five `fmt::Write` impls of the core's own writers are left, 140 B |
 | L | links, text | U3 -10,200 to -13,500 (`u3-closed-link-set.md` 8.4); edge-parity-2 LK1 to LK3 to 5,258 to 6,658 | U3, edge-parity-2 |
 | V | doors | U2 (-28,300 to -38,400 whole, D1, G1 and W1 in part landed); edge-parity-2 DR1 to DR4, DK1, DS1 to 20,374 to 25,415 | U2, edge-parity-2 |
 | W | advanced | edge-parity-2 AV1 to AV3 to 21,519 to 28,737 | edge-parity-2 |
@@ -407,7 +407,7 @@ The ranges are this note's and the cited notes' estimates; none is a reading.
 | A1, A2, A3 | L3P E1/E2, D1 to D3b, P2; U1 S1 and S2 are their prerequisites, closed | the ceilings 9,483 / 10,129 / 758 as each step's acceptance |
 | A4 | U6-1 to U6-3b, U6-2b; U2 G1's session half | none |
 | A5, A7 | U1 R1, S3, P2 (= U4-12) | S3 judged by bytes, not by types: `CoopEngine`'s bodies gone, not its name |
-| A6, C1, C2, D5, E1, E2, G1 | none | new steps; each needs a lane |
+| A6, C1, C2, D5, E1, E2, G1 | none | new steps; A6, E2 and G1 are closed (section 3), each other one needs a lane |
 | D4 | `d4a-one-send-place.md` D4a to D4d | its step list and owner |
 | B3 | `u3-closed-link-set.md` TL1 | a structure step with about 0 B; it is not a reason to take a lane for size |
 | B1 | `u1-table-core.md` T1 to T4 | none |

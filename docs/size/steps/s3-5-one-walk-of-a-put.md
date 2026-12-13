@@ -2,8 +2,11 @@
 
 Status: design, 2026-12-12. The owner chose the structure on 2026-12-12 (a structural lane): the
 put goes as `docs/size/steps/s2-s3-declare-and-put.md` section 4 says, one walk of the links,
-and not by a planned lane laid over the walks that are (that adds a layer). Nothing here is built
-or measured yet; the numbers of section 2 are readings, named with where they were read.
+and not by a planned lane laid over the walks that are (that adds a layer). Read in main's code on
+2026-12-13: of section 3.2 the engine's one walk of the send lock's forms is built
+(`ac00d513fe`). `send_put` is not built, and every body section 4 names stands:
+they are step S3-5b of the register. The numbers of section 2 are readings, named with where they
+were read.
 
 ## 1. What is three
 

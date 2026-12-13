@@ -187,21 +187,28 @@ impl WindowsUdpSocket {
     }
 
     /// Send multicast datagrams out of `interface`: the interface that holds an IPv4 address
-    /// (`IP_MULTICAST_IF`), the interface of an index (`IPV6_MULTICAST_IF`), or, for the routing's
-    /// choice, the one the system picks, which needs no option.
+    /// (`IP_MULTICAST_IF`), the interface of an index (`IPV6_MULTICAST_IF`), or the one the system's
+    /// routing picks. An IPv4 socket asks for that one by the unspecified address: one that states
+    /// no interface sends its group's datagrams out of the loopback, which no other host hears.
     pub fn set_multicast_interface(
         &self,
         interface: GroupInterface,
     ) -> Result<(), WindowsNetError> {
         match (self.local, interface) {
-            (_, GroupInterface::Routing) => Ok(()),
-            (SocketAddr::V4(_), GroupInterface::V4(address)) => set_option(
-                self.socket,
-                ws::IPPROTO_IP,
-                ws::IP_MULTICAST_IF,
-                &in_addr(address),
-            )
-            .map_err(WindowsNetError::MulticastOption),
+            (SocketAddr::V4(_), GroupInterface::Routing | GroupInterface::V4(_)) => {
+                let address = match interface {
+                    GroupInterface::V4(address) => address,
+                    _ => Ipv4Addr::UNSPECIFIED,
+                };
+                set_option(
+                    self.socket,
+                    ws::IPPROTO_IP,
+                    ws::IP_MULTICAST_IF,
+                    &in_addr(address),
+                )
+                .map_err(WindowsNetError::MulticastOption)
+            }
+            (SocketAddr::V6(_), GroupInterface::Routing) => Ok(()),
             (SocketAddr::V6(_), GroupInterface::Index(index)) => {
                 set_option(self.socket, ws::IPPROTO_IPV6, ws::IPV6_MULTICAST_IF, &index)
                     .map_err(WindowsNetError::MulticastOption)
@@ -918,6 +925,24 @@ mod tests {
         );
     }
 
+    /// The routing's choice is stated to the system as the unspecified address, over an interface
+    /// named before it, which a socket whose egress nothing named asks for. Turned red by a routing's
+    /// choice that leaves the option as it was.
+    #[test]
+    fn the_routings_egress_is_the_unspecified_address() {
+        let socket = WindowsUdpSocket::bind(LOOPBACK).expect("an IPv4 socket");
+        socket
+            .set_multicast_interface(GroupInterface::V4(Ipv4Addr::LOCALHOST))
+            .expect("the loopback's egress");
+        let loopback = u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets());
+        assert_eq!(
+            option(&socket, ws::IPPROTO_IP, ws::IP_MULTICAST_IF),
+            loopback
+        );
+        crate::group::MulticastSocket::send_by_routing(&socket).expect("the routing's egress");
+        assert_eq!(option(&socket, ws::IPPROTO_IP, ws::IP_MULTICAST_IF), 0);
+    }
+
     /// A member joins a group on the interface the routing picks and hears a datagram this host
     /// sends to the group, the multicast path a group transport runs over. Not the loopback: the
     /// Windows loopback adapter carries no group.
@@ -933,7 +958,7 @@ mod tests {
             WindowsUdpSocket::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))).expect("a sender");
         sender
             .set_multicast_interface(GroupInterface::Routing)
-            .expect("the routing's egress asks nothing");
+            .expect("the routing's egress");
         sender
             .send_to(SocketAddr::from((group, member.local().port())), b"group")
             .expect("a send to the group");

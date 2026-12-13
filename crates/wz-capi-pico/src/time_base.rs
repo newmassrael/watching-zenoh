@@ -604,6 +604,43 @@ mod tests {
         }
     }
 
+    /// One time base times as many sessions as the program opens on it, one more than the pools the
+    /// library reserves hold (`HELD_SESSIONS`): the host's table of engines takes its rows as they
+    /// are opened, and a time base is bound by nothing sooner. Each runs on the program's time.
+    /// Turned red by a time base that holds its waits and watches in a table of a fixed length.
+    #[cfg(feature = "peer")]
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn a_time_base_times_one_more_session_than_the_build_holds() {
+        let program = Program::default();
+        program.now_ns.store(5_000_000_000, Ordering::SeqCst);
+        // SAFETY: `program` outlives the time base and every session on it, each closed here.
+        unsafe {
+            let mut time_base = null_time_base();
+            assert_eq!(zext_time_base_new(&mut time_base, &calls(&program)), Z_OK);
+            let count = wz_session_core::caps::HELD_SESSIONS + 1;
+            let sessions: Vec<_> = (0..count).map(|_| listening(Some(&time_base))).collect();
+            let now = |session| {
+                let engine = engine_of(session);
+                wz_capi_port::SessionApi::now_ms(crate::session::EngineHold::as_ref(&engine))
+            };
+            let opened: Vec<_> = sessions.iter().map(now).collect();
+            program.now_ns.fetch_add(1_500_000_000, Ordering::SeqCst);
+            assert_eq!(
+                zext_time_base_advanced(zext_time_base_loan(&time_base)),
+                Z_OK
+            );
+            for (session, opened) in sessions.iter().zip(opened) {
+                assert_eq!(now(session), opened + 1_500);
+            }
+            for session in sessions {
+                close(session);
+            }
+            zext_time_base_drop(zext_time_base_move(&mut time_base));
+        }
+        assert_eq!(program.drops.load(Ordering::SeqCst), 1);
+    }
+
     /// The CONTROL: a session given no time base runs on the system's clock, which the wall clock
     /// moves.
     #[cfg(feature = "peer")]

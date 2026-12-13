@@ -436,6 +436,14 @@ resource-snapshot = [
 # session's rows are the engine's (`wz-capi-coop/memory-rows`); those of the process's machines are
 # this ABI's, and nothing of either is linked into a build without it.
 session-memory = ["unstable-api", "wz-capi-coop?/memory-rows"]
+# `commit-rows`: a host's library commits the memory its sessions' tables and its process pools
+# reserve in two steps: every guaranteed row at the reservation (`OPEN_COMMITTED_ROWS`,
+# `HELD_COMMITTED_SLOTS`, every row by default), the rest of each table and pool a chunk at a time
+# as its rows are first used, a chunk the system refuses being the refusal of the call that asked for
+# the row. wz's own, which zenoh-pico has not, so off as the reference build is. The session's is the
+# engine's (`wz-capi-coop/commit-rows`), where its tables are placed at the open; memory a program
+# provides is laid whole.
+commit-rows = ["wz-capi-coop?/commit-rows", "wz-session-core/commit-rows"]
 # `panic-report-formatted`: the report the library's panic handler on a host writes before it ends
 # the process (`wz-cdylib-runtime`, `panicked`) carries the panic's message formatted with its
 # arguments by `core::fmt`, for a debug build. Off, the report is the place the panic was raised
@@ -1299,6 +1307,15 @@ transport-qos = ["wz-capi-coop?/transport-qos"]
 # read slot alone (docs/design/session-pico-preset.md, stage 1); with the switch each face keeps
 # its own place and the plans its sends are written from.
 face-send-places = ["peer", "wz-capi-coop?/face-send-places"]
+# `window-joins`: a put sent while the program's batch window (`zp_batch_start`) is open appended
+# to the frame its peer's link holds open, with nothing asked of the link (`wz-capi-coop`'s
+# `window-joins`); what reaches the peer is the same either way. Off, as zenoh-pico writes each put
+# of a batch through its transport's serialization of a message
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`), each put of the
+# window is sent as any send is and the library links none of the join's bodies. A build that sends
+# no put with its face's place alone (no peer, or one thread with every face under the session's
+# lock) joins nothing whatever is named.
+window-joins = ["wz-capi-coop?/window-joins"]
 # `prepared-group-puts`: a bare put a take sent to every group kept for the bare puts after it
 # (`wz-capi-coop`'s `prepared-group-puts`), which send it with nothing of the session taken but the
 # place it is sent under: each group row's own with `face-send-places`, the session's send lock in
@@ -1313,6 +1330,15 @@ prepared-group-puts = ["wz-capi-coop?/prepared-group-puts"]
 # subscription against the key of every Push (`vendor/zenoh-pico/src/session/subscription.c` @
 # `_z_subscription_get_infos(`), the library carries no plan, and each Push walks the subscribers.
 rx-key-plans = ["wz-capi-coop?/rx-key-plans"]
+# `push-runs`: the Pushes of one publisher on one link handed as a run (`wz-capi-coop`'s
+# `push-runs`): a Push that begins with the bytes of one of the last its link handed is handed to
+# the same subscriber with its own payload, with no key read, no subscriber matched and no lock of
+# the session's taken, until a subscriber comes or goes or the peer sends anything but a Push. Off,
+# as zenoh-pico reads each Push and matches each subscription against its key
+# (`vendor/zenoh-pico/src/session/subscription.c` @
+# `static z_result_t _z_subscription_get_infos(`), the library keeps no Push. Only the
+# multi-threaded library has a read task to hand them, so it implies `multi-thread`.
+push-runs = ["multi-thread", "wz-capi-coop?/push-runs"]
 # `concurrent-reads`: reads of one session from several threads at once (`wz-capi-coop`'s
 # `concurrent-reads`): a `zp_read` beside the read task, or beside another thread's, waits for the
 # reader's seat and leads the next read, while the read before it steps the faces it claimed, so
@@ -1562,7 +1588,7 @@ gossip = ["peer", "wz-capi-coop?/gossip", "dep:wz-router-core", "wz-router-core/
 # build of the arm it compiled against. The engine is stepped by the program in the
 # single-threaded arm and by its read task in the multi-threaded one; this gives the engine its
 # read task (`wz-capi-coop`'s `threads`).
-multi-thread = ["wz-capi-coop?/threads"]
+multi-thread = ["wz-capi-coop?/threads", "wz-node-time?/threads"]
 # `single-thread`: the single-threaded arm, stated. A library of it is entered by one thread at a
 # time and starts no thread, as zenoh-pico's single-threaded build is, so the host's locks it is
 # built over (`wz-host-sync`, beside `os-host`) are flags and their notifications nothing, and a
@@ -1685,6 +1711,7 @@ pinning-lock = [
     "supervision",
     "resource-snapshot",
     "session-memory",
+    "commit-rows",
     "panic-report-formatted",
     "segment-sender",
     "key-wire-forms",
@@ -1768,8 +1795,10 @@ pinning-lock = [
     "interface-list-no-heap",
     "transport-qos",
     "face-send-places",
+    "window-joins",
     "prepared-group-puts",
     "rx-key-plans",
+    "push-runs",
     "concurrent-reads",
     "thread-names",
     "reassembly-router",

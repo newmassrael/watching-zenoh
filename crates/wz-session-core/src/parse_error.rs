@@ -120,6 +120,15 @@ pub enum InboundParseError {
     /// [`Self::Codec`]: the bytes are well-formed and the value they spell is
     /// the one no node has.
     InvalidZid(crate::session_zid::ZidError),
+    /// An Init, a JOIN or a Hello whose role bits are `0b11`, which names none of the three roles.
+    ///
+    /// zenoh's decoder refuses the message on it (`commons/zenoh-codec/src/transport/init.rs` @
+    /// `_ => return Err(DidntRead),`, `commons/zenoh-codec/src/transport/join.rs` @
+    /// `_ => return Err(DidntRead),`, `commons/zenoh-codec/src/scouting/hello.rs` @
+    /// `_ => return Err(DidntRead),`). Distinct from [`Self::Codec`] for the reason
+    /// [`Self::InvalidZid`] is: the bytes are well-formed and the value they spell is the one the
+    /// protocol leaves undefined.
+    UndefinedRole,
 }
 
 impl fmt::Display for InboundParseError {
@@ -151,6 +160,7 @@ impl fmt::Display for InboundParseError {
                 wz_codecs::wire_const::PROTOCOL_VERSION
             ),
             Self::InvalidZid(why) => write!(f, "inbound message names no zid: {why}"),
+            Self::UndefinedRole => write!(f, "inbound message names no role the protocol defines"),
         }
     }
 }
