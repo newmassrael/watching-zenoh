@@ -5394,6 +5394,10 @@ impl SharedSession {
         R: Fn(&TokioSession, PublishOptions, &P) -> Leg,
         L: FnOnce(&TokioSession, PublishOptions, P) -> Leg,
     {
+        // This engine sends a publish addressed to one node on that node's face alone and tells
+        // its caller nothing of a face apart: a fallback to the node's groups and a report of the
+        // sends are refused by name, before anything is sent.
+        StatementNotHonoured::of_fallback_or_report(opts)?;
         // ONE timestamp for the publish, minted here before any leg reads `opts`: every leg
         // (each face's session and the local plane) would otherwise take the next one off the
         // node's clock for itself, and a subscriber over the wire and one in this session would
@@ -12977,6 +12981,71 @@ mod face_up_order_tests {
             1,
             "one that states nothing reaches the session itself"
         );
+    }
+
+    /// A publish addressed to one node that falls back to its groups, or that asks for a report of
+    /// its sends, is refused by name and sends nothing, not even to the session itself: this engine
+    /// sends a write to one node on its face alone and reports no face apart. Turned red by a
+    /// fan-out that sends such a publish as if it stated neither.
+    #[test]
+    fn a_publish_this_engine_cannot_fall_back_or_report_is_refused_by_name() {
+        use wz_session_core::link_report::{LinkOutcome, LinkReport};
+        #[derive(Debug)]
+        struct Nothing;
+        impl LinkReport for Nothing {
+            fn note(
+                &self,
+                _: Option<LinkSlot>,
+                _: Option<&SessionZid>,
+                _: LinkOutcome,
+            ) -> Option<usize> {
+                None
+            }
+            fn settle(&self, _: usize, _: LinkOutcome) {}
+        }
+        let shared = SharedSession::new_with_resources(
+            TokioTime::new(),
+            SessionZid::from([0x11; 16]),
+            SessionResources::under(SessionPolicy::of_original(
+                wz_session_core::policy::Original::ZenohC,
+            )),
+        )
+        .expect("test host entropy");
+        let sent = std::cell::Cell::new(0usize);
+        let publish = |opts: PublishOptions| {
+            shared.fan_out_with(
+                None,
+                &opts,
+                PutKey::Literal("wz/stated"),
+                &b"v"[..],
+                |_: &TokioSession, _: PublishOptions, _: &&[u8]| {
+                    sent.set(sent.get() + 1);
+                    Leg::Delivered(0)
+                },
+                None,
+                |_: &TokioSession, _: PublishOptions, _: &[u8]| {
+                    sent.set(sent.get() + 1);
+                    Leg::Delivered(0)
+                },
+            )
+        };
+        let node = SessionZid::from([0x22; 16]);
+        assert_eq!(
+            publish(
+                PublishOptions::put()
+                    .with_target_peer(node)
+                    .with_node_fallback(wz_session_core::peer_target::NodeFallback::Groups)
+            ),
+            Err(FanoutError::NotHonoured(StatementNotHonoured::TargetPeer))
+        );
+        let report = Nothing;
+        assert_eq!(
+            publish(PublishOptions::put().with_link_report(&report)),
+            Err(FanoutError::NotHonoured(StatementNotHonoured::LinkReport))
+        );
+        assert_eq!(sent.get(), 0, "a refused publish sent nothing");
+        assert!(publish(PublishOptions::put()).is_ok(), "CONTROL");
+        assert_eq!(sent.get(), 1, "one that states neither is sent");
     }
 
     /// A face that is down, or was never told the key, takes no part: the others are still

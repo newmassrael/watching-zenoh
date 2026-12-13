@@ -24,6 +24,7 @@ use wz_codecs::wire_const;
 use crate::frame_encode::{begin_frame, frame_flags, write_fragment_head};
 use crate::inbound::{parse_fragment_in_place, parse_frame_in_place, parse_inbound, InboundFrame};
 use crate::qos::Priority;
+use crate::tx_buf::over_vec;
 
 /// Payload bytes after a header: two network-message ids.
 const PAYLOAD: [u8; 2] = [0x1D, 0x1E];
@@ -154,7 +155,10 @@ fn every_frame_header_written_here_is_the_header_the_document_reads() {
         for reliable in [false, true] {
             for qos in qos_cases() {
                 let mut unit = Vec::new();
-                begin_frame(&mut unit, sn, frame_flags(reliable), qos).expect("a Vec grows");
+                over_vec(&mut unit, |buf| {
+                    begin_frame(buf, sn, frame_flags(reliable), qos)
+                })
+                .expect("a Vec grows");
                 unit.extend_from_slice(&PAYLOAD);
                 assert_frame_read_alike(&unit);
             }
@@ -165,12 +169,9 @@ fn every_frame_header_written_here_is_the_header_the_document_reads() {
 #[test]
 fn the_frame_header_written_here_for_upstreams_values_is_upstreams() {
     let mut header = Vec::new();
-    begin_frame(
-        &mut header,
-        300,
-        frame_flags(false),
-        Some(Priority::from_wire(2)),
-    )
+    over_vec(&mut header, |buf| {
+        begin_frame(buf, 300, frame_flags(false), Some(Priority::from_wire(2)))
+    })
     .expect("a Vec grows");
     assert_eq!(header, UPSTREAM_FRAME_QOS);
     let mut unit = header;
@@ -188,8 +189,10 @@ fn every_fragment_header_written_here_is_the_header_the_document_reads() {
                 {
                     for qos in qos_cases() {
                         let mut unit = Vec::new();
-                        write_fragment_head(&mut unit, sn, reliable, more, first, drop_marker, qos)
-                            .expect("a Vec grows");
+                        over_vec(&mut unit, |buf| {
+                            write_fragment_head(buf, sn, reliable, more, first, drop_marker, qos)
+                        })
+                        .expect("a Vec grows");
                         unit.extend_from_slice(&PAYLOAD);
                         assert_fragment_read_alike(&unit);
                     }
@@ -202,15 +205,17 @@ fn every_fragment_header_written_here_is_the_header_the_document_reads() {
 #[test]
 fn the_fragment_header_written_here_for_upstreams_values_is_upstreams() {
     let mut header = Vec::new();
-    write_fragment_head(
-        &mut header,
-        300,
-        true,
-        true,
-        true,
-        true,
-        Some(Priority::from_wire(2)),
-    )
+    over_vec(&mut header, |buf| {
+        write_fragment_head(
+            buf,
+            300,
+            true,
+            true,
+            true,
+            true,
+            Some(Priority::from_wire(2)),
+        )
+    })
     .expect("a Vec grows");
     assert_eq!(header, UPSTREAM_FRAGMENT_FIRST);
     let mut unit = header;

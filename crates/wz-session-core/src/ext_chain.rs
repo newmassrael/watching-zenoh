@@ -1454,18 +1454,21 @@ mod tests {
             use crate::tx_buf::{SliceTxBuf, TxBuf};
             let mut storage = [0u8; 64];
             let mut fixed = SliceTxBuf::new(&mut storage);
-            encode_ext_chain_into(&mut fixed, &entries).expect("the chain fits 64 bytes");
+            encode_ext_chain_into(&mut crate::tx_buf::EncodeBuf::from(&mut fixed), &entries)
+                .expect("the chain fits 64 bytes");
             assert_eq!(fixed.as_slice(), expected.as_slice());
         }
 
         let mut grown: Vec<u8> = Vec::new();
-        encode_ext_chain_into(&mut grown, &entries).expect("a vector grows");
+        crate::tx_buf::over_vec(&mut grown, |buf| encode_ext_chain_into(buf, &entries))
+            .expect("a vector grows");
         assert_eq!(grown, expected);
 
         // The empty chain writes nothing, in both forms.
         assert!(encode_ext_chain(&[]).is_empty());
         let mut empty: Vec<u8> = Vec::new();
-        encode_ext_chain_into(&mut empty, &[]).expect("nothing to write");
+        crate::tx_buf::over_vec(&mut empty, |buf| encode_ext_chain_into(buf, &[]))
+            .expect("nothing to write");
         assert!(empty.is_empty());
     }
 
@@ -1478,7 +1481,7 @@ mod tests {
         let mut storage = [0u8; 3];
         let mut fixed = SliceTxBuf::new(&mut storage);
         assert_eq!(
-            encode_ext_chain_into(&mut fixed, &entries),
+            encode_ext_chain_into(&mut crate::tx_buf::EncodeBuf::from(&mut fixed), &entries),
             Err(sce_forge_runtime::codec::CodecError::BufferOverflow)
         );
     }

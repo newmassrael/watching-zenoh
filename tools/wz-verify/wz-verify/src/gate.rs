@@ -179,6 +179,23 @@ pub trait Gate: Sync {
     /// tree.
     fn selftest(&self, cx: &Context) -> Report;
 
+    /// What the gate finds in `tree` that `moved` could have put there: the rule of its check,
+    /// asked only of what the moved paths reach, in under a second, since the commit hook asks it
+    /// (`change.rs`). None when no moved path is its subject, and for a gate that answers no
+    /// change. The same question is asked of a parent of the change with the same `moved`, so
+    /// what that one already had is not laid on the change. A gate that cannot reach its verdict
+    /// in that time screens here, and judges in [`Gate::change_whole`].
+    fn change(&self, _tree: &Corpus, _moved: &Moved) -> Option<Result<Vec<Found>, String>> {
+        None
+    }
+
+    /// The verdict of a gate whose [`Gate::change`] is a screen, which may find what the rule
+    /// does not: asked only where the screen finds something no parent has, and its answer stands
+    /// in place of the screen's. None for a gate whose screen is its verdict.
+    fn change_whole(&self, _tree: &Corpus, _moved: &Moved) -> Option<Result<Vec<Found>, String>> {
+        None
+    }
+
     /// Print what the gate finds, of `which` or of everything when it is empty. Only a gate
     /// that [`Gate::lists`] is asked.
     fn list(&self, _cx: &Context, _which: &str) -> Report {
@@ -211,6 +228,24 @@ impl From<Exit> for Report {
             code: exit.code,
         }
     }
+}
+
+/// What a change moves: the paths whose content is that of none of its parents.
+#[derive(Debug, Default)]
+pub struct Moved {
+    /// Every such path, one the change removes too.
+    pub paths: BTreeSet<String>,
+    /// Those of `paths` no parent holds.
+    pub added: BTreeSet<String>,
+}
+
+/// One finding of [`Gate::change`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// What it is about, without what an unrelated edit moves (a line number, a trail of
+    /// calls): a parent that has a finding of this key has this finding.
+    pub key: String,
+    pub text: String,
 }
 
 /// What a gate prints, and its exit code.

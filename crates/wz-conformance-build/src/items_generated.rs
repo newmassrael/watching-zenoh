@@ -84,6 +84,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("encoding-parts", &["core", "pico"]),
     ("publication-options", &["core", "pico"]),
     ("publication-targets", &["core", "pico"]),
+    ("publication-fallback", &["core", "pico"]),
     ("publisher-settings", &["core", "pico"]),
     ("publisher-metadata", &["core", "pico"]),
     ("link-tls", &["core", "pico"]),
@@ -187,6 +188,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("outbound-key-canon", &["core", "pico"]),
     ("scouting-ext-read-past", &["core", "pico"]),
     ("declaration-refusal-excludes", &["core", "pico"]),
+    ("unheld-token-retraction", &["core", "pico"]),
 ];
 
 /// Each layout switch that is not a capability (`wz_config.arm_switches`) and the ABIs whose

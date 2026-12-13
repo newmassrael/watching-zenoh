@@ -266,8 +266,14 @@ pub const LANE_COMMANDS: &[(&str, &[&str])] = &[
     ("E", &["clang"]),
     ("C1ob", &["ar", "as", "bwrap", "c++", "cc", "ld"]),
     ("Vcov", &["rustup"]),
-    ("Vtsan", &["bwrap", "c++", "cc", "cmake", "rustup"]),
-    ("Vasan", &["bwrap", "c++", "cc", "cmake", "rustup"]),
+    (
+        "Vtsan",
+        &["bwrap", "c++", "cc", "cmake", "llvm-symbolizer", "rustup"],
+    ),
+    (
+        "Vasan",
+        &["bwrap", "c++", "cc", "cmake", "llvm-symbolizer", "rustup"],
+    ),
     ("Vmiri", &["rustup"]),
     ("C1bnl", &["c++", "cmake", "curl"]),
 ];

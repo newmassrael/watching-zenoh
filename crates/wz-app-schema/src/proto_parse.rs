@@ -254,6 +254,8 @@ pub struct FileAst {
 /// A readable name for what a token is, for "expected X, found Y".
 struct Found<'t, 'a>(&'t Tok<'a>);
 
+wz_session_core::nested_pieces!(Found<'_, '_>);
+
 impl Pieces for Found<'_, '_> {
     fn put_to(&self, out: &mut dyn PieceOut) {
         match self.0 {
