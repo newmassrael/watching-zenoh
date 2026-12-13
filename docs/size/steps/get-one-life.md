@@ -394,6 +394,7 @@ end the get before its groups were asked.
 | the groups | walked and counted in the first hold, counted again in the write's | counted once, in the hold that writes to them |
 | what holds the get until then | the groups' Finals | one leg of the issue's own, `registry::ISSUE_PLACE`: the last place of the get's column |
 | the end of the issue | a take-back hold, a hold for each group, and the end read in each | one loop: each round takes back the legs no link took, asks one group, and the last reads the end (`Session::settle_issue`) |
+| the request | a build of face places took a plan's slot for it, copied its entry, gave each face a ticket and told every face what it was owed under the take; a build of the send lock held that lock and walked the faces for what they were owed around the decision | decided under the session's lock alone (`Session::decided`) and written after it to each face, which is told what it is owed ahead of it, as a put's leg is (`Session::own_after_take`) |
 | the links | `next_face_on` for each face and once more past the last, each wire found again | one walk, `FaceWires::up_wires_on`, the body that reads a put's faces; `next_face_on`, `FaceWires::up_wire`, `TransportState::next_up_face` and `next_group_to_ask` go |
 
 **What the mark costs.** One place of the column: `LEG_FACES` counts it, so the column takes one
@@ -412,20 +413,36 @@ come before the writer takes the session again.
 | `a_get_of_the_group_a_member_joins_before_its_write_is_owed_the_joined_members_final` | the members are counted in the first hold |
 | `a_get_of_the_group_a_member_leaves_before_its_write_ends_with_the_members_left` | the members are counted in the first hold |
 | `a_get_of_two_faces_finds_both_in_one_walk` | the faces are walked again for each face after the first |
+| `a_get_takes_no_slot_of_the_plans` | the request is decided through a plan |
+| `a_get_sent_while_no_face_is_owed_walks_no_face` | the decision walks the faces for what they are owed |
+| `a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place` | the write waits for a held face's place before it goes to a free one |
 | `a_get_cancelled_between_its_links_and_its_groups_asks_no_group` | a round asks a group for a get that no longer stands |
 
 **The targets.** Bytes, absolute: `get_on` 5,600, the DLL image (`pdef`) 472,400 and the API image
-(`api`) 579,400. Instructions: a get costs W 17,810 against P 11,836 (1.50, the release profile's
-`opprofile` at 8 B), and each layer's target is what zenoh-pico pays there
-(`docs/design/op-cost-declare-get-open.md` 15.1, whose W column is the last reading by layer, 14,584
-in all, and not that of 17,810):
+(`api`) 579,400. Instructions, of one get at 8 B (both threads), in the two builds a get is
+read in:
 
-| layer | W, last by layer | target (P) | what closes it |
-|---|---:|---:|---|
-| the door | 745 | 172 | the request written once where the engine reads it (step 12) |
-| the issue around the send | 2,058 | 1,339 | this section |
-| the request's send | 2,619 | 2,148 | the send path (steps 8 and 9) |
-| the read's socket, frame walk and turn | 2,858 | 2,467 | the link's due a kept word (step 14) |
-| the decode of the reply and the Final | 1,849 | 1,599 | the response's own chain hook (step 15) |
-| the reply and the Final handed | 3,728 | 3,400 | the Final ends and hands in one hold (step 13) |
-| **an operation** | **14,584** | **11,836** | |
+| build | W before this section | target (P) | to close |
+|---|---:|---:|---:|
+| the default build | 15,134 | 11,782 | 3,352 |
+| the release profile of the package | 17,810 | 11,836 | 5,974 |
+
+Each layer's target is what zenoh-pico pays there (`docs/design/op-cost-declare-get-open.md` 15.1).
+The W column is that section's reading by layer, 14,584 in all; the two builds above are not read by
+layer. The last column is what a step is estimated to take off, so the layers' targets, and not the
+estimates, are what the operation is held to:
+
+| layer | W, last by layer | target (P) | what closes it | estimate |
+|---|---:|---:|---|---:|
+| the door | 745 | 172 | the request written once where the engine reads it (step 12) | -300 |
+| the issue around the send | 2,058 | 1,339 | this section | to be read at its tip |
+| the request's send | 2,619 | 2,148 | the send path (steps 8 and 9) | -450 a frame, -300 |
+| the read's socket, frame walk and turn | 2,858 | 2,467 | the link's due a kept word (step 14) | -150 |
+| the decode of the reply and the Final | 1,849 | 1,599 | the response's own chain hook (step 15) | -150 |
+| the reply and the Final handed | 3,728 | 3,400 | the Final ends and hands in one hold (step 13) | -250 |
+| K2, in the two layers above and the read | | 0 | the clock of a record and of a frame's head handed down from the read's own | -148 |
+| **an operation** | **14,584** | **11,836** | | |
+
+The layers sum to W 13,857 and P 11,125; the rest of each operation (W 727, P 711) is in none of
+them. K2 is the receive side's own step and is not part of
+this section.
