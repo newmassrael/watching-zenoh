@@ -401,7 +401,7 @@ fn segments() {
         })
         .expect("split");
     }
-    let mut joiner = PieceJoiner::new(SEGMENT_PROFILE, "bench/pieces").expect("a joiner");
+    let mut joiner = PieceJoiner::new(SEGMENT_PROFILE).expect("a joiner");
     assert_eq!(measured_join(&mut joiner, &pieces), ROUNDS);
     println!("measured_join\t{} pieces", ROUNDS * PIECES);
 }

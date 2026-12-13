@@ -8,10 +8,10 @@ use core::num::NonZeroU64;
 use wz_session_core::duty_outbox::Duties;
 use wz_session_core::transfer_procedure::{Receiving, ReceivingEvent, ReceivingState};
 
-use super::runs::{Added, Runs};
 use super::{
     Admission, Endpoint, Event, Node, Offer, Options, Refusal, Slots, Unjudged, Verdict, Written,
 };
+use crate::piece_runs::{Added, Runs};
 use crate::transfer_message::{
     self, AbortReason, Class, Cut, Message, NoPlace, Numbers, OfferResult, PieceOrder, PieceSize,
     Role, To,
@@ -892,20 +892,19 @@ impl Endpoint<'_, '_> {
             return Joined::Wrong;
         }
         place.total = total;
-        match place.arrived.add(start, end) {
+        let room = self.room.get_mut(at * self.place_bytes..);
+        match place
+            .arrived
+            .put(room.unwrap_or_default(), start, message.chunk)
+        {
             Added::New => {}
             Added::Held | Added::Full => return Joined::Nothing,
+            Added::Outside => return Joined::Wrong,
         }
         if start == 0 {
             place.first = Some(message.chunk.len() as u64);
         }
-        let whole = total == Some(place.arrived.front() as u64);
-        let room = self.room.get_mut(at * self.place_bytes..);
-        match room.and_then(|room| room.get_mut(start..end)) {
-            Some(bytes) => bytes.copy_from_slice(message.chunk),
-            None => return Joined::Wrong,
-        }
-        match whole {
+        match total == Some(place.arrived.front() as u64) {
             true => Joined::Whole,
             false => Joined::Part,
         }

@@ -65,7 +65,6 @@
 #[cfg(feature = "alloc")]
 mod parts;
 mod receiving;
-mod runs;
 mod sending;
 #[cfg(all(test, feature = "alloc"))]
 mod tests;
