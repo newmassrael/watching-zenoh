@@ -1043,7 +1043,17 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'pico-opcount/Ird') }}
         run: bash scripts/run-ci.sh --layer Ird
 
-      # A row to lower is written from these (opcount_ratchet.py --write).
+      # A cell below its row: the next landing carries its receipt and its filing lowers the row
+      # (scripts/lib/opcount_lowered.py). A run with none keeps no artifact of this name.
+      - name: Keep the receipts of the cells below their rows
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opcount-lowered
+          path: target/opcount-ratchet/lowered/
+          retention-days: 30
+          if-no-files-found: ignore
+
       - name: Keep the runs
         if: always()
         uses: actions/upload-artifact@v4

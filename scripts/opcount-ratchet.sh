@@ -13,8 +13,8 @@
 # For each commit the lane's rows are of (opcount_ratchet.py --lane), scripts/pico-compare.sh opcount-pair builds the
 # library of that commit and this tree's and reads both in one run, so no figure of another machine is compared; then
 # opcount_ratchet.py --judge reads the runs together. The runs' record.txt, per-op.tsv and report.txt stay under
-# target/opcount-ratchet/<lane>/<commit>/, and a row to lower is written from them
-# (opcount_ratchet.py --write target/opcount-ratchet/<lane>/*).
+# target/opcount-ratchet/<lane>/<commit>/. A cell below its row is kept in target/opcount-ratchet/lowered/<lane>.json,
+# the receipt the next landing files (scripts/lib/opcount_lowered.py); with none the lane leaves no such file.
 #
 # EXIT. The judge's: 0 every cell held, 1 one rose, 3 one could not be judged, 2 refused. Only 0 is a pass.
 set -uo pipefail
@@ -30,7 +30,8 @@ pairs="$(python3 "$ROOT/scripts/lib/opcount_ratchet.py" --lane "$lane")" || {
     exit 2
 }
 kept="$WZ_ARTIFACTS/target/opcount-ratchet/$lane"
-rm -rf -- "$kept"
+# A lane that ends before its judge leaves no receipt of an earlier run.
+rm -rf -- "$kept" "$WZ_ARTIFACTS/target/opcount-ratchet/lowered/$lane.json"
 mkdir -p "$kept" || exit 2
 
 runs=()
@@ -50,4 +51,5 @@ while read -r commit ops; do
     runs+=("$kept/$commit")
 done <<<"$pairs"
 
-python3 "$ROOT/scripts/lib/opcount_ratchet.py" --judge "${runs[@]}"
+python3 "$ROOT/scripts/lib/opcount_ratchet.py" --judge "${runs[@]}" \
+    --receipt "$WZ_ARTIFACTS/target/opcount-ratchet/lowered/$lane.json"

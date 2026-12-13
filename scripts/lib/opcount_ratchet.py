@@ -5,7 +5,8 @@
 unsaid: each is held to the least it was read at.
 
     opcount_ratchet.py --judge RUN...     judge what the runs read against the table
-    opcount_ratchet.py --write RUN...     write what they read into the table
+                       [--receipt FILE]   and leave the readings below their rows in FILE, the receipt a landing files
+    opcount_ratchet.py --write RUN...     write into the table the cells it has no row for, and the raised ones
                        [--raise CELL --reason WHY --owner ID]
     opcount_ratchet.py --lane LANE        the pairs that judge a lane: a commit and the operations, a line each
     opcount_ratchet.py --check            the table well formed, and no figure raised without its reason
@@ -26,11 +27,25 @@ since it has a cell of its own.
      "raised": {"from": N, "reason": WHY, "owner": ID}, "reread": {"ir": N, "was": N, "commit": SHA}}
 
 `commit` is the one that was read, `counts` the two counts the line is the difference of, `instrument` names an entry of
-the table's `instruments`, and `raised` stands only on a row that went up, until a reading lowers it. `reread` stands on
+the table's `instruments`, and `raised` stands only on a row that went up. `reread` stands on
 a row written by another instrument than the one before it: that row's figure and commit, and what the new instrument
 read at that commit. zenoh-pico's
 figures are not here: what a landing costs wz is read against wz, and the gap to zenoh-pico is a goal
 (deploy/perf_goals.json).
+
+## The rows that went down
+
+A person writes a first row and a row that goes up. A row goes down with no person: a lane that reads a cell below its
+row leaves a receipt, the next landing carries it and its filing writes deploy/opcount-ratchet/lowered.json
+(opcount_lowered.py), which nothing else writes. Left to a person, a saving nobody wrote down could be given back and no
+lane would say so.
+
+A receipt and that file have one form, schema wz-opcount-lowered/1: rows as above with no `raised` and with
+`"of": {"ir": N, "commit": SHA}`, in a receipt the row the cell was read below, in the file the row of the table it
+stands in place of. A lowered row stands only while the table holds the row it names, so a raise, which is a new row of
+the table, ends it, and a receipt counts only against the row it names, so one from before a raise does not undo it.
+Everywhere here "its row" is the lowered one where one stands. The lowest of several receipts of a cell is filed, not
+the last: a figure that went down and part of the way up again is red against it.
 
 ## The instrument
 
@@ -53,20 +68,20 @@ it is not judged and the answer says what differs.
     a cell read alone, with another instrument than its row's                NOT-MEASURED  exit 3
     a cell read beside another commit than its row's                         NOT-MEASURED  exit 3
     a cell the table has no row for                                          NOT-MEASURED  exit 3
-    a cell below its row past the tolerance                                  LOWER, the row to write
+    a cell below its row past the tolerance                                  LOWER, a row of --receipt
     anything else                                                            SAME
 
 A cell of an operation the run does not name is not its business: a lane runs some of them. NOT-MEASURED is never a
 pass, and a ROSE beside one is still exit 1.
 
---write puts the LOWER cells and the ones with no row in the table and leaves the SAME ones, so a drift inside the
-tolerance is held against the figure it began at. It raises a cell only where --raise names it, with the reason and
-the recorded item that owes it: an open debt of the store's inventory or a step of deploy/size_register.toml, as a goal's
+A SAME cell leaves its row, so a drift inside the tolerance is held against the figure it began at. --write puts the
+cells with no row in the table and raises a cell only where --raise names it, with the reason and the recorded item that owes it: an open debt of the store's inventory or a step of deploy/size_register.toml, as a goal's
 owner (perf_landings.py owners_of).
 
 ## The rules of --check
 
     a table that is not of the schema, or not as --write writes it           FAIL
+    a lowered file that is not, or not as the filing writes it               FAIL
     a `raised` with no reason, or whose owner is neither                     FAIL
     a figure above the one of the table this change began from, with no
     `raised` that says it rose from there                                    FAIL
@@ -101,6 +116,9 @@ from opcount_agree import Refused, Run  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 TABLE = "deploy/opcount_ratchet.json"
 SCHEMA = "wz-opcount-ratchet/1"
+#: The rows that went down, written by the landing's filing alone, and the form they share with a lane's receipt.
+LOWERED = "deploy/opcount-ratchet/lowered.json"
+LOWERED_SCHEMA = "wz-opcount-lowered/1"
 #: The cells held, in the order the table writes them.
 CELLS = ("put/op", "get/op", "get/peer", "declare-sub/op", "declare-pub/op", "declare-qbl/op", "declare-recv/op",
          "open/op", "none/op")
@@ -117,6 +135,7 @@ EXIT_OK, EXIT_ROSE, EXIT_REFUSED, EXIT_UNMEASURED = 0, 1, 2, 3
 ROW_KEYS = {"ir", "commit", "date", "counts", "instrument"}
 RAISED_KEYS = {"from", "reason", "owner"}
 REREAD_KEYS = {"ir", "was", "commit"}
+PLACE_KEYS = {"ir", "commit"}
 #: The three lanes the cells are judged in after a landing (scripts/opcount-ratchet.sh), each with its operations.
 LANES = {"get": ("get",), "send": ("put", "none"),
          "declare": ("declare-sub", "declare-pub", "declare-qbl", "declare-recv", "open")}
@@ -124,7 +143,12 @@ ABOUT = ("The instructions per operation the pico C library executes, each held 
          "(scripts/lib/opcount_ratchet.py, written by its --write and never by hand): a row is one operation and the "
          "process counted, wz's line of a scripts/pico-compare.sh opcount run, the commit that run was of and the "
          "instrument that read it. A reading above a row past 0.1% or 0.5 instructions is red; one below it becomes "
-         "the row; a row goes up only with a reason and the recorded item that owes it.")
+         "the row in deploy/opcount-ratchet/lowered.json, at the next landing; a row goes up only with a reason and the "
+         "recorded item that owes it.")
+ABOUT_LOWERED = ("Readings below their rows of deploy/opcount_ratchet.json (scripts/lib/opcount_ratchet.py, \"The rows that "
+                 "went down\"), written by a lane as a receipt and by the landing's filing into "
+                 "deploy/opcount-ratchet/lowered.json, never by hand.")
+EMPTY: dict[str, dict] = {"cells": {}, "instruments": {}}
 
 
 class Cell(NamedTuple):
@@ -282,54 +306,146 @@ def exit_of(verdicts: list[Verdict]) -> int:
     return EXIT_ROSE if ROSE in states else EXIT_UNMEASURED if UNMEASURED in states else EXIT_OK
 
 
-def written(table: dict, cells: dict[str, Cell], today: str, raised: dict[str, dict]) -> dict:
-    """The table with what the runs read in it. `raised` gives the reason and the owner of each cell that may go up;
-    a cell that rose without one, one read with another instrument or not measured, and a raise of a cell that did not
-    rise are refused."""
-    rows, instruments = dict(table["cells"]), dict(table["instruments"])
-    states = {v.cell: v for v in judge(table, cells)}
+def place(row: dict) -> dict:
+    """How a row is named by one that stands below it or in its place."""
+    return {"ir": row["ir"], "commit": row["commit"]}
+
+
+def new_row(cell: Cell, was: dict | None, today: str) -> dict:
+    """The row a reading makes over the one before it."""
+    row = {"ir": cell.ir, "commit": cell.commit, "date": today, "counts": cell.counts,
+           "instrument": digest(cell.instrument)}
+    if was is not None and row["instrument"] != was["instrument"]:
+        # Only a pair is judged across instruments, so the run read the row's commit too.
+        row["reread"] = {"ir": cell.base_ir, "was": was["ir"], "commit": was["commit"]}
+    return row
+
+
+def before(row: dict, was: dict) -> float:
+    """What a row's own instrument read of the row before it."""
+    return row["reread"]["ir"] if "reread" in row else was["ir"]
+
+
+def made(rows: dict[str, dict], instruments: dict[str, dict]) -> dict:
+    used = {row["instrument"] for row in rows.values()}
+    return {"cells": rows, "instruments": {k: v for k, v in instruments.items() if k in used}}
+
+
+def written(own: dict, held: dict, cells: dict[str, Cell], today: str, raised: dict[str, dict]) -> dict:
+    """The table `own` with the cells `held` (it, under the rows that went down) has no row for, and with the raised
+    ones. `raised` gives the reason and the owner of each cell that may go up; a cell that rose without one, one read
+    with another instrument or not measured, and a raise of a cell that did not rise are refused."""
+    rows, instruments = dict(own["cells"]), dict(own["instruments"])
+    states = {v.cell: v for v in judge(held, cells)}
     for key in raised:
         if key not in states or states[key].state != ROSE:
             raise Refused(f"{key} did not rise, so there is nothing to raise")
     for key, cell in cells.items():
-        state, said = states[key].state, states[key].said
-        if state == SAME:
+        state, said, was = states[key].state, states[key].said, held["cells"].get(key)
+        if state in (SAME, LOWER):
             continue
-        if state == UNMEASURED and (cell.ir is None or key in rows):
+        if state == UNMEASURED and (cell.ir is None or was is not None):
             raise Refused(f"{key}: {said}")
         if state == ROSE and key not in raised:
             raise Refused(f"{key} rose, {said}: say why and who owes it (--raise {key} --reason --owner), or repair it")
-        row = {"ir": cell.ir, "commit": cell.commit, "date": today, "counts": cell.counts,
-               "instrument": digest(cell.instrument)}
-        was = rows.get(key)
-        held = was["ir"] if was else None
-        if was is not None and row["instrument"] != was["instrument"]:
-            # Only a pair is judged across instruments, so the run read the row's commit too.
-            held = cell.base_ir
-            row["reread"] = {"ir": held, "was": was["ir"], "commit": was["commit"]}
-        if key in raised:
-            row["raised"] = {"from": held, **raised[key]}
-        rows[key] = row
-        instruments[row["instrument"]] = cell.instrument
-    used = {row["instrument"] for row in rows.values()}
-    return {"cells": rows, "instruments": {k: v for k, v in instruments.items() if k in used}}
+        rows[key] = new_row(cell, was, today)
+        if was is not None:
+            rows[key]["raised"] = {"from": before(rows[key], was), **raised[key]}
+        instruments[rows[key]["instrument"]] = cell.instrument
+    return made(rows, instruments)
+
+
+# -- the rows that went down ---------------------------------------------------------------------------------
+
+
+def receipt(held: dict, cells: dict[str, Cell], today: str) -> dict:
+    """The readings below their rows, each naming the row."""
+    rows, instruments = {}, {}
+    for key in [v.cell for v in judge(held, cells) if v.state == LOWER]:
+        rows[key] = {**new_row(cells[key], held["cells"][key], today), "of": place(held["cells"][key])}
+        instruments[rows[key]["instrument"]] = cells[key].instrument
+    return made(rows, instruments)
+
+
+def in_place(own: dict, lowered: dict) -> dict[str, dict]:
+    """The lowered rows whose row of the table is still the one they name."""
+    return {key: row for key, row in lowered["cells"].items()
+            if key in own["cells"] and place(own["cells"][key]) == row["of"]}
+
+
+def standing(own: dict, lowered: dict) -> dict:
+    """The rows a reading is judged against: the table's, each under the lowered one that stands in its place."""
+    down = {key: {name: said for name, said in row.items() if name != "of"}
+            for key, row in in_place(own, lowered).items()}
+    return made({**own["cells"], **down}, {**own["instruments"], **lowered["instruments"]})
+
+
+def not_below(was: dict | None, row: dict) -> str:
+    """Why a receipt's row does not lower the row `was` of its cell; empty where it does."""
+    if was is None:
+        return "the table has no row for it"
+    if place(was) != row["of"]:
+        return (f"it was read below {row['of']['ir']:g} at {row['of']['commit'][:10]}, and the row is {was['ir']:g} at "
+                f"{was['commit'][:10]}")
+    reread = row.get("reread")
+    if row["instrument"] != was["instrument"] and \
+            (reread is None or (reread["was"], reread["commit"]) != (was["ir"], was["commit"])):
+        return "another instrument read it, and not beside the row's commit"
+    if row["ir"] > before(row, was) or within(before(row, was), row["ir"]):
+        return f"{row['ir']:g} is not below {before(row, was):g}"
+    return ""
+
+
+def choose(held: dict, receipts: dict[str, dict]) -> tuple[dict[str, str], list[str]]:
+    """The receipt that lowers each cell the most, by its name, and what is left of the others. Receipts of two
+    instruments are compared by the part of the row each took off it."""
+    chosen: dict[str, str] = {}
+    said = []
+
+    def part(name: str, key: str) -> float:
+        row = receipts[name]["cells"][key]
+        return row["ir"] / before(row, row["of"])
+
+    for name in sorted(receipts):
+        for key, row in receipts[name]["cells"].items():
+            why = not_below(held["cells"].get(key), row)
+            if why:
+                said.append(f"{name}: {key} is left, {why}")
+            elif key not in chosen or part(name, key) < part(chosen[key], key):
+                chosen[key] = name
+    return chosen, said
+
+
+def fold(own: dict, lowered: dict, receipts: dict[str, dict]) -> tuple[dict, list[str]]:
+    """The lowered rows with what the receipts lower, and what was done of each."""
+    held = standing(own, lowered)
+    chosen, said = choose(held, receipts)
+    rows, instruments = in_place(own, lowered), dict(lowered["instruments"])
+    for key, name in chosen.items():
+        row = receipts[name]["cells"][key]
+        said.append(f"{name}: {key} {held['cells'][key]['ir']:g} -> {row['ir']:g} at {row['commit'][:10]}")
+        rows[key] = {**row, "of": place(own["cells"][key])}
+        instruments.update(receipts[name]["instruments"])
+    return made(rows, instruments), said
 
 
 # -- the table -----------------------------------------------------------------------------------------------
 
 
-def render(table: dict) -> str:
+def render(table: dict, lowered: bool = False) -> str:
     cells = {key: table["cells"][key] for key in CELLS if key in table["cells"]}
-    return json.dumps({"about": ABOUT, "schema": SCHEMA, "cells": cells,
+    return json.dumps({"about": ABOUT_LOWERED if lowered else ABOUT, "schema": LOWERED_SCHEMA if lowered else SCHEMA,
+                       "cells": cells,
                        "instruments": {k: dict(sorted(v.items())) for k, v in sorted(table["instruments"].items())}},
                       indent=2, ensure_ascii=False) + "\n"
 
 
-def row_faults(key: str, row: object, instruments: dict) -> list[str]:
+def row_faults(key: str, row: object, instruments: dict, lowered: bool = False) -> list[str]:
     if key not in CELLS:
         return [f"{key} is no cell held here"]
-    if not isinstance(row, dict) or set(row) - {"raised", "reread"} != ROW_KEYS:
-        return [f"{key}: a row has {', '.join(sorted(ROW_KEYS))} and at most raised and reread"]
+    keys, more = (ROW_KEYS | {"of"}, {"reread"}) if lowered else (ROW_KEYS, {"raised", "reread"})
+    if not isinstance(row, dict) or set(row) - more != keys:
+        return [f"{key}: a row has {', '.join(sorted(keys))} and at most {' and '.join(sorted(more))}"]
     out = []
     if not isinstance(row["ir"], (int, float)) or isinstance(row["ir"], bool) or row["ir"] <= 0:
         out.append(f"{key}: its figure {row['ir']!r} is no count above 0")
@@ -346,6 +462,10 @@ def row_faults(key: str, row: object, instruments: dict) -> list[str]:
                                or not all(isinstance(reread[name], (int, float)) for name in ("ir", "was"))
                                or re.fullmatch(r"[0-9a-f]{40}", str(reread["commit"])) is None):
         out.append(f"{key}: a reread says the row's figure before, its commit, and what the new instrument read there")
+    if lowered and (not isinstance(row["of"], dict) or set(row["of"]) != PLACE_KEYS
+                    or isinstance(row["of"]["ir"], bool) or not isinstance(row["of"]["ir"], (int, float))
+                    or row["of"]["ir"] <= 0 or re.fullmatch(r"[0-9a-f]{40}", str(row["of"]["commit"])) is None):
+        out.append(f"{key}: `of` is the figure and the commit of a row")
     raised = row.get("raised")
     if raised is not None:
         if not isinstance(raised, dict) or set(raised) != RAISED_KEYS or not str(raised.get("reason", "")).strip():
@@ -355,38 +475,39 @@ def row_faults(key: str, row: object, instruments: dict) -> list[str]:
     return out
 
 
-def parse(text: str) -> tuple[dict | None, list[str]]:
-    """The table, and what is wrong with it."""
+def parse(text: str, lowered: bool = False) -> tuple[dict | None, list[str]]:
+    """The table, or the rows that went down, and what is wrong with it."""
+    schema = LOWERED_SCHEMA if lowered else SCHEMA
     try:
         doc = json.loads(text)
-    except ValueError as why:
+    except (ValueError, RecursionError) as why:
         return None, [f"not JSON: {why}"]
-    if not isinstance(doc, dict) or doc.get("schema") != SCHEMA or set(doc) != {"about", "schema", "cells",
+    if not isinstance(doc, dict) or doc.get("schema") != schema or set(doc) != {"about", "schema", "cells",
                                                                                "instruments"} \
             or not isinstance(doc["cells"], dict) or not isinstance(doc["instruments"], dict):
-        return None, [f"not a table of schema {SCHEMA}: an about, the schema, cells and instruments"]
-    found = [fault for key, row in doc["cells"].items() for fault in row_faults(key, row, doc["instruments"])]
+        return None, [f"not a table of schema {schema}: an about, the schema, cells and instruments"]
+    found = [fault for key, row in doc["cells"].items() for fault in row_faults(key, row, doc["instruments"], lowered)]
     for name, instrument in doc["instruments"].items():
         if not isinstance(instrument, dict) or digest(instrument) != name:
             found.append(f"the instrument {name} is not named by its content")
     if not found and set(doc["instruments"]) != {row["instrument"] for row in doc["cells"].values()}:
         found.append("an instrument no row names")
-    if not found and render(doc) != text:
-        found.append("not written as --write writes it")
+    if not found and render(doc, lowered) != text:
+        found.append("not written as " + ("a receipt and the filing are" if lowered else "--write writes it"))
     return (None if found else {"cells": doc["cells"], "instruments": doc["instruments"]}), found
 
 
-def raise_faults(table: dict, before: dict | None, owners: set[str]) -> list[str]:
+def raise_faults(table: dict, earlier: dict | None, owners: set[str]) -> list[str]:
     """The raises that are not accounted for: an owner that is no recorded item, and a figure above, or a row gone
-    from, the table `before` this change."""
+    from, the one `earlier` than this change."""
     out = []
     for key, row in table["cells"].items():
         owner = row.get("raised", {}).get("owner")
         if owner is not None and owner not in owners:
             out.append(f"{key}: its owner {owner!r} is no open debt of the store and no step of the size register")
-    if before is None:
+    if earlier is None:
         return out
-    for key, was in before["cells"].items():
+    for key, was in earlier["cells"].items():
         row = table["cells"].get(key)
         if row is None:
             out.append(f"{key}: its row is gone")
@@ -442,26 +563,40 @@ def read(runs: list[Path], table: dict) -> dict[str, Cell]:
     return together(out, table["cells"])
 
 
-def table_before() -> tuple[dict | None, str]:
-    """The table this change began from, and where that is; none where the clone does not hold it."""
+def tables_at(rev: str) -> tuple[dict | None, dict, list[str]]:
+    """The table and the rows that went down at a commit, and what does not read; no table where it holds none."""
+    own, lowered = git("show", f"{rev}:{TABLE}"), git("show", f"{rev}:{LOWERED}")
+    if own is None:
+        return None, EMPTY, []
+    table, found = parse(own)
+    down, more = (EMPTY, []) if lowered is None else parse(lowered, lowered=True)
+    return table, down or EMPTY, [f"{TABLE}: {fault}" for fault in found] + [f"{LOWERED}: {fault}" for fault in more]
+
+
+def held_before() -> tuple[dict | None, str]:
+    """The rows this change began from, and where they are; none where the clone does not hold them."""
     head, base = git("rev-parse", "HEAD"), git("merge-base", "HEAD", "origin/main")
     if base is None or base == head:
         base = git("rev-parse", "--verify", "--quiet", "HEAD^1")
     if base is None:
         return None, "the commit before this change is not in this clone: what went up is not judged"
-    text = git("show", f"{base.strip()}:{TABLE}")
-    if text is None:
+    own, lowered, found = tables_at(base.strip())
+    if found:
+        return None, f"{base[:10]}'s rows do not read ({found[0]}): what went up is not judged"
+    if own is None:
         return None, f"{base[:10]} holds no {TABLE}: nothing went up"
-    table, found = parse(text)
-    return table, (f"{base[:10]}'s table does not read ({found[0]}): what went up is not judged" if found
-                   else f"against {base[:10]}")
+    return standing(own, lowered), f"against {base[:10]}"
 
 
-def committed() -> dict:
-    table, found = parse((ROOT / TABLE).read_text(encoding="utf-8"))
-    if table is None:
-        raise Refused(f"{TABLE}: {found[0]}")
-    return table
+def committed() -> tuple[dict, dict]:
+    """This checkout's table and its rows that went down."""
+    out = []
+    for path, lowered in ((TABLE, False), (LOWERED, True)):
+        table, found = parse((ROOT / path).read_text(encoding="utf-8"), lowered)
+        if table is None:
+            raise Refused(f"{path}: {found[0]}")
+        out.append(table)
+    return out[0], out[1]
 
 
 def recorded_owners() -> set[str]:
@@ -473,49 +608,66 @@ def recorded_owners() -> set[str]:
 # -- modes ---------------------------------------------------------------------------------------------------
 
 
-def cmd_judge(runs: list[Path]) -> int:
-    table = committed()
-    verdicts = judge(table, read(runs, table))
+def cmd_judge(runs: list[Path], kept: Path | None) -> int:
+    held = standing(*committed())
+    cells = read(runs, held)
+    verdicts = judge(held, cells)
     for v in verdicts:
         print(f"opcount-ratchet: {v.state:<12} {v.cell:<15} {v.said}")
     status = exit_of(verdicts)
-    if any(v.state == LOWER for v in verdicts):
-        print(f"opcount-ratchet: lower than its row: --write puts it in {TABLE}")
+    down = receipt(held, cells, dt.date.today().isoformat())
+    if kept is not None:
+        kept.unlink(missing_ok=True)
+        if down["cells"]:
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            kept.write_text(render(down, lowered=True), encoding="utf-8")
+    if down["cells"]:
+        print(f"opcount-ratchet: lower than its row: {', '.join(down['cells'])}; "
+              + (f"the receipt is {kept}" if kept is not None else "--receipt FILE keeps it for a landing to file"))
     print(f"opcount-ratchet: {({EXIT_OK: 'held', EXIT_ROSE: 'RED', EXIT_UNMEASURED: UNMEASURED})[status]}")
     return status
 
 
 def cmd_write(runs: list[Path], raised: dict[str, dict]) -> int:
-    table = committed()
-    cells = read(runs, table)
+    own, lowered = committed()
+    held = standing(own, lowered)
+    cells = read(runs, held)
     strangers = sorted({said["owner"] for said in raised.values()} - recorded_owners()) if raised else []
     if strangers:
         raise Refused(f"{', '.join(strangers)} is no open debt of the store and no step of the size register")
-    now = written(table, cells, dt.date.today().isoformat(), raised)
+    now = written(own, held, cells, dt.date.today().isoformat(), raised)
     for key in CELLS:
-        was, row = table["cells"].get(key), now["cells"].get(key)
+        was, row = own["cells"].get(key), now["cells"].get(key)
         if row != was:
-            print(f"opcount-ratchet: {key} {was['ir'] if was else 'no row'} -> {row['ir']:g} at {row['commit'][:10]}")
+            print(f"opcount-ratchet: {key} {held['cells'][key]['ir'] if was else 'no row'} -> {row['ir']:g} at "
+                  f"{row['commit'][:10]}")
     (ROOT / TABLE).write_text(render(now), encoding="utf-8")
+    down = receipt(held, cells, "")["cells"]
+    if down:
+        print(f"opcount-ratchet: {', '.join(down)} lower than the row: --write lowers none (--judge --receipt FILE, "
+              "then opcount_lowered.py --pend FILE)")
     return EXIT_OK
 
 
 def cmd_lane(lane: str) -> int:
-    for commit, ops in lane_runs(committed(), lane):
+    for commit, ops in lane_runs(standing(*committed()), lane):
         print(commit, ",".join(ops))
     return EXIT_OK
 
 
 def cmd_check() -> int:
-    table, found = parse((ROOT / TABLE).read_text(encoding="utf-8"))
-    said = ""
-    if table is not None:
-        before, said = table_before()
-        found = raise_faults(table, before, recorded_owners())
+    own, found = parse((ROOT / TABLE).read_text(encoding="utf-8"))
+    lowered, more = parse((ROOT / LOWERED).read_text(encoding="utf-8"), lowered=True)
+    found = [f"{TABLE}: {fault}" for fault in found] + [f"{LOWERED}: {fault}" for fault in more]
+    said, held = "", EMPTY
+    if own is not None and lowered is not None:
+        held = standing(own, lowered)
+        earlier, said = held_before()
+        found = raise_faults(held, earlier, recorded_owners())
     for line in found:
         print(f"opcount-ratchet check: FAIL {line}", file=sys.stderr)
-    held = 0 if table is None else len(table["cells"])
-    print(f"opcount-ratchet check: {'FAIL' if found else 'OK'} ({held} of {len(CELLS)} cells held; {said or 'no table'})")
+    print(f"opcount-ratchet check: {'FAIL' if found else 'OK'} ({len(held['cells'])} of {len(CELLS)} cells held; "
+          f"{said or 'the rows do not read'})")
     return 1 if found else 0
 
 
@@ -564,13 +716,20 @@ def selftest() -> int:
         got = run(**said)
         return cells_of(got, instrument_of(got, blobs))
 
-    empty = {"cells": {}, "instruments": {}}
+    def write(table: dict, read_now: dict[str, Cell], day: str, raised: dict[str, dict]) -> dict:
+        return written(table, table, read_now, day, raised)
+
+    def lowers(table: dict, read_now: dict[str, Cell], day: str) -> dict:
+        """The rows that stand once a landing filed the receipt of a reading."""
+        return standing(table, fold(table, EMPTY, {"one": receipt(table, read_now, day)})[0])
+
+    empty = EMPTY
     read_cells = cells()
     expect("the cells are wz's lines of the operations the run names",
            {key: cell.ir for key, cell in read_cells.items()},
            {"put/op": 2944.9, "get/op": 15164.0, "get/peer": 28819.8, "none/op": 165.0})
     expect("a cell of an empty table is not judged", exit_of(judge(empty, read_cells)), EXIT_UNMEASURED)
-    table = written(empty, read_cells, "2026-12-13", {})
+    table = write(empty, read_cells, "2026-12-13", {})
     rows = table["cells"]
     expect("the first reading fills the table", sorted(table["cells"]), ["get/op", "get/peer", "none/op", "put/op"])
     expect("and one instrument reads it", len(table["instruments"]), 1)
@@ -586,20 +745,22 @@ def selftest() -> int:
     expect("the queryable is a cell of its own",
            {v.cell for v in judge(table, cells(peer="28900.0")) if v.state == ROSE}, {"get/peer"})
 
-    # What --write does with each.
-    lower = written(table, cells(commit="b" * 40, get="14584.0", peer="28820.0"), "2026-12-14", {})
-    expect("a lower reading becomes the row", (lower["cells"]["get/op"]["ir"], lower["cells"]["get/op"]["commit"]),
+    # What a receipt and --write do with each.
+    less_get = cells(commit="b" * 40, get="14584.0", peer="28820.0")
+    expect("--write lowers no row", write(table, less_get, "2026-12-14", {}), table)
+    lower = lowers(table, less_get, "2026-12-14")
+    expect("a lower reading becomes the row once it is filed", (lower["cells"]["get/op"]["ir"], lower["cells"]["get/op"]["commit"]),
            (14584.0, "b" * 40))
     expect("and a reading within the tolerance leaves its row", lower["cells"]["get/peer"], table["cells"]["get/peer"])
     higher = cells(commit="c" * 40, get="15500.0")
-    refused("a higher reading is not written", lambda: written(table, higher, "2026-12-14", {}), "get/op rose")
+    refused("a higher reading is not written", lambda: write(table, higher, "2026-12-14", {}), "get/op rose")
     why = {"get/op": {"reason": "the answer is checked", "owner": "debt-a"}}
-    up = written(table, higher, "2026-12-14", why)
+    up = write(table, higher, "2026-12-14", why)
     expect("unless its reason and its owner are given", up["cells"]["get/op"]["raised"],
            {"from": 15164.0, "reason": "the answer is checked", "owner": "debt-a"})
-    refused("a cell that did not rise is not raised", lambda: written(table, read_cells, "2026-12-14", why),
+    refused("a cell that did not rise is not raised", lambda: write(table, read_cells, "2026-12-14", why),
             "did not rise")
-    back = written(up, cells(commit="d" * 40), "2026-12-15", {})
+    back = lowers(up, cells(commit="d" * 40), "2026-12-15")
     expect("a reading that lowers the row takes the raise off it", "raised" in back["cells"]["get/op"], False)
 
     # Another instrument says nothing of the tree.
@@ -608,7 +769,7 @@ def selftest() -> int:
         judged = judge(table, other)
         expect(f"{name}: the get is not judged", {v.cell: v.state for v in judged}["get/op"], UNMEASURED)
         expect(f"{name}: and that is no pass", exit_of(judged), EXIT_UNMEASURED)
-        refused(f"{name}: nor written", lambda other=other: written(table, other, "2026-12-14", {}),
+        refused(f"{name}: nor written", lambda other=other: write(table, other, "2026-12-14", {}),
                 "another instrument")
     moved = run()
     script = dict(blobs, **{FILES[-1]: "1" * 16})
@@ -626,7 +787,7 @@ def selftest() -> int:
                                        ("less, and above the row's own figure", "15900.0", "16000.0", LOWER)):
         judged = {v.cell: v.state for v in judge(table, together([pair(get, base_get)], rows))}
         expect(f"under another instrument a pair judges {name}", judged, {"get/op": state, "get/peer": SAME})
-    less = written(table, together([pair("15900.0", "16000.0")], rows), "2026-12-14", {})
+    less = lowers(table, together([pair("15900.0", "16000.0")], rows), "2026-12-14")
     expect("a lower reading of another instrument says what it read of the row's commit",
            less["cells"]["get/op"]["reread"], {"ir": 16000.0, "was": 15164.0, "commit": "a" * 40})
     expect("so the figure above the row's is no raise", raise_faults(less, table, set()), [])
@@ -635,19 +796,19 @@ def selftest() -> int:
     bare = json.loads(json.dumps(less))
     del bare["cells"]["get/op"]["reread"]
     expect("without it the two figures are not compared", len(raise_faults(bare, table, set())), 1)
-    more = written(table, together([pair("16100.0", "16000.0")], rows), "2026-12-14", why)
+    more = write(table, together([pair("16100.0", "16000.0")], rows), "2026-12-14", why)
     expect("a raise is from what the new instrument read", more["cells"]["get/op"]["raised"]["from"], 16000.0)
     expect("and is accounted for", raise_faults(more, table, {"debt-a"}), [])
     silent = json.loads(json.dumps(more))
     del silent["cells"]["get/op"]["raised"]
     expect("or not", len(raise_faults(silent, table, set())), 1)
-    same = written(table, together([pair("15300.0", "15164.0", cc="cc 13")], rows), "2026-12-14", why)
+    same = write(table, together([pair("15300.0", "15164.0", cc="cc 13")], rows), "2026-12-14", why)
     expect("a pair of the row's own instrument rereads nothing", "reread" in same["cells"]["get/op"], False)
     expect("and its raise is from the row", (same["cells"]["get/op"]["raised"]["from"],
                                              raise_faults(same, table, {"debt-a"})), (15164.0, []))
     stray = together([pair("16100.0", "16000.0", base="f" * 40)], rows)
     expect("a pair with another commit judges nothing", {v.state for v in judge(table, stray)}, {UNMEASURED})
-    moved_peer = written(table, cells(commit="b" * 40, peer="28000.0"), "2026-12-14", {})
+    moved_peer = lowers(table, cells(commit="b" * 40, peer="28000.0"), "2026-12-14")
     both = [pair("15164.0", "15164.0"), pair("15164.0", "15164.0", base="b" * 40, peer="28819.8")]
     expect("a get and its queryable of two commits are each read in their own pair",
            {key: cell.base[0] for key, cell in together(both, moved_peer["cells"]).items()},
@@ -679,6 +840,50 @@ def selftest() -> int:
     expect("a cell of an operation named and not measured",
            [(v.cell, v.state) for v in judged if v.state != SAME], [("get/peer", UNMEASURED)])
     expect("a run that rose and left a cell out is red", exit_of([*judged, Verdict(ROSE, "put/op", "")]), EXIT_ROSE)
+
+    # The rows that went down.
+    first = receipt(table, less_get, "2026-12-14")
+    expect("a receipt holds the cells below their rows and names the row", (sorted(first["cells"]),
+           first["cells"]["get/op"]["of"]), (["get/op"], {"ir": 15164.0, "commit": "a" * 40}))
+    expect("and reads back", parse(render(first, lowered=True), lowered=True), (first, []))
+    expect("a run below no row leaves an empty one", receipt(table, read_cells, "2026-12-14"), EMPTY)
+    filed, said = fold(table, EMPTY, {"one": first})
+    expect("a filing says what it lowered", said, ["one: get/op 15164 -> 14584 at bbbbbbbbbb"])
+    expect("the same receipt filed again lowers nothing", fold(table, filed, {"one": first})[0], filed)
+    lowest = receipt(table, cells(commit="c" * 40, get="14000.0"), "2026-12-14")
+    risen = receipt(table, cells(commit="d" * 40, get="14900.0"), "2026-12-15")
+    expect("of several the lowest is filed, not the last",
+           fold(table, EMPTY, {"1": first, "2": lowest, "3": risen})[0]["cells"]["get/op"]["ir"], 14000.0)
+    held = standing(table, filed)
+    second = receipt(held, cells(commit="c" * 40, get="14000.0"), "2026-12-15")
+    twice, _ = fold(table, filed, {"two": second})
+    expect("a second step is read below the first", second["cells"]["get/op"]["of"], {"ir": 14584.0, "commit": "b" * 40})
+    expect("and stands in place of the table's row", (twice["cells"]["get/op"]["of"], standing(table, twice)["cells"][
+           "get/op"]["ir"]), ({"ir": 15164.0, "commit": "a" * 40}, 14000.0))
+    expect("a figure back where it was is red against what was filed",
+           {v.cell: v.state for v in judge(held, cells(commit="e" * 40))}["get/op"], ROSE)
+    raised_again = written(table, held, cells(commit="e" * 40), "2026-12-16", why)
+    expect("a raise is from the lowered row", raised_again["cells"]["get/op"]["raised"]["from"], 14584.0)
+    expect("and ends it", standing(raised_again, filed)["cells"]["get/op"]["ir"], 15164.0)
+    expect("which --check takes", raise_faults(standing(raised_again, filed), held, {"debt-a"}), [])
+    after, said = fold(raised_again, filed, {"one": first, "two": second})
+    expect("no receipt from before a raise undoes it", (after, len(said)), (EMPTY, 2))
+    across = receipt(table, together([pair("15900.0", "16000.0")], rows), "2026-12-14")
+    expect("receipts of two instruments are told apart by the part each took off the row",
+           fold(table, EMPTY, {"1": across, "2": first})[0]["cells"]["get/op"]["ir"], 14584.0)
+    expect("the filed file keeps only the instruments its rows name",
+           sorted(fold(table, EMPTY, {"1": across, "2": first})[0]["instruments"]), sorted(first["instruments"]))
+    for name, change in (("higher than its row", {"ir": 15200.0}), ("the row's own figure", {"ir": 15163.0}),
+                         ("of another row", {"of": {"ir": 15000.0, "commit": "a" * 40}}),
+                         ("of another instrument with no second reading", {"instrument": "f" * 12})):
+        bad_one = {**first, "cells": {"get/op": {**first["cells"]["get/op"], **change}}}
+        expect(f"a receipt {name} files nothing", fold(table, EMPTY, {"one": bad_one})[0], EMPTY)
+    expect("nor one of a cell with no row", fold({**table, "cells": {}}, EMPTY, {"one": first})[0], EMPTY)
+    for name, change in (("a raise", {"raised": {"from": 1.0, "reason": "a", "owner": "debt-a"}}),
+                         ("no row it stands below", {"of": None}), ("a figure in words", {"of": {"ir": "1", "commit": "a" * 40}})):
+        hand = {**first, "cells": {"get/op": {**first["cells"]["get/op"], **change}}}
+        expect(f"a receipt with {name} is a fault", parse(render(hand, lowered=True), lowered=True)[0], None)
+    expect("a table is no receipt", parse(render(table), lowered=True)[0], None)
 
     # --check.
     expect("a table that says why it rose", raise_faults(up, table, {"debt-a"}), [])
@@ -717,12 +922,15 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--lane", choices=sorted(LANES))
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--selftest", action="store_true")
+    parser.add_argument("--receipt", type=Path, metavar="FILE")
     parser.add_argument("--raise", dest="raised", action="append", default=[], choices=CELLS, metavar="CELL")
     parser.add_argument("--reason", default="")
     parser.add_argument("--owner", default="")
     args = parser.parse_args(argv)
     if args.raised and (not args.write or not args.reason.strip() or not args.owner.strip()):
         parser.error("--raise goes with --write, --reason and --owner")
+    if args.receipt is not None and not args.judge:
+        parser.error("--receipt goes with --judge")
     if args.selftest:
         return selftest()
     if args.check:
@@ -731,7 +939,7 @@ def main(argv: list[str]) -> int:
         if args.lane:
             return cmd_lane(args.lane)
         if args.judge:
-            return cmd_judge(args.judge)
+            return cmd_judge(args.judge, args.receipt)
         return cmd_write(args.write, {key: {"reason": args.reason, "owner": args.owner} for key in args.raised})
     except (Refused, OSError) as why:
         print(f"opcount-ratchet: refused: {why}", file=sys.stderr)
