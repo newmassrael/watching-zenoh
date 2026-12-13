@@ -2871,7 +2871,7 @@ fn what_is_refused_declares_nothing() {
     script.closed.store(true, Ordering::SeqCst);
     assert!(matches!(
         declare(AdvancedSubscriberOptions::new()),
-        Err(HostError::Refused(_))
+        Err(HostError::Declined(Refusal::Closed))
     ));
     assert!(script.events().is_empty());
 }
@@ -3645,7 +3645,10 @@ fn a_subscribers_key_is_kept_inline_and_one_too_long_is_refused() {
         AdvancedSubscriberOptions::new(),
         |_| {},
     );
-    assert!(matches!(refused, Err(HostError::Refused(_))));
+    assert!(matches!(
+        refused,
+        Err(HostError::Declined(Refusal::KeyTooLong))
+    ));
     assert!(script.events().is_empty(), "nothing was declared");
 }
 
