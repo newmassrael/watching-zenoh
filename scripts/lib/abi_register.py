@@ -164,6 +164,14 @@ shipped_names.CORE_NAME_RULES: a role either rule finds is no name of the librar
 would be refused after the landing. A role named by no literal is a finding, as no check can read
 it.
 
+So a role is the one way a thread of a library is named, whichever engine starts it: a thread of
+std's is built by its role (`ThreadRole::builder`), the workers of a tokio runtime take their names
+from theirs (`.thread_name_fn(|| ROLE.next_name())`), and a source that builds one itself or hands a
+name to the system is a finding (PAST_A_ROLE). Every crate's sources are read, so a crate a library
+comes to link is judged before it does. What names a thread past a role and may, as a program, a
+test's module or zenoh's own names, is listed with why (NAMED_PAST_A_ROLE); a test item of any
+source is in no library and is not judged.
+
 ## How a landing numbers the pending records (assign)
 
 All the records of one family on one tree make one revision of that family, its last + 1. A
@@ -239,8 +247,8 @@ For each family:
    pending record will say of it, with the tree's pending corrections filed, hold no internal name
    (section Public words): told_word_findings. Why a correction was made is not judged: no reader
    is told it, and it may have to name the word it takes away.
-6c. each role of the library's threads its sources declare is a name a shipped library may hold
-   (section Thread names): role_findings.
+6c. each thread the sources of a library start is named by a role, and each role is a name a shipped
+   library may hold (section Thread names): role_findings.
 6d. each comment of a header the family ships holds public names alone (section Public words):
    header_word_findings. A header no package ships (UNSHIPPED) is not read.
 
@@ -336,6 +344,34 @@ C_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 #: is made with when a literal says it; a line that is a comment makes none.
 ROLE_WORD = "ThreadRole::new("
 ROLE_RE = re.compile(r"^(?![ \t]*//)[^\n]*?\bThreadRole::new\((?:\s*\"([^\"\\\n]+)\"\s*,?\s*\))?", re.M)
+#: The sources a library of this tree is built from, and what says one of them may name a thread.
+THREAD_SOURCE_RE = re.compile(r"crates/[^/]+/src/.*\.rs\Z")
+THREAD_WORDS = (ROLE_WORD, "thread::Builder", "thread::{", "ThreadBuilder", "thread_name", "pthread_setname_np",
+                "PR_SET_NAME", "SetThreadDescription")
+#: The ways a thread is named past its role, each with the way its role names it.
+PAST_A_ROLE = (
+    (re.compile(r"^(?![ \t]*//)[^\n]*?(\bthread::Builder\b|\bthread::\{[^{}]*\bBuilder\b|\bThreadBuilder\b)", re.M),
+     "builds a thread of std's itself: build it by its role (ThreadRole::builder)"),
+    (re.compile(r"^(?![ \t]*//)[^\n]*?(\.thread_name\()", re.M),
+     "names every worker of a runtime alike: name them by their role, .thread_name_fn(|| ROLE.next_name())"),
+    (re.compile(r"^(?![ \t]*//)[^\n]*?(\.thread_name_fn\()(?!\s*(?:move\s+)?\|\|\s*[\w.:()]+\.next_name\(\)\s*\))", re.M),
+     "names a runtime's workers by its own words: name them by their role, || ROLE.next_name()"),
+    (re.compile(r"^(?![ \t]*//)[^\n]*?\b(pthread_setname_np|PR_SET_NAME|SetThreadDescription)\b", re.M),
+     "names a thread through the system itself: start it by its role (spawn_as)"),
+)
+#: The sources that name a thread past a role, each file or directory with why it may. A role of
+#: theirs is read all the same.
+NAMED_PAST_A_ROLE = {
+    "crates/wz-host-sync/src/": "where a role names its threads, and the model checker's of the tests",
+    "crates/wz-ap-demo/src/": "a program, whose threads are of no library a program links",
+    "crates/wz-integration-tests/src/": "tests: no package holds them",
+    "crates/wz-platform/src/image_stand_in.rs": "the kernel a kernel-less image's tests link, not the library",
+    "crates/wz-router-core/src/router_forward/test_engine.rs": "a module the crate compiles in its tests alone",
+    "crates/wz-router-core/src/router_forward/table_sharing_tests.rs":
+        "a module the crate compiles in its tests alone",
+    "crates/wz-zenoh-runtime/src/": "zenoh's own names of its runtimes' threads (<role>-<n>), which its users read",
+    "crates/wz-zenoh-shm/src/watchdog/periodic_task.rs": "zenoh's own names of its watchdog's threads",
+}
 REVISION_KEYS = ("revision", "major", "records", "summary")
 REVISION_REQUIRED = ("revision", "major", "summary")
 CAPABILITY_KEYS = ("id", "name", "since", "retired")
@@ -420,7 +456,8 @@ class Family:
     token_dirs: tuple[Path, ...]
     # The directory of the headers the family's library ships, which its public names are read from.
     headers: Path
-    # The sources a thread of the family's library may be started in, which its roles are read from.
+    # The directory whose sources (THREAD_SOURCE_RE) its library is built from, which the names of its
+    # threads are read from, or none.
     thread_sources: tuple[Path, ...]
     # What a package ships beside those headers that one of their comments may name: each a directory
     # and the suffix of its files.
@@ -501,20 +538,41 @@ def public_names(headers: dict[str, str], register: dict) -> frozenset[str]:
 
 
 def role_findings(sources: dict[str, str]) -> list[str]:
-    """Each role of a thread 'sources' (path -> text) declare that no library may ship (section Thread
-    names)."""
+    """Each thread 'sources' (path -> text) name as no library may (section Thread names). What a test
+    item says is in no library, so a file with a finding is read again without its test items."""
     out = []
     for path, text in sorted(sources.items()):
-        for said in ROLE_RE.finditer(text):
-            role = said.group(1)
-            if role is None:
-                out.append(f"{path}: a role of the library's threads is named by no literal, so no check reads "
-                           "the name a debugger shows of them")
-                continue
-            words = [m.group() for pattern in shipped_names.INTERNAL_PATTERNS for m in re.finditer(pattern, role)]
-            if words or shipped_names.core_names(role):
-                out.append(f"{path}: the threads of the role {role!r} show a name no shipped library may hold "
-                           "(shipped_names.py): name the role in the extension's namespace, zext-<what it does>")
+        found = _thread_findings(path, text)
+        if found:
+            import lane_graph  # the reader of a Rust text's test items; no other check needs it
+            kept = lane_graph.without_test_items(text)
+            found = found if kept is None else _thread_findings(path, kept)
+        out += found
+    return out
+
+
+def _past_a_role(text: str) -> list[tuple[str, str]]:
+    """Each way 'text' names a thread past its role, once, as it is written there and what is wrong
+    with it."""
+    return list(dict.fromkeys((m.group(1), why) for pattern, why in PAST_A_ROLE for m in pattern.finditer(text)))
+
+
+def _thread_findings(path: str, text: str) -> list[str]:
+    """role_findings of the one text 'text'."""
+    out = []
+    for said in ROLE_RE.finditer(text):
+        role = said.group(1)
+        if role is None:
+            out.append(f"{path}: a role of the library's threads is named by no literal, so no check reads "
+                       "the name a debugger shows of them")
+            continue
+        words = [m.group() for pattern in shipped_names.INTERNAL_PATTERNS for m in re.finditer(pattern, role)]
+        if words or shipped_names.core_names(role):
+            out.append(f"{path}: the threads of the role {role!r} show a name no shipped library may hold "
+                       "(shipped_names.py): name the role in the extension's namespace, zext-<what it does>")
+    if not any(path == place or place.endswith("/") and path.startswith(place) for place in NAMED_PAST_A_ROLE):
+        out += [f"{path}: '{word}' {why}; or list the file, with why no library holds it, in NAMED_PAST_A_ROLE "
+                "of abi_register.py" for word, why in _past_a_role(text)]
     return out
 
 
@@ -984,10 +1042,9 @@ def render_c_revision_rs(register: dict) -> str:
 
 PICO_REGISTER = Path("docs/abi/capi-pico/register.toml")
 C_REGISTER = Path("docs/abi/capi-c/register.toml")
-# The sources of the engine under either library, where a thread of it may be started.
-ENGINE_SOURCES = tuple(Path("crates") / crate / "src" for crate in (
-    "wz-capi-coop", "wz-capi-port", "wz-host-sync", "wz-platform", "wz-runtime-coop", "wz-runtime-posix",
-    "wz-session-core"))
+# Every crate: which of them a library links is its features' to say, and a crate left out of a list
+# here would be a name no check reads.
+CRATES = (Path("crates"),)
 PICO = Family(
     name="capi-pico", register=PICO_REGISTER, rows="capability", head=PICO_HEAD, catalog=CATALOG,
     read_catalog=catalog_pico, catalog_noun="pico capability", row_re=NAME_RE,
@@ -996,7 +1053,7 @@ PICO = Family(
                              CAPABILITIES_RS: render_capabilities_rs(register)},
     token_dirs=(Path("crates/wz-capi-core/include"), Path("crates/wz-capi-pico/src")),
     headers=Path("crates/wz-capi-core/include"),
-    thread_sources=(Path("crates/wz-capi-pico/src"), *ENGINE_SOURCES),
+    thread_sources=CRATES,
     beside=((Path("crates/wz-capi-pico/examples/c"), ".c"), (Path("crates/wz-capi-pico/examples/c"), ".h")),
     baselines=BASELINES)
 CAPI_C = Family(
@@ -1006,7 +1063,7 @@ CAPI_C = Family(
                              C_REVISION_RS: render_c_revision_rs(register)},
     token_dirs=(Path("crates/wz-capi-c/include"), Path("crates/wz-capi-c/src")),
     headers=Path("crates/wz-capi-c/include"),
-    thread_sources=(Path("crates/wz-capi-c/src"), *ENGINE_SOURCES),
+    thread_sources=CRATES,
     beside=((Path("crates/wz-capi-dissect/include"), ".h"),),
     baselines=None)
 FAMILIES = (PICO, CAPI_C)
@@ -1111,13 +1168,13 @@ def notes_fs(root: Path, family: Family | None = None) -> list[str]:
 
 def documents_fs(root: Path, family: Family | None = None) -> list[str]:
     """The files checks 6b to 6d read beside the register: the shipped headers of 'family', what its
-    package ships beside them, its baselines and the sources that declare a role of its library's
-    threads."""
+    package ships beside them, its baselines and the sources that may name a thread."""
     family = family or PICO
     found = [path for directory, suffix in _documents(family)
              for path in (root / directory).rglob(f"*{suffix}") if path.is_file()]
-    found += [path for directory in family.thread_sources for path in (root / directory).rglob("*.rs")
-              if path.is_file() and ROLE_WORD in path.read_text(encoding="utf-8", errors="replace")]
+    found += [path for directory in family.thread_sources for path in (root / directory).glob("*/src/**/*.rs")
+              if path.is_file() and any(word in path.read_text(encoding="utf-8", errors="replace")
+                                        for word in THREAD_WORDS)]
     return sorted(path.relative_to(root).as_posix() for path in found)
 
 
@@ -1552,8 +1609,8 @@ def documents_git(spec: str, family: Family | None = None, root: Path = ROOT) ->
         raise Refusal(f"{' '.join(command)} exited {done.returncode}")
     shipped = [path for path in done.stdout.splitlines()
                if any(Path(path).is_relative_to(directory) and path.endswith(suffix) for directory, suffix in kinds)]
-    return sorted(shipped + [path for path in _holding_git(spec, (ROLE_WORD,), family.thread_sources, root)
-                             if path.endswith(".rs")])
+    return sorted(shipped + [path for path in _holding_git(spec, THREAD_WORDS, family.thread_sources, root)
+                             if THREAD_SOURCE_RE.match(path)])
 
 
 def added_findings(root: Path, base: str, head: str, families: tuple[Family, ...] = FAMILIES) -> list[str]:
@@ -2328,6 +2385,36 @@ def word_arms(arm, base: dict) -> None:
     arm("roles: one a comment alone makes is none", found == [], found)
     found = role_findings({"a.rs": "static A: ThreadRole = ThreadRole::new(NAME);\n"})
     arm("roles: one named by no literal is a finding, not a pass", len(found) == 1 and "no literal" in found[0], found)
+    for what, text, word in (
+            ("builds a thread of std's", "    let t = std::thread::Builder::new().name(n);\n", "thread::Builder"),
+            ("takes std's builder in", "use std::thread::{self, Builder};\n", "thread::{self, Builder"),
+            ("builds a thread of a priority", "let t = ThreadBuilder::default();\n", "ThreadBuilder"),
+            ("names a runtime's workers alike", '    .thread_name("zext-x")\n', ".thread_name("),
+            ("names a runtime's workers itself", '    .thread_name_fn(move || format!("zext-x-{n}"))\n',
+             ".thread_name_fn("),
+            ("names a thread through the system", "unsafe { libc::prctl(libc::PR_SET_NAME, n) };\n", "PR_SET_NAME")):
+        found = role_findings({"crates/a/src/a.rs": text})
+        arm(f"threads: a source that {what} is a finding that names the file and the call",
+            len(found) == 1 and found[0].startswith(f"crates/a/src/a.rs: '{word}' "), found)
+        tests = f"fn a() {{}}\n#[cfg(test)]\nmod tests {{\n{text}}}\n"
+        commented = "".join(f"// {line}\n" for line in text.splitlines())
+        arm(f"threads: one that {what} in its test items or in a comment is none",
+            [role_findings({"crates/a/src/a.rs": quiet}) for quiet in (tests, commented)] == [[], []])
+        listed = next(iter(NAMED_PAST_A_ROLE)) + "a.rs"
+        arm(f"threads: one that {what} in a place listed with why is none", role_findings({listed: text}) == [])
+    for text in ("let t = POOL.builder().spawn(f);\n", "    .thread_name_fn(|| POOL.next_name())\n",
+                 "    .thread_name_fn(move || kind.thread_role().next_name())\n", "let t = std::thread::spawn(f);\n"):
+        found = role_findings({"crates/a/src/a.rs": text})
+        arm(f"threads: {text.strip()!r} names no thread past its role", found == [], found)
+    found = role_findings({next(iter(NAMED_PAST_A_ROLE)) + "a.rs": declares.format("wz-pool")})
+    arm("threads: a place listed with why has its roles read", len(found) == 1 and "'wz-pool'" in found[0], found)
+    sources = {path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8", errors="replace")
+               for place in NAMED_PAST_A_ROLE
+               for path in ([ROOT / place] if not place.endswith("/") else sorted((ROOT / place).rglob("*.rs")))
+               if path.is_file()}
+    idle = [place for place in NAMED_PAST_A_ROLE
+            if not any(path.startswith(place) and _past_a_role(text) for path, text in sources.items())]
+    arm("threads: each place listed with why names a thread past a role", idle == [], idle)
     engine = "crates/wz-capi-coop/src/pool.rs"
     twin = dataclasses.replace(CAPI_C, name="capi-d", register=Path("docs/abi/capi-d/register.toml"))
     tree = {CAPI_C.register: render_register(c_base, CAPI_C), twin.register: render_register(c_base, twin),

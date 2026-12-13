@@ -1,0 +1,16 @@
+summary = '''
+Three more threads the library starts are named in the extension's namespace: the one that sends a
+session's keep-alives reads zext-lease-00 and on, the one that scouts for the nodes a session
+connects to reads zext-scout-00 and on, and the one that sends a router's fragmented messages reads
+zext-chain-00 and on, each role counting its threads from the process's first. They are named with
+the thread-names capability alone, as every other thread of the library is: a library without it
+names none of the three, where it named them before, and each keeps the name of the thread that
+started it. No function, type or value a program uses changes.
+'''
+change = "meaning"
+reason = '''
+A thread's name is shown by a debugger and the host's process tools in another's process: these three
+said a word of the library's own sources, which no file of a release may hold, and showed it in a
+library whose capability says it names no thread.
+'''
+approved_by = "the owner's delegate, 2026-12-13"

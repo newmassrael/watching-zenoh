@@ -37,6 +37,7 @@
 
 use std::sync::Arc;
 use std::time::Duration;
+use wz_host_sync::ThreadRole;
 use wz_router_core::face_io::FaceIo;
 
 use wz_session_core::capacity::{AdmissionControl, AdmissionStep};
@@ -112,13 +113,12 @@ fn close_in_the_background<F: FaceIo>(batch: ShedBatch<F>) {
     };
     let handed = {
         let slot = Arc::clone(&slot);
-        std::thread::Builder::new()
-            .name("wz-capacity-close".into())
-            .spawn(move || {
-                if let Some(batch) = take(&slot) {
-                    batch.close();
-                }
-            })
+        static CLOSE: ThreadRole = ThreadRole::new("zext-shed");
+        CLOSE.builder().spawn(move || {
+            if let Some(batch) = take(&slot) {
+                batch.close();
+            }
+        })
     };
     if handed.is_err() {
         if let Some(batch) = take(&slot) {
@@ -135,34 +135,33 @@ pub fn spawn_capacity_control<F: FaceIo>(
     registry: Arc<ShedRegistry<F, PlainLocks>>,
     ceiling: SessionCeiling,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
-    std::thread::Builder::new()
-        .name("wz-capacity-control".into())
-        .spawn(move || {
-            let started = std::time::Instant::now();
-            let mut control = AdmissionControl::new();
-            // What was read before the first session cannot be about one.
-            let _ = keepalive_timer_lateness_since_last_read();
-            loop {
-                std::thread::sleep(Duration::from_millis(STEP_EVERY_MS));
-                let reading = Reading {
-                    now_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                    held: registry.live(),
-                    bound: config.effective_max_sessions().limit,
-                    recent_lateness_ms: keepalive_timer_lateness_since_last_read(),
-                    lease_ms: config.effective_lease_ms(),
-                };
-                let step = govern_once(&mut control, reading, &registry, &ceiling);
-                log::debug!(
-                    "wz-capacity-control: t={} held={} bound={} late={} cap={:?} keep={:?}",
-                    reading.now_ms,
-                    reading.held,
-                    reading.bound,
-                    reading.recent_lateness_ms,
-                    step.cap,
-                    step.keep
-                );
-            }
-        })
+    static CONTROL: ThreadRole = ThreadRole::new("zext-admit");
+    CONTROL.builder().spawn(move || {
+        let started = std::time::Instant::now();
+        let mut control = AdmissionControl::new();
+        // What was read before the first session cannot be about one.
+        let _ = keepalive_timer_lateness_since_last_read();
+        loop {
+            std::thread::sleep(Duration::from_millis(STEP_EVERY_MS));
+            let reading = Reading {
+                now_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                held: registry.live(),
+                bound: config.effective_max_sessions().limit,
+                recent_lateness_ms: keepalive_timer_lateness_since_last_read(),
+                lease_ms: config.effective_lease_ms(),
+            };
+            let step = govern_once(&mut control, reading, &registry, &ceiling);
+            log::debug!(
+                "wz-capacity-control: t={} held={} bound={} late={} cap={:?} keep={:?}",
+                reading.now_ms,
+                reading.held,
+                reading.bound,
+                reading.recent_lateness_ms,
+                step.cap,
+                step.keep
+            );
+        }
+    })
 }
 
 #[cfg(test)]

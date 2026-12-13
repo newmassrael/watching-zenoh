@@ -235,7 +235,10 @@ verification to minutes):
    library's threads is read where the sources declare it (`ThreadRole::new("<role>")`) and held to
    the rules a package holds the library's bytes to (`shipped_names.py`), since a debugger and the
    host's process tools show it and the library that ships holds it: a role named by the core is
-   refused, and one in the extension's namespace (`zext-<what it does>`) is public. The comments of
+   refused, and one in the extension's namespace (`zext-<what it does>`) is public. A role is the
+   one way a thread of a library is named, whichever engine starts it: a source of any crate that
+   builds a thread of std's itself, names a runtime's workers or hands the system a name is refused,
+   unless it is listed with why no library holds it (`NAMED_PAST_A_ROLE`). The comments of
    the headers a family ships are held to public names too, where the headers of a library shipped
    beside them and the package's examples are public as well; a header no package ships
    (`zext_testing.h`) is not read;

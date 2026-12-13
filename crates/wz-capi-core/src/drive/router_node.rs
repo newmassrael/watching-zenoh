@@ -823,8 +823,10 @@ pub(crate) fn open_router_blocking(
     let face_drive = session_policy.routing_face_drive();
     // Taken on the opener's thread: the node's thread runs the whole node inside it.
     let opener = CallerSpan::current();
-    let handle = std::thread::Builder::new()
-        .name("wz-capi-router".to_owned())
+    static ROUTER: ThreadRole = ThreadRole::new("zext-router");
+    static WORKERS: ThreadRole = ThreadRole::new("zext-faces");
+    let handle = ROUTER
+        .builder()
         .stack_size(DRIVE_THREAD_STACK_BYTES)
         .spawn(move || {
             // Under the `routing-face-drive` policy's upstream value each face is a task of its
@@ -839,7 +841,7 @@ pub(crate) fn open_router_blocking(
                     .worker_threads(drive_workers())
                     .thread_stack_size(DRIVE_THREAD_STACK_BYTES)
                     .enable_all()
-                    .thread_name("wz-capi-router-rt")
+                    .thread_name_fn(|| WORKERS.next_name())
                     .build(),
                 RoutingFaceDrive::OneTask => tokio::runtime::Builder::new_current_thread()
                     .enable_all()
