@@ -155,8 +155,8 @@ fn three_nodes_that_dial_each_other_hold_three_links_by_zid() {
 }
 
 /// A node that keeps the second link to a node in place of the first ends the first on the thread
-/// that reads its other links, so it waits there for nothing that link's peer does. The CONTROL is the crossing pair, of which
-/// one link is kept. Turned red by an end of one link among others that
+/// that reads its other links, so it waits there for nothing that link's peer does, which here never ends its stream. The
+/// CONTROLs are the first link told down and the second kept. Turned red by an end of one link among others that
 /// lingers for its peer's end (`LinkSession::end` in `engine.rs`), which leaves every other link of
 /// the node unread for the linger.
 #[test]
@@ -169,7 +169,9 @@ fn a_link_kept_in_place_of_another_ends_it_without_a_wait_on_its_peer() {
         sim.turns_until("the high node's link", || {
             a.faces_up() == 1 && b.faces_up() == 1
         });
-        // The low node's link is the one the pair keeps, and comes up second.
+        // The low node's link is the one the pair keeps, and comes up second, over a path of its
+        // own: neither node reads the end of the first link from the other.
+        sim.break_every_stream();
         let downs = counting_downs(&a);
         a.attach_face(&port_of(4)).expect("the low node dials");
         watch_a_while(&sim);

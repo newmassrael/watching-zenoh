@@ -3705,6 +3705,21 @@ impl Sim {
         self.net.addressed_to(at)
     }
 
+    /// From now on hold in flight what each end of every stream made so far is sent: neither end
+    /// reads its peer again, nor its peer's end of the stream, as two hosts whose path broke. The
+    /// streams made after carry both ways.
+    #[cfg(all(
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(super) fn break_every_stream(&self) {
+        let mut net = self.net.state();
+        let made: Vec<usize> = net.streams.keys().copied().collect();
+        net.in_flight.extend(made);
+    }
+
     /// How often a link of the world waited for its own peer's input: each such wait leaves every
     /// other link its thread reads unread.
     #[cfg(all(
