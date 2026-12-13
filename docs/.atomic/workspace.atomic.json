@@ -9567,6 +9567,21 @@
       "carry_forward_bullets": [
         "the action itself first runs at the landing after this one"
       ]
+    },
+    "Round 5783": {
+      "decision_summary": "Write and judge the C ABI baselines of a profile the core does not own.",
+      "changes_bullets": [
+        "feat(tools): Hold a profile file's C ABI to its keeper's baselines."
+      ],
+      "verification_bullets": [
+        "selftest; two mutations red; with the real compilers on both Windows targets: absent refused, written, judged equal, a macro turned off refused, and not written without a reason"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
