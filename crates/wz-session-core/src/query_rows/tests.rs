@@ -167,28 +167,28 @@ fn a_kept_query_holds_its_final_and_its_answer_until_its_last_keep() {
     assert!(holds.is_empty(), "the row went with the last hold");
 }
 
-/// A keep is refused, taking nothing, when no room is left for its answer or its row's holds are
-/// as many as a count holds; a table that keeps no answer refuses every keep. Turned red by a keep
-/// that takes a hold it has no answer for, or one past the count.
+/// A row the column of kept answers has no cell for is refused at its arrival, as one the table
+/// has no room for, so no keep of a query lacks room for its answer; a keep past the count takes
+/// nothing, and a table that keeps no answer refuses every keep. The CONTROL is the first row,
+/// whose cell the column holds. Turned red by a `put_row` that keeps a row with no cell, or a keep
+/// that takes a hold past the count.
 #[test]
-fn a_keep_with_no_room_for_its_answer_takes_nothing() {
+fn a_row_with_no_cell_for_its_answer_is_refused_and_a_keep_past_the_count_takes_nothing() {
     let answer = (ReplyKeyExpr::Any, QosLevel::DEFAULT);
     let mut holds = keeping(2, 1);
-    assert!(holds.arrive(1, 7, 0) && holds.arrive(1, 8, 0));
-    assert!(holds.admit(1, 7) && holds.admit(1, 8));
+    assert!(
+        holds.arrive(1, 7, 0),
+        "CONTROL: the column has a cell for the first row"
+    );
+    assert!(!holds.arrive(1, 8, 0), "no cell for a second row: refused");
+    assert_eq!(
+        (holds.len(), holds.kept.rows.len()),
+        (1, 1),
+        "the refused row went"
+    );
+    assert_eq!(holds.refused(), 1, "and was counted");
+    assert!(holds.admit(1, 7));
     assert_eq!(holds.keep(1, 7, answer), Some(answer));
-    assert_eq!(
-        holds.keep(1, 8, answer),
-        None,
-        "no room for a second answer"
-    );
-    holds.owe(1, 8, QosLevel::DEFAULT);
-    assert!(holds.end_arrival(1, 8).is_none());
-    assert_eq!(
-        holds.release(1, 8),
-        Some(QosLevel::DEFAULT),
-        "the refused keep took no hold: the callback's was the last"
-    );
     if let Some(hold) = holds.row(1, 7) {
         hold.holds = u16::MAX;
     }
@@ -200,6 +200,82 @@ fn a_keep_with_no_room_for_its_answer_takes_nothing() {
         None,
         "a table that keeps no answer"
     );
+}
+
+/// A kept answer stays with its query's row as the rows before it go, by its arrival's end or by
+/// its Final leaving its link, and a row put after them starts with no answer kept: the column has
+/// a cell at each row's place, as many as the rows. The CONTROL is the query no program keeps,
+/// which reads no answer. Turned red by a row taken without its cell, a cell taken at another
+/// place than its row's, or a row put without a cell.
+#[test]
+fn a_kept_answer_stays_with_its_row_as_the_rows_before_it_go() {
+    let first = (ReplyKeyExpr::Any, QosLevel::DEFAULT);
+    let second = (ReplyKeyExpr::MatchingQuery, QosLevel::DEFAULT);
+    let mut holds = keeping(4, 4);
+    for (rid, at) in [(7, 1), (8, 2), (9, 3)] {
+        assert!(holds.arrive(1, rid, at));
+        assert!(holds.admit(1, rid), "the callback's hold");
+    }
+    assert_eq!(holds.keep(1, 8, first), Some(first));
+    assert_eq!(holds.keep(1, 9, second), Some(second));
+    assert_eq!(
+        holds.kept_answer(1, 7),
+        None,
+        "CONTROL: a query no program keeps"
+    );
+    let aligned = |holds: &FinalHolds<Lent, Kept<OnUse>>| holds.kept.rows.len() == holds.len();
+    holds.owe(1, 7, QosLevel::DEFAULT);
+    assert_eq!(holds.end_arrival(1, 7), None, "the call holds the Final");
+    assert_eq!(
+        holds.release(1, 7),
+        Some(QosLevel::DEFAULT),
+        "the first row goes"
+    );
+    assert!(aligned(&holds), "its cell went with it");
+    assert_eq!(
+        holds.kept_answer(1, 8),
+        Some(first),
+        "the answers moved down with their rows"
+    );
+    assert_eq!(holds.kept_answer(1, 9), Some(second));
+    assert!(holds.arrive(1, 10, 4));
+    assert!(aligned(&holds), "a row put with its cell");
+    assert_eq!(
+        holds.kept_answer(1, 10),
+        None,
+        "a new row's cell keeps no answer"
+    );
+    assert_eq!(
+        holds.release_kept(1, 8),
+        None,
+        "the call still holds the Final"
+    );
+    holds.owe(1, 8, QosLevel::DEFAULT);
+    assert_eq!(holds.end_arrival(1, 8), None);
+    let due = holds.keeping_finals(|holds| holds.release(1, 8));
+    assert_eq!(due, Some(QosLevel::DEFAULT), "the Final is owed in its row");
+    let unsent = holds
+        .owed_at(2)
+        .expect("the Final owed to the second row's place");
+    assert!(
+        holds.final_left(&unsent),
+        "the link took it and the row goes"
+    );
+    assert!(aligned(&holds), "its cell went with it");
+    assert_eq!(
+        holds.kept_answer(1, 9),
+        Some(second),
+        "the last answer moved down with its row"
+    );
+    assert_eq!(holds.kept_answer(1, 10), None);
+}
+
+/// A cell of the column of kept answers is four bytes: the column is the one reservation for kept
+/// queries, a cell for each row. Turned red by a cell that names its query again (its link's
+/// generation or its request id) rather than being found at its row's place.
+#[test]
+fn a_cell_of_the_kept_answers_is_four_bytes() {
+    assert_eq!(core::mem::size_of::<KeptRow>(), 4);
 }
 
 /// [`holds`] of one row, its engine keeping no answer.
@@ -583,7 +659,7 @@ fn a_final_owed_in_picos_dialect_carries_no_qos_of_its_query() {
 #[test]
 fn a_turns_end_lets_go_of_its_hold_and_its_keep_by_one_body() {
     let answer = (ReplyKeyExpr::Any, QosLevel::DEFAULT);
-    let mut holds = keeping(2, 1);
+    let mut holds = keeping(2, 2);
     assert!(holds.arrive(1, 7, 3));
     assert!(holds.admit(1, 7), "the callback's hold");
     assert_eq!(
