@@ -771,6 +771,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."image_lock.py"]
+mem_mb = 512
+where = "local"
+
+[tool."image_lock.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."image_top_report.py"]
 mem_mb = 512
 where = "local"

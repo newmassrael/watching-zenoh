@@ -283,13 +283,17 @@ pub(crate) mod host {
     #[inline(never)]
     fn read(family: c_int, text: &[u8], address: *mut c_void) -> bool {
         let mut ended = [0u8; IP_TEXT_ROOM];
-        if text.len() >= ended.len() || text.contains(&0) {
+        if text.len() >= ended.len() {
             return false;
         }
-        let Some(held) = ended.get_mut(..text.len()) else {
-            return false;
-        };
-        held.copy_from_slice(text);
+        // The copy looks for the NUL as it goes: a search of its own was the slice search's
+        // word-at-a-time body, for a text of at most 45 bytes.
+        for (place, &byte) in ended.iter_mut().zip(text) {
+            if byte == 0 {
+                return false;
+            }
+            *place = byte;
+        }
         // SAFETY: `ended` holds `text` and a NUL after it within its length; `address` is
         // writable for an address of `family`, which each caller passes with its own. The call
         // reads the text up to the NUL and keeps no pointer.

@@ -1054,7 +1054,6 @@ dependencies = [
  "wz-platform",
  "wz-runtime-coop",
  "wz-runtime-core",
- "wz-runtime-posix",
  "wz-session-control",
  "wz-session-core",
  "wz-session-mcu",
@@ -1101,14 +1100,6 @@ name = "wz-conformance-build"
 version = "0.1.0"
 dependencies = [
  "sha2",
-]
-
-[[package]]
-name = "wz-dgram-dest"
-version = "0.1.0"
-dependencies = [
- "libc",
- "windows-sys",
 ]
 
 [[package]]
@@ -1237,18 +1228,6 @@ dependencies = [
 [[package]]
 name = "wz-runtime-core"
 version = "0.1.0"
-
-[[package]]
-name = "wz-runtime-posix"
-version = "0.1.0"
-dependencies = [
- "libc",
- "windows-sys",
- "wz-dgram-dest",
- "wz-host-sync",
- "wz-runtime-coop",
- "wz-session-core",
-]
 
 [[package]]
 name = "wz-runtime-tokio"

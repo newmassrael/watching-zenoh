@@ -41,11 +41,19 @@ config WZ_CAP_SCOUT
 config WZ_CAP_PEER
 	bool "peer"
 	default y
-	select WZ_CAP_SCOUT
 	help
-	  A listener, a router or a peer: the roles beyond the client. Off, z_open refuses them.
+	  A listener, a router or a peer: the roles beyond the client, scouting or not. Off, z_open refuses them.
 	  zenoh-pico's switch for it: Z_FEATURE_UNICAST_PEER.
 	  Exported by: pico, c.
+
+config WZ_CAP_PEER_SCOUTING
+	bool "peer-scouting"
+	default n
+	select WZ_CAP_PEER
+	select WZ_CAP_SCOUT
+	help
+	  A peer or a router found by scouting, which connects to the nodes its own scouting finds.
+	  Exported by: c.
 
 config WZ_CAP_MULTICAST_TRANSPORT
 	bool "multicast-transport"

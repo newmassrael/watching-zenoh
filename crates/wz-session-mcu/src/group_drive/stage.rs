@@ -482,6 +482,8 @@ mod tests {
         paces_gone: usize,
         /// Whether the stack fails every send.
         fail: bool,
+        /// How many sends the stack failed.
+        failed: usize,
         /// Whether the stack reports the group's carrier down.
         down: bool,
     }
@@ -527,6 +529,7 @@ mod tests {
         fn try_send_to_group(&mut self, datagram: &[u8]) -> GroupSend {
             let mut wire = self.0.borrow_mut();
             if wire.fail {
+                wire.failed += 1;
                 return if wire.down {
                     GroupSend::Lost
                 } else {
@@ -1419,9 +1422,15 @@ mod tests {
         assert!(!link.lost(), "CONTROL: open, its carrier up");
         sent_wire.borrow_mut().fail = true;
         let _ = push_put(&placed.core, "alone");
+        let failed_alone = sent_wire.borrow().failed;
+        assert!(failed_alone > 0, "CONTROL: the stack failed the send");
         assert!(!link.lost(), "CONTROL: the datagram alone was lost");
         sent_wire.borrow_mut().down = true;
         let _ = push_put(&placed.core, "refused");
+        assert!(
+            sent_wire.borrow().failed > failed_alone,
+            "the stack was asked with its carrier down"
+        );
         assert!(link.lost(), "its send found the carrier down");
         assert!(!link.is_open(), "a lost link carries nothing");
         {

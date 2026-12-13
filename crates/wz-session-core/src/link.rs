@@ -1367,7 +1367,22 @@ pub trait BoxedLinkDriver {
     }
 
     fn open_blocking(&self);
+
+    /// Close the link beside the other links of its session, as the session's machine lets go of it:
+    /// what it holds is written, waiting no
+    /// longer than its close's wait for a stream that takes nothing, its stream ends behind it, and
+    /// its peer's end is not waited for. The thread that closes it reads the session's other links, so
+    /// each of them goes unread for as long as this takes, and the peer may be the one whose silence
+    /// ended the link.
     fn close_blocking(&self);
+
+    /// [`Self::close_blocking`] where no other link is read by the thread that ends this one: the
+    /// link waits, within its linger, for the peer to have every byte and to end its
+    /// own stream. The provided form is a link whose close waits for no peer. A driver that WRAPS
+    /// another must forward this.
+    fn close_lingering(&self) {
+        self.close_blocking();
+    }
 
     /// The largest single frame this link can carry, in bytes — the wz
     /// analogue of zenoh-pico's per-link `zl->_mtu` (set by the link's

@@ -20,7 +20,9 @@
 //! store never answers it with what another pin made. Consumer coverage: every
 //! `artifact("target/<root>...")` site of the resolver crate reaches what judges its root, the
 //! provenance assertion of a stamped one, directly or through a resolver that does, and for a
-//! fixture's the door that makes it present at the key the tree asks for; and a site that joins
+//! fixture's the door that makes it present at the key the tree asks for; a root of wz's own products
+//! or state under the same `target` is no oracle and is named in `OWN_ROOTS` with what it holds, a
+//! row no route resolves, or one a mechanism judges, being a failure; and a site that joins
 //! the checkout's `target` itself is counted and refused, since it reads a directory no provisioner
 //! writes once an artifact root is set. Lane-scoped roots and the routes not required because of them are printed. It judges
 //! routes and records, never freshness, which is the runtime's to answer.
@@ -81,6 +83,27 @@ const BUILD_SCRIPT: &str = "scripts/build-zenohd.sh";
 const FIXTURES: &str = "scripts/lib/fixtures.toml";
 /// The fixture store whose key is its inputs; the others keep what a recipe made under its own rule.
 const KEYED_STORE: &str = "fixtures";
+
+/// The roots under `target` that hold nothing of another implementation, and what each holds: the
+/// harness resolves them as it resolves an oracle, and no pin says what they should be.
+const OWN_ROOTS: [(&str, &str); 4] = [
+    (
+        ".wz-port-reservation.lock",
+        "the lock the test processes of one tree reserve their ports under",
+    ),
+    (
+        "debug",
+        "cargo's own dev profile: the wz programs the lane built before its tests",
+    ),
+    (
+        "pico-forms",
+        "wz's pico library in its two forms, linked again by its fixture on each run",
+    ),
+    (
+        "release",
+        "cargo's own release profile: the wz programs the lane built before its tests",
+    ),
+];
 
 static RESOLVED_ROOT_RE: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
@@ -312,7 +335,11 @@ fn delegating_resolvers(corpus: &Corpus) -> Result<BTreeSet<String>, String> {
 type PinnedReader = dyn Fn(&Corpus) -> Result<BTreeSet<String>, String>;
 
 /// The run over `corpus`: its report, or the script's `SystemExit` message.
-fn run(corpus: &Corpus, pinned_reader: &PinnedReader) -> Result<Report, String> {
+fn run(
+    corpus: &Corpus,
+    pinned_reader: &PinnedReader,
+    own_roots: &[(&str, &str)],
+) -> Result<Report, String> {
     let mut fail: Vec<String> = Vec::new();
     if corpus.file(STAMP_LIB).is_none() {
         return Err(format!(
@@ -357,6 +384,10 @@ fn run(corpus: &Corpus, pinned_reader: &PinnedReader) -> Result<Report, String> 
             report.out(format!(
                 "  oracle-provenance-gate: FIXTURE    target/{name} -- {fixture} of {FIXTURES}"
             ));
+        } else if let Some((_, what)) = own_roots.iter().find(|(own, _)| own == name) {
+            report.out(format!(
+                "  oracle-provenance-gate: OWN        target/{name} -- {what}"
+            ));
         } else {
             fail.push(format!(
                 "  oracle-provenance-gate: UNJUDGED   target/{name} -- resolved by the \
@@ -371,6 +402,24 @@ fn run(corpus: &Corpus, pinned_reader: &PinnedReader) -> Result<Report, String> 
                  of {FIXTURES}."
             ));
         }
+    }
+
+    for (own, _) in own_roots {
+        let judge = if pinned.contains(*own) {
+            PIN_GATE_NAME
+        } else if let Some(script) = stamped.get(*own) {
+            script
+        } else if let Some(fixture) = fixtures.get(*own) {
+            fixture
+        } else if roots.contains(own) {
+            continue;
+        } else {
+            "no route of the harness"
+        };
+        fail.push(format!(
+            "  oracle-provenance-gate: STALE ROW  target/{own} of OWN_ROOTS -- {judge} answers \
+             for it.\n    Fix: take the row out of the table."
+        ));
     }
 
     let deferred = routes.iter().filter(|r| pinned.contains(&r.root)).count();
@@ -543,7 +592,7 @@ fn selftest_run() -> Result<(Report, Vec<String>), String> {
     let mut printed = Report::default();
     let mut failures: Vec<String> = Vec::new();
     let mut verdict = |f: Fixture| -> Result<u8, String> {
-        let report = run(&Corpus::in_memory(build(&f)), &no_pinned_root)?;
+        let report = run(&Corpus::in_memory(build(&f)), &no_pinned_root, &[])?;
         printed.stdout.push_str(&report.stdout);
         printed.stderr.push_str(&report.stderr);
         Ok(report.code)
@@ -607,7 +656,7 @@ fn selftest_run() -> Result<(Report, Vec<String>), String> {
             ..FIXTURE
         });
         files.insert(path.to_string(), text.to_string());
-        let outcome = run(&Corpus::in_memory(files), &no_pinned_root);
+        let outcome = run(&Corpus::in_memory(files), &no_pinned_root, &[]);
         if let Ok(report) = outcome {
             printed.stdout.push_str(&report.stdout);
             printed.stderr.push_str(&report.stderr);
@@ -668,7 +717,7 @@ impl Gate for OracleProvenance {
             Ok(corpus) => corpus,
             Err(e) => return Report::refused(format!("oracle-provenance-gate: FAIL -- {e}")),
         };
-        run(corpus, &pin_gate_roots).unwrap_or_else(Report::refused)
+        run(corpus, &pin_gate_roots, &OWN_ROOTS).unwrap_or_else(Report::refused)
     }
 
     fn selftest(&self, _cx: &Context) -> Report {
@@ -724,7 +773,7 @@ mod tests {
             clean_tests: true,
             ..FIXTURE
         });
-        let report = run(&Corpus::in_memory(files), &no_pinned_root).unwrap();
+        let report = run(&Corpus::in_memory(files), &no_pinned_root, &[]).unwrap();
         assert_eq!(report.code, 0);
         assert_eq!(
             report.stdout,
@@ -746,7 +795,7 @@ mod tests {
         let corpus = Corpus::in_memory(files);
         let pinned = pin_gate_roots(&corpus).unwrap();
         assert_eq!(pinned.into_iter().collect::<Vec<_>>(), ["zenoh-pico-cli"]);
-        let report = run(&corpus, &pin_gate_roots).unwrap();
+        let report = run(&corpus, &pin_gate_roots, &[]).unwrap();
         assert_eq!(report.code, 0, "{}", report.stdout);
         assert!(report
             .stdout
@@ -772,7 +821,7 @@ mod tests {
             files.insert(FIXTURES.to_string(), DECL.to_string());
             let lib = files.get_mut(RESOLVER_LIB).expect("the resolver library");
             lib.push_str(resolver);
-            run(&Corpus::in_memory(files), &no_pinned_root).unwrap()
+            run(&Corpus::in_memory(files), &no_pinned_root, &[]).unwrap()
         };
         let made = judged(
             "fn zc() -> PathBuf {\n    ensure_fixture(\"zc\");\n    artifact(\"target/zc-ref\")\n}\n",
@@ -794,6 +843,39 @@ mod tests {
         );
         assert_eq!(own.code, 1);
         assert!(own.stdout.contains("UNJUDGED   target/own --"));
+    }
+
+    /// A root of wz's own is told as one where its row names it, and only there: the same route with
+    /// no row is unjudged, and a row no route resolves, or whose root a script stamps, is refused.
+    #[test]
+    fn oracle_provenance_gate_takes_wzs_own_root_by_its_row_alone() {
+        let told = |own: &[(&str, &str)]| {
+            let mut files = build(&Fixture {
+                clean_tests: true,
+                ..FIXTURE
+            });
+            let lib = files.get_mut(RESOLVER_LIB).expect("the resolver library");
+            lib.push_str("fn demo() -> PathBuf {\n    artifact(\"target/debug/wz-ap-demo\")\n}\n");
+            run(&Corpus::in_memory(files), &no_pinned_root, own).unwrap()
+        };
+        let named = told(&[("debug", "cargo's own")]);
+        assert_eq!(named.code, 0, "{}", named.stdout);
+        assert!(named
+            .stdout
+            .contains("  oracle-provenance-gate: OWN        target/debug -- cargo's own\n"));
+        let unnamed = told(&[]);
+        assert_eq!(unnamed.code, 1);
+        assert!(unnamed.stdout.contains("UNJUDGED   target/debug --"));
+        let unused = told(&[("debug", "cargo's own"), ("gone", "nothing")]);
+        assert_eq!(unused.code, 1);
+        assert!(unused
+            .stdout
+            .contains("STALE ROW  target/gone of OWN_ROOTS -- no route of the harness answers"));
+        let stamped = told(&[("debug", "cargo's own"), ("zenoh-pico-cli", "an oracle")]);
+        assert_eq!(stamped.code, 1);
+        assert!(stamped.stdout.contains(
+            "STALE ROW  target/zenoh-pico-cli of OWN_ROOTS -- scripts/build-fixture.sh answers"
+        ));
     }
 
     #[test]

@@ -60,6 +60,7 @@
 # `proto-text` gates three crate-root `pub mod`s under a simple cfg, the shape the derivation
 # probes, so the row is excused only while the axis could take it for free.
 "axis_reachable wz-app-schema proto-text" = ""
+"axis_reachable wz-app-schema transfer-endpoint" = ""
 "axis_reachable wz-host-sync" = ""
 "axis_reachable wz-host-sync alloc" = ""
 "axis_reachable wz-host-sync commit-rows" = ""
@@ -353,13 +354,15 @@
 "off_axis wz-ap-demo-app" = "the demo's application crate, consumed by the demo binary alone: `session` gates the module that rides the machine on a session of the `zenoh` crate, whose own row is where the session's surface is probed, and `tests/switchboard_on_session.rs`, a leg of the non-default tests gate, runs it"
 "off_axis wz-ap-demo-app session" = ""
 
-# The schema's readers, moved out of the application frame into a crate built for size. Its
-# one non-default feature that gates a public item, `proto-text`, gates the `.proto` text
-# reader's three crate-root modules (`proto_lex`, `proto_parse`, `proto_schema`), which a
-# consumer types at `wz-app-frame`'s paths, re-exported there behind that crate's own
-# `proto-text`, the probe the axis runs for it. Held to `AXIS_REACHABLE` below.
-"off_axis wz-app-schema" = "the schema readers of the application frame, built for size in a crate of their own: its consumers are `wz-app-frame`, whose `proto-text` re-exports the text reader at the paths it had there, and `wz-capture` (`docs`). Held to `AXIS_REACHABLE` below rather than to this sentence"
+# The schema's readers and the node of a transfer protocol, moved out of the application frame into
+# a crate built for size. Two non-default features gate a public item: `proto-text`, the `.proto`
+# text reader's three crate-root modules (`proto_lex`, `proto_parse`, `proto_schema`), and
+# `transfer-endpoint`, the node's (`transfer_endpoint`). A consumer types each at
+# `wz-app-frame`'s paths, re-exported there behind that crate's feature of the same name, the
+# probe the axis runs for it. Held to `AXIS_REACHABLE` below.
+"off_axis wz-app-schema" = "the schema readers and the transfer node of the application frame, built for size in a crate of their own: its consumers are `wz-app-frame`, whose `proto-text` and `transfer-endpoint` re-export them at the paths they had there, and `wz-capture` (`docs`). Held to `AXIS_REACHABLE` below rather than to this sentence"
 "off_axis wz-app-schema proto-text" = ""
+"off_axis wz-app-schema transfer-endpoint" = ""
 "off_axis wz-auth" = "the auth methods a node plugs into the session handshake, a crate above the session core built by the engines that authenticate; not a surface the analyzer's diagnostic axis probes. `pubkey` gates the RSA public-key method and the accepted-key set its handshakes share, which need `std`"
 "off_axis wz-auth pubkey" = ""
 "off_axis wz-capi-c" = "a C ABI crate: its public contract is the SYMBOL SET a C program links against, not a Rust path a consumer names, and that contract is already measured against upstream's own library on all four ABI arms. Held to `ABI_CONTRACT` below rather than to this sentence"
@@ -481,7 +484,7 @@
 "off_axis wz-capi-coop sample-verdict" = "`sample-verdict` gates `SessionSampleJudge` as a judge, the one a session asks once for each sample it hands out (an empty enum of the same name without it, so the config names the field in either build), and `Session::sample_judge`, which the pico ABI's `config-e2e` turns on and the crate's own `tests::sample_verdict` runs"
 "off_axis wz-capi-coop scout" = ""
 "off_axis wz-capi-coop scout-answer" = "`scout-answer` gates `scout_answer` (`ScoutAnswerAsk`, `ScoutAnswerCounts`) and `Session::scout_answers`, a session's answering of the Scouts of its scouting group (`ScoutAnswerAsk` is an empty enum of the same name without it, so `CoopConfig::scout_answer` is named in either build), a capability the zenoh-pico preset leaves off, which the zenoh-c ABI's peer turns on and the crate's own `tests::scout_answer` runs against the engine's own scout over loopback"
-"off_axis wz-capi-coop scout-autoconnect" = "`scout-autoconnect` gates `scout::autoconnect`, the faces a peer opens to the nodes its scouting finds, which the C ABI crate's `peer` runs and the crate's own `tests::scout_autoconnect` runs against a peer that answers over loopback"
+"off_axis wz-capi-coop scout-autoconnect" = "`scout-autoconnect` gates `scout::autoconnect`, the faces a peer opens to the nodes its scouting finds, which the C ABI crate's `peer-scouting` runs and the crate's own `tests::scout_autoconnect` runs against a peer that answers over loopback"
 "off_axis wz-capi-coop scout-datagram" = ""
 "off_axis wz-capi-coop scout-survey" = "`scout-survey` gates `scout::survey`, zenoh's scout that asks again each window and lends each Hello as it arrives, and `scout::AskSockets`, the interfaces, hop limit and loopback its sockets are opened with, which the C ABI crate's `scout` runs `z_scout` and a client's lookup on and `scout::tests` runs against a responder on loopback"
 "off_axis wz-capi-coop serial-host" = "`serial-host` gates `host_serial`'s `SerialStream`, `SerialPlace`, `WithSerial` and `with_serial`, the `serial/` links every ABI composes over the host's ttys, which the crate's own `tests::host_serial` runs between two sessions over two pty pairs"

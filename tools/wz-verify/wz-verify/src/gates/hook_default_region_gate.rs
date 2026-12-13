@@ -214,6 +214,16 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
+        needles: &["scripts/lib/capi_abi_baseline_gate.py --macros"],
+        seconds: "a git diff where a landing moves nothing that decides a capability macro; about 4 \
+                  where it does (2026-12-14, a workstation at a load of 20)",
+        why: "a profile of the release library that turns a capability on moves a public macro, and \
+              the landing files the baselines only for a candidate that holds a pending record, so \
+              one that landed with none was charged to the next candidate that held one; this \
+              refuses a landing to main that moves a capability macro its baselines do not record",
+        judges: true,
+    },
+    Required {
         needles: &["scripts/wz-verify.sh", "retired_script_gate"],
         seconds: "0.3 (its --check over this repository in the test profile, 2026-12-11, on the \
                   binary the test layer's check beside it runs)",
@@ -1053,7 +1063,7 @@ mod tests {
         );
         assert_eq!(
             lines[1 + REQUIRED.len() + DEFERRED.len()],
-            "hook-default-region: OK -- 14 check(s) run on every push through .githooks/pre-push, \
+            "hook-default-region: OK -- 15 check(s) run on every push through .githooks/pre-push, \
              10 deferral(s) are still deferred, 12 check(s) left to hosted lanes run there"
         );
         let refused = check(
