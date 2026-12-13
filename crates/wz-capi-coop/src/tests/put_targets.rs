@@ -500,6 +500,9 @@ fn a_put_begun_on_the_last_pass_of_its_wait_goes_on_past_it() {
         assert!(refused.is_some(), "CONTROL: the link is full");
         assert_eq!(world.listener.passes_after_the_turn(1, 1), 1);
         assert_eq!(world.listener.passes_after_the_turn(1, 3), 3);
+        // Read again before the sessions close: a close that waits for a full link's room holds its
+        // session's lock, and the world's turns in that wait step the other sessions on this thread.
+        sim.give_room(world.reads_at[0]);
     });
 }
 
