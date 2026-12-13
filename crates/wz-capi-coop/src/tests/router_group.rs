@@ -3,18 +3,16 @@
 
 //! A node's group as a face of its router, over a transport the program supplies: a node
 //! (`CoopConfig::node`) that listens for a client and joins a group a member of its own joins
-//! routes between them, each session stepped by its read task. The client and the member hold no
+//! routes between them, every session stepped by the test's turns on the simulated world's clock
+//! and entropy (`group_stack::Turns`), so a run is a function of its seed and the test's calls. The client and the member hold no
 //! link to each other, so what each puts reaches the other only through the node's router.
 
 use std::collections::HashMap;
-use std::ops::Deref;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant};
 
 use wz_capi_port::group::GroupJoin;
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
-use wz_runtime_posix::host;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
 };
@@ -26,15 +24,17 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
-use super::group_stack::{member_config, source, Table, GROUP};
-use super::{app_links, client_config, config_zid, AppLinks};
-use crate::{CoopConfig, EndpointAt, EndpointRefusal, EngineHold, OpenError, Refusal, Session};
+use super::group_stack::{member_config, source, Table, Turns, WorldMember, GROUP};
+use super::{app_links, client_config, config_zid};
+use crate::{CoopConfig, EndpointAt, EndpointRefusal, EngineHold, OpenError, Refusal};
 
-type Engine = Session<AppLinks, host::Clock>;
+type Engine = WorldMember;
 
-/// How long a wait for an event of the sessions may take before the test calls the run stalled: a
-/// guard against a hang, never a verdict.
-const STALL: Duration = Duration::from_secs(20);
+/// The seed of every world here.
+const SEED: u64 = 0x2e0_9a1c;
+
+/// How many turns apart a wait sends its put or its get again.
+const AGAIN_EVERY: usize = 10;
 
 /// The locator the node listens on and the client dials: the program's, which no socket of the
 /// host's serves.
@@ -177,42 +177,21 @@ impl AppPort for End {
     }
 }
 
-/// A session whose read task is running, closed when it is let go of.
-struct Stepped(EngineHold<Engine>);
-
-impl Stepped {
-    fn new(engine: EngineHold<Engine>) -> Self {
-        SessionDrive::start_read_task(&*engine).expect("the read task starts");
-        Self(engine)
-    }
-}
-
-impl Deref for Stepped {
-    type Target = Engine;
-
-    fn deref(&self) -> &Engine {
-        &self.0
-    }
-}
-
-impl Drop for Stepped {
-    fn drop(&mut self) {
-        SessionDrive::close(&*self.0);
-    }
-}
-
-/// Open a session on `side` of `program` with `config`, its transport the program's.
+/// Open a session on `side` of `program` with `config`, its transport the program's, stepped by
+/// each of `turns` from here.
 fn open_on(
+    turns: &Turns,
     program: &Arc<Program>,
     side: Side,
     config: CoopConfig,
 ) -> Result<EngineHold<Engine>, OpenError> {
     let policy = crate::engine::resolve_policy(&config);
-    open_under(program, side, config, policy)
+    open_under(turns, program, side, config, policy)
 }
 
 /// [`open_on`], the session running under `policy`.
 fn open_under(
+    turns: &Turns,
     program: &Arc<Program>,
     side: Side,
     config: CoopConfig,
@@ -227,8 +206,8 @@ fn open_under(
         .lock()
         .unwrap()
         .insert(side, Arc::downgrade(&transport));
-    let links = app_links(SessionTransport::new(transport, &config.limits)).waited_by_owner();
-    Session::open_with_policy(links, host::Clock, host::Entropy, config, policy)
+    let links = app_links(SessionTransport::new(transport, &config.limits));
+    turns.open_links_begun(links, config, policy)
 }
 
 /// The join of `endpoint` in the slot `row`, as the member joins its group.
@@ -280,18 +259,31 @@ fn hear(engine: &Engine, key: &str) -> Heard {
     heard
 }
 
-/// Put `payload` on `key` from `engine` every 50 ms until `heard` holds it, stalled past
-/// [`STALL`] with `what`: the node routes the put once the declaration that draws it reached it.
-fn put_until_heard(engine: &Engine, key: &str, payload: &[u8], heard: &Heard, what: &str) {
+/// Put `payload` on `key` from `engine` every [`AGAIN_EVERY`] turns of `turns` until `heard` holds
+/// it, named stalled with `what`: the node routes the put once the declaration that draws it
+/// reached it.
+fn put_until_heard(
+    turns: &Turns,
+    engine: &Engine,
+    key: &str,
+    payload: &[u8],
+    heard: &Heard,
+    what: &str,
+) {
     let remote = PublishOptions::put().with_locality(Locality::Remote);
-    let stalled = Instant::now() + STALL;
-    while !heard.lock().unwrap().iter().any(|got| got == payload) {
-        assert!(Instant::now() < stalled, "STALL: {what}");
-        engine
-            .publish_on_wire_all(key, &WireKey::literal(), payload, &remote)
-            .expect("a put the transport carries");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let mut turn = 0usize;
+    turns.until(what, || {
+        if heard.lock().unwrap().iter().any(|got| got == payload) {
+            return true;
+        }
+        if turn.is_multiple_of(AGAIN_EVERY) {
+            engine
+                .publish_on_wire_all(key, &WireKey::literal(), payload, &remote)
+                .expect("a put the transport carries");
+        }
+        turn += 1;
+        false
+    });
 }
 
 /// A node holds its group as a face of its router: a member's put on the group reaches a client of
@@ -303,46 +295,47 @@ fn put_until_heard(engine: &Engine, key: &str, payload: &[u8], heard: &Heard, wh
 /// that sends nothing the router routes to it (`DirectFace::relay_to_group`).
 #[test]
 fn a_node_routes_between_its_group_and_a_client() {
+    let turns = Turns::new(SEED);
     let program = Arc::new(Program::default());
-    let node = Stepped::new(
-        open_on(&program, Side::Node, node_config(vec![join(GROUP, 0)]))
-            .expect("a node that joins one group opens"),
-    );
-    let member = Stepped::new(
-        open_on(
-            &program,
-            Side::Member,
-            member_config(Side::Member.id(), GROUP),
-        )
-        .expect("the member opens"),
-    );
-    let client = Stepped::new(
-        open_on(
-            &program,
-            Side::Client,
-            CoopConfig {
-                endpoints: vec![AT.to_owned()],
-                zid: config_zid(Side::Client.id()),
-                lease_ms: 60_000,
-                ..client_config()
-            },
-        )
-        .expect("the client opens"),
-    );
+    let node = open_on(
+        &turns,
+        &program,
+        Side::Node,
+        node_config(vec![join(GROUP, 0)]),
+    )
+    .expect("a node that joins one group opens");
+    let member = open_on(
+        &turns,
+        &program,
+        Side::Member,
+        member_config(Side::Member.id(), GROUP),
+    )
+    .expect("the member opens");
+    let client = open_on(
+        &turns,
+        &program,
+        Side::Client,
+        CoopConfig {
+            endpoints: vec![AT.to_owned()],
+            zid: config_zid(Side::Client.id()),
+            lease_ms: 60_000,
+            ..client_config()
+        },
+    )
+    .expect("the client opens");
     assert_eq!(
         program.groups_of(Side::Node),
         1,
         "the node joined its group"
     );
-    let stalled = Instant::now() + STALL;
-    while node.faces_up() < 1 {
-        assert!(Instant::now() < stalled, "STALL: the node holds no client");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    turns.until("the link between the node and the client", || {
+        node.faces_up() >= 1 && client.faces_up() >= 1
+    });
     let up_at_client = hear(&client, "demo/grp/up");
     let up_at_node = hear(&node, "demo/grp/up");
     let down_at_member = hear(&member, "demo/grp/down");
     put_until_heard(
+        &turns,
         &member,
         "demo/grp/up",
         b"up",
@@ -350,28 +343,21 @@ fn a_node_routes_between_its_group_and_a_client() {
         "the member's put did not reach the client",
     );
     put_until_heard(
+        &turns,
         &client,
         "demo/grp/down",
         b"down",
         &down_at_member,
         "the client's put did not reach the member",
     );
-    let stalled = Instant::now() + STALL;
-    while up_at_node.lock().unwrap().is_empty() {
-        assert!(
-            Instant::now() < stalled,
-            "STALL: the node's subscriber heard nothing of the group"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    turns.until("the node's subscriber heard nothing of the group", || {
+        !up_at_node.lock().unwrap().is_empty()
+    });
     assert_eq!(
         node.takes.record_hands[RecordKind::Push as usize].load(Ordering::SeqCst),
         0,
         "every Push the node read was its router's to route"
     );
-    drop(client);
-    drop(member);
-    drop(node);
 }
 
 /// Declare a queryable of `engine` on `key` that answers nothing: how many queries it was handed.
@@ -415,70 +401,67 @@ fn a_members_query_reaches_a_client_through_the_node() {
     use wz_session_core::query_options::QueryOptions;
     use wz_session_core::reply_sink::ReplyRef;
 
+    let turns = Turns::new(SEED);
     let program = Arc::new(Program::default());
-    let node = Stepped::new(
-        open_on(&program, Side::Node, node_config(vec![join(GROUP, 0)]))
-            .expect("a node that joins one group opens"),
-    );
-    let member = Stepped::new(
-        open_on(
-            &program,
-            Side::Member,
-            member_config(Side::Member.id(), GROUP),
-        )
-        .expect("the member opens"),
-    );
-    let client = Stepped::new(
-        open_on(
-            &program,
-            Side::Client,
-            CoopConfig {
-                endpoints: vec![AT.to_owned()],
-                zid: config_zid(Side::Client.id()),
-                lease_ms: 60_000,
-                ..client_config()
-            },
-        )
-        .expect("the client opens"),
-    );
-    let stalled = Instant::now() + STALL;
-    while node.faces_up() < 1 {
-        assert!(Instant::now() < stalled, "STALL: the node holds no client");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let node = open_on(
+        &turns,
+        &program,
+        Side::Node,
+        node_config(vec![join(GROUP, 0)]),
+    )
+    .expect("a node that joins one group opens");
+    let member = open_on(
+        &turns,
+        &program,
+        Side::Member,
+        member_config(Side::Member.id(), GROUP),
+    )
+    .expect("the member opens");
+    let client = open_on(
+        &turns,
+        &program,
+        Side::Client,
+        CoopConfig {
+            endpoints: vec![AT.to_owned()],
+            zid: config_zid(Side::Client.id()),
+            lease_ms: 60_000,
+            ..client_config()
+        },
+    )
+    .expect("the client opens");
+    turns.until("the link between the node and the client", || {
+        node.faces_up() >= 1 && client.faces_up() >= 1
+    });
     let at_client = asked(&client, "demo/grp/**");
     let at_node = asked(&node, "demo/grp/**");
     let mut opts = QueryOptions::get();
     opts.allowed_destination = Locality::Remote;
     opts.timeout_ms = 1_000;
-    let stalled = Instant::now() + STALL;
-    while at_client.load(Ordering::SeqCst) == 0 || at_node.load(Ordering::SeqCst) == 0 {
-        assert!(
-            Instant::now() < stalled,
-            "STALL: the member's query reached the client {} times and the node {} times",
-            at_client.load(Ordering::SeqCst),
-            at_node.load(Ordering::SeqCst),
-        );
+    let mut turn = 0usize;
+    turns.until("the member's query reached the client and the node", || {
+        if at_client.load(Ordering::SeqCst) > 0 && at_node.load(Ordering::SeqCst) > 0 {
+            return true;
+        }
         // A get asked before the member has heard the node's join asks nobody, and is asked again.
-        let _ = member.get(
-            GetAsk {
-                keyexpr: "demo/grp/ask",
-                wire: &WireKey::literal(),
-                of: GetOf::Query(&opts.ask()),
-            },
-            None,
-            ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+        if turn.is_multiple_of(AGAIN_EVERY) {
+            let _ = member.get(
+                GetAsk {
+                    keyexpr: "demo/grp/ask",
+                    wire: &WireKey::literal(),
+                    of: GetOf::Query(&opts.ask()),
+                },
+                None,
+                ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+            );
+        }
+        turn += 1;
+        false
+    });
     assert_eq!(
         node.takes.record_hands[RecordKind::Request as usize].load(Ordering::SeqCst),
         0,
         "every Request the node read was its router's to route"
     );
-    drop(client);
-    drop(member);
-    drop(node);
 }
 
 /// A rule of `flow` that denies a put on `key` to every face, narrowed to the links on the NIC
@@ -516,6 +499,7 @@ fn a_node_that_governs_its_group_judges_it_by_the_groups_link() {
         AclConfig, AclFlow, AclPolicy, InterceptorConfig, Permission,
     };
 
+    let turns = Turns::new(SEED);
     let program = Arc::new(Program::default());
     let config = CoopConfig {
         traffic_policy: Some(
@@ -535,39 +519,34 @@ fn a_node_that_governs_its_group_judges_it_by_the_groups_link() {
     policy
         .select_govern_multicast(wz_session_core::policy::GovernMulticast::On)
         .expect("a build carrying access-acl-multicast admits it on");
-    let node = Stepped::new(
-        open_under(&program, Side::Node, config, policy)
-            .expect("a node that governs its one group opens"),
-    );
-    let member = Stepped::new(
-        open_on(
-            &program,
-            Side::Member,
-            member_config(Side::Member.id(), GROUP),
-        )
-        .expect("the member opens"),
-    );
-    let client = Stepped::new(
-        open_on(
-            &program,
-            Side::Client,
-            CoopConfig {
-                endpoints: vec![AT.to_owned()],
-                zid: config_zid(Side::Client.id()),
-                lease_ms: 60_000,
-                ..client_config()
-            },
-        )
-        .expect("the client opens"),
-    );
-    let stalled = Instant::now() + STALL;
-    while node.faces_up() < 1 {
-        assert!(Instant::now() < stalled, "STALL: the node holds no client");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let node = open_under(&turns, &program, Side::Node, config, policy)
+        .expect("a node that governs its one group opens");
+    let member = open_on(
+        &turns,
+        &program,
+        Side::Member,
+        member_config(Side::Member.id(), GROUP),
+    )
+    .expect("the member opens");
+    let client = open_on(
+        &turns,
+        &program,
+        Side::Client,
+        CoopConfig {
+            endpoints: vec![AT.to_owned()],
+            zid: config_zid(Side::Client.id()),
+            lease_ms: 60_000,
+            ..client_config()
+        },
+    )
+    .expect("the client opens");
+    turns.until("the link between the node and the client", || {
+        node.faces_up() >= 1 && client.faces_up() >= 1
+    });
     let up_at_client = hear(&client, "demo/grp/up/**");
     let down_at_member = hear(&member, "demo/grp/down/**");
     put_until_heard(
+        &turns,
         &member,
         "demo/grp/up",
         b"up",
@@ -575,6 +554,7 @@ fn a_node_that_governs_its_group_judges_it_by_the_groups_link() {
         "the member's put, which no rule of the group's NIC denies, did not reach the client",
     );
     put_until_heard(
+        &turns,
         &client,
         "demo/grp/down",
         b"down",
@@ -601,6 +581,7 @@ fn a_node_that_governs_its_group_judges_it_by_the_groups_link() {
         )
         .expect("a put the transport carries");
     put_until_heard(
+        &turns,
         &member,
         "demo/grp/up",
         b"up-after",
@@ -608,6 +589,7 @@ fn a_node_that_governs_its_group_judges_it_by_the_groups_link() {
         "the member's later put",
     );
     put_until_heard(
+        &turns,
         &client,
         "demo/grp/down",
         b"down-after",
@@ -630,9 +612,6 @@ fn a_node_that_governs_its_group_judges_it_by_the_groups_link() {
             .any(|got| got == b"down-secret"),
         "the egress rule of the group's NIC denied the client's secret put"
     );
-    drop(client);
-    drop(member);
-    drop(node);
 }
 
 /// A node tells its router what its group's members declare and which of them are routers, as the
@@ -646,37 +625,37 @@ fn a_node_that_governs_its_group_judges_it_by_the_groups_link() {
 fn a_node_tells_its_router_its_groups_subscribers_and_routers() {
     use wz_capi_port::{FilterPlane, MatchingSink};
 
+    let turns = Turns::new(SEED);
     let program = Arc::new(Program::default());
-    let node = Stepped::new(
-        open_on(&program, Side::Node, node_config(vec![join(GROUP, 0)]))
-            .expect("a node that joins one group opens"),
-    );
-    let member = Stepped::new(
-        open_on(
-            &program,
-            Side::Member,
-            member_config(Side::Member.id(), GROUP),
-        )
-        .expect("the member opens"),
-    );
-    let client = Stepped::new(
-        open_on(
-            &program,
-            Side::Client,
-            CoopConfig {
-                endpoints: vec![AT.to_owned()],
-                zid: config_zid(Side::Client.id()),
-                lease_ms: 60_000,
-                ..client_config()
-            },
-        )
-        .expect("the client opens"),
-    );
-    let stalled = Instant::now() + STALL;
-    while node.faces_up() < 1 {
-        assert!(Instant::now() < stalled, "STALL: the node holds no client");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let node = open_on(
+        &turns,
+        &program,
+        Side::Node,
+        node_config(vec![join(GROUP, 0)]),
+    )
+    .expect("a node that joins one group opens");
+    let member = open_on(
+        &turns,
+        &program,
+        Side::Member,
+        member_config(Side::Member.id(), GROUP),
+    )
+    .expect("the member opens");
+    let client = open_on(
+        &turns,
+        &program,
+        Side::Client,
+        CoopConfig {
+            endpoints: vec![AT.to_owned()],
+            zid: config_zid(Side::Client.id()),
+            lease_ms: 60_000,
+            ..client_config()
+        },
+    )
+    .expect("the client opens");
+    turns.until("the link between the node and the client", || {
+        node.faces_up() >= 1 && client.faces_up() >= 1
+    });
     let told = Arc::new(Mutex::new(Vec::<bool>::new()));
     let into = Arc::clone(&told);
     client
@@ -687,54 +666,43 @@ fn a_node_tells_its_router_its_groups_subscribers_and_routers() {
             Locality::Remote,
         )
         .expect("the client declares the listener");
+    // The member subscribes only once the client's Interest stands at the node, so the node's
+    // router learns the key after the Interest and owes it as a future declaration: the push
+    // this test watches, which an Interest that arrives after the key never needs. A stepped
+    // world carries a message across in a turn or two.
+    turns.for_ms(100);
+    assert!(
+        !told.lock().unwrap().contains(&true),
+        "CONTROL: nothing on the key is declared yet"
+    );
     let _at_member = hear(&member, "demo/grp/sub/x");
-    let stalled = Instant::now() + STALL;
-    while node.router_group_subs_peak() != Some(1) {
-        assert!(
-            Instant::now() < stalled,
-            "STALL: the node's router holds {:?} keys of its group's subscribers",
-            node.router_group_subs_peak()
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let stalled = Instant::now() + STALL;
-    while !told.lock().unwrap().contains(&true) {
-        assert!(
-            Instant::now() < stalled,
-            "STALL: the client was not told of the member's subscriber"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    turns.until(
+        "the node's router holds no key of its group's subscribers",
+        || node.router_group_subs_peak() == Some(1),
+    );
+    turns.until("the client was not told of the member's subscriber", || {
+        told.lock().unwrap().contains(&true)
+    });
     assert_eq!(
         node.router_group_member_peak(),
         Some(0),
         "a peer of the group is no gateway of it"
     );
-    let gateway = Stepped::new(
-        open_on(
-            &program,
-            Side::Gateway,
-            CoopConfig {
-                listen: Vec::new(),
-                zid: config_zid(Side::Gateway.id()),
-                ..node_config(vec![join(GROUP, 0)])
-            },
-        )
-        .expect("a second node on the group opens"),
+    let _gateway = open_on(
+        &turns,
+        &program,
+        Side::Gateway,
+        CoopConfig {
+            listen: Vec::new(),
+            zid: config_zid(Side::Gateway.id()),
+            ..node_config(vec![join(GROUP, 0)])
+        },
+    )
+    .expect("a second node on the group opens");
+    turns.until(
+        "the node's router counts no second router on its group",
+        || node.router_group_member_peak() == Some(1),
     );
-    let stalled = Instant::now() + STALL;
-    while node.router_group_member_peak() != Some(1) {
-        assert!(
-            Instant::now() < stalled,
-            "STALL: the node's router counts {:?} routers on its group",
-            node.router_group_member_peak()
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    drop(gateway);
-    drop(client);
-    drop(member);
-    drop(node);
 }
 
 /// A node that joins a second group is refused by the second's row before any group is joined:
@@ -743,8 +711,10 @@ fn a_node_tells_its_router_its_groups_subscribers_and_routers() {
 /// (`admit_node_groups`).
 #[test]
 fn a_node_that_joins_a_second_group_is_refused_by_its_row() {
+    let turns = Turns::new(SEED);
     let program = Arc::new(Program::default());
     let refused = open_on(
+        &turns,
         &program,
         Side::Node,
         node_config(vec![join(GROUP, 0), join(SECOND_GROUP, 1)]),
@@ -760,7 +730,7 @@ fn a_node_that_joins_a_second_group_is_refused_by_its_row() {
     assert_eq!(program.groups_of(Side::Node), 0, "no group was joined");
     let mut peer = member_config(Side::Member.id(), GROUP);
     peer.groups.push(join(SECOND_GROUP, 1));
-    let peer = open_on(&program, Side::Member, peer).expect("a peer joins both groups");
+    let peer = open_on(&turns, &program, Side::Member, peer).expect("a peer joins both groups");
     assert_eq!(program.groups_of(Side::Member), 2, "the peer joined both");
     SessionDrive::close(&*peer);
 }
