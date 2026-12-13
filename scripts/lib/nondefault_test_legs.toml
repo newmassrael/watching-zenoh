@@ -1152,7 +1152,7 @@
 # A write that falls back to its node's groups and reports its sends (`publish-fallback`,
 # `link-report`): its reach names its node and walks the groups, and what this engine refuses of
 # either statement by its name (`engine::filter_scope::fallback_tests::`,
-# `engine::link_sets::fallback_tests::`).
+# `engine::push::statements::fallback_tests::`).
 "wz-capi-coop:fallback_tests:::29f8f58a" = "wz-capi-coop|hook|fallback_tests::|"
 "wz-capi-coop:fallback_tests:::29f8f58a link-report" = ""
 "wz-capi-coop:fallback_tests:::29f8f58a publish-fallback" = ""
