@@ -1875,20 +1875,6 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
         table.dispatch_record(keys, subs, cx, record, answers)
     }
 
-    /// A Declare of the sending peer lent where its frame lies, as this registry takes it: its
-    /// `DeclKexpr` / `UndeclKexpr` bind and unbind the peer's keyexpr aliases, the owned form's
-    /// rule over the borrowed view (`SubscriberPeer::absorb_declare_view`), which the planes after
-    /// it resolve through. A record of another kind binds nothing.
-    #[cfg(feature = "storage-profile")]
-    pub fn take_declare_of_record<L: LocalSubscribers>(
-        &mut self,
-        subs: &mut L,
-        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
-    ) {
-        let (table, keys) = self.parts();
-        table.take_declare_of_record(keys, subs, record)
-    }
-
     /// An Interest of the sending peer lent where its frame lies, as this registry takes it: a
     /// subscriber `Interest` answered from this session's own subscriptions, the owned form's rule
     /// over the borrowed view (`SubscriberPeer::respond_to_subscriber_interest_view`). A record of
@@ -1972,7 +1958,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// One record of the sending peer lent where its frame lies, taken by its kind alone, as
     /// zenoh-pico's dispatch switches on the record's tag once
     /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`): a Push delivered to `subs`
-    /// through `cx`, a Declare or an Interest taken as [`Self::take_declare_of_record`] and
+    /// through `cx`, a Declare or an Interest taken as `Self::take_declare` and
     /// [`Self::take_interest_of_record`] take each,
     /// and a record of any other kind left to its own plane. Returns one when the record is a Push
     /// no subscription took (one that matched none, one the key gate refused, or one dropped
@@ -1997,7 +1983,10 @@ impl<Q: Storage> SubscriberPeer<Q> {
             #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
             crate::driver_loop::RecordKind::Push => self.dispatch_in_place(keys, subs, cx, record),
             crate::driver_loop::RecordKind::Declare => {
-                self.take_declare_of_record(keys, subs, record);
+                #[cfg(feature = "codec-declare")]
+                if let Some(declare) = record.lent_declare() {
+                    self.take_declare(keys, subs, declare);
+                }
                 0
             }
             crate::driver_loop::RecordKind::Interest => {
@@ -2011,25 +2000,24 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// A Declare of the sending peer lent where its frame lies, as this registry takes it: its
     /// `DeclKexpr` / `UndeclKexpr` bind and unbind the peer's keyexpr aliases, the owned form's
     /// rule over the borrowed view (`SubscriberPeer::absorb_declare_view`), which the planes after
-    /// it resolve through. A record of another kind binds nothing.
-    #[cfg(feature = "storage-profile")]
-    pub(crate) fn take_declare_of_record<L: LocalSubscribers>(
+    /// it resolve through. Any other declaration binds nothing here, and the session's own key
+    /// space is not read for it.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[inline(always)]
+    pub(crate) fn take_declare<L: LocalSubscribers>(
         &mut self,
         keys: &Q::Keys,
         subs: &mut L,
-        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
     ) {
-        #[cfg(feature = "codec-declare")]
-        if let Some(declare) = record.declare() {
-            self.absorb_declare_view(
-                keys,
-                &declare.body,
-                subs.own_space().as_ref(),
-                record.sender(),
-            );
+        use wz_codecs::declare::DeclareViewVariant as V;
+        let body = &declare.view().body;
+        if matches!(
+            body,
+            V::CodecZenohDeclKexpr(_) | V::CodecZenohUndeclKexpr(_)
+        ) {
+            self.absorb_declare_view(keys, body, subs.own_space().as_ref(), declare.sender());
         }
-        // A build without declarations reads none.
-        let _ = (&self, keys, &subs, &record);
     }
 
     /// An Interest of the sending peer lent where its frame lies, as this registry takes it: a

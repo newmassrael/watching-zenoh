@@ -99,7 +99,7 @@ use wz_runtime_coop::transport::{LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPla
 use wz_session_core::driver_loop::DriverLoopOutcome;
 #[cfg(wz_push_runs)]
 use wz_session_core::driver_loop::RepeatSink;
-use wz_session_core::driver_loop::{InPlaceRecord, RecordKind};
+use wz_session_core::driver_loop::{InPlaceRecord, LentDeclare, RecordKind};
 use wz_session_core::face_read::ThroughInput;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::face_read::{FaceMarks, RowKind};
@@ -1231,15 +1231,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             .live()
             .and_then(|mut held| held.0.hand().next_member_row(face, &mut rows))
         {
-            retraction.lend(|record| self.hand_record(record));
+            retraction.lend(|record| self.hand_record(RecordKind::Declare, record));
         }
     }
 
-    /// Hand `record`, a record of a frame lent where it lies, by its kind ([`Self::on_record`]),
-    /// and call after it what its dispatch left the program owed ([`AfterRecord`]).
+    /// Hand `record`, a record of a frame lent where it lies, by its kind `kind`
+    /// ([`Self::on_record`]), and call after it what its dispatch left the program owed
+    /// ([`AfterRecord`]).
     #[inline(always)]
-    fn hand_record(&mut self, record: InPlaceRecord<'_, '_>) {
-        let kind = record.kind();
+    fn hand_record(&mut self, kind: RecordKind, record: InPlaceRecord<'_, '_>) {
         // Only the link's own records write its peer's naming, and a Push writes none of it.
         #[cfg(any(wz_pushes_apart, wz_push_runs))]
         let keeps = keeps_pushes_known(kind);
@@ -1357,6 +1357,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// taken once for the record, each arm the one plane that reads the kind, which lets the
     /// session go before it calls what the record reached. What the record left the session owing
     /// the program, which the caller hands out with the session free ([`AfterRecord`]).
+    // Inlined in each kind's hand, where the matches on `kind` leave its arm alone.
+    #[inline(always)]
     fn on_record(&mut self, kind: RecordKind, record: &InPlaceRecord<'_, '_>) -> AfterRecord {
         match kind {
             // A mesh's topology is the routing host's, which reads it beside the session; a build
@@ -1512,15 +1514,21 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 AfterRecord::NOTHING
             }
             #[cfg(feature = "liveliness")]
-            RecordKind::Declare => AfterRecord::watched(self.declare(held, record)),
+            RecordKind::Declare => match record.lent_declare() {
+                Some(declare) => AfterRecord::watched(self.declare(held, declare)),
+                None => AfterRecord::NOTHING,
+            },
             // The Declare's own entry: the peer's aliases and the declaration planes, and what
             // they staged sent after it.
             #[cfg(not(feature = "liveliness"))]
             RecordKind::Declare => {
+                let Some(declare) = record.lent_declare() else {
+                    return AfterRecord::NOTHING;
+                };
                 let mut held = held;
                 self.begin_declare();
                 self.engine
-                    .dispatch_declare(&mut held, &self.records, record);
+                    .dispatch_declare(&mut held, &self.records, declare);
                 AfterRecord::watched(self.end_declare(held))
             }
             // The Interest's own arm: answered from the session's tables as it is read.
@@ -1662,9 +1670,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// whether it was: under that hold, which its hand lets go of before the first callback, so
     /// the session is taken once for it, not let go of and taken again around it.
     #[inline(always)]
-    fn record_under_hold(&mut self, record: &InPlaceRecord<'_, '_>) -> bool {
+    fn record_under_hold(&mut self, kind: RecordKind, record: &InPlaceRecord<'_, '_>) -> bool {
         #[cfg(all(feature = "threads", feature = "push"))]
-        if record.kind() == RecordKind::Push {
+        if kind == RecordKind::Push {
             if let Some(held) = self.held.take() {
                 self.loud = true;
                 self.hand_push_held(held, record);
@@ -1672,7 +1680,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             }
         }
         #[cfg(not(all(feature = "threads", feature = "push")))]
-        let _ = record;
+        let _ = (kind, record);
         false
     }
 
@@ -1749,20 +1757,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// of (`tokens`). A DeclFinal lends none, and the get it ended is handed out as the lock is
     /// let go of (`Session::end_held`). Whether any of it called the program, or may have.
     #[cfg(feature = "liveliness")]
-    // Out of line, as each kind's own arm: its room stays in its own frame, so the dispatch's frame
-    // holds no kind's room.
-    #[inline(never)]
     fn declare(
         &mut self,
         mut held: LiveCore<'a, L, C, Abi>,
-        record: &InPlaceRecord<'_, '_>,
+        declare: LentDeclare<'_, '_, '_>,
     ) -> bool {
         use super::registry::TokenLent;
         let face = self.records.face;
         let mut token = super::registry::TokenRoom::default();
         self.begin_declare();
         self.engine
-            .dispatch_declare(&mut held, &self.records, record, &mut token);
+            .dispatch_declare(&mut held, &self.records, declare, &mut token);
         #[cfg(feature = "threads")]
         if !matches!(token.lent, TokenLent::Nothing) {
             self.tells_run(false);
@@ -1824,11 +1829,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     for DirectSink<'_, L, C, Abi>
 {
     fn event(&mut self, event: IterationEvent<'_, '_>) {
-        // A record of a frame is handed by its kind, whichever caller lent it as an event.
-        if let IterationEvent::InPlace(record) = event {
-            self.record(record);
-            return;
-        }
+        // A record is no event: every walk hands this sink one by `Self::record`.
+        debug_assert!(
+            !matches!(event, IterationEvent::InPlace(_)),
+            "a lent record handed to the sink as an event"
+        );
         // No callback but its own row's runs while a run's call is held.
         #[cfg(wz_push_runs)]
         self.run.end();
@@ -1895,8 +1900,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     // The one record walk of every face hands each record here, a link's and a group's member's
-    // alike, by its kind.
+    // alike, by its kind. Inlined where the walk read it, whose body is one kind's, so each kind's
+    // hand is compiled there alone and nothing on the way asks the record what it is.
+    #[inline(always)]
     fn record(&mut self, record: InPlaceRecord<'_, '_>) {
+        let kind = record.kind();
         // No callback but its own row's runs while a run's call is held.
         #[cfg(wz_push_runs)]
         self.run.end();
@@ -1904,15 +1912,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the session as its own calls and send places need it. A step made under the lock hands
         // its hold to every kind.
         #[cfg(all(feature = "threads", not(wz_one_lock)))]
-        if self.in_take && record.kind() != RecordKind::Declare {
+        if self.in_take && kind != RecordKind::Declare {
             self.let_go();
         }
         #[cfg(all(feature = "group", feature = "router"))]
-        if let Some(group) = self
-            .group
-            .as_mut()
-            .filter(|_| record.kind() == RecordKind::Declare)
-        {
+        if let Some(group) = self.group.as_mut().filter(|_| kind == RecordKind::Declare) {
             group.moved |= group.routes;
         }
         #[cfg(all(feature = "group", feature = "router"))]
@@ -1921,13 +1925,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_one_lock)]
         let link_held = self.link_held();
-        if !self.record_under_hold(&record) {
+        if !self.record_under_hold(kind, &record) {
             #[cfg(all(feature = "group", feature = "threads", test))]
             let group_held = self.group_held();
             // Dispatched under the step's hold, which the record's arm takes over and lets go of
             // before it calls out (`Self::take_session`): the session is taken once for the
             // record, not let go of and taken again around it.
-            self.hand_record(record);
+            self.hand_record(kind, record);
             #[cfg(all(feature = "group", feature = "threads", test))]
             if group_held && self.held.is_none() {
                 self.engine
@@ -1959,8 +1963,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     // Judged under the session's lock, which the face's key is read under: the hold the step is
-    // made under where it has one, else a take of its own.
+    // made under where it has one, else a take of its own. Out of line: each kind's hand asks it,
+    // and it is one for all of them.
     #[cfg(feature = "interceptors")]
+    #[inline(never)]
     fn admit(
         &mut self,
         facts: &wz_session_core::judged::JudgedFacts<'_>,
@@ -12944,7 +12950,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         held: &mut LiveCore<'_, L, C, Abi>,
         records: &RecordsLent<'_, X, Abi>,
-        record: &InPlaceRecord<'_, '_>,
+        declare: LentDeclare<'_, '_, '_>,
         #[cfg(feature = "liveliness")] token: &mut super::registry::TokenRoom,
     ) {
         #[cfg(test)]
@@ -12952,7 +12958,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         records.dispatch_record_by(&mut held.0.hand(), |hand, face| {
             hand.control().dispatch_declare_record(
                 face,
-                record,
+                declare,
                 #[cfg(feature = "liveliness")]
                 token,
             );

@@ -1593,7 +1593,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
     pub(super) fn dispatch_declare_record(
         &mut self,
         face: HeldFace,
-        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+        declare: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
         #[cfg(feature = "liveliness")] token: &mut TokenRoom,
     ) {
         #[cfg(feature = "declarations-synced-event")]
@@ -1612,7 +1612,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
                     set,
                     #[cfg(feature = "liveliness-get")]
                     face.at(),
-                    record,
+                    declare,
                     token,
                 );
                 // A token a pending liveliness get claims is that get's alone: no plane reads it.
@@ -1626,7 +1626,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
                 delivery,
                 &mut set.peer,
                 asks,
-                record,
+                declare,
                 &others,
                 READ_TAKES,
             );
@@ -1635,13 +1635,12 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
             self.matching.wrote();
         }
         // A declaration's Final ends a snapshot's leg, which every member of a group owes.
-        #[cfg(feature = "query")]
-        self.take_lent_answer(
-            face,
-            #[cfg(wz_group_senders)]
-            None,
-            record,
-        );
+        #[cfg(feature = "liveliness-get")]
+        if let Some(interest_id) =
+            wz_session_core::declare::liveliness_get::snapshot_final_view(declare.view())
+        {
+            self.end_snapshot_leg(face, interest_id);
+        }
         self.tell_watches_after(
             face,
             #[cfg(feature = "declarations-synced-event")]
@@ -1649,9 +1648,9 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
         );
     }
 
-    /// What a face's legs and the gets' rows take of `record`, lent where its frame lies, which
-    /// the dispatch of a Declare or a reply hands it after the planes: a ResponseFinal ends its leg at the
-    /// last its face owes, and then that leg of its get's row, a DeclFinal a snapshot's alike.
+    /// What a face's legs and the gets' rows take of `record`, a reply lent where its frame lies: a
+    /// ResponseFinal ends its leg at the last its face owes, and then that leg of its get's row, as
+    /// a DeclFinal ends a snapshot's (`Self::dispatch_declare_record`).
     #[cfg(feature = "query")]
     fn take_lent_answer(
         &mut self,
@@ -1668,14 +1667,6 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
                 sender,
                 response_final.request_id,
             );
-        }
-        #[cfg(feature = "liveliness-get")]
-        if let Some(declare) = record.declare() {
-            if let Some(interest_id) =
-                wz_session_core::declare::liveliness_get::snapshot_final_view(declare)
-            {
-                self.end_snapshot_leg(face, interest_id);
-            }
         }
     }
 
@@ -1772,16 +1763,14 @@ fn lend_token<Abi: EngineCallbacks>(
     app: &App<Abi>,
     set: &mut FaceRow,
     #[cfg(feature = "liveliness-get")] at: usize,
-    record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+    record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
     room: &mut TokenRoom,
 ) -> TokenLent {
     use wz_session_core::declare::remote::DeclKind;
-    let Some(declare) = record
-        .declare()
-        .filter(|declare| DeclKind::named_by(&declare.body) == Some(DeclKind::Token))
-    else {
+    let declare = record.view();
+    if DeclKind::named_by(&declare.body) != Some(DeclKind::Token) {
         return TokenLent::Nothing;
-    };
+    }
     let own = wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables);
     // The aliases are read and the tokens written in one lend of the peer's tables.
     let wz_session_core::peer_tables::PeerTablesMut {

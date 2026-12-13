@@ -1742,9 +1742,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         ended
     }
 
-    /// One record lent where its frame lies, through the table of `kind`: a Declare read as
-    /// [`Self::dispatch_declare_view_with_local`] reads it; a record of any other kind is another
-    /// plane's. What a dispatch that tells the record's kind hands a Declare to. Answers whether
+    /// One Declare lent where its frame lies, through the table of `kind`, read as
+    /// [`Self::dispatch_declare_view_with_local`] reads it. Answers whether
     /// the record is the final of the initial interest (`ends_first_declarations`), and what it
     /// did to the table, read against `meets` ([`Told`]).
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
@@ -1756,13 +1755,12 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         kind: DeclKind,
         peer: &mut RemoteDeclPeer<Q>,
         keys: &Q::Keys,
-        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         reads: Reads<'_>,
     ) -> (bool, Told) {
-        let Some(declare) = record.declare() else {
-            return (false, Told::Elsewhere);
-        };
+        let sender = declare.sender();
+        let declare = declare.view();
         // A peer learnt to answer Interests reads every row it holds by another rule
         // (`KeyRule::for_peer`), whatever key the record names.
         let learnt = peer.interest_named(declare.interest_id.as_option().copied());
@@ -1771,7 +1769,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             peer,
             keys,
             &declare.body,
-            MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
+            MappingSpaces::from_sender(peer_keyexpr_table.into(), sender),
             reads,
         );
         let ended = ends_first_declarations(

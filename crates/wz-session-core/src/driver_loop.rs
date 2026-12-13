@@ -1396,6 +1396,16 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         }
     }
 
+    /// This record as the Declare it is ([`LentDeclare`]); `None` when it is of another kind.
+    #[cfg(feature = "codec-declare")]
+    #[inline(always)]
+    pub fn lent_declare(&self) -> Option<LentDeclare<'_, 'a, 'f>> {
+        Some(LentDeclare {
+            declare: self.declare()?,
+            record: self,
+        })
+    }
+
     /// The Declare, as it is decoded, its keyexpr, extensions and inner body
     /// ranges of the frame. `None` when the record is of another kind.
     ///
@@ -1954,6 +1964,9 @@ impl RecordPlace<'_, '_> {
     feature = "codec-frame",
     any(feature = "session-unicast", wz_group_frames)
 ))]
+// Inlined where the walk reads a kind of its own, so the sink's hand of that kind is compiled into
+// the body that read it and no kind is asked of the record.
+#[inline(always)]
 pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
     one: crate::network_message::WalkedRecord<'_, 'f>,
     place: RecordPlace<'_, 'f>,
@@ -2140,6 +2153,37 @@ pub fn lend_batch<S: EventSink + ?Sized>(
     Ok(walked)
 }
 
+/// A record told to be a Declare ([`InPlaceRecord::lent_declare`]): what a dispatch that told the
+/// record's kind hands each plane that reads a Declare, so none of them asks the record again what
+/// it is.
+#[cfg(feature = "codec-declare")]
+#[derive(Clone, Copy, Debug)]
+pub struct LentDeclare<'r, 'a, 'f: 'a> {
+    declare: &'a wz_codecs::declare::DeclareView<'f>,
+    record: &'r InPlaceRecord<'a, 'f>,
+}
+
+#[cfg(feature = "codec-declare")]
+impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
+    /// The Declare, as [`InPlaceRecord::declare`] lends it.
+    #[inline(always)]
+    pub fn view(self) -> &'a wz_codecs::declare::DeclareView<'f> {
+        self.declare
+    }
+
+    /// Who sent it ([`InPlaceRecord::sender`]).
+    #[inline(always)]
+    pub fn sender(self) -> u64 {
+        self.record.sender()
+    }
+
+    /// The record it is, for a reader of every kind.
+    #[inline(always)]
+    pub fn record(self) -> &'r InPlaceRecord<'a, 'f> {
+        self.record
+    }
+}
+
 /// The host's ingress answer for one record of a walk, its facts read (`facts`) only for a host
 /// that judges ([`EventSink::judges`]): the one question every record a walk reads is asked
 /// before it is handed ([`report_lent_record`], the one place a walk hands a record).
@@ -2269,6 +2313,7 @@ struct LentRecords<'w, 'f, F: ?Sized, K> {
 impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<'f>
     for LentRecords<'_, 'f, F, K>
 {
+    #[inline(always)]
     fn take_record(
         &mut self,
         one: crate::network_message::WalkedRecord<'_, 'f>,
@@ -3586,6 +3631,12 @@ mod record_view_tests {
             crate::qos::Priority::DEFAULT,
         );
         assert_eq!(record.kind(), RecordKind::Declare);
+        let told = record
+            .lent_declare()
+            .expect("a Declare told to be one is lent as one");
+        assert!(core::ptr::eq(told.view(), &view), "the view it is");
+        assert!(core::ptr::eq(told.record(), &record), "the record it is");
+        assert_eq!(told.sender(), record.sender());
         match record.to_message() {
             Some(crate::network_message::NetworkMessage::Declare(declare)) => {
                 assert_eq!(
@@ -3611,6 +3662,8 @@ mod record_view_tests {
             crate::qos::Priority::DEFAULT,
         );
         assert_eq!(record.kind(), RecordKind::Push);
+        #[cfg(feature = "codec-declare")]
+        assert!(record.lent_declare().is_none(), "a Push is no Declare");
     }
 
     /// As above, for a Request: a sink keyed by kind hands it to the queryables and not to the

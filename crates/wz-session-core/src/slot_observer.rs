@@ -1918,7 +1918,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// A Declare lent where its frame lies, for a caller that matched the record's kind once and
     /// hands each kind to its own entry (a Push's sample handed out one subscriber at a time,
     /// `SubscriberPeer::lend_in_place`): the subscribers' side binds the aliases it declares
-    /// (`SubscriberPeer::take_declare_of_record`), which the declaration planes after it resolve
+    /// (`SubscriberPeer::take_declare`), which the declaration planes after it resolve
     /// through (`Self::planes_of_record`'s Declare arm), and no sample reaches `cx`, so a
     /// delivery that holds no sample is enough for it. What else the caller took itself it says
     /// with `taken`, as [`Self::dispatch_record_among`] does. Whether the record moved what the
@@ -1926,36 +1926,30 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// undeclaration whose key meets none of the session's own write filters moves nothing their
     /// verdicts or listeners read.
     #[inline(never)]
-    #[cfg(wz_lent_records)]
+    #[cfg(all(wz_lent_records, feature = "codec-declare"))]
     pub fn dispatch_declare_record<Q: RequesterTables, O: OtherPeers, T: Storage>(
         &mut self,
         cx: &mut K::Delivery,
         peers: &mut PeerTables<T>,
         requesters: &mut Q,
-        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
         others: &O,
         taken: TakenAhead,
     ) -> bool {
         peers
             .subscribers
-            .take_declare_of_record(&peers.keys, &mut self.tables, record);
-        #[cfg(feature = "codec-declare")]
-        let moves = self.declarations_of_record(
+            .take_declare(&peers.keys, &mut self.tables, declare);
+        self.declarations_of_record(
             cx,
             peers,
             requesters,
-            record,
+            declare,
             others,
             Taken {
                 replies: false,
                 ahead: taken,
             },
-        );
-        // A build that reads no declaration plane reads none of these.
-        let _ = (&cx, &requesters, others, taken);
-        #[cfg(not(feature = "codec-declare"))]
-        let moves = true;
-        moves
+        )
     }
 
     /// An Interest lent where its frame lies, for a caller that matched the record's kind once and
@@ -2179,9 +2173,13 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 #[cfg(feature = "query-queryable")]
                 self.queries_of_record(cx, peers, record, taken, replies);
             }
-            RecordKind::Declare => {
+            RecordKind::Declare =>
+            {
                 #[cfg(feature = "codec-declare")]
-                let _ = self.declarations_of_record(cx, peers, requesters, record, others, taken);
+                if let Some(declare) = record.lent_declare() {
+                    let _ =
+                        self.declarations_of_record(cx, peers, requesters, declare, others, taken);
+                }
             }
             RecordKind::Interest => self.interests_of_record(peers, record, answers),
             RecordKind::Response | RecordKind::ResponseFinal => {
@@ -2320,10 +2318,17 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         cx: &mut K::Delivery,
         peers: &mut PeerTables<T>,
         requesters: &mut Q,
-        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
         others: &O,
         taken: Taken,
     ) -> bool {
+        // The planes of the tokens and of the snapshots read a record of any kind.
+        #[cfg(any(
+            feature = "liveliness-subscriber",
+            feature = "liveliness-token",
+            feature = "liveliness-get"
+        ))]
+        let record = declare.record();
         #[cfg(any(
             feature = "declare-subscriber",
             feature = "declare-queryable",
@@ -2400,9 +2405,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             feature = "declare-queryable",
             feature = "liveliness-token"
         ))]
-        let named = record
-            .declare()
-            .and_then(|declare| DeclKind::named_by(&declare.body));
+        let named = DeclKind::named_by(&declare.view().body);
         // What a Declare says of the peer beside its declaration (an Interest answered, its first
         // declarations ended) is read by the plane that takes it, so one takes every record.
         #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
@@ -2419,7 +2422,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                     crate::table_view::SetLent::new(&peers.keys, face),
                 )
                 .into_queryables(),
-                record,
+                declare,
                 peer_table,
                 &own,
                 crate::declare::remote::KeyMeets::new(&|key| {
@@ -2437,7 +2440,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                     crate::table_view::SetLent::new(&peers.keys, face),
                 )
                 .into_subscribers(),
-                record,
+                declare,
                 peer_table,
                 &own,
                 crate::declare::remote::KeyMeets::new(&|key| {
@@ -2461,7 +2464,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             requesters.dispatch_record(record, peer_table);
         }
         // Read by the planes the build has, which a build with none of them lacks.
-        let _ = (&cx, &peers, &requesters, record, others, taken.ahead);
+        let _ = (&cx, &peers, &requesters, declare, others, taken.ahead);
         told.moves()
     }
 
@@ -3505,7 +3508,7 @@ mod tests {
                 &mut HandleLog::default(),
                 &mut peers,
                 &mut requesters,
-                &record,
+                record.lent_declare().expect("a Declare"),
                 &NoOtherPeers,
                 TakenAhead::default(),
             )
@@ -3588,7 +3591,7 @@ mod tests {
                 &mut HandleLog::default(),
                 peers,
                 &mut requesters,
-                &record,
+                record.lent_declare().expect("a Declare"),
                 &NoOtherPeers,
                 TakenAhead::default(),
             )
@@ -3638,7 +3641,7 @@ mod tests {
     /// A Declare's own entry, which a caller that matched the record's kind once hands it, still
     /// takes its subscribers' side: the alias a lent `DeclKexpr` binds there resolves a later Push
     /// the whole fan delivers, and the context is handed no sample of the record. Turned red by an
-    /// entry that leaves the subscribers' side out (`SubscriberPeer::take_declare_of_record`),
+    /// entry that leaves the subscribers' side out (`SubscriberPeer::take_declare`),
     /// which leaves the later Push unresolved.
     #[cfg(feature = "rx-control")]
     #[test]
@@ -3692,7 +3695,7 @@ mod tests {
             &mut log,
             &mut peers,
             &mut requesters,
-            &record,
+            record.lent_declare().expect("a Declare"),
             &NoOtherPeers,
             TakenAhead::default(),
         );
