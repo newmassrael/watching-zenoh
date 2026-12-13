@@ -835,6 +835,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// How many routers the router has counted at most among its group's members
+    /// (`FaceRouter::mcast_member_peak`); `None` while no router is made.
+    #[cfg(all(test, feature = "group"))]
+    pub(crate) fn router_group_member_peak(&self) -> Option<usize> {
+        self.router().map(|router| router.mcast_member_peak())
+    }
+
     /// Whether the engine's router holds the session's groups (`Self::route_groups`).
     #[cfg(feature = "group")]
     pub(super) fn routes_groups(&self) -> bool {

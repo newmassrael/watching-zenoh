@@ -49,6 +49,7 @@ enum Side {
     Node,
     Client,
     Member,
+    Gateway,
 }
 
 impl Side {
@@ -58,6 +59,7 @@ impl Side {
             Self::Node => 0xa1,
             Self::Member => 0xb2,
             Self::Client => 0xc3,
+            Self::Gateway => 0xd4,
         }
     }
 }
@@ -628,6 +630,99 @@ fn a_node_that_governs_its_group_judges_it_by_the_groups_link() {
             .any(|got| got == b"down-secret"),
         "the egress rule of the group's NIC denied the client's secret put"
     );
+    drop(client);
+    drop(member);
+    drop(node);
+}
+
+/// A node tells its router what its group's members declare and which of them are routers, as the
+/// tokio engine's group loop does (`FaceRouter::set_mcast_group_subs`,
+/// `FaceRouter::set_mcast_group_members`): a client that watches a key is told of the subscriber
+/// a member of the group declared on it, through the node, and the router counts the other node on
+/// the group among its gateways. Turned red by a node that tells its router neither
+/// (`Session::tell_group_members`).
+#[cfg(feature = "key-matching-listener")]
+#[test]
+fn a_node_tells_its_router_its_groups_subscribers_and_routers() {
+    use wz_capi_port::{FilterPlane, MatchingSink};
+
+    let program = Arc::new(Program::default());
+    let node = Stepped::new(
+        open_on(&program, Side::Node, node_config(vec![join(GROUP, 0)]))
+            .expect("a node that joins one group opens"),
+    );
+    let member = Stepped::new(
+        open_on(
+            &program,
+            Side::Member,
+            member_config(Side::Member.id(), GROUP),
+        )
+        .expect("the member opens"),
+    );
+    let client = Stepped::new(
+        open_on(
+            &program,
+            Side::Client,
+            CoopConfig {
+                endpoints: vec![AT.to_owned()],
+                zid: config_zid(Side::Client.id()),
+                lease_ms: 60_000,
+                ..client_config()
+            },
+        )
+        .expect("the client opens"),
+    );
+    let stalled = Instant::now() + STALL;
+    while node.faces_up() < 1 {
+        assert!(Instant::now() < stalled, "STALL: the node holds no client");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let told = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let into = Arc::clone(&told);
+    client
+        .declare_matching_listener_in(
+            FilterPlane::Subscribers,
+            "demo/grp/sub/**",
+            MatchingSink::shared(move |matching: bool| into.lock().unwrap().push(matching)),
+            Locality::Remote,
+        )
+        .expect("the client declares the listener");
+    let _at_member = hear(&member, "demo/grp/sub/x");
+    let stalled = Instant::now() + STALL;
+    while !told.lock().unwrap().contains(&true) {
+        assert!(
+            Instant::now() < stalled,
+            "STALL: the client was not told of the member's subscriber"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        node.router_group_member_peak(),
+        Some(0),
+        "a peer of the group is no gateway of it"
+    );
+    let gateway = Stepped::new(
+        open_on(
+            &program,
+            Side::Gateway,
+            CoopConfig {
+                listen: Vec::new(),
+                zid: config_zid(Side::Gateway.id()),
+                ..node_config(vec![join(GROUP, 0)])
+            },
+        )
+        .expect("a second node on the group opens"),
+    );
+    let stalled = Instant::now() + STALL;
+    while node.router_group_member_peak() != Some(1) {
+        assert!(
+            Instant::now() < stalled,
+            "STALL: the node's router counts {:?} routers on its group",
+            node.router_group_member_peak()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(gateway);
     drop(client);
     drop(member);
     drop(node);
