@@ -765,9 +765,11 @@ zext_publisher_get_settings(const z_loaned_publisher_t *publisher,
  * NULL argument; Z_EINVAL for a short struct, a stated member the struct ends
  * before, a value the enum does not name, or a destination admitting the session's own subscribers on a publisher declared
  * for one node; ZEXT_ERR_UNSUPPORTED for a stated bit, a reserved byte or a
- * byte past the struct this library does not have, for such a destination in
- * a build that delivers to none of the session's own, and for a retry its
- * engine carries out none of; ZEXT_ERR_POLICY_OFF for a retry while the
+ * byte past the struct this library does not have, for
+ * Z_LOCALITY_SESSION_LOCAL in a build that delivers to none of the session's
+ * own (Z_LOCALITY_ANY is taken there and sends to the peers alone, read back
+ * as Z_LOCALITY_REMOTE), and for a retry its engine carries out none of;
+ * ZEXT_ERR_POLICY_OFF for a retry while the
  * session's publisher-admission-retry policy is off;
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY where the session has no room to keep one;
  * ZEXT_ERR_GENERIC for a publisher of a closed session. */
