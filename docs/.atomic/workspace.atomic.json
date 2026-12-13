@@ -6253,6 +6253,115 @@
       "carry_forward_bullets": [
         "wz-capi-c publication cache keeps its own CachedSample; out of scope"
       ]
+    },
+    "Round 5592": {
+      "decision_summary": "Cut the Push out of a coop build without push, so each push-off form compiles and refuses a publish by name.",
+      "changes_bullets": [
+        "test(coop): Send a Push by alias only where the build has the Push.",
+        "fix(coop): Gate what only the Push reads in each push-off form.",
+        "test(coop): Write out the plain put a push-off build cannot read.",
+        "test(coop): Gate main's stand-in link aliases with the listener.",
+        "feat(coop): Cut the Push out of a build without push."
+      ],
+      "verification_bullets": [
+        "red test first; coop S refuses each publish 1/1; pico held conduit 1/1; check seven coop forms; clippy per form; size-verdict nostd +8 api +8 pdef 0 on 6e6de330f3, the +8 being input-section layout after the crate hash moved (rodata dumps compared)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "layout lane opened to make images independent of crate hashes"
+      ]
+    },
+    "Round 5593": {
+      "decision_summary": "Run the router group tests in the simulated world, so a member subscriber reaches the client through the group walk and the router push.",
+      "changes_bullets": [
+        "test(capi-coop): Step a node's group tests in the simulated world.",
+        "docs(capi-coop): A node's NIC rules read its faces' link subjects.",
+        "test(capi-coop): A node's rule narrowed to a NIC governs over it alone.",
+        "fix(capi-coop): Build the router's group peaks only for their test.",
+        "fix(router-core): Tell a client that asked of the group's subscribers.",
+        "test(router-core): A group's subscriber reaches a client that asked.",
+        "test(capi-coop): Read the router's group keys before the client's.",
+        "feat(capi-coop): A node tells its router its group's members.",
+        "test(capi-coop): A node tells its router its group's subscribers.",
+        "test(capi-core): Run the router node's group link test in its leg.",
+        "fix(capi-core): Tell a node's forwarder the link its group is on.",
+        "test(capi-core): Publish through the forwarder's own entry point."
+      ],
+      "verification_bullets": [
+        "router_group 5 passed in the group form; clippy -D warnings; deterministic test layer gate passes; each fix observed red when removed (group walk, router push); size 0/0/0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5594": {
+      "decision_summary": "Take the prelude into the advanced cache only where the heap record reads it, so the api image builds again.",
+      "changes_bullets": [
+        "fix(ext-pubsub): Take the prelude only where a heap cache needs it."
+      ],
+      "verification_bullets": [
+        "nostd and pdef +0; api: both main and the main before U4-13 fail on this unused import, so no base builds; clippy -D warnings in the advanced form (lib, all targets) and the default form"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "api head build is read on the next size verdict"
+      ]
+    },
+    "Round 5595": {
+      "decision_summary": "Mark the router key wire form rows closed by the steps that landed them.",
+      "changes_bullets": [
+        "docs(router): Close the key form rows of the coop router plan."
+      ],
+      "verification_bullets": [
+        "docs only; reason_citation, prose_dep_graph, row_table, gate_provenance, prose_feature, facade_forward 0; size-verdict 0/0/0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5596": {
+      "decision_summary": "Read a get answer in one row and end its turn by one release body.",
+      "changes_bullets": [
+        "refactor(capi-coop): End a turn of an answer by one release body.",
+        "refactor(capi-coop): Write a reply and a turn's end by one place body.",
+        "refactor(capi-coop): Write a query's answer by the engine's responder.",
+        "test(capi-coop): Guard a query's answer facts before its rewrite."
+      ],
+      "verification_bullets": [
+        "session-core and coop named tests; three mutations of the new test observed red; clippy four forms; size-verdict 0/-640/-880"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5597": {
+      "decision_summary": "Call the decoder once per body.",
+      "changes_bullets": [
+        "refactor(capi-pico): Call each plane's C callback through one body.",
+        "test(capi-pico): Read a lent sample, query and reply via accessors."
+      ],
+      "verification_bullets": [
+        "named tests; clippy; size-verdict -112/-352/-160"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

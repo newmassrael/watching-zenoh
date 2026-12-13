@@ -14,16 +14,20 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "push")]
+use wz_capi_port::ReplyCallback;
 use wz_capi_port::{
-    BatchStep, FilterPlane, QueryRow, QueryableSink, ReplyCallback, SessionApi, SessionDrive,
-    SubscriberSink, WireKey,
+    BatchStep, FilterPlane, QueryRow, QueryableSink, SessionApi, SessionDrive, SubscriberSink,
+    WireKey,
 };
 use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
+#[cfg(feature = "push")]
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::query_sink::QueryRef;
+#[cfg(feature = "push")]
 use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::session_init_params::SessionZid;
 use wz_session_core::sink::SampleRef;
@@ -271,6 +275,7 @@ fn an_idle_listener_waits_on_its_port_and_its_links_together() {
 /// bound to the port it states, and has no face. Run in the world under each seed of `SEEDS`,
 /// every session handed to it.
 #[test]
+#[cfg(feature = "push")]
 fn a_listener_hears_and_asks_every_client_it_has_taken() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -482,6 +487,7 @@ fn a_full_listener_tells_a_refused_connection_why_where_the_policy_says() {
 /// silent, whose two faces are heard. The face goes silent when the test takes it back from the
 /// world, and its lease ends on the clock the turns move. Run under each seed of `SEEDS`.
 #[test]
+#[cfg(feature = "push")]
 fn a_full_listener_takes_a_lost_faces_place_once_its_lease_ends_and_not_before() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -742,7 +748,7 @@ fn a_connection_that_never_speaks_is_let_go_when_the_bound_passes() {
 /// over the port's one socket: it hears what each publishes, and when one goes it keeps the other's
 /// face. The CONTROL is the listener before any client: bound to the port it states, holding no
 /// face. Run under each seed of `SEEDS`.
-#[cfg(feature = "udp-listen")]
+#[cfg(all(feature = "push", feature = "udp-listen"))]
 #[test]
 fn a_udp_listener_takes_each_client_as_a_face_of_its_own() {
     each_seed(|seed| {
@@ -825,6 +831,7 @@ fn a_stray_datagram_on_a_udp_port_takes_no_face() {
 /// so each read is counted; the client is handed to the world. The CONTROL is the subscriber's
 /// count. Run under each seed of `SEEDS`.
 #[test]
+#[cfg(feature = "push")]
 fn the_puts_of_one_stream_batch_are_handed_where_they_lie_in_a_few_reads() {
     const PUTS: usize = 32;
     each_seed(|seed| {
@@ -876,6 +883,7 @@ fn the_puts_of_one_stream_batch_are_handed_where_they_lie_in_a_few_reads() {
 /// the first batch while the link holds the second, or by a step that takes one batch a read
 /// (`FaceRead::walk`). Run under each seed of `SEEDS`.
 #[test]
+#[cfg(feature = "push")]
 fn a_read_goes_on_with_the_input_its_step_left_held() {
     const PUTS: usize = 8;
     each_seed(|seed| {
@@ -1200,7 +1208,10 @@ fn an_operation_holds_no_face_place_and_tries_each_as_it_sends() {
 /// droppable leg that waits for a held place, by a leg sent to the held face or to no face, or by
 /// a drop told though the other face took the put (`SendWait::answer`). Run under each seed of
 /// `SEEDS`, every session handed to the world.
-#[cfg(all(debug_assertions, feature = "std", wz_face_places))]
+#[cfg(all(
+    feature = "push",
+    all(debug_assertions, feature = "std", wz_face_places)
+))]
 #[test]
 fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() {
     use wz_session_core::session_init_params::HeldDrop;
@@ -1301,7 +1312,10 @@ fn every_face_listener(sim: &Sim) -> (HandedSession, String) {
 /// holds it, the put made inside that hold barred from a wait on a face (`NoFaceWait`). Turned
 /// red by the other face sent the put before the held one dropped it, or a drop answered as sent.
 /// Run under each seed of `SEEDS`, every session handed to the world.
-#[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_drops_whole))]
+#[cfg(all(
+    feature = "push",
+    all(debug_assertions, feature = "std", wz_face_places, wz_drops_whole)
+))]
 #[test]
 fn under_every_face_a_listeners_put_held_on_one_face_reaches_no_face() {
     each_seed(|seed| {
@@ -1354,7 +1368,10 @@ fn under_every_face_a_listeners_put_held_on_one_face_reaches_no_face() {
 /// place. Turned red by a send after the judgement that tries a
 /// face's place and drops the put on the held one (`Session::legs_unheld`). Run under each seed
 /// of `SEEDS`, every session handed to the world.
-#[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_drops_whole))]
+#[cfg(all(
+    feature = "push",
+    all(debug_assertions, feature = "std", wz_face_places, wz_drops_whole)
+))]
 #[test]
 fn under_every_face_a_place_taken_after_the_judgement_is_waited_for() {
     use std::sync::mpsc::channel;
@@ -1442,6 +1459,7 @@ fn under_every_face_a_place_taken_after_the_judgement_is_waited_for() {
     wz_face_places
 ))]
 #[test]
+#[cfg(feature = "push")]
 fn a_retried_droppable_put_dropped_on_a_held_face_alone_is_answered_sent() {
     use wz_session_core::admission_retry::AdmissionRetry;
     use wz_session_core::policy::PublisherAdmissionRetry;
@@ -1519,6 +1537,7 @@ fn a_retried_droppable_put_dropped_on_a_held_face_alone_is_answered_sent() {
     wz_face_places
 ))]
 #[test]
+#[cfg(feature = "push")]
 fn a_retried_droppable_put_offers_a_face_with_no_room_again_past_a_drop_on_another() {
     use super::sim::room_again;
     use wz_session_core::admission_retry::AdmissionRetry;
@@ -1650,7 +1669,10 @@ fn a_retried_droppable_put_offers_a_face_with_no_room_again_past_a_drop_on_anoth
 /// sent to a held face. The places are held by the test's own threads, as sends hold them, and the
 /// put is made inside the test thread's hold barred from a wait on a face (`NoFaceWait`). Run under each
 /// seed of `SEEDS`, every session handed to the world.
-#[cfg(all(debug_assertions, feature = "std", wz_face_places))]
+#[cfg(all(
+    feature = "push",
+    all(debug_assertions, feature = "std", wz_face_places)
+))]
 #[test]
 fn a_listeners_droppable_put_held_on_both_faces_is_told_and_heard_by_none() {
     use std::sync::Barrier;
@@ -1823,7 +1845,7 @@ fn behind_a_wait_on(
 /// put's answer read off the last face's drop alone (`SendWait::answer` not asked where the put's
 /// passes end, `Session::put_on_links`), or by one that reads a face that took nothing as one that
 /// took the put. Run under each seed of `SEEDS`, every session handed to the world.
-#[cfg(all(feature = "std", wz_send_lock))]
+#[cfg(all(feature = "push", all(feature = "std", wz_send_lock)))]
 #[test]
 fn a_droppable_put_behind_a_wait_on_one_of_four_faces_is_answered_sent() {
     use wz_session_core::session_init_params::HeldDrop;
@@ -1867,7 +1889,7 @@ fn a_droppable_put_behind_a_wait_on_one_of_four_faces_is_answered_sent() {
 /// (`Session::send_handed_owed` in the read's pass), by one kept under `every-face`
 /// (`Session::handed_limits`), or by a kept put told as dropped (`Session::dropped_leg`). Run under each seed of `SEEDS`, every session handed to the
 /// world.
-#[cfg(all(feature = "std", wz_one_lock))]
+#[cfg(all(feature = "push", all(feature = "std", wz_one_lock)))]
 #[test]
 fn a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face() {
     use wz_session_core::policy::HeldPublishDrop;
@@ -1975,6 +1997,7 @@ fn a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face() {
     feature = "shared-key-ids"
 ))]
 #[test]
+#[cfg(feature = "push")]
 fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
     use wz_capi_port::{BareWrite, FilterPlane, FilteredPut, FilteredWrite};
 
@@ -2110,6 +2133,7 @@ fn a_listeners_batch_step_takes_the_session_once_and_each_face_alone() {
 /// Turned red by a link that comes up unbatched (`DirectIo::bring_up`, `FaceLinks::bring_up_with`) or a
 /// window step that records nothing (`Session::batch_all`). Run under each seed of `SEEDS`.
 #[test]
+#[cfg(feature = "push")]
 fn a_window_opened_before_a_client_dials_in_holds_the_puts_to_it() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -2145,6 +2169,7 @@ fn a_window_opened_before_a_client_dials_in_holds_the_puts_to_it() {
 /// `a_window_opened_before_a_client_dials_in_holds_the_puts_to_it`; turned red by a stop that leaves
 /// the session's window recorded open. Run under each seed of `SEEDS`.
 #[test]
+#[cfg(feature = "push")]
 fn a_window_stopped_before_a_client_dials_in_leaves_its_link_unbatched() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -2261,6 +2286,7 @@ fn each_face_is_found_quiet_by_its_own_look_beside_another() {
 /// once it is the test's to read. Turned red by a lone link whose read waits some other way, which
 /// these waits would not count. Run under each seed of `SEEDS`.
 #[test]
+#[cfg(feature = "push")]
 fn a_lone_stream_link_is_waited_on_with_its_port_as_a_listener_is() {
     const PUTS: usize = 4;
     each_seed(|seed| {
@@ -2325,6 +2351,7 @@ fn a_session_announces_the_zid_its_config_states_without_its_trailing_zeros() {
 /// not handed or counted as lent (`Session::hand_projected_push_held`). Run under each seed of `SEEDS`,
 /// every session handed to the world.
 #[test]
+#[cfg(feature = "push")]
 fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -2609,6 +2636,7 @@ fn the_get_ends_by_its_deadline(sim: &Sim, listener: &EngineHold<IpEngine>, leg:
 /// keeps the bound it was gathered at, which waits the session's bound of 10 s past the get's
 /// 300 ms. Run under each seed of `SEEDS`.
 #[test]
+#[cfg(feature = "push")]
 fn a_get_asked_during_a_quiet_read_ends_the_run_at_its_deadline() {
     each_seed(|seed| {
         let sim = Sim::new(seed);

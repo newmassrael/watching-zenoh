@@ -5,14 +5,16 @@
 
 use super::*;
 use wz_capi_port::{FilteredPut, FilteredWrite};
-use wz_session_core::face_send::{after_probe, AfterProbe, ProbeAnswer};
+use wz_session_core::face_send::{self, after_probe, AfterProbe, FaceSend, ProbeAnswer};
 use wz_session_core::filter_verdicts::{PutBrings, PutWay};
 use wz_session_core::lent_push;
+use wz_session_core::link_restriction::RowLinks;
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::network_message::NetworkMessage;
-use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::publish_options::{PlainPutParams, PublishError, PublishOptions};
 use wz_session_core::push_build;
 use wz_session_core::sample::{QosLevel, SampleKind};
+use wz_session_core::session_actions::EgressAsk;
 use wz_session_core::session_actions::{Probed, PushAsk};
 
 // A take of the session made to decide a put, and the decision.
@@ -24,6 +26,8 @@ pub(in crate::engine) mod put;
 pub(in crate::engine) mod atomic;
 // The Pushes a session reads, and its own puts, handed to its subscribers.
 pub(in crate::engine) mod receive;
+// What a publish states beyond its key and payload, and what of it the engine refuses.
+pub(in crate::engine) mod statements;
 // The subscribers' rows a read team hands a Push to with nothing of the session held.
 #[cfg(wz_pushes_apart)]
 pub(in crate::engine) mod published;

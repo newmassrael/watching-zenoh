@@ -149,6 +149,8 @@ default = [
 os-zephyr = [
     "dep:wz-capi-coop",
     "dep:wz-runtime-zephyr",
+    # zenoh-pico's put, delete and publisher write the Push.
+    "wz-capi-coop/push",
     "wz-capi-coop/c-library-form",
     "wz-session-core/no_std",
 ]
@@ -179,6 +181,8 @@ os-host = [
     "dep:wz-cdylib-runtime",
     "dep:wz-host-sync",
     "dep:wz-runtime-posix",
+    # zenoh-pico's put, delete and publisher write the Push.
+    "wz-capi-coop/push",
     "wz-capi-coop/host-sys",
     "wz-capi-coop/host-pages",
     "wz-capi-coop/c-library-form",
@@ -1997,8 +2001,8 @@ wz-app-frame = { path = "../wz-app-frame", optional = true }
 # The port between this ABI and the engine that runs its sessions: the vocabulary both name
 # (ids, callback factories, a key's wire form, the write filter's plane and answer), so the ABI
 # layer is spelled in no engine's types (docs/capi-pico-on-coop-engine.md, D1). Without its
-# default features: its host half comes with `os-host`.
-wz-capi-port = { path = "../wz-capi-port", default-features = false }
+# default features: its host half comes with `os-host`. Every form of the ABI puts (`push`).
+wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["push"] }
 # The lock, the mutex, the condition variable and the threads the ABI's objects are held under,
 # and the TLS material an open carries: the platform's. Without its default features: the port's
 # `os-sys` names its host half, as `os-host` asks.

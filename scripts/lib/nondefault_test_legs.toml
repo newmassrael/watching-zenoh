@@ -1256,13 +1256,20 @@
 "wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153 open-plan" = ""
 "wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153 timestamping" = ""
 
+# A node that joins one group opens with it, and one that joins a second is refused by name, which
+# only a build with the router, the reader and groups reaches.
+"wz-capi-coop:open_plan::tests::a_node_joins_one_group_and_is_refused_a_second_by_name:6b60b6ea" = "wz-capi-coop|hook|open_plan::tests::a_node_joins_one_group_and_is_refused_a_second_by_name|"
+"wz-capi-coop:open_plan::tests::a_node_joins_one_group_and_is_refused_a_second_by_name:6b60b6ea group" = ""
+"wz-capi-coop:open_plan::tests::a_node_joins_one_group_and_is_refused_a_second_by_name:6b60b6ea open-plan" = ""
+"wz-capi-coop:open_plan::tests::a_node_joins_one_group_and_is_refused_a_second_by_name:6b60b6ea router" = ""
+
 # A node that states the `govern-multicast` policy on beside a group is refused by the policy's
 # name, which only a build with the router, the reader and group governance reaches.
-"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:564f7729" = "wz-capi-coop|hook|open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them|"
-"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:564f7729 access-acl-multicast" = ""
-"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:564f7729 listen" = ""
-"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:564f7729 open-plan" = ""
-"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:564f7729 router" = ""
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_group_opens_under_the_policy:564f7729" = "wz-capi-coop|hook|open_plan::tests::a_node_that_governs_its_group_opens_under_the_policy|"
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_group_opens_under_the_policy:564f7729 access-acl-multicast" = ""
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_group_opens_under_the_policy:564f7729 listen" = ""
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_group_opens_under_the_policy:564f7729 open-plan" = ""
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_group_opens_under_the_policy:564f7729 router" = ""
 
 # A node's plan that states a namespace (`routing-namespace`) or an aggregation of its
 # declarations opens a node that keeps it.
@@ -1344,6 +1351,12 @@
 "wz-capi-coop:tests::access_rules::refused_asks:::bf7f1ff6 interceptors" = ""
 "wz-capi-coop:tests::access_rules::refused_asks:::bf7f1ff6 listen" = ""
 "wz-capi-coop:tests::access_rules::refused_asks:::bf7f1ff6 liveliness-get" = ""
+
+# The access rules narrowed by the NICs the host's stack names, over loopback
+# (`tests::access_rules_host::`): a node's, which its router holds (`router`), beside a peer's.
+"wz-capi-coop:tests::access_rules_host:::5eda4f99" = "wz-capi-coop|hook|tests::access_rules_host::|"
+"wz-capi-coop:tests::access_rules_host:::5eda4f99 interceptors" = ""
+"wz-capi-coop:tests::access_rules_host:::5eda4f99 router" = ""
 "wz-capi-coop:tests::an_open_whose_clock_bound_is_refused_opens_nothing:d6a3fc7b" = "wz-capi-coop|hook|tests::an_open_whose_clock_bound_is_refused_opens_nothing|"
 "wz-capi-coop:tests::an_open_whose_clock_bound_is_refused_opens_nothing:d6a3fc7b node-clock" = ""
 
@@ -2333,6 +2346,19 @@
 "wz-capi-coop:tests::redial_heap:::5d9aa174" = "wz-capi-coop|hook|tests::redial_heap::|"
 "wz-capi-coop:tests::redial_heap:::5d9aa174 link-settings" = ""
 
+# A node's group as a face of its router (`tests::router_group::`): a node that listens for a
+# client and joins a group routes a put each way between them over the program's transport, and
+# one that joins a second group is refused by its row; a member's query reaches a client's
+# queryable through the node (`query`, `queryable`); a node that governs its group judges it by
+# the group's link (`access-acl-multicast`).
+"wz-capi-coop:tests::router_group:::70a0d5ca" = "wz-capi-coop|hook|tests::router_group::|"
+"wz-capi-coop:tests::router_group:::70a0d5ca access-acl-multicast" = ""
+"wz-capi-coop:tests::router_group:::70a0d5ca app-transport" = ""
+"wz-capi-coop:tests::router_group:::70a0d5ca group" = ""
+"wz-capi-coop:tests::router_group:::70a0d5ca query" = ""
+"wz-capi-coop:tests::router_group:::70a0d5ca queryable" = ""
+"wz-capi-coop:tests::router_group:::70a0d5ca router" = ""
+
 # The router role over each link of the host a node listens on (`tests::router_links::`): a node
 # holds the two clients that dial it and routes a put between them, over `tcp/`, a
 # `unixsock-stream/` path, `udp/` (`udp-listen`) and `quic/`, streamed and of datagrams alone
@@ -2621,9 +2647,11 @@
 # The router node's own face (`drive::router_node::local_face`): what a program is told of the
 # liveliness tokens of the faces a router node holds, and where its own are counted. The module
 # is built only with `router-node`, which no leg named, so its six tests were compiled by
-# none. The filter is the module path, so a test added there is covered.
-"wz-capi-core:drive::router_node:::3bd2a72b" = "wz-capi-core|hook|drive::router_node::|"
-"wz-capi-core:drive::router_node:::3bd2a72b router-node" = ""
+# none. The filter is the module path, so a test added there is covered. A node that governs its
+# group judges it by the NIC the group is joined on (`access-acl-multicast`).
+"wz-capi-core:drive::router_node:::896e84c3" = "wz-capi-core|hook|drive::router_node::|"
+"wz-capi-core:drive::router_node:::896e84c3 access-acl-multicast" = ""
+"wz-capi-core:drive::router_node:::896e84c3 router-node" = ""
 
 # Two multicast groups over the program's transport (`app-transport` beside the default `peer`
 # and `multicast-transport`).
