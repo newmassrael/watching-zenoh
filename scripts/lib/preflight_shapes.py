@@ -2190,7 +2190,7 @@ class Evaluator:
             return
         within = args[2] if len(args) > 2 else ""
         self.assign("WZ_TEST_TARGET", [("--test", target)])
-        if target != args[1]:
+        if f"crates/{args[0]}/tests/{args[1]}.rs" not in self.tree.entries:
             self.assign("WZ_TEST_ARGS", [("--test", target, f"files::{args[1]}::{within}")])
             self.assign("WZ_TEST_PREFIX", [f"files::{args[1]}::"])
         else:
@@ -2398,16 +2398,30 @@ def _compose(cwd: str | None, rel: str | None) -> str | None:
 
 def test_target(tree: Tree, crate: str, name: str) -> str | None:
     """The test target the file `name` of `crate` is in: `tests/<name>.rs` is a target of its own,
-    and `tests/<target>/files/<name>.rs` a module of `<target>` (`scripts/lib/test_target.sh`)."""
+    and `tests/<dir>/files/<name>.rs` a module of the target whose root is `tests/<dir>/main.rs`;
+    each under the name its `[[test]]` table gives it, else cargo's (`scripts/lib/test_target.sh`)."""
     base = f"crates/{crate}/tests"
     if f"{base}/{name}.rs" in tree.entries:
-        return name
+        return declared_test_name(tree, crate, f"tests/{name}.rs") or name
     suffix = f"/files/{name}.rs"
     for path in under(tree, base):
         if path.endswith(suffix):
             middle = path[len(base) + 1:-len(suffix)]
             if middle and "/" not in middle:
-                return middle
+                return declared_test_name(tree, crate, f"tests/{middle}/main.rs") or middle
+    return None
+
+
+def declared_test_name(tree: Tree, crate: str, root: str) -> str | None:
+    """The name the `[[test]]` table of `crate` whose `path` is `root` gives its target, or None."""
+    manifest = tree.text(f"crates/{crate}/Cargo.toml") or ""
+    for table in re.split(r"(?m)^\[", manifest):
+        if not table.startswith("[test]]"):
+            continue
+        path = re.search(r'(?m)^\s*path\s*=\s*"([^"]+)"', table)
+        named = re.search(r'(?m)^\s*name\s*=\s*"([^"]+)"', table)
+        if path and named and path.group(1) == root:
+            return named.group(1)
     return None
 
 
@@ -4653,6 +4667,16 @@ def selftest() -> int:
            and shape_runner.parse(unit_["argv"][2:])[3] == audit_word(rec)
            and shape_runner.decode_inputs(audit_word(rec)) == (frozenset({"crates/a/src/lib.rs"}), ("vendor/sub",)),
            unit_["argv"][:6])
+    # Red if a test target is named after the place that holds it where its [[test]] table names it.
+    named_tree = DictTree({
+        "crates/m/Cargo.toml": ('[package]\nname = "m"\n\n[[test]]\nname = "m_it"\npath = "tests/it/main.rs"\n\n'
+                                '[[test]]\nname = "m_one"\npath = "tests/one.rs"\n\n[dependencies]\n'),
+        "crates/m/tests/it/main.rs": "mod files;\n", "crates/m/tests/it/files/f.rs": "",
+        "crates/m/tests/one.rs": "", "crates/m/tests/two.rs": "",
+    })
+    expect("a test file's target is the one its [[test]] table names, else cargo's",
+           [test_target(named_tree, "m", n) for n in ("f", "one", "two", "none")] == ["m_it", "m_one", "two", None],
+           [test_target(named_tree, "m", n) for n in ("f", "one", "two", "none")])
     print(f"preflight_shapes selftest: {cases} cases pass")
     return 0
 

@@ -2871,7 +2871,7 @@ fn what_is_refused_declares_nothing() {
     script.closed.store(true, Ordering::SeqCst);
     assert!(matches!(
         declare(AdvancedSubscriberOptions::new()),
-        Err(HostError::Refused(_))
+        Err(HostError::Declined(Refusal::Closed))
     ));
     assert!(script.events().is_empty());
 }
@@ -3338,6 +3338,29 @@ fn a_source_job_its_engine_refuses_is_started_at_the_next_history_end() {
     );
 }
 
+/// A subscriber's get is asked at the request default QoS, which blocks, as upstream's subscriber
+/// asks with the session's get: a link with no room holds the get and the Final that ends it,
+/// where a get at the wire's default QoS could lose its Final and never see its query end. The
+/// CONTROL is the wire's default, which drops. Turned red by the get left at the wire's default.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[test]
+fn a_subscribers_get_is_asked_at_the_request_qos() {
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::sample::QosLevel;
+    let script = Script::new(1);
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let shared = shared_on(&script, &delivered);
+    let parameters = super::GetParameters::history(AdvancedContract::Zenoh, Some(4), None);
+    let parts = super::asked(shared, &parameters).parts;
+    assert_eq!(
+        QosLevel::DEFAULT.congestion(),
+        CongestionControl::Drop,
+        "CONTROL: the wire's default drops"
+    );
+    assert_eq!(parts.qos, parts.dialect.request_qos());
+    assert_eq!(parts.qos.congestion(), CongestionControl::Block);
+}
+
 /// The parameters of a history get are written where the caller keeps them and lent to the get's
 /// options with the reply-keyexpr-any flag, which the get writes after them: nothing is allocated,
 /// and the get sends the selector the owned spelling builds.
@@ -3645,7 +3668,10 @@ fn a_subscribers_key_is_kept_inline_and_one_too_long_is_refused() {
         AdvancedSubscriberOptions::new(),
         |_| {},
     );
-    assert!(matches!(refused, Err(HostError::Refused(_))));
+    assert!(matches!(
+        refused,
+        Err(HostError::Declined(Refusal::KeyTooLong))
+    ));
     assert!(script.events().is_empty(), "nothing was declared");
 }
 

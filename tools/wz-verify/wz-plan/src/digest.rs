@@ -14,6 +14,7 @@ use crate::calls::{
 use crate::doc_part_sources;
 use crate::error::Error;
 use crate::formal_units;
+use crate::image_lock;
 use crate::lane_decl::{self, LaneDecl};
 use crate::lane_graph::{self, Workspace};
 use crate::outside::outside_names;
@@ -1404,7 +1405,30 @@ fn hosted(tree: &Corpus) -> Result<IndexMap<String, Hosted>, Error> {
             short(commit_of(tree))
         )));
     }
-    Ok(runci_plan::hosted_runs(&docs))
+    runci_plan::hosted_runs(&docs).map_err(|e| Error::Uncaught(format!("ValueError: {e}")))
+}
+
+/// `runci_plan.tree_image` of the tree's bx.toml.
+fn tree_image(tree: &Corpus) -> Result<Option<J>, Error> {
+    runci_plan::tree_image(tree.text(BX_TOML)?.unwrap_or_default())
+        .map_err(|e| Error::Uncaught(format!("ValueError: {e}")))
+}
+
+/// `_locked_image`: the line of the tree's lock that a unit's `image` selects, as the tree holds
+/// it; empty when the lock has none, and the unit then runs on the machine.
+fn locked_image(tree: &Corpus, image: &J) -> Result<String, Error> {
+    let lock = image.get("lock").and_then(J::as_str).unwrap_or_default();
+    let select: Vec<String> = match image.get("select") {
+        Some(J::List(words)) => words
+            .iter()
+            .filter_map(J::as_str)
+            .map(str::to_string)
+            .collect(),
+        _ => vec![],
+    };
+    let line = image_lock::select_line(tree.text(lock)?.unwrap_or_default(), &select)
+        .map_err(|e| Error::Uncaught(format!("ValueError: {e}")))?;
+    Ok(line.map_or_else(String::new, |ln| ln.columns.join(" ")))
 }
 
 fn env_json(env: &Env) -> J {
@@ -1546,6 +1570,7 @@ fn planner_tables(tables: &Tables) -> runci_plan::LaneTables {
         modules: tables.modules.clone().unwrap_or(own.modules),
         resources: own.resources,
         listed: own.listed,
+        image: own.image,
     }
 }
 
@@ -3056,7 +3081,7 @@ impl Digester {
             let text = tree.text(&path)?.unwrap_or_default().to_string();
             // The unit runs the planner with its own argv: the modes that argv passes are its code.
             let mode: Runs = if kind == "code" {
-                let unit = runci_plan::unit(lane, &Asks::default(), part, None);
+                let unit = runci_plan::unit(lane, &Asks::default(), part, None, None);
                 let argv = match unit.get("argv") {
                     Some(J::List(words)) => words
                         .iter()
@@ -4343,7 +4368,17 @@ impl Digester {
             .get(lane)
             .cloned()
             .unwrap_or_default();
-        Ok(runci_plan::unit(lane, &asks, part, resources))
+        let image = match b.hosted.get(lane) {
+            Some(hosted) if hosted.image => tree_image(&b.tree)?,
+            _ => None,
+        };
+        Ok(runci_plan::unit(
+            lane,
+            &asks,
+            part,
+            resources,
+            image.as_ref(),
+        ))
     }
 
     /// `record`: what the digest hashes.
@@ -4390,7 +4425,12 @@ impl Digester {
         scripts.sort();
         let unit = self.unit(&b, &lane, part.as_deref(), entry.resources)?;
         let tools = lane_tools(&b.tree, &lane, &unit, a.scripts.keys())?;
-        let spec = J::Dict(vec![
+        // The plan line names the image by its lock, so the line the lock holds is the environment.
+        let locked = unit
+            .get("image")
+            .map(|image| locked_image(&b.tree, image))
+            .transpose()?;
+        let mut spec = J::Dict(vec![
             ("lane".into(), J::s(lane.clone())),
             ("part".into(), part.clone().map_or(J::Null, J::s)),
             ("fn".into(), J::s(b.dispatch[&lane].clone())),
@@ -4408,6 +4448,9 @@ impl Digester {
                 ),
             ),
         ]);
+        if let Some(line) = locked {
+            spec.set("image", J::s(line));
+        }
         let tree = &b.tree;
         let since = Instant::now();
         let (mut files, mut links, lock): (Vec<[String; 3]>, Vec<[String; 2]>, Vec<String>) =
@@ -4598,6 +4641,8 @@ impl Digester {
             .iter()
             .filter_map(|(lane, entry)| entry.resources.map(|r| (lane.clone(), r)))
             .collect();
+        planned.image = runci_plan::tree_image(b.tree.text(BX_TOML)?.unwrap_or_default())
+            .map_err(|m| digest_error(format!("the planner refuses the tree of {rev}: {m}")))?;
         if !judged {
             planned.parted = own_parting(&b.text, &planned.parted);
         }

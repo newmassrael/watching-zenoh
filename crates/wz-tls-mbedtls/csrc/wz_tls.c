@@ -125,23 +125,15 @@ void wz_tls_arena_peak_reset(void)
 #endif
 }
 
-int wz_tls_key_store_slots(size_t *declared, size_t *built)
+void wz_tls_key_store(size_t *slots, size_t *keys)
 {
-#if defined(MBEDTLS_PSA_KEY_STORE_DYNAMIC)
-	*declared = 0;
-	*built = 0;
-	return -1;
-#else
 	mbedtls_psa_stats_t stats;
 
-	/* The library walks its own array of MBEDTLS_PSA_KEY_SLOT_COUNT slots, as it was compiled,
-	 * and counts each one once: empty, or holding a volatile or a persistent key. */
+	/* The library walks the slots it holds as it was compiled and counts each one once: empty, or
+	 * holding a volatile or a persistent key. */
 	mbedtls_psa_get_stats(&stats);
-	*declared = MBEDTLS_PSA_KEY_SLOT_COUNT;
-	*built = stats.MBEDTLS_PRIVATE(empty_slots) + stats.MBEDTLS_PRIVATE(volatile_slots) +
-		 stats.MBEDTLS_PRIVATE(persistent_slots);
-	return 0;
-#endif
+	*keys = stats.MBEDTLS_PRIVATE(volatile_slots) + stats.MBEDTLS_PRIVATE(persistent_slots);
+	*slots = stats.MBEDTLS_PRIVATE(empty_slots) + *keys;
 }
 
 /* ── The zid of a key: the first 16 bytes of SHA-256 over its DER SubjectPublicKeyInfo (D1). ── */
@@ -744,10 +736,12 @@ void wz_tls_session_set_io_ctx(struct wz_tls_session *s, void *ctx)
 	s->io.ctx = ctx;
 }
 
-/* Whether PSA's key store has no empty slot left. Mbed TLS reports a handshake that could not get
- * a key as its generic handshake failure, whatever PSA refused (MEASURED, `key_store_exhaustion`),
- * so the caller learns the store was full by asking it. The session that failed still holds the
- * keys it took, so a store its own handshake filled reads as full here. */
+/* Whether PSA's key store has no empty slot left: a fixed store full, or a store that grows whose
+ * every slice is full because the arena had no room for the next. Mbed TLS reports a handshake that
+ * could not get a key as its generic handshake failure, whatever PSA refused (measured against a
+ * fixed store of 1,024 slots: the 256th held session's handshake failed with -0x6E00), so the
+ * caller learns the store was full by asking it. The session that failed still holds the keys it
+ * took, so a store its own handshake filled reads as full here. */
 static int key_store_is_full(void)
 {
 	mbedtls_psa_stats_t stats;

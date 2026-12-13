@@ -53,9 +53,9 @@ impl Stepped {
     }
 }
 
-/// Start `session`'s read task. The host's threads are the process's (`HOST_THREADS`), shared by
-/// the tests that run at once: a start the host gives no thread is tried again as their sessions
-/// close, up to [`STALL`].
+/// Start `session`'s read task. The host's threads are the process's, shared by the tests that run
+/// at once: a start the host gives no thread is tried again as their sessions close, up to
+/// [`STALL`].
 fn start_read_task(session: &Engine) {
     let stalled = Instant::now() + STALL;
     loop {

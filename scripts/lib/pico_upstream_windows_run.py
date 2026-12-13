@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-"""R<landing> (no register item) -- zenoh-pico's own programs on the release DLL, made on a Windows
-machine bx places the run on (bx.toml `[commands.pico-upstream-windows]` and
-`[commands.pico-upstream-windows-measure]`).
+"""R<landing> (no register item) -- zenoh-pico's own programs on the release DLL, and the release's
+Windows size rows, made on a Windows machine bx places the run on (bx.toml
+`[commands.pico-upstream-windows]` and `[commands.pico-upstream-windows-measure]` for the programs).
 
     pico_upstream_windows_run.py --run OUT
     pico_upstream_windows_run.py --run-measure OUT
+    pico_upstream_windows_run.py --run-size OUT
     pico_upstream_windows_run.py --selftest
 
 `--run` makes in OUT what the Platform workflow's `package-windows` and `pico-upstream-windows` jobs
@@ -31,11 +32,29 @@ refused there.
 `--only tests/z_perf_tx --no-control --measure 3 --measure-bound 900`), which bx places on a
 measurement machine alone (`only_on = ["measure"]`).
 
+Both read what the tree is first (`pico_windows_package.py --source`), which a machine bx sends the files
+and no `.git` is told by `WZ_BUILD_SOURCE`, so the caller states it:
+
+    WZ_BUILD_SOURCE="$(python3 scripts/lib/pico_windows_package.py --source)" bx --command pico-size-windows
+
+and a run told nothing, or of a tree with a change where it reads sizes, is refused before it builds.
+
+`--run-size` reads every Windows row of `deploy/pico_host_ceiling.json` of one width, as the Platform
+workflow's `package-windows` and `package-windows-single-thread` jobs read them: for each threading
+arm a release ships (`SIZE_PROFILES`) it builds the package, plans the same build of zenoh-pico from
+it (`--size-plan`), builds that with MSVC (`scripts/host-bench/windows/size_ceiling.ps1`) and grades
+the DLL by its row (`--size-judge`), and on the multi-threaded arm's reading grades the like-for-like
+library and each door and behaviour over it (`--size-features`). A red row does not keep the rest from
+being read. Each unfilled row fails with the row to commit, so a run over a table that holds one exits
+1 and its report (`OUT/report/summary.md`) is what fills the table. It takes no router and no
+`WZ_PICO_PROGRAMS`: a size is no time, so any Windows machine reads it.
+
 The router is the stock Windows release of zenoh at the version `scripts/build-zenohd.sh` pins, which
 bx installs as `[platform.windows.tools.zenohd]` (`ZENOHD_PLACE`, held to that table by the
 selftest). The hosted job builds the same release from its source with `cargo install`; a build
 machine of the fleet takes the release's own binary, pinned by its digest, rather than build a
-router on every machine. Exit: the programs' status; 2 on a refusal before them.
+router on every machine. Exit: the programs' status, or 1 when a size row is red or unread; 2 on a
+refusal before them.
 """
 
 from __future__ import annotations
@@ -54,6 +73,9 @@ LIB = ROOT / "scripts" / "lib"
 #: The release profile whose package without `std` the hosted job runs the programs on.
 PROFILE = "host-peer-ext-admin"
 ARCHES = ("x64", "x86")
+#: The profiles whose DLLs `--run-size` reads, each a release's library, the multi-threaded arm's first:
+#: the like-for-like rows are read over its reading alone (`pico_windows_package.features_arm_refusal`).
+SIZE_PROFILES = (PROFILE, "host-peer-ext-admin-st")
 #: The arguments the run gives `pico_upstream_programs.py` itself.
 OWN_ARGUMENTS = ("--package", "--zenohd", "--host-library")
 #: The arguments that make the run a measurement (`--run-measure`).
@@ -126,15 +148,17 @@ def call(argv: list, env: dict) -> int:
     return subprocess.run([str(a) for a in argv], cwd=ROOT, env=env).returncode
 
 
-def run(out: pathlib.Path, measure: bool) -> int:
-    arch = arch_of(os.environ)
-    programs = program_arguments(os.environ, measure)
-    if sys.platform != "win32":
-        raise Refusal("the run makes a Windows package and runs its DLL: a Windows host makes it")
-    zenohd = zenohd_path(zenohd_version((ROOT / "scripts" / "build-zenohd.sh").read_text(encoding="utf-8")),
-                         pathlib.Path.home())
-    if not zenohd.is_file():
-        raise Refusal(f"no router at {zenohd}: bx installs it as [platform.windows.tools.zenohd]")
+def source_command(sizes: bool) -> list:
+    """The command that says what the tree is, or refuses it: a size's tree is a commit's, unchanged."""
+    return [sys.executable, LIB / "pico_windows_package.py", "--source", *(["--clean"] if sizes else [])]
+
+
+def build_environment(out: pathlib.Path, sizes: bool) -> tuple[pathlib.Path, dict]:
+    """The interpreter of the run's venv, with the pinned CMake and Kconfig interpreter in it, and the
+    environment its commands run in, on a host held to the pinned MSVC toolset and CMake and of a tree
+    whose source is known (`source_command`)."""
+    if call(source_command(sizes), dict(os.environ)) != 0:
+        raise Refusal("the tree's source is not one the run can build from")
     venv = out / "venv"
     if not venv_python(venv).is_file() and call([sys.executable, "-m", "venv", venv], dict(os.environ)) != 0:
         raise Refusal(f"no venv could be made at {venv}")
@@ -145,16 +169,95 @@ def run(out: pathlib.Path, measure: bool) -> int:
         raise Refusal("the pinned CMake and Kconfig interpreter did not install")
     if call([python, LIB / "pico_windows_package.py", "--pinned-toolchain"], env) != 0:
         raise Refusal("the host does not build with the pinned MSVC toolset and CMake")
-    package = out / "package"
-    if call([python, LIB / "pico_windows_package.py", "--build", package, "--profile", PROFILE, "--arch", arch,
+    return python, env
+
+
+def built_package(python: pathlib.Path, env: dict, directory: pathlib.Path, profile: str, arch: str) -> pathlib.Path:
+    """The package of `profile` for `arch`, built in `directory`."""
+    if call([python, LIB / "pico_windows_package.py", "--build", directory, "--profile", profile, "--arch", arch,
              "--form", "single", *LICENSING], env) != 0:
-        raise Refusal("the package did not build")
-    built = package_zip(package, arch)
-    if call([python, LIB / "pico_windows_package.py", "--test", built], env) != 0:
-        raise Refusal("the package failed its regression test, so its DLL is not one a release ships")
+        raise Refusal(f"the package of {profile} did not build")
+    return package_zip(directory, arch)
+
+
+def report_into(out: pathlib.Path, env: dict) -> None:
+    """Have each verdict line of the commands run in `env` written to the run's report too."""
     report = out / "report"
     report.mkdir(parents=True, exist_ok=True)
     env["GITHUB_STEP_SUMMARY"] = str(report / "summary.md")
+
+
+def size_steps(python: pathlib.Path, built: pathlib.Path, work: pathlib.Path, linker: pathlib.Path,
+               profile: str) -> tuple[list[list], list[list]]:
+    """The commands that read the sizes of the package `built` of `profile` under `work`: those that make
+    the reading, each needed by the next, and those that grade it, each a verdict of its own."""
+    packager = LIB / "pico_windows_package.py"
+    plan, reading = work / "plan.json", work / "reading"
+    make = [[python, packager, "--size-plan", built, plan],
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+             "-File", ROOT / "scripts" / "host-bench" / "windows" / "size_ceiling.ps1",
+             "-Plan", plan, "-PicoSource", ROOT / "vendor" / "zenoh-pico", "-Linker", linker,
+             "-Work", work / "build", "-Out", reading]]
+    grade = [[python, packager, "--size-judge", built, reading]]
+    if profile == PROFILE:
+        grade.append([python, packager, "--size-features", reading])
+    return make, grade
+
+
+def toolchain_linker(sysroot: str, version: str) -> pathlib.Path:
+    """The `lld-link` of the Rust toolchain at `sysroot` whose `rustc -vV` says `version`: the linker the
+    release DLL is linked with, so its reference is linked by it as well."""
+    host = re.search(r"^host: (\S+)$", version, re.MULTILINE)
+    if host is None:
+        raise Refusal("rustc -vV names no host")
+    return pathlib.Path(sysroot) / "lib" / "rustlib" / host.group(1) / "bin" / "gcc-ld" / "lld-link.exe"
+
+
+def run_size(out: pathlib.Path) -> int:
+    arch = arch_of(os.environ)
+    if os.environ.get("WZ_PICO_PROGRAMS"):
+        raise Refusal("WZ_PICO_PROGRAMS names programs, and a reading of sizes runs none")
+    if sys.platform != "win32":
+        raise Refusal("the run builds and reads Windows DLLs: a Windows host makes them")
+    python, env = build_environment(out, sizes=True)
+
+    def rustc(*words: str) -> str:
+        return subprocess.run(["rustc", *words], cwd=ROOT, env=env, check=True, capture_output=True,
+                              text=True, encoding="utf-8").stdout.strip()
+
+    linker = toolchain_linker(rustc("--print", "sysroot"), rustc("-vV"))
+    if not linker.is_file():
+        raise Refusal(f"the Rust toolchain ships no {linker}")
+    report_into(out, env)
+    red = []
+    for profile in SIZE_PROFILES:
+        built = built_package(python, env, out / "package" / profile, profile, arch)
+        work = out / "size" / profile
+        work.mkdir(parents=True, exist_ok=True)
+        make, grade = size_steps(python, built, work, linker, profile)
+        if any(call(argv, env) != 0 for argv in make):
+            red.append(f"{profile}: no reading was made")
+            continue
+        red += [f"{profile}: {argv[2]}" for argv in grade if call(argv, env) != 0]
+    for said in red:
+        print(f"  pico-upstream-windows size on Windows {arch}: FAIL: {said}", flush=True)
+    return 1 if red else 0
+
+
+def run(out: pathlib.Path, measure: bool) -> int:
+    arch = arch_of(os.environ)
+    programs = program_arguments(os.environ, measure)
+    if sys.platform != "win32":
+        raise Refusal("the run makes a Windows package and runs its DLL: a Windows host makes it")
+    zenohd = zenohd_path(zenohd_version((ROOT / "scripts" / "build-zenohd.sh").read_text(encoding="utf-8")),
+                         pathlib.Path.home())
+    if not zenohd.is_file():
+        raise Refusal(f"no router at {zenohd}: bx installs it as [platform.windows.tools.zenohd]")
+    python, env = build_environment(out, sizes=False)
+    built = built_package(python, env, out / "package", PROFILE, arch)
+    if call([python, LIB / "pico_windows_package.py", "--test", built], env) != 0:
+        raise Refusal("the package failed its regression test, so its DLL is not one a release ships")
+    report_into(out, env)
     return call([python, LIB / "pico_upstream_programs.py", "--package", built, "--zenohd", zenohd, *programs], env)
 
 
@@ -171,6 +274,9 @@ def bx_tool_table(text: str, name: str) -> dict[str, str]:
 
 
 def selftest() -> int:
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import pico_windows_package  # (the release's profiles, which only this check reads)
+
     ok = 0
     bad = 0
 
@@ -244,6 +350,42 @@ def selftest() -> int:
             expect("two packages of one width are refused", False)
         except Refusal:
             expect("two packages of one width are refused", True)
+    sized = [size_steps(pathlib.Path("py"), pathlib.Path("p.zip"), pathlib.Path("w"), pathlib.Path("l.exe"), profile)
+             for profile in SIZE_PROFILES]
+    # Red when an arm a release ships has no size read, or the like-for-like rows are asked of the
+    # single-threaded reading, which the packager refuses.
+    expect("the sizes are read of every profile a release ships, the like-for-like rows of the first alone",
+           SIZE_PROFILES == pico_windows_package.RELEASE_PROFILES
+           and [[argv[2] for argv in grade] for _, grade in sized] == [["--size-judge", "--size-features"], ["--size-judge"]],
+           SIZE_PROFILES)
+    # Red when a step reads another directory than the one the step before it left.
+    for make, grade in sized:
+        planned, reference = make
+        expect("the reference is built from the plan and the pinned zenoh-pico, and graded where it was left",
+               reference[reference.index("-Plan") + 1] == planned[-1]
+               and (reference[reference.index("-PicoSource") + 1] / "CMakeLists.txt").parent.name == "zenoh-pico"
+               and reference[reference.index("-File") + 1].is_file()
+               and all(argv[-1] == reference[reference.index("-Out") + 1] for argv in grade))
+    expect("the reference's linker is the toolchain's lld-link of the host rustc names",
+           toolchain_linker("/s", "rustc 1.0\nhost: x86_64-pc-windows-msvc\nrelease: 1.0")
+           == pathlib.Path("/s/lib/rustlib/x86_64-pc-windows-msvc/bin/gcc-ld/lld-link.exe"))
+    try:
+        toolchain_linker("/s", "rustc 1.0")
+        expect("a rustc that names no host is refused", False)
+    except Refusal:
+        expect("a rustc that names no host is refused", True)
+    passed = re.search(r"^pass = \[(.*)\]$", (ROOT / "bx.toml").read_text(encoding="utf-8"), re.MULTILINE)
+    # Red when bx keeps from the run what its caller states, so a run with no .git is refused whatever is stated.
+    expect("bx.toml gives the run the width, the programs and the source its caller states",
+           passed is not None and {f'"{name}"' for name in ("WZ_PICO_ARCH", "WZ_PICO_PROGRAMS",
+                                                            pico_windows_package.SOURCE_ENV)}
+           <= set(passed.group(1).split(", ")), passed and passed.group(1))
+    told = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    for sizes in (False, True):
+        done = subprocess.run([str(a) for a in source_command(sizes)], capture_output=True, text=True,
+                              env={**told, pico_windows_package.SOURCE_ENV: "HEAD"})
+        expect(f"the packager answers the run's question of the tree, and refuses a word that is no source ({sizes})",
+               done.returncode == 2 and "--source" in done.stderr, done.stderr)
     for name in ("python", "rust", "zenohd"):
         expect(f"bx.toml declares the Windows tool {name} the run needs, for this run",
                "pico_upstream_windows_run.py" in (ROOT / "bx.toml").read_text(encoding="utf-8")
@@ -257,11 +399,14 @@ def main(argv: list[str]) -> int:
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--run", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--run-measure", type=pathlib.Path, metavar="OUT")
+    mode.add_argument("--run-size", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--selftest", action="store_true")
     args = ap.parse_args(argv)
     if args.selftest:
         return selftest()
     try:
+        if args.run_size is not None:
+            return run_size(args.run_size.absolute())
         measure = args.run_measure is not None
         return run((args.run_measure if measure else args.run).absolute(), measure)
     except (Refusal, OSError) as err:

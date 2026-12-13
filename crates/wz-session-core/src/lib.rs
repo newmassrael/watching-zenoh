@@ -2010,6 +2010,11 @@ pub mod column_log;
 #[cfg(feature = "alloc")]
 pub mod sorted_chunks;
 
+// An ordered map and set in one sorted `Vec`, for the small tables of the library's crates.
+// Undocumented on this line for the reason above.
+#[cfg(feature = "alloc")]
+pub mod sorted_vec;
+
 // Open-debt item 924, step 5 — the arithmetic a holder's memory report shares.
 // Undocumented on this line for the reason the module above gives.
 #[cfg(feature = "alloc")]
@@ -3196,6 +3201,11 @@ pub mod session_slot_pool_mcu {
 // generated FSM engines).
 #[cfg(feature = "session-multicast")]
 pub mod multicast_dispatch;
+
+// The proof a reach of a group's member table asks for: that the lock the table is read and
+// changed under is held.
+#[cfg(feature = "session-multicast")]
+pub mod group_hold;
 
 // The rows of a multicast group's member table: fixed, and grown past them on a heap build whose
 // host lets the table grow. Crate-private; the dispatcher's own storage.
