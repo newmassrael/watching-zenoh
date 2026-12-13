@@ -6,7 +6,7 @@
 //! from the faces they ask, so that the order of the asking, the sending and the giving back is
 //! one function a test drives without a link. A publish to a set of nodes (`publish-targets`) is
 //! sent under the same promises, every face of the set or none, each pass judged by
-//! `wz_session_core::atomic_tx::decide_set`.
+//! `wz_session_core::atomic_tx::Rooms::decide_set`.
 //!
 //! Upstream has no such form: its router sends a publish to each face on its own terms. The
 //! form is wz's, and a session whose policy does not admit it refuses it by name.
