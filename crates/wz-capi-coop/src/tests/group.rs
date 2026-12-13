@@ -796,6 +796,54 @@ fn a_member_whose_group_link_is_lost_joins_the_group_again() {
     SessionDrive::close(&*first);
 }
 
+/// A put on a group whose link was lost answers the loss (`FanoutError::LinkLost`) until the
+/// group is joined again: on a member waiting on its redial, and on one that redials nothing and
+/// passed the group over, as zenoh-pico's put answers a send its multicast link failed. The
+/// CONTROL is each member's put before the loss, which the group takes. Turned red by a group
+/// whose session ended passed over by the put (`Session::group_row_held` skipping it, or
+/// `GroupTx::publish` answering a lost link as sent), which tells a program its puts leave while
+/// none does.
+#[test]
+fn a_put_on_a_group_whose_link_was_lost_answers_the_loss() {
+    let network = Arc::new(Network::default());
+    let config = |member: u8, redial_ms: Option<core::num::NonZeroU64>| CoopConfig {
+        redial_ms,
+        ..member_config(member, GROUP)
+    };
+    let waiting = open_member(&network, 1, config(1, core::num::NonZeroU64::new(60_000)))
+        .expect("the first joins");
+    let passing = open_member(&network, 2, config(2, None)).expect("the second joins");
+    SessionDrive::start_read_task(&*waiting).expect("the first's read task starts");
+    SessionDrive::start_read_task(&*passing).expect("the second's read task starts");
+    until_members_know_each_other(&waiting, &passing);
+    let remote = PublishOptions::put().with_locality(Locality::Remote);
+    let put = |member: &EngineHold<Engine>| {
+        member.publish_on_wire_all("demo/group/lost", &WireKey::literal(), b"v", &remote)
+    };
+    assert!(put(&waiting).is_ok(), "CONTROL: the first's group takes it");
+    assert!(
+        put(&passing).is_ok(),
+        "CONTROL: the second's group takes it"
+    );
+
+    network.cut(1);
+    network.cut(2);
+    eventually("the first's put to answer its lost link", || {
+        put(&waiting) == Err(wz_capi_port::FanoutError::LinkLost)
+    });
+    eventually("the second's put to answer its lost link", || {
+        put(&passing) == Err(wz_capi_port::FanoutError::LinkLost)
+    });
+    assert_eq!(network.joins_of(1), 1, "the first waits on its redial");
+    assert_eq!(
+        put(&waiting),
+        Err(wz_capi_port::FanoutError::LinkLost),
+        "told on every put until joined again"
+    );
+    SessionDrive::close(&*passing);
+    SessionDrive::close(&*waiting);
+}
+
 /// A group's endpoint is read once, at the open, into the plan its row holds, and every join of
 /// it is opened from that plan: once the open returns the config keeps no copy of the text and the
 /// row's plan holds it as written, a member joined again is joined by the stack with the

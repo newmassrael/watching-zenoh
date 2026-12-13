@@ -157,8 +157,8 @@ fn in_a_netns_a_group_link_whose_interface_is_removed_is_lost_at_its_next_write(
     // The write fails, and that failure is the link's loss.
     assert_eq!(
         watched.try_send_to_group(b"after"),
-        GroupSend::Failed,
-        "a group write must fail once its interface is gone"
+        GroupSend::Lost,
+        "a group write must lose the link once its interface is gone"
     );
     assert!(
         !watched.carrier_up(),
