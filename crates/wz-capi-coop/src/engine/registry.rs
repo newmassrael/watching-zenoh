@@ -2130,8 +2130,14 @@ impl DispatchCounts {
     }
 
     /// How often a face's tables were looked up since the open: what a lent Push's count of its
-    /// lookups starts from (`Self::counted_push`).
-    #[cfg(all(feature = "push", feature = "std"))]
+    /// lookups starts from (`Self::counted_push`), and what a test of one record's lookups reads.
+    #[cfg(all(
+        feature = "std",
+        any(
+            feature = "push",
+            all(test, feature = "queryable", feature = "liveliness-get")
+        )
+    ))]
     pub(super) fn lookups(&self) -> u64 {
         self.face_lookups
     }
