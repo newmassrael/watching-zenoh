@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Run upstream's own tests on the cooperative engine as a lane of its own, Z8c, each arm proving from its resolved graph which engine it measures and naming it on the report.
+'''
+changes = '''
+- build(ci): Run the Z8 tests on the cooperative engine, Layer Z8c.
+- feat(wz-verify): Read the Z8 table of each engine.
+- feat(z8): Measure upstream's tests on either engine.
+'''
+verification = '''
+- wz-verify z8_expectation_gate 8 passed, wz-plan runci_plan 1; twelve guard mutations observed red; runci_plan, unwired_lane_lint, lanes_gate --check pass; the table is unmeasured until the first reading
+'''
+carry = '''
+- none
+'''
