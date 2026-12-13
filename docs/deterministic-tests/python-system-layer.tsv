@@ -17,6 +17,7 @@ scripts/lib/apt_package_census.py	system	process	its subject is the measurement'
 scripts/lib/armed_oracle_census.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/atom_test_graph.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/build_normalization.py	pending	process	census 2026-11-28: reached before the gate
+scripts/lib/build_tools.py	system	process	its subject is the tools this machine builds with, as they name themselves: the selftest reads this machine's identity (rustc -vV, each linker's and the C driver's --version, the C library's) and holds that every tool of it is named; the key is read off lines it hands
 scripts/lib/bump_sweep.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/capability_cost_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/capi_abi_baseline_gate.py	system	process	its subject is the pinned compiler's reading of a C header: the selftest has zig read fixture headers it writes, and skips without that compiler
@@ -59,7 +60,8 @@ scripts/lib/oracle_store.py	pending	clock,process	census 2026-11-28: reached bef
 scripts/lib/out_source_hash_gate.py	system	process	its subject is a pinned submodule as git holds it: the selftest pins one fixture repository it makes inside another and reads the pinned commit's files through git under a hook's GIT_DIR
 scripts/lib/perf_landings.py	system	process	its subject is the landing a measured step came in by on main's first-parent history as git gives it: the selftest commits fixture repositories it makes, lands the register's change on one through red_life's landing, and reads from git the landings each board's step spans
 scripts/lib/pico_option_field_reader_gate.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/pico_upstream_programs.py	system	clock,socket,thread,process	its subject is zenoh-pico's programs as this host builds and plays them against zenohd: the selftest drives the runner's verdicts through runners whose plays it fixes, on deadlines read from the wall clock, and its builder and player reach the compiler, the router's socket and the proxy's thread
+scripts/lib/pico_upstream_programs.py	system	clock,socket,thread,random,process	its subject is zenoh-pico's programs as this host builds and plays them against zenohd: the selftest drives the runner's verdicts through runners whose plays it fixes, on deadlines read from the wall clock, and its builder and player reach the compiler, the router's socket and the proxy's thread; a play's multicast groups are drawn from the host's randomness, which keeps two plays of one host apart, and no verdict reads the draw but that two plays' addresses differ, which their port blocks alone decide
+scripts/lib/pico_upstream_windows_run.py	system	process	its subject is the packager's command line as the host's interpreter runs it: the selftest starts the packager with the very command the run starts it with and reads that it answers the question and refuses a word that is no source
 scripts/lib/pico_windows_package.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/pinned_library_gate.py	system	process	its subject is git's snapshot of a repository and its submodules: the selftest runs git over a fixture repository it makes
 scripts/lib/plan_store.py	system	clock,process	its subject is the host file system a store is kept on: the selftest dates records by the file times the host gives them, and has three processes write and trim one store at once over the host's locks and renames
@@ -71,6 +73,7 @@ scripts/lib/red_lanes.py	system	process	its subject is a landing range as git gi
 scripts/lib/red_life.py	system	process	its subject is main's first-parent history as git gives it: the selftest commits a fixture repository it makes and reads from git the landing each repay came in by and the units the red lanes file held at each commit that changed it
 scripts/lib/relicense_spdx.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/row_table.py	system	process	its subject is git's text merge a refused merge leaves: the selftest has git merge-file merge three copies it writes and reads its markers at the size git asked the driver for
+scripts/lib/run_text.py	system	process	its subject is the order the pinned toolchain's linker lays functions out in: the selftest has that rust-lld link a fixture DLL by the lists this module writes and reads its map back, and skips without that linker; the lists and the maps it judges otherwise are its fixtures
 scripts/lib/runci_plan.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/sce_autoroll.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/shipped_names.py	system	process	its subject is the pinned toolchain's prebuilt Windows libraries: the selftest asks the pinned rustc for its sysroot and commit and judges every source path those libraries name, and skips without that compiler

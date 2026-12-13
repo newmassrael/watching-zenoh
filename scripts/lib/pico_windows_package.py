@@ -3970,7 +3970,7 @@ def copy_library(linked: LinkedLibrary, library: str, where: str, stage: pathlib
 
 
 def linked_with(link: Callable[[pathlib.Path], str], names: tuple[str, ...], key: Callable[[str], str],
-                kept: pathlib.Path) -> tuple[str, pathlib.Path]:
+                kept: pathlib.Path, drawn: str) -> tuple[str, pathlib.Path]:
     """The report of a link cargo made or already had, and the directory that holds the files `names`
     of that same link: its map, or a DLL written under another name than cargo's. `link` runs cargo
     with arguments that have the linker write those files into the directory it is called with, and
@@ -3981,12 +3981,12 @@ def linked_with(link: Callable[[pathlib.Path], str], names: tuple[str, ...], key
     the link of another feature list, then has none, however often it is repeated. So the files are
     kept in `kept` under the link's key, copied there when a link writes them, and read from there
     when cargo made none. Where that copy is gone too, the link is asked for with a directory no link
-    was given before: the arguments moved, so cargo links. A link that writes none of them even so is
-    refused."""
+    was given before, named by `drawn`, which no other run draws: the arguments moved, so cargo
+    links. A link that writes none of them even so is refused."""
     written = kept / "link"
     for again in (False, True):
         if again:
-            written = kept / f"link-{secrets.token_hex(8)}"
+            written = kept / f"link-{drawn}"
         for name in names:
             (written / name).unlink(missing_ok=True)
         written.mkdir(parents=True, exist_ok=True)
@@ -4017,7 +4017,7 @@ FIRST_LINK_MAP = "first-link.map"
 
 
 def named_link(first: str, link_again, built: str, library: str, named: ProductVersion | None,
-               scratch: pathlib.Path, laid_out: tuple[str, ...] = ()) -> LinkedLibrary:
+               scratch: pathlib.Path, drawn: str, laid_out: tuple[str, ...] = ()) -> LinkedLibrary:
     """A library linked under the file name it ships as (`dll_file` of `library` and `named`), and
     the files that link wrote. Cargo names a cdylib by its target `built`, which holds no `-`, so
     the first link (`first`, cargo's report) writes `<built>.dll`: the one library's carries no
@@ -4033,7 +4033,7 @@ def named_link(first: str, link_again, built: str, library: str, named: ProductV
     DLL records (`/PDBALTPATH:%_PDB%`). The first link's export table, each data export marked, is
     handed over as the module-definition file `<directory>/<library>.def` (the last `/DEF` given is
     the one read). `laid_out` is what lays its code out, given after those. The files are read from where
-    `linked_with` keeps that link's under `scratch`, never from cargo's report, which names the first
+    `linked_with` (which takes `drawn`) keeps that link's under `scratch`, never from cargo's report, which names the first
     link's. A second link that exports otherwise than the first, or whose export directory records
     another name, is refused."""
     first_dll = reported_link(first, built, "first link").dll
@@ -4053,7 +4053,7 @@ def named_link(first: str, link_again, built: str, library: str, named: ProductV
 
     # Everything the second link is made of: the first link's library and what it is given beside.
     key = hashlib.sha256("\0".join((dll_key(first, built), rows, *laid_out)).encode()).hexdigest()[:32]
-    _, place = linked_with(link, files, lambda _: key, scratch)
+    _, place = linked_with(link, files, lambda _: key, scratch, drawn)
     linked = LinkedLibrary(*(place / file for file in files))
     recorded, exported = pe_export_table(linked.dll.read_bytes())
     if exported != exports:
@@ -4357,7 +4357,7 @@ def dll_check(profiles: list[str], arches: list[str]) -> int:
                                                      directory / FIRST_LINK_MAP)[at]
                     return run(cmd, CRATES, {**os.environ, **env})
                 report, place = linked_with(link, (FIRST_LINK_MAP,), lambda made: dll_key(made, LIBRARY),
-                                            target_root / DLL_CHECK_DIR / "first")
+                                            target_root / DLL_CHECK_DIR / "first", secrets.token_hex(8))
                 found = linked_findings(reported_link(report, LIBRARY, f"{where} build"), ship_check, own)
                 try:
                     ordered_link(target, RUN_TEXT_LIST, place / FIRST_LINK_MAP, place)
@@ -4555,9 +4555,11 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
             first, place = linked_with(
                 lambda directory, single=single: single(
                     capi_library_build.first_link_args(directory / FIRST_LINK_MAP)),
-                (FIRST_LINK_MAP,), lambda report: dll_key(report, naming.library), scratch / "first")
+                (FIRST_LINK_MAP,), lambda report: dll_key(report, naming.library), scratch / "first",
+                secrets.token_hex(8))
             laid_out = ordered_link(target, run_text_list, place / FIRST_LINK_MAP, scratch)
-            linked = named_link(first, single, naming.library, naming.library, named, scratch, laid_out)
+            linked = named_link(first, single, naming.library, naming.library, named, scratch,
+                                secrets.token_hex(8), laid_out)
             packaged(linked, naming.library, where)
             continue
         configs.append(APART_CONFIG)
@@ -4582,7 +4584,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         report = ext_link(())
         linked = (reported_link(report, EXT_LIBRARY, f"{where} build") if naming.ext_library == EXT_LIBRARY
                   else named_link(report, ext_link, EXT_LIBRARY, naming.ext_library, None,
-                                  ext_dir / "named-link" / where))
+                                  ext_dir / "named-link" / where, secrets.token_hex(8)))
         packaged(linked, naming.ext_library, where)
 
     (stage / STATEMENT).write_text(render_json(plan["statement"]), encoding="utf-8", newline="\n")
@@ -5803,7 +5805,7 @@ def linked_twice_cases(expect: Callable[[str, bool], None]) -> None:
                 file = next(path for path in artifact_files(report, "twice") if path.endswith(".so"))
                 return hashlib.sha256(pathlib.Path(file).read_bytes()).hexdigest()
 
-            _, place = linked_with(link, (FIRST_LINK_MAP,), key, kept)
+            _, place = linked_with(link, (FIRST_LINK_MAP,), key, kept, "again")
             return fresh[0], (place / FIRST_LINK_MAP).read_text(encoding="utf-8", errors="replace")
 
         first = built()
@@ -7908,7 +7910,7 @@ def selftest() -> int:
 
         dll_path.write_bytes(pe_with_export(f"{LIBRARY}.dll", export_rows))
         scratch = pathlib.Path(tmp) / "named"
-        linked = named_link(linked_report, lld_link(export_rows), LIBRARY, LIBRARY, abi_named(1), scratch)
+        linked = named_link(linked_report, lld_link(export_rows), LIBRARY, LIBRARY, abi_named(1), scratch, "again")
         wrote = scratch / "link"
         definition = wrote / f"{LIBRARY}.def"
         expect("the one library is linked again under the file it ships as, its import library and "
@@ -7929,24 +7931,26 @@ def selftest() -> int:
                             (lld_link(export_rows, f"{LIBRARY}.dll"), "records the DLL as"),
                             (lld_link(export_rows, writes=False), f"wrote no {shipped_as}, {LIBRARY}.lib")):
             try:
-                named_link(linked_report, second, LIBRARY, LIBRARY, abi_named(1), pathlib.Path(tmp) / why[:5])
+                named_link(linked_report, second, LIBRARY, LIBRARY, abi_named(1), pathlib.Path(tmp) / why[:5],
+                           "again")
                 expect(f"a second link that {why} is refused", False)
             except Refusal as err:
                 expect(f"a second link that {why} is refused, saying so ({err})", why in str(err))
         expect("the same second link made again, cargo holding it and writing nothing, is read from the files kept "
                "of it",
                named_link(linked_report, lld_link(export_rows, writes=False), LIBRARY, LIBRARY, abi_named(1),
-                          scratch) == linked)
+                          scratch, "again") == linked)
         try:
             named_link(linked_report, lld_link(export_rows, writes=False), LIBRARY, LIBRARY, abi_named(1), scratch,
-                       ("-C", "link-arg=/ORDER:@other"))
+                       "again", ("-C", "link-arg=/ORDER:@other"))
             expect("a second link of another layout that wrote nothing is not read as the kept one", False)
         except Refusal as err:
             expect(f"a second link of another layout that wrote nothing is not read as the kept one ({err})",
                    f"wrote no {shipped_as}" in str(err))
         dll_path.write_bytes(pe_with_export(f"{LIBRARY}.dll", export_rows) + b"moved")
         try:
-            named_link(linked_report, lld_link(export_rows, writes=False), LIBRARY, LIBRARY, abi_named(1), scratch)
+            named_link(linked_report, lld_link(export_rows, writes=False), LIBRARY, LIBRARY, abi_named(1), scratch,
+                       "again")
             expect("a second link that wrote nothing for a first link that moved is not read as the kept one", False)
         except Refusal as err:
             expect(f"a second link that wrote nothing for a first link that moved is not read as the kept one ({err})",
@@ -7954,7 +7958,8 @@ def selftest() -> int:
         dll_path.write_bytes(pe_with_export(f"{LIBRARY}.dll", export_rows))
         renamed_scratch = pathlib.Path(tmp) / "renamed"
         given.clear()
-        relinked = named_link(linked_report, lld_link(export_rows), LIBRARY, "pinned_more", None, renamed_scratch)
+        relinked = named_link(linked_report, lld_link(export_rows), LIBRARY, "pinned_more", None, renamed_scratch,
+                              "again")
         expect("a library of no major is linked again under the name the package gives it, the first link "
                "of its target read for its exports",
                [path.name for path in (relinked.dll, relinked.implib, relinked.pdb)]
