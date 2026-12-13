@@ -7653,6 +7653,21 @@
       "carry_forward_bullets": [
         "the instruction count after it is still to be read"
       ]
+    },
+    "Round 5672": {
+      "decision_summary": "Key a kept build of the cost gate by the tools that made it, so a changed compiler is never answered from another one's build.",
+      "changes_bullets": [
+        "fix(size): Key kept builds by the tools that made them."
+      ],
+      "verification_bullets": [
+        "selftests of the two modules, static gates; no crate changed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
