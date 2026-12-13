@@ -273,6 +273,8 @@ adminspace-core = [
 adminspace-metrics = [
     "adminspace-core",
     "wz-admin/adminspace-metrics",
+    # The node's registry (`node_stats`) is handed to the leg whatever the build counts.
+    "wz-admin/adminspace-stats",
     "query-selector-parameters",
 ]
 # metrics-gzip — the metrics leg compressed as upstream's is, gzipped unless a GET states
@@ -2561,3 +2563,10 @@ workspace = true
 when = ["session-close-ingress"]
 one-of = ["transport-link-tls", "transport-link-quic"]
 says = "(the session lifecycle verbs) needs"
+
+# The integration tests as one executable (`scripts/lib/merge_tests.py`), named after the crate:
+# a run of several packages prints a test by its executable's name alone, which must say whose
+# test it is (`scripts/lib/test_sets.py`, `--check`).
+[[test]]
+name = "wz_runtime_tokio_it"
+path = "tests/it/main.rs"

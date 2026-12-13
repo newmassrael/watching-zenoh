@@ -72,7 +72,7 @@ text merge. --merge itself ends 0 or 1, never 2. The landing queue's integrator 
 
 ## Interface
 
-    TABLES, LEGS_TABLE, SURFACE_TABLE, LANE_FORMS, LANE_FORMS_DERIVED, FORMS_TABLES
+    TABLES, LEGS_TABLE, SURFACE_TABLE, LANE_FORMS, LANE_FORMS_DERIVED, FORMS_TABLES, SHIP_VALUES
                                          the row tables of this tree, from the root
     Malformed                            a ValueError: a text that is no row table, or a table
                                          whose rows mean nothing to their reader
@@ -151,7 +151,9 @@ LANE_FORMS = "scripts/lib/lane_forms.toml"
 #: (`--check`): read beside LANE_FORMS, each set held by one of the two.
 LANE_FORMS_DERIVED = "scripts/lib/lane_forms_derived.toml"
 FORMS_TABLES = (LANE_FORMS, LANE_FORMS_DERIVED)
-TABLES = (LEGS_TABLE, SURFACE_TABLE, LANE_FORMS, LANE_FORMS_DERIVED)
+#: What each capability the release DLL gained cost, whose values `size_verdict.py value` reads.
+SHIP_VALUES = "deploy/ship_capabilities.toml"
+TABLES = (LEGS_TABLE, SURFACE_TABLE, LANE_FORMS, LANE_FORMS_DERIVED, SHIP_VALUES)
 #: The header line of a table no person writes: a row of it is set right where it is derived from.
 GENERATED_MARK = "GENERATED"
 # A feature of the package, or of a dependency through it (`<dependency>/<feature>`).
@@ -838,6 +840,10 @@ def selftest() -> int:
         Leg("wz-a:mod:::0", "wz-a", "hook", ("-default", "f1", "f2"), "mod::", "x::y"),
         Leg("wz-b:*:1", "wz-b", "lane", ("@env:WZ_K=v", "g"), "", "")], got)
     expect("a leg's row is the gate's", got[0].row == "wz-a|hook|-default,f1,f2|mod::|x::y", got[0].row)
+    # Red if a package in its own default form, which names no token, is refused or loses the field.
+    default_form = legs(parse(legs_text(["wz-a|lane|||"])))
+    expect("a leg of no token keeps its feature field, empty", [leg.row for leg in default_form] == [
+        "wz-a|lane|||"], default_form)
     twice = legs(parse(legs_text(["wz-a|hook|f2,f1|mod::|", "wz-a|lane|f1,f2|mod::|", "wz-a|hook|f1|mod::|",
                                   "wz-a|hook|f1,f2|mod::|x::"])))
     # Red if a leg named another way but running the same tests passes, or if a leg that differs in

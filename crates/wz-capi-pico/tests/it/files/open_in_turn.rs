@@ -12,7 +12,7 @@
 //! ```text
 //! cargo test -p wz-capi-pico --no-default-features \
 //!     --features os-host,link-tcp,peer,multi-thread,object-pool \
-//!     --test it files::open_in_turn::
+//!     --test wz_capi_pico_it files::open_in_turn::
 //! ```
 #![cfg(feature = "link-tcp")]
 #![cfg(all(feature = "os-host", feature = "peer", feature = "multi-thread"))]

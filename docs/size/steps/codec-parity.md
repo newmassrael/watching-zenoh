@@ -269,11 +269,11 @@ its size and speed against the pin before it go to SCE with the pin.
 
 Every step keeps the bytes; these hold them, and the main session runs them on the step's merge:
 
-- **The C codec differential**: `cargo test --manifest-path crates/Cargo.toml -p wz-integration-tests --test it_zenoh_pico_sys`
+- **The C codec differential**: `cargo test --manifest-path crates/Cargo.toml -p wz-integration-tests --test wz_integration_tests_it_zenoh_pico_sys`
   (wz's bytes against zenoh-pico's `_z_*_encode` and its decodes of wz's bytes: push, request,
   response, response final, declare, interest, oam, init, open, close, keep-alive, frame,
   fragment, join, join QoS, scout, hello, the outbound and inbound extension chains, serial
-  framing), and `--test it pico_transport_decode_differential`.
+  framing), and `--test wz_integration_tests_it pico_transport_decode_differential`.
 - **The corpus**: the document vectors `wz-codecs` generates per codec
   (`cargo test --manifest-path crates/Cargo.toml -p wz-codecs`), the `codec_roundtrip` fuzz target
   over its seeds and `crates/wz-fuzz/regressions` (the `fuzz-regress` lane), and the regen-diff

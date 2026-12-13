@@ -41,6 +41,9 @@
 //! [`pages`] maps a block of the system's fresh pages, zero as handed and resident only once
 //! written, for memory whose untouched bytes must read zero without being written.
 //!
+//! `file` reads a file of the host whole into the heap (`alloc`), and answers a heap with no room
+//! for it.
+//!
 //! A build of one thread (the `one-thread` feature) is a library every call of which comes from
 //! one thread at a time and which starts no thread of its own, as zenoh-pico's single-threaded
 //! build is. There the host's lock ([`HostLock`], which the typed forms take) is the [`Flag`]: read
@@ -65,9 +68,9 @@
 
 #![no_std]
 
-// Nothing here allocates but a record `spawn_fn` lays in a block of the heap (`alloc`): a lock and
-// a condition variable are a word of their owner's, and a thread's body lies in a record of its
-// owner's.
+// Nothing here allocates but a record `spawn_fn` lays in a block of the heap and the bytes of a
+// file read whole (`alloc`): a lock and a condition variable are a word of their owner's, and a
+// thread's body lies in a record of its owner's.
 
 #[cfg(any(test, feature = "model", feature = "std-thread"))]
 extern crate std;
@@ -682,6 +685,8 @@ pub mod in_place;
 mod once;
 // A turn's list of posted records is a pointer exchanged with compare-and-swap, which a target
 // with no such exchange (`thumbv6m`) does not have.
+#[cfg(all(any(unix, windows), any(feature = "alloc", test)))]
+pub mod file;
 #[cfg(any(unix, windows))]
 pub mod pages;
 #[cfg(target_has_atomic = "ptr")]

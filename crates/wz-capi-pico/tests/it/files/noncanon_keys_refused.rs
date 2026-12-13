@@ -18,7 +18,7 @@
 //! ```text
 //! cargo test -p wz-capi-pico \
 //!     --features app-transport,time-base,session-step,config-drive,object-pool \
-//!     --test it files::noncanon_keys_refused::
+//!     --test wz_capi_pico_it files::noncanon_keys_refused::
 //! ```
 #![cfg(all(
     feature = "peer",

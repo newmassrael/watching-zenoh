@@ -1047,6 +1047,15 @@ outbound-key-canon = [
 declaration-refusal-excludes = [
     "wz-capi-coop?/declaration-refusal-excludes",
 ]
+# `unheld-token-retraction`: a peer's retraction of a token the session does not hold is told to
+# the liveliness subscribers as a `Delete` under the key its extension carries, as zenoh's session
+# tells it. Off in the zenoh-pico preset, whose session drops such a retraction
+# (`vendor/zenoh-pico/src/session/liveliness.c` @
+# `z_result_t _z_liveliness_process_remote_token_undeclare(_z_session_t *zn, uint32_t id,`). The
+# session core's feature of the same name, through the cooperative engine's.
+unheld-token-retraction = [
+    "wz-capi-coop?/unheld-token-retraction",
+]
 # `config-limits`: the numbered key `ZEXT_CONFIG_LIMITS_KEY` (`zext.h`) by which a config states
 # its session's limits and, with process pools, the values a program holds apart from any
 # session, judged at the insert and read by the open (`src/config_limits.rs`). A parity contract
@@ -1276,8 +1285,9 @@ face-send-places = ["peer", "wz-capi-coop?/face-send-places"]
 # `prepared-group-puts`: a bare put a take sent to every group kept for the bare puts after it
 # (`wz-capi-coop`'s `prepared-group-puts`), which send it with nothing of the session taken but the
 # place it is sent under: each group row's own with `face-send-places`, the session's send lock in
-# the multi-threaded library without it, where the session's transport is its groups. Off, each put
-# to the groups is decided by a take of the session before it is sent, and the library keeps none.
+# the multi-threaded library without it. A session with groups beside its links keeps one only while
+# no link is up. Off, each put to the groups is decided by a take of the session before it is sent,
+# and the library keeps none.
 # A build with no group has no put to keep, and the switch builds nothing there.
 prepared-group-puts = ["wz-capi-coop?/prepared-group-puts"]
 # `rx-key-plans`: the receive key plans (`wz-capi-coop`'s `rx-key-plans`): a Push that names a key
@@ -1494,6 +1504,20 @@ publication-targets = [
     "publication-options",
     "wz-capi-port/publish-targets",
     "wz-capi-coop?/publish-targets",
+]
+# `publication-fallback`: the `fallback` and `link_report` members of the options of `zext_put`,
+# `zext_delete`, `zext_publisher_put` and `zext_publisher_delete`: a write to one node that no
+# established link reaches sent to the one multicast group, of those the session joined, whose
+# members include the node, and what became of each of its sends, link by link, in the get's
+# report (`zext_link_report_t`), which shows the path a write took. Its members lie past the set's,
+# so it implies `publication-targets`, and its report implies `link-report`. A build without it
+# refuses either member with `ZEXT_ERR_UNSUPPORTED`, by the sized-struct rule, and holds no code of
+# it. The cooperative engine sends the fallback with its `publish-fallback`, selected here.
+publication-fallback = [
+    "publication-targets",
+    "link-report",
+    "wz-session-core/publish-fallback",
+    "wz-capi-coop?/publish-fallback",
 ]
 # `publisher-settings`: `zext_publisher_get_settings` and `zext_publisher_set_settings`, a live
 # publisher's QoS read back and changed for its next writes, and `zext_publisher_get_encoding`,
@@ -1746,6 +1770,7 @@ pinning-lock = [
     "transmit-hold",
     "open-declared",
     "declaration-refusal-excludes",
+    "unheld-token-retraction",
     "link-peer",
     "link-facts",
     "link-accessors",
@@ -1756,6 +1781,7 @@ pinning-lock = [
     "encoding-parts",
     "publication-options",
     "publication-targets",
+    "publication-fallback",
     "publisher-settings",
     "publisher-metadata",
     "key-set-closed",
@@ -1834,12 +1860,13 @@ required-features = [
     "config-drive",
 ]
 
-# The integration tests as one executable (`scripts/lib/merge_tests.py`). libtest runs its tests,
-# each a program of its own, at once in one process, whose pools are sized for one program, so the
+# The integration tests as one executable (`scripts/lib/merge_tests.py`), named after the crate, so
+# a run of several packages that prints a test by its executable's name says whose test it is.
+# libtest runs its tests, each a program of its own, at once in one process, whose pools are sized for one program, so the
 # harness states the share of the programs it runs through the pools' door before its first test
 # (`tests/it/programs.rs`): the target requires the door, and a lane that builds it names it.
 [[test]]
-name = "it"
+name = "wz_capi_pico_it"
 path = "tests/it/main.rs"
 required-features = ["object-pool"]
 
@@ -2092,8 +2119,6 @@ libc = "0.2"
 # same Win32 functions: libc carries none of them. Already in this workspace's graph
 # (the async runtime reaches it), so this adds no new third-party crate; each feature
 # below is one namespace the file calls into, and nothing else is enabled.
-# `Storage_FileSystem` and `System_IO` open and read the PEM files a `tls/` config names
-# (`read_file`), as the C runtime's `fopen` that zenoh-pico's Mbed TLS reads them with.
 # `Security_Cryptography` is the process's random number generator `random_fill` draws from
 # (`ProcessPrng`). The process heap, standard error and the debugger's line are the runtime
 # crate's calls (`wz-cdylib-runtime`), which names their namespaces itself.
@@ -2103,8 +2128,6 @@ features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Cryptography",
-    "Win32_Storage_FileSystem",
-    "Win32_System_IO",
     "Win32_System_Performance",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",

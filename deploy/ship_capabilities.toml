@@ -1,0 +1,8 @@
+# What each capability the release DLL gained cost when it came in: a row table
+# (scripts/lib/row_table.py), "<capability>[, <capability>...]" = "flash <bytes>, ram <bytes>: <why>",
+# sorted by key, the capabilities of a key in order. The change that turns a capability on in
+# configs/profiles/host-peer-ext-admin.conf adds its row, with the value `bash scripts/size-verdict.sh`
+# reads and prints for it, and the verdict of that change is red without it. A capability turned on
+# before this table has no row; a row leaves with its capability (scripts/lib/size_verdict.py,
+# "A capability turned on").
+
