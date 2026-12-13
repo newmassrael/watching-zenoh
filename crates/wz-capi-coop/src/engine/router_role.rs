@@ -801,6 +801,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         for (at, row) in self.direct.group_rows() {
+            // A router left without the group's link holds every rule narrowed by protocol or NIC
+            // as one that may judge the group, as it holds a face's link it cannot tell.
+            #[cfg(feature = "access-acl-multicast")]
+            if let Some(subject) = row.group_link_subject() {
+                role.router.set_mcast_group_link(subject);
+            }
             role.router
                 .attach_mcast_group(CoopFace::of(row), self.group_reads_shm(at));
         }

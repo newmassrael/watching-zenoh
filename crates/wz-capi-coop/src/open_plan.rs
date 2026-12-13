@@ -518,11 +518,6 @@ impl PlannedOpen {
 /// named; `None` for a plan that asks nothing of the kind.
 #[cfg(feature = "router")]
 fn uncarried_on_node(plan: &OpenPlan) -> Option<&'static str> {
-    // Named before the groups, so the refusal says which statement the node could not keep: its
-    // router holds the group as a face, and no chain of the router's reads the policy for it.
-    if plan.session_policy.govern_multicast() && !plan.groups.is_empty() {
-        return Some("the govern-multicast policy");
-    }
     // The router holds one group as a face (`Session::route_groups`), as the tokio engine's router
     // node holds one.
     if plan.groups.len() > 1 {
