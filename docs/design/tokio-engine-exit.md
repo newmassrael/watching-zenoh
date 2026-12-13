@@ -1485,7 +1485,10 @@ uses. Every other row starts now.
 | integration-storage-rest | `wz-integration-tests`' storage and REST targets on the cooperative engine | demo-storage-host | no |
 | test-support-split | the test support's engine-free fixtures (`tls-fixtures` and the like) apart from its tokio harness, so a consumer that reads only fixtures names no `wz-runtime-tokio` | done: the fixtures are `wz-host-test-support`'s, which `wz-runtime-tokio-test-support` re-exports, and `zenoh`, `wz-zenoh-ext` and `wz-host-interop-tests`, which read only them, take that crate; those that read the session fixtures or the group as well keep the tokio one until their tests leave the tokio engine | no |
 | demo-router-modes | `--router` and `--router-hat` on the cooperative router, beside the tokio ones; the tokio router run goes with the router's swap | T5 to stand twice; the swap (decision 5) to delete | the deletion |
-| facade-runtime-tokio | the facade's `runtime-tokio` and its forwards, once the demo names none of them | every demo row, demo-router-modes among them | yes |
+| tool-replay | `wz-replay`'s live half on the zenoh API over the cooperative engine: a peer with a fixed id that dials its destination once, listens on nothing and fails its open when the destination does not answer, its puts blocking on a full queue | done: `live.rs` opens the session from the configuration it writes (`replay_config`), and its live leg's peer is a session of the same API whose subscriber is the witness | no |
+| tool-footprint-probe | `wz-footprint-probe`, the binary Layer F measures the facade's codec catalog on, onto the cooperative engine, Layer F's baseline read again in the same commit | the baseline's reading | no |
+| tool-e2e-binaries | `wz-e2e-harness` and the `wz-e2e-*` binaries Layer E2 runs, each an acceptor over the tokio session's doors, onto the cooperative engine | tool-footprint-probe | no |
+| facade-runtime-tokio | the facade's `runtime-tokio` and its forwards, once the demo and the tools above name none of them | every demo row, demo-router-modes among them, and the tool rows | yes |
 | multicast-tests | `wz-runtime-tokio-multicast-tests` | 3.8 row 25; T6's group rows | no |
 | crate-down-to-driver | `wz-runtime-tokio` deleted but the driver of 2.5 | T6's router half and T7, both on the router's swap; every row above | yes |
 
