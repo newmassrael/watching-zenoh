@@ -1481,6 +1481,15 @@ pub struct NodeAsk {
     /// Whether the router drops a Put it relays whose timestamp its clock refuses as too far ahead,
     /// rather than stamping it again (`timestamping/drop_future_timestamp`).
     pub drop_future_timestamp: bool,
+    /// How long the router waits for its gateway's end of an interest it sent on, its clients' and
+    /// the session's own, before it ends the interest itself (`routing/interests/timeout`);
+    /// `None` leaves the router's own bound, upstream's ten seconds.
+    pub interest_timeout: Option<core::time::Duration>,
+    /// The weight each link to another router carries in the graph of the routers, by the zid at
+    /// its far end (`routing/router/linkstate/transport_weights`); a link it names none for
+    /// weighs upstream's default. A node whose partition keeps no router's graph weighs nothing by
+    /// it.
+    pub link_weights: wz_routing_graph::LinkWeights,
 }
 
 /// What [`CoopConfig::node`] holds in a build without `router`: the session routes between none
