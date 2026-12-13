@@ -3230,18 +3230,24 @@ impl SendParts {
         parts
     }
 
+    /// Whether the options carried anything beside their levels: a moved attachment or encoding,
+    /// a timestamp or a source info.
+    fn carries(&self) -> bool {
+        self.attachment.is_some()
+            || self.encoding.is_some()
+            || self.timestamp.is_some()
+            || self.source_info.is_some()
+    }
+
     /// Lay what the options carried over `opts`, where it lies, and answer whether they carried
-    /// anything beside their levels: the moved attachment and encoding, sent from where they lie
-    /// for as long as these parts are, the stamps, and the levels where the row reads them. One
-    /// body for the four write doors, out of line so that no door holds a copy of the setters.
+    /// anything beside their levels (`Self::carries`): the moved attachment and encoding, sent from
+    /// where they lie for as long as these parts are, the stamps, and the levels where the row
+    /// reads them. One body for the four write doors, out of line so that no door holds a copy of
+    /// the setters.
     #[inline(never)]
     fn fold<'a>(&'a self, opts: &mut PublishOptions<'a>) -> bool {
         let attachment = self.attachment.as_deref().map(ByteBuf::as_slice);
         let encoding = self.encoding.as_ref().map(OwnedEncoding::view);
-        let carried = attachment.is_some()
-            || encoding.is_some()
-            || self.timestamp.is_some()
-            || self.source_info.is_some();
         if let Some(attachment) = attachment {
             opts.set_attachment(attachment);
         }
@@ -3260,7 +3266,7 @@ impl SendParts {
         if let Some(levels) = self.levels {
             levels.apply(opts);
         }
-        carried
+        self.carries()
     }
 }
 
@@ -4950,9 +4956,6 @@ unsafe fn write_family(
 ) -> ZResult {
     guarded(|| {
         let parts = SendParts::of(write.options, write.facts);
-        let mut opts = put_options();
-        opts.kind = write.kind;
-        let carried = parts.fold(&mut opts);
         let buf = if write.kind == SampleKind::Put {
             let Some(buf) = read_moved_bytes(payload) else {
                 return Z_ERR_NULL;
@@ -4970,27 +4973,48 @@ unsafe fn write_family(
             Ok(links) => links,
             Err(code) => return code,
         };
-        #[cfg(feature = "switch-doors")]
-        {
-            opts.links = links;
-        }
         #[cfg(not(feature = "switch-doors"))]
         let _ = links;
         let retry = match retry.admitted() {
             Ok(retry) => retry,
             Err(code) => return code,
         };
-        match source {
-            WriteSource::Session { zs, keyexpr, .. } => {
-                send_on_session(zs, keyexpr, write.kind, payload, &mut opts, retry, stated)
+        let options = || {
+            let mut opts = put_options();
+            opts.kind = write.kind;
+            parts.fold(&mut opts);
+            #[cfg(feature = "switch-doors")]
+            {
+                opts.links = links;
             }
+            opts
+        };
+        match source {
+            WriteSource::Session { zs, keyexpr, .. } => send_on_session(
+                zs,
+                keyexpr,
+                write.kind,
+                payload,
+                &mut options(),
+                retry,
+                stated,
+            ),
             WriteSource::Publisher(publisher) => {
                 // A delete always sends its options, which name its kind; a put sends them when
-                // they carry something, or when the door states something beside them.
-                let carried = carried || write.kind == SampleKind::Del || stated.states_anything();
-                send_on_publisher(
-                    publisher, write.kind, payload, &mut opts, carried, retry, stated,
-                )
+                // they carry something, when the door states something beside them, or when they
+                // carry its retry. A put that sends none makes none: it goes the plain way.
+                let sends = parts.carries()
+                    || write.kind == SampleKind::Del
+                    || stated.states_anything()
+                    || retry.is_some();
+                let mut made;
+                let opts = if sends {
+                    made = options();
+                    Some(&mut made)
+                } else {
+                    None
+                };
+                send_on_publisher(publisher, write.kind, payload, opts, retry, stated)
             }
         }
     })
@@ -5101,11 +5125,11 @@ unsafe fn send_on_session<'a>(
     publish_code(sent)
 }
 
-/// Send a write through a declared publisher, [`write_family`]'s for a publisher. Options that
-/// carry nothing (`carried` false) are not sent: the put goes the plain way the publisher's filter
-/// keeps ([`PlainPublisher::publish_stated`]). A retry the publisher's session does not let a
-/// publish state is `ZEXT_ERR_POLICY_OFF`; a retry admitted rides on the options, which a put
-/// then sends even where they carry nothing else.
+/// Send a write through a declared publisher, [`write_family`]'s for a publisher. A write with no
+/// options (`opts` none, a put whose options carry nothing) goes the plain way the publisher's
+/// filter keeps ([`PlainPublisher::publish_stated`]). A retry the publisher's session does not let
+/// a publish state is `ZEXT_ERR_POLICY_OFF`; a retry admitted rides on the options, which the
+/// caller makes for every write that states one.
 ///
 /// # Safety
 /// `publisher` must be null or a live loaned publisher.
@@ -5114,8 +5138,7 @@ unsafe fn send_on_publisher<'a>(
     publisher: *const z_loaned_publisher_t,
     kind: SampleKind,
     payload: &[u8],
-    opts: &mut PublishOptions<'a>,
-    carried: bool,
+    opts: Option<&mut PublishOptions<'a>>,
     retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
     stated: &'a WriteStatements,
 ) -> ZResult {
@@ -5123,13 +5146,18 @@ unsafe fn send_on_publisher<'a>(
         return Z_ERR_NULL;
     };
     #[cfg(feature = "publish-retry")]
+    let mut opts = opts;
+    #[cfg(feature = "publish-retry")]
     if let Some(retry) = retry {
         if !handle.publisher.admits_retry() {
             return crate::result::ZEXT_ERR_POLICY_OFF;
         }
-        opts.admission_retry = Some(retry);
+        if let Some(opts) = opts.as_deref_mut() {
+            opts.admission_retry = Some(retry);
+        }
     }
-    let opts = (carried || retry.is_some()).then_some(opts);
+    #[cfg(not(feature = "publish-retry"))]
+    let _ = retry;
     // A publisher's write is admitted by no session's policy (`crate::publication`).
     if let Err(code) = stated.admitted(opts.as_deref(), None) {
         return code;
