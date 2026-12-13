@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Write the session core's model from its manifest.
+'''
+changes = '''
+- build(features): Write the session core's model from its manifest.
+'''
+verification = '''
+- sce_feature_model wrote it
+'''
+carry = '''
+- none
+'''
