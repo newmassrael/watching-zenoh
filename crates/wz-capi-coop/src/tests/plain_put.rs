@@ -1074,14 +1074,16 @@ fn ways(engine: &IpEngine) -> usize {
     engine.takes.ways.load(Ordering::SeqCst)
 }
 
-/// A publisher's bare put is asked for as prepared before its way is read, in each form that
-/// sends a prepared put: the plan a take found standing says what its filter's word would, so a
-/// prepared put reads no word. CONTROL: the put that plans and the one that prepares read it
-/// once each, and every put reaches the router. Turned red by a form that reads a put's way
-/// before it asks for the prepared put (`Session::put_on_links`).
+/// A publisher's bare put is asked for as prepared before its way is read where each face's place
+/// is apart, and under the session's send lock where the build names `window-joins`: the plan a
+/// take found standing says what its filter's word would, so a prepared put reads no word. A
+/// send-lock build without the switch reads the word of every put and sends as many prepared.
+/// CONTROL: the put that plans and the one that prepares read it once each, and every put reaches
+/// the router. Turned red by a build that reads a put's way before it asks for the prepared put
+/// (`Session::put_on_links`), or that never asks for it (`Session::put_on_faces`).
 #[cfg(wz_prepared_puts)]
 #[test]
-fn a_prepared_put_reads_no_way_before_it_is_sent() {
+fn a_prepared_put_reads_no_way_where_it_is_asked_for_first() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
@@ -1099,9 +1101,10 @@ fn a_prepared_put_reads_no_way_before_it_is_sent() {
             3,
             "each put after the one that plans and the one that prepares"
         );
+        let first = cfg!(any(wz_face_places, wz_window_joins));
         assert_eq!(
             ways(&engine) - read,
-            2,
+            if first { 2 } else { 5 },
             "CONTROL: the two puts no plan prepared read the word, the prepared ones none"
         );
         sim.reads_until(&engine, "the router to receive every put", || {

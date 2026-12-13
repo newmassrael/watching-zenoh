@@ -886,6 +886,8 @@ push-runs = []
 # serialization of a message. On in this crate's own build and named by the pico ABI's capability
 # of the same name, which the zenoh-pico preset leaves off: without it each put of the window is
 # sent as any send is, the link asked for its room, and the library links none of the join's bodies.
+# Under the send lock it also asks for a put its plan prepared before the put's way is read, as the
+# form of each face's own place always does (`Session::put_on_links`).
 window-joins = []
 # A transport the program supplies: the session shell's links over the program's own network
 # stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them,
