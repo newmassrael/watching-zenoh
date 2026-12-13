@@ -49,6 +49,13 @@ text says `ignore` "drops the message before anything is taken from it"
 (`deploy/wz-config.toml`, `handshake-stray-message`). The record belongs to the step that takes
 the message, not to its receipt.
 
+**F4 — which message is awaited, kept a third time.** The actions held a flag
+(`awaiting_open_ack`) set by the OpenSyn's send and cleared by the OpenAck's admission, which is the
+machine's `GotInitAck` said again: that state's entry sends the OpenSyn and its one exit on a
+message is the OpenAck. And past the judge, each check of `decide_admitted` still compared the
+message with the awaited one, which the judge had already settled for every message but one no step
+awaits.
+
 No other fact of the establishment has two owners: the effects are the actions' alone, and
 `enter_established`'s other callers are test doors of the hosts.
 
@@ -76,6 +83,9 @@ so no SCE claim is needed for these steps.
   replaced by it. Behaviour-equal; kept only if the library's text does not grow.
 - **S2** (drive and actions): the receipt record after the step judge, in both reads; a test that
   a repeated InitAck under `ignore` leaves the peer's zid and caps as the step recorded them.
+- **S4** (drive and actions): the judge takes every handshake message no step awaits (one that
+  reaches an established session) and lets on only the one its step awaits, so no check after it
+  names a step, and the actions' flag is gone (F4).
 - **S3**: F2 stays documented, not changed, until a reader of the stamp is found to mean the state.
 
 The sizes named for this item (`init_core` 717 B, `record_established_at` 557 B,

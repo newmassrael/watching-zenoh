@@ -250,6 +250,10 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.event(event);
     }
 
+    fn hold(&mut self) {
+        self.0.hold();
+    }
+
     #[cfg(feature = "alloc")]
     fn judges(&self) -> bool {
         self.0.judges()
@@ -1204,6 +1208,25 @@ mod tests {
             "CONTROL: no walk run, none walked"
         );
         assert_eq!((read.taken(), read.rx().held), (1, 2));
+    }
+
+    /// The hand a wrapping read passes on takes the session's lock where the walk asks for it.
+    /// Turned red by an `Around` that does not pass the asking on.
+    #[test]
+    fn a_walk_through_another_hand_asks_that_hand_to_hold_its_lock() {
+        struct Asked(usize);
+
+        impl EventSink for Asked {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn hold(&mut self) {
+                self.0 += 1;
+            }
+        }
+
+        let mut asked = Asked(0);
+        Around(&mut asked).hold();
+        assert_eq!(asked.0, 1);
     }
 
     /// A receive whose every datagram is one record lent, a declaration, handed through the walk's

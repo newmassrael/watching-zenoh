@@ -854,27 +854,25 @@ impl CoopSession {
             if let Some(handle) =
                 port_glue::put_buffer(publication, || SessionApi::has_shm_peer(engine))
             {
-                return SessionApi::publish_shm_on_wire_all(
+                let answer = SessionApi::publish_shm_on_wire_all(
                     engine,
                     publication.key,
                     &wire,
                     handle,
                     &options,
-                )
-                .map(|_delivered| ())
-                .map_err(|refusal| port_glue::publish_error(refusal, publication));
+                );
+                return port_glue::publish_answer(answer, publication);
             }
         }
         let payload = publication.payload.to_bytes();
-        SessionApi::publish_on_wire_all(
+        let answer = SessionApi::publish_on_wire_all(
             self.drive.engine_ref(),
             publication.key,
             &wire,
             &payload,
             &options,
-        )
-        .map(|_delivered| ())
-        .map_err(|refusal| port_glue::publish_error(refusal, publication))
+        );
+        port_glue::publish_answer(answer, publication)
     }
 
     /// Take samples for what `subscription` says, through the port's one entry for an entity,

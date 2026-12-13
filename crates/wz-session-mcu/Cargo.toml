@@ -361,3 +361,9 @@ workspace = true
 [[package.metadata.wz.each-feature.needs]]
 one-of = ["session-slot", "alloc"]
 says = "needs a form of the task pool"
+
+# Named after the crate: another package of the workspace has a test target of the file's name, and a
+# run of several packages prints a test by its executable's name alone (`scripts/lib/test_sets.py`).
+[[test]]
+name = "wz_session_mcu_admin_reply_fits"
+path = "tests/admin_reply_fits.rs"

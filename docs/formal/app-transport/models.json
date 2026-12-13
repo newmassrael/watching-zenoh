@@ -9,7 +9,7 @@
     },
     {
       "module": "AppTransport",
-      "decision": "the table of a program transport's links, crates/wz-session-core/src/app_link_table.rs, as fixed 2026-12-01, with listeners and accepted links (2026-12-02)",
+      "decision": "the table of a program transport's links, crates/wz-session-core/src/app_link_table.rs, as fixed 2026-12-01, with listeners and accepted links (2026-12-02), and an end that keeps whether its link came up (2026-12-12)",
       "parts": {
         "SeeWritables": "TRUE",
         "ResumeAtOffset": "TRUE",
@@ -37,22 +37,22 @@
         {
           "config": "AppTransport.cfg",
           "expect": "holds",
-          "states": 256833
+          "states": 257129
         },
         {
           "config": "AppTransport_datagram.cfg",
           "expect": "holds",
-          "states": 245217
+          "states": 245513
         },
         {
           "config": "AppTransport_live.cfg",
           "expect": "holds",
-          "states": 30241
+          "states": 30463
         },
         {
           "config": "AppTransport_two_links.cfg",
           "expect": "holds",
-          "states": 667097
+          "states": 796593
         },
         {
           "config": "AppTransport_two_links_live.cfg",
@@ -82,7 +82,7 @@
         {
           "config": "AppTransport_coop_live.cfg",
           "expect": "holds",
-          "states": 17209
+          "states": 17653
         },
         {
           "config": "AppTransport_live_without_fairness.cfg",
@@ -222,6 +222,14 @@
           "against": "WritableOverWrap in place of Writable: the counter of writables wraps one past its modulus",
           "promise": "kept",
           "why": "the promise reads no counter of writables (the mapping names writableSince and blockedAns): TLC finds Refines held with the mutant in, 39,633 distinct states"
+        },
+        {
+          "config": "AppTransport_mutant_end_forgets_up.cfg",
+          "expect": "violates",
+          "property": "OpenAnswerKept",
+          "against": "ProgramClosedForgetsUp in place of ProgramClosed: an end that forgets whether the link came up, a link up that the program says is gone answering its open refused",
+          "promise": "kept",
+          "why": "the promise names no answer to an open: the mapping reads an ended link the same whether it came up first (StOf), so the table refines it with the mutant in"
         },
         {
           "config": "AppTransport_without_one_call_per_link_mutant_close_kept_due.cfg",

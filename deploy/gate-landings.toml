@@ -8,6 +8,7 @@
 
 "api_trace_check.py" = "4980"
 "bash-floor.sh" = "4988"
+"build_tools.py" = "5672"
 "capi_c_engine_symbol_gate.py" = "4975"
 "capi_headers.py" = "5043"
 "capi_manual.py" = "4979"
@@ -42,6 +43,7 @@
 "no_panic_gate.py" = "5006"
 "out_source_hash_gate.py" = "5038"
 "package_row_text.py" = "5555"
+"pe_facts.py" = "5641"
 "perf_landings.py" = "5338"
 "pico_upstream_windows_run.py" = "5612"
 "pico_windows_fuzz.py" = "5323"

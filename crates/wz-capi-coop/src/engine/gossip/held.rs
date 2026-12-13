@@ -15,7 +15,7 @@ use wz_router_core::gossip::rows::{
     owed_span_bytes, FaceSlotOf, HeldGossipStore, NodeSlot, NodeSlotOf, OwedRecords,
 };
 #[cfg(not(wz_on_use))]
-use wz_session_core::bounded::TableLender;
+use wz_session_core::bounded::Placer;
 
 use super::*;
 use crate::arena::GossipRowCounts;
@@ -48,10 +48,10 @@ pub(crate) struct GossipRows {
 }
 
 impl GossipRows {
-    /// The rows `counts` counts, lent by `lend` in the order the plan laid them out
+    /// The rows `counts` counts, placed by `lend` as the plan laid them out
     /// (`ArenaPlan::lay_out`).
     #[cfg(not(wz_on_use))]
-    pub(crate) fn lent(lend: &mut TableLender<'_>, counts: GossipRowCounts) -> Self {
+    pub(crate) fn lent(lend: &mut Placer<'_>, counts: GossipRowCounts) -> Self {
         Self {
             nodes: lend.table(counts.nodes),
             faces: lend.table(counts.faces),

@@ -360,6 +360,14 @@ pub type LinkCount = LinkCells;
 /// batches of each priority's queue and the pool of receive buffers the session's config states.
 #[cfg(wz_link_pipeline)]
 pub type LinkCount = wz_runtime_coop::link_cells::Piped<LinkCells>;
+/// Whether a link the engine's open makes may be refused for want of memory
+/// (`LinkOpenError::NoMemory`): where a link's cell or buffers may be taken of the heap
+/// (`CountKind::MEMORY_REFUSES`), or a group's own receive buffer or a serial line's home is. A
+/// build whose links stand in the tables its open lent alone meets no such refusal, so what answers
+/// one is no part of it.
+pub const LINK_MEMORY_REFUSES: bool =
+    <LinkCount as wz_runtime_coop::link_cells::CountKind>::MEMORY_REFUSES
+        || cfg!(any(feature = "group", feature = "serial-host"));
 #[cfg(feature = "group-host")]
 pub mod host_group;
 #[cfg(feature = "serial-host")]

@@ -24,7 +24,7 @@
 //! answer, or a debug build's check that the key arena is touched under its session's lock.
 //!
 //! ```text
-//! cargo test -p wz-capi-pico --features object-pool --test it \
+//! cargo test -p wz-capi-pico --features object-pool --test wz_capi_pico_it \
 //!     files::coop_threads_share_a_session::
 //! ```
 #![cfg(feature = "link-tcp")]
