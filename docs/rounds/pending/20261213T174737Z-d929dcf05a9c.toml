@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read a lane's cargo call from the workspace cargo itself would find.
+'''
+changes = '''
+- fix(lanes): Read a cargo call in crates/ as the root workspace's.
+'''
+verification = '''
+- lane_digest selftest 516; wz-plan two named tests over six places; clippy; static gates
+'''
+carry = '''
+- the whole lane_digest --check is read beside this landing
+'''
