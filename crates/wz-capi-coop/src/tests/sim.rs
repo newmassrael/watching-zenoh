@@ -3496,13 +3496,13 @@ impl Sim {
     /// From now on a datagram end has no room to send to `peer`, as a host's link whose transmit
     /// slots are all taken: a wait for its room spends its whole bound of the clock and finds none.
     /// What the peer sends is still carried.
-    #[cfg(feature = "queryable")]
+    #[cfg(wz_owes_answers)]
     pub(super) fn withhold_datagram_room(&self, peer: SocketAddr) {
         self.net.state().withheld_datagrams.insert(peer);
     }
 
     /// Give back the room [`Self::withhold_datagram_room`] withheld.
-    #[cfg(feature = "queryable")]
+    #[cfg(wz_owes_answers)]
     pub(super) fn give_datagram_room(&self, peer: SocketAddr) {
         self.net.state().withheld_datagrams.remove(&peer);
     }
@@ -3511,7 +3511,7 @@ impl Sim {
     /// no other datagram waiting, before the datagram is lent: what another thread does between a
     /// read's questions and the record it was waiting for, the one interleaving a second thread
     /// would reach only by its schedule. Only in a form whose reads hold no lock of the session's.
-    #[cfg(all(feature = "queryable", not(wz_one_lock)))]
+    #[cfg(all(wz_owes_answers, not(wz_one_lock)))]
     pub(super) fn beside_the_last_receive(&self, beside: impl FnOnce() + 'static) {
         WORLD.with(|world| *world.beside_receive.borrow_mut() = Some(Box::new(beside)));
     }

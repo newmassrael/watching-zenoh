@@ -12014,7 +12014,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether a face's read stopped for room, as its read last told it
     /// (`Session::reads_stop_for_room`): what a test waits for before it sends what is to stay in
     /// the stream.
-    #[cfg(all(test, feature = "std", feature = "queryable"))]
+    #[cfg(all(test, feature = "std", wz_owes_answers))]
     pub(crate) fn reads_stopped_for_room(&self) -> bool {
         let stopped = |face: &DirectFace<L, C, Abi>| face.site.facts().read().reads_stopped;
         #[cfg(any(feature = "listen", feature = "group"))]

@@ -15,10 +15,12 @@ use wz_capi_port::{QueryRow, QueryableSink, SessionApi, SessionDrive, WireKey};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_sink::{QueryRef, ReplyError};
-#[cfg(feature = "queryable")]
+#[cfg(wz_owes_answers)]
 use wz_session_core::reply_stage::ReplyParts;
 
-use super::entity_tables::{lowered, open_under};
+#[cfg(wz_owes_answers)]
+use super::entity_tables::lowered;
+use super::entity_tables::open_under;
 use super::sim::{each_seed, SetClock, Sim, SimEngine, STAND_IN_AT};
 use super::{config_zid, CatchAll, Command, ROUTER_ZID};
 use crate::{CloseUnsettled, CoopConfig, CoopLinks, EngineHold, Session};
@@ -996,7 +998,7 @@ fn queries_read_with_no_room_are_left_in_their_datagrams_and_answered_in_order()
 /// and the record. The query is left in its datagram, none handed and none refused, until the link
 /// has room; then the kept query's Final leaves and the query is answered. `datagrams` is the
 /// least the query takes, the CONTROL of one that crosses in fragments.
-#[cfg(not(wz_one_lock))]
+#[cfg(all(wz_owes_answers, not(wz_one_lock)))]
 fn left_while_the_link_owes(seed: u64, datagrams: usize, asks: Command) {
     let sim = Sim::new(seed);
     let router = sim.stand_in(CatchAll::None);
