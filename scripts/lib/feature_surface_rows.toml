@@ -190,6 +190,9 @@
 # and `key-wire-forms` join as `group`'s methods do: every site is a method of
 # `TransportState` or `LinkSupervisor`, some behind an `any(..)`, which the second clause reads.
 "axis_reachable wz-runtime-coop listen" = ""
+
+# `listen-host-names` joins with its OFF_AXIS row: its site is inside a `pub mod`, nested.
+"axis_reachable wz-runtime-coop listen-host-names" = ""
 "axis_reachable wz-runtime-coop query" = ""
 "axis_reachable wz-runtime-coop queryable" = ""
 "axis_reachable wz-runtime-coop quic" = ""
@@ -466,6 +469,7 @@
 "off_axis wz-capi-coop quic" = "`quic` gates `quic`, the host's `quic/` link (`quic_tls`, the TLS of the dial and the listener made from a config's material, and the re-exports of `wz-link-quic`'s host and connection and the runtime's `QuicLinks`), which the pico ABI's `transport-link-quic` builds the session's links from and the module's own `quic::tests` run over loopback sockets"
 "off_axis wz-capi-coop raweth" = "`raweth` gates the `raweth_group` re-export of the runtime's joiner of `reth/` groups, which the pico ABI's `raweth-transport` wraps the host's groups in and the runtime's own `raweth_group` unit tests run"
 "off_axis wz-capi-coop read-team" = "`read-team` gates `name_read_team`, the width a program names for the process's pool of owners of faces, which a build whose stack makes no readiness set takes and names nothing with, and which the crate's own `engine::owners` tests run through the pool's naming (`OwnerPool::name`) and the zenoh-c ABI's `parallel_faces_roundtrip` reads back through `read_team_width`"
+"off_axis wz-capi-coop region-name" = "`region-name` gates `SessionRegion`, the region the session names itself by (`CoopConfig::region`, an empty enum of the same name without it), which the zenoh crate's engine and the C ABI crate's `os-host` turn on and the crate's own `open_plan::tests::the_documents_region_is_the_sessions` runs"
 "off_axis wz-capi-coop resource-snapshot" = "`resource-snapshot` gates `Session::message_reading`, what the receive paths of the session's links and groups counted, which `tests::congestion` and `tests::group` read"
 "off_axis wz-capi-coop router" = "`router` gates `NodeAsk`, what the session's router is made of beside its own role (`gateway/south`, `timestamping/enabled` and the runtime limits), which `open_plan` builds from a document whose role routes and `CoopConfig::node` holds (an empty enum of the same name without it, so the config names the field in either build), which the C ABI crate's `router-node` turns on and the crate's own `tests::router_role` runs between routing sessions of the simulated world"
 "off_axis wz-capi-coop routing-namespace" = "`routing-namespace` gates `SessionNamespace`, the routing namespace `CoopConfig::namespace` opens a session under (an empty enum of the same name without it, so the config names the field in either build), which the crate's own `tests::namespace` runs over the simulated world"
@@ -1111,6 +1115,11 @@
 "off_axis wz-runtime-coop link-pipeline" = ""
 "off_axis wz-runtime-coop link-settings" = ""
 "off_axis wz-runtime-coop listen" = ""
+
+# `listen-host-names` joins: the reader of a named host in a text to listen on
+# (`locator_text::read_listen_host`, inside a `pub mod`), selected by `wz-capi-coop`'s
+# feature of the same name, which the zenoh crate's engine turns on.
+"off_axis wz-runtime-coop listen-host-names" = ""
 "off_axis wz-runtime-coop query" = ""
 "off_axis wz-runtime-coop queryable" = ""
 
