@@ -35,6 +35,7 @@
 "leg_filter_gate.py" = "5143"
 "leg_output.py" = "5219"
 "lock-offline-grade.sh" = "5491"
+"merge_drivers.py" = "5569"
 "night_dispatch.py" = "4982"
 "no_panic_gate.py" = "5006"
 "out_source_hash_gate.py" = "5038"

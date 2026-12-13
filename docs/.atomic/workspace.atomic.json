@@ -5847,6 +5847,22 @@
       "carry_forward_bullets": [
         "host pipe listener reserves 594 MB of arena (owned by the RAM lane)"
       ]
+    },
+    "Round 5569": {
+      "decision_summary": "Hold every clone to the merge drivers bx.toml declares, with one installer and a push gate that names a driver missing or stale, and count the hook region's checks.",
+      "changes_bullets": [
+        "test(verify): Count every check the push hook's region holds.",
+        "feat(merge): Hold every clone to the merge drivers bx.toml declares."
+      ],
+      "verification_bullets": [
+        "merge_drivers selftest 26 cases with six mutations red; the changed modules selftests; wz-verify hook_ 32 passed; static gates 16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "other session clones run --install once"
+      ]
     }
   },
   "inventory_entries": {
