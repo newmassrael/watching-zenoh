@@ -11491,7 +11491,7 @@ def cmd_selftest() -> int:
         return set(features_for(decl, abi, on))
 
     def graded_features(case_id: str) -> set[str]:
-        return {f for f in graded[case_id].features.split(",") if f}
+        return {f for f in (cost.feature_list(graded[case_id]) or "").split(",") if f}
 
     expect("the tcp/ link alone is the graded pico-client",
            derived("pico", {"link-tcp"}) == graded_features("pico-client"))
