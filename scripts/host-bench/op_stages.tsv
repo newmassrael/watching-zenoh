@@ -263,7 +263,7 @@ get	W	read	*UdpDriver*
 get	W	read	*LinkSession*>::take_input*
 get	W	read	*UnicastRx*
 get	W	read	wz_session_core::drive::*
-get	W	read	wz_session_core::network_message::walk_records
+get	W	read	wz_session_core::network_message::walk_each_record*
 get	W	read	<wz_session_core::drive::*
 get	W	read	*driver_loop::walk_lent_payload*
 get	W	read	*DirectSink<*> as wz_session_core::driver_loop::EventSink>::walk_lent
