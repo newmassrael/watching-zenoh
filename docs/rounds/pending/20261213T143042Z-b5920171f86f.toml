@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Commit the rows a session does not guarantee only when they are used, in the host-peer-all profiles, and report committed bytes apart from reserved.
+'''
+changes = '''
+- docs(capi-core): Name the guaranteed pool slots as the headers do.
+- feat(capi-pico): Commit the process pools' slots as they are taken.
+- feat(capi-coop): Commit a session's rows as they are first used.
+- feat(config): Declare commit-rows and the counts it guarantees.
+- feat(host-sync): Reserve a block's addresses and commit its pages.
+- feat(session-core): Commit a pool's chunks as they are taken.
+- feat(session-core): Commit a table's rows past a count on use.
+'''
+verification = '''
+- named tests 41, 8, 4, 3, 14 and 7; clippy in 11 forms; off builds 0/0/0 in flash and RAM; 16 static gates
+'''
+carry = '''
+- the Windows door is not compiled by the author; the gain of the switched-on build is not measured
+'''

@@ -1570,6 +1570,13 @@ tables-on-use = []
 # was laid out by, or the counts its tables take their rows under where they take them on use. Read
 # by a C ABI's report alone (`wz-capi-pico/session-memory`), so a build without one keeps neither.
 memory-rows = []
+# A session whose tables are placed at its open commits its block in two steps (`build.rs`,
+# `wz_rows_late`): the state, the arena and the rows of each of the application's tables the open's
+# limits guarantee (`OPEN_COMMITTED_ROWS`) at the open, the rest of each table a chunk at a time where
+# it adds a row (`wz_session_core::late_commit`). It needs a memory that reserves addresses apart from
+# pages (`ArenaMemory::reserve_late`, `HostPages`); every other memory's block is committed whole as
+# it is given, and a session whose tables take their memory on use reserves none of them.
+commit-rows = ["wz-session-core/commit-rows", "wz-host-sync/commit-rows"]
 # A session's links take their buffers of the heap as zenoh's pipeline shapes a link's, whatever the
 # tables' policy (`build.rs`, `LinkSupply`; docs/design/link-buffer-supply.md): the batches of
 # each priority's queue, made at the open or on traffic as `transport/link/tx/queue/allocation/mode`

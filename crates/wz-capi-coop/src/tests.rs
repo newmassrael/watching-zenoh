@@ -7270,6 +7270,10 @@ mod redial_wait;
 // and one whose tables take their memory on use holds a state of its own instead (`on_use`).
 #[cfg(not(wz_on_use))]
 mod region;
+// The rows of a session's tables committed as they are first used, over a memory that faults where
+// they were not.
+#[cfg(all(wz_rows_late, feature = "memory-rows", unix))]
+mod late_rows;
 mod replay;
 #[cfg(all(
     feature = "shared-key-ids",
