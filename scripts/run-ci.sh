@@ -14523,7 +14523,7 @@ _c1cn_stand_in_build() {
     fi
     [[ -z "$resolved" ]] || mapfile -t env_lines <<<"$resolved"
     (cd crates && env "${env_lines[@]}" cargo check -p zenoh --no-default-features --features "$feats" \
-        --target-dir "$WZ_ARTIFACTS/crates/target/stand-in" --quiet) || {
+        --target-dir "$WZ_ARTIFACTS/target/stand-in" --quiet) || {
         echo "  C1cn FAIL: zenoh with $feats does not compile under the environment it is given" >&2
         return 1
     }
