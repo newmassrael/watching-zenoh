@@ -4,14 +4,19 @@
 #
 # Install one Rust release, as rustup's minimal profile lays it out, into a directory of its own.
 #
-#   RUSTUP_HOME=<dir> CARGO_HOME=<dir> bash scripts/install-rust-toolchain.sh <release> <prefix>
+#   RUSTUP_HOME=<dir> CARGO_HOME=<dir> bash scripts/install-rust-toolchain.sh <release> <prefix> [<toolchain file>]
 #
-# This is the install of `[tools.rust-upstream-zenoh]` in bx.toml: `bx-provision <alias> --apply`
-# copies this script to the machine (`install_inputs`), sets the two homes to directories under
-# the install's scratch and hands it the tool-store entry as <prefix>. bx links that entry at
+# <toolchain file> is a rust-toolchain.toml that names <release>: the components and targets it lists
+# are installed too. rustup reads the file itself, as it does where cargo starts, so the list is
+# written in that file and nowhere else.
+#
+# This is the install of two tools of bx.toml, `rust-upstream-zenoh` (the bare release) and
+# `rust-pinned` (this tree's own, with its toolchain file): bx copies this script to the machine
+# (`install_inputs`), sets the two homes to directories under the install's scratch and hands it the
+# tool-store entry as <prefix>. bx links that entry at
 # ~/.rustup/toolchains/<release>-x86_64-unknown-linux-gnu, where the account's rustup proxy finds
 # the release installed: `cargo +<release>` (scripts/build-zenohd.sh) and a cargo started in a
-# checkout whose rust-toolchain.toml names the release (zenoh-c's CMake build,
+# checkout whose rust-toolchain.toml names the release (this tree, and zenoh-c's CMake build,
 # scripts/install-zenoh-c-arm.sh) both run it and install nothing.
 #
 # WHY A RUSTUP OF ITS OWN. The account's rustup home is shared by every run of the machine and
@@ -38,13 +43,20 @@ refuse() {
     exit 2
 }
 
-[[ $# -eq 2 ]] || refuse "usage: $0 <release> <prefix>"
+[[ $# -eq 2 || $# -eq 3 ]] || refuse "usage: $0 <release> <prefix> [<toolchain file>]"
 release="$1"
 prefix="$2"
+toolchain_file="${3:-}"
 
 [[ "$release" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
     || refuse "the release is MAJOR.MINOR.PATCH (1.97.1), never a channel that moves: got '$release'"
 [[ -d "$prefix" ]] || refuse "the prefix $prefix is not a directory"
+if [[ $# -eq 3 ]]; then
+    # The name rustup looks for: under any other it would read nothing, or a file of a directory above.
+    [[ "${toolchain_file##*/}" == "rust-toolchain.toml" && -f "$toolchain_file" ]] \
+        || refuse "the toolchain file is a rust-toolchain.toml that is there: got '$toolchain_file'"
+    toolchain_dir="$(cd "$(dirname "$toolchain_file")" && pwd)"
+fi
 [[ -n "${RUSTUP_HOME:-}" && -n "${CARGO_HOME:-}" ]] \
     || refuse "RUSTUP_HOME and CARGO_HOME must name the install's own directories, never the account's"
 [[ "$(uname -s) $(uname -m)" == "Linux x86_64" ]] \
@@ -69,10 +81,19 @@ chmod +x "$init"
 # installed.
 RUSTUP_INIT_SKIP_PATH_CHECK=yes "$init" -y --no-modify-path --profile minimal \
     --default-toolchain none --default-host "$HOST"
-"$CARGO_HOME/bin/rustup" toolchain install "$release-$HOST" --profile minimal --no-self-update
+rustup="$(cd "$CARGO_HOME" && pwd)/bin/rustup"
+if [[ -n "$toolchain_file" ]]; then
+    # With no toolchain named, rustup installs the one the directory's file names, whole. A caller's
+    # RUSTUP_TOOLCHAIN would be taken before the file.
+    RUSTUP_HOME="$(cd "$RUSTUP_HOME" && pwd)"
+    export RUSTUP_HOME
+    (cd "$toolchain_dir" && env -u RUSTUP_TOOLCHAIN "$rustup" toolchain install --no-self-update)
+else
+    "$rustup" toolchain install "$release-$HOST" --profile minimal --no-self-update
+fi
 
 installed="$RUSTUP_HOME/toolchains/$release-$HOST"
 [[ -x "$installed/bin/rustc" && -x "$installed/bin/cargo" ]] \
-    || refuse "rustup installed no rustc and cargo under $installed"
+    || refuse "rustup installed no rustc and cargo under $installed${toolchain_file:+; $toolchain_file names another release}"
 cp -a "$installed/." "$prefix/"
 "$prefix/bin/rustc" --version

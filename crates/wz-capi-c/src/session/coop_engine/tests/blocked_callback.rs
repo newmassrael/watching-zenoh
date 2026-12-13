@@ -20,6 +20,11 @@
 //! it blocked, and each dialer first lists the listener, so a pass cannot be a callback that never
 //! blocked or a dialer that never held the link.
 //!
+//! A dialer that keeps its link is evidence only where the same dialer would have lost it: a
+//! dialer that is not told its lease ran out, or is told past the block, keeps the link to a
+//! silent listener too, and the judged run passes having judged nothing. So the judged run reads
+//! the control's count first (`dialers_lost_to_silence`) and fails with it.
+//!
 //! The going of the link is told, not looked for: a dialer whose lease of the listener ran out
 //! dials it again at once, and the listener takes the new link while its callbacks block, on the
 //! thread of its read that serves its ports and owns no face (`wz-capi-coop`'s
@@ -40,7 +45,7 @@
 
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
@@ -199,10 +204,13 @@ fn subscribe_blocking(
 }
 
 /// The dialer: a client of `endpoint` that publishes on [`KEY`] every 200 ms until `stop`, once
-/// it lists the listener (`ready`), and writes when a face of its session first goes (`ended`).
+/// it lists the listener (`ready`) and every other dialer does (`begin`), and writes when a face of
+/// its session first goes (`ended`). A dialer that published sooner would block the thread of the
+/// listener's read that another dialer's handshake waits for.
 fn dialer(
     endpoint: String,
     ready: Arc<AtomicBool>,
+    begin: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     ended: Arc<Mutex<Option<Instant>>>,
 ) {
@@ -238,6 +246,9 @@ fn dialer(
             panic!("the dialer's faces are watched");
         };
         ready.store(true, Ordering::SeqCst);
+        while !begin.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let mut view: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
         while !stop.load(Ordering::SeqCst) {
@@ -286,15 +297,21 @@ fn run(lease: Option<LeaseBesideRead>) -> Run {
     let mut listening = listener(&endpoint, lease);
     leave_the_dialers_an_owner();
     let mut subscriber = subscribe_blocking(&listening, blocked);
+    let begin = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
     let dialers: Vec<_> = (0..READERS)
         .map(|_| {
             let ready = Arc::new(AtomicBool::new(false));
             let ended = Arc::new(Mutex::new(None));
             let thread = {
-                let (endpoint, ready, stop, ended) =
-                    (endpoint.clone(), ready.clone(), stop.clone(), ended.clone());
-                std::thread::spawn(move || dialer(endpoint, ready, stop, ended))
+                let (endpoint, ready, begin, stop, ended) = (
+                    endpoint.clone(),
+                    ready.clone(),
+                    begin.clone(),
+                    stop.clone(),
+                    ended.clone(),
+                );
+                std::thread::spawn(move || dialer(endpoint, ready, begin, stop, ended))
             };
             (ready, ended, thread)
         })
@@ -305,6 +322,7 @@ fn run(lease: Option<LeaseBesideRead>) -> Run {
             .all(|(ready, _, _)| ready.load(Ordering::SeqCst))),
         "a dialer never held a link to the listener"
     );
+    begin.store(true, Ordering::SeqCst);
     assert!(
         within(Duration::from_secs(20), || blocked
             .entered
@@ -351,11 +369,35 @@ fn run(lease: Option<LeaseBesideRead>) -> Run {
     }
 }
 
+/// How many dialers lose their link to the same listener with its keep-alives left to its read,
+/// zenoh-pico's contract, while every thread that reads its faces is blocked: what a dialer of
+/// this harness does with a listener that fell silent. One run for both tests.
+fn dialers_lost_to_silence() -> usize {
+    static CONTROL: OnceLock<usize> = OnceLock::new();
+    *CONTROL.get_or_init(|| {
+        let run = run(None);
+        assert!(
+            run.blocked >= LEASE + Duration::from_secs(2),
+            "the callback blocked {:?}, too short for a lease to run out",
+            run.blocked
+        );
+        run.ended_while_blocked
+    })
+}
+
 /// zenoh-c's session: its keep-alives go beside its read, so every dialer keeps its link through
-/// callbacks that block every thread of the read past the lease. Turned red by a session whose keep-alives the read alone
-/// sends (`open_config` stating no `LeaseBesideRead`), or a lease turn that sends none.
+/// callbacks that block every thread of the read past the lease. CONTROL: the dialers lose their
+/// link to the same listener with its keep-alives left to its read. Turned red by a session whose
+/// keep-alives the read alone sends (`open_config` stating no `LeaseBesideRead`), a lease turn
+/// that sends none, or dialers that would keep their link to a silent listener as well.
 #[test]
 fn a_callback_that_blocks_past_the_lease_leaves_the_peers_hearing_the_session() {
+    assert_eq!(
+        dialers_lost_to_silence(),
+        READERS,
+        "CONTROL: a dialer kept its link to a listener that fell silent, so one kept to a \
+         listener that did not says nothing"
+    );
     let run = run(Some(LeaseBesideRead));
     assert!(
         run.blocked >= LEASE + Duration::from_secs(2),
@@ -370,18 +412,14 @@ fn a_callback_that_blocks_past_the_lease_leaves_the_peers_hearing_the_session() 
 
 /// The control: the same listener with its keep-alives left to its read, zenoh-pico's contract,
 /// falls silent while every thread that reads its faces is blocked and each dialer's lease of it
-/// runs out. Turned red by a harness whose blocks leave a thread that reads a face free, or whose
-/// dialer misses its link's going, either of which would make the test above prove nothing.
+/// runs out, which each dialer is told before the callbacks return. Turned red by a harness whose
+/// blocks leave a thread that reads a face free, or by a dialer whose session holds the going of a
+/// link its lease ended until the silent peer ends its stream (`SessionLinkActions::close_link`).
 #[test]
 fn a_callback_that_blocks_past_the_lease_silences_a_session_whose_read_keeps_it() {
-    let run = run(None);
-    assert!(
-        run.blocked >= LEASE + Duration::from_secs(2),
-        "the callback blocked {:?}, too short for a lease to run out",
-        run.blocked
-    );
     assert_eq!(
-        run.ended_while_blocked, READERS,
+        dialers_lost_to_silence(),
+        READERS,
         "a dialer kept its link to a listener whose read was blocked"
     );
 }

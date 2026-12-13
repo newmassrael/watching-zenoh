@@ -14,11 +14,12 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+#[cfg(any(feature = "push", wz_face_places))]
+use wz_capi_port::BatchStep;
 #[cfg(feature = "push")]
 use wz_capi_port::ReplyCallback;
 use wz_capi_port::{
-    BatchStep, FilterPlane, QueryRow, QueryableSink, SessionApi, SessionDrive, SubscriberSink,
-    WireKey,
+    FilterPlane, QueryRow, QueryableSink, SessionApi, SessionDrive, SubscriberSink, WireKey,
 };
 use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
 use wz_runtime_coop::ClockSource;
@@ -1746,7 +1747,7 @@ fn a_listeners_droppable_put_held_on_both_faces_is_told_and_heard_by_none() {
 }
 
 /// The puts at most a test of a wait on a face's room makes before one waits.
-#[cfg(all(feature = "std", wz_send_lock))]
+#[cfg(all(feature = "push", feature = "std", wz_send_lock))]
 const FILL_AT_MOST: usize = 8;
 
 /// What a droppable put of a listener with four clients came to, made inside the wait of a
@@ -1755,7 +1756,7 @@ const FILL_AT_MOST: usize = 8;
 /// times each client heard it. The listener is in the send-lock form (zenoh-pico's transmit lock
 /// for every face), where the faces the blocking put waits on are the faces a droppable put is
 /// dropped on (`BehindWaiters`) under the pico profile the tests' sessions open with.
-#[cfg(all(feature = "std", wz_send_lock))]
+#[cfg(all(feature = "push", feature = "std", wz_send_lock))]
 fn behind_a_wait_on(
     seed: u64,
     withheld: &[usize],
@@ -1767,6 +1768,9 @@ fn behind_a_wait_on(
         config.max_faces = 4;
         // Each message written as it is sent, so a link whose room is withheld owes its stream
         // and a blocking put waits on that stream's room; the session kept past an expiry.
+        // A lane holds one batch, as a link of the arena does whatever its queue says, so the
+        // fills find no room where a link has lanes of its own (`link-pipeline`) too.
+        config.tx_queue.sizes = [1; wz_session_core::qos::Priority::NUM];
         config.tx_queue.batching = false;
         config.tx_queue.no_progress_us = None;
         config.tx_queue.expiry_keeps_session = true;

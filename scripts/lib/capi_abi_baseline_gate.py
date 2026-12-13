@@ -27,6 +27,11 @@ reading of the text for one data model.
                          write R as the reason each baseline records for its change of revision
                          N: the landing's act for a correction of N's words (abi_register.py,
                          section Corrections); no compiler, and no fact of a baseline moves
+    --macros             hold the capability macros each arm's profile states to the baselines alone:
+                         no compiler, no header and no zenoh-pico checkout (section Declared changes)
+    --macros BASE..HEAD  what the commit HEAD brings of --macros' findings that the commit BASE has not,
+                         each read from the commit: what a submission and a landing are refused by
+                         (scripts/lib/land_preflight.py, gate 1j of .githooks/pre-push)
     --selftest           every class of change, and C++ linkage, on fixture headers
     --extract --population P --out M
                          write the ABI model of the population file P (any C library's headers,
@@ -104,6 +109,13 @@ arm and target at once and the records of one landing together:
     does not cover it, so a profile that turns a door on lands with the record that tells a
     reader so, and a filing never writes it into the revision of an unrelated record
     (unnamed_turn_ons). A macro no capability states is held by the kinds alone.
+Those macros are a function of the declaration and the profiles, so --macros reads them without the
+headers (stated_macros), in seconds and on any machine that holds the pinned Kconfig interpreter.
+The whole --check needs the pinned compiler and runs after a landing, and abi-file runs it only for
+a landing that holds a record, so a profile that turned a capability on with no record used to land
+and the next landing that held one was refused for it. --macros BASE..HEAD is asked of every item
+and of every landing: a macro HEAD's arms state otherwise than its baselines, that no pending record
+of HEAD declares and that BASE has not left so already, is refused.
 The default build of the pico C library, the one a build that names nothing makes, is a surface
 too: abi_stamp_gate.py pins its stamp (EXPECTED, the one list of what each family's default build
 states), and each baseline records the stamp pinned when it was written (its key `stamp`), so the
@@ -384,15 +396,10 @@ def arms() -> dict[str, dict]:
     import wz_config
 
     decl = wz_config.load_decl()
-    names = [("--preset", o) for o in pk.PRESETS]
-    for path in sorted(wz_config.PROFILES.glob("*.conf")):
-        base = wz_config.preset_header(path.read_text(encoding="utf-8")).get("base")
-        if wz_config.BASE_ABI.get(base) == "pico":
-            names.append(("--profile", path.stem))
     out = {}
-    for option, name in names:
+    for name, build in arm_builds(decl):
         try:
-            out[name] = arm_of(decl, pk.resolve_build(decl, option, name))
+            out[name] = arm_of(decl, build)
         except pk.Refusal as err:
             raise Refusal(f"arm {name} does not resolve: {err}") from err
     return out
@@ -407,6 +414,24 @@ def arm_of(decl: dict, build: dict) -> dict:
             "on": set(build["features"]) & set(decl["caps"])}
 
 
+def arm_builds(decl: dict) -> Iterator[tuple[str, dict]]:
+    """Each pico-ABI arm by its name, with the build the package script resolves it to: the presets
+    it ships and each registered profile of the pico ABI."""
+    import pico_windows_package as pk
+    import wz_config
+
+    names = [("--preset", o) for o in pk.PRESETS]
+    for path in sorted(wz_config.PROFILES.glob("*.conf")):
+        base = wz_config.preset_header(path.read_text(encoding="utf-8")).get("base")
+        if wz_config.BASE_ABI.get(base) == "pico":
+            names.append(("--profile", path.stem))
+    for option, name in names:
+        try:
+            yield name, pk.resolve_build(decl, option, name)
+        except pk.Refusal as err:
+            raise Refusal(f"arm {name} does not resolve: {err}") from err
+
+
 def platform_of(decl: dict, target: str) -> str:
     """The declared platform of 'target': the one whose triple is the target's, found by
     `wz_config.platform_of_triple`, as `pico_windows_package.package_header` finds the platform a
@@ -419,14 +444,14 @@ def platform_of(decl: dict, target: str) -> str:
         raise Refusal(f"target {target}: {err}") from err
 
 
-def held_on(on: set[str], target: str) -> tuple[bool | None, str]:
+def held_on(on: set[str], target: str, decl: dict | None = None) -> tuple[bool | None, str]:
     """Whether an arm with the capabilities 'on' is held on 'target': the platform the catalogue
     (deploy/wz-config.toml) declares for the target provides every facility the arm may ask for.
     None, with the reason, when the catalogue cannot say: such a pair is not judged, which is not
-    a pass."""
+    a pass. 'decl' is the declaration where the caller has read it."""
     import wz_config
 
-    decl = wz_config.load_decl()
+    decl = wz_config.load_decl() if decl is None else decl
     try:
         platform = platform_of(decl, target)
     except Refusal as err:
@@ -1708,6 +1733,23 @@ def declared() -> list[dict]:
         raise Refusal(f"a pending record does not read: {err}") from err
 
 
+def unnumbered(lines: list[str]) -> list[str]:
+    """'lines' of classify without the numbers a landing writes (NUMBER_LINE_RE)."""
+    return [line for line in lines if not NUMBER_LINE_RE.search(line)]
+
+
+def undeclared(added: list[str], broken: list[str], kinds: set[str]) -> list[str]:
+    """What of 'added' and 'broken' (unnumbered) needs a record of a change not among 'kinds'."""
+    found = []
+    if broken and "break" not in kinds:
+        found.append(f"{len(broken)} break(s) of a signature, a value or a layout, and no pending "
+                     f'record declares change = "break"; first: {broken[0]}')
+    if added and not kinds & {"addition", "break"}:
+        found.append(f"{len(added)} addition(s), and no pending record declares change = "
+                     f'"addition"; first: {added[0]}')
+    return found
+
+
 def kind_findings(adds: list[str], breaks: list[str], records: list[dict],
                   said: Statements | None = None) -> list[str]:
     """What keeps the change the headers show ('adds' and 'breaks', classify's lines over every arm
@@ -1721,15 +1763,8 @@ def kind_findings(adds: list[str], breaks: list[str], records: list[dict],
     def numbers(kind: str, key: str) -> bool:
         return any(record[key] for record in records if record["change"] == kind)
 
-    added = [line for line in adds if not NUMBER_LINE_RE.search(line)]
-    broken = [line for line in breaks if not NUMBER_LINE_RE.search(line)]
-    found = []
-    if broken and "break" not in kinds:
-        found.append(f"{len(broken)} break(s) of a signature, a value or a layout, and no pending "
-                     f'record declares change = "break"; first: {broken[0]}')
-    if added and not kinds & {"addition", "break"}:
-        found.append(f"{len(added)} addition(s), and no pending record declares change = "
-                     f'"addition"; first: {added[0]}')
+    added, broken = unnumbered(adds), unnumbered(breaks)
+    found = undeclared(added, broken, kinds)
     if "addition" in kinds and not added and not numbers("addition", "adds"):
         found.append(f'{named("addition")}: change = "addition", and the headers add no name and '
                      "the record numbers no capability: a change of what a door does is "
@@ -2233,6 +2268,189 @@ def cmd_check(against: str | None) -> int:
     print(f"capi_abi_baseline_gate: PASS ABI major {major} revision {rev}, "
           f"{len(expected)} baseline(s), {len(deferred)} deferred")
     return 0
+
+
+# ---------------------------------------------------------------------------------------------
+# The capability macros alone (section Declared changes, --macros)
+
+# The capability macros zenoh-pico's template defines with no value (its `#cmakedefine`): on, the header
+# defines the name and says nothing more, and off it does not define it. The selftest reads the template.
+VALUELESS_MACROS = frozenset({"Z_FEATURE_UNSTABLE_API"})
+# The fact of a macro defined with no value (spelled_facts).
+VALUELESS = "text "
+
+
+def stated_macros(decl: dict, features: Iterable[str], platform: str) -> dict[str, str | None]:
+    """Each capability macro the declaration answers, as the probe would read it from the header of the
+    build of 'features' on 'platform' (`wz_config.pico_config_header`), None where that header defines
+    none: read without zenoh-pico's template, whose checkout a clone that only lands has not. A switch
+    zenoh-pico alone answers is not among them."""
+    import wz_config
+
+    enabled = wz_config.enabled_features(
+        wz_config.manifest_features(wz_config.MANIFESTS["pico"]), list(features))
+    states = wz_config.pico_switch_values(decl, enabled, platform)
+    states.update(dict.fromkeys(wz_config.header_unstated_switches(decl), 0))
+    states.update({wz_config.wz_feature_macro(cid): int(cid in enabled)
+                   for cid in wz_config.wz_own_header_features(decl, platform)})
+    return {name: (VALUELESS if on else None) if name in VALUELESS_MACROS else f"= {on}"
+            for name, on in states.items()}
+
+
+def macro_changes(recorded: dict[str, str], stated: dict[str, str | None]) -> tuple[list[str], list[str]]:
+    """classify over the capability macros alone, from a baseline's macros to the ones an arm states.
+    A Z_FEATURE_* name of one side alone is left to the headers, but a valueless one, which is off by
+    not being there: the template decides which switches are there, and 'stated' names each the
+    declaration answers."""
+    def held(name: str) -> bool:
+        return (name.startswith(CAPABILITY_STATEMENTS[0]) or name in VALUELESS_MACROS
+                or name in recorded and name in stated)
+
+    return classify({"macros": {name: fact for name, fact in recorded.items() if held(name)}},
+                    {"macros": {name: fact for name, fact in stated.items() if fact is not None and held(name)}},
+                    set())
+
+
+# A line of --macros, after FAIL_PREFIX: the baseline, what changed, and the capabilities that state the
+# macro, which a record names.
+MACRO_LINE_RE = re.compile(r"(?P<file>\S+\.json): (?P<change>.*?)(?: \[(?P<by>[^\]]*)\])?")
+
+
+def macro_findings() -> list[str]:
+    """Each change of a capability macro an arm of this tree states otherwise than its baseline that no
+    pending record declares, one a baseline, over every arm and target with a baseline
+    (MACRO_LINE_RE)."""
+    import wz_config
+
+    decl = wz_config.load_decl()
+    said, records = statements(decl), declared()
+    kinds = {record["change"] for record in records}
+    out = []
+    for name, build in arm_builds(decl):
+        on = set(build["features"]) & set(decl["caps"])
+        for target in TARGETS:
+            path = baseline_path(name, target)
+            base = load(path)
+            if base is None:
+                if held_on(on, target, decl)[0] and not kinds & {"addition", "break"}:
+                    out.append(f"{path.name}: an arm with no baseline")
+                continue
+            adds, breaks = macro_changes(
+                base["macros"], stated_macros(decl, build["features"], platform_of(decl, target)))
+            for line in [*(a for a in adds if undeclared([a], [], kinds) or unnamed_turn_ons([a], records, said)),
+                         *(b for b in breaks if undeclared([], [b], kinds))]:
+                by = ", ".join(sorted(said.states.get(line.split()[1].rstrip(":"), ())))
+                out.append(f"{path.name}: {line}" + (f" [{by}]" if by else ""))
+    return out
+
+
+def macro_summary(lines: list[str]) -> list[str]:
+    """'lines' of --macros as a person reads them: one a change, with how many baselines record the
+    macro otherwise, the first of them and the capability whose record would declare it."""
+    groups: dict[tuple[str, str], list[str]] = {}
+    for line in lines:
+        found = MACRO_LINE_RE.fullmatch(line)
+        groups.setdefault((found["change"], found["by"] or "") if found else (line, ""), []).append(
+            found["file"] if found else "")
+    return [change if not files[0] else
+            f"{change} in {len(files)} baseline(s), the first {files[0]}"
+            + (f": the capability {' or '.join(by.split(', '))}" if by else "") + ", which no pending record declares"
+            for (change, by), files in groups.items()]
+
+
+FAIL_PREFIX = "capi_abi_baseline_gate: FAIL "
+
+
+def cmd_macros() -> int:
+    no_arms = interpreter()
+    if no_arms:
+        print(f"capi_abi_baseline_gate: the capability macros were not judged: {no_arms}")
+        return 2
+    findings = macro_findings()
+    for line in findings:
+        print(f"{FAIL_PREFIX}{line}")
+    if findings:
+        return 1
+    print("capi_abi_baseline_gate: PASS the capability macros every arm states are its baselines' or a "
+          "pending record's")
+    return 0
+
+
+# What decides a capability macro's value or which record declares it: an item that moves none of it
+# brings no finding.
+MACRO_READS = ("configs", ":(glob)deploy/Kconfig*", "deploy/wz-config.toml",
+               "deploy/ship_capabilities.toml", "crates/wz-capi-pico/Cargo.toml", "docs/abi",
+               "scripts/lib/wz_config.py", "scripts/lib/pico_windows_package.py")
+# The files of a commit --macros runs on: those the resolution of a profile and the reading of a
+# record open, and the modules that make them. A file it lacks ends --macros without a finding,
+# which says it did not judge and is no pass; the process arms of the selftest run it on exactly this.
+MACRO_TREE_RE = re.compile(
+    r"bx\.toml|configs/.+|deploy/(?:Kconfig[^/]*|wz-config\.toml|ship_capabilities\.toml)|docs/abi/.+"
+    r"|(?:.+/)?Cargo\.toml|crates/wz-capi-(?:core|pico|c)/src/lib\.rs"
+    r"|crates/wz-capi-c/include/wz_capi_c\.h|crates/wz-zenoh/DEFAULT_CONFIG\.json5"
+    r"|scripts/requirements-kconfig\.txt|scripts/lib/[^/]+\.(?:py|toml)")
+
+
+def macros_at(rev: str, repository: pathlib.Path = ROOT) -> tuple[int, list[str]]:
+    """What --macros says of the commit 'rev' of 'repository', run by its own copy of this gate on its
+    own files: the exit status and the lines, 2 where it did not judge."""
+    import wz_config
+
+    names = subprocess.run(["git", "ls-tree", "-r", "-z", "--name-only", rev], cwd=repository,
+                           capture_output=True, text=True)
+    if names.returncode != 0:
+        return 2, [names.stderr.strip()]
+    paths = [path for path in names.stdout.split("\0") if MACRO_TREE_RE.fullmatch(path)]
+    with tempfile.TemporaryDirectory(prefix="wz-abi-macros-") as tmp:
+        packed = subprocess.run(["git", "archive", "--format=tar", rev, "--", *paths], cwd=repository,
+                                capture_output=True)
+        if packed.returncode != 0:
+            return 2, [packed.stderr.decode("utf-8", "replace").strip()]
+        subprocess.run(["tar", "-xf", "-", "-C", tmp], input=packed.stdout, check=True)
+        # Cargo reads the features of a workspace whose targets are there, and not what they hold.
+        for path in (path for path in names.stdout.split("\0") if path.endswith(".rs")):
+            source = pathlib.Path(tmp, path)
+            if not source.exists():
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.touch()
+        gate = pathlib.Path(tmp) / pathlib.Path(__file__).resolve().relative_to(ROOT)
+        # The declaration is judged by its own gates, over the whole workspace, which is not here.
+        done = subprocess.run([sys.executable, "-I", "-B", str(gate), "--macros"], cwd=tmp,
+                              env={**{name: value for name, value in os.environ.items()
+                                      if not name.startswith("GIT_")}, wz_config.UNJUDGED_ENV: "1"},
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    lines = done.stdout.strip().splitlines()
+    judged = done.returncode == 0 or any(line.startswith(FAIL_PREFIX) for line in lines)
+    return (done.returncode if judged else 2), lines
+
+
+def cmd_macros_added(base: str, head: str) -> int:
+    """--macros of the commit 'head' less what the commit 'base' already has."""
+    moved = subprocess.run(["git", "diff", "--name-only", base, head, "--", *MACRO_READS], cwd=ROOT,
+                           capture_output=True, text=True)
+    if moved.returncode != 0:
+        print(f"capi_abi_baseline_gate: the capability macros were not judged: {moved.stderr.strip()}")
+        return 2
+    if not moved.stdout.strip():
+        print("capi_abi_baseline_gate: PASS nothing that decides a capability macro moved")
+        return 0
+    status, lines = macros_at(head)
+    if status != 1:
+        print("\n".join(lines[-4:]))
+        return status
+    # Asked only now: a base that has the finding too is the base's to repay, not this change's. One
+    # whose gate has no --macros answers 2, and then every finding is this change's.
+    _, before = macros_at(base)
+    added = [line for line in lines if line.startswith(FAIL_PREFIX) and line not in before]
+    if not added:
+        print(f"capi_abi_baseline_gate: PASS {head[:12]} adds no finding to {base[:12]}'s")
+        return 0
+    for line in macro_summary([line.removeprefix(FAIL_PREFIX) for line in added]):
+        print(f"{FAIL_PREFIX}{line}")
+    print("  to land it: add docs/abi/pending/<name>.toml to the change: an addition that names each capability "
+          "a profile turns on in turns_on, or a break, with its reason and approver, for one turned off "
+          "(scripts/lib/abi_register.py, section A pending record)")
+    return 1
 
 
 def cxx_findings(every: list, facts: dict, deferred: list[str]) -> list[str]:
@@ -2960,6 +3178,124 @@ def turned_on_arms(expect) -> None:
 # The capability the profile arms turn on (selftest_profile_arms): a door of the pico ABI the
 # zenoh-pico preset has off.
 SELFTEST_TURNED_ON = "peer-slots"
+# A registered profile that leaves it off, whose baselines record it 0.
+SELFTEST_TURNING_PROFILE = "configs/profiles/host-peer.conf"
+# One that turns it on.
+SELFTEST_TURNED_PROFILE = "configs/profiles/host-peer-all.conf"
+
+
+def macro_change_arms(expect) -> None:
+    """--macros' comparison of a baseline's macros with the ones an arm states, which needs neither
+    a compiler nor the Kconfig interpreter."""
+    bare = min(VALUELESS_MACROS)
+    recorded = {"ZEXT_FEATURE_DOOR": "= 0", "ZEXT_FEATURE_GONE": "= 1", "Z_FEATURE_PLANE": "= 1",
+                "Z_FEATURE_THEIRS": "= 1", "ZEXT_ABI_REVISION": "= 9"}
+    same = {"ZEXT_FEATURE_DOOR": "= 0", "ZEXT_FEATURE_GONE": "= 1", "Z_FEATURE_PLANE": "= 1",
+            "Z_FEATURE_UNHELD": "= 0", bare: None}
+    # Red if a macro only the headers decide is read as one the arm dropped or brought.
+    expect("macros: an arm that states what its baseline records has no change",
+           macro_changes(recorded, same) == ([], []))
+    expect("macros: one turned on is an addition, one turned off a break",
+           macro_changes(recorded, {**same, "ZEXT_FEATURE_DOOR": "= 1", "Z_FEATURE_PLANE": "= 0"})
+           == (["macro ZEXT_FEATURE_DOOR: = 0 -> = 1"], ["macro Z_FEATURE_PLANE: = 1 -> = 0"]))
+    gone = {name: on for name, on in same.items() if name != "ZEXT_FEATURE_GONE"}
+    expect("macros: a capability's own macro that comes is an addition, and one that goes a break",
+           macro_changes(recorded, {**gone, "ZEXT_FEATURE_NEW": "= 0"})
+           == (["macro ZEXT_FEATURE_NEW added"], ["macro ZEXT_FEATURE_GONE removed"]))
+    # Red if a switch the template defines with no value is read as one that has a value.
+    with_bare = {**recorded, bare: VALUELESS}
+    expect("macros: one defined with no value is on where it is defined, and gone where it is off",
+           macro_changes(with_bare, {**same, bare: VALUELESS}) == ([], [])
+           and macro_changes(with_bare, same) == ([], [f"macro {bare} removed"])
+           and macro_changes(recorded, {**same, bare: VALUELESS}) == ([f"macro {bare} added"], []))
+    expect("macros: a change is said once, with how many baselines it is of and the capability that states it",
+           macro_summary(["a.json: macro ZEXT_FEATURE_DOOR: = 1 -> = 0 [door]",
+                          "b.json: macro ZEXT_FEATURE_DOOR: = 1 -> = 0 [door]", "c.json: an arm with no baseline"])
+           == ["macro ZEXT_FEATURE_DOOR: = 1 -> = 0 in 2 baseline(s), the first a.json: the capability door, which "
+               "no pending record declares",
+               "an arm with no baseline in 1 baseline(s), the first c.json, which no pending record declares"])
+
+
+def macro_process_arms(expect, decl: dict) -> None:
+    """--macros BASE..HEAD as a submission and a landing run it, on a repository of the files of
+    this checkout it reads (MACRO_TREE_RE)."""
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    with tempfile.TemporaryDirectory(prefix="wz-abi-macros-selftest-") as tmp:
+        root = pathlib.Path(tmp)
+
+        def git(*args: str) -> str:
+            return subprocess.run(["git", "-c", "user.name=selftest", "-c", "user.email=selftest@invalid",
+                                   "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *args],
+                                  cwd=root, env=env, capture_output=True, text=True, check=True).stdout.strip()
+
+        def commit(files: dict[str, str]) -> str:
+            for name, text in files.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text, encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-q", "-m", "selftest")
+            return git("rev-parse", "HEAD")
+
+        def asked(base: str, head: str) -> tuple[int, str]:
+            done = subprocess.run([sys.executable, "-I", "-B", "scripts/lib/" + pathlib.Path(__file__).name,
+                                   "--macros", f"{base}..{head}"], cwd=root, env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            return done.returncode, done.stdout
+
+        tracked = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                                 cwd=ROOT, env=env, capture_output=True, text=True, check=True).stdout
+        git("init", "-q")
+        start = commit({name: (ROOT / name).read_text(encoding="utf-8") if MACRO_TREE_RE.fullmatch(name) else ""
+                        for name in tracked.split("\0")
+                        if (MACRO_TREE_RE.fullmatch(name) or name.endswith(".rs")) and (ROOT / name).is_file()})
+        import wz_config
+
+        # Red if a macro is read otherwise than the baselines' probe reads it, or if this checkout's
+        # profiles moved one with no pending record.
+        status, said = macros_at("HEAD", root)
+        expect(f"--macros: this checkout's arms state what their baselines record: {status} {said[:3]}", status == 0)
+        profile = (root / SELFTEST_TURNING_PROFILE).read_text(encoding="utf-8")
+        line = f"CONFIG_{decl['caps'][SELFTEST_TURNED_ON]['kconfig']}=y\n"
+        on = commit({SELFTEST_TURNING_PROFILE: profile + line})
+        status, said = asked(start, on)
+        macro = wz_config.wz_feature_macro(SELFTEST_TURNED_ON)
+        brought = set(re.findall(r"FAIL macro (\w+)", said))
+        # Red if a profile turns a public macro on and the change is let past with no pending record.
+        expect(f"--macros: a commit whose profile turns {macro} on with no record is refused, and told how: "
+               f"{status} {said}",
+               status == 1 and brought <= {wz_config.wz_feature_macro(cid) for cid in wz_config.closure(
+                   decl["caps"], {SELFTEST_TURNED_ON})}
+               and f"{FAIL_PREFIX}macro {macro}: = 0 -> = 1 in 4 baseline(s)" in said
+               and f"the capability {SELFTEST_TURNED_ON}," in said and "docs/abi/pending/" in said)
+        beside = commit({SELFTEST_TURNING_PROFILE: profile + line + "# a later change\n"})
+        status, said = asked(on, beside)
+        # Red if a landing that left a macro undeclared is charged to the next one.
+        expect(f"--macros: what the base left undeclared refuses no commit on it: {status} {said}",
+               status == 0 and "adds no finding" in said)
+        turned = (root / SELFTEST_TURNED_PROFILE).read_text(encoding="utf-8")
+        off = commit({SELFTEST_TURNED_PROFILE: turned.replace(line, "")})
+        status, said = asked(beside, off)
+        # Red if what the base owes is counted or named beside what the commit brings: whoever reads it
+        # repairs another change's macro.
+        expect(f"--macros: a commit that turns {macro} off is told of that alone, on a base that owes another: "
+               f"{status} {said}",
+               status == 1 and said.count(FAIL_PREFIX) == 1
+               and f"{FAIL_PREFIX}macro {macro}: = 1 -> = 0 in 4 baseline(s)" in said)
+        git("checkout", "-q", beside)
+        recorded = commit({"docs/abi/pending/selftest-turned-on.toml":
+                           f'summary = "A door."\nchange = "addition"\nturns_on = ["{SELFTEST_TURNED_ON}"]\n'})
+        status, said = asked(start, recorded)
+        expect(f"--macros: the same change with the record that names it passes: {status} {said}",
+               status == 0 and FAIL_PREFIX not in said)
+        apart = commit({"README.md": "apart\n"})
+        status, said = asked(recorded, apart)
+        expect(f"--macros: a commit that moves nothing a macro is decided by is not read: {status} {said}",
+               status == 0 and "nothing that decides a capability macro moved" in said)
+        bare = commit({"scripts/lib/wz_config.py": "raise SystemExit(1)\n"})
+        git("checkout", "-q", apart)
+        status, said = asked(apart, bare)
+        # Red if a gate that died before it judged reads as a pass or as a refusal.
+        expect(f"--macros: a commit it could not read is not judged: {status} {said}", status == 2)
 
 
 def selftest_profile_arms(expect) -> None:
@@ -3023,6 +3359,22 @@ def selftest_profile_arms(expect) -> None:
            any(macro in found for found in kind_findings(lines, breaks, [record(adds=(other,))], said)))
     expect("a profile's turn-on is covered by a record that turns it on, what it implies with it",
            kind_findings(lines, breaks, [record(turns_on=(SELFTEST_TURNED_ON,))], said) == [])
+    for target in TARGETS:
+        platform = platform_of(decl, target)
+        for name, build in builds.items():
+            stated = stated_macros(decl, build["features"], platform)
+            rendered = {found[1]: f"= {found[2]}" if found[2] else VALUELESS for found in re.finditer(
+                r"^[ \t]*#[ \t]*define[ \t]+((?:ZEXT|Z)_FEATURE_\w+)[ \t]*([01]?)[ \t]*$",
+                pk.arm_header(decl, build["features"], build["env"], platform), re.MULTILINE)}
+            # Red if --macros reads a macro otherwise than the header a package ships states it.
+            expect(f"--macros states each macro of {name} on {target} as the arm's header does",
+                   {m: v for m, v in stated.items() if v is not None and (m in rendered or m in VALUELESS_MACROS)}
+                   == {m: v for m, v in rendered.items() if m in stated}
+                   and {m for m in stated if m.startswith("ZEXT_")} == {m for m in rendered if m.startswith("ZEXT_")})
+    template = (PICO_INCLUDE / "zenoh-pico" / "config.h.in").read_text(encoding="utf-8")
+    expect("the switches --macros takes to be defined with no value are the template's",
+           set(re.findall(r"^\s*#\s*cmakedefine\s+(Z_FEATURE_\w+)\s*$", template, re.MULTILINE)) == VALUELESS_MACROS)
+    macro_process_arms(expect, decl)
 
 
 def refusal_of(call: Callable) -> str | None:
@@ -3253,6 +3605,7 @@ def cmd_selftest() -> int:
            and len(document_findings(unrecorded, 1, 3)) == 1)
     kind_arms(expect)
     turned_on_arms(expect)
+    macro_change_arms(expect)
     selftest_profile_arms(expect)
     selftest_kept(expect)
     expect("one dump filter reaches every prefix: their common text, or each prefix alone",
@@ -3773,6 +4126,10 @@ def main(argv: list[str]) -> int:
             return cmd_write(args[2] if len(args) == 3 else None)
         if len(args) == 4 and args[0] == "--restate" and args[1].isdigit() and args[2] == "--reason":
             return cmd_restate(int(args[1]), args[3])
+        if args == ["--macros"]:
+            return cmd_macros()
+        if len(args) == 2 and args[0] == "--macros" and all(args[1].partition("..")[::2]):
+            return cmd_macros_added(*args[1].partition("..")[::2])
         if args[0] == "--selftest":
             return cmd_selftest()
         if args[0] == "--compare" and (len(args) == 3 or (len(args) == 5 and args[3] == "--out")):

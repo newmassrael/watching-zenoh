@@ -94,6 +94,18 @@ A struct read through a TRAIT is read where the trait's methods are called on it
     generic function never calls, reads nothing; neither does a generic function
     the door does not hand the parameter to.
 
+A struct read in a FORM is read where one body, which names no type parameter, reads the
+bytes of it: the struct's impl of a trait names the form (`const FORM: WriteForm =
+WriteForm::Delete`), the generic function a door hands the parameter to hands on its bytes
+with that constant (`of_form(at.cast::<u8>(), T::FORM)`), and the body's arm of that form
+(`WriteForm::Delete => { .. }`) shows the bytes as a struct, by a `cast` to it or as the
+`assume_init_ref()` of a `MaybeUninit` of it, and reads that. Each field the arm reads off
+the struct it shows, or off `self` in a method it calls there, is read of every struct of the
+form that has it by name, and `struct_size` where the body hands the bytes to `judge_size`.
+Where the struct shown is another than the door's, only the fields the source holds to lie
+alike are read through it: those a `lies_as_*!(door's struct: field, ..)` names, whose
+assertions the compiler runs; a field left out of that list is unread here.
+
 ## The one writer of a default
 
 A door named `*_options_default` writes its struct's defaults, and a default written by
@@ -671,6 +683,88 @@ def generic_reads(code):
     return closed
 
 
+# The form a trait impl names for its struct, and the fields a struct is held to lie alike in.
+FORM_CONST_RE = re.compile(r"\bconst\s+(\w+)\s*:\s*(\w+)\s*=\s*\2\s*::\s*(\w+)\s*;")
+LIES_AS_RE = re.compile(r"\blies_as_\w+\s*!\s*\(\s*(\w+_options_t)\s*:")
+HELD_RE = re.compile(
+    r"\blet\s+(?:mut\s+)?(\w+)\s*=\s*(?:\w+\s*::\s*)*MaybeUninit\s*::\s*<\s*(?:\w+\s*::\s*)*(\w+)\s*>"
+)
+SHOWN_RE = re.compile(r"\bcast\s*::\s*<\s*(?:\w+\s*::\s*)*(\w+_options_t)\s*>")
+
+
+def fields_off(body, name, struct, structs, methods):
+    """The fields of `struct` that `body` reads off the local `name`, itself or in a method of
+    the struct it calls on it."""
+    found = {
+        fld for fld, _ in structs[struct]
+        if re.search(r"\b" + name + r"\s*\.\s*" + re.escape(fld) + r"\b(?!\s*=[^=])(?!\s*\()", body)
+    }
+    for method, fields in methods.get(struct, {}).items():
+        if re.search(r"\b" + name + r"\s*\.\s*" + re.escape(method) + r"\s*\(", body):
+            found |= fields
+    return found
+
+
+def form_reads(code, structs, methods):
+    """`{(fn name, position): {struct: {field}}}` for each parameter of a generic function
+    whose bytes it hands, with the form its struct's impl names, to the one body that reads
+    every form: what that body reads of each struct that names a form. Bodies of one name are
+    joined."""
+    forms = {}
+    for m in IMPL_RE.finditer(code):
+        trait, struct = m.group(1), m.group(2)
+        if trait and struct in structs:
+            impl = code[m.end():balanced(code, m.end() - 1, "{", "}") - 1]
+            for const, enum, variant in FORM_CONST_RE.findall(impl):
+                forms.setdefault((trait, const), []).append((struct, enum, variant))
+    alike = {}
+    for m in LIES_AS_RE.finditer(code):
+        named = code[m.end():statement_end(code, m.end())]
+        named = re.sub(r"#\s*\[[^\]]*\]", " ", named)
+        alike.setdefault(m.group(1), set()).update(re.findall(r"\w+", named))
+    bodies = {}
+    for fname, params, body in parse_functions(code):
+        bodies.setdefault(fname, []).append((params, body))
+
+    def read_in_form(struct, enum, variant, params, body):
+        bytes_at = next((p for _, p, _ in positional_params(params) if p), None)
+        found = set()
+        if bytes_at and re.search(r"\bjudge_size\s*\(\s*" + bytes_at + r"\b", body):
+            found.add("struct_size")
+        held = dict(HELD_RE.findall(body))
+        arm_rx = r"\b" + enum + r"\s*::\s*" + variant + r"\s*=>\s*\{"
+        for arm in re.finditer(arm_rx, body):
+            block = body[arm.end():balanced(body, arm.end() - 1, "{", "}") - 1]
+            for m in re.finditer(r"\blet\s+(\w+)\s*=(?!=)", block):
+                init = block[m.end():statement_end(block, m.end())]
+                cast = SHOWN_RE.search(init)
+                whole = re.search(r"\b(\w+)\s*\.\s*assume_init_ref\s*\(", init)
+                shown = cast.group(1) if cast else held.get(whole.group(1)) if whole else None
+                if shown not in structs:
+                    continue
+                read = fields_off(block, m.group(1), shown, structs, methods)
+                found |= read if shown == struct else read & alike.get(struct, set())
+        return found & {fld for fld, _ in structs[struct]}
+
+    out = {}
+    for fname, bounds, params, body in parse_generics(code):
+        for pos, pname, ptype in positional_params(params):
+            for tparam, traits in bounds.items():
+                if pname is None or not re.search(r"\b" + re.escape(tparam) + r"\b", ptype):
+                    continue
+                handed = (
+                    r"\b(\w+)\s*\(\s*" + re.escape(pname) + r"\s*\.\s*cast\s*::\s*<\s*u8\s*>\s*\(\s*\)"
+                    r"\s*,\s*" + re.escape(tparam) + r"\s*::\s*(\w+)\s*\)"
+                )
+                for callee, const in re.findall(handed, body):
+                    for trait in traits:
+                        for struct, enum, variant in forms.get((trait, const), []):
+                            fields = out.setdefault((fname, pos), {}).setdefault(struct, set())
+                            for b_params, b_body in bodies.get(callee, []):
+                                fields |= read_in_form(struct, enum, variant, b_params, b_body)
+    return out
+
+
 # A `static` of a facts table, up to its `=`, and a field one names by its offset.
 FACTS_STATIC_RE = re.compile(r"\bstatic\s+\w+\s*:\s*(?:\w+\s*::\s*)*\w*Facts\s*=")
 # A `const` of a facts type, the part of a table a static names.
@@ -707,6 +801,7 @@ def analyse(sources):
     fns = parse_functions(code)
     methods, by_trait = parse_methods(code, structs)
     generics = generic_reads(code)
+    in_form = form_reads(code, structs, methods)
 
     def reads_through(struct, prefix, seen):
         """(struct.field, regex) for each field of `struct` reached from a receiver
@@ -835,6 +930,7 @@ def analyse(sources):
                     # the trait methods its bound names, resolved on this struct's impl, and its
                     # struct_size where it hands the value to read_in.
                     for callee in handed_to(body, [rx]):
+                        read.update(f"{typ}.{f}" for f in in_form.get(callee, {}).get(typ, ()))
                         if callee not in generics:
                             continue
                         pairs, sized = generics[callee]
@@ -1292,6 +1388,57 @@ def selftest():
     _, _, unread = analyse({"t.rs": traits.replace("{ unsafe { outer(ext) } }", "{ (*ext).reserved_zero() as u8 }")})
     assert unread == {"w_options_t.struct_size", "w_options_t.q", "w_options_t.z"} | absent, (
         f"a trait impl's method called on the parameter reads what it reads off self: {unread}"
+    )
+
+    # A struct read in a form is read where the one body's arm of that form reads the struct it
+    # shows, and through another struct only in the fields held to lie alike.
+    formed = """
+        pub struct p_options_t { pub struct_size: usize, pub q: u8, pub l: u8 }
+        pub struct d_options_t { pub struct_size: usize, pub q: u8, pub r: u8 }
+        pub struct e_options_t { pub struct_size: usize, pub q: u8, pub r: u8 }
+        trait Opts { const FORM: Form; }
+        enum Form { P, D }
+        impl Opts for p_options_t { const FORM: Form = Form::P; }
+        impl Opts for d_options_t { const FORM: Form = Form::D; }
+        impl Opts for e_options_t { const FORM: Form = Form::D; }
+        impl p_options_t { fn members(&self) -> u8 { self.q + self.l } }
+        impl d_options_t { fn members(&self) -> u8 { self.q } }
+        lies_as_a_d!(e_options_t: struct_size, #[cfg(feature = "r")] q, r);
+        unsafe fn of<T: Opts>(at: *const T) -> u8 { unsafe { of_form(at.cast::<u8>(), T::FORM) } }
+        unsafe fn of_form(at: *const u8, form: Form) -> u8 {
+            let code = unsafe { crate::sized_in::judge_size(at, 3, 3) };
+            let mut held = core::mem::MaybeUninit::<p_options_t>::zeroed();
+            match form {
+                Form::P => { let read = unsafe { held.assume_init_ref() }; read.members() }
+                Form::D => {
+                    let read = unsafe { &*held.as_ptr().cast::<d_options_t>() };
+                    read.members() + read.r
+                }
+            }
+        }
+        pub unsafe extern "C" fn p(ext: *const p_options_t) -> u8 { unsafe { of(ext) } }
+        pub unsafe extern "C" fn d(ext: *const d_options_t) -> u8 { unsafe { of(ext) } }
+        pub unsafe extern "C" fn e(ext: *const e_options_t) -> u8 { unsafe { of(ext) } }
+    """
+    _, _, unread = analyse({"m.rs": formed})
+    assert unread == set(), f"each form's arm reads its struct, and one that lies alike: {unread}"
+    _, _, unread = analyse({"m.rs": formed.replace("self.q + self.l", "self.q")})
+    assert unread == {"p_options_t.l"}, f"a field no method of the struct shown reads: {unread}"
+    _, _, unread = analyse({"m.rs": formed.replace("read.members() + read.r", "read.members()")})
+    assert unread == {"d_options_t.r", "e_options_t.r"}, (
+        f"a field the form's arm does not read is unread of every struct of the form: {unread}"
+    )
+    _, _, unread = analyse({"m.rs": formed.replace("] q, r);", "] q);")})
+    assert unread == {"e_options_t.r"}, f"a field not held to lie alike is not read: {unread}"
+    _, _, unread = analyse({"m.rs": formed.replace("judge_size(at, 3, 3)", "judge_size(b, 3, 3)")})
+    assert unread == {"p_options_t.struct_size", "d_options_t.struct_size", "e_options_t.struct_size"}, (
+        f"a size that is not judged is not read: {unread}"
+    )
+    _, _, unread = analyse({"m.rs": formed.replace("T::FORM)", "Form::P)")})
+    assert len(unread) == 9, f"bytes handed on with no form of the struct's are not read: {unread}"
+    _, _, unread = analyse({"m.rs": formed.replace("e(ext: *const e_options_t) -> u8 { unsafe { of(ext) } }", "e(ext: *const e_options_t) -> u8 { 0 }")})
+    assert unread == {"e_options_t.struct_size", "e_options_t.q", "e_options_t.r"}, (
+        f"a door that hands the struct to no reader reads nothing: {unread}"
     )
 
     # A facts table's static reads the fields it names by offset, in either spelling; the same

@@ -270,7 +270,7 @@ needed_by = ["--layer Bc"]
 # THE RUST RELEASE the pinned upstream zenoh and zenoh-c declare, which the upstream oracles are
 # built with: `scripts/build-zenohd.sh` builds zenohd and its examples with `cargo +<release>`, and
 # `scripts/install-zenoh-c-arm.sh` runs zenoh-c's CMake build in a checkout whose
-# rust-toolchain.toml names it. It is not the tree's own release (rust-toolchain.toml), which is the
+# rust-toolchain.toml names it. It is not the tree's own release (`rust-pinned` below), which is the
 # only one bx makes whole for a run (bx RFC 0069), so a machine without it failed those lanes with
 # "toolchain <release> not installed".
 #
@@ -298,6 +298,26 @@ prefix_link = "~/.rustup/toolchains/{version}-x86_64-unknown-linux-gnu"
 install = "RUSTUP_HOME={scratch}/rh CARGO_HOME={scratch}/ch bash scripts/install-rust-toolchain.sh {version} {prefix}"
 install_inputs = ["scripts/install-rust-toolchain.sh"]
 needed_by = ["--layer C1bp", "--layer C1cc", "--layer C1cd", "--layer C1ce", "--layer C1cq", "--layer C1sp", "--layer C1st", "--layer E10", "--layer E11", "--layer E12", "--layer E13", "--layer E13c", "--layer E14", "--layer E15", "--layer E16", "--layer E17", "--layer E18", "--layer E2", "--layer E5z", "--layer E6", "--layer E6b", "--layer E6e", "--layer E6f", "--layer E6g", "--layer E6h", "--layer E6i", "--layer E6j", "--layer E7", "--layer E7b", "--layer E7b2", "--layer E7c", "--layer E7g", "--layer E8", "--layer E8t", "--layer E9", "--layer Epico", "--layer Ero", "--layer Ewire", "--layer Ewirez", "--layer M", "--layer P", "--layer Qa", "--layer Qza", "--layer Qzp", "--layer Z"]
+
+# THIS TREE'S OWN RELEASE, whole. Every cargo a run starts here reads rust-toolchain.toml, and rustup
+# installs what the toolchain at its place lacks of that file's components and targets. The place is
+# the machine's: another repository of the fleet declares the same release there with its own, shorter
+# list, bx's link to that sealed entry stands where rustup would write, and the install ends in
+# "Invalid cross-device link" (2026-12-13: every cargo of this tree, on three build machines). So the
+# release is declared here as well, and a run finds at that path the entry of its own declaration
+# (bx RFC 0002, 9.3), which lacks nothing.
+#
+# The components and targets are not written here: the install reads them from rust-toolchain.toml,
+# which is an install input, so a target added there is an entry of its own that the machines are
+# given before a run needs it. No `needed_by`: any run of this tree may start a cargo.
+[platform.linux.tools.rust-pinned]
+version_file = "rust-toolchain.toml"
+version_pattern = '^channel = "([0-9]+\.[0-9]+\.[0-9]+)"'
+path = "~/.rustup/toolchains/{version}-x86_64-unknown-linux-gnu/bin/rustc"
+check = "rustc {version}"
+prefix_link = "~/.rustup/toolchains/{version}-x86_64-unknown-linux-gnu"
+install = "RUSTUP_HOME={scratch}/rh CARGO_HOME={scratch}/ch bash scripts/install-rust-toolchain.sh {version} {prefix} rust-toolchain.toml"
+install_inputs = ["scripts/install-rust-toolchain.sh", "rust-toolchain.toml"]
 
 [platform.linux.tools.mnemosyne-cli]
 version_file    = "mnemosyne.toml"

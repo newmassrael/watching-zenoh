@@ -10,8 +10,8 @@ and what a landing made worse written under its name.
     perf_landings.py --check
     perf_landings.py --selftest
 
-The size of main's images is read after each landing (scripts/lib/size_landings.py); this is the same
-reading for what a landing costs in time, rate, CPU, memory and instructions. No landing waits for it
+The size of a change's images is judged before it lands (scripts/size-verdict.sh); what a landing costs
+in time, rate, CPU, memory and instructions is read here, after it. No landing waits for it
 and none is refused by it: main is read after it has moved, and each landing that made a figure worse
 is a row of what is owed (deploy/perf_landings.json).
 
@@ -543,8 +543,8 @@ def read_swap(log: str, files: Path, commit: str) -> tuple[str, dict[str, Row]]:
 
 #: Where a parity run of the zenoh-c family leaves its files (pico-compare.sh parity, `bench_keep_last`).
 PARITY_C_LAST = "target/pico-compare/last/parity-c"
-#: The cells of a parity run that are one figure of a build and not of its boots: the size boards read them
-#: (size_landings.py), and this one does not.
+#: The cells of a parity run that are one figure of a build and not of its boots: sizes, which the size gate
+#: judges (capability_cost_gate.py) and this board does not read.
 PARITY_SIZE_METRICS = ("text", "file_bytes")
 
 
@@ -598,8 +598,8 @@ PERF_MATRIX_INSTRUMENT = (
 )
 #: The files of the AP matrix's instrument: its runner and gate, and the rule of the CPUs it runs on.
 AP_INSTRUMENT = ("scripts/host-bench/ap_matrix.py", "scripts/host-bench/cpu_layout.py", "scripts/lib/kit_compare.py")
-WINDOWS_GAP = ("bx.toml declares the Windows platform (with `default_platform = \"linux\"`, bx RFC 0002 section 7.1) "
-               "and one command of it, zenoh-pico's programs on the release DLL (`pico-upstream-windows`), but no "
+WINDOWS_GAP = ("bx.toml declares the Windows platform (its default platform is Linux, bx RFC 0002 section 7.1) "
+               "and one command of it, zenoh-pico's programs on the release DLL, but no "
                "command that builds the commit's packages and runs this board's matrix on a Windows measurement "
                "machine, so the board is not placed")
 

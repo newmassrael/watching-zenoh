@@ -47,7 +47,7 @@ use wz_session_core::group_hold::Hold;
 #[cfg(feature = "reassembly-router")]
 use wz_session_core::group_step::ChosenChains;
 use wz_session_core::interest_build::InterestKinds;
-use wz_session_core::lent_control::{declare_kexpr, interest_exact, interest_final};
+use wz_session_core::lent_control::{interest_exact, interest_final};
 use wz_session_core::link_life::{LinkInput, LinkPhase};
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::multicast_dispatch::MulticastConfig;
@@ -3407,10 +3407,10 @@ impl<T: GroupTransport> GroupPlace<T> {
 
     /// One step of the session the place holds, its members' chains staged in `chains`, the
     /// Router of the group's face or the members' own buffers: a JOIN the face asked is made due,
-    /// the step taken, and a session that runs on says when it is next due. `Some(outcome)` once
-    /// the session ended, left in the join's cells for the face to read; a place that holds none
-    /// steps nothing and answers [`MulticastOutcome::Stopped`], which no join's cells take. A stop
-    /// the session's close asked in the join's cells is made instead of the step ([`Self::stop`]).
+    /// the step taken, and a session that runs on says when it is next due. Whether the session
+    /// ended, how left in the join's cells for the face to read; a place that holds none steps
+    /// nothing and answers an end no join's cells take. A stop the session's close asked in the
+    /// join's cells is made instead of the step ([`Self::stop`]).
     ///
     /// The chains are the group's across its joins, and a member's chains are keyed by its
     /// row in the dispatcher, which the next session gives again: a session's first step ends
@@ -3432,21 +3432,22 @@ impl<T: GroupTransport> GroupPlace<T> {
         host: &mut H,
         chains: &mut X,
         reader: &mut D,
-    ) -> Option<MulticastOutcome>
+    ) -> bool
     where
         X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
         H: for<'l> GroupHost<StepLink<'l, T>>,
         D: RunReader,
     {
         if self.opened().is_some_and(|run| run.shared.stop.get()) {
-            return Some(self.stop(host, chains));
+            self.stop(host, chains);
+            return true;
         }
         let Self { table, run } = self;
         let Some(run) = run.as_mut() else {
-            return Some(MulticastOutcome::Stopped);
+            return true;
         };
         let Some(step) = run.step.as_mut() else {
-            return Some(MulticastOutcome::Stopped);
+            return true;
         };
         // SAFETY: the member table lies in the group's row, which outlives the place; every reader
         // of the table reads it under the session's lock, which the hand of `reader` the step's
@@ -3454,7 +3455,7 @@ impl<T: GroupTransport> GroupPlace<T> {
         let Some(mut dispatcher) = (*table).and_then(|table| unsafe { table.as_ref().handle() })
         else {
             run.shared.write_end(MulticastOutcome::Stopped);
-            return Some(MulticastOutcome::Stopped);
+            return true;
         };
         if core::mem::take(&mut run.fresh) {
             chains.let_go_every();
@@ -3495,36 +3496,36 @@ impl<T: GroupTransport> GroupPlace<T> {
         let begun = step.begin(&run.params, clock.ms_at(now_us), &mut parts, stats, held);
         match begun {
             Ok(begun) => {
-                let mut reads = step.reads(begun, most, parts, stats);
+                let mut reads = step.reads(begun, most, &mut parts, stats);
                 reads.run(reader, now_us, deadline_us);
                 reads.settle(reader.hand());
-                None
+                false
             }
             Err(outcome) => {
                 chains.let_go_every();
-                run.shared.write_end(outcome.clone());
-                Some(outcome)
+                run.shared.write_end(outcome);
+                true
             }
         }
     }
 
     /// Stop the session the place holds (`wz_session_core::group_step::GroupStep::stop`): what
     /// the stage holds back and the Close leave through `host`, the members' chains in `chains`
-    /// end, and the end is left in the join's cells for the face to read, which is what it answers.
-    /// A place that holds no session stops nothing.
+    /// end, and the end is left in the join's cells for the face to read. A place that holds no
+    /// session stops nothing.
     // Out of line: the leave of the group and a step that finds the stop asked are this one body.
     #[inline(never)]
-    fn stop<X, H>(&mut self, host: &mut H, chains: &mut X) -> MulticastOutcome
+    fn stop<X, H>(&mut self, host: &mut H, chains: &mut X)
     where
         X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
         H: for<'l> GroupHost<StepLink<'l, T>>,
     {
         let Self { table, run } = self;
         let Some(run) = run.as_mut() else {
-            return MulticastOutcome::Stopped;
+            return;
         };
         let Some(step) = run.step.as_mut() else {
-            return MulticastOutcome::Stopped;
+            return;
         };
         // SAFETY: as [`Self::step`]'s; a stop reads nothing, so nothing is handed out under it.
         let dispatcher = (*table).and_then(|table| unsafe { table.as_ref().handle() });
@@ -3546,8 +3547,7 @@ impl<T: GroupTransport> GroupPlace<T> {
             step.stop(&mut parts, stats, unsafe { Hold::assume() })
         });
         chains.let_go_every();
-        run.shared.write_end(outcome.clone());
-        outcome
+        run.shared.write_end(outcome);
     }
 }
 
@@ -3614,11 +3614,12 @@ impl<
     /// Answer `ask`, a member's Interest the group's read hands out, from `tables` through `tx`,
     /// the group's send part as a hold of its row's send place lends it, under the session's lock
     /// taken after that place, as every send on the row takes them: the group's JOIN ahead of it,
-    /// then the rest of the answer owed before, then this one. Each answer is written whole, its
-    /// `DeclareFinal` last, or stops at the reply the socket refused with no Final sent, as a
-    /// member told the Final of an answer that misses a row believes it holds the whole set. What
-    /// is left is then owed in the row's cells (`RowCells::owed`), and gone on with from the refused reply by the row's next walk (`Self::answer_owed`), as a
-    /// link's is, which waits for the place too: a read waits behind a sender held on a full
+    /// then the rest of the answer owed before, then this one, which is owed whole in the row's cells
+    /// (`RowCells::owed`) and written from there (`Self::answer_owed`). Each answer is written
+    /// whole, its `DeclareFinal` last, or stops at the reply the socket refused with no Final sent,
+    /// as a member told the Final of an answer that misses a row believes it holds the whole set.
+    /// What is left stays owed, and is gone on with from the refused reply by the row's next walk,
+    /// as a link's is, which waits for the place too: a read waits behind a sender held on a full
     /// socket, as a link's does. One answer is owed at most: a new ask that finds the owed one
     /// still refused is answered with nothing, no Final, and counted as a dropped reply, so its
     /// member's Interest ends unanswered rather than wrong; a group's read, which serves every
@@ -3634,15 +3635,14 @@ impl<
             tx.count_reply_drop();
             return;
         }
-        let mut progress = AnswerProgress::start(tables);
-        if self.write_answer(tx, tables, ask, &mut progress) {
+        // SAFETY: as `Self::owed`'s; the reach `Self::answer_owed` made of it has ended, and this
+        // one ends before the next.
+        let owed = unsafe { self.owed() };
+        if !OwedAnswer::keep_member(owed, ask, AnswerProgress::start(tables)) {
+            tx.count_reply_drop();
             return;
         }
-        // SAFETY: as `Self::owed`'s; the reach `Self::answer_owed` made of it has ended.
-        let owed = unsafe { self.owed() };
-        if !OwedAnswer::keep_member(owed, ask, progress) {
-            tx.count_reply_drop();
-        }
+        let _ = self.answer_owed(tx, tables);
     }
 
     /// Whether the group owes a member the rest of an answer (`RowCells::owed`), which makes the
@@ -3674,38 +3674,24 @@ impl<
         tx: &GroupTx<K, C, G>,
         tables: &super::CoopTables<Abi>,
     ) -> bool {
-        // SAFETY: as `Self::owed`'s; `Self::write_answer` reaches nothing of the notes.
+        // SAFETY: as `Self::owed`'s; the answer's writer reaches nothing of the notes.
         let owed = unsafe { self.owed() };
         // Gone on with where it is kept: the key's buffer is its largest part.
         let Some(kept) = owed.as_mut() else {
             return true;
         };
         let (ask, progress) = kept.member_answer();
-        if !self.write_answer(tx, tables, &ask, progress) {
-            return false;
-        }
-        *owed = None;
-        true
-    }
-
-    /// Write the answer to `ask` from `tables` through `tx` from where `progress` says, which it
-    /// moves to where the answer stopped (`replay::answer_member`): whether it is written whole.
-    /// Out of line: a new ask and an owed one are written by this one body.
-    #[inline(never)]
-    fn write_answer(
-        &self,
-        tx: &GroupTx<K, C, G>,
-        tables: &super::CoopTables<Abi>,
-        ask: &MemberAsk<'_>,
-        progress: &mut AnswerProgress,
-    ) -> bool {
-        super::replay::answer_member(
+        let whole = super::replay::answer_member(
             tables,
-            ask,
+            &ask,
             progress,
             self.reads.answering,
             &StageReplies(tx),
-        )
+        );
+        if whole {
+            *owed = None;
+        }
+        whole
     }
 }
 
@@ -3830,7 +3816,7 @@ impl<
             place.step(clock, most, now_us, deadline_us, &mut host, rejoin, reader)
         };
         // An ended session's step left its end in the join's cells for the face to read.
-        if ended.is_some() {
+        if ended {
             return true;
         }
         reads.cells().took.set(place.read_to_bound());
@@ -4185,24 +4171,24 @@ impl<
         // SAFETY: as `Self::place_mut`; the stop borrows the slot's other fields alone.
         let place = unsafe { self.row.place.as_mut() };
         let mut rejoin = self.row.slot.member_rejoin();
-        // The end the stop answers is not read here: it left it in the join's cells, where the
-        // face takes it (`GroupFace::take_outcome`).
+        // The stop leaves the end in the join's cells, where the face takes it
+        // (`GroupFace::take_outcome`).
         #[cfg(feature = "reassembly-router")]
-        let _ = {
+        {
             let mut chains = match reasm {
                 Some(reasm) => ChosenChains::Router(reasm),
                 // SAFETY: as `GroupStep::run`'s, the buffers apart from the place in the group's
                 // row.
                 None => ChosenChains::Own(unsafe { rejoin.as_mut() }),
             };
-            place.stop(&mut host, &mut chains)
-        };
+            place.stop(&mut host, &mut chains);
+        }
         #[cfg(not(feature = "reassembly-router"))]
-        let _ = {
+        {
             // SAFETY: as `GroupStep::run`'s, the buffers apart from the place in the group's row.
             let rejoin = unsafe { rejoin.as_mut() };
-            place.stop(&mut host, rejoin)
-        };
+            place.stop(&mut host, rejoin);
+        }
         self.take_due_back();
     }
 }
@@ -4448,11 +4434,10 @@ fn tell_group(told: GroupDeclarations, push: &dyn GroupPush, change: &Delta<'_>)
             let Some(declared) = core::num::NonZero::new(id) else {
                 return;
             };
-            // A keyexpr the wire cannot carry is not sent.
-            if !told.declares_keyexprs() || declare_kexpr(declare_form, declared, keyexpr).is_err()
-            {
+            if !told.declares_keyexprs() {
                 return;
             }
+            // One the wire cannot carry is not sent.
             multicast_tx_declaration(
                 declare_form,
                 GroupDeclare::Keyexpr {
@@ -5768,7 +5753,9 @@ mod place_tests {
             self.step_over(place, &mut *self.router.borrow_mut(), events)
         }
 
-        /// A step of `place` whose members' chains are `chains`, its events handed `events`.
+        /// A step of `place` whose members' chains are `chains`, its events handed `events`: how
+        /// the session ended, as the step left it in the join's cells, once it did, and a stop for
+        /// a place that held none.
         fn step_over<X>(
             &self,
             place: &mut GroupPlace<Socket>,
@@ -5778,7 +5765,7 @@ mod place_tests {
         where
             X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
         {
-            place.step(
+            let ended = place.step(
                 &self.clock,
                 core::num::NonZeroUsize::MIN,
                 self.now_us.get(),
@@ -5786,7 +5773,11 @@ mod place_tests {
                 &mut Beacon,
                 chains,
                 &mut SinkHand(events),
-            )
+            );
+            ended.then(|| match place.run.as_ref() {
+                Some(run) => run.shared.end().expect("an ended session left its end"),
+                None => MulticastOutcome::Stopped,
+            })
         }
 
         /// A chain of the member at row `member` of the dispatcher begun in the face's Router, as
@@ -5962,7 +5953,7 @@ mod place_tests {
     /// The end a session's step reaches is left in the join's cells, kept there across the leave
     /// of the session's run, which a join comes after, and taken once; an empty place's step leaves
     /// none. The CONTROL is a step of a session that runs on, which leaves no end. Turned red by a
-    /// step that leaves no end or one other than it answers (`GroupPlace::step`), a leave that
+    /// step that leaves no end or another's (`GroupPlace::step`), a leave that
     /// clears it (`GroupPlace::leave`), or a join that lands on it (`GroupPlace::vacant`).
     #[test]
     fn a_sessions_end_is_kept_in_its_cells_across_its_leave_and_taken_once() {
@@ -6091,13 +6082,13 @@ mod place_tests {
         let shared = join_cells();
         let mut place = GroupPlace::empty();
         let stop = |place: &mut GroupPlace<Socket>| {
-            place.stop(&mut Beacon, &mut *shell.router.borrow_mut())
+            place.stop(&mut Beacon, &mut *shell.router.borrow_mut());
         };
-        assert_eq!(stop(&mut place), MulticastOutcome::Stopped);
+        stop(&mut place);
         assert_eq!(shared.end(), None, "CONTROL: an empty place leaves no end");
 
         build(&mut place, seed(&wire, &shared));
-        assert_eq!(stop(&mut place), MulticastOutcome::Stopped);
+        stop(&mut place);
         assert_eq!(taken(&wire), ["close"]);
         assert!(wire.borrow().closed, "the stop released the link");
         assert_eq!(shared.end(), Some(MulticastOutcome::Stopped));
@@ -6524,8 +6515,9 @@ mod place_tests {
         let chains = wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
             .expect("the allocator has the chain table's count");
         #[cfg(wz_on_use)]
-        let mut table =
-            Table::counted(2, &chains, member_keys()).expect("the allocator holds both rows");
+        // Counted as the plan counts the groups a config names, the one way an open counts them.
+        let mut table = Table::counted(crate::arena::group_rows(2), &chains, member_keys())
+            .expect("the allocator holds the rows");
         let first = table.slot(0).expect("the first group's row");
         #[cfg(feature = "multicast-beside-unicast")]
         assert!(table.slot(1).is_some(), "the second group's row");

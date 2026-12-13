@@ -2121,7 +2121,7 @@ impl DispatchCounts {
     }
 
     /// How often a run of Pushes was ended by a later record of its own frame.
-    #[cfg(all(feature = "std", feature = "queryable"))]
+    #[cfg(all(feature = "std", feature = "push", feature = "queryable"))]
     pub(super) fn runs_ended_within_frames(&self) -> usize {
         self.runs_ended_within_frames
     }

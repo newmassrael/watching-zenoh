@@ -2393,7 +2393,7 @@ fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
     let stop = AtomicBool::new(false);
     let churning = AtomicBool::new(true);
     let hands = || listener.takes.record_hands[RecordKind::Push as usize].load(Ordering::SeqCst);
-    let aparts = || listener.takes.pushes_apart.load(Ordering::SeqCst);
+    let aparts = || listener.takes.pushes_without_the_session();
     let (mut pushes, mut apart) = (0, 0);
     std::thread::scope(|scope| {
         for _ in 0..readers {

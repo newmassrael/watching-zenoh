@@ -49,12 +49,21 @@
 //! twice a segment's lifetime has the same ground; the time held back is what this one adds. Its `Options::continues` says its ids go on from the
 //! former one's instead, and then it sends at once.
 //!
+//! # What every piece runs
+//!
+//! This crate is built for size, as most of the endpoint runs a few times for each message. What
+//! a piece runs on its way in or out is `#[inline]`, so it is built in the crate that calls it and
+//! at that crate's level, and calls nothing else of this one on the way: what only some messages
+//! need is out of line, and kept there.
+//!
 //! # What it does not do
 //!
 //! It reads no byte of a message. A message that is protected is protected whole, before it is
 //! sent and after it is received. A sample the caller's own node put is not to be handed back to
 //! it: a protocol whose two sides speak on one key does not always say which of them spoke.
 
+#[cfg(feature = "alloc")]
+mod parts;
 mod receiving;
 mod runs;
 mod sending;
@@ -71,10 +80,12 @@ trait Slots<T> {
 }
 
 impl<T> Slots<T> for [Option<T>] {
+    #[inline]
     fn held(&self, at: usize) -> Option<&T> {
         self.get(at)?.as_ref()
     }
 
+    #[inline]
     fn held_mut(&mut self, at: usize) -> Option<&mut T> {
         self.get_mut(at)?.as_mut()
     }
@@ -89,10 +100,12 @@ use wz_session_core::transfer_procedure::PeerState;
 use crate::transfer_message::{
     self, AbortReason, Class, Message, NoMessage, OfferResult, Role, To, TransferPlan,
 };
-use wz_app_schema::transfer_options::{fit, Fit};
+use crate::transfer_options::{fit, Fit};
 
-pub use wz_app_schema::transfer_options::{NewRefused, Options};
+pub use crate::transfer_options::{NewRefused, Options};
 
+#[cfg(feature = "alloc")]
+pub use parts::Parts;
 pub use receiving::{Failure, PlaceSlot};
 pub use sending::{MessageSlot, ReceiverSlot};
 
@@ -446,6 +459,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
 
     /// `plan`, `options` and `storage`, judged fit for an endpoint: what [`Self::new_in`] makes
     /// one of, or why none is made. Nothing is written until it is made.
+    #[inline(never)]
     pub fn fit(
         plan: TransferPlan<'s>,
         options: Options,
@@ -463,6 +477,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     /// The endpoint `admitted` describes, written in `place` field by field, so it is never a
     /// value whole on the way there: an owner that keeps it in memory of its own makes it there
     /// without it passing through its frame.
+    #[inline(never)]
     pub fn new_in<'p>(
         place: &'p mut MaybeUninit<Self>,
         admitted: Admitted<'s, 'w>,
@@ -540,6 +555,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
 
     /// Take `payload`, a sample of the key of the channel at `channel`, which `from` put when the
     /// caller knows.
+    #[inline]
     pub fn receive(
         &mut self,
         channel: usize,
@@ -549,32 +565,56 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     ) -> Result<(), NoMessage> {
         self.tell_time(now_ms);
         let message = transfer_message::read(&self.plan, channel, payload)?;
-        let mine = |role| message.role(role).map(|number| number == self.options.me);
-        let sends = mine(Role::Sender);
+        let version = message.role(Role::Version);
+        if message.class == Class::Piece && (version.is_none() || version == self.plan.version) {
+            if self.is_for_me(&message) {
+                self.take_piece(&message, from, now_ms);
+            }
+        } else {
+            self.hear(&message, from, now_ms);
+        }
+        Ok(())
+    }
+
+    /// Whether the number that plays `role` in `message` is this node's; `None` when none does.
+    #[inline]
+    fn is_mine(&self, message: &Message<'_>, role: Role) -> Option<bool> {
+        message.role(role).map(|number| number == self.options.me)
+    }
+
+    /// Whether `message` is for this node: it sends nothing to itself, and takes what is for
+    /// another for nothing.
+    #[inline]
+    fn is_for_me(&self, message: &Message<'_>) -> bool {
         // A piece for every receiver on its key names none of them.
         let for_all = message.class == Class::Piece && message.role(Role::Receiver) == Some(0);
-        // A node sends nothing to itself, and takes what is for another for nothing.
-        let for_me = sends != Some(true) && (for_all || mine(Role::Receiver) != Some(false));
+        self.is_mine(message, Role::Sender) != Some(true)
+            && (for_all || self.is_mine(message, Role::Receiver) != Some(false))
+    }
+
+    /// Take `message`, which is no piece of this version of the protocol.
+    #[inline(never)]
+    fn hear(&mut self, message: &Message<'_>, from: Option<Node>, now_ms: u64) {
+        let sends = self.is_mine(message, Role::Sender);
+        let for_me = self.is_for_me(message);
         let version = message.role(Role::Version);
         if version.is_some() && version != self.plan.version {
             if for_me {
-                self.other_version(&message, now_ms);
+                self.other_version(message, now_ms);
             }
-            return Ok(());
+            return;
         }
         match message.class {
-            Class::Offer if for_me => self.offered(&message, from, now_ms),
-            Class::Piece if for_me => self.take_piece(&message, from, now_ms),
-            Class::End if for_me => self.asked_for_end(&message, from, now_ms),
+            Class::Offer if for_me => self.offered(message, from, now_ms),
+            Class::End if for_me => self.asked_for_end(message, from, now_ms),
             // A word on a transfer heard in the quiet time may be on one of a former endpoint's.
             Class::Answer if sends != Some(false) && self.hears() => {
-                self.answered(&message, from, now_ms)
+                self.answered(message, from, now_ms)
             }
-            Class::EndAnswer if sends != Some(false) && self.hears() => self.ended(&message),
-            Class::Abort => self.aborted(&message, from, now_ms, sends, for_me),
+            Class::EndAnswer if sends != Some(false) && self.hears() => self.ended(message),
+            Class::Abort => self.aborted(message, from, now_ms, sends, for_me),
             _ => {}
         }
-        Ok(())
     }
 
     /// A transfer is given up by the other side of it.
@@ -598,6 +638,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
 
     /// No link reaches `node` any more, at `now_ms`: every transfer with it is over at once, as if
     /// it had given each up, and nothing more is awaited of it. `false` when none was with it.
+    #[inline(never)]
     pub fn node_gone(&mut self, node: Node, now_ms: u64) -> bool {
         self.tell_time(now_ms);
         let sent = self.receivers_gone(node);
@@ -606,6 +647,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     }
 
     /// Let what waited for `now_ms` happen.
+    #[inline(never)]
     pub fn poll(&mut self, now_ms: u64) {
         self.tell_time(now_ms);
         for at in 0..self.receivers.len() {
@@ -619,6 +661,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
 
     /// When [`Self::poll`] next has something to do: at once where a message waits for a quiet
     /// time that begins when the endpoint is told the time.
+    #[inline(never)]
     pub fn next_due_ms(&self) -> Option<u64> {
         let receivers = (0..self.receivers.len()).filter_map(|at| self.receiver_wakes(at));
         let places = self.places.iter().flatten().filter_map(PlaceSlot::due_ms);
@@ -634,6 +677,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     /// The time is `now_ms`: the quiet time begins, or is over. It is three times the lease: the
     /// way of a former endpoint's last word to a receiver, the longest the receiver holds a word
     /// on it back (its lease, which bounds the program's judging too), and the way back.
+    #[inline]
     fn tell_time(&mut self, now_ms: u64) {
         self.quiet = match self.quiet {
             Quiet::Unbegun => {
@@ -646,6 +690,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     }
 
     /// Whether what is heard of the transfers it sends is of its own: not in its quiet time.
+    #[inline]
     fn hears(&self) -> bool {
         self.quiet == Quiet::Over
     }
@@ -653,6 +698,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     /// Write the sample to put next into `out`. It is the same one until [`Self::settle`] says what
     /// came of it, or what was said meanwhile makes it needless. `None` when there is none, and
     /// where `out` is shorter than [`Self::sample_bytes`].
+    #[inline]
     pub fn pending<'b>(&mut self, out: &'b mut [u8]) -> Option<Put<'b>> {
         if out.len() < self.sample_bytes() {
             return None;
@@ -676,6 +722,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     }
 
     /// Say what came of the sample [`Self::pending`] last wrote.
+    #[inline]
     pub fn settle(&mut self, outcome: Outcome, now_ms: u64) {
         self.tell_time(now_ms);
         match self.written.take() {
@@ -688,6 +735,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     }
 
     /// What is to be put next.
+    #[inline]
     fn owed(&mut self) -> Option<Owed> {
         if self.replies[0].is_some() {
             return Some(Owed::Reply);
@@ -699,6 +747,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     }
 
     /// Write `owed` into `out`.
+    #[inline]
     fn write(&self, owed: Owed, out: &mut [u8]) -> Option<Written> {
         let (class, node, len) = match owed {
             Owed::Reply => self.write_reply(out),
@@ -719,8 +768,12 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     }
 
     /// What came of a message since it was last asked.
+    #[inline]
     pub fn next_event(&mut self) -> Option<Event> {
-        let place = (0..self.places.len()).find_map(|at| self.place_event(at));
-        place.or_else(|| self.message_event())
+        let tells = |slot: &Option<PlaceSlot>| slot.as_ref().is_some_and(PlaceSlot::tells);
+        match self.places.iter().position(tells) {
+            Some(at) => self.place_event(at),
+            None => self.message_event(),
+        }
     }
 }

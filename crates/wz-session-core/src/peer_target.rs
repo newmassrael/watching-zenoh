@@ -220,13 +220,18 @@ pub const fn admit(
 /// bytes and one the wire carries with its trailing zero bytes cut name one node. The one test
 /// every engine makes of a face for a call addressed to one node; an identity longer than a node's
 /// names none.
+// Out of line: each call that names a node asks it of each face, and each ask carried a copy.
+#[inline(never)]
 pub fn names_node(target: &[u8], zid: &[u8]) -> bool {
-    fn padded(bytes: &[u8]) -> Option<[u8; MAX_PEER_ID_BYTES]> {
-        let mut out = [0u8; MAX_PEER_ID_BYTES];
-        out.get_mut(..bytes.len())?.copy_from_slice(bytes);
-        Some(out)
-    }
-    matches!((padded(target), padded(zid)), (Some(a), Some(b)) if a == b)
+    let (short, long) = if target.len() <= zid.len() {
+        (target, zid)
+    } else {
+        (zid, target)
+    };
+    long.len() <= MAX_PEER_ID_BYTES
+        && long
+            .strip_prefix(short)
+            .is_some_and(|rest| rest.iter().all(|byte| *byte == 0))
 }
 
 /// The nodes one write is addressed to, each by its identity padded to [`MAX_PEER_ID_BYTES`] as a
@@ -500,6 +505,45 @@ mod tests {
         assert!(
             !names_node(&[0xc7; 17], &[0xc7; 17]),
             "longer than a node's"
+        );
+    }
+
+    /// Every pair of identities up to one byte past a node's is compared as the two zero-padded to
+    /// a node's length are, whichever is the longer, each with the last byte of its own zero, the
+    /// other's or another. Turned red by a comparison that reads the longer one's rest on one side
+    /// alone, or not at all.
+    #[test]
+    fn a_node_is_named_as_the_padded_identities_compare() {
+        fn padded(bytes: &[u8]) -> Option<[u8; MAX_PEER_ID_BYTES]> {
+            let mut out = [0u8; MAX_PEER_ID_BYTES];
+            out.get_mut(..bytes.len())?.copy_from_slice(bytes);
+            Some(out)
+        }
+        const LENGTHS: usize = MAX_PEER_ID_BYTES + 2;
+        let lasts = [0u8, 0xc7, 0xd1];
+        let ids: [([u8; LENGTHS], usize); LENGTHS * 3] = core::array::from_fn(|at| {
+            let len = at / lasts.len();
+            let mut id = [0xc7; LENGTHS];
+            if let Some(end) = len.checked_sub(1) {
+                id[end] = lasts[at % lasts.len()];
+            }
+            (id, len)
+        });
+        let ids = ids.each_ref().map(|(id, len)| &id[..*len]);
+        let mut named = 0usize;
+        for target in ids {
+            for zid in ids {
+                let same = matches!(
+                    (padded(target), padded(zid)),
+                    (Some(a), Some(b)) if a == b
+                );
+                assert_eq!(names_node(target, zid), same, "{target:?} and {zid:?}");
+                named += usize::from(same);
+            }
+        }
+        assert!(
+            named > ids.len(),
+            "CONTROL: more pairs than each with itself"
         );
     }
 

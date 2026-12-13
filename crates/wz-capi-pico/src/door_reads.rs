@@ -214,8 +214,10 @@ impl Clock {
     }
 
     /// Whole milliseconds in 64 bits, for a door that keeps its times as one count from the
-    /// clock's origin; `None` when the time base cannot be read.
+    /// clock's origin; `None` when the time base cannot be read. The transfer endpoint's alone, so a
+    /// core whose doors are a library of their own has none.
     #[cfg(all(
+        not(wz_additional_apart),
         feature = "transfer-endpoint",
         feature = "publication-options",
         feature = "link-peer",

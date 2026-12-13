@@ -17,7 +17,7 @@ use wz_session_core::WhatAmI;
 
 use super::redial_heap::counted;
 use super::sim::{Sim, SESSION_HOST};
-use super::{client_config, config_zid};
+use super::{admitting, client_config, config_zid};
 use crate::CoopConfig;
 
 /// A node whose zid is lower than the session's (`0xa1` four times) in either `link-tie-order`.
@@ -30,8 +30,8 @@ fn dialler(at: usize) -> [u8; 4] {
     at.saturating_add(0x100).to_le_bytes()
 }
 
-/// A listening session's admission, asked as its links' handshakes ask it, admits a link from
-/// each of as many nodes as it has rows, refuses the one past them, and judges two links to one
+/// The admission of a listening session whose `link-admission` policy is on, asked as its links'
+/// handshakes ask it, admits a link from each of as many nodes as it has rows, refuses the one past them, and judges two links to one
 /// node that cross (the session dials a node that dials it at once: the link the lower zid
 /// dialled supersedes the other), all with no memory of the heap. Turned red by an admission
 /// whose rows grow when a link takes one, by a judgement that collects the links it supersedes
@@ -41,7 +41,9 @@ fn a_listening_sessions_admission_takes_no_memory_once_it_is_open() {
     let sim = Sim::new(0x5eed_ad01);
     let config = listening();
     let rows = crate::arena::links_of(&config).expect("a session the build admits");
-    let engine = sim.open_ip(config);
+    let engine = sim
+        .open_ip_keyed(SESSION_HOST, config, admitting(), crate::OpenKeyIds::none())
+        .expect("the session opens");
     let admission = engine.link_admission();
     let spelled = |bytes: &[u8]| SessionZid::new(bytes).expect("a zid");
     let zids: Vec<SessionZid> = (0..rows).map(|at| spelled(&dialler(at))).collect();
