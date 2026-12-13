@@ -606,9 +606,9 @@ shared-key-ids = [
     "wz-open-plan/shared-key-ids",
 ]
 # The key ids the build is made with: off by default, as zenoh-c has no table of keys made at
-# build time. The table and every read of it are the session core's, which each engine names its
+# build time. The table and every read of it are the session core's, which the engine names its
 # keys and reads its peers' ids through, so the feature is the session core's and the cooperative
-# engine's name for it, and hands the tokio engine nothing of its own.
+# engine's name for it.
 static-key-ids = [
     "wz-session-core/static-key-ids",
     "wz-capi-coop?/static-key-ids",
