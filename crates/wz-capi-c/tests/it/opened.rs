@@ -4,8 +4,8 @@
 //! A session a test opened, dropped when the test ends however it ends.
 //!
 //! Every file of `files/` runs in this one process, so every session one of them leaves open
-//! holds what the process has a bound of, its read task's threads among them (the host's pool of
-//! threads, `HOST_THREADS`); a test that fails before its own close used to leave its sessions
+//! holds what the process has a bound of (a row of the table of engines) and its read task's
+//! threads; a test that fails before its own close used to leave its sessions
 //! open, and enough of them refused the opens of the tests after it. An `Opened` owns the session
 //! from its open on and drops it in its own drop, which the unwinding of a failed test runs too.
 

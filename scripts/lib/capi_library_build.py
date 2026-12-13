@@ -39,8 +39,8 @@ whose cdylib is the library, `PRESET` a preset file by its path: a profile of wz
   (`crates/.cargo/capi-nostd.toml`, which defines the profile `capi-nostd`);
 * the ship rule of `build_normalization.py` is written for the build into the repository's target
   directory and named beside it;
-* a configuration `--with-config` names (`capi-discard-unwind-tables`, `capi-run-text`,
-  `capi-packed-relocs`) is named by its path when it names no file by a relative path, and else
+* a configuration `--with-config` names (`capi-discard-unwind-tables`, `capi-sort-sections`,
+  `capi-run-text`, `capi-packed-relocs`) is named by its path when it names no file by a relative path, and else
   rendered into the target directory with each such path made absolute, since a linker script it
   names is found from the directory cargo runs the linker in, the pinning repository's;
 * `--release-form` names every configuration of the form wz releases the library in (`RELEASE_FORM`),
@@ -308,19 +308,27 @@ PROFILE = profile_of(HOST_IMAGE)
 PACKED_RELOCS = "capi-packed-relocs"
 #: The unwind tables discarded, and GNU ld named, which honours it (T7).
 DISCARD_UNWIND = "capi-discard-unwind-tables"
+#: The input sections laid out by alignment, largest first, so no size follows their order.
+SORT_SECTIONS = "capi-sort-sections"
 #: The code a traced run executed laid out together (docs/size/win-budget/rss.md section 5.4).
 RUN_TEXT = "capi-run-text"
 #: The form wz releases a library without `std` in on GNU/Linux: the configurations named after
 #: `NOSTD_CONFIG`, in order. The size gate's release cases take this list.
-RELEASE_FORM = (PACKED_RELOCS, DISCARD_UNWIND, RUN_TEXT)
+RELEASE_FORM = (PACKED_RELOCS, DISCARD_UNWIND, SORT_SECTIONS, RUN_TEXT)
+#: Those of the form a linked library holds no mark of, so `form_findings` cannot read them: the
+#: order of its input sections is gone once they are laid out. The size gate holds such a one by the
+#: arguments its linker was given and the linker that wrote the library (`link_findings`).
+UNMARKED_FORM = (SORT_SECTIONS,)
 #: The configurations a build may add, by the name `--with-config` takes.
 EXTRA_CONFIGS = RELEASE_FORM
 #: What those configurations hand the linker (the size gate's selftest holds each file to it).
 GNU_LD = "-fuse-ld=bfd"
 PACKED_RELOCS_LINK = "-Wl,-z,pack-relative-relocs"
+SORT_SECTIONS_LINK = "-Wl,--sort-section=alignment"
 DISCARD_UNWIND_SCRIPT = "wz-capi-pico/link/discard-unwind-tables.ld"
 #: The C compiler's like of the profile's `-C force-unwind-tables=no`: the file wz-cdylib-build
-#: reads for the build scripts that compile C into the library (`no_unwind_c_flags`).
+#: reads for the build scripts that compile C into the library (`no_unwind_c_flags`), and
+#: `no_unwind_cflags` here.
 NO_UNWIND_CFLAGS_FILE = CRATES / "wz-cdylib-build" / "no-unwind.cflags"
 
 
@@ -330,7 +338,24 @@ def flags_of(text: str) -> tuple[str, ...]:
     return tuple(line for line in lines if line and not line.startswith("#"))
 
 
-NO_UNWIND_CFLAGS = flags_of(NO_UNWIND_CFLAGS_FILE.read_text(encoding="utf-8"))
+def no_unwind_cflags(flags_file: pathlib.Path = NO_UNWIND_CFLAGS_FILE) -> tuple[str, ...]:
+    """The flags of `flags_file`; none in a tree older than it, whose wz-cdylib-build builds no C
+    without its unwind tables. Where a source of that crate names the file and it is not there, the
+    file is lost and not yet to come, which is refused.
+
+    It is read where the flags are asked and never as this module is imported: the reader of a
+    commit's lanes (`dll_lanes.py`) imports this module in the tree of whatever commit it reads, one
+    older than the file among them."""
+    try:
+        return flags_of(flags_file.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        named_by = [source.as_posix() for source in sorted(flags_file.parent.glob("src/**/*.rs"))
+                    if flags_file.name in source.read_text(encoding="utf-8")]
+    if named_by:
+        raise Refusal(f"{flags_file.as_posix()} is not there, and {named_by[0]} names it")
+    return ()
+
+
 #: What a linked library holds that says a configuration reached it.
 PACKED_RELOCS_SECTION = ".relr.dyn"
 UNWIND_SECTION = ".eh_frame"
@@ -607,16 +632,19 @@ def release_configs(target: str, out_dir: pathlib.Path, without: Iterable[str] =
 def reference_form(target: str, without: Iterable[str] = ()) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The linker arguments and the C flags that build a C library, the reference a library built with
     `release_configs` is measured against, in the same form: GNU ld where the form names it, packed
-    relocations, and no unwind tables, compiled without and the C runtime's own discarded at the link.
-    The laid-out code has no like: its order is a trace of wz's own functions."""
+    relocations, no unwind tables, compiled without and the C runtime's own discarded at the link, and
+    its input sections sorted alike, an option of the linker any C library can be linked with. The
+    laid-out code has no like: its order is a trace of wz's own functions."""
     items = form_items(target, without)
     link: list[str] = []
     cflags: tuple[str, ...] = ()
     if DISCARD_UNWIND in items:
         link += [GNU_LD, f"-Wl,-T,{(CRATES / DISCARD_UNWIND_SCRIPT).as_posix()}"]
-        cflags = NO_UNWIND_CFLAGS
+        cflags = no_unwind_cflags()
     if PACKED_RELOCS in items:
         link.append(PACKED_RELOCS_LINK)
+    if SORT_SECTIONS in items:
+        link.append(SORT_SECTIONS_LINK)
     return tuple(link), cflags
 
 
@@ -714,7 +742,8 @@ def form_facts(data: bytes) -> dict:
 
 def form_findings(data: bytes, without: Iterable[str] = ()) -> list[str]:
     """What of the release form, but the configurations `without` names, did not reach the linked
-    GNU/Linux library `data`: a linker that drops a configuration says so in no exit code."""
+    GNU/Linux library `data`: a linker that drops a configuration says so in no exit code. Those of
+    `UNMARKED_FORM` leave nothing in the library to read."""
     items = form_items("x86_64-unknown-linux-gnu", without)
     facts = form_facts(data)
     out = []
@@ -978,7 +1007,8 @@ def selftest() -> int:
     linux, windows = "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"
     expect("the release form is every configuration on GNU/Linux but those left out, and none elsewhere",
            form_items(linux) == RELEASE_FORM
-           and form_items("armv7-unknown-linux-gnueabihf", [PACKED_RELOCS]) == (DISCARD_UNWIND, RUN_TEXT)
+           and form_items("armv7-unknown-linux-gnueabihf", [PACKED_RELOCS])
+           == (DISCARD_UNWIND, SORT_SECTIONS, RUN_TEXT)
            and form_items(windows) == () and form_items("x86_64-unknown-linux-musl") == ())
     expect("a configuration the form does not hold cannot be left out of it",
            refused(lambda: form_items(linux, ["capi-nostd"]), "not a configuration of the release form")
@@ -995,13 +1025,25 @@ def selftest() -> int:
     expect("a flags file's flags are its lines, blanks and comments left out",
            flags_of("# a\n\n -x \n#-y\n-z\n") == ("-x", "-z"))
     expect("the C reference drops the unwind tables by the flags the library's C is built with",
-           NO_UNWIND_CFLAGS == ("-fno-asynchronous-unwind-tables", "-fno-unwind-tables"))
+           no_unwind_cflags() == ("-fno-asynchronous-unwind-tables", "-fno-unwind-tables"))
+    with tempfile.TemporaryDirectory() as tmp:
+        older = pathlib.Path(tmp) / "wz-cdylib-build"
+        (older / "src").mkdir(parents=True)
+        (older / "src" / "lib.rs").write_text("mod pico;\n", encoding="utf-8")
+        asked_of = older / NO_UNWIND_CFLAGS_FILE.name
+        expect("a tree older than the flags file has none of its flags", no_unwind_cflags(asked_of) == ())
+        (older / "src" / "unwind.rs").write_text(f'include_str!("../{asked_of.name}");\n', encoding="utf-8")
+        expect("a flags file its crate names and that is not there is refused, not read as no flags",
+               refused(lambda: no_unwind_cflags(asked_of), "src/unwind.rs names it"))
+        asked_of.write_text("-x\n", encoding="utf-8")
+        expect("a flags file that is there is read", no_unwind_cflags(asked_of) == ("-x",))
     expect("a C reference is built in the same form, each part left out where the library leaves it out",
            reference_form(linux)
-           == ((GNU_LD, f"-Wl,-T,{(CRATES / DISCARD_UNWIND_SCRIPT).as_posix()}", PACKED_RELOCS_LINK),
-               NO_UNWIND_CFLAGS)
-           and reference_form(linux, [DISCARD_UNWIND]) == ((PACKED_RELOCS_LINK,), ())
+           == ((GNU_LD, f"-Wl,-T,{(CRATES / DISCARD_UNWIND_SCRIPT).as_posix()}", PACKED_RELOCS_LINK,
+                SORT_SECTIONS_LINK), no_unwind_cflags())
+           and reference_form(linux, [DISCARD_UNWIND]) == ((PACKED_RELOCS_LINK, SORT_SECTIONS_LINK), ())
            and PACKED_RELOCS_LINK not in reference_form(linux, [PACKED_RELOCS])[0]
+           and SORT_SECTIONS_LINK not in reference_form(linux, [SORT_SECTIONS])[0]
            and reference_form(linux, [RUN_TEXT]) == reference_form(linux)
            and reference_form(windows) == ((), ()))
     with tempfile.TemporaryDirectory() as tmp:
@@ -1075,7 +1117,9 @@ def selftest() -> int:
     expect("a library linked in the form has no finding, one linked without it one for each configuration "
            "not left out",
            form_findings(whole_form) == []
-           and [f.split(":", 1)[0] for f in form_findings(plain)] == list(RELEASE_FORM)
+           and [f.split(":", 1)[0] for f in form_findings(plain)]
+           == [name for name in RELEASE_FORM if name not in UNMARKED_FORM]
+           and set(UNMARKED_FORM) <= set(RELEASE_FORM)
            and form_findings(plain, RELEASE_FORM) == []
            and form_findings(plain, [PACKED_RELOCS, RUN_TEXT])[0].startswith(DISCARD_UNWIND))
     expect("packed relocations an older loader would not refuse are a finding",
