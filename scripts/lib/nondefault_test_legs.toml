@@ -2616,6 +2616,18 @@
 "wz-capi-coop:tests::path_lease:::714e0762" = "wz-capi-coop|hook|tests::path_lease::|"
 "wz-capi-coop:tests::path_lease:::714e0762 link-tasks" = ""
 
+# A put on a link at rest written and handed over in one step (`PUSHES_AT_REST`), which only links
+# that lend their one ring record take: `tx-lend-only` where each face has its own send place, as
+# the C library ships it, its puts counted by the network's counters too (`transport-stats`).
+"wz-capi-coop:tests::plain_put:::1473579a" = "wz-capi-coop|hook|tests::plain_put::|"
+"wz-capi-coop:tests::plain_put:::1473579a connectivity" = ""
+"wz-capi-coop:tests::plain_put:::1473579a listen" = ""
+"wz-capi-coop:tests::plain_put:::1473579a liveliness" = ""
+"wz-capi-coop:tests::plain_put:::1473579a query" = ""
+"wz-capi-coop:tests::plain_put:::1473579a queryable" = ""
+"wz-capi-coop:tests::plain_put:::1473579a transport-stats" = ""
+"wz-capi-coop:tests::plain_put:::1473579a tx-lend-only" = ""
+
 # What a plain put through a publisher's write filter costs in the send-lock form (`wz_send_lock`:
 # `listen` and `threads` without the default `face-send-places`), the zenoh-pico preset's
 # library's, which joins no put to a window's open frame (no `window-joins`).
@@ -2641,18 +2653,6 @@
 "wz-capi-coop:tests::plain_put:::55c6bd9c std" = ""
 "wz-capi-coop:tests::plain_put:::55c6bd9c threads" = ""
 "wz-capi-coop:tests::plain_put:::55c6bd9c window-joins" = ""
-
-# A put on a link at rest written and handed over in one step (`PUSHES_AT_REST`), which only links
-# that lend their one ring record take: `tx-lend-only` where each face has its own send place, as
-# the C library ships it, its puts counted by the network's counters too (`transport-stats`).
-"wz-capi-coop:tests::plain_put:::963089d9" = "wz-capi-coop|hook|tests::plain_put::|"
-"wz-capi-coop:tests::plain_put:::963089d9 connectivity" = ""
-"wz-capi-coop:tests::plain_put:::963089d9 listen" = ""
-"wz-capi-coop:tests::plain_put:::963089d9 liveliness" = ""
-"wz-capi-coop:tests::plain_put:::963089d9 query" = ""
-"wz-capi-coop:tests::plain_put:::963089d9 queryable" = ""
-"wz-capi-coop:tests::plain_put:::963089d9 transport-stats" = ""
-"wz-capi-coop:tests::plain_put:::963089d9 tx-lend-only" = ""
 
 # A put of a batch window that states a report (`link-report` with `window-joins`), in the
 # send-lock form: the put the window's open frame takes settles its entry as its send would.
