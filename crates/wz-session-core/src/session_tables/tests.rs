@@ -7992,8 +7992,8 @@ fn a_query_reaches_the_table_sets_queryables_by_the_registrys_rule() {
 
 /// The table set's liveliness subscribers are told a peer's tokens by the registry's rule: a live
 /// token reaches every subscriber on a key it intersects, a historical one only those that asked
-/// for history; a subscriber is found by its Interest's id, and the responder's end of its history
-/// marks it. A subscriber's row of the one table, on the token's key, is told nothing. Turned red
+/// for history; a subscriber is found by its Interest's id. A subscriber's row of the one table,
+/// on the token's key, is told nothing. Turned red
 /// by the liveliness subscribers' walk handing a subscriber's row (`fire_matching`'s kind check).
 #[test]
 fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule() {
@@ -8038,16 +8038,6 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
             .map(|(handle, _)| handle),
         Some(history.handle)
     );
-    let complete = |tables: &Tables| {
-        tables
-            .liveliness_subscribers()
-            .get(history.handle)
-            .unwrap()
-            .history_complete()
-    };
-    assert!(!complete(&tables));
-    tables.liveliness_lent().mark_history_complete(id);
-    assert!(complete(&tables));
 }
 
 /// A filter that asks the peers nothing holds no Interest and spends no id, and is judged on its

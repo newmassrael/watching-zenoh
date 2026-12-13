@@ -163,8 +163,11 @@ pub trait LocalLivelinessSubscribers {
     /// The subscriber whose Interest is `interest_id`, to tell one sample.
     fn row_of(&mut self, interest_id: u64) -> Option<(Self::RowId, RowAccess<'_, Self::Sink>)>;
 
-    /// The responder ended the history of the subscriber whose Interest is `interest_id`.
-    fn mark_history_complete(&mut self, interest_id: u64);
+    /// The responder ended the history of the subscriber whose Interest is `interest_id`: nothing
+    /// for a table whose rows keep no such mark.
+    fn mark_history_complete(&mut self, interest_id: u64) {
+        let _ = interest_id;
+    }
 
     /// The links of the subscriber whose Interest is `interest_id`: [`RowLinks::ANY`] for a table
     /// whose rows keep none, and for an id no row holds.
@@ -420,25 +423,6 @@ impl TokenNews {
         self.historical = historical;
         self.link = link;
         true
-    }
-}
-
-/// The mark one record lent where its frame lies sets on the subscribers `subs` and nothing else,
-/// for a caller that took each token itself (`RemoteTokens::take_token_view`): a responder's
-/// `Declare(DeclFinal)` carrying an `interest_id` no pending get claims ends that history
-/// subscriber's replay; a record of any other kind marks nothing.
-#[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
-pub fn mark_history_of_record<L: LocalLivelinessSubscribers>(
-    subs: &mut L,
-    record: &crate::driver_loop::InPlaceRecord<'_, '_>,
-    claimed: &dyn Fn(u64) -> bool,
-) {
-    if let Some(decl) = record.declare() {
-        if let Some(interest_id) = decl.interest_id.as_option().copied().filter(|id| {
-            matches!(decl.body, DeclareVariant::CodecZenohDeclFinal(_)) && !claimed(*id)
-        }) {
-            subs.mark_history_complete(interest_id);
-        }
     }
 }
 
