@@ -42,12 +42,11 @@ use super::{HostChannel, HostTlsError};
 ///
 /// Measured against a count of sessions (a listener holding sessions from an OpenSSL client, with
 /// an RSA-2048 certificate): a held session takes about 20 KB of the arena, and the arena took
-/// 198 of them (4,040,772 B at the last) before it refused the next handshake. What bounds a
-/// program first is the library's store of keys, four to a session, which the host build sizes to
-/// this arena (`WZ_TLS_HOST` in `wz-tls-mbedtls`'s `wz_tls_crypto_config.h`); at the library's
-/// default of 32 the same listener held 7. A handshake the arena or the store has no room for is
-/// dropped and the peer sees a close, so a program that expects more than about 190 sessions at
-/// once is the reason to raise this.
+/// 198 of them (4,040,772 B at the last) before it refused the next handshake. The library's store
+/// of keys, four to a session, takes its slots from this arena as well (`wz-tls-mbedtls`'s
+/// `wz_tls_crypto_config.h`), so the arena is the one bound on sessions. A handshake the arena has
+/// no room for is dropped and the peer sees a close, so a program that expects more than about 190
+/// sessions at once is the reason to raise this.
 pub const HOST_ARENA: usize = 4 << 20;
 
 /// A value the library made and the program keeps, lent for the program's life.
@@ -368,9 +367,9 @@ impl HostChannel for MbedTls {
     }
 
     /// An arena or a key store with no room is `TLS_DROP_NO_ROOM`: both reach the channel as
-    /// `OutOfMemory` (measured, `wz-tls-mbedtls/tests/arena_exhaustion.rs` and
-    /// `tests/key_store_exhaustion.rs`; for the store the channel asks it, because Mbed TLS
-    /// reports a full store as its generic handshake failure).
+    /// `OutOfMemory` (measured, `wz-tls-mbedtls/tests/arena_exhaustion.rs`; the store's slots are
+    /// the arena's, and the channel asks the store, because Mbed TLS reports a store with no slot
+    /// as its generic handshake failure).
     #[cfg(feature = "event-ring")]
     fn drop_reason(error: TlsError) -> (u64, u32) {
         use wz_node_time::observation::events::{TLS_DROP_NO_ROOM, TLS_DROP_OTHER};
