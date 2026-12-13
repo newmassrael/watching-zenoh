@@ -22578,7 +22578,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn start_read_task(&self) -> Result<(), ReadTaskStartRefused> {
         // Every session's read threads are one role: the process numbers them in the order the
         // sessions start them.
-        static READ_TASK: os::ThreadRole = os::ThreadRole::new("wz-read");
+        static READ_TASK: os::ThreadRole = os::ThreadRole::new("zext-read");
         self.start_reader(|body| {
             let caller = wz_platform::caller_span::CallerSpan::current();
             os::spawn_as(&READ_TASK, move || caller.in_scope(|| body.run()))

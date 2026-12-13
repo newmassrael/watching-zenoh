@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Name the library's threads by what they serve, and judge every name a role carries by the public-name rules before it ships.
+'''
+changes = '''
+- fix(abi): Hold a thread's role to the names a library may ship.
+- fix(platform): Name the library's threads in the zext namespace.
+'''
+verification = '''
+- 3 named tests; abi_register selftest 251 and check; clippy in five forms; size-verdict nostd 0, RAM 0; on the merge, every target of wz-capi-pico and wz-host-sync with thread-names checked
+'''
+carry = '''
+- thread names set through std and tokio builders are not read by the gate yet
+'''

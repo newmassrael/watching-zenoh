@@ -1,0 +1,16 @@
+summary = '''
+A bare put to the groups kept for the puts after it (prepared-group-puts, off by default): a bare put a take sent to every group of the session is sent after it with nothing of the session taken but the place it is sent under, to the same groups, named and stated as the take sent it, which a build without it sends by a take of the session.
+
+Each thread the library starts named by its role and how many of the role's threads were started
+before it (the thread-names capability): the read task's threads are one role, a team's owners
+another and a stream's supervision a third, and a role's threads end in their count, from 00. No
+function, type or value a program uses changes. Off, as in the zenoh-pico preset, a thread keeps
+the name of the thread that started it, as zenoh-pico's tasks are started with no name.
+'''
+change = "correction"
+corrects = 82
+reason = '''
+The names the revision gave the threads were a word of the library's own sources, which no file of a
+release may hold; the revision that renames them says the names in use.
+'''
+approved_by = "the owner's delegate, 2026-12-13"
