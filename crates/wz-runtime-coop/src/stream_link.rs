@@ -9473,7 +9473,7 @@ mod tests {
         #[cfg(feature = "codec-close")]
         #[test]
         fn a_link_closed_beside_others_waits_for_its_delivery_one_close_wait() {
-            use crate::session_drive::SessionDatagramLink;
+            use crate::session_drive::{CloseClock, SessionDatagramLink};
             use wz_session_core::close_reason::CloseReason;
 
             let lingering = CoopRuntime::try_new(Stopped).expect("the heap has room");
@@ -9483,8 +9483,8 @@ mod tests {
             pipe(&control_link).undelivered.set(u32::MAX);
             control.end_link(CloseReason::Generic);
             assert_eq!(
-                pipe(&control_link).room_waits.borrow().iter().sum::<u64>(),
-                close_linger_us(&control),
+                pipe(&control_link).room_waits.borrow().len() as u64,
+                close_linger_us(&control) / CloseClock::TICK_US,
                 "CONTROL: a link its holder ends waits for the delivery for the whole linger"
             );
 
@@ -9495,8 +9495,8 @@ mod tests {
             pipe(&link).undelivered.set(u32::MAX);
             actions.end_link_beside_others(CloseReason::Generic);
             assert_eq!(
-                pipe(&link).room_waits.borrow().iter().sum::<u64>(),
-                close_wait_us(&actions),
+                pipe(&link).room_waits.borrow().len() as u64,
+                close_wait_us(&actions) / CloseClock::TICK_US,
                 "the delivery is waited for one close's wait"
             );
             assert_eq!(pipe(&link).shutdowns.get(), 1, "the sending half ended");
