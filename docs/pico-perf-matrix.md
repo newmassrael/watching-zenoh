@@ -419,8 +419,8 @@ bx --command pico-opcount --host <b>
 python3 -I scripts/host-bench/opcount_agree.py target/pico-compare/opcount-last/<a> target/pico-compare/opcount-last/<b>
 ```
 
-Each run leaves its record, `per-op.tsv` and report under `target/pico-compare/opcount-last/<host>/`, which bx
-brings back (`artifacts`), each machine's beside the others'. The whole run directory, its callgrind files and tables, comes back
+Each run leaves its record, `per-op.tsv`, `waits.tsv` (section 3.2) and report under
+`target/pico-compare/opcount-last/<host>/`, which bx brings back (`artifacts`), each machine's beside the others'. The whole run directory, its callgrind files and tables, comes back
 too, under `target/pico-compare/last/opprofile/<host>/` (section 7). `opcount_agree.py` refuses two runs whose settings
 differ (tree, operations, counts, transport, threads, the get's link; exit 2), prints the instrument of each with
 what differs, every cell side by side and W over P in each run, and exits 0 when every cell agrees, 1 when one
@@ -472,9 +472,9 @@ transport, and its plan lists the message workloads alone.
 ### 3.3 The counts are a ratchet
 
 `deploy/opcount_ratchet.json` holds each count of section 3.1 of wz's (the put, the get and the queryable that
-answers it, the four declarations, the open and the paced loop) to the least it was read at, with the commit of that
-reading and its instrument. zenoh-pico's figures are not in it: the gap to them is a goal (section 7), and a goal says
-nothing when a figure that was already short of it grows. `scripts/lib/opcount_ratchet.py` reads a run against it:
+answers it, the four declarations, the open and the paced loop), its waits taken out, to the least it was read at, with
+the commit of that reading and its instrument, and one wait beside them. zenoh-pico's figures are not in it: the gap
+to them is a goal (section 7), and a goal says nothing when a figure that was already short of it grows. `scripts/lib/opcount_ratchet.py` reads a run against it:
 
 ```sh
 bx --command pico-opcount          # leaves the run in target/pico-compare/opcount-last/<host>/
@@ -515,18 +515,31 @@ what that run read of its row's commit. `opcount-ratchet.sh` is one lane: `get`,
 read at the commit of the row before it (`reread`), so the higher number of another machine is no raise and a raise
 hidden behind one is found.
 
-How wide the tolerance is beside a pair's own noise, read on 2026-12-13 from one source at two commits (`40868c0eee`
-and `33a29f80fb`, whose libraries have the same sources): a pair on a shared host read the get at 15,127.2 and
-15,137.3 and its queryable at 13,737.6 and 13,741.3, and another machine read the first commit at 15,134.1 and 13,740.5.
-The get moved by 10.1 Ir of the 15.1 the tolerance allows, so the tolerance holds it by half as much again and no more;
-the 580 Ir the get went up between 2026-12-10 and 2026-12-13 (14,584 to 15,164, 4%) is 38 times the tolerance.
+**The waits are taken out.** A session's read task waits for its link at most `Z_CONFIG_SOCKET_TIMEOUT` (100 ms) at a
+time, so how often it waited is how long its process lived and how the host scheduled it. `40868c0eee` and
+`33a29f80fb` have one library source, and a pair of them on a shared host on 2026-12-13 read the get 10.1 Ir apart, two
+thirds of the tolerance: one arm's 200-get run had waited 300 times and the other's 274. So the figure held is the
+instructions of an operation outside the wait, which `scripts/lib/opcount_waits.py` reads from the same callgrind
+files (`waits.tsv`), and what is taken out is kept beside it: `none/wait`, the instructions of one wait, is a cell like
+the others, and each row's `waits`, how many an operation made, is read and judged by nothing. Read again so, the
+files of that pair and of a third run of the same source on another machine are
 
-The 10.1 is not the get's. The 200-get run of one arm waited on its link 300 times and the other's 274 times, a wait of
-the idle session costs about 500 Ir, and the cell divides that by the operations between its two counts. So what a
-cell can take is a number of waits: some 360 of a declaration, 55 of the put, 29 of the get, 10 of the open and
-the paced loop, and less than one of `declare-recv`, which has 64 operations between its counts. No pair of one source has
-been read for the cells other than the get, so for the open and `declare-recv` the tolerance is not shown to be wider
-than the noise of a shared host.
+| cell | line, B and W, and the other machine | outside the waits | apart |
+|---|---|---|---|
+| `get/op` | 15,127.2 15,137.3 15,134.1 | 14,840.6 14,843.8 14,841.4 | 3.2 (0.02%) |
+| `get/peer` | 13,737.6 13,741.3 13,740.5 | 13,398.0 13,397.6 13,397.1 | 0.8 (0.006%) |
+
+What is left of the get is the turn the read task makes after a wait that found nothing, some 200 instructions, which
+callgrind counts in one function with the turns that found a message, so no count of calls tells it apart. The runs are
+paced to have as many of them instead: 200 gets in 20 s is one every 100 ms, as long as the wait, so a wait ended by its
+time or by the answer as the host had it. The smaller count is 400 for that. A run whose waits are a fixed number was
+weighed and is not what is done: the read task is the library's own thread and waits by the clock, its keep-alives too,
+and the release's library takes neither time from a program (`config-document` is not in its preset), so the library
+counted would have been another than the one that ships.
+
+Of the cells other than the get no pair of one source has been read, so the tolerance is not shown to be wider than
+the noise of a shared host there. `declare-recv` has 64 operations between its counts, where 370 instructions more in
+one run are the whole of it.
 
 The three are Layers Irg, Irs and Ird of `scripts/run-ci.sh`. They gate no landing: the change run of
 `nightly.yml` (job `pico-opcount`) asks them at each commit of main whose key moved, and keeps the runs and the

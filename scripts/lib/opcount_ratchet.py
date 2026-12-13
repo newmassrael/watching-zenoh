@@ -12,19 +12,24 @@ unsaid: each is held to the least it was read at.
     opcount_ratchet.py --check            the table well formed, and no figure raised without its reason
     opcount_ratchet.py --selftest
 
-A RUN is what one scripts/pico-compare.sh opcount or opcount-pair left: a directory with its record.txt and
-per-op.tsv (`bx --command pico-opcount` puts it at target/pico-compare/opcount-last/<host>/ of the tree it was called
+A RUN is what one scripts/pico-compare.sh opcount or opcount-pair left: a directory with its record.txt,
+per-op.tsv and waits.tsv (`bx --command pico-opcount` puts it at target/pico-compare/opcount-last/<host>/ of the tree it was called
 from), or the full log of a bx run whose files stand in `<log>.artifacts`.
 The count is callgrind's and not a time, so any machine reads it (docs/pico-perf-matrix.md section 3.1).
 
 ## The table
 
 deploy/opcount_ratchet.json, schema wz-opcount-ratchet/1: one row a cell of CELLS, an operation and the process of
-it that is counted (`<op>/op` the one that does it, `get/peer` the queryable that answers the get), each its run's line:
-wz's instructions per operation as per-op.tsv writes them, the paced loop (`none`) in the line and not taken off,
-since it has a cell of its own.
+it that is counted (`<op>/op` the one that does it, `get/peer` the queryable that answers the get): wz's instructions
+per operation outside the waits of its read task, as waits.tsv writes them (opcount_waits.py), the paced loop (`none`)
+in the figure and not taken off, since it has a cell of its own.
 
-    {"ir": N, "commit": SHA, "date": DAY, "counts": "BASE COUNT", "instrument": ID,
+How often a session waited is the life of its process and the host's scheduling: one library, run twice, waited 26 times
+more in one run than in the other, which was two thirds of the tolerance of the get. So no wait is in a figure, and
+what was taken out is kept beside it: `none/wait` is a cell like the others, the instructions of one wait of an idle
+session, and `waits` says how many an operation made, which nothing is judged by.
+
+    {"ir": N, "waits": N, "commit": SHA, "date": DAY, "counts": "BASE COUNT", "instrument": ID,
      "raised": {"from": N, "reason": WHY, "owner": ID}, "reread": {"ir": N, "was": N, "commit": SHA}}
 
 `commit` is the one that was read, `counts` the two counts the line is the difference of, `instrument` names an entry of
@@ -122,18 +127,19 @@ LOWERED = "deploy/opcount-ratchet/lowered.json"
 LOWERED_SCHEMA = "wz-opcount-lowered/1"
 #: The cells held, in the order the table writes them.
 CELLS = ("put/op", "get/op", "get/peer", "declare-sub/op", "declare-pub/op", "declare-qbl/op", "declare-recv/op",
-         "open/op", "none/op")
+         "open/op", "none/op", "none/wait")
 #: The record's keys that name the instrument, and those of its settings besides each operation's counts.
 INSTRUMENT = ("valgrind", "valgrind_cpuid", "glibc", "cc", "rustc")
 SETTINGS = ("transport", "separate_threads", "get_link")
 #: The programs and the script of a run, read at the commit it was of.
 FILES = ("scripts/host-bench/bench_api.h", "scripts/host-bench/bench_window.h", "scripts/host-bench/count_sub.c",
-         "scripts/host-bench/get_relay.c", "scripts/host-bench/op_probe.c", "scripts/pico-compare.sh")
+         "scripts/host-bench/get_relay.c", "scripts/host-bench/op_probe.c", "scripts/lib/opcount_waits.py",
+         "scripts/pico-compare.sh")
 #: The form the library of a run was built in, as its record's build line ends (perf_matrix.py preset_arm_words).
 FORM = re.compile(r"\(the size gate's ([^,)]+)[^)]*\)")
 SAME, LOWER, ROSE, UNMEASURED = "SAME", "LOWER", "ROSE", "NOT-MEASURED"
 EXIT_OK, EXIT_ROSE, EXIT_REFUSED, EXIT_UNMEASURED = 0, 1, 2, 3
-ROW_KEYS = {"ir", "commit", "date", "counts", "instrument"}
+ROW_KEYS = {"ir", "waits", "commit", "date", "counts", "instrument"}
 RAISED_KEYS = {"from", "reason", "owner"}
 REREAD_KEYS = {"ir", "was", "commit"}
 PLACE_KEYS = {"ir", "commit"}
@@ -142,8 +148,8 @@ LANES = {"get": ("get",), "send": ("put", "none"),
          "declare": ("declare-sub", "declare-pub", "declare-qbl", "declare-recv", "open")}
 ABOUT = ("The instructions per operation the pico C library executes, each held to the least it was read at "
          "(scripts/lib/opcount_ratchet.py, written by its --write and never by hand): a row is one operation and the "
-         "process counted, wz's line of a scripts/pico-compare.sh opcount run, the commit that run was of and the "
-         "instrument that read it. A reading above a row past 0.1% or 0.5 instructions is red; one below it becomes "
+         "process counted, wz's instructions outside its waits in a scripts/pico-compare.sh opcount run, the commit "
+         "that run was of and the instrument that read it; none/wait is what one wait costs. A reading above a row past 0.1% or 0.5 instructions is red; one below it becomes "
          "the row in deploy/opcount-ratchet/lowered.json, at the next landing; a row goes up only with a reason and the "
          "recorded item that owes it.")
 ABOUT_LOWERED = ("Readings below their rows of deploy/opcount_ratchet.json (scripts/lib/opcount_ratchet.py, \"The rows that "
@@ -154,7 +160,7 @@ EMPTY: dict[str, dict] = {"cells": {}, "instruments": {}}
 
 class Cell(NamedTuple):
     """What a run says of a cell: its figure, or none with why, the counts it is of and the instrument; of a pair, the
-    commit it was read beside and that commit's figure."""
+    commit it was read beside and that commit's figure; and the waits an operation made."""
 
     ir: float | None
     counts: str
@@ -163,6 +169,7 @@ class Cell(NamedTuple):
     why: str = ""
     base: str = ""
     base_ir: float | None = None
+    waits: float = 0.0
 
 
 class Verdict(NamedTuple):
@@ -207,11 +214,13 @@ def cells_of(run: Run, instrument: dict[str, str]) -> dict[str, Cell]:
         op, _, role = key.partition("/")
         if op not in ops:
             continue
-        ir, base_ir = (run.cells.get((op, role, arm, "per")) for arm in ("W", "B"))
+        own, beside = (run.waits.get((op, "op" if role == "wait" else role, arm)) for arm in ("W", "B"))
+        ir, base_ir = (said and (said.each if role == "wait" else said.held) for said in (own, beside))
         why = "" if ir is not None else "the run did not measure it"
         if base and base_ir is None:
             ir, why = None, f"the run did not measure {base[:10]} beside it"
-        out[key] = Cell(ir, run.record.get(f"counts {op}", ""), instrument, commit, why, base, base_ir)
+        out[key] = Cell(ir, run.record.get(f"counts {op}", ""), instrument, commit, why, base, base_ir,
+                        own.waits if own is not None else 0.0)
     if not out:
         raise Refused(f"{run.where}: it names no operation the table holds")
     return out
@@ -274,7 +283,8 @@ def judge(table: dict, cells: dict[str, Cell]) -> list[Verdict]:
             if other:
                 out.append(Verdict(UNMEASURED, key, "its row was read with another instrument: " + "; ".join(other)))
                 continue
-        said = f"{held:g} at {row['commit'][:10]} -> {cell.ir:g} at {cell.commit[:10]} ({cell.ir - held:+.1f}){how}"
+        said = f"{held:g} at {row['commit'][:10]} -> {cell.ir:g} at {cell.commit[:10]} ({cell.ir - held:+.1f}){how}; "
+        said += f"{cell.waits:g} waits an operation, where the row's had {row['waits']:g}"
         if within(held, cell.ir):
             out.append(Verdict(SAME, key, said))
         else:
@@ -314,7 +324,7 @@ def place(row: dict) -> dict:
 
 def new_row(cell: Cell, was: dict | None, today: str) -> dict:
     """The row a reading makes over the one before it."""
-    row = {"ir": cell.ir, "commit": cell.commit, "date": today, "counts": cell.counts,
+    row = {"ir": cell.ir, "waits": cell.waits, "commit": cell.commit, "date": today, "counts": cell.counts,
            "instrument": digest(cell.instrument)}
     if was is not None and row["instrument"] != was["instrument"]:
         # Only a pair is judged across instruments, so the run read the row's commit too.
@@ -450,6 +460,8 @@ def row_faults(key: str, row: object, instruments: dict, lowered: bool = False) 
     out = []
     if not isinstance(row["ir"], (int, float)) or isinstance(row["ir"], bool) or row["ir"] <= 0:
         out.append(f"{key}: its figure {row['ir']!r} is no count above 0")
+    if not isinstance(row["waits"], (int, float)) or isinstance(row["waits"], bool):
+        out.append(f"{key}: its waits {row['waits']!r} are no number")
     if re.fullmatch(r"[0-9a-f]{40}", str(row["commit"])) is None:
         out.append(f"{key}: its commit {row['commit']!r} is no commit id")
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(row["date"])) is None:
@@ -704,15 +716,22 @@ def selftest() -> int:
     blobs = {path: "0" * 16 for path in FILES}
     built = "wz_build=pico --features x; stdlib nostd (the size gate's pico-default) wz_build_env=A=1 "
 
+    def arm_of(arm: str, ops: str, get: str, peer: str, waits: str, each: str) -> tuple[str, str]:
+        """The two files' rows of an arm: each line of per-op.tsv holds 300 instructions of waits past waits.tsv's."""
+        held = {"put": [("put", "op", "2944.9")], "none": [("none", "op", "165.0")],
+                "get": [("get", "op", get), ("get", "peer", peer)]}
+        rows = [row for op in ops.split(",") for row in held[op]]
+        return ("".join(f"{op}\t{arm}\t{role}\t{float(ir) + 300}\t-\n" for op, role, ir in rows),
+                "".join(f"{op}\t{arm}\t{role}\t{ir}\t{waits}\t{each}\n" for op, role, ir in rows))
+
     def run(commit: str = "a" * 40, ops: str = "put,get,none", wz: str = built, get: str = "15164.0",
-            peer: str = "28819.8", **record: str) -> Run:
+            peer: str = "28819.8", waits: str = "1.0", each: str = "288.35", **record: str) -> Run:
         said = {"tree": commit, "valgrind": "valgrind-3.22.0", "valgrind_cpuid": "avx2", "glibc": "glibc 2.39",
                 "cc": "cc 13", "rustc": "rustc 1", "transport": "tcp", "separate_threads": "0", "get_link": "relay",
                 "ops": f"{ops} size=8 seconds=20 guard_ms=1000", "wz": wz,
                 **{f"counts {op}": "200 1200" if op == "get" else "2000 12000" for op in ops.split(",")}, **record}
-        lines = {"put": "put\tP\top\t2378.0\t-\nput\tW\top\t2944.9\t-\n", "none": "none\tW\top\t165.0\t-\n",
-                 "get": f"get\tW\top\t{get}\t-\nget\tW\tpeer\t{peer}\t28721.1\n"}
-        return Run("a run", said, opcount_agree.read_cells("".join(lines[op] for op in ops.split(",")), "a run"))
+        lines, beside = arm_of("W", ops, get, peer, waits, each)
+        return Run("a run", said, opcount_agree.read_cells(lines, "a run"), opcount_agree.read_waits(beside, "a run"))
 
     def cells(**said: str) -> dict[str, Cell]:
         got = run(**said)
@@ -727,13 +746,14 @@ def selftest() -> int:
 
     empty = EMPTY
     read_cells = cells()
-    expect("the cells are wz's lines of the operations the run names",
+    expect("the cells are wz's figures outside its waits, of the operations the run names, and one wait",
            {key: cell.ir for key, cell in read_cells.items()},
-           {"put/op": 2944.9, "get/op": 15164.0, "get/peer": 28819.8, "none/op": 165.0})
+           {"put/op": 2944.9, "get/op": 15164.0, "get/peer": 28819.8, "none/op": 165.0, "none/wait": 288.35})
     expect("a cell of an empty table is not judged", exit_of(judge(empty, read_cells)), EXIT_UNMEASURED)
     table = write(empty, read_cells, "2026-12-13", {})
     rows = table["cells"]
-    expect("the first reading fills the table", sorted(table["cells"]), ["get/op", "get/peer", "none/op", "put/op"])
+    expect("the first reading fills the table", sorted(table["cells"]), ["get/op", "get/peer", "none/op", "none/wait", "put/op"])
+    expect("a row says the waits an operation made", rows["get/op"]["waits"], 1.0)
     expect("and one instrument reads it", len(table["instruments"]), 1)
     expect("the table reads back as it was written", parse(render(table)), (table, []))
     expect("a run against its own table holds", {v.state for v in judge(table, read_cells)}, {SAME})
@@ -746,6 +766,12 @@ def selftest() -> int:
         expect(f"the get at {get}", ({v.cell: v.state for v in judged}["get/op"], exit_of(judged)), (state, status))
     expect("the queryable is a cell of its own",
            {v.cell for v in judge(table, cells(peer="28900.0")) if v.state == ROSE}, {"get/peer"})
+
+    expect("an operation that waited more often is the same", exit_of(judge(table, cells(waits="1.026"))), EXIT_OK)
+    expect("which is said", "1.026 waits an operation, where the row's had 1" in judge(table, cells(waits="1.026"))[0].said,
+           True)
+    for each, state in (("288.8", SAME), ("289.0", ROSE), ("280.0", LOWER)):
+        expect(f"one wait at {each}", {v.cell: v.state for v in judge(table, cells(each=each))}["none/wait"], state)
 
     # What a receipt and --write do with each.
     less_get = cells(commit="b" * 40, get="14584.0", peer="28820.0")
@@ -782,7 +808,9 @@ def selftest() -> int:
     def pair(get: str, base_get: str, base: str = "a" * 40, peer: str = "28819.8", commit: str = "e" * 40,
              cc: str = "cc 14", **record: str) -> dict[str, Cell]:
         got = run(commit=commit, ops="get", get=get, peer=peer, cc=cc, **{"base": base, "wz_base": built, **record})
-        got.cells.update(opcount_agree.read_cells(f"get\tB\top\t{base_get}\t-\nget\tB\tpeer\t28819.8\t-\n", "a run"))
+        lines, beside = arm_of("B", "get", base_get, "28819.8", "1.0", "288.35")
+        got.cells.update(opcount_agree.read_cells(lines, "a run"))
+        got.waits.update(opcount_agree.read_waits(beside, "a run"))
         return cells_of(got, instrument_of(got, blobs))
 
     for name, get, base_get, state in (("the same", "16010.0", "16000.0", SAME), ("more", "16100.0", "16000.0", ROSE),
@@ -837,7 +865,7 @@ def selftest() -> int:
     expect("two runs of other operations are one reading",
            sorted(together([cells(ops="get"), cells(ops="put,none")], rows)), sorted(read_cells))
     lost = run()
-    del lost.cells[("get", "peer", "W", "per")]
+    del lost.waits[("get", "peer", "W")]
     judged = judge(table, cells_of(lost, instrument_of(lost, blobs)))
     expect("a cell of an operation named and not measured",
            [(v.cell, v.state) for v in judged if v.state != SAME], [("get/peer", UNMEASURED)])
@@ -897,11 +925,14 @@ def selftest() -> int:
     later = json.loads(json.dumps(up))
     later["cells"]["get/op"]["ir"] = 15600.0
     expect("nor from where it was", len(raise_faults(later, up, {"debt-a"})), 1)
-    expect("a row gone", len(raise_faults({"cells": {}}, table, set())), 4)
+    expect("a row gone", len(raise_faults({"cells": {}}, table, set())), 5)
     expect("a raise that stands from before", raise_faults(up, up, {"debt-a"}), [])
     expect("no table before", raise_faults(silent, None, set()), [])
     for name, change in (("a stray cell", {"cells": {"sing/op": table["cells"]["put/op"]}}),
                          ("an instrument no row names", {"cells": {}}),
+                         ("a row that does not say its waits", {"cells": {"put/op": {
+                             name: said for name, said in table["cells"]["put/op"].items() if name != "waits"}}}),
+                         ("a row whose waits are words", {"cells": {"put/op": {**table["cells"]["put/op"], "waits": "1"}}}),
                          ("a row with no commit", {"cells": {"put/op": {**table["cells"]["put/op"], "commit": "main"}}}),
                          ("a raise with no reason", {"cells": {"put/op": {**table["cells"]["put/op"], "raised": {
                              "from": 1.0, "reason": " ", "owner": "debt-a"}}}})):

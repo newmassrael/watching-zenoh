@@ -1166,7 +1166,7 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         # What a lane of main read below its row, on a main that holds the row, asked of a program in
         # GitHub's place.
         tool = {"valgrind": "3"}
-        row = {"ir": 100.0, "commit": "a" * 40, "date": "2026-12-13", "counts": "1 2",
+        row = {"ir": 100.0, "waits": 1.0, "commit": "a" * 40, "date": "2026-12-13", "counts": "1 2",
                "instrument": opcount_ratchet.digest(tool)}
         fewer = {**row, "ir": 90.0, "commit": start, "of": {"ir": 100.0, "commit": "a" * 40}}
         rowed = fx.commit({

@@ -275,7 +275,8 @@ def selftest() -> int:
     named = ratchet.digest(tool)
 
     def row(ir: float, commit: str, **more: object) -> dict:
-        return {"ir": ir, "commit": commit * 40, "date": "2026-12-13", "counts": "200 1200", "instrument": named, **more}
+        return {"ir": ir, "waits": 1.0, "commit": commit * 40, "date": "2026-12-13", "counts": "400 1200",
+                "instrument": named, **more}
 
     def down(ir: float, commit: str, of: tuple[float, str] = (15164.0, "a")) -> str:
         return ratchet.render({"cells": {"get/op": row(ir, commit, of={"ir": of[0], "commit": of[1] * 40})},
