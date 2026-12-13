@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+End a wait on a simulated world that stands still, and turn it between a program's puts.
+'''
+changes = '''
+- test(capi-pico): Expect a first keep of a query to allocate nothing.
+- test(capi-pico): Size the drive tests by the build's frame and bound.
+- test(capi-pico): Turn the simulated world between a program's puts.
+- test(capi-pico): End a wait on a simulated world that stands still.
+- fix(capi-pico): Name the bytes check by its path in the kept query test.
+'''
+verification = '''
+- every test over the simulated world at a 2,050-byte link queue; a put that really sleeps is seen from another process
+'''
+carry = '''
+- test code only, no size reading
+'''
