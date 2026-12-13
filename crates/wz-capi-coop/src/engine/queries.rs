@@ -236,6 +236,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// replies, which another thread's turn kept the walk from raising ([`Self::hand_query`]): it is
     /// let go of here, so no later call nor another query's reply waits behind it. The caller ends
     /// the call.
+    // Out of line: what the callback's replies are built from lies in this frame through the call,
+    // and the hand-out every sample, token and query shares (`Self::call_pinned`) keeps no room
+    // for it under a subscriber's callback.
+    #[inline(never)]
     pub(super) fn run_peer_queryable(
         &self,
         call: &super::query::QueryableCall<Abi>,
