@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Judge a Hello's role bits the same way in place as in the owned read.
+'''
+changes = '''
+- fix(session-core): Judge the role of a Hello a scout window ignored.
+'''
+verification = '''
+- session-core all-features 106 and 109 by module; clippy in two forms; 18 static gates; size 0, 0, 0
+'''
+carry = '''
+- layer C1g is run on main after the landing
+'''
