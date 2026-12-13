@@ -122,7 +122,7 @@ fn places(count: usize) -> RoomPlaces {
         .expect("the arena has the places")
 }
 
-/// `count` rows of the table of rooms, each place made at its face's first hold, as the open
+/// `count` rows of the table of rooms, each place made as its face's link is placed, as the open
 /// counts them where the tables take their memory on use.
 #[cfg(all(
     wz_on_use,
@@ -513,18 +513,19 @@ fn a_faces_room_lies_at_its_own_place() {
     assert!(answers.asked(90).is_empty());
 }
 
-/// Where the tables take their memory on use, a face's place in the table of rooms is made at its
-/// first hold of a wait and kept for the place's next face: none when the rooms are made, one for
-/// the one face held, still one once it is let go of and its place held again, none past the
-/// table, and the place made is the one a publish asks. Turned red by rooms that make every row's
-/// place when made (`RoomTable::over` making a place for each row, as the forms that lay the
-/// places out write one), by a `forget` that makes a place (`RoomTable::held`
-/// reading through `made_mut`), or by a hold that makes no place (`RoomTable::taken` reading
-/// through `row_mut`).
+/// Where the tables take their memory on use, a face's place in the table of rooms is made as its
+/// link is placed (`LinkRooms::make`), before any hold, and kept for the place's next face: none
+/// when the rooms are made, none for a let-go of a place no link made, one for the one link made,
+/// which its hold makes no other, still one once its face is let go of and its place held again,
+/// one more where a hold finds no place made, none past the table, and the place made is the one
+/// a publish asks. Turned red by rooms that make every row's place when made (`RoomTable::over`
+/// making a place for each row, as the forms that lay the places out write one), by a `forget`
+/// that makes a place (`RoomTable::held` reading through `made_mut`), or by a make or a hold
+/// that makes no place (`RoomTable::taken` reading through `row_mut`).
 #[cfg(wz_on_use)]
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
-fn an_on_use_rooms_place_is_made_at_its_faces_first_hold() {
+fn an_on_use_rooms_place_is_made_as_its_link_is_placed() {
     let answers = Answers::default();
     let rooms = rooms(&answers);
     assert_eq!(
@@ -534,8 +535,14 @@ fn an_on_use_rooms_place_is_made_at_its_faces_first_hold() {
     );
     rooms.forget(2);
     assert_eq!(rooms.places_made(), (0, 4), "letting go makes no place");
+    rooms.make(2);
+    assert_eq!(
+        rooms.places_made(),
+        (1, 4),
+        "the link's place alone, before any hold"
+    );
     rooms.hold(2, answers.face(20, true));
-    assert_eq!(rooms.places_made(), (1, 4), "the face's place alone");
+    assert_eq!(rooms.places_made(), (1, 4), "its hold makes no other");
     rooms.forget(2);
     rooms.hold(2, answers.face(21, true));
     assert_eq!(
@@ -543,10 +550,16 @@ fn an_on_use_rooms_place_is_made_at_its_faces_first_hold() {
         (1, 4),
         "the place is kept for its next face"
     );
+    rooms.hold(3, answers.face(30, true));
+    assert_eq!(
+        rooms.places_made(),
+        (2, 4),
+        "a hold makes the place no making made"
+    );
     rooms.hold(9, answers.face(90, true));
     assert_eq!(
         rooms.places_made(),
-        (1, 4),
+        (2, 4),
         "past the table nothing is made"
     );
     #[cfg(feature = "tx-held-wait")]

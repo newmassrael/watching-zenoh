@@ -2526,6 +2526,12 @@ impl<R: SessionRuntime> LinkState<R> {
     }
 }
 
+/// The bit of a session's end cause word (`SessionLinkActions::end_cause`) that marks the end as
+/// the peer's Close, apart from a link its peer let go of, which ends as the peer's too: above the
+/// cause's own bits (`LinkCause::to_bits`, its number and kind below bit 40) and below its mark
+/// (bit 63).
+const PEER_CLOSE_MARK: u64 = 1 << 40;
+
 /// R311il / R311y205 — the runtime-agnostic session action bundle one logical
 /// FSM instance drives. Consumers hold it as
 /// [`R::ActionsHandle<T>`](crate::link::SessionRuntime::ActionsHandle) (tokio
@@ -10668,9 +10674,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Why the session's link ended is `cause`, unless a cause was told already: the first is
     /// kept, so a teardown that follows a loss does not tell over it.
     pub fn note_end_cause(&self, cause: crate::link::LinkCause) {
+        self.note_end(cause, false);
+    }
+
+    /// [`Self::note_end_cause`], with the end marked as the Close its peer sent where
+    /// `peer_close`: the one record of why the link ended, which the cause and how a handshake
+    /// ended ([`Self::handshake_loss`]) are both read from.
+    pub(crate) fn note_end(&self, cause: crate::link::LinkCause, peer_close: bool) {
+        let mark = if peer_close { PEER_CLOSE_MARK } else { 0 };
         let _ = self.end_cause.compare_exchange(
             0,
-            cause.to_bits(),
+            cause.to_bits() | mark,
             Ordering::AcqRel,
             Ordering::Acquire,
         );
@@ -10678,8 +10692,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Why the session's link ended ([`Self::note_end_cause`]); unstated while nothing was told.
     pub fn end_cause(&self) -> crate::link::LinkCause {
-        crate::link::LinkCause::from_bits(self.end_cause.load(Ordering::Acquire))
+        let word = self.end_cause.load(Ordering::Acquire);
+        crate::link::LinkCause::from_bits(word & !PEER_CLOSE_MARK)
             .unwrap_or(crate::link::LinkCause::UNSTATED)
+    }
+
+    /// How the handshake of the session's link ended that this end did not close, read off the
+    /// one record of why its link ended (`Self::note_end`): the peer's Close where the end is
+    /// marked so, its link lost where another cause was told, and unanswered where none was, as
+    /// nothing ended it before the deadline it was given up at.
+    pub fn handshake_loss(&self) -> crate::transport_refusal::HandshakeLoss {
+        use crate::transport_refusal::HandshakeLoss;
+        let word = self.end_cause.load(Ordering::Acquire);
+        if word & PEER_CLOSE_MARK != 0 {
+            HandshakeLoss::ClosedByPeer
+        } else if word != 0 {
+            HandshakeLoss::LinkLost
+        } else {
+            HandshakeLoss::Unanswered
+        }
     }
 
     /// The session's transport is closed whole: by this side, by the peer's Close of the
@@ -17366,8 +17397,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(not(feature = "transport-stats"))]
         let class = crate::stats::NetworkStatsClass::unread();
         let mut buf = crate::tx_buf::SliceTxBuf::new(out);
+        // Stored through the buffer type every other send stores a reply through, so the store is
+        // one body in the image rather than a second for this buffer.
+        let stored: &mut dyn crate::tx_buf::TxBuf<Error = sce_forge_runtime::codec::CodecError> =
+            &mut buf;
         if writer
-            .encode_tx(&mut crate::tx_buf::TxSink::over(&mut buf))
+            .encode_tx(&mut crate::tx_buf::TxSink::over(stored))
             .is_err()
         {
             return Ok(None);
@@ -19352,6 +19387,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionActionsBinding<R, T> {
     /// ([`SessionLinkActions::note_end_cause`]).
     pub fn note_end_cause(&self, cause: crate::link::LinkCause) {
         self.inner.note_end_cause(cause);
+    }
+
+    /// Tell the bundle this binding acts on why the session's link ended, marked as its peer's
+    /// Close where `peer_close` ([`SessionLinkActions::note_end`]).
+    pub(crate) fn note_end(&self, cause: crate::link::LinkCause, peer_close: bool) {
+        self.inner.note_end(cause, peer_close);
     }
 
     /// The four `set_close_reason_*` actions: stage the reason the link's

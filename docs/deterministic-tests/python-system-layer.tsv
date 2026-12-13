@@ -42,12 +42,14 @@ scripts/lib/jobs.py	system	clock,thread	its subject is a pool of forked workers 
 scripts/lib/kit_compare.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/kit_size_delta.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/land_flow_stats.py	system	process	its subject is a landing's commits as git holds them: the selftest commits a fixture repository it makes and reads its history back through git
+scripts/lib/kconfig_fragment.py	system	process	its subject is git's text merge as a merge driver is handed it: the selftest has git merge-file merge the three copies of a fragment it writes, the markers at the size asked for, and judges the rows of each conflict it leaves
 scripts/lib/land_preflight.py	system	process	its subject is git's merge as the landing queue's integrator makes it (merge-tree, the merge drivers, gate 0m's re-merge): the selftest merges branches of a fixture repository it makes onto its main and onto a queue of its items
 scripts/lib/lane_decline_read.py	pending	clock,process	census 2026-11-28: reached before the gate
 scripts/lib/lane_digest.py	pending	clock,thread,process	census 2026-11-28: reached before the gate
 scripts/lib/lane_input_closure.py	pending	clock,process	census 2026-11-28: reached before the gate
 scripts/lib/lane_verdicts.py	pending	clock,thread,process	owed a seam: the selftest makes fixture repositories (one pinned inside another) and reads a checkout of each through lane_digest's planner, whose own row is pending
-scripts/lib/merge_keeps_parents_gate.py	system	process	its subject is git's own re-merge of a merge's parents (merge-tree): the selftest re-merges merges of a fixture repository it makes, and of this clone's history where it holds them; the judge's timing runs on a clock it hands
+scripts/lib/merge_drivers.py	system	process	its subject is a clone's merge drivers as git reads them, from .gitattributes and the clone's config: the selftest registers the drivers in fixture repositories it makes and has git say which paths each merges and which commands the clone registered
+scripts/lib/merge_keeps_parents_gate.py	system	clock,process	its subject is git's own re-merge of a merge's parents (merge-tree): the selftest re-merges merges of a fixture repository it makes, and of this clone's history where it holds them; the judge's timing runs on a clock it hands, and the waits for a driver or a group it starts and ends are bounded on the host clock, a guard against a hang and never a verdict
 scripts/lib/message_catalog_map.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/no_allocator_link_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/no_panic_gate.py	system	process	its subject is a library as the pinned compiler links it: the selftest compiles fixture cdylibs with rustc at each panic strategy and reads their call graph through objdump and nm, so what the toolchain emits is what it judges
@@ -61,6 +63,7 @@ scripts/lib/pico_windows_package.py	pending	process	census 2026-11-28: reached b
 scripts/lib/pinned_library_gate.py	system	process	its subject is git's snapshot of a repository and its submodules: the selftest runs git over a fixture repository it makes
 scripts/lib/plan_store.py	system	clock,process	its subject is the host file system a store is kept on: the selftest dates records by the file times the host gives them, and has three processes write and trim one store at once over the host's locks and renames
 scripts/lib/platform_surface_matrix.py	pending	clock,thread,process	census 2026-11-28: reached before the gate
+scripts/lib/postsubmit.py	pending	random,process	owed a seam: the culprit search's selftest writes receipts through gate_ledger's publication, whose own row is pending, and asks git of the trees it makes
 scripts/lib/push_verdict_gate.py	system	process	its subject is the exit status bash gives a hook that sources push-verdict.sh: the selftest runs each way a gate can end in bash under set -euo pipefail, and has bash parse a hook it writes
 scripts/lib/reason_citation_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/red_lanes.py	system	process	its subject is a landing range as git gives it: the selftest reads main's rows at the base, the trailers of every commit of the range and the paths it changes from a fixture repository it makes; whether a unit moved it hands

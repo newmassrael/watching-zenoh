@@ -87,6 +87,8 @@
   <sce:feature name="e2e-sender-demux"/>
   <sce:feature name="e2e-supervision"/>
   <sce:feature name="egress-qos-overwrite" requires="codec-push pubsub-qos reply-egress-gate storage-profile"/>
+  <sce:feature name="entity-change"/>
+  <sce:feature name="entity-link-rules" requires="link-sets"/>
   <sce:feature name="event-ring"/>
   <sce:feature name="ext-body-rules"/>
   <sce:feature name="ext-pubsub-group-membership" requires="alloc wire-bincode"/>
@@ -121,6 +123,7 @@
   <sce:feature name="limits-zenoh"/>
   <sce:feature name="link-admission" requires="alloc"/>
   <sce:feature name="link-dial-walk"/>
+  <sce:feature name="link-history-gate"/>
   <sce:feature name="link-loss-count"/>
   <sce:feature name="link-peer"/>
   <sce:feature name="link-pipeline" requires="alloc"/>
@@ -184,6 +187,7 @@
   <sce:feature name="row-said-at"/>
   <sce:feature name="rx-control"/>
   <sce:feature name="rx-in-place" requires="codec-frame"/>
+  <sce:feature name="rx-key-plans"/>
   <sce:feature name="rx-lent-only"/>
   <sce:feature name="rx-path-counts"/>
   <sce:feature name="rx-push"/>
@@ -215,9 +219,11 @@
   <sce:feature name="shared-application-half" requires="alloc link-sets"/>
   <sce:feature name="shared-key-ids" requires="key-wire-forms"/>
   <sce:feature name="south-subregions" requires="alloc handshake-regions"/>
+  <sce:feature name="static-key-ids"/>
   <sce:feature name="storage-profile"/>
   <sce:feature name="supervision"/>
   <sce:feature name="switchboard" requires="codec-push"/>
+  <sce:feature name="test-doors"/>
   <sce:feature name="transfer-endpoint"/>
   <sce:feature name="transport-batching"/>
   <sce:feature name="transport-closed-whole" requires="face-departures"/>

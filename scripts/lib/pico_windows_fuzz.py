@@ -200,6 +200,13 @@ def commit_of() -> str:
     return done.stdout.strip() if done.returncode == 0 else "unknown"
 
 
+def run_paths(out: pathlib.Path, corpus: pathlib.Path | None) -> tuple[pathlib.Path, pathlib.Path, pathlib.Path]:
+    """The run's directory, its crashes' and its corpus', each absolute: the fuzzer runs in a directory
+    of its own, where a path read against the caller's names another place."""
+    out = out.resolve()
+    return out, out / "crashes", (corpus.resolve() if corpus else out / "corpus")
+
+
 def cmd_run(profile: str, seconds: int, out: pathlib.Path, corpus: pathlib.Path | None) -> int:
     if sys.platform != "win32":
         raise Refusal("the release library is fuzzed on a Windows host: its harness is compiled with MSVC's cl")
@@ -207,10 +214,8 @@ def cmd_run(profile: str, seconds: int, out: pathlib.Path, corpus: pathlib.Path 
         raise Refusal(f"--seconds is a positive number of seconds, not {seconds}")
     arch = pwp.arch_of_target(pup.host_triple())
     host = pup.Windows(pwp.ARCHES[arch][1], arch)
-    out.mkdir(parents=True, exist_ok=True)
-    crashes = out / "crashes"
-    crashes.mkdir(exist_ok=True)
-    corpus = corpus or out / "corpus"
+    out, crashes, corpus = run_paths(out, corpus)
+    crashes.mkdir(parents=True, exist_ok=True)
     sanitizer = pup.SANITIZERS[SANITIZER]
     os.environ.setdefault(sanitizer.options_variable, sanitizer.options)
     digest = tree_digest(profile)
@@ -295,6 +300,11 @@ def selftest() -> int:
     expect("the fuzzer runs for the seconds given, from the corpus, with the input bound and crashes kept",
            command[:2] == ["t.exe", "c"] and "-max_total_time=30" in command and f"-max_len={MAX_LEN}" in command
            and any(c.startswith("-artifact_prefix=x") for c in command), command)
+
+    paths = run_paths(pathlib.Path("o"), pathlib.Path("c"))
+    expect("the run's directory, its crashes and its corpus are absolute, for a fuzzer run in another directory",
+           paths == tuple(pathlib.Path.cwd().resolve() / p for p in ("o", "o/crashes", "c"))
+           and run_paths(pathlib.Path("o"), None)[2] == paths[0] / "corpus", paths)
 
     loaded = ("INFO: Loaded 1 modules   (412 inline 8-bit counters): 412 [0x1, 0x2),\n"
               "INFO: Loaded 1 modules   (90311 inline 8-bit counters): 90311 [0x3, 0x4),\n")

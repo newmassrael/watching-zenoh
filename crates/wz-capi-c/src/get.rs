@@ -270,9 +270,9 @@ pub unsafe extern "C" fn z_get_options_default(this_: *mut z_get_options_t) {
             // R311y545 — BLOCK, and it is 0 in zenoh-c (the enum is
             // INVERTED against zenoh-pico's). This literal was 1, which
             // spells DROP here; upstream's request-side default is
-            // `CongestionControl::DEFAULT_REQUEST` = Block. Named rather
-            // than a literal now, because the literal is what went wrong.
-            congestion_control: crate::publisher::Z_CONGESTION_CONTROL_BLOCK,
+            // `CongestionControl::DEFAULT_REQUEST` = Block, which the zenoh
+            // preset states and the request default getter reads.
+            congestion_control: crate::publisher::z_internal_congestion_control_default_request(),
             is_express: false,
             allowed_destination: 0,
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
@@ -1857,6 +1857,46 @@ mod tests {
         assert_eq!(default_qos.congestion(), CongestionControl::Block);
         assert_eq!(default_qos.priority(), Priority::Data);
         assert!(!default_qos.is_express());
+    }
+
+    /// A get and a querier asked with zenoh-c's default options ask at the zenoh preset's request
+    /// default, which blocks, and so does the request default getter. The CONTROL is the push
+    /// default, which drops. Turned red by a default door that writes DROP, or by one that no
+    /// longer reads the preset's value.
+    #[test]
+    fn the_default_get_and_querier_options_ask_at_the_presets_request_qos() {
+        use crate::publisher::{
+            congestion_from_c, z_internal_congestion_control_default_push,
+            z_internal_congestion_control_default_request,
+        };
+        use crate::querier::{z_querier_options_default, z_querier_options_t};
+        use wz_session_core::qos::CongestionControl;
+        use wz_session_core::wire_dialect::WireDialect;
+
+        let contract = WireDialect::Zenoh.request_congestion();
+        assert_eq!(
+            congestion_from_c(z_internal_congestion_control_default_push()),
+            CongestionControl::Drop,
+            "CONTROL: a put's default drops"
+        );
+        assert_eq!(
+            congestion_from_c(z_internal_congestion_control_default_request()),
+            contract
+        );
+        // SAFETY: each struct is zeroed, live and writable, and filled by its own door.
+        let (get, querier) = unsafe {
+            let mut get: z_get_options_t = std::mem::zeroed();
+            z_get_options_default(&mut get);
+            let mut querier: z_querier_options_t = std::mem::zeroed();
+            z_querier_options_default(&mut querier);
+            (get, querier)
+        };
+        assert_eq!(congestion_from_c(get.congestion_control), contract, "z_get");
+        assert_eq!(
+            congestion_from_c(querier.congestion_control),
+            contract,
+            "z_querier"
+        );
     }
 
     /// The defaults are upstream's, and `timeout_ms` is 0 meaning "resolve the

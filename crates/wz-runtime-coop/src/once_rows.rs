@@ -16,7 +16,7 @@ use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
-use wz_session_core::bounded::{Arena, BoundedVec, LendRefused, OnUse, ARENA_ALIGN};
+use wz_session_core::bounded::{Arena, BoundedVec, LendRefused, OnUse, Placer, ARENA_ALIGN};
 
 /// Why a table of rows made on use was not made: the allocator had no room for its `bytes` of
 /// rows ([`OnceRows::counted`]).
@@ -245,6 +245,13 @@ impl<T, const N: usize> LentOnceRows<T, N> {
     /// A table of `rows` rows lent from `arena`, none holding a value, written by nothing where
     /// the arena is zeroed. Refused, taking nothing, past `N` rows or past what the arena has left.
     pub fn lent(arena: &mut Arena, rows: usize) -> Result<Self, LendRefused> {
+        Self::unmade(arena, rows).map(UnmadeOnceRows::rows)
+    }
+
+    /// The rows of a table of `rows` rows lent from `arena` as [`Self::lent`] lends them, with no
+    /// table made over them yet. Refused, taking nothing, past `N` rows or past what the arena has
+    /// left.
+    pub fn unmade(arena: &mut Arena, rows: usize) -> Result<UnmadeOnceRows<T, N>, LendRefused> {
         const {
             assert!(
                 core::mem::align_of::<T>() <= ARENA_ALIGN,
@@ -254,19 +261,47 @@ impl<T, const N: usize> LentOnceRows<T, N> {
         if rows > N {
             return Err(LendRefused::OverCeiling { rows, ceiling: N });
         }
-        let bytes = rows
-            .checked_mul(core::mem::size_of::<T>())
-            .and_then(|values| values.checked_add(Self::values_at(rows)));
-        let at = arena.lend_zeroed_span(bytes)?;
-        // SAFETY: the span holds `rows` flag bytes and, from `values_at(rows)`, aligned for `T`
-        // as the span's start is (`ARENA_ALIGN`), `rows` values.
-        let values = unsafe { NonNull::new_unchecked(at.as_ptr().add(Self::values_at(rows))) };
-        Ok(Self {
-            made: at.cast::<AtomicBool>(),
-            values: values.cast::<UnsafeCell<MaybeUninit<T>>>(),
+        let at = arena.lend_zeroed_span(Self::span_bytes(rows))?;
+        Ok(UnmadeOnceRows {
+            at,
             count: rows,
-            _owns: PhantomData,
+            _of: PhantomData,
         })
+    }
+
+    /// The rows of a table of `rows` rows placed by `lend` as the session's plan counted them, as
+    /// [`Self::unmade`] lends them; rows of none past `N` or once a table was short, which the
+    /// placer answers once for its set ([`Placer::whole`]).
+    pub fn placed(lend: &mut Placer<'_>, rows: usize) -> UnmadeOnceRows<T, N> {
+        const {
+            assert!(
+                core::mem::align_of::<T>() <= ARENA_ALIGN,
+                "an arena's span is aligned for a value"
+            )
+        };
+        // Past `N` the span is none, which the placer keeps as the set's shortfall.
+        let bytes = if rows > N {
+            None
+        } else {
+            Self::span_bytes(rows)
+        };
+        match lend.zeroed_span(bytes) {
+            Some(at) => UnmadeOnceRows {
+                at,
+                count: rows,
+                _of: PhantomData,
+            },
+            None => UnmadeOnceRows::default(),
+        }
+    }
+
+    /// The bytes of the span of `rows` rows: their flags, then their values from the next offset
+    /// aligned for one. `None` past the address space.
+    const fn span_bytes(rows: usize) -> Option<usize> {
+        match rows.checked_mul(core::mem::size_of::<T>()) {
+            Some(values) => values.checked_add(Self::values_at(rows)),
+            None => None,
+        }
     }
 
     /// Row `row`'s flag and value's place, past the rows `None`.
@@ -357,6 +392,53 @@ impl<T, const N: usize> Drop for LentOnceRows<T, N> {
             // SAFETY: each value made is dropped once, here, in place; the memory is the arena's,
             // which outlives the table.
             unsafe { core::ptr::drop_in_place(value) };
+        }
+    }
+}
+
+/// The rows of a [`LentOnceRows`] lent from an arena with no table made over them yet
+/// ([`LentOnceRows::unmade`]): no value lies in them and none is dropped, so whoever holds them
+/// until the table is made owes nothing on a refusal between. The one table over the rows is made
+/// by consuming them ([`Self::rows`]).
+pub struct UnmadeOnceRows<T, const N: usize> {
+    /// The span's first byte: the rows' flags, then their values.
+    at: NonNull<u8>,
+    count: usize,
+    _of: PhantomData<fn() -> T>,
+}
+
+impl<T, const N: usize> UnmadeOnceRows<T, N> {
+    /// The table over the rows, none holding a value.
+    pub fn rows(self) -> LentOnceRows<T, N> {
+        // SAFETY: the span holds `count` flag bytes, each zero, and, from `values_at(count)`,
+        // aligned for `T` as the span's start is (`ARENA_ALIGN`), `count` values
+        // (`LentOnceRows::unmade`); consumed here, so no other table is made over it. Or the
+        // dangling rows of none of `Default`, which no row reaches.
+        let values = unsafe {
+            NonNull::new_unchecked(
+                self.at
+                    .as_ptr()
+                    .add(LentOnceRows::<T, N>::values_at(self.count)),
+            )
+        };
+        LentOnceRows {
+            made: self.at.cast::<AtomicBool>(),
+            values: values.cast::<UnsafeCell<MaybeUninit<T>>>(),
+            count: self.count,
+            _owns: PhantomData,
+        }
+    }
+}
+
+/// Rows of none: what a lend that was refused hands back
+/// (`wz_session_core::bounded::TableLender::lend_with`), and what is left once the table is made
+/// over the rows a holder kept.
+impl<T, const N: usize> Default for UnmadeOnceRows<T, N> {
+    fn default() -> Self {
+        Self {
+            at: NonNull::dangling(),
+            count: 0,
+            _of: PhantomData,
         }
     }
 }
@@ -612,5 +694,57 @@ mod tests {
         assert_eq!(table.iter().count(), 1);
         drop(table);
         assert_eq!(drops.get(), 1, "the table drops the one value made");
+    }
+
+    /// Rows placed by a placer take the span a lend of the same rows takes, read empty over memory
+    /// that held other bytes, and make a table of each of them; rows past the bound are placed as
+    /// none, taking nothing, and the placer's set is not whole. Turned red by a placement of another
+    /// span than the lend's, rows placed past the bound, or a span not zeroed.
+    #[test]
+    fn placed_rows_take_the_lends_span_and_rows_past_the_bound_are_none() {
+        type Rows<'d> = LentOnceRows<Counted<'d>, 4>;
+        let (mut lent, _) = arena_over(4 * Rows::ROW_BYTES + ARENA_ALIGN, 0x5a, false);
+        let _rows = Rows::unmade(&mut lent, 3).expect("the arena holds the rows");
+        let (mut arena, _) = arena_over(4 * Rows::ROW_BYTES + ARENA_ALIGN, 0x5a, false);
+        let mut place = Placer::over(&mut arena);
+        let unmade = Rows::placed(&mut place, 3);
+        assert_eq!(place.whole(), Ok(()));
+        assert_eq!(
+            arena.high_water(),
+            lent.high_water(),
+            "CONTROL: the lend's span"
+        );
+        let table = unmade.rows();
+        assert_eq!(table.len(), 3);
+        assert!(
+            table.rows().all(|row| row.is_none()),
+            "no row holds a value"
+        );
+
+        let (mut arena, _) = arena_over(8 * Rows::ROW_BYTES + ARENA_ALIGN, 0, false);
+        let mut place = Placer::over(&mut arena);
+        let past = Rows::placed(&mut place, 5);
+        assert!(place.whole().is_err(), "rows past the bound are not placed");
+        assert!(past.rows().is_empty());
+        assert_eq!(arena.high_water(), 0, "rows past the bound take nothing");
+    }
+
+    /// The rows a refused lend hands back make a table that holds no value and refuses every make
+    /// without calling it; rows lent with no table made take their bytes at the lend, and the
+    /// table made over them later has each of them. Turned red by rows of none that count a row
+    /// (`UnmadeOnceRows::default`), or a table made over lent rows with another count.
+    #[test]
+    fn a_table_of_no_row_refuses_every_make() {
+        type Rows<'d> = LentOnceRows<Counted<'d>, 4>;
+        let (mut arena, _) = arena_over(4 * Rows::ROW_BYTES + ARENA_ALIGN, 0, false);
+        let unmade = Rows::unmade(&mut arena, 3).expect("the arena holds the rows");
+        assert!(arena.high_water() > 0, "the rows are taken at the lend");
+        assert_eq!(unmade.rows().len(), 3);
+        let table = UnmadeOnceRows::<Counted<'_>, 4>::default().rows();
+        assert!(table.is_empty(), "a table of no row");
+        assert!(table.get(0).is_none());
+        assert_eq!(table.rows().count(), 0);
+        // SAFETY: the table has no row, so `write` is not called.
+        assert!(unsafe { table.made(0, |_| unreachable!("a table of no row")) }.is_none());
     }
 }

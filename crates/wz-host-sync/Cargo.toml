@@ -14,8 +14,8 @@
 # Every lock and condition variable here is one word, made in a `const` context and movable while
 # no thread holds it, so a value that is one can live in a `static` and in a value that moves; a
 # thread that must wait sleeps on that word, and a release wakes a thread only when one waits on
-# it. No `std`, nothing exported and nothing allocated: `spawn_fn` moves a thread's body into
-# a record of a static pool of `THREADS`. Also the typed forms (`Mutex`, `Condvar`, `RwLock`,
+# it. No `std` and nothing exported; nothing allocated but what `spawn_fn` asks (`alloc`):
+# `spawn_on` moves a thread's body into a record its owner keeps. Also the typed forms (`Mutex`, `Condvar`, `RwLock`,
 # `Instant`, `OnceLock`), in the shape of `std`'s: the one lock every crate of a C ABI's graph holds for a value
 # it makes while a session is open, on every host, with `std` or without.
 
@@ -36,11 +36,11 @@ name = "wz_host_sync"
 path = "src/lib.rs"
 
 [features]
-# `limits-zenoh`: the build is a zenoh preset's, so the limits this crate sizes storage by take a
-# zenoh preset's default (`src/limits_generated.rs`): the pool of threads starts as many as the
-# preset's sessions need, as zenoh bounds no sessions of a process. The session core's own
-# `limits-zenoh` turns it on, so the two read one value. Off, every limit keeps the declared default.
-limits-zenoh = []
+# `alloc`: `spawn_fn`, which lays a thread's record in a block of the heap that the record's last
+# end gives back, for a thread whose owner cannot keep its record until it ends (`spawn_on` takes
+# the owner's). A library with a global allocator turns it on; the rest of the crate allocates
+# nothing with it.
+alloc = []
 
 # A build of one thread: a library every call of which comes from one thread at a time and which
 # starts no thread, as zenoh-pico's single-threaded build is (`wz-capi-pico`'s `single-thread`).
@@ -48,6 +48,14 @@ limits-zenoh = []
 # nothing and its timed wait sleeps out its deadline, and a spawn is refused. The tests that start
 # threads are left out of a build with it.
 one-thread = []
+
+# `thread-names`: a thread of a role (`ThreadRole`, `spawn_as`) names itself by the role and how
+# many of the role's threads were spawned before it, before its body runs, as zenoh names each
+# thread of its runtimes. Off, as zenoh-pico starts its tasks with no name, a thread of a role is
+# spawned as any other, keeping its maker's name, and a role holds no name. The C ABIs'
+# capability of the same name (deploy/wz-config.toml) turns it on through `wz-platform`'s. A
+# thread of a role is one `spawn_fn` starts, so it carries what that needs.
+thread-names = ["alloc"]
 
 # `model`: the model checker (`src/model.rs`). A test runs a scenario of threads under every
 # schedule of them up to a bound, one at a time on a clock of the model's own that moves only when

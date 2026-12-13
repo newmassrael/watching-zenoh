@@ -55,7 +55,7 @@ of a package is found on a Linux host before a Windows runner builds it. One ver
 exit 1 when any failed.
 
 `--type-check-release` is `--type-check` of every profile a release ships (`RELEASE_PROFILES`)
-in the form a release ships, for x64 (`release_type_checks`): Layer C1pw runs it on a Linux host,
+in the form a release ships, for x64 and x86 (`release_type_checks`): Layer C1pw runs it on a Linux host,
 so a Windows compile error of a release package is found on the change that makes it.
 
 `--dll-check-release` links, on a Linux host, the DLL of every profile a release ships for x64 and
@@ -378,6 +378,7 @@ import wz_config  # noqa: E402
 import pico_host_ceiling as ceiling  # noqa: E402  (the rule of a row of the ceiling table)
 import build_normalization  # noqa: E402  (the ship rule: no path of the build in a shipped file)
 import shipped_names  # noqa: E402  (the check of a shipped file's paths and names)
+import pe_facts  # noqa: E402  (the one reader of a PE image's section table)
 import capi_library_build  # noqa: E402  (the library's crate and its build command, shared with a pinning repository)
 import run_text  # noqa: E402  (the list a library's code is laid out by)
 import no_heap_ratchet_gate  # noqa: E402  (the rows the no-heap reading of a package is judged against)
@@ -615,7 +616,8 @@ THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # capability and the session's document or policies turn each behaviour on;
 # docs/design/behaviour-capabilities-as-policies.md section 4.4). `accept-cookie` is the one whose
 # policy has another name, `handshake-cookie`, at `fixed` in the release as zenoh-pico's acceptor;
-# `concurrent-reads` is of the multi-threaded arm alone, which its capability implies.
+# `concurrent-reads` and `thread-names` are of the multi-threaded arm alone, which each capability
+# implies.
 # `interface-list-no-heap` has no policy: it changes where Linux's interface walk takes its memory
 # from and none of its entries, and a Windows library reads the system's adapter table either way,
 # so its rows read what the twin's do. Section 9.1 names each behaviour the release leaves out, and
@@ -645,8 +647,8 @@ RELEASE_BEHAVIOURS = (
     "dial-address-reader", "dial-in-flight", "ext-body-rules", "handshake-regions",
     "handshake-sieve", "interest-answer", "interest-future", "interface-list-no-heap", "link-admission",
     "listen-in-background", "multicast-send-hold", "outbound-key-canon", "query-replies-with-final", "reassembly-router",
-    "scout-group-socket", "scout-rx-verdicts", "scouting-ext-read-past", "tx-fragment-credit",
-    "tx-held-wait",
+    "scout-group-socket", "scout-rx-verdicts", "scouting-ext-read-past", "thread-names",
+    "tx-fragment-credit", "tx-held-wait",
 )
 # Every feature held apart over the twin, the doors first.
 HELD_APART = RELEASE_DOORS + RELEASE_BEHAVIOURS
@@ -2488,24 +2490,12 @@ def release_notes(template: str, facts: dict) -> str:
 
 def pe_sections(image: bytes) -> list[tuple[str, int, int]]:
     """(name, size in memory, characteristics) of every section of a PE image, read from its own
-    section table; bytes that are no PE image are refused."""
-    if len(image) < 0x40 or image[:2] != b"MZ":
-        raise Refusal("not a PE image: no MZ header")
-    pe = int.from_bytes(image[0x3C:0x40], "little")
-    if image[pe:pe + 4] != b"PE\0\0":
-        raise Refusal("not a PE image: no PE signature where the MZ header points")
-    coff = pe + 4
-    count = int.from_bytes(image[coff + 2:coff + 4], "little")
-    optional = int.from_bytes(image[coff + 16:coff + 18], "little")
-    table = coff + 20 + optional
-    out: list[tuple[str, int, int]] = []
-    for i in range(count):
-        row = image[table + 40 * i:table + 40 * (i + 1)]
-        if len(row) < 40:
-            raise Refusal("not a PE image: its section table runs past the file")
-        name = row[:8].rstrip(b"\0").decode("ascii", "replace")
-        out.append((name, int.from_bytes(row[8:12], "little"), int.from_bytes(row[36:40], "little")))
-    return out
+    section table (`pe_facts.sections`); bytes that are no PE image are refused."""
+    try:
+        rows = pe_facts.sections(image)
+    except pe_facts.PeError as err:
+        raise Refusal(str(err)) from None
+    return [(row.name, row.size, row.flags) for row in rows]
 
 
 def pe_sizes(image: bytes) -> dict[str, int]:
@@ -2561,12 +2551,7 @@ def pe_directories(image: bytes) -> tuple[list[tuple[int, int, int, int]], list[
     count = min(int.from_bytes(image[first - 4:first], "little"), (opt + optional_size - first) // 8)
     directories = [(int.from_bytes(image[first + 8 * i:first + 8 * i + 4], "little"),
                     int.from_bytes(image[first + 8 * i + 4:first + 8 * i + 8], "little")) for i in range(count)]
-    table = opt + optional_size
-    sections = []
-    for i in range(int.from_bytes(image[coff + 2:coff + 4], "little")):
-        row = image[table + 40 * i:table + 40 * (i + 1)]
-        sections.append((int.from_bytes(row[12:16], "little"), int.from_bytes(row[8:12], "little"),
-                         int.from_bytes(row[16:20], "little"), int.from_bytes(row[20:24], "little")))
+    sections = [(row.rva, row.size, row.stored, row.offset) for row in pe_facts.sections(image)]
     return sections, directories
 
 
@@ -2709,7 +2694,7 @@ def pe_exports(image: bytes) -> list[str]:
 
 
 # A section of a PE image whose bytes are code (IMAGE_SCN_MEM_EXECUTE).
-SCN_MEM_EXECUTE = 0x20000000
+SCN_MEM_EXECUTE = pe_facts.SCN_MEM_EXECUTE
 
 
 def pe_export_table(image: bytes) -> tuple[str, list[tuple[str, bool]]]:
@@ -4117,11 +4102,12 @@ def type_check_commands(features: list[str], env: dict[str, str], ext_env: dict[
     return checks
 
 
-# The width `--type-check-release` checks the release profiles for: x64, the width the push run's
-# Windows package job builds. A file compiled for Windows alone, in one profile's feature set (a
-# Windows file of the single-threaded arm that reaches a module of the multi-threaded one), is
-# compiled by no check of a Linux host but this one, and by that job only after the change lands.
-RELEASE_CHECK_ARCHES = ("x64",)
+# The widths `--type-check-release` checks the release profiles for: every width a release ships
+# (`ARCHES`). A file compiled for Windows alone, in one profile's feature set (a Windows file of the
+# single-threaded arm that reaches a module of the multi-threaded one), is compiled by no check of a
+# Linux host but this one, and by the Windows package job only after the change lands.
+# `--dll-check-release` links for its own widths (`RELEASE_DLL_CHECK_ARCHES`).
+RELEASE_CHECK_ARCHES = ("x64", "x86")
 
 
 def release_type_checks() -> tuple[list[str], list[str], list[str]]:
@@ -6873,10 +6859,13 @@ def selftest() -> int:
            split_envs[f"{EXT_CRATE} release"] == {"WZ_LIMIT_Y": "4"}
            and split_envs[f"{LIB_CRATE} release"] == {"WZ_POLICY_A": "on"})
     # The release checks (`--type-check-release`, Layer C1pw). Red if a release profile, the release
-    # form or the x64 width leaves them.
-    expect("the release checks are every release profile, for x64, in the form a release ships",
-           release_type_checks() == (list(RELEASE_PROFILES), ["x64"], list(RELEASE_FORMS))
-           and ARCHES["x64"][0] == "x86_64-pc-windows-msvc")
+    # form or a width a release ships leaves them.
+    expect("the release checks are every release profile, for every width a release ships, in the form "
+           "a release ships",
+           release_type_checks() == (list(RELEASE_PROFILES), ["x64", "x86"], list(RELEASE_FORMS))
+           and list(RELEASE_CHECK_ARCHES) == list(ARCHES)
+           and [ARCHES[arch][0] for arch in RELEASE_CHECK_ARCHES] == ["x86_64-pc-windows-msvc",
+                                                                       "i686-pc-windows-msvc"])
     if wz_config.kconfiglib_module() is not None:
         # The single-threaded release profile's check compiles the Windows files of the library
         # without the modules of the multi-threaded arm, so a Windows file's `use` of one of them is
@@ -8181,7 +8170,7 @@ def selftest() -> int:
         symbols = {lim["id"]: lim["kconfig"] for lim in twin_decl["limits"]}
         value_ids = {lid for _, lid in wz_config.limit_rows(twin_decl)}
         value_ids |= {lim["id"] for lim in twin_decl["limits"]
-                      if "derived" in lim and set(lim["derived"]["max_of"]) <= value_ids}
+                      if "derived" in lim and set(wz_config.derivation_sources(lim)) <= value_ids}
         value_ids |= {lim["id"] for lim in twin_decl["limits"] if lim.get("default_from") in value_ids}
         value_symbols = {symbols[lid] for lid in value_ids}
         arm_values = {}

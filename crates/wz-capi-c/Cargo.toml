@@ -150,6 +150,9 @@ default = [
     # The session's faces read by several threads at once, as zenoh-c reads each link on a task of
     # its own (`deploy/wz-config.toml`, `concurrent-reads`).
     "concurrent-reads",
+    # The threads a session starts named by their role and their count, as zenoh-c's runtime names
+    # its threads (`deploy/wz-config.toml`, `thread-names`).
+    "thread-names",
 ]
 # The engine a session runs on (docs/design/tokio-engine-exit.md, T3), one a build, as the pico
 # C ABI's are (docs/capi-pico-on-coop-engine.md, D4). `engine-tokio`: the session on its own
@@ -330,6 +333,11 @@ concurrent-reads = [
     "wz-runtime-posix?/owner-ports",
     "wz-session-core/carries-concurrent-reads",
 ]
+# The threads the cooperative engine starts (its read task, a team's owners) named by their role and
+# how many of the role's threads were started before it (`wz-capi-coop`'s `thread-names`), as
+# zenoh-c's runtime names each of its threads. The tokio engine names the threads it starts
+# whatever is named, so nothing is forwarded to it.
+thread-names = ["wz-capi-coop?/thread-names"]
 # A listen locator the open does not require tried once and the open going on, one the network
 # refuses listened on again behind it, and a connection that arrives past `accept_pending`
 # handshakes closed at once, as zenoh-c's session does: the session's `listen-in-background` and
@@ -937,8 +945,8 @@ wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks"] }
 wz-node-time = { path = "../wz-node-time" }
 # The host's own clocks and sleep, which the platform doors (`src/platform.rs`) read as the pico
 # ABI's do: a failed system call answers a value there, where `std`'s clocks and sleep panic. Already
-# in the graph through `wz-node-time`'s `std`. The tests hold every thread of its pool
-# (`spawn_fn`) too (`host_threads_bound`).
+# in the graph through `wz-node-time`'s `std`. A task is a thread of the host's, its record in the
+# task's own block (`src/task.rs`).
 wz-host-sync = { path = "../wz-host-sync" }
 # The encoding id table and the `zint` codec, named where they live as the node's clock is.
 wz-codecs = { path = "../wz-codecs", default-features = false }

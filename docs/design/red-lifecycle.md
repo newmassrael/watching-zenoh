@@ -282,6 +282,31 @@ with the part's private test modules replaced by the test's defining file). Unde
 a test case's row would close the queue as wide as the lane's, which section 5 refuses. Until then a red is a lane step's, a leg part's or a hosted
 job's (section 11, step 9).
 
+## 10a. Per leg part
+
+A lane parted by its legs (`runci_plan.LEG_PARTED`: Layer C0, C1ay, C1mc) is judged by the fleet
+part by part: a part is a set of legs joined by `--after`, named by its first leg, a bx unit with
+a digest, a receipt and a row of its own (`<lane>:<part>`). A hosted job runs such a lane whole,
+so its step was one red however many parts failed, and a part that turned red under a lane already
+red opened nothing. Three readings keep the part the unit everywhere:
+
+- **The ledger's lines.** A red ledger prints a line a failed leg, `runci legs failed: <lane>
+  <leg>`, and then their count, `runci legs closed: <lane> <n>` (`_runci_legs_close`). A log
+  that lost a line or the count names no set (`runci_plan.failed_legs`), which is never read as
+  "no new red".
+- **The hosted reading.** The sheriff reads a red step of such a lane as a fail of each part a
+  failed leg belongs to and a pass of every other, at the commit's own parts, and a green step as
+  a pass of each part (`red_life.by_parts`). A red part's row names the legs it failed
+  (`evidence.legs`). Its fingerprint is the lane's digest: the lane's digest moves whenever a
+  part's does, so a fail is never taken for a pass at new inputs. A red step whose failed legs
+  are not known whole stays the lane's.
+- **The postsubmit verdict.** Each tip's record says which reds are new and which carried from
+  the tip judged before on main's first parents (`postsubmit.turned`), and its lines name each
+  new red. A red is carried only when the tip before did not pass it and a row stands for it, so
+  the carried set takes a unit only from the reds the tip before carried or said new, and never
+  one nothing on main names the first red tip of. Of a carried part, a leg red now and not at the
+  tip before is named under the part (`new_legs`, read from the log the failed run kept).
+
 ## 11. Steps (each a commit; each selftest case written red first)
 
 1. This note, and the pointers from commit-verdicts.md 2 and two-tier-verification.md 7.
