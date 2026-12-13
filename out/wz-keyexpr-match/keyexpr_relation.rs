@@ -1,7 +1,7 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 5b7188df17121b87f1adf60116466fb92a79f74abaeabfaaacb3354b526edc67
+// source-hash: 3485a86e052b6e3787c51ba506dcb8b1a9f6ae62140ff8007799e0ef07240959
 // source: keyexpr_relation.scxml
-// SCE-MAP: keyexpr_relation.scxml:51 :: _forge_body
+// SCE-MAP: keyexpr_relation.scxml:53 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="algorithm")
 // Runtime: sce_forge_runtime
@@ -19,7 +19,7 @@ use super::keyexpr_relation_dp;
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x5b7188df17121b87;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x3485a86e052b6e37;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
@@ -28,24 +28,7 @@ pub fn keyexpr_relation(a: &[u8], b: &[u8], relation: u8, wild_single: bool, wil
     while (at as usize) < a.len() && (at as usize) < b.len() && sce_forge_runtime::algorithm::proven::at(&a, at) == sce_forge_runtime::algorithm::proven::at(&b, at) && sce_forge_runtime::algorithm::proven::at(&a, at) != 42 {
         at = sce_forge_runtime::algorithm::proven::add::<u32>(at, 1);
     }
-    let mut parts: bool = (at as usize) < a.len() || (at as usize) < b.len();
-    if (at as usize) < a.len() {
-        if sce_forge_runtime::algorithm::proven::at(&a, at) == 42 || sce_forge_runtime::algorithm::proven::at(&a, at) == 36 {
-            parts = false;
-        }
-        if sce_forge_runtime::algorithm::proven::at(&a, at) == 47 && (sce_forge_runtime::algorithm::proven::add::<u32>(at, 1) as usize) < a.len() && sce_forge_runtime::algorithm::proven::at(&a, sce_forge_runtime::algorithm::proven::add::<u32>(at, 1)) == 42 {
-            parts = false;
-        }
-    }
-    if (at as usize) < b.len() {
-        if sce_forge_runtime::algorithm::proven::at(&b, at) == 42 || sce_forge_runtime::algorithm::proven::at(&b, at) == 36 {
-            parts = false;
-        }
-        if sce_forge_runtime::algorithm::proven::at(&b, at) == 47 && (sce_forge_runtime::algorithm::proven::add::<u32>(at, 1) as usize) < b.len() && sce_forge_runtime::algorithm::proven::at(&b, sce_forge_runtime::algorithm::proven::add::<u32>(at, 1)) == 42 {
-            parts = false;
-        }
-    }
-    if parts {
+    if (at as usize) < a.len() && (at as usize) < b.len() && sce_forge_runtime::algorithm::proven::at(&a, at) >= 48 && sce_forge_runtime::algorithm::proven::at(&b, at) >= 48 {
         return false;
     }
     if !bounded {
