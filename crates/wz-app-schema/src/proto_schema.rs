@@ -116,11 +116,11 @@
 //! over, is a thousand paths from a ten-line file), so a [`NameSink`] that
 //! writes its names somewhere bounds how many it takes and refuses past that.
 
-use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use wz_session_core::sentence;
+use wz_session_core::sorted_vec::{SortedVecMap, SortedVecSet};
 
 use crate::proto_lex::{Pos, SyntaxError};
 use crate::proto_parse::{
@@ -258,7 +258,7 @@ pub struct Extension {
 
 pub struct Linker<'f, 'a> {
     files: &'f [ProtoFile<'a>],
-    by_name: BTreeMap<&'a str, usize>,
+    by_name: SortedVecMap<&'a str, usize>,
     state: Vec<State>,
     /// Per file, the syntax it declared; read when a message or an enum is
     /// registered.
@@ -270,17 +270,17 @@ pub struct Linker<'f, 'a> {
     import_sites: Vec<Vec<(String, Pos)>>,
     /// Per file, the files whose symbols an importer of it can see: itself and
     /// whatever it imports `public`, transitively.
-    exports: Vec<BTreeSet<usize>>,
+    exports: Vec<SortedVecSet<usize>>,
     /// Per file, the files whose symbols it can name: itself, its direct
     /// imports, and what they export.
-    visible: Vec<BTreeSet<usize>>,
-    symbols: BTreeMap<String, Symbol>,
+    visible: Vec<SortedVecSet<usize>>,
+    symbols: SortedVecMap<String, Symbol>,
     pub msgs: Vec<Msg>,
     pub enums: Vec<EnumInfo>,
     /// Every extension field of every file read, by full name. Kept beside
     /// `symbols` and not in it: a clash between an extension and another symbol
     /// is not diagnosed by this reader, which never needed the extension.
-    extensions: BTreeMap<String, Extension>,
+    extensions: SortedVecMap<String, Extension>,
     /// Per file, its own `option` statements, in the order written.
     pub file_options: Vec<Vec<FieldOption>>,
 }
@@ -325,7 +325,7 @@ impl<'f, 'a> Linker<'f, 'a> {
 
     /// An empty linker over `files`, once the names are known to be distinct.
     fn new(files: &'f [ProtoFile<'a>]) -> Result<Self, ProtoDiagnostic> {
-        let mut by_name = BTreeMap::new();
+        let mut by_name = SortedVecMap::new();
         for (i, f) in files.iter().enumerate() {
             if by_name.insert(f.name, i).is_some() {
                 return Err(ProtoDiagnostic::argument(sentence![
@@ -343,12 +343,12 @@ impl<'f, 'a> Linker<'f, 'a> {
             syntaxes: alloc::vec![Syntax::Proto2; files.len()],
             packages: alloc::vec![String::new(); files.len()],
             import_sites: alloc::vec![Vec::new(); files.len()],
-            exports: alloc::vec![BTreeSet::new(); files.len()],
-            visible: alloc::vec![BTreeSet::new(); files.len()],
-            symbols: BTreeMap::new(),
+            exports: alloc::vec![SortedVecSet::new(); files.len()],
+            visible: alloc::vec![SortedVecSet::new(); files.len()],
+            symbols: SortedVecMap::new(),
             msgs: Vec::new(),
             enums: Vec::new(),
-            extensions: BTreeMap::new(),
+            extensions: SortedVecMap::new(),
             file_options: alloc::vec![Vec::new(); files.len()],
         })
     }
@@ -571,8 +571,8 @@ impl<'a> Linker<'_, 'a> {
         // itself can: `import public` re-exports, a plain `import` does not.
         self.syntaxes[file] = ast.syntax;
         self.file_options[file] = ast.options.clone();
-        let mut exports = BTreeSet::from([file]);
-        let mut visible = BTreeSet::from([file]);
+        let mut exports: SortedVecSet<usize> = [file].into_iter().collect();
+        let mut visible: SortedVecSet<usize> = [file].into_iter().collect();
         for (dep, kind) in deps {
             visible.extend(self.exports[*dep].iter().copied());
             if *kind == ImportKind::Public {
@@ -769,8 +769,7 @@ impl<'a> Linker<'_, 'a> {
         let package = self.packages[file].clone();
         for name in &e.fields {
             self.extensions
-                .entry(join(scope, name))
-                .or_insert_with(|| Extension {
+                .get_or_insert_with(join(scope, name), || Extension {
                     file,
                     package: package.clone(),
                 });
@@ -833,7 +832,7 @@ impl<'a> Linker<'_, 'a> {
             ));
         };
 
-        let mut seen: BTreeMap<u64, &str> = BTreeMap::new();
+        let mut seen: SortedVecMap<u64, &str> = SortedVecMap::new();
         let mut fields = Vec::with_capacity(m.fields.len());
         for f in &m.fields {
             let number = f.number;

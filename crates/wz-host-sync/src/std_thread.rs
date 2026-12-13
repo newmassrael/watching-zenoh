@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A thread of `std`'s, for a library with `std` whose thread is not one of the pool's
+//! A thread of `std`'s, for a library with `std` whose thread is not one of the host's own
 //! ([`crate::spawn_fn`]): named, as many as the host gives, and a panic of its body kept for its
 //! join, as `std::thread::Builder` starts it. In a build with the model checker (`model`) a
 //! thread started from a thread of a model's run is a thread of that run, so the model schedules it

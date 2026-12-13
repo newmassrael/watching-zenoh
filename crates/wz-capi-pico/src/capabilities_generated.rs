@@ -147,6 +147,8 @@ capabilities! {
     142 "link-history-gate"
     143 "entity-link-rules"
     144 "rx-key-plans"
+    145 "close-tells-peers"
+    146 "initial-final-every-peer-link"
 }
 
 retired_capabilities! {

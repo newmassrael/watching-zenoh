@@ -760,6 +760,47 @@ fn only_a_reliable_blocking_put_from_a_face_or_a_link_state_message_goes_through
     );
 }
 
+/// The Final of a query its asker sent with default options goes through the stage as data, so a
+/// link with no room, as one is while a joining node's declarations fill it, holds the Final
+/// until there is room and the asker is told its query ended. The node writes the Final at the
+/// QoS it read off the query's Request, so the asker's default decides. The CONTROL is a query
+/// that states `Drop`, whose Final keeps its send and may be dropped. Turned red by a default
+/// query asked at the wire's default QoS, which drops.
+#[cfg(feature = "codec-response-final")]
+#[test]
+fn the_final_of_a_default_query_is_held_through_a_burst_and_not_dropped() {
+    use super::egress::Lane;
+    use wz_session_core::query_options::QueryOptions;
+
+    let rig = Rig::new(false);
+    let final_of = |options: &QueryOptions| {
+        let request = wz_session_core::request_build::build_request_query_with_meta(
+            9,
+            wz_session_core::wire_key::WireKey::literal("demo/snapshot").expect("a literal key"),
+            &wz_session_core::metadata::QueryMetadata {
+                qos: Some(options.effective_qos()),
+                ..Default::default()
+            },
+        )
+        .expect("the Request is built");
+        NetworkMessage::ResponseFinal(wz_session_core::response_final_build::build_response_final(
+            request.rid,
+            wz_session_core::declare_ext_qos::read_request_qos(&request),
+        ))
+    };
+    assert_eq!(
+        rig.fwd.held_lane(&final_of(&QueryOptions::get()), true),
+        Some(Lane::Data),
+        "the Final of a default query is held"
+    );
+    let dropped = QueryOptions::get().with_congestion_control(CongestionControl::Drop);
+    assert_eq!(
+        rig.fwd.held_lane(&final_of(&dropped), true),
+        None,
+        "CONTROL: the Final of a query that states Drop may be dropped"
+    );
+}
+
 /// A link-state message with nothing in it, which is all these tests need of one.
 fn empty_link_state() -> OamOwned {
     wz_session_core::linkstate_oam::build_linkstate_oam_owned(&LinkstateListOwned {

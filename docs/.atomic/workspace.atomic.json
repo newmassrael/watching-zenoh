@@ -6774,6 +6774,311 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5621": {
+      "decision_summary": "Read the stand-in build's carriers as Cargo does, and build zenoh with them in the lane that claims it.",
+      "changes_bullets": [
+        "test(wz-config): Read a graded case's features as the gate builds it.",
+        "fix(wz-config): Read the stand-in build's carriers as Cargo does."
+      ],
+      "verification_bullets": [
+        "wz_config --check and --selftest 950/950; sixteen static gates, facade_forward and prose_feature"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the leg stand-in-build.coop of Layer C1cn is first run after the landing, with its part's time read against its budget"
+      ]
+    },
+    "Round 5622": {
+      "decision_summary": "Let the operation bench turn a capability on, and build its wz arm again where its level or its switches move.",
+      "changes_bullets": [
+        "fix(bench): Build the wz arm again where its level or switches move.",
+        "feat(bench): Build the shipped wz arm with capabilities turned on."
+      ],
+      "verification_bullets": [
+        "pico-compare selftest and perf_matrix selftest pass; eight static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5623": {
+      "decision_summary": "Judge the upstream suite on the coop engine beside the tokio one, against one expectation file.",
+      "changes_bullets": [
+        "fix(wz-verify): Write the Z8 gate script's digest its port holds.",
+        "build(ci): Run the Z8 tests on the cooperative engine, Layer Z8c.",
+        "feat(wz-verify): Read the Z8 table of each engine.",
+        "feat(z8): Measure upstream's tests on either engine."
+      ],
+      "verification_bullets": [
+        "retired_script_gate passes; wz-verify engine_cases_hold and the Z8 gate's tests 8 ran; runci_plan, unwired_lane_lint and lanes_gate --check"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the first reading of Layer Z8c on the coop engine is taken after the landing"
+      ]
+    },
+    "Round 5624": {
+      "decision_summary": "Cut the library image's static RAM by laying its tables, records and stores by what a build holds.",
+      "changes_bullets": [
+        "test(capi-c): Wait for a task's thread to end without a clock.",
+        "test(pico): Open listeners over the program's transport at once.",
+        "fix(pico): Keep a provided memory's link queues in its arena.",
+        "fix(coop): Reserve no queue of a program link the open has not got.",
+        "feat(session-core): Give a link its queues as it takes its row.",
+        "test(coop): Bound what a listener reserves for its links' queues.",
+        "build(config): Write the fixtures the dropped thread bound derives.",
+        "docs(logic-census): Follow the lines the thread record moved.",
+        "chore(census): Name wz-host-sync's alloc on the feature surface.",
+        "build(config): Drop the host's thread bound with the pool it sized.",
+        "refactor(capi-c): Keep a task's thread record in the task's own block.",
+        "refactor(capi-pico): Name the heap record of the library's host threads."
+      ],
+      "verification_bullets": [
+        "named tests of core 91, host-sync 17 and model 52, tls 3, app-schema 6, app-frame 13, capi-c 5, capi-pico 91, coop arena and reach 101 of 102; eleven clippy forms; 16 static gates; size-verdict on the lane base -24/-168/-128 flash and -808/-6624/-6616 RAM"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "tests::arena::a_plan_with_every_row_holds_exactly_arena_rows reads 28 rows against 29 in the app-transport, host-pages, listen form; the lane takes it next"
+      ]
+    },
+    "Round 5625": {
+      "decision_summary": "Read an array of the layers' script once, not at every line that expands it, so the plan job ends under its limit.",
+      "changes_bullets": [
+        "fix(lane-digest): Read an array of a shell text once, not a line."
+      ],
+      "verification_bullets": [
+        "lane_digest --selftest passes; the analysis of 94 lanes hashes alike and took 79.3 s of CPU against 197.7 s; sixteen static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the plan job's wall time on the hosted runner is read from the first run after the landing"
+      ]
+    },
+    "Round 5626": {
+      "decision_summary": "Read once whether a token's link names an engine, and write down why the step's estimate was wrong.",
+      "changes_bullets": [
+        "refactor(capi-port): Read whether a link names an engine once.",
+        "docs(design): Say why CP-E5 read less than was expected of it."
+      ],
+      "verification_bullets": [
+        "port cancellation tests 14/14, coop token and cancel tests 12/12 and the racing cancel 1/1; clippy of two port forms; size-verdict on the lane base 0/-32/-16, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5627": {
+      "decision_summary": "Profile the shipped arm's first link, which has names, and count each function's calls a received message.",
+      "changes_bullets": [
+        "feat(pico-compare): Count each function's calls a received message.",
+        "test(pico-compare): Hold the first link's refusal beside a package.",
+        "fix(pico-compare): Read the package arm's first link, which has names.",
+        "feat(pico-compare): Profile the shipped arm's first link on request.",
+        "fix(bench): Build the wz arm again where its level or switches move.",
+        "feat(bench): Build the shipped wz arm with capabilities turned on."
+      ],
+      "verification_bullets": [
+        "pico-compare selftest and perf_matrix selftest pass; six static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5628": {
+      "decision_summary": "Read the census's shards from the commit the plan judges, so a nightly runs as many as there are.",
+      "changes_bullets": [
+        "fix(ci): Read the census's shards from the commit the plan judges."
+      ],
+      "verification_bullets": [
+        "lane_verdicts --check and --selftest 121/121; test_sets --check and --selftest 67/67; two named wz-verify tests; clippy of wz-verify"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the next hosted nightly is the first to make its matrix this way"
+      ]
+    },
+    "Round 5629": {
+      "decision_summary": "Run the hosted lanes in one image named by its content, read by the planner in both its forms.",
+      "changes_bullets": [
+        "fix(image): Hold gdb in the image for the unwind lane's job.",
+        "feat(wz-plan): Read the build image of a unit as the planner does.",
+        "build(image): Add the noble reference variant of the build image.",
+        "build(image): Give each variant of the lock its own recipe hash.",
+        "fix(ci): Start the image workflow on main by dispatch.",
+        "fix(image): Hold the image census to the lanes main has now.",
+        "build(ci): Build the image twice and judge it against the lock.",
+        "build(ci): Prepare Layer C1cs to run in the build image.",
+        "build(checks): Run a unit in the image only where hosted does.",
+        "build(image): Add a reproducible build image and its lock."
+      ],
+      "verification_bullets": [
+        "wz-plan 16 tests; image_lock 68, runci_plan 103 and lane_digest 498 selftests; image_lock and runci_plan --check; fourteen static gates; bx --explain-declaration reads the merged declaration"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the image itself is built and its lanes compared after the landing"
+      ]
+    },
+    "Round 5630": {
+      "decision_summary": "Ask a query that names no QoS at the request default of upstream, Block, so its Final is never dropped on a full link.",
+      "changes_bullets": [
+        "fix(mcu): ask a slot get with no QoS stated at the request default.",
+        "test(coop): a get is asked at the request QoS unless it states Drop.",
+        "test(runtime-tokio): hold default-query frames to the request QoS.",
+        "refactor(capi): read the get default QoS from the preset contract.",
+        "fix(query): ask a query with no QoS stated at the request default.",
+        "test(router): end a query a silent hosted queryable is given.",
+        "test(router): end a hosted query once in every order of a join."
+      ],
+      "verification_bullets": [
+        "session-core query 69 and query_options 19, ext-pubsub 1, capi-c 1, capi-pico 1, capi-coop get 48, router-core forward 402, runtime-tokio query 123, session-mcu 34; nine clippy runs; sixteen static gates; size-verdict 0/0/-16, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Layer E6f and the MCU image matrix are run after the landing"
+      ]
+    },
+    "Round 5631": {
+      "decision_summary": "Say the budget table a tool reads where the selftests are chosen, not in a module an install runs.",
+      "changes_bullets": [
+        "fix(tool-memory): Say what the tools read outside the module."
+      ],
+      "verification_bullets": [
+        "tool_install_inputs_gate and tool_memory_gate --selftest pass on the merge; changed_gate_selftests --selftest and --check"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5632": {
+      "decision_summary": "Print, from the legs' table, the forms a change has to be compiled in.",
+      "changes_bullets": [
+        "feat(legs): Print the forms a change has to be compiled in."
+      ],
+      "verification_bullets": [
+        "nondefault_legs --selftest and --check; forms over 215ece3b02, the landing that broke a form, names one with group and the owned rows; fourteen static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5633": {
+      "decision_summary": "Give a publish's dropped faces to the layer that owns them, and repay reds of Layer C0.",
+      "changes_bullets": [
+        "fix(pico-options): Read the facts const a facts static names.",
+        "docs(tests): Give the two merge drivers their system rows.",
+        "refactor(face-send): Keep what a publish finds of a session in L2.",
+        "fix(tool-memory): Read a measured tool once its own program runs."
+      ],
+      "verification_bullets": [
+        "tool_install_inputs_gate and tool_memory_gate pass on the merge; face_send 6, congestion 25; size-verdict 0/0/-16, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "three gates each still name one new thing that a landing of 2026-12-13 brought: fact_owner_gate the rows of PublisherGates, python_selftest_layer_gate formal_units.py, round_fed_gate_reach pico_upstream_windows_run.py; the next item repays the three. completeness_gate waits for a recorded run of Layer Z"
+      ]
+    },
+    "Round 5634": {
+      "decision_summary": "Read the release's Windows size rows in one declared run, and let the Windows commands bring their results back.",
+      "changes_bullets": [
+        "build(git): Ignore what the Windows commands bring back.",
+        "feat(bx): Declare the run that reads the Windows size rows.",
+        "feat(bx): Read the release's Windows size rows in one run."
+      ],
+      "verification_bullets": [
+        "selftest 28 of 28, bx --explain-declaration, eighteen static gates; the first real run waits for the one Windows host"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the 34 blank size rows are filled from the first runs of both widths"
+      ]
+    },
+    "Round 5635": {
+      "decision_summary": "Look a record's face up once, take the session for it once, and hand events and replies from one site each.",
+      "changes_bullets": [
+        "refactor(capi-coop): Hand events and replies by one site each.",
+        "refactor(capi-coop): Take the session for a record out of line.",
+        "fix(capi-coop): Read a face's lookups in a test build without push.",
+        "test(capi-coop): Count no take of a record handed under its step's.",
+        "refactor(capi-coop): Hand a record the step's hold, not a new take.",
+        "refactor(capi-coop): Look a record's face up once, end arrivals once."
+      ],
+      "verification_bullets": [
+        "the named set of wz-capi-coop, 49 tests; clippy and sixteen static gates on the same tree before the restack; size-verdict -32/-368/-384, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "instruction counts of both arms are read after the landing"
+      ]
+    },
+    "Round 5636": {
+      "decision_summary": "Make a close that tells its peers, and the rule of a Final, choices of the build for the pico library.",
+      "changes_bullets": [
+        "test(sets): Cut the census into the shards its new legs need.",
+        "build(config): Write what the two close and Final switches derive.",
+        "feat(capi-pico): Add the close-tells-peers and Final-rule switches."
+      ],
+      "verification_bullets": [
+        "three named tests in the form with the switch and without it; clippy of wz-capi-pico in two forms, wz-capi-coop and wz-capi-core; pdef +0, nostd and api no symbol and no text byte moved with +8 of rodata that a branch of scripts alone read there too"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5637": {
+      "decision_summary": "Choose a config reader's defaults when it is called, so a module that imports it does not take crates/ for its input, and read no whole script for a word in a string.",
+      "changes_bullets": [
+        "fix(lane-digest): Read a script whole only for words its code spells.",
+        "fix(wz-config): Name no manifest reader as a parameter's default."
+      ],
+      "verification_bullets": [
+        "lane_digest --check is red without it, 1025 of 3186 units moved by one line of a test, and passes with it; wz_config --check and --selftest, pyrefs 13, clippy of wz-plan, sixteen static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
