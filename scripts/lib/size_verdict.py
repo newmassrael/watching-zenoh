@@ -192,6 +192,9 @@ PE_UNINITIALIZED, PE_DISCARDABLE = 0x00000080, 0x02000000
 PE_EXECUTE, PE_WRITE = 0x20000000, 0x80000000
 #: The value a row of deploy/ship_capabilities.toml states.
 STATED = re.compile(r"flash (-?[0-9]+), ram (-?[0-9]+): (\S.*)")
+#: A crate's disambiguator in a demangled name: a hash of its version and features, so it moves when a
+#: capability is turned on and no body did.
+DISAMBIGUATOR = re.compile(r"(?<=\w)\[[0-9a-f]{9,16}\]")
 #: How near the value read a stated one is: this many bytes, or this share of it when that is more.
 #: The same capability reads a little differently over another base.
 NEAR_BYTES, NEAR_SHARE = 256, 0.02
@@ -310,7 +313,7 @@ class Receipt:
                 if len(p) != 4 or not p[1].isdigit():
                     raise Unreadable(f"{what}: a symbol line is not `SYM <size> <kind> <name>`: {line!r}")
                 if p[2] in SYMBOL_KINDS:
-                    self.symbols[f"{p[2]} {p[3]}"] += int(p[1])
+                    self.symbols[f"{p[2]} {DISAMBIGUATOR.sub('', p[3])}"] += int(p[1])
                     symbols += 1
         if not sections:
             raise Unreadable(f"{what}: no allocated section (a receipt of the symbols alone is an old "
@@ -1258,6 +1261,9 @@ def selftest_ship(expect: Callable[..., None]) -> None:
     dll = Receipt(_dll(5000, "a b"), "dll")
     expect("a DLL's parts follow its sections' flags, and what the loader drops is none", dll.parts == {
         "text": 5000, "rodata": 1200, "data.rel.ro": 0, "data": 64, "bss": 32, "other": 0}, dll.parts)
+    named = Receipt(_dll(1, "a").replace("wz::step", "<wz_x[ea89d7e34cdedb59]::S<[u8; 16]>>::step"), "named")
+    expect("a name is read without its crates' hashes, which move with the capabilities",
+           list(named.symbols) == ["t <wz_x::S<[u8; 16]>>::step"], list(named.symbols))
     expect("a DLL names its capabilities", dll.capabilities == {"a", "b"}, dll.capabilities)
     try:
         Receipt("PSEC .text many 60000020\nSYM 1 t x\nFP rustc y\n", "bad")

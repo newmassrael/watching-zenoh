@@ -12,7 +12,8 @@ toolchain's own linker with no library of Visual Studio (crates/.cargo/capi-nost
 `pico_windows_package.py --dll-check-release` (Layer C1pd) already links it on a Linux host. So this
 image is that link, the same code for the same target by the same compiler and linker, and no Linux
 library stands in for it. It is the DLL less one thing: the C objects of Mbed TLS, which no C
-compiler of a Linux host builds for Windows. They move with their own pin and not with wz's code.
+compiler of a Linux host builds for Windows. They move with their own pin and not with wz's code,
+and the Windows package job still reads the DLL whole.
 
 ## It runs in any tree
 
