@@ -3123,11 +3123,10 @@ mod tokio_engine {
         // The scout's snapshot, resolved from its configuration as an open resolves one.
         let policy = config.resolve_policies()?.policy;
         let stream = ScoutStream::start(plan, policy, asked, move |hello| {
-            let whatami = match hello.whatami.map(|role| role.to_api()) {
-                Some(1) => WhatAmI::Router,
-                Some(2) => WhatAmI::Peer,
-                Some(4) => WhatAmI::Client,
-                _ => return,
+            let whatami = match hello.whatami {
+                EngineWhatAmI::Router => WhatAmI::Router,
+                EngineWhatAmI::Peer => WhatAmI::Peer,
+                EngineWhatAmI::Client => WhatAmI::Client,
             };
             let Ok(zid) = ZenohIdProto::try_from(hello.zid.as_slice()) else {
                 return;

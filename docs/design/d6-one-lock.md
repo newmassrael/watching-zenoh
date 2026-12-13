@@ -1,6 +1,8 @@
 # One lock: one raw lock, one session monitor, values with one holder (design D6)
 
-Status: design, fixed before code. Nothing below is built yet. Figures marked [measured] are read
+Status: built but for step D6.4, the side tables under the session's monitor: section 13 reads
+each step in main's code. D6.4 is taken in one step with O5 of `o1-one-owner.md` (coordinator,
+2026-12-13). The sections before 13 are the design as it was fixed before code. Figures marked [measured] are read
 from the size ledger's explain files (the 12-02 ruler, loaded bytes, owner lines) of the case named;
 figures marked [estimate] are this note's, read from the bodies they name, and are what the finished
 replacement is measured against, not results.
