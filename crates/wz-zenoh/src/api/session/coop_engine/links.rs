@@ -889,6 +889,38 @@ mod tests {
         meet_and_carry_over("quic", &material);
     }
 
+    /// A put and a get pass a router between two clients, each over a link of `quic/`, as they do
+    /// over `tcp/`.
+    #[cfg(feature = "transport_quic")]
+    #[test]
+    fn a_put_and_a_get_pass_a_router_over_quic_links() {
+        let material = Material::issued("quic-router");
+        for scheme in ["tcp", "quic"] {
+            let endpoint = format!(r#""{scheme}/127.0.0.1:{}""#, free_port());
+            let opened = |mode: &str, listen: &str, connect: &str| {
+                crate::open(node(mode, listen, connect, &whole(&material)))
+                    .wait()
+                    .expect("opens")
+            };
+            let router = opened("router", &endpoint, "");
+            let asking = opened("client", "", &endpoint);
+            let answering = opened("client", "", &endpoint);
+            let payload = format!("over {scheme}");
+            assert_eq!(
+                put_reaches(&asking, &answering, &payload).as_deref(),
+                Some(payload.as_str())
+            );
+            assert_eq!(
+                get_answers(&asking, &answering, "answered"),
+                ["answered"],
+                "{scheme}"
+            );
+            for session in [asking, answering, router] {
+                session.close().wait().expect("closes");
+            }
+        }
+    }
+
     /// Why an open of `config` is refused, failing the test when it opens.
     fn refusal(config: Config) -> String {
         match crate::open(config).wait() {
