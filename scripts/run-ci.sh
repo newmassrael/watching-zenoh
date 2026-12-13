@@ -1578,6 +1578,14 @@ _runci_legs_close() {
     fi
     echo "  ${_rl_lane} FAIL: ${_rl_failed} of ${_rl_total} leg(s) failed:" \
          "${_RUNCI_LEGS_FAILED[*]-}" >&2
+    # A line a failed leg, then their count: a reader of a log in which the lane ran whole (a
+    # hosted job) says which of its parts failed from these (runci_plan.py failed_legs), and a log
+    # that lost a line or the count says no set at all rather than a short one.
+    local _rl_leg
+    for _rl_leg in ${_RUNCI_LEGS_FAILED[@]+"${_RUNCI_LEGS_FAILED[@]}"}; do
+        echo "runci legs failed: ${_rl_lane} ${_rl_leg}" >&2
+    done
+    echo "runci legs closed: ${_rl_lane} ${_rl_failed}" >&2
     if (( _rl_skipped > 0 )); then
         local _rl_s _rl_list=""
         for _rl_s in "${_RUNCI_LEGS_SKIPPED[@]}"; do
@@ -1688,6 +1696,10 @@ _runci_legs_selftest() {
     _rl_expect "the close fails once and names every red" \
         "close=1 verdict=failed legs red Bad dup later nosep; 2 skipped" "$_rl_out"
     _rl_expect "the siblings ran" "2 of 9 leg(s) passed" "$_rl_out"
+    _rl_expect "each red is a line of its own" "runci legs failed: FX red" "$_rl_out"
+    _rl_expect "a malformed leg is one too" "runci legs failed: FX nosep" "$_rl_out"
+    _rl_expect "and the reds are counted" "runci legs closed: FX 5" "$_rl_out"
+    _rl_refuse "a skipped leg is no red" "runci legs failed: FX after-red" "$_rl_out"
 
     # A clean ledger closes green with its derived evidence line.
     _rl_out="$( {
@@ -1701,6 +1713,7 @@ _runci_legs_selftest() {
     _rl_expect "a clean ledger closes green" "close=0 verdict=" "$_rl_out"
     _rl_expect "with its evidence" "FX: OK (2 ledger leg(s)" "$_rl_out"
     _rl_refuse "and no red" "FAIL" "$_rl_out"
+    _rl_refuse "nor a count of reds" "runci legs closed" "$_rl_out"
 
     # What `run_layer` refuses: an open ledger at return, a red close under a
     # 0, a leg with no ledger, and a ledger with no leg.
@@ -5602,6 +5615,9 @@ layer_c0_test_discipline() {
     # The text of a built library by crate, which a bisection of a profile's library reads at each
     # commit it builds: its crate attribution, its difference and its plan on synthetic input.
     _runci_leg package_row_text.selftest -- python3 scripts/lib/package_row_text.py --selftest
+    # The size verdict of a tip against its base (scripts/size-verdict.sh): its verdict of
+    # synthetic receipts and its plans over synthetic stores of receipts.
+    _runci_leg size_verdict.selftest -- python3 scripts/lib/size_verdict.py --selftest
     # The inline copies gate (docs/c-abi-migration/base-sessions.md section 6), which reads the
     # same cases by inlined function: its family names, its copy reader on a synthetic
     # .debug_info, its closure rule, threshold and ratchet on synthetic frames, and the committed

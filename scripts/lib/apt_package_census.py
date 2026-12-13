@@ -198,6 +198,9 @@ _add("cmake", "Builds the cached native RocksDB engine via the local composite a
       "allfeat-clippy"])
 _add("strace", "Layer C1st's facility oracle reads each packaged artifact's runs through it "
      "(scripts/lib/facility_trace.py --judge).", ["capi-c-arms"])
+_add("gdb", "Layer C1uw walks a probe library of the release form to main with GDB, from its "
+     "debug file and, the control, without it (scripts/lib/unwind_debug_frame.py "
+     "--prove-debugger).", ["capability-cost"])
 _add("bubblewrap", "Layer C1st's facility oracle runs a raw Ethernet group on a network of its own "
      "(a user and network namespace), given CAP_NET_RAW over it or not "
      "(scripts/lib/facility_trace.py own_network).", ["capi-c-arms"])
