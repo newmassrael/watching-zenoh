@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Keep a fragment's channel with the group's receive: a build with joins alone compiles.
+'''
+changes = '''
+- fix(session-core): Keep a fragment's channel with the group's receive.
+'''
+verification = '''
+- the red form's clippy and tests; session-core group 148; coop group 166; 14 static gates
+'''
+carry = '''
+- the lane C1g is run on main after the landing
+'''
