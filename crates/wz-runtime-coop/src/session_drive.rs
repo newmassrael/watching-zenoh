@@ -5712,6 +5712,62 @@ mod wake_budget_tests {
         );
     }
 
+    /// A driver that holds the pump and serves what is due ([`SessionPump::service_due`]) does the
+    /// waiting itself, so its link is told to wait for nothing however far the session's next due
+    /// lies. CONTROL: the step of a loop that waits in its link is given the time until that due.
+    /// Turned red by a service that gives the link the session's due to wait for.
+    #[cfg(feature = "session-unicast-accept")]
+    #[test]
+    fn a_driver_that_serves_what_is_due_has_its_link_wait_for_nothing() {
+        let link = Rc::new(Recording::default());
+        let (_hold, mut pump, now_ms) = acceptor_over(link.clone());
+        let _ = pump.service_due(now_ms, &mut |_event: IterationEvent<'_, '_>| {});
+        let _ = pump.service_due(now_ms, &mut |_event: IterationEvent<'_, '_>| {});
+        assert_eq!(*link.budgets.borrow(), [0, 0], "the driver is the wait");
+        let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
+        assert!(
+            link.budgets.borrow().last().is_some_and(|ms| *ms > 0),
+            "CONTROL: the loop's step waits in its link"
+        );
+    }
+
+    /// A timer of the runtime is no due of the session: serving the session fires none, so a
+    /// driver woken for one would be woken again at once for as long as nothing runs the runtime.
+    /// It bounds the wait of a loop that waits in its link, which holds the runtime up. Turned red
+    /// by a `LinkSession::due_ms` that names the runtime's timer, and by a wait that leaves it out.
+    #[test]
+    fn a_timer_of_the_runtime_bounds_the_links_wait_and_is_no_due_of_the_session() {
+        let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+        let clock = CoopTime::new(&runtime);
+        let timers = clock.clone();
+        let mut sleep = core::pin::pin!(timers.sleep(3));
+        let link = Rc::new(Recording::default());
+        let (actions, _hold, _key) = held(Null, clock.clone());
+        let now_ms = clock.now_monotonic_ms();
+        let config = SessionDriveConfig {
+            timeouts: SessionTimeouts::from_build(),
+            role: SessionRole::Acceptor,
+            max_iters: None,
+        };
+        let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
+        let mut pump = SessionPump::try_new(runtime, link.clone(), actions, entropy, clock, config)
+            .expect("the heap has room");
+        hand_time(&mut pump, now_ms);
+        let alone = pump.due_ms(now_ms);
+        let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+        assert!(
+            core::future::Future::poll(sleep.as_mut(), &mut cx).is_pending(),
+            "CONTROL: the timer stands in the runtime's queue"
+        );
+        assert_eq!(pump.due_ms(now_ms), alone, "the session is due as it was");
+        let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
+        assert_eq!(
+            link.budgets.borrow().last().copied(),
+            Some(3),
+            "the link's wait ends as the timer falls due"
+        );
+    }
+
     /// A session stepped with a transport its owner keeps is due as that transport's timers hold
     /// its link's due: read in place where no turn read it yet, so not at once, then at the
     /// application layer's deadline its actions hold, the nearer. Turned red by a
