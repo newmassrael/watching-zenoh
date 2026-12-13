@@ -6464,6 +6464,39 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5604": {
+      "decision_summary": "Hold by a test that a frame a stream took in part is finished before the next, and record zenoh-pico's torn batch as a defect not followed.",
+      "changes_bullets": [
+        "docs(census): Exclude the short-write tests from the logic census.",
+        "docs(parity): Record pico's peer send that tears a short-written batch.",
+        "test(coop): Finish a frame the stream took in part before the next."
+      ],
+      "verification_bullets": [
+        "coop short_writes named tests; citation gate --check pass; tests and docs only"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5605": {
+      "decision_summary": "Print the units of a commit by units-at --at, one wz-formal-units/1 document, with exits 0 answered, 2 refused and 3 not available here.",
+      "changes_bullets": [
+        "feat(formal-units): Print the units of a commit by units-at --at.",
+        "fix(dll-lanes): Derive a commit older than a file its reader names."
+      ],
+      "verification_bullets": [
+        "units-at --at origin/main answers from the real product (exit 0), an unknown commit is refused (exit 2); formal_units selftest 88, lane_digest 495; five reversions observed red"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
