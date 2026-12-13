@@ -1060,6 +1060,18 @@
 "wz-capi-coop:engine::owners:::0eda59a7 read-team" = ""
 "wz-capi-coop:engine::owners:::0eda59a7 wz-session-core/limits-zenoh" = ""
 
+# The same module where a path's links are read by tasks (`link-tasks`), whose owners are marked
+# past the pool's bound (`MARKED`): the form whose table holds those marks, built beside the leg
+# of the several groups under one path.
+"wz-capi-coop:engine::owners:::171274a2" = "wz-capi-coop|hook|engine::owners::|"
+"wz-capi-coop:engine::owners:::171274a2 group-host" = ""
+"wz-capi-coop:engine::owners:::171274a2 link-tasks" = ""
+"wz-capi-coop:engine::owners:::171274a2 listen" = ""
+"wz-capi-coop:engine::owners:::171274a2 multicast-beside-unicast" = ""
+"wz-capi-coop:engine::owners:::171274a2 query" = ""
+"wz-capi-coop:engine::owners:::171274a2 queryable" = ""
+"wz-capi-coop:engine::owners:::171274a2 wz-session-core/limits-zenoh" = ""
+
 # What an open runs of the tasks a path asks (`engine::path_task_admission::`): in the form
 # that runs a receive task (`link-tasks`, beside the listening host's leg) and in one that does
 # not (`link-settings` alone), whose open refuses it.
