@@ -890,6 +890,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.router().map(|router| router.mcast_member_peak())
     }
 
+    /// How many keys of its group's subscribers the router has held at most
+    /// (`FaceRouter::group_subs_advertised_peak`); `None` while no router is made.
+    #[cfg(all(test, feature = "group"))]
+    pub(crate) fn router_group_subs_peak(&self) -> Option<usize> {
+        self.router()
+            .map(|router| router.group_subs_advertised_peak())
+    }
+
     /// Whether the engine's router holds the session's groups (`Self::route_groups`).
     #[cfg(feature = "group")]
     pub(super) fn routes_groups(&self) -> bool {

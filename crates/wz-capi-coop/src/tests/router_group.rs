@@ -689,6 +689,15 @@ fn a_node_tells_its_router_its_groups_subscribers_and_routers() {
         .expect("the client declares the listener");
     let _at_member = hear(&member, "demo/grp/sub/x");
     let stalled = Instant::now() + STALL;
+    while node.router_group_subs_peak() != Some(1) {
+        assert!(
+            Instant::now() < stalled,
+            "STALL: the node's router holds {:?} keys of its group's subscribers",
+            node.router_group_subs_peak()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let stalled = Instant::now() + STALL;
     while !told.lock().unwrap().contains(&true) {
         assert!(
             Instant::now() < stalled,
