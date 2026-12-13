@@ -21,7 +21,7 @@ source "$root/scripts/lib/artifact-root.sh"
 wz_artifact_root_init "$root"
 cd "$root"
 
-kept_dir=$(wz_artifact_dir "$root/target/captures")
+kept_dir=$(wz_artifact_dir target/captures)
 if [ ! -d "$kept_dir" ]; then
     echo "bless-captures: nothing is kept at $kept_dir; run the byte-identity check of a capture first" >&2
     exit 1
