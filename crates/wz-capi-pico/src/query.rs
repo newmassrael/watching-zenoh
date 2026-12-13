@@ -2898,6 +2898,114 @@ mod tests {
         );
     }
 
+    /// What a reply door was moved is consumed whatever it answers: refused for a null query, a
+    /// null key, a key not in canon form, a key outside the query or no payload, a Put has spent its
+    /// payload, its attachment and its encoding, a Del its attachment and an Err its encoding,
+    /// each a value that frees once. The CONTROL is each door's reply answered, which spends the
+    /// same. Turned red by a refusal read before what the door was moved is taken (`send_reply`),
+    /// as a split of the two may leave it.
+    #[test]
+    fn a_refused_reply_consumes_everything_it_was_moved() {
+        use crate::encoding::{z_internal_encoding_check, z_owned_encoding_t};
+        let bytes = |text: &core::ffi::CStr| {
+            let mut owned = crate::abi::z_owned_bytes_t::null_value();
+            // SAFETY: `owned` is a live, writable struct and the text NUL-terminated.
+            assert_eq!(
+                unsafe { crate::bytes::z_bytes_copy_from_str(&mut owned, text.as_ptr()) },
+                Z_OK
+            );
+            owned
+        };
+        let encoding = || {
+            let mut owned = z_owned_encoding_t::null_value();
+            // SAFETY: `owned` is a live, writable struct and the text NUL-terminated.
+            assert_eq!(
+                unsafe { crate::encoding::z_encoding_from_str(&mut owned, c"text/x;s".as_ptr()) },
+                Z_OK
+            );
+            owned
+        };
+        let view = FakeQuery {
+            keyexpr: "demo/q".to_owned(),
+            payload: Vec::new(),
+            attachment: Vec::new(),
+        };
+        // SAFETY: the marshal is dropped before `view`.
+        let mut marshal = unsafe { QueryMarshal::new(&view.record()) };
+        marshal.bind();
+        let mut tap = FormTap::default();
+        answer_with(&mut marshal, &mut tap, |marshal| unsafe {
+            let query = marshal as *const QueryMarshal as *const z_loaned_query_t;
+            let mut keys: [crate::abi::z_view_keyexpr_t; 3] = core::mem::zeroed();
+            for (key, text) in keys.iter_mut().zip([c"demo/q", c"demo//q", c"other/k"]) {
+                crate::keyexpr::z_view_keyexpr_from_str_unchecked(key, text.as_ptr());
+            }
+            let [own, crooked, other] = &keys;
+            let [own, crooked, other] =
+                [own, crooked, other].map(|key| crate::keyexpr::z_view_keyexpr_loan(key));
+            let null = core::ptr::null();
+            // A query, a key, whether a payload is moved, and what the door answers.
+            for (query, key, paid, want) in [
+                (query, own, true, Z_OK),
+                (null, own, true, Z_EINVAL),
+                (query, core::ptr::null(), true, Z_ERR_NULL),
+                (query, crooked, true, Z_EINVAL),
+                (query, own, false, Z_ERR_NULL),
+            ] {
+                let (mut payload, mut attachment, mut coding) =
+                    (bytes(c"p"), bytes(c"a"), encoding());
+                let mut put: z_query_reply_options_t = core::mem::zeroed();
+                z_query_reply_options_default(&mut put);
+                put.attachment = crate::bytes::z_bytes_move(&mut attachment);
+                put.encoding = crate::encoding::z_encoding_move(&mut coding);
+                let moved = if paid {
+                    crate::bytes::z_bytes_move(&mut payload)
+                } else {
+                    core::ptr::null_mut()
+                };
+                assert_eq!(z_query_reply(query, key, moved, &put), want);
+                assert_eq!(crate::bytes::z_internal_bytes_check(&payload), !paid);
+                assert!(!crate::bytes::z_internal_bytes_check(&attachment), "{want}");
+                assert!(!z_internal_encoding_check(&coding), "{want}");
+                crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut payload));
+            }
+            for (query, key, want) in [
+                (query, own, Z_OK),
+                (null, own, Z_EINVAL),
+                (query, core::ptr::null(), Z_ERR_NULL),
+                (query, crooked, Z_EINVAL),
+                (query, other, Z_ERR_KEYEXPR_NOT_MATCH),
+            ] {
+                let mut attachment = bytes(c"a");
+                let mut del: z_query_reply_del_options_t = core::mem::zeroed();
+                z_query_reply_del_options_default(&mut del);
+                del.attachment = crate::bytes::z_bytes_move(&mut attachment);
+                assert_eq!(z_query_reply_del(query, key, &del), want);
+                assert!(!crate::bytes::z_internal_bytes_check(&attachment), "{want}");
+            }
+            for (query, paid, want) in [
+                (query, true, Z_OK),
+                (null, true, Z_EINVAL),
+                (query, false, Z_ERR_NULL),
+            ] {
+                let (mut payload, mut coding) = (bytes(c"e"), encoding());
+                let mut err: z_query_reply_err_options_t = core::mem::zeroed();
+                z_query_reply_err_options_default(&mut err);
+                err.encoding = crate::encoding::z_encoding_move(&mut coding).cast();
+                let moved = if paid {
+                    crate::bytes::z_bytes_move(&mut payload)
+                } else {
+                    core::ptr::null_mut()
+                };
+                assert_eq!(z_query_reply_err(query, moved, &err), want);
+                assert_eq!(crate::bytes::z_internal_bytes_check(&payload), !paid);
+                assert!(!z_internal_encoding_check(&coding), "{want}");
+                crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut payload));
+            }
+        });
+        assert_eq!(tap.seen.len(), 3, "the three replies answered");
+    }
+
     /// A [`ReplyOut`] that records the kind and the attachment of each staged sample.
     #[derive(Default)]
     struct AttachmentTap {
@@ -4584,6 +4692,10 @@ mod kept_query_tests {
             assert_eq!(
                 refused, Z_ERR_SESSION_CLOSED,
                 "a closed session refuses the reply"
+            );
+            assert!(
+                !z_internal_bytes_check(&late),
+                "the refused reply's payload is consumed"
             );
             let dropping = allocations(|| z_query_drop(z_query_move(&mut copy)));
             assert_eq!(
