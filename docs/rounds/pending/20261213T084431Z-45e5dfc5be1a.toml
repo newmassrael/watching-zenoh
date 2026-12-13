@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Build the tools a merge driver runs in the account that merges, and hold each generator's tools to that.
+'''
+changes = '''
+- fix(landing): Give the integrator the generators' kconfiglib.
+'''
+verification = '''
+- derived_merge --check is red on the old declaration and passes now; --selftest 110; sixteen static gates; pc6 has python3-venv and reaches PyPI
+'''
+carry = '''
+- the integrator first builds the tool while it judges this item; a conflict in generated files after it shows whether anything else is missing
+'''
