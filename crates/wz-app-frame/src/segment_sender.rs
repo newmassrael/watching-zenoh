@@ -143,6 +143,8 @@ pub enum Refusal {
     },
 }
 
+wz_session_core::nested_pieces!(Refusal);
+
 impl Pieces for Refusal {
     fn put_to(&self, out: &mut dyn PieceOut) {
         match self {

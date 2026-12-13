@@ -111,6 +111,8 @@ pub enum KeyValue {
     Text(String),
 }
 
+wz_session_core::nested_pieces!(KeyValue);
+
 impl Pieces for KeyValue {
     fn put_to(&self, out: &mut dyn PieceOut) {
         match self {
@@ -205,6 +207,8 @@ pub enum Refusal {
     },
 }
 
+wz_session_core::nested_pieces!(Refusal);
+
 impl Pieces for Refusal {
     fn put_to(&self, out: &mut dyn PieceOut) {
         match self {
@@ -274,6 +278,8 @@ pub enum NewError {
         limit: usize,
     },
 }
+
+wz_session_core::nested_pieces!(NewError);
 
 impl Pieces for NewError {
     fn put_to(&self, out: &mut dyn PieceOut) {
@@ -881,6 +887,8 @@ pub struct StorageTooSmall {
     pub given: usize,
 }
 
+wz_session_core::nested_pieces!(StorageTooSmall);
+
 impl Pieces for StorageTooSmall {
     fn put_to(&self, out: &mut dyn PieceOut) {
         match self.needed {
@@ -920,6 +928,8 @@ pub enum RecordError {
         capacity: usize,
     },
 }
+
+wz_session_core::nested_pieces!(RecordError);
 
 impl Pieces for RecordError {
     fn put_to(&self, out: &mut dyn PieceOut) {
@@ -1089,6 +1099,8 @@ pub enum JudgeError {
     Receive(ReceiveError),
 }
 
+wz_session_core::nested_pieces!(JudgeError);
+
 impl Pieces for JudgeError {
     fn put_to(&self, out: &mut dyn PieceOut) {
         match self {
@@ -1209,6 +1221,8 @@ pub enum ProtectError {
     /// The sender refused the frame.
     Send(SendError),
 }
+
+wz_session_core::nested_pieces!(ProtectError);
 
 impl Pieces for ProtectError {
     fn put_to(&self, out: &mut dyn PieceOut) {

@@ -1938,7 +1938,10 @@ mod action_trace {
         );
         assert_eq!(actions.trace_snapshot().namespace_dropped_pushes, 0);
 
-        actions.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("a namespace"));
+        actions.set_namespace(crate::namespace::Namespace::with_keys(
+            OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
+            crate::table_hasher::TableHasher::from_seeds(1, 2),
+        ));
         let mut admit = NamespaceAdmit(&actions);
         assert!(
             admit.push(&mut literal("myns/in")),
@@ -4968,10 +4971,13 @@ mod expiry_without_a_run {
             .policy
             .select_tx_expiry_keeps_session(TxExpiryKeepsSession::On)
             .expect("the policy's domain holds on");
-        params
+        // A build that keeps its own count alone has the snapshot hold that one.
+        if let Err(refused) = params
             .limits
             .select_tx_expiry_close_after(Quota::at_most(2))
-            .expect("the limit's domain holds two");
+        {
+            assert!(refused.domain.is_singleton(), "{refused:?}");
+        }
         params.tx_queue = TxQueueConf::of_snapshot(&params.policy, &params.limits);
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(CountingLink::default());
         let actions =
@@ -10538,7 +10544,10 @@ fn a_reopen_clears_the_namespace_blocks_and_keeps_the_namespace() {
     }
 
     let (actions, _link) = bundle();
-    actions.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("a namespace"));
+    actions.set_namespace(crate::namespace::Namespace::with_keys(
+        OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
+        crate::table_hasher::TableHasher::from_seeds(1, 2),
+    ));
     let mut admit = NamespaceAdmit(&actions);
     assert!(
         !admit.declare(&mut declared(5, "other/x")),
@@ -11926,7 +11935,10 @@ mod namespace_egress {
             "CONTROL: with no namespace the key goes out as named"
         );
 
-        actions.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("a namespace"));
+        actions.set_namespace(crate::namespace::Namespace::with_keys(
+            OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
+            crate::table_hasher::TableHasher::from_seeds(1, 2),
+        ));
         let from = taken(&link);
         assert_eq!(
             actions.send_declare_subscriber(2, literal("demo/s")),

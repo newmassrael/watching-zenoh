@@ -169,6 +169,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -914,20 +915,25 @@ def census_rows(text: str) -> list[int] | None:
     return None if count is None else list(range(count))
 
 
-def census_rows_at(root: pathlib.Path, rev: str | None) -> list[int] | str:
-    """`census_rows` of the shards file of commit `rev` (the checkout's file for None), or why it
-    cannot be read."""
+def git_show(root: pathlib.Path, rev: str, rel: str) -> tuple[str | None, str]:
+    """The text of the file `rel` of commit `rev`, and what git says where it has none."""
+    shown = subprocess.run(["git", "show", f"{rev}:{rel}"], cwd=root, capture_output=True, text=True, check=False)
+    return (shown.stdout if shown.returncode == 0 else None), shown.stderr.strip()
+
+
+def census_rows_at(root: pathlib.Path, rev: str | None,
+                   show: Callable[[pathlib.Path, str, str], tuple[str | None, str]]) -> list[int] | str:
+    """`census_rows` of the shards file of commit `rev`, read by `show` (`git_show`), or of the
+    checkout's file for None, or why it cannot be read."""
     if rev is None:
         path = root / _SHARDS_FILE
         if not path.is_file():
             return f"{_SHARDS_FILE} is not there"
         text = path.read_text(encoding="utf-8")
     else:
-        shown = subprocess.run(["git", "show", f"{rev}:{_SHARDS_FILE}"], cwd=root, capture_output=True,
-                               text=True, check=False)
-        if shown.returncode != 0:
-            return f"{_SHARDS_FILE} of {rev} does not read: {shown.stderr.strip()}"
-        text = shown.stdout
+        text, why = show(root, rev, _SHARDS_FILE)
+        if text is None:
+            return f"{_SHARDS_FILE} of {rev} does not read: {why}"
     rows = census_rows(text)
     return rows if rows is not None else f"{_SHARDS_FILE}: its one row is not \"{CENSUS_TIER}\" = \"<jobs>\""
 
@@ -2380,14 +2386,20 @@ def selftest() -> int:
            and "lists its shards as [0, 1, 2, 3, 4]" in drifted[1][1]
            and len(drifted[2]) == 1 and "timeout-minutes 20" in drifted[2][0]
            and any(f.startswith("2 workflow job(s)") for f in drifted[3]), drifted)
-    # Red if the plan job's reading names other shards than the count in force, or reads a file out
-    # of its form as some count.
     # Red if the plan job's reading of a commit is not that commit's file, or a commit it cannot
     # read gives some count rather than why.
-    at_head, at_none = census_rows_at(ROOT, "HEAD"), census_rows_at(ROOT, "0" * 40)
+    commits = {("c", _SHARDS_FILE): render_shards(4), ("odd", _SHARDS_FILE): "x\n"}
+
+    def show(_root: pathlib.Path, rev: str, rel: str) -> tuple[str | None, str]:
+        text = commits.get((rev, rel))
+        return text, "" if text is not None else f"fatal: bad object {rev}"
+
+    at = [census_rows_at(ROOT, rev, show) for rev in ("c", "odd", "gone")]
     expect("the plan job reads a commit's shards file, and says why of a commit it cannot read",
-           isinstance(at_head, list) and at_head == list(range(len(at_head))) and len(at_head) >= 1
-           and isinstance(at_none, str) and "does not read" in at_none, (at_head, at_none))
+           at[0] == [0, 1, 2, 3] and isinstance(at[1], str) and "its one row is not" in at[1]
+           and isinstance(at[2], str) and at[2].endswith("of gone does not read: fatal: bad object gone"), at)
+    # Red if the plan job's reading names other shards than the count in force, or reads a file out
+    # of its form as some count.
     expect("the shards the plan job reads are 0 to the count less one, and a file out of its form none",
            census_rows(render_shards(3)) == [0, 1, 2] and census_rows("x\n") is None
            and census_rows(render_shards(3).replace('"3"', '"0"')) is None, census_rows(render_shards(3)))
@@ -2633,7 +2645,7 @@ def main(argv: list[str]) -> int:
             print("test-sets: --list prints the count in force and writes nothing; drop --write",
                   file=sys.stderr)
             return 2
-        rows = census_rows_at(ROOT, args.rev)
+        rows = census_rows_at(ROOT, args.rev, git_show)
         if isinstance(rows, str):
             print(f"test-sets: FAIL {rows}", file=sys.stderr)
             return 1

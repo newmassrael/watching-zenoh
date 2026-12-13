@@ -151,6 +151,19 @@
 // Every line comes before the last one. Unset, it costs one look at the environment; on Windows it prints
 // nothing.
 //
+// PERF_RESERVE_MAP=1 (Linux) asks what the session's reservation is made of. Before its open (stage start), once
+// its session is open (open) and once its role has run, before the close (ran), a role prints one line for each
+// mapping VmData counts, resident or not,
+//
+//   perf_probe map region stage=<start|open|ran> start=<hex> size_kib=<..> rss_kib=<..> name=<as smaps', last>
+//
+// so the side of a cell that listens is read beside the one that dials, and, in a build whose library answers it,
+// one line for each part of what the library says its open and its pools reserve,
+//
+//   perf_probe map part of=<plan|session|pool> bytes=<..> count=<..> entry=<..> basis=<its limit, or -> name=<..>
+//
+// Unset, it costs a look at the environment at each stage; on Windows it prints nothing.
+//
 // Under the heap shim (scripts/host-bench/heap_peak.c, preloaded by perf_matrix.py --heap-shim, Linux), which
 // counts the heap blocks the process obtained in the file HEAP_PEAK_FILE names, each role prints after its
 // line the blocks obtained in the window its CPU was read over and the messages it counted there:
@@ -540,8 +553,13 @@ static void print_pages(int pagemap, unsigned long long start, unsigned long lon
     printf(" present=%llu\n", present);
 }
 
-static void print_region(int pagemap, unsigned long long start, unsigned long long end, const char *perms,
+// What each mapping of /proc/self/smaps is handed to (`walk_smaps`), with what the walk was given.
+typedef void smaps_region_fn(const void *given, unsigned long long start, unsigned long long end, const char *perms,
+                             const struct smaps_fields *f, const char *name);
+
+static void print_region(const void *given, unsigned long long start, unsigned long long end, const char *perms,
                          const struct smaps_fields *f, const char *name) {
+    const int pagemap = *(const int *)given;
     if (f->rss == 0) return;
     printf("perf_probe smaps region start=%llx perms=%s size_kib=%llu rss_kib=%llu pss_kib=%llu "
            "private_dirty_kib=%llu anonymous_kib=%llu name=%s\n",
@@ -549,10 +567,46 @@ static void print_region(int pagemap, unsigned long long start, unsigned long lo
     if (perms[2] == 'x' && name[0] == '/') print_pages(pagemap, start, end);
 }
 
+// Hands each mapping of the process to `region`, in the order of their addresses.
+static void walk_smaps(smaps_region_fn *region, const void *given) {
+    char line[1024];
+    FILE *maps = fopen("/proc/self/smaps", "r");
+    if (maps == NULL) return;
+    struct smaps_fields f;
+    memset(&f, 0, sizeof f);
+    char name[sizeof line] = "";
+    char perms[8] = "";
+    unsigned long long start = 0, end = 0;
+    int open_region = 0;
+    while (smaps_line(maps, line, sizeof line)) {
+        unsigned long long from = 0, to = 0;
+        char mode[8];
+        int consumed = 0;
+        // A mapping's header: "<from>-<to> <perms> <offset> <dev> <inode> [<name>]".
+        if (sscanf(line, "%llx-%llx %7s %*s %*s %*s %n", &from, &to, mode, &consumed) == 3 && consumed > 0) {
+            if (open_region) region(given, start, end, perms, &f, name);
+            memset(&f, 0, sizeof f);
+            start = from;
+            end = to;
+            snprintf(perms, sizeof perms, "%s", mode);
+            snprintf(name, sizeof name, "%s", line + consumed);
+            open_region = 1;
+        } else if (open_region) {
+            smaps_field(line, &f);
+        }
+    }
+    if (open_region) region(given, start, end, perms, &f, name);
+    fclose(maps);
+}
+
+static int asked_for(const char *variable) {
+    const char *asked = getenv(variable);
+    return asked != NULL && strcmp(asked, "1") == 0;
+}
+
 // What the resident set is made of, when PERF_SMAPS=1 asks (the header of this file).
 static void print_smaps(void) {
-    const char *asked = getenv("PERF_SMAPS");
-    if (asked == NULL || strcmp(asked, "1") != 0) return;
+    if (!asked_for("PERF_SMAPS")) return;
     char line[1024];
     FILE *rollup = fopen("/proc/self/smaps_rollup", "r");
     if (rollup != NULL) {
@@ -564,36 +618,101 @@ static void print_smaps(void) {
                "private_clean_kib=%llu shared_clean_kib=%llu shared_dirty_kib=%llu\n",
                f.rss, f.pss, f.anonymous, f.private_dirty, f.private_clean, f.shared_clean, f.shared_dirty);
     }
-    FILE *maps = fopen("/proc/self/smaps", "r");
-    if (maps != NULL) {
-        const int pagemap = open("/proc/self/pagemap", O_RDONLY);
-        struct smaps_fields f;
-        memset(&f, 0, sizeof f);
-        char name[sizeof line] = "";
-        char perms[8] = "";
-        unsigned long long start = 0, end = 0;
-        int open_region = 0;
-        while (smaps_line(maps, line, sizeof line)) {
-            unsigned long long from = 0, to = 0;
-            char mode[8];
-            int consumed = 0;
-            // A mapping's header: "<from>-<to> <perms> <offset> <dev> <inode> [<name>]".
-            if (sscanf(line, "%llx-%llx %7s %*s %*s %*s %n", &from, &to, mode, &consumed) == 3 && consumed > 0) {
-                if (open_region) print_region(pagemap, start, end, perms, &f, name);
-                memset(&f, 0, sizeof f);
-                start = from;
-                end = to;
-                snprintf(perms, sizeof perms, "%s", mode);
-                snprintf(name, sizeof name, "%s", line + consumed);
-                open_region = 1;
-            } else if (open_region) {
-                smaps_field(line, &f);
-            }
+    const int pagemap = open("/proc/self/pagemap", O_RDONLY);
+    walk_smaps(print_region, &pagemap);
+    if (pagemap >= 0) close(pagemap);
+    fflush(stdout);
+}
+
+// A mapping the host counts in VmData (the private writable ones, the main thread's stack left out), resident or not.
+static void print_mapping(const void *given, unsigned long long start, unsigned long long end, const char *perms,
+                          const struct smaps_fields *f, const char *name) {
+    (void)end;
+    if (perms[1] != 'w' || perms[3] != 'p' || strcmp(name, "[stack]") == 0) return;
+    printf("perf_probe map region stage=%s start=%llx size_kib=%llu rss_kib=%llu name=%s\n", (const char *)given,
+           start, f->size, f->rss, name);
+}
+
+// What the process reserves by mapping at `stage`, when PERF_RESERVE_MAP=1 asks (the header of this file).
+static void print_map(const char *stage) {
+    if (!asked_for("PERF_RESERVE_MAP")) return;
+    walk_smaps(print_mapping, stage);
+    fflush(stdout);
+}
+
+// Whether the library answers what it reserves part by part: zenoh-pico does not, nor a wz build without these.
+#if defined(PERF_WZ_ARM) && ((defined(ZEXT_FEATURE_CONFIG_PLAN) && ZEXT_FEATURE_CONFIG_PLAN == 1) \
+                             || (defined(ZEXT_FEATURE_SESSION_MEMORY) && ZEXT_FEATURE_SESSION_MEMORY == 1) \
+                             || (defined(ZEXT_FEATURE_OBJECT_POOL) && ZEXT_FEATURE_OBJECT_POOL == 1))
+// One part of what wz's library says it reserves, its name last.
+static void print_part(const char *of, size_t bytes, size_t count, size_t entry, const char *basis, const char *name) {
+    printf("perf_probe map part of=%s bytes=%zu count=%zu entry=%zu basis=%s name=%s\n", of, bytes, count, entry,
+           basis == NULL || *basis == '\0' ? "-" : basis, name);
+}
+#endif
+
+// What the open of `config` reserves by the library's own word, read before the open takes the config.
+static void print_plan(const z_loaned_config_t *config) {
+    (void)config;
+#if defined(PERF_WZ_ARM) && defined(ZEXT_FEATURE_CONFIG_PLAN) && ZEXT_FEATURE_CONFIG_PLAN == 1
+    if (!asked_for("PERF_RESERVE_MAP")) return;
+    zext_config_plan_t plan;
+    memset(&plan, 0, sizeof plan);
+    plan.struct_size = sizeof plan;
+    if (zext_config_get_plan(config, &plan) != Z_OK) return;
+    print_part("plan", plan.session_bytes, 1, plan.session_bytes, NULL, "the session's block");
+    print_part("plan", plan.object_pool_bytes, 1, plan.object_pool_bytes, NULL, "the process's object pools");
+    fflush(stdout);
+#endif
+}
+
+// What `session` and the process's pools reserve, part by part, by the library's own word.
+static void print_parts(const z_loaned_session_t *session) {
+    (void)session;
+    if (!asked_for("PERF_RESERVE_MAP")) return;
+#if defined(PERF_WZ_ARM) && defined(ZEXT_FEATURE_SESSION_MEMORY) && ZEXT_FEATURE_SESSION_MEMORY == 1
+    zext_session_memory_t held;
+    memset(&held, 0, sizeof held);
+    held.struct_size = sizeof held;
+    if (zext_session_get_memory(session, &held) == Z_OK) {
+        for (size_t index = 0; index < held.rows; index++) {
+            zext_session_memory_row_t row;
+            memset(&row, 0, sizeof row);
+            row.struct_size = sizeof row;
+            if (zext_session_get_memory_row(session, index, &row) != Z_OK || !row.bounded) continue;
+            print_part("session", row.total_bytes, row.count, row.entry_bytes, row.basis, row.part);
         }
-        if (open_region) print_region(pagemap, start, end, perms, &f, name);
-        if (pagemap >= 0) close(pagemap);
-        fclose(maps);
     }
+#endif
+#if defined(PERF_WZ_ARM) && defined(ZEXT_FEATURE_OBJECT_POOL) && ZEXT_FEATURE_OBJECT_POOL == 1
+    static const struct {
+        size_t kind;
+        const char *name;
+    } kinds[] = {
+        {ZEXT_OBJECT_POOL_KIND_SAMPLE, "samples"},
+        {ZEXT_OBJECT_POOL_KIND_REPLY, "replies"},
+        {ZEXT_OBJECT_POOL_KIND_QUERY, "queries"},
+        {ZEXT_OBJECT_POOL_KIND_CONFIG, "configs"},
+        {ZEXT_OBJECT_POOL_KIND_HELLO, "hellos"},
+        {ZEXT_OBJECT_POOL_KIND_KEYEXPR, "key expressions"},
+        {ZEXT_OBJECT_POOL_KIND_ENCODING, "encodings"},
+        {ZEXT_OBJECT_POOL_KIND_GET, "gets"},
+        {ZEXT_OBJECT_POOL_KIND_LIVELINESS_GET, "liveliness gets"},
+        {ZEXT_OBJECT_POOL_KIND_ADVANCED_PUBLISHER, "advanced publishers"},
+        {ZEXT_OBJECT_POOL_KIND_ADVANCED_SUBSCRIBER, "advanced subscribers"},
+        {ZEXT_OBJECT_POOL_KIND_WRITER, "writers"},
+        {ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK, "small payload blocks"},
+        {ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK, "medium payload blocks"},
+        {ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK, "large payload blocks"},
+    };
+    for (size_t at = 0; at < sizeof kinds / sizeof kinds[0]; at++) {
+        zext_object_pool_kind_t pool;
+        memset(&pool, 0, sizeof pool);
+        pool.struct_size = sizeof pool;
+        if (zext_object_pool_get_kind(kinds[at].kind, &pool) != Z_OK) continue;
+        print_part("pool", pool.bytes, pool.slots, pool.slot_bytes, NULL, kinds[at].name);
+    }
+#endif
     fflush(stdout);
 }
 
@@ -1740,6 +1859,10 @@ int main(int argc, char **argv) {
     sigaction(SIGINT, &action, NULL);
 #endif
 
+#ifndef _WIN32
+    print_map("start");
+    print_plan(z_config_loan(&config));
+#endif
     z_owned_session_t session;
     z_result_t opened = z_open(&session, z_config_move(&config), NULL);
     if (opened != Z_OK) {
@@ -1750,12 +1873,17 @@ int main(int argc, char **argv) {
 #if PROGRAM_STEPS
     stepped_session = loaned;
 #endif
+#ifndef _WIN32
+    print_map("open");
+    print_parts(loaned);
+#endif
     heap_watch();
     int rc = ping ? run_ping(loaned, &o) : pong ? run_pong(loaned, &o) : pub ? run_pub(loaned, &o) : run_sub(loaned, &o);
     trace("role done");
     heap_mark();
 #ifndef _WIN32
     print_smaps();
+    print_map("ran");
 #endif
     // Closed first, so no callback runs while its publisher is dropped.
 #if PROGRAM_STEPS
