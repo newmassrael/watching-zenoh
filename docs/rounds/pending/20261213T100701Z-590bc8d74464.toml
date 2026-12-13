@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Keep what a link wrote under the content of that link, so a package built twice reads its own map and never another feature list's.
+'''
+changes = '''
+- fix(pico-package): Keep each link's map with the link that wrote it.
+'''
+verification = '''
+- pico_windows_package --selftest with a real cargo cdylib built twice, interleaved and after the kept copy is gone
+'''
+carry = '''
+- the second build on Windows is read by the size rows' run
+'''
