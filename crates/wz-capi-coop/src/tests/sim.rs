@@ -3399,6 +3399,7 @@ impl Sim {
                 wz_send_lock
             )
         ),
+        any(feature = "threads", wz_face_joins, not(wz_in_place)),
         feature = "listen"
     ))]
     pub(super) fn dialled_from(&self, host: IpAddr, to: SocketAddr) -> Option<SocketAddr> {

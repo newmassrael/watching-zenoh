@@ -5961,8 +5961,9 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     #[cfg(not(feature = "query"))]
     type GetPresence = wz_session_core::session_tables::Absent;
     // What each face was told is kept beside the rows: a change a link had no room for stays
-    // owed, written once the link has room (`Replays::tell_owed`). A build of one face and one
-    // thread tells each change as it is made and keeps nothing (`replay::at_once`).
+    // owed, written once the link has room (`Replays::tell_owed`). A build whose sends end in
+    // their calls, or of one face and one thread, tells each change as it is made and keeps
+    // nothing (`replay::at_once`).
     #[cfg(wz_told_at_once)]
     type Told<K> = wz_session_core::session_tables::told::Untold<K>;
     #[cfg(not(wz_told_at_once))]
@@ -6375,6 +6376,10 @@ type HeldLentReply = wz_session_core::reply_hold::HeldLent<RowPolicy>;
 /// told: a bit for each place.
 #[cfg(not(wz_told_at_once))]
 type ToldFaces = wz_session_core::session_tables::told::FaceBits<{ crate::arena::FACE_SLOT_WORDS }>;
+/// The faces whose links an operation's wait for room was spent on (`Session::wait_links_room`).
+#[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
+type FacesSpent =
+    wz_session_core::session_tables::told::FaceBits<{ crate::arena::FACE_SLOT_WORDS }>;
 
 /// What a write of a face's owed changes of the declarations came to (`Session::tell_owed_on`):
 /// whether the face is owed anything still, and whether its link refused the declaration the
@@ -8743,6 +8748,16 @@ fn send_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
         None if tx.holds_no_place() => lent_took(lend_on(wire, send)),
         None => send_on(wire, send),
     }
+}
+
+/// Whether the link of `actions` has room for a change of the declarations, waited for within a
+/// blocking message's wait. One whose wait was spent is settled by the session's expiry policy, as
+/// a message's is.
+#[cfg(all(wz_in_place, feature = "push"))]
+fn room_waited<C: ClockSource + 'static, D: ?Sized + DynSink>(actions: &LinkActions<C, D>) -> bool {
+    use wz_session_core::session_actions::WireRoom;
+    let priority = wz_session_core::declare_ext_qos::QOS_DECLARE.priority();
+    matches!(actions.wait_for_wire_room(priority), Ok(WireRoom::Send))
 }
 
 /// Whether the hold `tx` says, before any send, that no send through it reaches a link
@@ -16999,8 +17014,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         own: Option<&dyn SendTo<C, SinkOf<L>>>,
         decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
     ) -> Option<(U, bool)> {
-        let told = |core: &mut EngineState<L, C, Abi>, tx: LinkTxOf<'_, C, L>| {
-            let mut legs = Legs::now(tx, own);
+        let told = |core: &mut EngineState<L, C, Abi>, mut legs: Legs<'_, C, L, Abi>| {
             #[cfg(not(wz_told_at_once))]
             let _ = self.tell_faces_owed(core, &mut legs);
             let decided = decide(core, &mut legs);
@@ -17016,36 +17030,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(wz_send_lock, wz_in_place))]
         {
             let send = self.send_held();
-            if own.is_none() {
-                self.wait_links_room();
-            }
+            #[cfg(feature = "push")]
+            let spent = match own {
+                None => self.wait_links_room(),
+                Some(_) => FacesSpent::NONE,
+            };
             let mut held = self.live()?;
             held.send = Some(send);
-            Some(told(&mut held.0, self.every_face()))
+            let legs = Legs::now(self.every_face(), own);
+            #[cfg(feature = "push")]
+            let legs = legs.after_waits(spent);
+            Some(told(&mut held.0, legs))
         }
         #[cfg(not(all(wz_send_lock, wz_in_place)))]
-        self.live_on_link(told)
+        self.live_on_link(|core, tx| told(core, Legs::now(tx, own)))
     }
 
     /// Wait for the room of each face's link a change of the declarations is about to be told,
     /// within a blocking message's wait, the send lock held by the caller and nothing of the
     /// session: so the take that decides the change finds the room, as only a holder of that lock
     /// writes a link, and the wait keeps no reader of another link from the session. A link whose
-    /// wait was spent is settled by the session's expiry policy, as a message's is. A build without
-    /// `push` waits as it sends.
-    #[cfg(all(wz_send_lock, wz_in_place))]
+    /// wait was spent is settled by the session's expiry policy, as a message's is, and is one of
+    /// the faces answered, which the operation waits for no more. A build without `push` has no
+    /// wait apart from a send's, and waits as it sends.
+    #[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
     #[inline(never)]
-    fn wait_links_room(&self) {
-        #[cfg(feature = "push")]
+    fn wait_links_room(&self) -> FacesSpent {
+        let mut spent = FacesSpent::NONE;
         for at in 0..self.direct.len() {
             if let Some(face) = self.direct.get(at) {
-                let _ = face.lend_actions(|actions| {
-                    actions
-                        .wait_for_wire_room(wz_session_core::qos::Priority::DEFAULT)
-                        .is_ok()
-                });
+                if face.lend_actions(|actions| room_waited(actions)) == Some(false) {
+                    spent.set(at);
+                }
             }
         }
+        spent
     }
 
     /// The faces written what they are owed through `legs`, before a decision and after it

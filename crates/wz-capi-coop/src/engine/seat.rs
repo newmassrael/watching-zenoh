@@ -79,7 +79,7 @@ impl SeatMark {
     }
 
     /// Whether a reader sits in the seat.
-    #[cfg(wz_told_at_once)]
+    #[cfg(all(wz_told_at_once, not(wz_in_place)))]
     pub(crate) const fn seated(&self) -> bool {
         self.seated
     }

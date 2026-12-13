@@ -6866,7 +6866,7 @@ mod entity_tables;
 // A standing entity's origin and completeness changed in place, as the router is told them.
 #[cfg(feature = "entity-change")]
 mod entity_change;
-// What a session of one face and one thread tells its peer, which keeps nothing of it.
+// What a session that keeps nothing of what its peers were told tells them.
 #[cfg(all(feature = "push", wz_told_at_once))]
 mod told_at_once;
 // The mark the session's lock makes against a wait on a face is kept only in a debug build on

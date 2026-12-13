@@ -60,18 +60,21 @@
 //! send-lock form, an operation writes its sends to the faces after the session's lock, from a
 //! plan decided under it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`). Where such a build reads from several
 //! threads at once (`concurrent-reads`), the reads lead and follow each other on the reader's seat,
-//! as the cfg `wz_leaders` reads it (`src/engine/leader_seat.rs`). Every build that answers
+//! as the cfg `wz_leaders` reads it (`src/engine/leader_seat.rs`). In a build without
+//! `reader-never-waits` every send ends in the call that makes it, waiting there for its link's
+//! room, as the cfg `wz_in_place` reads it. Every other build that answers
 //! queries (`queryable`), in every form, keeps what its link has no room for: a Final stays in
 //! its query's row and a reply is held for the link, both sent again once it has room
-//! (`src/engine/owed.rs`). Every form waits for a link's room for a blocking
+//! (`src/engine/owed.rs`); and it waits for a link's room for a blocking
 //! send with nothing held, by the one wait every such send makes (`src/engine/room_wait.rs`); a
 //! build whose only face is the dial role's and whose read steps it under its own place lets go of
 //! that place for it, as the cfg `wz_dial_alone` reads it, and one of one thread on that face
 //! waits on its link alone, as the cfg `wz_one_link` reads it. Where another thread's droppable send
 //! could take the room such a wait is for (a read task beside the program's calls), a droppable
 //! send is dropped on a face a blocking send waits on, as the cfg `wz_behind_waiters` reads it.
-//! A build of one face and one thread keeps nothing of what its peer was told of its declarations
-//! and sends each change as it is made, as the cfg `wz_told_at_once` reads it.
+//! A build whose every send ends in its call, and one of one face and one thread, keeps nothing of
+//! what its peers were told of its declarations and sends each change as it is made, as the cfg
+//! `wz_told_at_once` reads it.
 //!
 //! And of whether the build keeps the process's table of engines (`engine-rows`), through which
 //! an `EngineHandle` reaches an engine, as the metadata key `engine_rows` of
@@ -622,28 +625,30 @@ fn main() {
     if interest_answer || set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP") {
         println!("cargo:rustc-cfg=wz_initial_final");
     }
-    // One face and one thread: nothing stands behind a change of the declarations that waits for
-    // the link's room, so each is sent as it is made and nothing is kept of what the peer was told
-    // (`src/engine/replay/at_once.rs`). Not where the program's own steps make the link's room
-    // (`app-transport`), where the router speaks for the session (`router`), where the peer's
-    // Interests decide what it is told (`interest-answer`), or where a refusal excludes the peer.
-    let told_at_once = !threads
-        && !takes_faces
-        && !interest_answer
-        && ![
-            "CARGO_FEATURE_ROUTER",
-            "CARGO_FEATURE_APP_TRANSPORT",
-            "CARGO_FEATURE_INTEREST_ANSWER",
-            "CARGO_FEATURE_DECLARATION_REFUSAL_EXCLUDES",
-        ]
-        .into_iter()
-        .any(set);
+    // Each change of the declarations is sent as it is made, to each face whose link is up, and
+    // nothing is kept of what a peer was told (`src/engine/replay/at_once.rs`): wherever every send
+    // ends in its call, and, where the reader waits for no room, on one face and one thread, where
+    // nothing stands behind a change that waits for the link's. That last not where the program's
+    // own steps make the link's room (`app-transport`), where the router speaks for the session
+    // (`router`), where the peer's Interests decide what it is told (`interest-answer`), each of
+    // which names `reader-never-waits`, or where a refusal excludes the peer.
+    let told_at_once = in_place
+        || (one_link
+            && !interest_answer
+            && ![
+                "CARGO_FEATURE_ROUTER",
+                "CARGO_FEATURE_APP_TRANSPORT",
+                "CARGO_FEATURE_INTEREST_ANSWER",
+                "CARGO_FEATURE_DECLARATION_REFUSAL_EXCLUDES",
+            ]
+            .into_iter()
+            .any(set));
     if told_at_once {
         println!("cargo:rustc-cfg=wz_told_at_once");
     }
     // The dial role's one link lent alone to a send (`FaceTx::alone_wire`): a put's, and a change
-    // of the declarations told at once.
-    let alone_sends = pushes || told_at_once;
+    // of the declarations told at once where the reader waits for no room.
+    let alone_sends = pushes || (told_at_once && !in_place);
     if alone_sends {
         println!("cargo:rustc-cfg=wz_alone_sends");
     }

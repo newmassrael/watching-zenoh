@@ -3810,6 +3810,7 @@ pub(crate) const MAX_FACE_SETS: usize =
     wz_face_sets,
     wz_leaders,
     not(wz_told_at_once),
+    all(wz_send_lock, wz_in_place, feature = "push"),
     feature = "group",
     all(wz_one_lock, feature = "listen")
 ))]

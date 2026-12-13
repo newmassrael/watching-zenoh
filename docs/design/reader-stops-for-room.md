@@ -410,9 +410,12 @@ zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s fea
 4. A droppable message waits for the transmit lock and for its link's room no longer than
    `wait_before_drop`, and is dropped and counted.
 5. What waits with it: every send behind the transmit lock, as zenoh-pico's senders wait for
-   `_mutex_tx`, and, where the read makes the send, the read of every link of the session. No wait is
-   made while the session's lock is held where a second thread can need it: the state is read and
-   decided under that lock, the wait and the write are made under the transmit lock alone.
+   `_mutex_tx`, and, where the read makes the send, the read of every link of the session. A wait is
+   made with the session's lock let go of where a second thread can need it: a put, a get and a
+   reply are decided under that lock and wait and write under the transmit lock alone, and a change
+   of the declarations waits for its links' room before it takes that lock. Two waits are made with
+   it held, each within the bound: a frame past a change's first, and the rows that stand told to a
+   link that comes up, which are read out of the tables that lock guards as they are written.
 6. Two sessions that fill each other's streams, each read waiting for the room only the other's read
    makes, stop until the bound, when their links close. A session whose program needs otherwise names
    `reader-never-waits`.
@@ -428,7 +431,10 @@ zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s fea
 
 The second and the third rows differ by decision (coordinator, 2026-12-14): a wait that never ends and
 a message lost with no word are faults of the reference, not a contract a program asks for
-(`docs/upstream-parity.md`, section 7).
+(`docs/upstream-parity.md`, section 7). A link to a peer waits for its room as a client's does, where
+zenoh-pico drops what the socket did not take, because that drop leaves a torn batch on the stream,
+past which the peer reads nothing right. A message to a group is a datagram and tears nothing: a
+reply or a Final the group's socket has no room for is dropped and counted.
 
 ### The locks, form by form
 
