@@ -4642,7 +4642,8 @@ def declared_forms(text: str, table: str | Sequence[str] | None) -> str:
     unrolled: its body once for each form, `${NAMES[i]}` and `${FEATURES[i]}` in it that form's name and feature list, as the
     lane builds them; any array the table bound is read at the loop's index in it, as bash reads
     it. A loop over an array the text binds another way too, or over a set the table does not
-    hold, is left as it is, and so is a loop whose body binds its index."""
+    hold, is left as it is, and so is a loop whose body binds its index. An array declared empty
+    before the statement that fills it through its name is bound by that statement alone."""
     if table is None or "_runci_forms_into" not in text:
         return text
     parsed = _forms_parsed(table)
@@ -4650,7 +4651,8 @@ def declared_forms(text: str, table: str | Sequence[str] | None) -> str:
         return text
     lines = text.splitlines()
     values: dict[str, list[str] | None] = {}
-    for line in lines:
+    filled_at: dict[str, int] = {}
+    for at, line in enumerate(lines):
         bound = _FORMS_INTO.match(line)
         if not bound:
             continue
@@ -4661,8 +4663,10 @@ def declared_forms(text: str, table: str | Sequence[str] | None) -> str:
         names, features = bound.group(1), bound.group(2)
         for array, held in ((names, got and [n for n, _ in got]), (features, got and [f for _, f in got])):
             values[array] = held if array not in values or values[array] == held else None
-    body = "\n".join(lines)
+            filled_at.setdefault(array, at)
     for array in list(values):
+        empty = re.compile(rf"(?<![\w$]){re.escape(array)}=\(\)(?=\s|$)")
+        body = "\n".join(empty.sub("", line) if at < filled_at[array] else line for at, line in enumerate(lines))
         other = re.search(rf"(?<![\w$]){re.escape(array)}(?:\[[^\]]*\])?\+?=", body) or re.search(
             rf"\b(?:read|mapfile|readarray|unset)\b[^\n]*(?<![\w$]){re.escape(array)}\b", body)
         if other or values[array] is None:
@@ -12029,6 +12033,10 @@ def selftest() -> int:
     expect("a loop over a declared set is one build of each form, on its base",
            [c.features for c in cargo_calls(unrolled)] == [("a", "b"), ("a",)]
            and '"b.m"' in unrolled and '"b.n"' in unrolled, unrolled)
+    declared = forms_lane.replace("    local -a names feats\n", "    names=()\n    local -a feats=()\n")
+    expect("an array declared empty before the set fills it is bound by the set alone",
+           [c.features for c in cargo_calls(declared_forms(declared, forms_table))] == [("a", "b"), ("a",)],
+           declared_forms(declared, forms_table))
     two = forms_lane.replace("    for i", "    _runci_forms_into names more planes || return 1\n    for i").replace(
         '"${feats[i]}"', '"${feats[i]}" --target "${more[i]}"')
     two_unrolled = declared_forms(two, forms_table)
@@ -12037,7 +12045,11 @@ def selftest() -> int:
     for what, table_text, lane_text in (
             ("a set the table does not hold", forms_table.replace("planes", "other"), forms_lane),
             ("an array the lane binds another way too", forms_table,
-             forms_lane.replace("    done\n", "    done\n    feats=(z)\n"))):
+             forms_lane.replace("    done\n", "    done\n    feats=(z)\n")),
+            ("an array the lane empties after the set filled it", forms_table,
+             forms_lane.replace("    for i", "    feats=()\n    for i")),
+            ("an array the lane binds to words before the set fills it", forms_table,
+             forms_lane.replace("    _runci_forms_into", "    feats=(z)\n    _runci_forms_into"))):
         kept = declared_forms(lane_text, table_text)
         expect(f"{what} leaves the loop unread", kept == lane_text
                and [c.features_known for c in cargo_calls(kept)] == [False], kept)
