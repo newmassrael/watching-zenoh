@@ -130,6 +130,17 @@ mod row_site;
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 mod kept;
 
+/// What a put sends on one face under the hold of its send place, lent to a walk that is one body
+/// for whichever put it is.
+#[cfg(all(
+    wz_face_places,
+    any(
+        wz_promises,
+        all(feature = "push", feature = "admission-retry", feature = "listen")
+    )
+))]
+type LentLeg<'s, C, L> = dyn FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + 's;
+
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 use kept::KeptWaits;
 
@@ -14191,7 +14202,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         droppable: bool,
         reached: &DroppedOn,
         again: Option<&DroppedOn>,
-        leg: &mut impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
+        leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
     ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
         // A face a blocking send waits on for its room is passed over by a droppable leg before
@@ -14234,6 +14245,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         outcome
+    }
+
+    /// [`Self::on_face_legs`] for the legs of a put sent under its faces' promises, the asking's
+    /// and the sending's: one body out of line that calls the leg, where a plain put's legs are in
+    /// line in its own, which a put of every kind passes.
+    #[cfg(all(wz_promises, wz_face_places))]
+    #[inline(never)]
+    pub(super) fn on_promised_legs(
+        &self,
+        droppable: bool,
+        reached: &DroppedOn,
+        again: Option<&DroppedOn>,
+        leg: &mut LentLeg<'_, C, L>,
+    ) -> Result<usize, FanoutError> {
+        self.on_face_legs(droppable, reached, again, leg)
     }
 
     /// The first pass of a droppable publish under `held-publish-drop = every-face`
@@ -14338,11 +14364,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 offered = made;
                 sent
             };
+            // The one try of a held place a put under promises makes too (`Self::on_promised_legs`).
+            let leg: &mut LentLeg<'_, C, L> = &mut leg;
             // A place another thread holds is held only where there are other threads.
             let sent = if droppable && <CoopForm as ThreadForm>::OTHER_THREADS {
-                self.try_leg(face, at, reached, &mut leg)
+                self.try_leg(face, at, reached, leg)
             } else {
-                Self::wait_leg(face, at, reached, &mut leg)
+                Self::wait_leg(face, at, reached, leg)
             };
             if let Some(made) = offered {
                 passes.note(made);
@@ -14369,7 +14397,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: &DirectFace<L, C, Abi>,
         at: usize,
         reached: &DroppedOn,
-        leg: &mut impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
+        leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
     ) -> Option<Result<usize, FanoutError>> {
         // SAFETY: no handle on a cell of the link leaves the parts or comes into them: `leg`
         // reaches the send part only as `LinkTx`, a shared borrow of the hold that ends before it.
@@ -14405,7 +14433,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: &DirectFace<L, C, Abi>,
         at: usize,
         reached: &DroppedOn,
-        leg: &mut impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
+        leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
     ) -> Option<Result<usize, FanoutError>> {
         loop {
             let lent = face.site.try_lend(|parts| {

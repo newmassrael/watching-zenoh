@@ -2976,15 +2976,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         };
                     }
                     #[cfg(all(test, feature = "std"))]
-                    if let Some(run) = self
-                        .takes
-                        .judged_whole
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .take()
-                    {
-                        run();
-                    }
+                    self.judged_whole();
                 }
                 #[cfg(not(wz_drops_whole))]
                 let whole = false;
@@ -3004,6 +2996,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Err(FanoutError::NoRoom)
             },
         )
+    }
+
+    /// What a test set to run once every face was found to take a put and none was sent it yet
+    /// (`Takes::judged_whole`), with nothing held.
+    #[cfg(all(test, feature = "std", wz_face_places, wz_drops_whole))]
+    fn judged_whole(&self) {
+        let run = self
+            .takes
+            .judged_whole
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(run) = run {
+            run();
+        }
     }
 
     /// Whether a frame its face's link holds open in the program's batch window took the leg
@@ -3242,7 +3249,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             Ok(0)
         };
-        let pass = self.on_face_legs(dropping, reached, None, &mut reserve);
+        let pass = self.on_promised_legs(dropping, reached, None, &mut reserve);
         (pass, refused.map_or(Ok(asked), Err))
     }
 
@@ -3279,7 +3286,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             leg.send_under_promise_at(actions, at, promises, pass, rest)
         };
-        self.on_face_legs(false, reached, Some(on), &mut send)
+        self.on_promised_legs(false, reached, Some(on), &mut send)
     }
 
     /// The rest of an all-or-none put (`Self::atomic_on_faces`), `begun` being what its sends came
@@ -3402,6 +3409,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         return unsent;
                     }
                     wait.go_to_the_end();
+                    #[cfg(all(test, feature = "std", wz_drops_whole))]
+                    self.judged_whole();
                 }
                 let pass = PromisedPass {
                     wait: &wait,
