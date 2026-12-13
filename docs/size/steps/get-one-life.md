@@ -386,7 +386,7 @@ with the first leg and held each leg after it, the plan hold counted every group
 group's write counted them again. Section 8 kept the first count, as a Final of another leg could
 end the get before its groups were asked.
 
-**The structure.** Four changes, each the deletion of a walk or of a hold:
+**The structure.** Each row is the deletion of a walk or of a hold:
 
 | what | before | now |
 |---|---|---|
@@ -394,7 +394,7 @@ end the get before its groups were asked.
 | the groups | walked and counted in the first hold, counted again in the write's | counted once, in the hold that writes to them |
 | what holds the get until then | the groups' Finals | one leg of the issue's own, `registry::ISSUE_PLACE`: the last place of the get's column |
 | the end of the issue | a take-back hold, a hold for each group, and the end read in each | one loop: each round takes back the legs no link took, asks one group, and the last reads the end (`Session::settle_issue`) |
-| the links, where the faces share the send lock | `next_face_on` twice and each wire found again | `Session::faces_reached`, the body that reads a put's faces |
+| the links | `next_face_on` for each face and once more past the last, each wire found again | one walk, `FaceWires::up_wires_on`, the body that reads a put's faces; `next_face_on`, `FaceWires::up_wire`, `TransportState::next_up_face` and `next_group_to_ask` go |
 
 **What the mark costs.** One place of the column: `LEG_FACES` counts it, so the column takes one
 bit more and no row a word more while the places fit the word they filled. It is owed where the
@@ -411,6 +411,7 @@ come before the writer takes the session again.
 | `a_get_of_the_group_handed_out_between_its_issues_holds_is_answered_by_the_member` | the issue's own leg is not owed: the row owes nothing and is retired before its group is asked |
 | `a_get_of_the_group_a_member_joins_before_its_write_is_owed_the_joined_members_final` | the members are counted in the first hold |
 | `a_get_of_the_group_a_member_leaves_before_its_write_ends_with_the_members_left` | the members are counted in the first hold |
+| `a_get_of_two_faces_finds_both_in_one_walk` | the faces are walked again for each face after the first |
 | `a_get_cancelled_between_its_links_and_its_groups_asks_no_group` | a round asks a group for a get that no longer stands |
 
 **The targets.** Bytes, absolute: `get_on` 5,600, the DLL image (`pdef`) 472,400 and the API image

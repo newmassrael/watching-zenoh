@@ -239,6 +239,51 @@ fn a_get_refused_for_want_of_a_row_asks_no_face_and_ends_once() {
     });
 }
 
+/// A get finds the faces it is asked of in one walk of them, however many they are, and asks each
+/// once. The CONTROL is the get's end, each face having answered it. Turned red by a walk made
+/// again for each face after the first (`Session::ask_legs`).
+#[test]
+fn a_get_of_two_faces_finds_both_in_one_walk() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::None);
+        let second = sim.stand_in_as(SECOND_AT, SECOND_ROUTER_ZID, CatchAll::None);
+        let engine = sim.open(sim.config());
+        engine
+            .attach_face(&format!("udp/{SECOND_AT}"))
+            .expect("the second stand-in is dialled");
+        sim.steps_until(&engine, 0, "both faces to be up", || engine.faces_up() == 2);
+        settle(
+            &sim,
+            &first,
+            &engine,
+            Command::Answer("demo/g/**", b"first"),
+        );
+        settle(
+            &sim,
+            &second,
+            &engine,
+            Command::Answer("demo/g/**", b"second"),
+        );
+
+        let walks = || engine.takes.get_face_walks.load(Ordering::Relaxed);
+        let before = walks();
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(2), "a leg for each face");
+        assert_eq!(walks() - before, 1, "both faces found in one walk");
+        sim.reads_until(&engine, "CONTROL: the get to end", || {
+            leg.lock().unwrap().ended
+        });
+        for router in [&first, &second] {
+            assert_eq!(
+                router.seen(|s| s.request_ids.len()),
+                1,
+                "each face was asked once"
+            );
+        }
+    });
+}
+
 /// The payloads of `replies`, sorted: what reached a get from faces whose order the world draws.
 fn payloads(replies: &[(ReplyKind, String, Vec<u8>)]) -> Vec<Vec<u8>> {
     let mut payloads: Vec<Vec<u8>> = replies.iter().map(|(_, _, p)| p.clone()).collect();

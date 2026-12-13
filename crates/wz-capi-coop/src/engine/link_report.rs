@@ -15,7 +15,6 @@
 pub(super) use wz_session_core::link_report::LinkOutcome;
 use wz_session_core::link_report::LinkReport;
 use wz_session_core::link_restriction::{FaceLink, LinkSlot};
-#[cfg(any(all(test, feature = "std"), not(wz_send_lock)))]
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_zid::SessionZid;
 
@@ -113,9 +112,7 @@ pub(super) fn of_leg(took: bool, sent: &Result<usize, wz_capi_port::FanoutError>
 }
 
 /// What a send its link refused for `why` came to: a link already gone is no route, a send the
-/// link had no room for or gave up waiting on is dropped, and every other refusal is the link's. Read
-/// where a get's leg is sent in the hold that decides it.
-#[cfg(any(all(test, feature = "std"), not(wz_send_lock)))]
+/// link had no room for or gave up waiting on is dropped, and every other refusal is the link's.
 pub(super) fn refused(why: Option<SendWireError>) -> LinkOutcome {
     match why {
         Some(SendWireError::TransportUnavailable) => LinkOutcome::NoRoute,

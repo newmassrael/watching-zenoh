@@ -129,7 +129,6 @@ get	W	register	*engine::Session<*>::begin_issue
 get	W	register	*engine::Session<*>::settle_issue
 get	W	register	*engine::Session<*>::faces_reached
 get	W	register	*Lock*>::with::<*open_leg*
-get	W	register	*>::next_up_face
 get	W	register	*QueryOptionsOf>::*
 get	W	register	wz_session_core::selector_params::*
 get	W	register	*SessionTables<*>::begin_get

@@ -4304,11 +4304,6 @@ impl<
     fn joined(&self) -> bool {
         GroupFace::joined(self)
     }
-
-    #[cfg(feature = "query")]
-    fn asks_queries(&self) -> bool {
-        self.declarations().asks_queries()
-    }
 }
 
 /// What a group's driver waits with, held apart from the face so the driver, which the face's

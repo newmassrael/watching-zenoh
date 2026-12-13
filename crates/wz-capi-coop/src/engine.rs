@@ -3303,9 +3303,8 @@ pub(crate) struct Takes {
     /// and not at its return alone (`Session::hand_out_mid_issue`).
     #[cfg(feature = "query")]
     pub(crate) hands_out_mid_issue: core::sync::atomic::AtomicBool,
-    /// The walks of the faces a get's decision made for the next face to ask
-    /// (`FaceWires::next_face_on`), or where the faces share the send lock the one that reads them
-    /// all (`Session::faces_reached`).
+    /// The walks of the faces a get's decision made to find those it is asked of
+    /// (`Session::ask_legs`).
     #[cfg(feature = "query")]
     pub(crate) get_face_walks: core::sync::atomic::AtomicUsize,
     /// The sends that waited for their links' room (`Session::until_room`).
@@ -11573,57 +11572,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     }
 }
 
-#[cfg(all(test, feature = "std", feature = "query"))]
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    Session<L, C, Abi>
-{
-    /// For each face the table places, whether a get's walk finds its link at its place under its
-    /// own id, and under an id no face of that place holds.
-    pub(crate) fn up_wires_by_place(&self) -> Vec<(bool, bool)> {
-        let Some(live) = self.live() else {
-            return Vec::new();
-        };
-        let core = &live.0;
-        core.faces
-            .placed()
-            .filter_map(|(at, place)| {
-                let id = place.face.id(place.row)?;
-                Some((
-                    core.up_wire(HeldFace::new(at, id)).is_some(),
-                    core.up_wire(HeldFace::new(at, id.wrapping_add(1)))
-                        .is_some(),
-                ))
-            })
-            .collect()
-    }
-}
-
 /// A face's wire as the session reads it: the links up, established or answering, and the Router a
 /// face's fragments rejoin in.
 trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
-    /// The face of the least id past `after` (any, for none) whose link is up and that `reach`
-    /// takes a get to, when `remote`: how a get limited to a set, a querier's under
-    /// `write-filter-scope = link`, or one addressed to one node, walks the faces it asks, in the
-    /// order `TransportState::next_up_face` walks them.
-    ///
-    /// One walk of the places, each read once for its link, its reach and its id, where a walk for
-    /// the least face up past `after` and another for that face's reach were made again for each
-    /// face the reach turned away. Beside the face, whether the walk found another past it: a get
-    /// on one face is asked in one walk.
-    #[cfg(all(feature = "query", not(wz_send_lock)))]
-    fn next_face_on(
-        &self,
-        remote: bool,
-        after: Option<FaceId>,
-        reach: Reach<'_>,
-    ) -> Option<(HeldFace, bool)>;
-
-    /// The link of `face` while it is up, which a send to that face's peer goes over: read at the
-    /// face's place, and `None` once that place holds another face. In the send-lock form a get's
-    /// decision writes no face, so it reads its links' state off its walk alone.
-    #[cfg(all(feature = "query", any(all(test, feature = "std"), not(wz_send_lock))))]
-    fn up_wire(&self, face: HeldFace) -> Option<FaceLink<'_, C, L, Abi>>;
-
     /// The head of the receive buffer `payload` lies in, for a subscriber that keeps the payload to
     /// take a share of the buffer rather than copy it: named only while the pool keeps another
     /// buffer free, so the links can read on while the payload is kept, and `None` for an empty
@@ -11699,56 +11650,6 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     FaceWires<L, C, Abi> for EngineState<L, C, Abi>
 {
-    #[cfg(all(feature = "query", not(wz_send_lock)))]
-    fn next_face_on(
-        &self,
-        remote: bool,
-        after: Option<FaceId>,
-        reach: Reach<'_>,
-    ) -> Option<(HeldFace, bool)> {
-        if !remote {
-            return None;
-        }
-        // The router asks the faces for the session (`EngineHalf::speaks_on_faces`).
-        #[cfg(feature = "router")]
-        if !self.engine.speaks_on_faces() {
-            return None;
-        }
-        #[cfg(wz_reach_asks_peer)]
-        let asks = reach.asks_peer();
-        let reached = self
-            .faces
-            .placed()
-            .filter(|(_, place)| {
-                let goes = place.face.up(place.row).is_some() && reach.face(place.row);
-                #[cfg(wz_reach_asks_peer)]
-                let goes = goes && (!asks || self.reaches_node(&reach, place.face, place.row));
-                goes
-            })
-            .filter_map(|(at, place)| place.face.id(place.row).map(|id| HeldFace::new(at, id)))
-            .filter(|face| after.is_none_or(|after| face.id() > after));
-        let mut next: Option<HeldFace> = None;
-        let mut more = false;
-        for face in reached {
-            more = next.is_some();
-            if next.is_none_or(|next| face.id() < next.id()) {
-                next = Some(face);
-            }
-        }
-        next.map(|face| (face, more))
-    }
-
-    // Out of line: each look is a copy of the place's lookup inlined.
-    #[cfg(all(feature = "query", any(all(test, feature = "std"), not(wz_send_lock))))]
-    #[inline(never)]
-    fn up_wire(&self, face: HeldFace) -> Option<FaceLink<'_, C, L, Abi>> {
-        let place = self
-            .faces
-            .place(face.at())
-            .filter(|place| place.row.id == face.id())?;
-        place.face.up_wire(place.row)
-    }
-
     #[cfg(all(feature = "push", wz_links_lent))]
     fn payload_cell(&self, payload: &[u8]) -> Option<wz_session_core::byte_cells::PayloadCell> {
         payload_cell_in(&self.engine.rx_shares, payload)
@@ -19498,68 +19399,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let _ = tables_mut(&mut core.app).owe_leg(get, registry::ISSUE_PLACE, leg);
                 asks_groups = true;
             }
-            // The links the request is written to after the take are read once and as of the take's
-            // number, as a put's are, so a link a face's place is given after it is written nothing
-            // (`Self::lend_after_take`). The router asks the faces for the session
-            // (`EngineHalf::speaks_on_faces`).
-            #[cfg(wz_send_lock)]
+            // The faces the get is asked of, read in one walk of this hold, which no link goes under;
+            // the router asks them for the session in its role (`EngineHalf::speaks_on_faces`). Where
+            // the request is written after the take they are read as of the take's number, as a put's
+            // are, so a link a face's place is given after it is written nothing
+            // (`Self::lend_after_take`).
             let asks_links = remote;
-            #[cfg(all(wz_send_lock, feature = "router"))]
+            #[cfg(feature = "router")]
             let asks_links = asks_links && core.engine.speaks_on_faces();
-            #[cfg(wz_send_lock)]
+            #[cfg(not(wz_send_lock))]
+            let mut reached = registry::LinkLegs::NONE;
             if asks_links {
                 #[cfg(test)]
                 self.takes.get_face_walks.fetch_add(1, Ordering::Relaxed);
-                after = self.faces_reached(core, reach);
-                let mut from = 0;
-                while let Some(at) = after.next_from(from) {
-                    from = at.saturating_add(1);
-                    let _ = tables_mut(&mut core.app).owe_leg(get, at, leg);
-                    let _ = planned.owe(at, leg);
-                    // Settled at its write.
-                    #[cfg(feature = "link-report")]
-                    if let (Some(reported), Some(place)) = (reported.as_ref(), core.faces.place(at))
-                    {
-                        let node = place
-                            .face
-                            .facts(place.row)
-                            .and_then(|facts| facts.peer.as_ref());
-                        reported.note_face(
-                            at,
-                            link_sets::face_link(place.row),
-                            node,
-                            link_report::LinkOutcome::Sent,
-                        );
-                    }
+                #[cfg(wz_send_lock)]
+                {
+                    after = self.faces_reached(core, reach);
+                }
+                #[cfg(not(wz_send_lock))]
+                for (at, _) in core.up_wires_on(reach) {
+                    let _ = reached.owe(at, leg);
                 }
             }
+            #[cfg(wz_send_lock)]
+            let next = |from| after.next_from(from);
             #[cfg(not(wz_send_lock))]
-            let mut asked = None;
-            #[cfg(not(wz_send_lock))]
-            let mut more = true;
+            let next = |from| reached.next_owed(from);
             #[cfg(not(wz_send_lock))]
             let mut entry = None;
-            #[cfg(not(wz_send_lock))]
-            while more {
-                #[cfg(test)]
-                self.takes.get_face_walks.fetch_add(1, Ordering::Relaxed);
-                // Each face the walk names has its link up under this hold, which no link goes
-                // under.
-                let Some((face, others)) = core.next_face_on(remote, asked, reach) else {
-                    break;
-                };
-                asked = Some(face.id());
-                more = others;
-                let at = face.at();
+            let mut from = 0;
+            while let Some(at) = next(from) {
+                from = at.saturating_add(1);
                 let _ = tables_mut(&mut core.app).owe_leg(get, at, leg);
-                // The face as the report names it, read before its leg is sent: its link's slot,
-                // its peer, and whether it holds a link at all.
+                #[cfg(any(feature = "link-report", not(wz_send_lock)))]
+                let place = core.faces.place(at);
+                // The face as the report names it, read before its leg is sent: its link's slot and
+                // its peer.
                 #[cfg(feature = "link-report")]
                 let named = reported.as_ref().map(|_| {
-                    let place = core
-                        .faces
-                        .place(face.at())
-                        .filter(|place| place.row.id == face.id());
                     let link = place.as_ref().map_or(
                         wz_session_core::link_restriction::FaceLink::UNNAMED,
                         |place| link_sets::face_link(place.row),
@@ -19568,16 +19445,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         .as_ref()
                         .and_then(|place| place.face.facts(place.row))
                         .and_then(|facts| facts.peer);
-                    (link, node, core.up_wire(face).is_some())
+                    (link, node)
                 });
-                #[cfg(not(wz_one_lock))]
-                let sent = core
-                    .up_wire(face)
-                    .and_then(|link| legs.own(at, &link, &mut entry));
+                #[cfg(not(wz_send_lock))]
+                let wire = place.and_then(|place| place.face.up_wire(place.row));
+                #[cfg(not(any(wz_one_lock, wz_send_lock)))]
+                let sent = wire.and_then(|link| legs.own(at, &link, &mut entry));
                 // Sent under the take, and owed to the face past it where its link had no room,
                 // the face being owed changes of the declarations ahead of it among them.
                 #[cfg(wz_one_lock)]
-                let sent = core.up_wire(face).map(|link| {
+                let sent = wire.map(|link| {
                     if !self.told_owes(at) {
                         let took = legs.own(at, &link, &mut entry);
                         let no_room = now.found_no_room(at);
@@ -19588,6 +19465,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     after.insert(at);
                     true
                 });
+                // Written after the take, each leg settled at its write.
+                #[cfg(wz_send_lock)]
+                let sent = Some(true);
                 match sent {
                     // Planned, or taken by its link where the build writes no plan.
                     Some(true) => {
@@ -19601,8 +19481,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // Final where the build writes in the hold; settled at the write where it
                         // writes after it.
                         #[cfg(feature = "link-report")]
-                        if let (Some(reported), Some((link, node, _))) = (reported.as_ref(), named)
-                        {
+                        if let (Some(reported), Some((link, node))) = (reported.as_ref(), named) {
                             let outcome = if gated {
                                 link_report::LinkOutcome::Refused
                             } else {
@@ -19611,18 +19490,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             reported.note_face(at, link, node.as_ref(), outcome);
                         }
                     }
-                    // Refused now, or no wire, or no room in the plan: nothing goes out, and the leg
-                    // is taken back, the get's end read once the issue's other legs were asked.
+                    // Refused now, or no room in the plan: nothing goes out, and the leg is taken
+                    // back, the get's end read once the issue's other legs were asked.
                     took => {
-                        // No link, no room in the plan, a link gone under the send, or the link's
-                        // own refusal: nothing went out on this face.
+                        // No room in the plan, a link gone under the send, or the link's own
+                        // refusal: nothing went out on this face.
                         #[cfg(feature = "link-report")]
-                        if let (Some(reported), Some((link, node, wired))) =
-                            (reported.as_ref(), named)
-                        {
+                        if let (Some(reported), Some((link, node))) = (reported.as_ref(), named) {
                             let outcome = match took {
-                                None if wired => link_report::LinkOutcome::Dropped,
-                                None => link_report::LinkOutcome::NoRoute,
+                                None => link_report::LinkOutcome::Dropped,
                                 Some(_) if send.ended.get().owes(at) => {
                                     link_report::LinkOutcome::NoRoute
                                 }
@@ -20383,16 +20259,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let core = &guard.0;
-        let mut asked = None;
-        while let Some(face) = core.engine.transport.next_up_face(&core.faces, true, asked) {
-            asked = Some(face);
-            if let Some(link) = core.up_wire(FaceSets::held(&core.faces, face)) {
-                lend_actions(&link, |actions: &LinkActions<C, SinkOf<L>>| {
-                    actions
-                        .next_outbound_interest_id
-                        .store(u64::from(u32::MAX) + 1, Ordering::Relaxed);
-                });
-            }
+        for (_, link) in core.up_wires_at() {
+            lend_actions(&link, |actions: &LinkActions<C, SinkOf<L>>| {
+                actions
+                    .next_outbound_interest_id
+                    .store(u64::from(u32::MAX) + 1, Ordering::Relaxed);
+            });
         }
     }
 
