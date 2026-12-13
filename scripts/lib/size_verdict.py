@@ -797,12 +797,15 @@ def plan(base: list[Kept], head: list[Kept], built: dict[str, list[str]], versio
     # on one of those is the common case, and it proves its fingerprint by its receipt.
     if wanted and versions is None:
         return ("ask-versions",)
-    order = sorted(SIDES, key=lambda s: (bool(trees[s]), SIDES.index(s)))
+    # Where the toolchain moved, a base first is built for a head that can still land under another
+    # fingerprint and is never built to the base's.
+    order = sorted(reversed(SIDES) if toolchain_moved else SIDES, key=lambda s: bool(trees[s]))
     for side in order:
         if (side, "-") not in tried:
             return ("build", side, "-", f"the {side} where bx places it: no machine is left for a "
                     "fingerprint of the other side's receipts" if wanted else
-                    f"the {side} where bx places it: neither tree has a receipt")
+                    f"the {side} where bx places it: " + ("no receipt is one a head is built to" if trees["base"]
+                                                          else "neither tree has a receipt"))
     for side in SIDES:
         if tried[(side, "-")]:
             looked.append(f"the {side} where bx places it: {tried[(side, '-')]}")
@@ -1273,6 +1276,13 @@ def selftest() -> int:
         lax_base = put("T17", fp_warned, "pc2")
         expect("a base whose lints were warned is a receipt of its own", lax_base.name != new_head18.name
                and own_base17 != lax_base, lax_base)
+        got = step("T21", "T22", moved=True)
+        expect("with no receipt of either, the head is built first when the toolchain moved",
+               got[:3] == ("build", "head", "-") and "neither tree has a receipt" in got[3], got)
+        expect("... and the base when it stays", step("T21", "T22")[:3] == ("build", "base", "-"))
+        got = step("T17", "T22", moved=True)
+        expect("... and a base's receipt is not said to be missing", got[:3] == ("build", "head", "-")
+               and "neither" not in got[3], got)
         got = step("T17", "T18", moved=True)
         expect("... which the head whose every other line it shares is judged against",
                got == ("compare", str(lax_base), str(new_head18)), got)
