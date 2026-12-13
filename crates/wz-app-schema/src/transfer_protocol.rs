@@ -277,24 +277,31 @@ impl TransferProtocol {
 
     /// [`Self::parse`] of a document already read.
     pub fn from_tree(root: &Json5Value) -> Result<Self, DocError> {
-        let mut made = Self {
-            name: String::new(),
-            layouts: Vec::new(),
-            channels: Vec::new(),
-            piece_size: None,
-            order: PieceOrder::Any,
-            id_count: None,
-            results: Named::new(),
-            reasons: Named::new(),
-            target_keys: None,
-            version: None,
-            total_max: MAX_TOTAL_BYTES,
-        };
-        match made.read(root) {
-            Ok(()) => Ok(made),
-            Err(refused) => Err(*refused),
-        }
+        let mut made = Self::NOTHING;
+        made.read(root).map_err(|refused| *refused)?;
+        Ok(made)
     }
+
+    /// [`Self::parse`] into this protocol, which has nothing yet, where it stays.
+    #[cfg(feature = "transfer-endpoint")]
+    pub(crate) fn parse_in(&mut self, text: &str) -> Result<(), DocError> {
+        self.read(&read_json(text)?).map_err(|refused| *refused)
+    }
+
+    /// A protocol nothing was read into.
+    pub(crate) const NOTHING: Self = Self {
+        name: String::new(),
+        layouts: Vec::new(),
+        channels: Vec::new(),
+        piece_size: None,
+        order: PieceOrder::Any,
+        id_count: None,
+        results: Named::new(),
+        reasons: Named::new(),
+        target_keys: None,
+        version: None,
+        total_max: MAX_TOTAL_BYTES,
+    };
 
     /// Read `root` into this protocol, which has nothing yet.
     // Out of line, so the reader stays one body of this crate, which runs once and is built for
