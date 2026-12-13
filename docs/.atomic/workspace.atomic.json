@@ -9963,6 +9963,21 @@
       "carry_forward_bullets": [
         "the transfer endpoint and its protocol are read down to 35,000 bytes next"
       ]
+    },
+    "Round 5805": {
+      "decision_summary": "Judge the role of a Hello that a scout window ignored.",
+      "changes_bullets": [
+        "fix(session-core): Judge the role of a Hello a scout window ignored."
+      ],
+      "verification_bullets": [
+        "the named tests of the branch; clippy; static gates (the item first returned for a machine's toolchain, not for its content)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
