@@ -1937,10 +1937,11 @@ mod lent_tests {
         // aliases' slot, or a table that holds no row.
         unsafe {
             (
-                PeerIds::find_lent(table, keys, PeerSlot::Aliases, id).map(|k| k.as_str().into()),
+                PeerIds::find_lent(table, keys, PeerSlot::Aliases, id)
+                    .map(|row| row.key().as_str().into()),
                 PeerIds::lend_ref(table, keys, PeerSlot::Aliases)
                     .find(id)
-                    .map(|k| k.as_str().into()),
+                    .map(|row| row.key().as_str().into()),
             )
         }
     }
@@ -1963,7 +1964,10 @@ mod lent_tests {
             let mut lent = unsafe { PeerIds::lend(&mut table, &keys, PeerSlot::Aliases) };
             for (id, text) in [(3, "demo/three"), (5, "demo/five")] {
                 let key = key_text_as::<Lent>(&keys, text).expect("room for the key");
-                assert!(lent.bind(id, key).is_ok(), "room for the row");
+                assert!(
+                    lent.bind(id, crate::id_map::AliasRow::new(key)).is_ok(),
+                    "room for the row"
+                );
             }
         }
         let text = |s: &str| Some(std::string::String::from(s));

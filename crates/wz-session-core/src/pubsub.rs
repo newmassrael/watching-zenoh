@@ -2890,7 +2890,7 @@ pub(crate) fn row_hears(
     heard: HeardFrom,
 ) -> bool {
     match heard {
-        HeardFrom::Peer(face) => origin.allows_remote() && links.admits(face),
+        HeardFrom::Peer(face) => origin.allows_remote() && links.hears(face),
         HeardFrom::Session => origin.allows_local(),
     }
 }

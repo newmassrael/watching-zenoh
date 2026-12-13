@@ -2159,7 +2159,10 @@ mod bounded_space_tests {
         let mut declared: PeerAliases<Static> = Static::ids();
         let text = key_text_as::<Static>(&InlineKeys, "peers/own").expect("the key fits a row");
         declared
-            .bind(crate::wire_id::peer_key(id), text)
+            .bind(
+                crate::wire_id::peer_key(id),
+                crate::id_map::AliasRow::new(text),
+            )
             .expect("the table has room");
         let spaces = MappingSpaces::from(&declared).with_key_table(true);
         assert_eq!(

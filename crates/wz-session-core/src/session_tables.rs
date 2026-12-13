@@ -4089,7 +4089,7 @@ fn reach_of<Key: KeyBacking, Cb>(row: &SubscriberRow<Key, Cb>) -> RowRef<'_> {
     RowRef {
         pattern: text(&row.key.key),
         facts: row.facts,
-        origin: row.origin,
+        origin: row.origin.get(),
         links: row.links,
     }
 }
@@ -8155,7 +8155,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let mut handed_rows = PlannedRows::EMPTY;
         for (handle, row) in self.entity_rows() {
             let place = handle.place();
-            if row_hears(row.origin, row.links, heard) && walk.meets(place, row, key, facts) {
+            if row_hears(row.origin.get(), row.links, heard) && walk.meets(place, row, key, facts) {
                 let held = handed_rows.insert(place);
                 debug_assert!(held, "a set of rows has a bit for every place of the table");
             }
@@ -9299,7 +9299,7 @@ impl FanReach {
             Self::Samples { remote, .. } => {
                 handed(row, KindRecord::Sample)
                     && row_hears(
-                        row.origin,
+                        row.origin.get(),
                         row.links,
                         HeardFrom::remote_through(remote, face),
                     )
