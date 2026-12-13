@@ -81,6 +81,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+# The directory of the workspace's packages; the workspace's manifest and lock are the root's.
 WORKSPACE = ROOT / "crates"
 
 # The packages this axis covers, each with the library name a consumer spells
@@ -1730,7 +1731,7 @@ def metadata() -> dict:
             "--format-version",
             "1",
             "--manifest-path",
-            str(WORKSPACE / "Cargo.toml"),
+            str(ROOT / "Cargo.toml"),
         ],
         capture_output=True,
         text=True,
@@ -1783,7 +1784,7 @@ def patch_section() -> str:
     # is not silently left out of the probe.
     patches: dict[str, str] = {}
     inside = False
-    for line in (WORKSPACE / "Cargo.toml").read_text(encoding="utf-8").splitlines():
+    for line in (ROOT / "Cargo.toml").read_text(encoding="utf-8").splitlines():
         text = line.strip()
         if text.startswith("["):
             inside = text == "[patch.crates-io]"
@@ -1791,7 +1792,7 @@ def patch_section() -> str:
             found = re.fullmatch(r'([A-Za-z0-9_-]+)\s*=\s*\{\s*path\s*=\s*"([^"]+)"\s*\}', text)
             if found is None:
                 raise SystemExit(f"feature-gate-diagnostic: cannot read the patch line {text!r}")
-            patches[found[1]] = str((WORKSPACE / found[2]).resolve())
+            patches[found[1]] = str((ROOT / found[2]).resolve())
     if not patches:
         return ""
     return "[patch.crates-io]\n" + "".join(f'{n} = {{ path = "{p}" }}\n' for n, p in sorted(patches.items())) + "\n"
@@ -1842,7 +1843,7 @@ def build_probe(
         # has just built, so the pinned versions are already in the local cache:
         # copy the lock so resolution takes them, and build `--offline` so a
         # missing one is said in cargo's own words instead of being waited out.
-        shutil.copy(WORKSPACE / "Cargo.lock", crate / "Cargo.lock")
+        shutil.copy(ROOT / "Cargo.lock", crate / "Cargo.lock")
         env = dict(os.environ)
         # The workspace's own target directory, so the dependencies this probe
         # needs are the ones the lane just built. Measured: 33s cold, 1s warm.
@@ -2117,7 +2118,7 @@ def main(argv: list[str]) -> int:
     # The workspace's own target directory as the artifact root rule places it:
     # the probe crate shares its dependency builds, and under WZ_ARTIFACT_ROOT
     # a directory inside the checkout may not be written.
-    target_dir = str(artifact("crates/target"))
+    target_dir = str(artifact("target"))
     probed = 0
     for pkg in sorted(AXIS):
         optional, enabled = optional_by_pkg[pkg], default_by_pkg[pkg]

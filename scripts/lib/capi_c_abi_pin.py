@@ -91,9 +91,9 @@ reads EVERY profile the lane produces and requires them to AGREE.
 
 WHY THE DISSECT PIN NEXT DOOR STAYS RELEASE-ONLY, which item 637 also asked
 to be said rather than left implicit. `capi_abi_pin.py` reads
-`crates/target/release/libwz_capi_dissect.so` because its lane (C1bo) LINKS A
+`target/release/libwz_capi_dissect.so` because its lane (C1bo) LINKS A
 REAL C PROGRAM against that exact file -- `run-ci.sh` compiles the probe with
-`-L crates/target/release -lwz_capi_dissect` -- so the artifact it pins is the
+`-L target/release -lwz_capi_dissect` -- so the artifact it pins is the
 one a consumer receives, LTO and all. There is no blind spot to widen there.
 C1ch links no C program: it reads the cdylib with `nm` and ctypes, which is
 why the cheapest build was enough for it and why the profile question could
@@ -269,7 +269,7 @@ def coop_build_findings(built: set[str], gated: dict[str, str], pinned: dict[str
 
 
 def profile_of(cdylib: pathlib.Path) -> str:
-    """The cargo profile a `crates/target/<profile>/lib*.so` path names.
+    """The cargo profile a `target/<profile>/lib*.so` path names.
 
     Read from the PATH rather than from the file, because that is what the
     lane controls and what a reviewer of `run-ci.sh` can check. A path that
@@ -279,7 +279,7 @@ def profile_of(cdylib: pathlib.Path) -> str:
     parent = cdylib.parent.name
     if cdylib.parent.parent.name != "target" or not parent:
         raise Fatal(
-            f"{cdylib} does not sit in `crates/target/<profile>/`, so which "
+            f"{cdylib} does not sit in `target/<profile>/`, so which "
             f"cargo profile built it cannot be read from its path. This gate "
             f"compares profiles; one it cannot name it must not accept."
         )
@@ -640,15 +640,15 @@ def selftest() -> int:
     # that matters is one no build on this machine currently produces: a door
     # present in one profile and absent from the other. That is precisely what
     # the pre-R2309 reader, holding a single debug artifact, could not see.
-    if profile_of(pathlib.Path("crates/target/release/libwz_capi_c.so")) != "release":
+    if profile_of(pathlib.Path("target/release/libwz_capi_c.so")) != "release":
         print("selftest: the profile reader misread a target path", file=sys.stderr)
         return 1
     # Under WZ_ARTIFACT_ROOT the artifact is the mirrored path below the root.
-    if profile_of(pathlib.Path("/srv/wz/crates/target/debug/libwz_capi_c.so")) != "debug":
+    if profile_of(pathlib.Path("/srv/wz/target/debug/libwz_capi_c.so")) != "debug":
         print("selftest: the profile reader misread a path under an artifact root",
               file=sys.stderr)
         return 1
-    for bad in ["libwz_capi_c.so", "crates/target/libwz_capi_c.so", "/tmp/x/lib.so"]:
+    for bad in ["libwz_capi_c.so", "target/libwz_capi_c.so", "/tmp/x/lib.so"]:
         try:
             profile_of(pathlib.Path(bad))
         except Fatal:

@@ -3366,8 +3366,8 @@ pub(crate) struct Takes {
     #[cfg(feature = "push")]
     pub(crate) planned: core::sync::atomic::AtomicUsize,
     /// Of those, the sends appended to the frame a link held open in the program's batch window
-    /// (`LinkLeg::joins`).
-    #[cfg(all(feature = "push", wz_face_places))]
+    /// (`LinkLeg::joins`), which a build that does not name `window-joins` makes none of.
+    #[cfg(wz_prepared_puts)]
     pub(crate) joined: core::sync::atomic::AtomicUsize,
     /// The plain puts of a write filter's own way written from its plan, with nothing asked again.
     #[cfg(feature = "push")]
@@ -3379,6 +3379,10 @@ pub(crate) struct Takes {
     /// The keys the session's tables named for a plain put through a write filter.
     #[cfg(feature = "push")]
     pub(crate) namings: core::sync::atomic::AtomicUsize,
+    /// The reads of a put's way in its write filter's word, with nothing of the session taken
+    /// (`Session::way_of`).
+    #[cfg(feature = "push")]
+    pub(crate) ways: core::sync::atomic::AtomicUsize,
     /// The takes of input by the pump of the one link the read steps itself that read a unit
     /// (`direct`).
     pub(crate) pump_reads: core::sync::atomic::AtomicUsize,
@@ -5726,6 +5730,14 @@ trait LegAfterTake<C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// The face at place `at`, which the take found up, holds no link by now. Nothing by default:
     /// a put passes over a link that is down.
     fn on_no_link(&self, _at: usize) {}
+
+    /// Append it to the frame the link of `actions` holds open in the program's batch window,
+    /// with nothing asked of the link (`Session::joined_window`), as a send of it to the face at
+    /// place `at`: whether it was. Not by default: a get's request is sent as every send is.
+    #[cfg(all(wz_send_lock, wz_window_joins))]
+    fn joins_window(&self, _at: usize, _actions: &LinkActions<C, D>) -> bool {
+        false
+    }
 }
 
 /// Which of the session's faces a fan-out of a put sends to, and how
@@ -6719,6 +6731,18 @@ struct LiveCore<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Ab
 impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     LiveCore<'a, L, C, Abi>
 {
+    /// The hold `core`, a take of the session's lock its maker made itself, as an operation's
+    /// hold: a step made under the session's lock (a group's, and a link's in the one-lock form)
+    /// hands the hold it is made under to the record or event it dispatches.
+    #[cfg(feature = "threads")]
+    fn of(core: CoreGuard<'a, L, C, Abi>) -> Self {
+        Self {
+            core: core::mem::ManuallyDrop::new(core),
+            #[cfg(wz_send_lock)]
+            send: None,
+        }
+    }
+
     /// The proof of the hold this is ([`CoreGuard::keys_locked`]).
     #[cfg(not(wz_on_use))]
     fn keys_locked(&self) -> KeysLocked<'_> {
@@ -17423,7 +17447,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(held) = self.live() else {
             return;
         };
-        self.pin_and_call(held, pinned::Walk::Verdict(false), false);
+        self.pin_and_hand(held, pinned::Walk::Verdict(false), false);
     }
 
     /// Tell the faces' watchers the changes a hold of this thread made (a link a look brought up
@@ -17608,7 +17632,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// to answer (`LegAfterTake::on_no_link`): a put passes it by, as a link that is down. A
     /// droppable put is dropped on a face a blocking send waits on for its room (`BehindWaiters`),
     /// counted once. One body for every send made after its take, a put's and a get's request
-    /// (`Self::own_after_take`).
+    /// (`Self::own_after_take`). While the program's batch window is open a leg is first offered
+    /// to the frame its face's link holds open (`Self::joined_window`), but on a face still owed
+    /// changes of the declarations, which go before it.
     #[cfg(all(wz_send_legs, wz_send_lock))]
     fn legs_after_take(
         &self,
@@ -17623,6 +17649,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut behind = BehindWaiters::new(fan.droppable, self.wait_before_drop_us);
         let (how, sender, again, wait) = (fan.how, fan.sender, fan.again, fan.wait);
         let asks_room = fan.no_room.is_some();
+        #[cfg(wz_window_joins)]
+        let windowed = self.batching.load(Ordering::Relaxed);
         let faces = |last: Option<usize>| {
             (0..=last.unwrap_or(0)).filter(move |at| last.is_some() && to.contains(*at))
         };
@@ -17641,6 +17669,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             let step = |actions: &LinkHandle<C, SinkOf<L>>| {
+                #[cfg(wz_window_joins)]
+                if self.joined_window(
+                    windowed && !self.told_owes(at),
+                    || leg.joins_window(at, actions),
+                    wait,
+                ) {
+                    return Some(LegSent::of(Ok(0), LegFate::Took));
+                }
                 // A pass of a put that may not be dropped stands back from a face another's wait
                 // for its room stands ahead of it on, as from one with no room.
                 if asks_room && self.passes_over(at, again, || actions.keeps_chain_for(sender)) {

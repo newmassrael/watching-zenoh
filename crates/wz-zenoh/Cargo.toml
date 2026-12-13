@@ -285,6 +285,7 @@ time-base = [
     "engine-coop",
     "dep:wz-node-time",
     "wz-node-time/time-base",
+    "wz-node-time/threads",
     "wz-capi-coop/time-base",
 ]
 # The key ids every node of a deployment shares, stated in the configuration's `zext/key-ids` member:

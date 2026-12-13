@@ -1810,7 +1810,8 @@ impl PlaceState {
         let ext_qos = ext_qos(lane.priority);
         let want = self.batch(io);
         let mut frame = |room: &mut [u8]| -> Result<usize, CodecError> {
-            let mut buf = crate::tx_buf::SliceTxBuf::new(room);
+            let mut storage = crate::tx_buf::SliceTxBuf::new(room);
+            let mut buf = EncodeBuf::from(&mut storage);
             begin_frame(&mut buf, crate::sn::to_wire(sn), flags, ext_qos)?;
             body.write_body(&mut TxSink::new(&mut buf))?;
             Ok(crate::tx_buf::TxBuf::len(&buf))

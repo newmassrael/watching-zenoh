@@ -102,7 +102,7 @@ fn spellable(name: &str) -> bool {
 /// Every workspace crate's `[features]` as cargo reads them, or the report the script ends with.
 fn workspace_features(corpus: &Corpus) -> Result<Workspace, Report> {
     let meta = corpus
-        .cargo_metadata("crates", &CARGO_ARGS)
+        .cargo_metadata("", &CARGO_ARGS)
         .map_err(|e| Report::refused(format!("sce-feature-model: FAIL -- cargo metadata: {e}")))?;
     if meta.code != Some(0) {
         let mut argv = vec!["cargo", "metadata"];

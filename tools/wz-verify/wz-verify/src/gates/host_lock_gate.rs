@@ -148,9 +148,7 @@ fn library_tree(corpus: &Corpus, features: &[String]) -> Result<String, String> 
     if !features.is_empty() {
         args.extend(["--features", joined.as_str()]);
     }
-    let run = corpus
-        .cargo_tree("crates", &args)
-        .map_err(|e| e.to_string())?;
+    let run = corpus.cargo_tree("", &args).map_err(|e| e.to_string())?;
     if run.code != Some(0) {
         let rc = run.code.map_or("None".to_string(), |c| c.to_string());
         let head: String = py::strip(&run.stderr).chars().take(400).collect();

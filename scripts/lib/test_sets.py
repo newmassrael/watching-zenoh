@@ -102,7 +102,7 @@ landing tree never had.
 ## An ignored test no leg runs is no verdict (`reach`, `--reach`)
 
 An `#[ignore]`d test runs only where a leg asks for it, so one no leg asks for is a test no run
-ever judges. `reach_items` reads every ignored test of the packages of `crates/Cargo.toml` at a
+ever judges. `reach_items` reads every ignored test of the packages of the root `Cargo.toml` at a
 commit, and `reach` says, of each, whether a record or a pending file holds a run of it: what a
 leg ran, never what a command is read to select. A name of a command that names one package
 carries the package, one of several only the binary's stem, and a stem two packages print alike
@@ -1105,7 +1105,7 @@ def recorded(records: pathlib.Path, layer: str) -> set[str]:
 #: (`wz-host-test-support`): the one call whose literal argument names the child, so that a run
 #: of the parent is a run of the child.
 CHILD_HELPER = "child_test"
-WORKSPACE = "crates/Cargo.toml"
+WORKSPACE = "Cargo.toml"
 _ATTR = re.compile(r"#\s*\[")
 _IS_TEST = re.compile(r"#\s*\[\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*test\s*(?:\]|\()")
 _IS_IGNORE = re.compile(r"#\s*\[\s*(?:ignore\b|cfg_attr\s*\(.*\bignore\b)", re.S)
@@ -1243,7 +1243,7 @@ def manifest_tables(text: str) -> list[tuple[str, dict[str, str]]]:
 
 
 def workspace_members(text: str) -> list[str]:
-    """The member directories `crates/Cargo.toml` lists, from `crates/`."""
+    """The member directories the workspace's manifest lists, from the root."""
     m = re.search(r"^members\s*=\s*\[(.*?)^\]", text, re.M | re.S)
     if not m:
         return []
@@ -1331,8 +1331,8 @@ class _Tree:
 
 
 def workspace_packages(tree: _Tree) -> tuple[list[Package], dict[str, list[str]]]:
-    """The packages of `crates/Cargo.toml`'s members, and the files of each, from its root."""
-    members = [f"crates/{m}".rstrip("/") for m in workspace_members(tree.texts([WORKSPACE]).get(WORKSPACE, ""))]
+    """The packages of the workspace's members, and the files of each, from its root."""
+    members = [m.rstrip("/") for m in workspace_members(tree.texts([WORKSPACE]).get(WORKSPACE, ""))]
     manifests = tree.texts([f"{m}/Cargo.toml" for m in members])
     packages = [p for m in members if (p := manifest_package(m, manifests.get(f"{m}/Cargo.toml", ""))) is not None]
     by_root = sorted(packages, key=lambda p: len(p.root), reverse=True)

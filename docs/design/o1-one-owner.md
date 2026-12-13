@@ -2,8 +2,8 @@
 
 Status: design, fixed before code; of its steps only O0, a reading, was taken, and the turn of 4.2
 stands unused (`crates/wz-host-sync/src/turn.rs`). Ruling of 2026-12-13 (10.1): steps O1 to O4 are
-folded in the zenoh-pico preset and kept as the design of the zenoh-side presets; O5 is taken with
-D6.4. Figures marked [measured] are read from
+folded in the zenoh-pico preset and kept as the design of the zenoh-side presets; O5 was read with
+D6.4 and closed there with no code. Figures marked [measured] are read from
 the size ledger's explain of the twin `pico-api-coop-nostd` at `8e0b3c7fac` (the Linux twin of the
 Windows release library, `scripts/lib/size_ledger_gate.py` @ `twin_case("pico-api-windows-x64", ledger_ids) == "pico-api-coop-nostd"`);
 figures marked [estimate] are this note's and are what the steps are measured against, not
@@ -460,10 +460,11 @@ the faces' and the session's dues as 4.6 says.
   the lines they were to delete: its images link no `wz_plans`, `write_plan`, `write_leg`,
   `legs_unheld` or `told_of` (`session-pico-preset.md`, 2026-12-09).
 - **They stay the design of the zenoh-side presets**, whose faces send by places of their own.
-- **O5 is taken in one step with D6.4** of `d6-one-lock.md`. It begins by reading, lock by lock,
-  whether anything outside the session's lock reads what the lock guards; the bytes are estimated
-  again on the image of that day (`docs/size/steps/step-choice.md` 1), and it is built where the
-  figure is large.
+- **O5 is taken in one step with D6.4** of `d6-one-lock.md`: the locks read one by one for a reader
+  outside the session's lock, and the bytes estimated again on the image of that day
+  (`docs/size/steps/step-choice.md` 1), before any code. Read the same day (`d6-one-lock.md` 13):
+  every side lock has such a reader, so the step is closed with no code in the zenoh-pico preset,
+  and stays with O1 to O4 for the presets whose faces own their values.
 
 ## 11. The turn, body by body
 

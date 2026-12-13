@@ -591,7 +591,7 @@ const POPULATION: &[(&str, bool)] = &[
     ("crates/demo/tests/it.rs", true),
     ("crates/demo/vendor/lib.rs", false),
     ("crates/demo/out/generated.rs", false),
-    ("crates/target/debug/build/x/out.rs", false),
+    ("target/debug/build/x/out.rs", false),
     ("crates/demo/Cargo.toml", false),
 ];
 

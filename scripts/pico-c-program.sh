@@ -216,9 +216,9 @@ if [ -z "$host_triple" ]; then
 fi
 engine_args=(--no-default-features --profile capi-nostd --config .cargo/capi-nostd.toml
     --target "$host_triple")
-lib_dir="$WZ_ARTIFACTS/crates/target/$host_triple/capi-nostd"
+lib_dir="$WZ_ARTIFACTS/target/$host_triple/capi-nostd"
 if [ "$sanitizer" = thread ] || [ "$sanitizer" = address ]; then
-    sanitized_dir="$WZ_ARTIFACTS/crates/target/sanitizer-$sanitizer"
+    sanitized_dir="$WZ_ARTIFACTS/target/sanitizer-$sanitizer"
     engine_args+=("-Zbuild-std=std,panic_abort" --target-dir "$sanitized_dir")
     lib_dir="$sanitized_dir/$host_triple/capi-nostd"
 fi

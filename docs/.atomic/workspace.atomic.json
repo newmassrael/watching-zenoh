@@ -8683,6 +8683,170 @@
       "carry_forward_bullets": [
         "not run on Windows yet"
       ]
+    },
+    "Round 5731": {
+      "decision_summary": "Build the device images again: the frame sent whole writes through the encoders' handle.",
+      "changes_bullets": [
+        "fix(session-core): Write a whole frame through the encoders' handle."
+      ],
+      "verification_bullets": [
+        "no_allocator_link_gate on host-slot-node: every form clean"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the two MCU admin images are being built at the filing"
+      ]
+    },
+    "Round 5732": {
+      "decision_summary": "Send a small put through one path, with the send lock and the batch window as capabilities.",
+      "changes_bullets": [
+        "fix(config): Keep one push-runs capability after the merge.",
+        "fix(capi-coop): Settle the report of a put a window's frame took.",
+        "test(capi-coop): Ask the report of a put joined to a frame.",
+        "build(config): Write the generated files over the merged main.",
+        "fix(host-bench): Ask the batched put of the transports too.",
+        "fix(capi-coop): Count a put's ways in the builds that put alone.",
+        "fix(capi-coop): Name no lifetime of a walk the bare form has none of.",
+        "refactor(capi-pico): Make a publisher put's options as before.",
+        "refactor(capi-coop): Ask for a prepared put first by window-joins.",
+        "refactor(capi-coop): Keep the pinned hand's body its name.",
+        "fix(capi-coop): Join a window's frame only where the build puts.",
+        "refactor(capi-pico): Make no options for a publisher's put of nothing."
+      ],
+      "verification_bullets": [
+        "14 static gates and gate 0m on the merged tip; size +0 in four images at the tip before the merge"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the named tests of the merged tip are running at the filing; the get path is its own item"
+      ]
+    },
+    "Round 5733": {
+      "decision_summary": "Take a wake section only where another thread can wait on the clock.",
+      "changes_bullets": [
+        "refactor(node-time): wait in a wake section only for other threads."
+      ],
+      "verification_bullets": [
+        "named tests on both time bases, clippy in seven forms, 16 static gates; size 0/0/0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the single-thread package profile was not measured"
+      ]
+    },
+    "Round 5734": {
+      "decision_summary": "Close the design rows whose named work is built, and reopen the one whose bytes are left.",
+      "changes_bullets": [
+        "docs(design): Open the get's step again with its bytes left.",
+        "docs(design): Close four steps of the one-body-per-job note."
+      ],
+      "verification_bullets": [
+        "static gates 16 rc 0; documents only"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "no build and no size run: no source changes"
+      ]
+    },
+    "Round 5735": {
+      "decision_summary": "File what each old-code step still leaves, and close three rows whose named bytes were recounted.",
+      "changes_bullets": [
+        "docs(design): Close D1-L2 and D6-L1 with no code, body by body.",
+        "docs(size): File the step a landed put left unbuilt and close two."
+      ],
+      "verification_bullets": [
+        "size_register_gate --check and 16 static gates rc 0; documents and register only"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "no build: no source changes; a merge trial onto main had no conflict"
+      ]
+    },
+    "Round 5736": {
+      "decision_summary": "Reopen two design rows whose work is still larger than zenoh-pico's.",
+      "changes_bullets": [
+        "docs(design): Open the tell's and the text's steps again.",
+        "docs(design): Open the get's step again with its bytes left.",
+        "docs(design): Close four steps of the one-body-per-job note."
+      ],
+      "verification_bullets": [
+        "static gates 16 rc 0; documents only"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "no build and no size run: no source changes"
+      ]
+    },
+    "Round 5737": {
+      "decision_summary": "Pin what a cut write owes before the next batch, KeepAlive or Close, and what a half batch costs its peer.",
+      "changes_bullets": [
+        "test(capi-coop): Cut a window's batch, a KeepAlive and a close."
+      ],
+      "verification_bullets": [
+        "short_writes and reader_room 9 and 13; the writer side red when a short write is counted whole; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the two reading tests were not shown red"
+      ]
+    },
+    "Round 5738": {
+      "decision_summary": "Root the cargo workspace at the repository root, so one manifest names every crate.",
+      "changes_bullets": [
+        "fix(size): Rewrite a base's manifest where its revision keeps it.",
+        "build: Name the root workspace in four tools main brought.",
+        "test(interop): Read a header arm's product under the root target.",
+        "build(ci): Build the stand-in check under the root target.",
+        "build(wz-verify): Register the scripts the root move changed.",
+        "fix(build): Copy a gitlink as the checkout holds it.",
+        "test(build): Assert a library is the same bytes built in two places.",
+        "docs(workspace): Name the root Cargo.toml, Cargo.lock and target/.",
+        "build(ci): Cache and keep products under the root target.",
+        "fix(wz-verify): Read wz's workspace at the repository root.",
+        "docs(workspace): Name the root manifest where comments cite it.",
+        "fix(crates): Name products under the root workspace's target."
+      ],
+      "verification_bullets": [
+        "the moved tree equals the tip verified before; the merge is made again with only its conflicts; the size script reads a base from either layout"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "tools that name crates/Cargo.toml outside this repository must follow"
+      ]
+    },
+    "Round 5739": {
+      "decision_summary": "Build the reduced library forms again: the core's reader stands where every caller can reach it.",
+      "changes_bullets": [
+        "test(capi-coop): Compile a ping's helpers only where its tests are.",
+        "fix(capi-coop): Make a face's lent set only where a dispatch lends it.",
+        "fix(capi-coop): Mark a put's hold only where a build has puts.",
+        "fix(capi-coop): Make a step's hold a hold in a build without push."
+      ],
+      "verification_bullets": [
+        "cargo check of facade-coop and nine forms, clippy in two forms, 7 named tests, 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "size not measured: the code of a build with push is unchanged"
+      ]
     }
   },
   "inventory_entries": {

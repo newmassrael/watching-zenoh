@@ -117,7 +117,7 @@ DRIVE
             "basis": {"at": "docs/design.md:1", "quote": "the places"}}],
  "repay": [], "paid": []}
 REGISTER
-    printf '[workspace]\nmembers = ["wz-capi-demo"]\n' >crates/Cargo.toml
+    printf '[workspace]\nmembers = ["crates/wz-capi-demo"]\n' >Cargo.toml
     printf '[package]\nname = "wz-capi-demo"\n' >crates/wz-capi-demo/Cargo.toml
     printf 'mod places;\npub struct Door {\n    open: bool,\n}\n' >crates/wz-capi-demo/src/lib.rs
     printf 'pub struct Places {\n    rows: Vec<Place>,\n}\n' >crates/wz-capi-demo/src/places.rs
