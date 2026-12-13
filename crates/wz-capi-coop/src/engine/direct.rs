@@ -12814,7 +12814,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let (opened, endpoint, row) = match taken {
                     Ok(taken) => taken,
                     Err(refused) => {
-                        if core.port_refused(refused, now_us).is_err() {
+                        if core
+                            .port_refused(refused, PortRetry::Behind { now_us })
+                            .is_err()
+                        {
                             self.end_with_links();
                             return Err(SessionClosed);
                         }

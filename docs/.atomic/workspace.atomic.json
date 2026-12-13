@@ -5801,6 +5801,130 @@
       "carry_forward_bullets": [
         "profile .conf files keep conflicting by appended CONFIG lines (keyed merge driver next)"
       ]
+    },
+    "Round 5566": {
+      "decision_summary": "Merge the build profiles by their CONFIG_ keys, keeping both sides' added switches in the order they were added and refusing a key set two ways.",
+      "changes_bullets": [
+        "feat(merge): Merge the build profiles by their CONFIG_ keys."
+      ],
+      "verification_bullets": [
+        "kconfig_fragment selftest 21 cases and a replay of 43 past merges (36 same, 0 different, 7 refused for a person); 31ec5127b7 re-merged gives the committed profiles; static gates 16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "each clone registers the driver once"
+      ]
+    },
+    "Round 5567": {
+      "decision_summary": "Run a gate module's build-free selftest arms where what it reads changes, and run the arms a change selects in the land preflight.",
+      "changes_bullets": [
+        "feat(land): Run the arms a change selects in the land preflight.",
+        "feat(lib): Run a gate module's arms where what it reads changes."
+      ],
+      "verification_bullets": [
+        "three incident cases red before the declarations and green after, docs control selects none; the changed modules selftests and checks; land_preflight selftest; static gates 18"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "agent static gate list entry is outside the repository"
+      ]
+    },
+    "Round 5568": {
+      "decision_summary": "Measure the region of the no-heap test's pair by the shape the pair opens, a program transport whose listener holds a queue per link it can take.",
+      "changes_bullets": [
+        "test(capi-pico): Size the region pair's regions by an open over the pipe."
+      ],
+      "verification_bullets": [
+        "Region stage alone native and under TSan 1 of 1; the whole test on the stage family 1 of 1 in 316 s beside the dial-answer fix; clippy two forms"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "host pipe listener reserves 594 MB of arena (owned by the RAM lane)"
+      ]
+    },
+    "Round 5569": {
+      "decision_summary": "Hold every clone to the merge drivers bx.toml declares, with one installer and a push gate that names a driver missing or stale, and count the hook region's checks.",
+      "changes_bullets": [
+        "test(verify): Count every check the push hook's region holds.",
+        "feat(merge): Hold every clone to the merge drivers bx.toml declares."
+      ],
+      "verification_bullets": [
+        "merge_drivers selftest 26 cases with six mutations red; the changed modules selftests; wz-verify hook_ 32 passed; static gates 16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "other session clones run --install once"
+      ]
+    },
+    "Round 5570": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "refactor(coop): Read a declaration for the groups as the faces read it.",
+        "test(session-core): Read a declaration off its row as the walk reads it."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api 0/-272/-368; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5571": {
+      "decision_summary": "Refuse an engine pair whose two arms are one build, so a fan-in reading between them ends NOT-MEASURED before it builds.",
+      "changes_bullets": [
+        "fix(pico-compare): Refuse an engine pair whose two arms are one build."
+      ],
+      "verification_bullets": [
+        "z8_upstream_suite selftest red before the check (NameError) and OK after on both branches; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5572": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "refactor(wz-capi-coop): Judge the open's ports by the read's one rule.",
+        "test(wz-capi-coop): Open a looked-up walk past a port it passes over."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api 0/0/-48; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5573": {
+      "decision_summary": "Hold a group get's member count at its write, with tests where a member leaves or joins between the plan and the write.",
+      "changes_bullets": [
+        "test(capi-coop): Hold a group get's member count at its write."
+      ],
+      "verification_bullets": [
+        "two tests 2 of 2; a mutation that keeps only finals > 0 fails both (no replies; no end in 5 s); clippy"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
