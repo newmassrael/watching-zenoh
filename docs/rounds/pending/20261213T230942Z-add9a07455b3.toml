@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Build the capture crate with its dissector again.
+'''
+changes = '''
+- fix(capture): Build the flag reader of a built message again.
+'''
+verification = '''
+- cargo check, 29 transport_build tests and clippy of wz-capture with dissect green.
+'''
+carry = '''
+- none
+'''
