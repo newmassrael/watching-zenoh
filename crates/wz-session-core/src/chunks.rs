@@ -41,11 +41,22 @@
 //! once. A give-back a pool or a table can tell is wrong (an index of no chunk, a place that is no
 //! chunk's start, a pool that holds none) changes nothing.
 //!
+//! # Chunks that wait for their pages
+//!
+//! A table over a block its memory reserved and has not committed whole (`commit-rows`,
+//! [`ChunkTable::commit`]) hands out the chunks committed so far, and commits the next of them
+//! where a take finds no other free: the one step the pages are asked at, so a take that finds a
+//! chunk free costs nothing more. The chunks that wait are free and count as such; a take whose
+//! pages are refused is refused as one of a full pool is.
+//!
 //! A pool or a table is reached by one holder at a time (`&mut`): one several threads take from
 //! is held behind its owner's lock.
 
 use core::marker::PhantomData;
 use core::ptr::NonNull;
+
+#[cfg(feature = "commit-rows")]
+use crate::late_commit::{LateRows, OpenCommit};
 
 /// The bytes at the start of a chunk that link it to another: a `u32`, aligned as one. A chunk's
 /// size and the span's start are multiples of it.
@@ -97,6 +108,13 @@ pub struct ChunkPool {
     /// The first free chunk, by its place in the pool; [`Self::count`] or past it when none is.
     vacant: u32,
     held: u32,
+    /// How many chunks, from the first, lie in pages that are committed: the count for a pool none
+    /// of whose chunks waits.
+    #[cfg(feature = "commit-rows")]
+    open: u32,
+    /// How far the pool's chunks are committed ([`ChunkTable::commit`]).
+    #[cfg(feature = "commit-rows")]
+    late: LateRows,
 }
 
 // SAFETY: the pool is reached through `&mut` alone and names memory lent to it alone, so it may
@@ -111,6 +129,10 @@ impl ChunkPool {
         count: 0,
         vacant: 0,
         held: 0,
+        #[cfg(feature = "commit-rows")]
+        open: 0,
+        #[cfg(feature = "commit-rows")]
+        late: LateRows::WHOLE,
     };
 
     /// The pool of no chunk, over no memory: what a pool is before its span is laid.
@@ -127,7 +149,30 @@ impl ChunkPool {
             count: class.count,
             vacant: 0,
             held: 0,
+            #[cfg(feature = "commit-rows")]
+            open: class.count,
+            #[cfg(feature = "commit-rows")]
+            late: LateRows::WHOLE,
         }
+    }
+
+    /// How many chunks, from the first, a take finds without asking for a page: the count where
+    /// none waits.
+    #[cfg(feature = "commit-rows")]
+    const fn open(&self) -> u32 {
+        self.open
+    }
+
+    /// Every chunk lies in memory that is whole from the start.
+    #[cfg(not(feature = "commit-rows"))]
+    const fn open(&self) -> u32 {
+        self.count
+    }
+
+    /// How many chunks are free and lie in pages that are committed: what a step that takes several
+    /// at once counts before the first, so none of them waits for a page midway.
+    const fn ready(&self) -> usize {
+        self.open().wrapping_sub(self.held) as usize
     }
 
     /// The pool of the one class of `plan` over the zeroed span at `base`; `None` for a `base`
@@ -209,14 +254,43 @@ impl ChunkPool {
     #[inline(never)]
     fn take_at(&mut self) -> Option<(u32, NonNull<u8>)> {
         let at = self.vacant;
-        if at >= self.count {
-            return None;
+        if at >= self.open() {
+            return self.take_waiting(at);
         }
         let chunk = self.chunk(at);
         // SAFETY: `at` is the head of the free list, below the count.
         self.vacant = unsafe { Self::next_free(chunk, at) };
         self.held = self.held.wrapping_add(1);
         Some((at, chunk))
+    }
+
+    /// [`Self::take_at`] where the free list is at chunk `at`, past the chunks committed: the chunk
+    /// once its page is, and `None` at the list's end or when the memory has no page to give, with
+    /// nothing changed.
+    #[cfg(feature = "commit-rows")]
+    #[cold]
+    #[inline(never)]
+    fn take_waiting(&mut self, at: u32) -> Option<(u32, NonNull<u8>)> {
+        let first = NonNull::new(self.first).filter(|_| at < self.count)?;
+        let (size, room) = (self.size(), self.capacity());
+        let needed = (at as usize).wrapping_add(1).wrapping_mul(size);
+        // SAFETY: the pool's chunks start at `first`, chunk `at` is one of them, and what the pool
+        // keeps is the walk's answer for them (`ChunkTable::commit`); a table is reached by one
+        // holder at a time.
+        if !unsafe { self.late.reach(first, needed) } {
+            return None;
+        }
+        // At most the count, a `u32`.
+        self.open = self.late.committed_rows(size, room) as u32;
+        // The chunk at the head lies below what is open now, so this takes it.
+        self.take_at()
+    }
+
+    /// No chunk of a pool waits: past the count the list is at its end.
+    #[cfg(not(feature = "commit-rows"))]
+    #[inline(always)]
+    fn take_waiting(&mut self, _at: u32) -> Option<(u32, NonNull<u8>)> {
+        None
     }
 
     /// Put chunk `at`, which its holder gives up, at the head of the free list; `false`, changing
@@ -286,7 +360,7 @@ impl ChunkPool {
             .checked_sub(LINK_BYTES)
             .filter(|each| *each > 0)?;
         let needed = bytes.div_ceil(each).max(1);
-        if needed > self.free() {
+        if needed > self.ready() {
             return None;
         }
         let (head, mut tail) = self.take_at()?;
@@ -333,7 +407,7 @@ impl ChunkPool {
     /// `n`th is made its end and this list goes on from the chunk after it.
     #[must_use = "a reserved pool is released, or its chunks stay held"]
     pub fn reserve(&mut self, n: usize) -> Option<Self> {
-        if n == 0 || n > self.free() {
+        if n == 0 || n > self.ready() {
             return None;
         }
         let head = self.vacant;
@@ -352,6 +426,10 @@ impl ChunkPool {
             count: self.count,
             vacant: head,
             held: self.count.wrapping_sub(n),
+            #[cfg(feature = "commit-rows")]
+            open: self.count,
+            #[cfg(feature = "commit-rows")]
+            late: LateRows::WHOLE,
         })
     }
 
@@ -437,6 +515,40 @@ impl<const N: usize> ChunkTable<N> {
         self.bytes = plan.bytes;
         lay_pools(base, &plan.classes, &mut self.pools, &mut self.firsts);
         true
+    }
+
+    /// Commit the chunks of the table just laid by `plan` ([`Self::lay`]) `at` bytes into the
+    /// block `walk` commits: the first `kept` of each class now, the rest a chunk of pages at a time
+    /// as a take finds no other free. `false`, leaving a table of no chunk, when the memory has no
+    /// page to give.
+    ///
+    /// A table committed so is for chunks taken alone: a chain or a share is taken of the chunks
+    /// committed so far, and commits none.
+    ///
+    /// # Safety
+    /// The table was laid by `plan` `at` bytes into the block, at or past the walk's place, and has
+    /// handed out no chunk; its bytes are zero once they are committed, and the block and its
+    /// account stand as long as the table.
+    #[cfg(feature = "commit-rows")]
+    pub unsafe fn commit(
+        &mut self,
+        at: usize,
+        plan: &ChunkPlan<N>,
+        kept: usize,
+        walk: &mut OpenCommit,
+    ) -> bool {
+        // SAFETY: the caller's: the pools were laid by `plan` from `at`.
+        let whole = unsafe { commit_pools(&plan.classes, &mut self.pools, at, kept, walk) };
+        if !whole {
+            *self = Self::none();
+        }
+        whole
+    }
+
+    /// The bytes of class `class` reserved and not committed yet; 0 past the classes.
+    #[cfg(feature = "commit-rows")]
+    pub fn waiting_in(&self, class: usize) -> usize {
+        self.pools.get(class).map_or(0, |pool| pool.late.waiting())
     }
 
     /// [`Self::lay`] over a span whose bytes may be anything: the link of each chunk is written
@@ -794,6 +906,35 @@ fn lay_pools(base: NonNull<u8>, planned: &[Planned], pools: &mut [ChunkPool], fi
         *pool = ChunkPool::laid(unsafe { base.add(class.start) }, class);
         *first = class.first;
     }
+}
+
+/// Walk the chunks of each of `pools`, laid by `planned` from `at` bytes into the block `walk`
+/// commits, and leave each what waits past its first `kept`; `false` when the memory has no page
+/// to give. One body for every table.
+///
+/// # Safety
+/// As [`ChunkTable::commit`]'s, the pools laid by `planned`.
+#[cfg(feature = "commit-rows")]
+#[inline(never)]
+unsafe fn commit_pools(
+    planned: &[Planned],
+    pools: &mut [ChunkPool],
+    at: usize,
+    kept: usize,
+    walk: &mut OpenCommit,
+) -> bool {
+    for (class, pool) in planned.iter().zip(pools) {
+        let (size, room) = (pool.size(), pool.capacity());
+        // SAFETY: the caller's: the class lies `start` bytes into the span, after the ones before.
+        let late = unsafe { walk.column(at.wrapping_add(class.start), size, room, kept) };
+        let Some(late) = late else {
+            return false;
+        };
+        // At most the count, a `u32`.
+        pool.open = late.committed_rows(size, room) as u32;
+        pool.late = late;
+    }
+    true
 }
 
 /// Write the link of every chunk of `pools` as a zeroed span holds it: one body for every table.
@@ -1467,5 +1608,130 @@ mod tests {
             "an index past the last chunk"
         );
         assert_eq!(table.give_place(at), Some(3));
+    }
+
+    /// Tables over a block committed as their chunks are taken (`commit-rows`).
+    #[cfg(feature = "commit-rows")]
+    mod late {
+        use super::*;
+        use crate::late_commit::recorded::{door, refuse_after, taken, Block};
+        use crate::late_commit::{LateBlock, LateRef, CHUNK, PAGE};
+
+        /// Two classes of 100 pages each after one page of the block: chunks of a page, then of 64
+        /// bytes.
+        const CLASSES: [ChunkClass; 2] = [
+            ChunkClass {
+                size: PAGE,
+                count: 100,
+            },
+            ChunkClass {
+                size: 64,
+                count: 100 * PAGE / 64,
+            },
+        ];
+
+        /// The table of [`CLASSES`] laid from the second page of `block`, the first `kept` chunks
+        /// of each class guaranteed, and whether it was laid.
+        fn laid(block: &Block, account: &LateBlock, kept: usize) -> (ChunkTable<2>, bool) {
+            let plan = ChunkPlan::of(&CLASSES).expect("a plan");
+            let mut table = ChunkTable::none();
+            // SAFETY: the block is zero, 202 pages, and it and the account outlive the table.
+            let whole = unsafe {
+                let mut walk = OpenCommit::new(block.0, 0, LateRef::new(NonNull::from(account)));
+                table.lay(block.0.add(PAGE), &plan)
+                    && table.commit(PAGE, &plan, kept, &mut walk)
+                    && walk.finish(202 * PAGE)
+            };
+            (table, whole)
+        }
+
+        /// A table hands out its guaranteed chunks without asking for a page, commits a chunk of
+        /// pages at the first take past them, and hands every chunk of the class out once, in
+        /// order, as a table laid whole does; a chunk given back is taken again and asks nothing.
+        /// What waits counts as free. Turned red by a take that commits for each chunk, by a pool
+        /// that says it is full at its guaranteed count, or by a commit of another class's pages.
+        #[test]
+        fn a_take_past_the_guaranteed_chunks_commits_the_next_pages() {
+            let block = Block::of(202);
+            let account = LateBlock::new(door);
+            let (mut table, whole) = laid(&block, &account, 2);
+            assert!(whole);
+            assert_eq!(
+                taken(),
+                [(0, 3 * PAGE), (101 * PAGE, PAGE), (201 * PAGE, PAGE)],
+                "two pages of the first class, 128 bytes of the second"
+            );
+            assert_eq!(account.waiting(), (98 + 99) * PAGE);
+            assert_eq!(
+                [0, 1, 2].map(|class| table.waiting_in(class)),
+                [98 * PAGE, 99 * PAGE, 0]
+            );
+            assert_eq!((table.capacity(0), table.free_in(0)), (100, 100));
+            let first = table.take_in(0).expect("guaranteed");
+            let second = table.take_in(0).expect("guaranteed");
+            assert_eq!((first, second), (ChunkId(0), ChunkId(1)));
+            assert_eq!(taken(), [], "the guaranteed chunks ask nothing");
+            assert_eq!(table.take_in(0), Some(ChunkId(2)));
+            assert_eq!(taken(), [(3 * PAGE, CHUNK)]);
+            assert!(table.give(second));
+            assert_eq!(table.take_in(0), Some(second), "given back, taken again");
+            for at in 3..100 {
+                assert_eq!(table.take_in(0), Some(ChunkId(at)));
+            }
+            assert_eq!(table.take_in(0), None, "the class is full");
+            assert_eq!(account.waiting(), 99 * PAGE, "the other class waits still");
+        }
+
+        /// A take whose page the memory refuses is refused as a full pool's is, with nothing
+        /// changed: the other class answers, and the same take asked again is handed the same
+        /// chunk. Turned red by a refusal that counts the chunk held or moves the free list on.
+        #[test]
+        fn a_take_whose_pages_are_refused_changes_nothing() {
+            let block = Block::of(202);
+            let account = LateBlock::new(door);
+            let (mut table, whole) = laid(&block, &account, 1);
+            assert!(whole);
+            assert_eq!(table.take_in(0), Some(ChunkId(0)));
+            let waiting = account.waiting();
+            refuse_after(Some(0));
+            assert_eq!(table.take_in(0), None);
+            assert_eq!((table.free_in(0), account.waiting()), (99, waiting));
+            assert_eq!(table.take_in(1), Some(ChunkId(100)), "another class");
+            refuse_after(None);
+            assert_eq!(table.take_in(0), Some(ChunkId(1)));
+        }
+
+        /// A table whose block is refused at any step of its walk holds no chunk. Turned red by a
+        /// refusal that leaves the classes walked before it laid.
+        #[test]
+        fn a_table_whose_walk_is_refused_holds_no_chunk() {
+            for step in 0..2 {
+                let block = Block::of(202);
+                let account = LateBlock::new(door);
+                refuse_after(Some(step));
+                let (mut table, whole) = laid(&block, &account, 2);
+                assert!(!whole, "step {step}");
+                assert_eq!(table.capacity(0), 0, "step {step}");
+                assert_eq!(table.take_in(1), None, "step {step}");
+            }
+        }
+
+        /// A chain and a share are taken of the chunks committed so far, and one that needs more is
+        /// refused whole without asking for a page. Turned red by a chain that counts the chunks
+        /// that wait and stops midway with some held.
+        #[test]
+        fn a_chain_is_taken_of_the_chunks_committed() {
+            let block = Block::of(202);
+            let account = LateBlock::new(door);
+            let (mut table, whole) = laid(&block, &account, 2);
+            assert!(whole);
+            taken();
+            let pool = &mut table.pools[0];
+            assert_eq!(pool.take_chain(2 * PAGE), None, "three chunks of two ready");
+            assert!(pool.reserve(3).is_none());
+            assert_eq!(pool.free(), 100, "none held");
+            assert!(pool.take_chain(PAGE).is_some(), "two chunks");
+            assert_eq!(taken(), []);
+        }
     }
 }

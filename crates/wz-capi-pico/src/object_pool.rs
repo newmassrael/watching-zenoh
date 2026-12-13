@@ -315,6 +315,9 @@ pub struct zext_object_pool_class_t {
     pub refused: usize,
     /// The bytes its slots take, each slot its object's own size; zero while no pool is reserved.
     pub bytes: usize,
+    /// The bytes of them committed: less than `bytes` only in a library that commits a pool's slots
+    /// as they are first taken (`commit-rows`).
+    pub committed_bytes: usize,
 }
 
 impl Default for zext_object_pool_class_t {
@@ -328,13 +331,14 @@ impl Default for zext_object_pool_class_t {
             high_water: 0,
             refused: 0,
             bytes: 0,
+            committed_bytes: 0,
         }
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 unsafe impl SizedOut for zext_object_pool_class_t {
-    const BASE: usize = core::mem::size_of::<Self>();
+    const BASE: usize = core::mem::offset_of!(Self, committed_bytes);
 }
 
 /// The pool of one kind of object, or of one size of payload block, alone, as
@@ -358,6 +362,9 @@ pub struct zext_object_pool_kind_t {
     pub refused: usize,
     /// The bytes its slots take; zero while no pool is reserved.
     pub bytes: usize,
+    /// The bytes of them committed: less than `bytes` only in a library that commits a pool's slots
+    /// as they are first taken (`commit-rows`).
+    pub committed_bytes: usize,
 }
 
 impl Default for zext_object_pool_kind_t {
@@ -371,13 +378,14 @@ impl Default for zext_object_pool_kind_t {
             high_water: 0,
             refused: 0,
             bytes: 0,
+            committed_bytes: 0,
         }
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 unsafe impl SizedOut for zext_object_pool_kind_t {
-    const BASE: usize = core::mem::size_of::<Self>();
+    const BASE: usize = core::mem::offset_of!(Self, committed_bytes);
 }
 
 /// The code a door answers for counts that make no pools.
@@ -557,6 +565,7 @@ pub unsafe extern "C" fn zext_object_pool_get_class(
             high_water: report.high_water,
             refused: report.refused,
             bytes: report.bytes,
+            committed_bytes: report.committed,
         });
         Z_OK
     })
@@ -591,6 +600,7 @@ pub unsafe extern "C" fn zext_object_pool_get_kind(
             high_water: report.high_water,
             refused: report.refused,
             bytes: report.bytes,
+            committed_bytes: report.committed,
         });
         Z_OK
     })
