@@ -1872,7 +1872,7 @@ _runci_legs_selftest() {
     # at two; one where any leg ran closes OK with its declines counted, which reads as WORKED even
     # when the leg that ran printed nothing; a decline that is required is a red leg.
     _rl_declining() {
-        if [[ -n "${_RL_REQUIRE:-}" ]]; then
+        if [[ "${1:-}" == required ]]; then
             echo "  FX FAIL — required but the fixture tool is absent" >&2
             return 1
         fi
@@ -1932,8 +1932,7 @@ print(lane_decline_read.classify(sys.stdin.read())[0])' <<<"$1"
         _RUNCI_LEGS_LANE=""
         _runci_legs_open FX || exit 9
         _runci_leg quiet -- true
-        _RL_REQUIRE=1
-        _runci_leg required -- _rl_declining
+        _runci_leg required -- _rl_declining required
         _runci_legs_close
         echo "close=$?"
     } 2>&1 )"
@@ -2052,24 +2051,24 @@ print(lane_decline_read.classify(sys.stdin.read())[0])' <<<"$1"
 
     # The same through `run_layer`, the one place every layer's verdict is made: the summary
     # of the run carries every red leg, and no estimate of legs left unreached.
-    _rl_out="$( {
+    _rl_fixture_layer() {
+        _runci_legs_open FX || return 1
+        _runci_leg one -- true
+        _runci_leg two -- false
+        _runci_leg three -- echo three-ran
+        _runci_leg four -- false
+        _runci_legs_close
+    }
+    _rl_fixture_run() {
+        local ONLY_LAYER="" RESUME="" RUNCI_LOG_DIR
+        local -a FAILED_LAYERS=()
         _runci_legs_reset
-        FAILED_LAYERS=()
-        ONLY_LAYER=""
-        RESUME=""
-        RUNCI_LOG_DIR="$(mktemp -d)" || exit 9
-        _rl_fixture_layer() {
-            _runci_legs_open FX || return 1
-            _runci_leg one -- true
-            _runci_leg two -- false
-            _runci_leg three -- echo three-ran
-            _runci_leg four -- false
-            _runci_legs_close
-        }
+        RUNCI_LOG_DIR="$(mktemp -d)" || return 9
         run_layer FX _rl_fixture_layer
         echo "layer=$? failed=${FAILED_LAYERS[*]}"
         rm -rf "$RUNCI_LOG_DIR"
-    } 2>&1 )"
+    }
+    _rl_out="$(_rl_fixture_run 2>&1)"
     _rl_expect "run_layer runs the legs after a red" "three-ran" "$_rl_out"
     _rl_expect "and its summary names every red leg" "layer=1 failed=FX (failed legs two four)" "$_rl_out"
     _rl_refuse "with no estimate of legs left unreached" "unreached:" "$_rl_out"
@@ -2078,7 +2077,7 @@ print(lane_decline_read.classify(sys.stdin.read())[0])' <<<"$1"
     # a leg that does not need it runs; the same at a width. Required, it is a red leg whose
     # dependents are skipped. A red dependency outweighs an absent one.
     _rl_needs() {
-        if [[ -n "${_RL_REQUIRE:-}" ]]; then
+        if [[ "${1:-}" == required ]]; then
             echo "  FX FAIL — required but the fixture tool is absent" >&2
             return 1
         fi
@@ -2088,7 +2087,6 @@ print(lane_decline_read.classify(sys.stdin.read())[0])' <<<"$1"
     for _rl_width in 1 2; do
         _rl_out="$( {
             _RUNCI_LEGS_LANE=""
-            _RL_REQUIRE=""
             _runci_legs_open FX || exit 9
             _runci_legs_at_once "$_rl_width" || exit 9
             _runci_leg tool -- _rl_needs
@@ -2110,9 +2108,8 @@ print(lane_decline_read.classify(sys.stdin.read())[0])' <<<"$1"
     done
     _rl_out="$( {
         _RUNCI_LEGS_LANE=""
-        _RL_REQUIRE=1
         _runci_legs_open FX || exit 9
-        _runci_leg tool -- _rl_needs
+        _runci_leg tool -- _rl_needs required
         _runci_leg uses --after tool -- echo never
         _runci_leg chain --after uses -- echo never
         _runci_leg own -- echo own-ran
@@ -2126,7 +2123,6 @@ print(lane_decline_read.classify(sys.stdin.read())[0])' <<<"$1"
     for _rl_width in 1 2; do
         _rl_out="$( {
             _RUNCI_LEGS_LANE=""
-            _RL_REQUIRE=""
             _runci_legs_open FX || exit 9
             _runci_legs_at_once "$_rl_width" || exit 9
             _runci_leg tool -- _rl_needs
@@ -2927,7 +2923,9 @@ layer_0_preflight_lints() {
             echo "  Layer0 FAIL: the index holds no shell script, so shellcheck would grade nothing" >&2
             return 1
         fi
-        if ! shellcheck "${sc_files[@]}"; then
+        # `-x`: a source line may name a file that is no script of its own (the
+        # assignments of a `.pins` file), which is then read where it is sourced.
+        if ! shellcheck -x "${sc_files[@]}"; then
             echo "  Layer0 FAIL: shellcheck reported findings (see above)" >&2
             return 1
         fi
@@ -5611,6 +5609,9 @@ layer_c0_test_discipline() {
     # synthetic input: its matcher, its budget arithmetic and the control that every plane it
     # forbids somewhere it requires somewhere else.
     _runci_leg capability_cost_gate.selftest -- python3 scripts/lib/capability_cost_gate.py --selftest
+    # The key a kept build is filed under, of the tools that made it: the gate's target directories
+    # and references are read again only by the tools they were made with.
+    _runci_leg build_tools.selftest -- python3 scripts/lib/build_tools.py --selftest
     # The rule of a row of the pico ceiling that the gate above and the Windows package job share:
     # a lock is held by the compiler that judges it.
     _runci_leg pico_host_ceiling.selftest -- python3 scripts/lib/pico_host_ceiling.py --selftest
@@ -14147,13 +14148,18 @@ layer_c1co_pico_client_dials_a_listener() {
     # A sixth: the observation plane's instruments hosted by the cooperative engine with no task
     # (the supervision instrument). The supervisor and the event log are the node's and not a
     # session's (`wz-capi-port`'s `observation`), so the two door tests run here, one test each,
-    # and a build that stopped linking them would fail to compile or to run them.
-    local door
+    # and a build that stopped linking them would fail to compile or to run them. The supervisor's
+    # doors run on the model checker's clock (`model`, `tests/supervision_doors.rs`).
+    local door features
     for door in supervision_doors event_log_doors; do
+        features="os-host,link-udp,link-tcp,supervision,event-ring,clock-source,resource-snapshot"
+        if [ "$door" = supervision_doors ]; then
+            features+=",model"
+        fi
         _runci_leg "observation-plane-os-host.${door//_/-}" -- \
             _runci_guarded_test "C1co observation plane os-host ${door}" \
             cargo test -p wz-capi-pico --no-default-features \
-            --features "os-host,link-udp,link-tcp,supervision,event-ring,clock-source,resource-snapshot" \
+            --features "$features" \
             --test "$door"
     done
     _runci_legs_close
@@ -14313,14 +14319,14 @@ _c1p32_pico_profile_tests() {
 # Platform lane's examples job takes the package's. A profile that does not resolve to that engine
 # prints nothing and fails.
 _c1nh_program_features() {
-    local words=",${1#--no-default-features --features },"
-    case "$words" in
+    local listed=",${1#--no-default-features --features },"
+    case "$listed" in
         *,os-host,*) ;;
         *) return 1 ;;
     esac
-    words="${words//,os-host,/,}"
-    words="${words#,}"
-    printf '%s\n' "${words%,}"
+    listed="${listed//,os-host,/,}"
+    listed="${listed#,}"
+    printf '%s\n' "${listed%,}"
 }
 
 # The feature list and the limits the C program's library without `std` is built with for the
@@ -14525,17 +14531,15 @@ layer_c1nh_no_heap_after_open() {
 
 # The build a lane gives the environment `wz_config.py --resolve-stand-in-env` resolves: the family's
 # zenoh on the cooperative engine with the features of the cooperative arm of pico-compare.sh's Rust
-# examples (`parity_stand_in_env`), compiled under that environment. A policy it states of code the
+# examples (`parity_stand_in_env`; the form `zenoh-examples coop`, which `wz_config.py --write`
+# derives from the same reader), compiled under that environment. A policy it states of code the
 # build lacks, or a default its allowances leave out, stops the compile (`default_is_allowed` of the
 # session core's generated policies); `wz_config.py --check` reads the same of the environment alone,
 # and this is the compiler's word on it, which no other lane asks of that environment.
 _c1cn_stand_in_build() {
     local feats resolved
     local -a env_lines=()
-    if ! feats="$(python3 scripts/lib/z8_upstream_suite.py examples-features --arm wz --engine coop)"; then
-        echo "  C1cn FAIL: the features of the family's zenoh on the cooperative engine were not read" >&2
-        return 1
-    fi
+    _runci_form_of feats zenoh-examples coop || return 1
     if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-stand-in-env core wz-zenoh "$feats")"; then
         echo "  C1cn FAIL: configs/zenoh_defconfig gave no environment for zenoh with $feats" >&2
         return 1
@@ -19239,7 +19243,8 @@ layer_c2_cargo_clippy() {
     # linted here, as the workspace is. An image takes the stand-ins the no-allocator census
     # builds a Zephyr staticlib with, constants no item depends on, as Layer C1bf's Zephyr set
     # does; the fuzz package takes every door it forwards, the largest host form of the library,
-    # of which the release profile is a subset.
+    # of which the release profile is a subset. Its library's tests run beside its lint: they hold
+    # the table its targets judge each door's answer by, which a fuzz run reads and does not check.
     _c2_zephyr_images() {
         local standins image
         local -a zephyr_values refused_images=()
@@ -19282,6 +19287,8 @@ layer_c2_cargo_clippy() {
     _runci_leg fuzz-pico-ext-clippy -- cargo clippy --locked --quiet \
         --manifest-path crates/wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-targets --all-features \
         -- -D warnings
+    _runci_leg fuzz-pico-ext-lib -- _runci_guarded_test "C2 wz-fuzz-pico-ext lib" \
+        cargo test --locked --manifest-path wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-features --lib --quiet
     # The mcu-qemu deploy arm that sat here is Layer C2m (R3416): it SKIPped
     # wherever C2 ran, since no job running C2 installs `arm-none-eabi-gcc`, so
     # the deploy crate was linted by nothing while this lane passed.
