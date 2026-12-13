@@ -33,6 +33,11 @@ fn main() {
     // (docs/design/icf-link-folding.md, section 10). Here and not in `.cargo/config.toml`,
     // whose `rustflags` the `RUSTFLAGS` Layer Q exports replaces.
     println!("cargo:rustc-link-arg=--icf=all");
+    // Input sections laid out by alignment, largest first, as the C library's are
+    // (`crates/.cargo/capi-sort-sections.toml`): none is padded for the one before it, so the
+    // image's size does not follow the order its inputs come in. lld applies the option under a
+    // linker script, and this image is linked by `link.x`.
+    println!("cargo:rustc-link-arg=--sort-section=alignment");
     println!("cargo:rerun-if-changed=memory-mps2.x");
     println!("cargo:rerun-if-changed=build.rs");
 
