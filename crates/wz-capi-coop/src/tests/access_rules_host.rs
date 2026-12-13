@@ -202,6 +202,8 @@ fn a_nodes_rule_narrowed_to_the_loopback_nic_governs_a_face_over_loopback_alone(
             timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
             runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
             drop_future_timestamp: false,
+            interest_timeout: None,
+            link_weights: Default::default(),
         }),
         ..listening_under(denying_secret_puts_on(interfaces))
     };
