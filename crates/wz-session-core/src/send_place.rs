@@ -1589,6 +1589,58 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         )
     }
 
+    /// Send the plain Put of `head` carrying `value` as one frame of `priority` and `reliable`'s
+    /// lane, where the place is at rest (`PlaceState::at_rest`): whether it was sent. The frame is
+    /// written in one pass into the bytes `hand` is handed by the link, held to `budget`, and
+    /// handed over in the same call: `hand` answers whether the link sent it and its length, or
+    /// `None`, with nothing written and nothing held, where the link has no room for it now or the
+    /// frame does not fit. A number is taken once the frame is handed over. `false` leaves the
+    /// place as it was, and [`Self::push_riding`] sends the message, waits for its room, cuts it
+    /// or refuses it, as it sends any.
+    #[cfg(all(wz_ring_place, feature = "codec-push"))]
+    #[inline(always)]
+    pub(crate) fn push_at_rest<W: PlaceWire + ?Sized>(
+        &mut self,
+        wire: &W,
+        (priority, reliable): (Priority, bool),
+        (head, value): (&crate::lent_push::PutHead, &[u8]),
+        hand: impl FnOnce(
+            &mut L,
+            &mut dyn FnMut(&mut [u8]) -> Result<usize, CodecError>,
+        ) -> Option<(bool, usize)>,
+    ) -> bool
+    where
+        L: BatchLend<W>,
+    {
+        if !self.state.at_rest() {
+            return false;
+        }
+        let lane = Lane {
+            priority: self.state.limits.conduit_of(priority),
+            reliable,
+        };
+        let sn = self.sns.next(lane.priority, reliable);
+        let mut frame = |room: &mut [u8]| -> Result<usize, CodecError> {
+            let mut written = crate::tx_buf::SliceTxBuf::new(room);
+            let mut sink = TxSink::over(&mut written);
+            crate::frame_encode::write_frame_head(
+                &mut sink,
+                crate::sn::to_wire(sn),
+                frame_flags(reliable),
+                ext_qos(lane.priority),
+            )?;
+            head.write(&mut sink, value)?;
+            Ok(crate::tx_buf::TxBuf::len(&written))
+        };
+        let Some((sent, len)) = hand(&mut self.lend, &mut frame) else {
+            return false;
+        };
+        let _ = self.sns.mint(lane.priority, reliable);
+        let (state, mut io) = self.io(wire);
+        state.handed_whole(&mut io, lane, sent, len);
+        true
+    }
+
     /// Append `body`, a network message of `priority` and `reliable`'s lane, to the frame open at
     /// the end of the batch: whether it was. A message so appended rides its sender's window and
     /// asks nothing of the link, since the frame's own opening asked it all. `false`, with nothing
@@ -1838,20 +1890,48 @@ impl PlaceState {
             WholeFrame::Refused(error) => Break(Ok(PushOutcome::Refused(error))),
             WholeFrame::Handed { sent, len } => {
                 let _ = sns.mint(lane.priority, lane.reliable);
-                #[cfg(feature = "link-loss-count")]
-                {
-                    self.loss.opened();
-                    let lost = self.loss.settled(sent, 1);
-                    if lost != 0 {
-                        io.lost_messages(lost, lane.priority, lane.reliable);
-                    }
-                }
-                if !sent {
-                    io.gave_up(len);
-                }
+                self.handed_whole(io, lane, sent, len);
                 Break(Ok(PushOutcome::Pushed))
             }
         }
+    }
+
+    /// A frame of one message on `lane`, `len` bytes long, was written and handed over in one call
+    /// of the lender, which the link sent (`sent`) or lost: what a claimed batch of one message
+    /// settles as it leaves.
+    #[cfg(any(wz_whole_frames, wz_ring_place))]
+    #[inline(always)]
+    fn handed_whole<I: PlaceIo + ?Sized>(
+        &mut self,
+        io: &mut I,
+        lane: Lane,
+        sent: bool,
+        len: usize,
+    ) {
+        #[cfg(feature = "link-loss-count")]
+        {
+            self.loss.opened();
+            let lost = self.loss.settled(sent, 1);
+            if lost != 0 {
+                io.lost_messages(lost, lane.priority, lane.reliable);
+            }
+        }
+        #[cfg(not(feature = "link-loss-count"))]
+        let _ = lane;
+        if !sent {
+            io.gave_up(len);
+        }
+    }
+
+    /// Whether the place is at rest: nothing written or claimed, no window of its own open, and
+    /// neither a datagram nor a chain kept, so the next message is the place's next frame whole.
+    #[cfg(wz_ring_place)]
+    fn at_rest(&self) -> bool {
+        #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+        if self.kept.is_some() {
+            return false;
+        }
+        self.len == 0 && !self.claimed && !self.held() && !self.windowed()
     }
 
     /// The bytes the batch may fill: the frame budget, no more than a batch the lender lends

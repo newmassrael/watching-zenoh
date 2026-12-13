@@ -1964,6 +1964,44 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             .unwrap_or(false)
     }
 
+    /// Send the plain Put of `head` carrying `value` as one frame on `priority` and `reliable`'s
+    /// lane, cut to `budget` and numbered on the ring of `sn_mask`, where its conduit is at rest
+    /// (`SendPlace::push_at_rest`): whether it was sent. The conduit is tried and not waited for,
+    /// and its link is asked for the frame's room once, as `ask` says the message would wait, with
+    /// no wait; where it answers `false` nothing was written and the message is sent as any
+    /// ([`Self::push`]). An open window decides how a message rides, so under one nothing is sent
+    /// here.
+    #[cfg(all(wz_ring_place, feature = "codec-push"))]
+    #[inline(always)]
+    pub(crate) fn push_at_rest(
+        &self,
+        lane: (Priority, bool),
+        (budget, sn_mask): (usize, crate::sn::Sn),
+        ask: crate::link::RoomWait,
+        put: (&crate::lent_push::PutHead, &[u8]),
+    ) -> bool {
+        let conduits = &self.tx.conduits;
+        #[cfg(feature = "transport-batching")]
+        if conduits.windows() != 0 {
+            return false;
+        }
+        // A compressed batch is copied out of its bytes before it leaves.
+        #[cfg(feature = "transport-compression")]
+        if self.own.compresses_batches() {
+            return false;
+        }
+        conduits
+            .try_with_conduit(lane.0, |batch| {
+                let _sender = SenderInside::mark(conduits.sender_flag(lane.0));
+                let place = &mut batch.place;
+                place.numbers_mut().on_ring(sn_mask);
+                place.push_at_rest(&LinkWire::new(self), lane, put, |lend, frame| {
+                    lend.send_at_rest(self, budget, lane, ask, frame)
+                })
+            })
+            .unwrap_or(false)
+    }
+
     /// One message on the conduit its sender holds (`batch`), from the lock on, written by the
     /// conduit's send place over the wire of this route ([`LinkWire`]). The sender is marked
     /// inside the conduit for the whole of it, a wait for room included. One load of the windows

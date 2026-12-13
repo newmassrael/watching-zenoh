@@ -9,6 +9,11 @@
 //! a lent slot, so a batch held open across the calls of a window finds out whether its link
 //! still holds it, and a link that leaves gives it back ([`RingLend::move_off`]).
 
+#[cfg(feature = "codec-push")]
+use sce_forge_runtime::codec::CodecError;
+
+#[cfg(feature = "codec-push")]
+use crate::link::RoomWait;
 use crate::link::SessionRuntime;
 use crate::link::{BoxedLinkDriver, LinkDropCause, LinkRoom, LinkSendOutcome, RingRecord};
 use crate::qos::Priority;
@@ -18,6 +23,8 @@ use crate::send_wire_error::SendWireError;
 use crate::tx_deadline::{PushDeadline, PushOutcome};
 
 use super::link_place::LinkWire;
+#[cfg(feature = "codec-push")]
+use super::TxRoute;
 use super::{Handover, LentFrame, TxConduits};
 
 /// The index of the conduit a batch claimed on `priority` rides, at which its link records the
@@ -236,6 +243,48 @@ impl RingLend {
         }
         self.claim = Some((what, record));
         Reserved::Claimed
+    }
+
+    /// Have `frame` write one frame of `reliable`'s channel into the record the binding's link
+    /// lends with its room now, held to `want` bytes, and commit it in the same call: whether the
+    /// link sent it, and its length. Nothing of the record is kept or recorded on the link, whose
+    /// held driver keeps it from being retired meanwhile. `None`, with the record given back and
+    /// nothing counted, where the link has no room now or lends no record, and where `frame` does
+    /// not fit it. `ask` is the message's kind of wait, which waits for nothing here.
+    #[cfg(feature = "codec-push")]
+    #[inline(always)]
+    pub(super) fn send_at_rest<R: SessionRuntime>(
+        &mut self,
+        route: &TxRoute<'_, R>,
+        want: usize,
+        (priority, reliable): (Priority, bool),
+        ask: RoomWait,
+        frame: &mut dyn FnMut(&mut [u8]) -> Result<usize, CodecError>,
+    ) -> Option<(bool, usize)> {
+        let reliability = Reliability::from_reliable_bool(reliable);
+        let link = route.own;
+        let driver = link.hold()?;
+        let (answer, record) =
+            BoxedLinkDriver::ring_reserve(&*driver, want, reliability, priority, Some(ask));
+        if answer.room != LinkRoom::Free {
+            return None;
+        }
+        let mut record = record?.held_to(want);
+        let Ok(len) = frame(record.bytes_mut()) else {
+            BoxedLinkDriver::ring_abort(&*driver, record);
+            return None;
+        };
+        self.frames.slot_frames = self.frames.slot_frames.wrapping_add(1);
+        let mut lent = RingFrame::new(&*driver, record, len);
+        let sent = route.tx.emit_on_link(
+            link,
+            &[],
+            Some(&mut lent as &mut dyn LentFrame),
+            reliability,
+            priority,
+            Handover::Queued,
+        );
+        Some((sent == Some(true), len))
     }
 }
 
