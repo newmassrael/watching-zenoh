@@ -8321,47 +8321,40 @@ mod socket_place_tests {
     }
 }
 
-#[cfg(all(test, feature = "link-tcp"))]
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
+))]
 mod open_step_tests {
     use super::*;
-    use crate::config::{z_config_default, z_config_loan_mut, z_config_move, zp_config_insert};
     use crate::result::Z_ERR_TRANSPORT_OPEN_FAILED;
-
-    /// A config that dials a port of the loopback nothing listens on.
-    fn refused_dial() -> z_owned_config_t {
-        let locator = std::ffi::CString::new(std::format!(
-            "tcp/127.0.0.1:{}",
-            wz_host_test_support::free_port()
-        ))
-        .expect("no NUL");
-        // SAFETY: the config is made here and handed back, the locator live across the call.
-        unsafe {
-            let mut config: z_owned_config_t = core::mem::zeroed();
-            assert_eq!(z_config_default(&mut config), Z_OK);
-            assert_eq!(
-                zp_config_insert(
-                    z_config_loan_mut(&mut config),
-                    Z_CONFIG_CONNECT_KEY,
-                    locator.as_ptr()
-                ),
-                Z_OK
-            );
-            config
-        }
-    }
+    use crate::sim_world::World;
 
     /// An open whose dial is refused ends at its links step, after the session was placed: the
     /// placed session is dropped, so `zs` is left empty, and the open answers the dial's
-    /// refusal. Turned red by an open that leaves the placed session in `zs` (the drop in
-    /// `open_placed`), or that answers a code other than the links' own.
+    /// refusal. The dial is the simulated world's, which no listening session answers, so the
+    /// program answers it closed at once. Turned red by an open that leaves the placed session in
+    /// `zs` (the drop in `open_placed`), or that answers a code other than the links' own.
     #[test]
     fn a_dial_refused_at_the_links_step_leaves_no_session_and_answers_why() {
-        let mut config = refused_dial();
-        let mut session = z_owned_session_t::null_value();
-        // SAFETY: the config is moved into the open and the session is a null-initialised place.
-        let code = unsafe { z_open(&mut session, z_config_move(&mut config), core::ptr::null()) };
-        assert_eq!(code, Z_ERR_TRANSPORT_OPEN_FAILED);
-        assert!(session._val.is_null(), "the placed session was dropped");
+        let world = World::new();
+        let mut left_empty = None;
+        let opened = world.try_dialling_by(|session, config, options| {
+            // SAFETY: the world's place, config and options, handed on whole.
+            let code = unsafe { z_open(session, config, options) };
+            // SAFETY: the world's place, which stands across the call.
+            left_empty = Some(unsafe { (*session)._val.is_null() });
+            code
+        });
+        assert_eq!(world.dials(), 1, "CONTROL: the program was asked to dial");
+        assert_eq!(opened.as_ref().err(), Some(&Z_ERR_TRANSPORT_OPEN_FAILED));
+        assert_eq!(left_empty, Some(true), "the placed session was dropped");
+        world.end(opened.ok());
     }
 
     /// What `before` declared is undone when the links are refused after it, and nothing is
@@ -8390,24 +8383,35 @@ mod open_step_tests {
             (Z_OK, 1, Z_ERR_TRANSPORT_OPEN_FAILED),
             (refused_declaration, 0, refused_declaration),
         ] {
-            let mut config = refused_dial();
-            let mut session = z_owned_session_t::null_value();
+            let world = World::new();
             let mut before = Counting {
                 answer,
                 declared: 0,
                 undone: 0,
             };
-            // SAFETY: the config is moved into the request, whose open the session's place takes.
-            let opened = unsafe {
-                match requested(&mut session, z_config_move(&mut config), core::ptr::null()) {
-                    Ok(request) => open_before_links(&mut session, request, &mut before),
-                    Err(code) => code,
-                }
-            };
-            assert_eq!(opened, code, "the declarations answered {answer}");
+            let mut left_empty = None;
+            let opened = world.try_dialling_by(|session, config, options| {
+                // SAFETY: the world's place, config and options; the config is moved into the
+                // request, whose open the session's place takes.
+                let opened = unsafe {
+                    match requested(session, config, options) {
+                        Ok(request) => open_before_links(session, request, &mut before),
+                        Err(code) => code,
+                    }
+                };
+                // SAFETY: the world's place, which stands across the call.
+                left_empty = Some(unsafe { (*session)._val.is_null() });
+                opened
+            });
+            assert_eq!(
+                opened.as_ref().err(),
+                Some(&code),
+                "the declarations answered {answer}"
+            );
             assert_eq!(before.declared, 1, "declared into the placed session");
             assert_eq!(before.undone, undone, "the declarations answered {answer}");
-            assert!(session._val.is_null(), "the placed session was dropped");
+            assert_eq!(left_empty, Some(true), "the placed session was dropped");
+            world.end(opened.ok());
         }
     }
 }
