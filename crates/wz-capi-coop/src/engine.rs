@@ -5684,10 +5684,10 @@ trait LegAfterTake<C: ClockSource + 'static, D: ?Sized + DynSink> {
     fn on_no_link(&self, _at: usize) {}
 
     /// Append it to the frame the link of `actions` holds open in the program's batch window,
-    /// with nothing asked of the link (`Session::joined_window`): whether it was. Not by default:
-    /// a get's request is sent as every send is.
+    /// with nothing asked of the link (`Session::joined_window`), as a send of it to the face at
+    /// place `at`: whether it was. Not by default: a get's request is sent as every send is.
     #[cfg(all(wz_send_lock, wz_window_joins))]
-    fn joins_window(&self, _actions: &LinkActions<C, D>) -> bool {
+    fn joins_window(&self, _at: usize, _actions: &LinkActions<C, D>) -> bool {
         false
     }
 }
@@ -17487,7 +17487,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(wz_window_joins)]
                 if self.joined_window(
                     windowed && !self.told_owes(at),
-                    || leg.joins_window(actions),
+                    || leg.joins_window(at, actions),
                     wait,
                 ) {
                     return Some(LegSent::of(Ok(0), LegFate::Took));

@@ -479,9 +479,17 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for LinkL
         self.send_to(actions, how, sender)
     }
 
+    /// Settled in the put's report as the send it stands for, where the put states one.
     #[cfg(wz_window_joins)]
-    fn joins_window(&self, actions: &LinkActions<C, D>) -> bool {
-        self.joins(actions)
+    fn joins_window(&self, at: usize, actions: &LinkActions<C, D>) -> bool {
+        let joined = self.joins(actions);
+        #[cfg(wz_write_reports)]
+        if joined {
+            self.settle_fate(at, LegFate::Took, &Ok(0));
+        }
+        #[cfg(not(wz_write_reports))]
+        let _ = at;
+        joined
     }
 
     /// Sent, and settled in the put's report by the face's place where it states one.
