@@ -6419,6 +6419,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5601": {
+      "decision_summary": "Say in the zext session task count comment that a path's dispatch task is counted, as the implementation and the header's own threads clause do.",
+      "changes_bullets": [
+        "docs(zext): Count a path's dispatch task in a session's task count."
+      ],
+      "verification_bullets": [
+        "comment only; path_task_count read (reads + leases + dispatches); ABI dumps hold declarations only; static gates 16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
