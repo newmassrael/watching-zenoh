@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Send what a batch holds in one step of its encoder, and let a loop's window join the next one's, as two capabilities that are off by default.
+'''
+changes = '''
+- fix(capi-coop): Count a put's ways in the builds that put alone.
+- fix(capi-coop): Name no lifetime of a walk the bare form has none of.
+- refactor(capi-pico): Make a publisher put's options as before.
+- refactor(capi-coop): Ask for a prepared put first by window-joins.
+- refactor(capi-coop): Keep the pinned hand's body its name.
+- refactor(capi-pico): Make no options for a publisher's put of nothing.
+- test(capi-pico): Ask a publisher's bare put to make no options.
+- feat(config): Make a window's put joining its open frame a capability.
+- feat(config): Make a publisher's run of Pushes a pico capability.
+- refactor(capi-coop): Read a run's frame and hand its Push by one body.
+- feat(capi-coop): Ask for a prepared put first under the send lock too.
+- test(capi-coop): Ask a send-lock prepared put to read no way first.
+'''
+verification = '''
+- six named tests of wz-capi-coop, two of the group's runs, one of the conformance build; clippy in five forms; size-verdict 0 in the three images; on the merge, every target of wz-capi-coop and of wz-capi-pico checked
+'''
+carry = '''
+- the branch that turns both on in the shipped profile waits for its package size
+'''
