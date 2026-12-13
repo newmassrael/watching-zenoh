@@ -251,6 +251,8 @@ reference, to be answered by a run that holds one, not a figure of this matrix.
 | `vsz_peak_kib_*`, `commit_peak_kib_*` | both | each process's peak of its address space, as it prints it on the same last line: VmPeak on Linux, the peak of its private commit (`PeakPagefileUsage`) on Windows; client, server and their sum, kept only where both sides printed it. Read, not held by any row of a table | lower |
 | `vsz_kib_open`, `commit_kib_open` | reserve | what the listener holds of the host once its session is open: its address space (VmSize; on Windows the regions `VirtualQuery` finds reserved or committed) and what the host charges against its commit limit (VmData; on Windows `PrivateUsage`) | lower |
 | `vsz_kib`, `commit_kib` | reserve | the same, once the listener lists the cell's links | lower |
+| `resident_kib_open`, `resident_kib` | reserve | the listener's resident set at both moments (VmRSS; the working set on Windows): what of a reservation the links touched | lower |
+| `library_threads_open`, `library_threads` | reserve | the listener's threads less its main thread and the probe's own (Threads of `/proc/self/status`), on Linux | lower |
 | `smaps_<part>_kib`, `smaps_rollup_*` | both, with `PERF_SMAPS=1` | the resident KiB of each part of the two processes (`SMAPS_CLASSES`: the arm's library, libc, the loader, `libgcc_s`, other libraries, the program, the brk heap, the main stack, the anonymous mappings, the kernel's, the rest) and of their `/proc/self/smaps_rollup`, read by each program once its role has run and before its close, so below the peak; each side's mappings are kept in `perf.json` (`smaps_client`, `smaps_server`). Absent from a run that did not ask (docs/size/win-budget/rss.md, cell R0) | lower |
 | `reserve_map_client`, `reserve_map_server` | both, with `PERF_RESERVE_MAP=1` | no figure, a reading: what each side's reservation is made of, resident or not (section 3) | |
 
@@ -442,8 +444,17 @@ peer that listens, prints what the process holds of the host at its open, and pr
 many peers; the runner starts as many `dial` processes on the client side, each one session that dials the
 listener and holds its link. The points are those of `PICO_CMP_PERF_LINKS`, `limit` read from each arm's
 build (`perf_probe limit`: `ZEXT_LIMIT_MAX_FACES` of a wz build's `config.h`, `Z_LISTEN_MAX_CONNECTION_NB` of
-zenoh-pico's) and recorded under `reserve` in `perf.json`. A point past an arm's limit is not applicable to that
-arm (its cell says the limit), so W over P and X over P are read only at the points both arms hold.
+zenoh-pico's) and recorded under `reserve` in `perf.json`; a wz arm's `config.h` is rendered under the limits its
+library was built under, its ABI's own preset, so it states the limit the session holds. A point past an arm's
+limit is not applicable to that arm (its cell says the limit), so W over P and X over P are read only at the points
+both arms hold.
+
+The figures are the library's. Over the program transport the probe runs a thread of its own to accept and one
+to read each link; the listen line names those threads and their stacks (`harness_*`), and the address-space and
+commit figures are taken less them, so what grows with a link is what the library gave it. A listener's link
+buffers that its arena lays at the open show in the open's figures and in `resident_kib` as the links touch them.
+No clock gives these figures, so a reserve cell is not run again on a busy host: its first run stands and its
+share of the pinned CPUs is recorded.
 
 They are not gated: no row of a table holds a reserve figure, and the summary and `report.txt` carry each arm's
 medians, W over P, and, in a run with arm X, W over X and X over P. Arm X built from a package

@@ -273,18 +273,25 @@ pico ABI opens its tables at; the selftest counts the roles' declarations agains
          (perf_probe.c listen), then as many dialling sessions as the cell's size, each a process of its own
          on the client side. Its size is the links the listener is to hold: each point of --links, a count or
          `limit`, the most links the build of each arm but P listens for (`perf_probe limit`: its config.h's
-         ZEXT_LIMIT_MAX_FACES, or Z_LISTEN_MAX_CONNECTION_NB for a zenoh-pico), recorded as `reserve`. An arm whose
-         build listens for fewer records the cell as not applicable, so W over P is read only where both hold
-         the links. Figures: the address space the listener held and what the host charges against its commit
-         limit, at its open (vsz_kib_open, commit_kib_open) and with the links up (vsz_kib, commit_kib), and its
-         peak RSS and the peak its host keeps of its address space.
+         ZEXT_LIMIT_MAX_FACES, or Z_LISTEN_MAX_CONNECTION_NB for a zenoh-pico; a wz arm's header states the limits
+         its library was built under, `built_header_env`), recorded as `reserve`. An arm whose build listens for
+         fewer records the cell as not applicable, so W over P is read only where both hold the links. Figures:
+         the address space the listener held and what the host charges against its commit limit, at its open
+         (vsz_kib_open, commit_kib_open) and with the links up (vsz_kib, commit_kib), each less the stacks of the
+         threads the probe's program transport runs (its acceptor and a reader for each link, the harness's and
+         not the library's: LISTEN_HARNESS); its resident set at both (resident_kib_open, resident_kib), which
+         shows what of a reservation the links touched; the threads of the library at both (library_threads_open,
+         library_threads: the process's, less its main thread and the harness's), on Linux; and its peak RSS and
+         the peak its host keeps of its address space. No clock gives these, so a reserve cell stands on a busy
+         host (UNTIMED_WORKLOADS, `run_stands`), its share recorded, and a measured lane of reserve cells alone
+         is not refused for a host that is not quiet.
 
 Every role prints on its usage line the peak of its address space its host keeps: VmPeak on Linux
 (vsz_peak_kib) and the peak of the private commit on Windows (commit_peak_kib); a cell carries each side's and
 their sum where both sides printed it. Like every figure past GATED, they are read in the summary and its W over
 P, and held by no row of a table.
 
-A cell is VALID only when the pinned CPUs were used by nothing else while it ran (nodrop.py's rule: their
+A timed cell is VALID only when the pinned CPUs were used by nothing else while it ran (nodrop.py's rule: their
 busy time less the CPU of the two processes, over the CPU seconds the cell had, at most 10 percent); a
 disturbed cell is run again, up to six times, and a cell disturbed in all six is run once more after the
 last repetition (`second_pass` in its record), since a shared host is busy in stretches. A cell whose
@@ -383,6 +390,8 @@ RESERVE = "reserve"
 RESERVE_TRANSPORTS = ("tcp", "program")
 #: Every workload a run may name.
 ALL_WORKLOADS = (*WORKLOADS, RESERVE)
+#: The workloads whose figures no clock gives, so a busy host does not disturb them (`run_stands`).
+UNTIMED_WORKLOADS = (RESERVE,)
 #: The links the reserve cells hold unless --links says otherwise: one, ten, and the most the build of each arm but
 #: the reference admits (`limit`).
 DEFAULT_LINKS = "1,10,limit"
@@ -472,6 +481,7 @@ METRICS = {
     "vsz_peak_kib_client": "lower", "vsz_peak_kib_server": "lower", "vsz_peak_kib": "lower",
     "commit_peak_kib_client": "lower", "commit_peak_kib_server": "lower", "commit_peak_kib": "lower",
     "vsz_kib_open": "lower", "commit_kib_open": "lower", "vsz_kib": "lower", "commit_kib": "lower",
+    "resident_kib_open": "lower", "resident_kib": "lower", "library_threads_open": "lower", "library_threads": "lower",
 }
 
 #: The heap blocks a cell's sides obtained per message of their roles' windows, when the run preloads the heap shim
@@ -511,6 +521,10 @@ USAGE_PEAK_KEYS = ("vsz_peak_kib", "commit_peak_kib")
 #: one it prints in place of the second when fewer came (perf_probe.c listen).
 LISTEN_KEYS = ("links", "vsz_kib", "commit_kib")
 LISTEN_SHORT_KEYS = ("reached", "of")
+#: What the program's transport of the probe holds itself (its threads and their stacks) beside that line: the
+#: harness's, taken off the figures so they are the library's (`reserve_figures`). A probe on a transport of the
+#: library's own runs no such thread and prints 0.
+LISTEN_HARNESS = (("vsz_kib", "harness_vsz_kib"), ("commit_kib", "harness_commit_kib"))
 #: How that line starts. Every role prints it as it ends, so it says nothing of why a role ended.
 USAGE_PREFIX = "perf_probe usage "
 #: The lines a probe prints of its resident set by mapping, when PERF_SMAPS=1 asks (perf_probe.c).
@@ -673,9 +687,18 @@ def listen_lines(text: str) -> dict[int, dict[str, str]]:
     return held
 
 
+def said_count(said: Mapping[str, str], key: str, absent: int | None = None) -> int | None:
+    """The count a listen line said for `key`, or `absent` where it said none (a host that does not count it, or
+    a probe that prints no such word)."""
+    word = said.get(key)
+    return int(word) if word is not None and word.isdigit() else absent
+
+
 def reserve_figures(text: str, links: int, server: Usage) -> dict:
     """The figures of a reserve cell from what its listener printed: what the process reserved at the open and with
-    `links` links up, and its peaks. Raises Lost when it printed no open, or listed fewer links."""
+    `links` links up, less what the harness's own threads hold (LISTEN_HARNESS), its resident set and the threads
+    of the library where the host counts them, and its peaks. Raises Lost when it printed no open, or listed fewer
+    links."""
     held = listen_lines(text)
     if 0 not in held:
         raise Lost(f"the listener said nothing of its open; it said: {last_words(text)}")
@@ -683,9 +706,18 @@ def reserve_figures(text: str, links: int, server: Usage) -> dict:
         short = fields(text, "listen", LISTEN_SHORT_KEYS)
         raise Lost(f"the listener listed {short['reached']} of {short['of']} link(s)" if short is not None
                    else f"the listener did not list {links} link(s); it said: {last_words(text)}")
-    figures: dict = {"vsz_kib_open": int(held[0]["vsz_kib"]), "commit_kib_open": int(held[0]["commit_kib"]),
-                     "vsz_kib": int(held[links]["vsz_kib"]), "commit_kib": int(held[links]["commit_kib"]),
-                     "rss_kib_server": server.rss_kib}
+    figures: dict = {"rss_kib_server": server.rss_kib}
+    for suffix, said in (("_open", held[0]), ("", held[links])):
+        # Less the stacks of the harness's own threads, so a figure grows with a link by the library alone.
+        for key, harness in LISTEN_HARNESS:
+            figures[f"{key}{suffix}"] = int(said[key]) - said_count(said, harness, 0)
+        resident = said_count(said, "rss_kib")
+        if resident is not None:
+            figures[f"resident_kib{suffix}"] = resident
+        threads = said_count(said, "threads")
+        if threads is not None:
+            # The process's threads less its main thread and the harness's: the library's own.
+            figures[f"library_threads{suffix}"] = threads - 1 - said_count(said, "harness_threads", 0)
     for key, peak in (("vsz_peak_kib", server.vsz_peak_kib), ("commit_peak_kib", server.commit_peak_kib)):
         if peak is not None:
             figures[f"{key}_server"] = peak
@@ -1626,13 +1658,15 @@ def await_line(proc: Process, role: str, keys: tuple[str, ...], seconds: float) 
         time.sleep(0.05)
 
 
-def run_stands(foreign: float, traced: bool) -> bool:
+def run_stands(foreign: float, traced: bool, times: bool = True) -> bool:
     """Whether a run's result stands, given the share of the pinned CPUs something else used. A timed run
     stands only on quiet CPUs: its figures are what a cell judges. A run under --trace-text stands at once:
     nothing judges its figures (a traced run is refused as a result), and what it is for, the functions each
     process executed, a busy host does not change; running it again would only repeat the trace, each time
-    under callgrind, and the run-text pass would outlast its job's time on any shared host."""
-    return traced or foreign <= FOREIGN_LIMIT
+    under callgrind, and the run-text pass would outlast its job's time on any shared host. A run that times
+    nothing (`times` false: UNTIMED_WORKLOADS, what a process holds of the host's memory) stands at once too:
+    what another program does on the CPUs does not change what this one reserves."""
+    return traced or not times or foreign <= FOREIGN_LIMIT
 
 
 def under_tracer(args: argparse.Namespace) -> bool:
@@ -1758,12 +1792,13 @@ class Matrix:
         if why is not None:
             raise Lost(f"{role} was not ready: {why}; it said: {last_words(proc.text())}")
 
-    def timed(self, body, quiet_losses: tuple[type, ...] = ()) -> tuple[dict, float]:
+    def timed(self, body, quiet_losses: tuple[type, ...] = (), times: bool = True) -> tuple[dict, float]:
         """Run `body` until it gave figures while the pinned CPUs were used by nothing else (up to six
         runs): the figures and the share of those CPUs something else used. A Lost from the body ends the
         cell at once, but for one of `quiet_losses` (each carrying its run's processes as `procs`), which
         stands only when the pinned CPUs were quiet too and is run again as a disturbed run otherwise.
-        Under --trace-text the first run stands whatever the share (run_stands says why)."""
+        Under --trace-text, and for a body that times nothing (`times` false), the first run stands whatever
+        the share (run_stands says why); the share is still recorded."""
         shares = []
         for _ in range(MAX_RUNS):
             busy0, wall0 = busy_seconds(self.cpus), time.monotonic()
@@ -1775,7 +1810,7 @@ class Matrix:
             wall = time.monotonic() - wall0
             own = sum(p.own_seconds() for p in procs)
             foreign = max(0.0, busy_seconds(self.cpus) - busy0 - own) / (wall * len(self.cpus))
-            if run_stands(foreign, under_tracer(self.args)):
+            if run_stands(foreign, under_tracer(self.args), times):
                 if failed is not None:
                     raise failed
                 return figures, foreign
@@ -1926,7 +1961,8 @@ class Matrix:
                 watch.mark("teardown")
             return reserve_figures(listener.text(), links, usage_of(listener)), [listener, *dials]
 
-        return self.timed(body)
+        # What the listener holds of memory, which no clock gives: it stands on a busy host.
+        return self.timed(body, times=RESERVE not in UNTIMED_WORKLOADS)
 
     def thr_whole(self, arm: str, binary: str, transport: str, batching: bool, size: int,
                   tag: str) -> tuple[dict, float, dict]:
@@ -2375,7 +2411,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"perf-matrix: host {'quiet' if quiet['quiet'] else 'NOT quiet'}: the pinned CPUs idle for "
               f"{quiet['seconds']:g} s, the busiest {quiet['busy_share_max'] * 100:.3f}% "
               f"(limit {quiet['limit'] * 100:.3f}%)", flush=True)
-        if args.sequential and not quiet["quiet"]:
+        if args.sequential and not quiet["quiet"] and any(cell[2] not in UNTIMED_WORKLOADS for cell in chosen):
             print("perf-matrix: NOT-MEASURED, the host is not quiet: a pinned CPU was busy "
                   f"{quiet['busy_share_max'] * 100:.3f}% with nothing of the run on it; a measured lane measures "
                   "nothing on it", flush=True)
@@ -2419,7 +2455,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             shown = cell.get("why") or ", ".join(
                 f"{k} {v:.4g}" for k, v in sorted(numbers(cell["figures"]).items())
                 if k in ("rtt_p50_us", "rtt_p99_us", "msgs_per_s", "cpu_ns_per_msg", "cpu_ns_per_msg_sub",
-                         "vsz_kib_open", "commit_kib_open", "vsz_kib", "commit_kib", *HEAP_FIGURES))
+                         "vsz_kib_open", "commit_kib_open", "vsz_kib", "commit_kib", "resident_kib",
+                         "library_threads", *HEAP_FIGURES))
             print(f"  {'again ' if again else ''}r{rep} {arm} {transport} batching={batching} {workload} {size} B: "
                   f"{cell['status']}: {shown}", flush=True)
             return cell
@@ -2607,6 +2644,16 @@ def cmd_reference(out: pathlib.Path, engine: str, stdlib: str, frame_pointers: b
     return 0
 
 
+def built_header_env(environ: Mapping[str, str], built_limits: tuple[str, ...] | list[str]) -> dict[str, str]:
+    """The environment a wz arm's config.h is rendered in: `environ` less every limit and policy it states, and the
+    ones the arm's library was built under (`built_limits`, its build's NAME=value words, its ABI's own preset),
+    so the header states the values the library holds (ZEXT_LIMIT_MAX_FACES among them, which `probe_limit` reads)
+    and not a build of the crate's defaults."""
+    import capability_cost_gate as cost
+
+    return cost.limit_env(environ, dict(word.partition("=")[::2] for word in built_limits))
+
+
 def cmd_wz_arm(out: pathlib.Path, arm: str, engine: str, stdlib: str, asked: list[str], first: bool = False,
                run_text_list: pathlib.Path | None = None, frame_pointers: bool = False) -> int:
     """Arm `arm`, wz-capi-pico-lib: zenoh-pico's preset on `engine` with `stdlib` and the capabilities `asked`,
@@ -2633,7 +2680,6 @@ def cmd_wz_arm(out: pathlib.Path, arm: str, engine: str, stdlib: str, asked: lis
     try:
         kconf = wz_config.pico_bench_configuration()
         named = wz_config.preset_named_features(engine, asked, table, stdlib, decl, kconf)
-        header = wz_config.pico_config_header(decl, wz_config.enabled_features(table, named), dict(os.environ))
         case = bench_case(arm, engine, stdlib, named)
         if first:
             case = cost.first_link(case)
@@ -2643,6 +2689,8 @@ def cmd_wz_arm(out: pathlib.Path, arm: str, engine: str, stdlib: str, asked: lis
             env = frame_pointer_env(env)
             target_dir = cost.case_target(case).with_name(f"{case.id}-frame-pointers")
         plan = cost.case_build(case, env, run_text_list=run_text_list, target_dir=target_dir)
+        header = wz_config.pico_config_header(decl, wz_config.enabled_features(table, named),
+                                              built_header_env(os.environ, plan.limits))
     except (wz_config.PresetError, KeyError, ValueError, OSError, Refused) as error:
         print(f"perf-matrix: NOT-MEASURED, arm {arm}: {error}", flush=True)
         return 2
@@ -4849,6 +4897,45 @@ def cmd_selftest() -> int:
            held == {"vsz_kib_open": 20000, "commit_kib_open": 8000, "vsz_kib": 26000, "commit_kib": 9500,
                     "rss_kib_server": 4000, "vsz_peak_kib_server": 26500}
            and sorted(listen_lines(listened)) == [0, 10], held)
+    harnessed = ("perf_probe listen links=0 vsz_kib=33440 commit_kib=28820 rss_kib=5000 harness_threads=1 "
+                 "harness_vsz_kib=8196 harness_commit_kib=8192 threads=4\n"
+                 "perf_probe listen links=10 vsz_kib=248000 commit_kib=112300 rss_kib=7000 harness_threads=11 "
+                 "harness_vsz_kib=90156 harness_commit_kib=90112 threads=14\n")
+    netted = reserve_figures(harnessed, 10, Usage(0.0, 0.0, 7000))
+    expect("a reserve cell's figures are the library's: less the stacks of the harness's own threads, with the "
+           "resident set and the threads neither the main thread nor the harness runs",
+           netted == {"vsz_kib_open": 25244, "commit_kib_open": 20628, "vsz_kib": 157844, "commit_kib": 22188,
+                      "resident_kib_open": 5000, "resident_kib": 7000, "library_threads_open": 2,
+                      "library_threads": 2, "rss_kib_server": 7000}
+           and all(METRICS[n] == "lower" for n in netted if n != "rss_kib_server"), netted)
+    expect("a figure grows with a link by the library alone, the harness's reader stack taken off",
+           netted["commit_kib"] - netted["commit_kib_open"] == (112300 - 90112) - (28820 - 8192))
+    expect("a run that times nothing stands on a busy host, a timed one does not",
+           run_stands(0.9, False, times=False) and not run_stands(0.9, False)
+           and set(UNTIMED_WORKLOADS) == {RESERVE} and not set(UNTIMED_WORKLOADS) & set(WORKLOADS))
+    ticks = iter(range(0, 10_000, 100))
+    kept_busy = globals()["busy_seconds"]
+    globals()["busy_seconds"] = lambda cpus: float(next(ticks))
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            busy = Matrix(argparse.Namespace(client_cpus="0", server_cpus="1", trace_text="", fault_trace="",
+                                             heap_shim=""), pathlib.Path(scratch), {})
+            runs = []
+
+            def held_once():
+                runs.append(1)
+                time.sleep(0.001)
+                return {"vsz_kib": 1}, []
+
+            stood, share = busy.timed(held_once, times=False)
+    finally:
+        globals()["busy_seconds"] = kept_busy
+    expect("a reserve cell is not run again on a busy host: its first run stands and its share is recorded",
+           stood == {"vsz_kib": 1} and len(runs) == 1 and share > FOREIGN_LIMIT, (runs, share))
+    header_env = built_header_env({"PATH": "/bin", "WZ_LIMIT_MAX_FACES": "1000", "WZ_POLICY_X": "on"},
+                                  ("WZ_LIMIT_MAX_FACES=10", "WZ_LIMIT_MAX_ACCEPT_PENDING=1"))
+    expect("a wz arm's header is rendered under the limits its library was built under, not the shell's",
+           header_env == {"PATH": "/bin", "WZ_LIMIT_MAX_FACES": "10", "WZ_LIMIT_MAX_ACCEPT_PENDING": "1"}, header_env)
     expect("a listener that listed fewer links, or said nothing of its open, loses the cell",
            lost(lambda: reserve_figures("perf_probe listen links=0 vsz_kib=1 commit_kib=1\n"
                                         "perf_probe listen reached=7 of=10\n", 10, Usage(0.0, 0.0, None)))
