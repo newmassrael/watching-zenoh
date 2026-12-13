@@ -6143,6 +6143,24 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5586": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "refactor(wz-session-core): Lower the link's due to an earlier wake.",
+        "test(wz-session-core): Bring the due down to an earlier wake at once.",
+        "refactor(wz-session-core): Hold the application wake in the link's due.",
+        "test(wz-session-core): Hold the application wake in the link's due."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -480/-256/-272; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
