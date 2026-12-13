@@ -338,7 +338,10 @@ def turned(before: dict | None, record: dict, rowed: set[str]) -> dict:
     though a row stands for it: a landing between broke it again, or it is a unit of its own. One
     with no row is new as well, since nothing on main yet names when it went red or who did it,
     so the carried set takes a unit only from the reds the tip before carried or said new.
-    With no tip before, a row is what says a unit was red already."""
+    With no tip before, a row is what says a unit was red already. `new_legs` names, of each
+    carried unit, the legs it failed that the tip before did not (`legs` of a lane's entry,
+    `legs_in_report`), where both tips read them: a part of a ledger holds a gate and the legs
+    it leans on, and one of those can turn red under the part's standing row."""
     lanes = record.get("lanes") or {}
     red = sorted(u for u, lane in lanes.items() if lane.get("outcome") == "red")
     if before is None:
@@ -348,8 +351,50 @@ def turned(before: dict | None, record: dict, rowed: set[str]) -> dict:
         was = before.get("lanes") or {}
         carried = [u for u in red if u in rowed and u in was and was[u].get("outcome") != "pass"]
         gone = sorted(u for u, lane in was.items() if lane.get("outcome") == "red" and u not in red)
+    new_legs: dict[str, list[str]] = {}
+    for u in carried:
+        now_legs = lanes[u].get("legs")
+        then = ((before or {}).get("lanes") or {}).get(u, {}).get("legs")
+        if isinstance(now_legs, list) and isinstance(then, list):
+            grew = [leg for leg in now_legs if leg not in then]
+            if grew:
+                new_legs[u] = grew
     return {"from": before.get("tip") if before is not None else None,
-            "new": [u for u in red if u not in carried], "carried": carried, "gone": gone}
+            "new": [u for u in red if u not in carried], "carried": carried, "gone": gone,
+            "new_legs": new_legs}
+
+
+def legs_in_report(report: str, lane_id: str) -> list[str] | None:
+    """The legs the output of unit `lane_id` in a bx report says its ledger failed
+    (`runci_plan.failed_legs`), for a part of a lane parted by its legs; None for any other unit,
+    one the report holds no output of, or an output that does not name them whole."""
+    import runci_plan  # noqa: PLC0415 -- read on use: it reads the dispatch tables, which most commands need not
+    import test_sets  # noqa: PLC0415
+
+    lane, part = ledger.split_id(lane_id)
+    if part is None or lane not in runci_plan.LEG_PARTED:
+        return None
+    output = test_sets.unit_outputs(report).get(lane_id)
+    return runci_plan.failed_legs("\n".join(output[0]), lane) if output is not None else None
+
+
+def kept_legs(root: Path, lane_id: str, recs: list[dict]) -> list[str] | None:
+    """The legs the newest failed run of `lane_id` among its receipts `recs` failed, read from the
+    log that run kept in the store (`legs_in_report`); None when it kept none, or one that is not
+    the bytes its name is the hash of."""
+    if ledger.split_id(lane_id)[1] is None:
+        return None
+    fail = next((r for r in reversed(recs) if r.get("verdict") == "fail" and r.get("log_ref")), None)
+    if fail is None:
+        return None
+    ref = str(fail["log_ref"])
+    try:
+        data = (ledger.store_root(root) / ref).read_bytes()
+    except OSError:
+        return None
+    if hashlib.sha256(data).hexdigest() != Path(ref).stem:
+        return None
+    return legs_in_report(data.decode("utf-8", "replace"), lane_id)
 
 
 def tip_lines(record: dict) -> list[str]:
@@ -369,6 +414,8 @@ def tip_lines(record: dict) -> list[str]:
         if new or carried:
             out.append(f"postsubmit: red at {str(record.get('tip'))[:12]}: "
                        f"new {' '.join(sorted(new)) if new else 'none'}; {len(carried)} carried from {since}")
+        for unit, legs in sorted((turn.get("new_legs") or {}).items()):
+            out.append(f"postsubmit: new red leg(s) in carried {unit}: {' '.join(legs)}")
         if turn.get("gone"):
             out.append(f"postsubmit: no longer red since {since}: {' '.join(turn['gone'])}")
     for lane_id in sorted(lanes):
@@ -1062,6 +1109,10 @@ def close(root: Path, provider, head: str, red_out: Path | None = None) -> int:
         }
         if lanes[lane["id"]]["outcome"] == "red" and same_host(recs):
             lanes[lane["id"]]["same_host"] = True
+        if lanes[lane["id"]]["outcome"] == "red":
+            legs = kept_legs(root, lane["id"], recs)
+            if legs is not None:
+                lanes[lane["id"]]["legs"] = legs
         if lanes[lane["id"]]["outcome"] == "flaky":
             kept = keep_flake(root, lane["id"], digest, recs)
             print(f"postsubmit: {lane['id']} is flaky at digest {digest[:12]}; both runs: {kept}")
@@ -1392,7 +1443,8 @@ def selftest() -> int:
            "C0:w": {"outcome": "red"}, "C0:v": {"outcome": "red"}, "C0:u": {"outcome": "pass"}}
     got = turned(before, tip_record("b" * 40, now, "t", 2), {"C0:x", "C0:z", "C0:w"})
     expect("a unit red at the tip is carried only when the tip before did not pass it and it has a row",
-           got == {"from": "a" * 40, "new": ["C0:v", "C0:y", "C0:z"], "carried": ["C0:w", "C0:x"], "gone": []},
+           got == {"from": "a" * 40, "new": ["C0:v", "C0:y", "C0:z"], "carried": ["C0:w", "C0:x"], "gone": [],
+                  "new_legs": {}},
            got)
     said = tip_lines({**tip_record("b" * 40, now, "t", 2), "turned": got})
     expect("the tip's lines name each new red and count the carried ones",
@@ -1416,11 +1468,33 @@ def selftest() -> int:
         prev, carried_before, prev_new = rec, set(step["carried"]), step["new"]
     expect("the carried set only shrinks: it takes a unit only from the tip before's carried or new reds, "
            "and only one with a row", held and turned(walk[2], walk[3], rowed)["new"] == ["D"]
-           and turned(walk[0], walk[1], rowed) == {"from": "1" * 40, "new": ["C"], "carried": ["A"], "gone": ["B"]},
+           and turned(walk[0], walk[1], rowed) == {"from": "1" * 40, "new": ["C"], "carried": ["A"], "gone": ["B"],
+                                                "new_legs": {}},
            why or turned(walk[2], walk[3], rowed))
     expect("with no tip judged before, a red unit with a row is carried and one without is new",
-           turned(None, walk[1], {"A"}) == {"from": None, "new": ["C"], "carried": ["A"], "gone": []},
+           turned(None, walk[1], {"A"}) == {"from": None, "new": ["C"], "carried": ["A"], "gone": [], "new_legs": {}},
            turned(None, walk[1], {"A"}))
+
+    # Red when a leg that turns red inside a part already red is not said: the part's row stands
+    # and its count of reds does not move. Red too when legs are compared with a tip whose legs
+    # of that part were not read, which would call every leg new.
+    before = {"tip": "a" * 40, "lanes": {"C0:p": {"outcome": "red", "legs": ["a"]},
+                                         "C0:q": {"outcome": "red"}, "C0:r": {"outcome": "red", "legs": ["c"]}}}
+    now = {"C0:p": {"outcome": "red", "legs": ["a", "a.check"]}, "C0:q": {"outcome": "red", "legs": ["b"]},
+           "C0:r": {"outcome": "red", "legs": ["c"]}}
+    got = turned(before, tip_record("b" * 40, now, "t", 2), {"C0:p", "C0:q", "C0:r"})
+    expect("a leg red now that the tip before did not fail in a carried part is a new leg",
+           got["carried"] == ["C0:p", "C0:q", "C0:r"] and got["new_legs"] == {"C0:p": ["a.check"]}, got)
+    said = tip_lines({**tip_record("b" * 40, now, "t", 2), "turned": got})
+    expect("the tip's lines name a new leg of a carried part",
+           "postsubmit: new red leg(s) in carried C0:p: a.check" in said, said)
+    report = ("[fail 1] C0:p\n    | gate says no\n    | runci legs failed: C0 a.check\n"
+              "    | runci legs closed: C0 1\n[fail 1] C0:q\n    | runci legs failed: C0 b\n[pass 0] C1\n")
+    expect("the legs a part failed are read from its own output in the run's report, and none from "
+           "an output that lost the count or a lane not parted by its legs",
+           legs_in_report(report, "C0:p") == ["a.check"] and legs_in_report(report, "C0:q") is None
+           and legs_in_report(report, "C1") is None and legs_in_report(report, "C0:z") is None,
+           [legs_in_report(report, u) for u in ("C0:p", "C0:q", "C1")])
 
     # Red when a tip's reds are compared with a tip judged after it or off main's first parents, with
     # no tip when one before it was judged past a gap, or when a red-lanes file that does not read
@@ -1463,6 +1537,19 @@ def selftest() -> int:
         judge(c1, 1)
         judge(c2, 2)
         judge(c4, 3)
+        report = b"[fail 1] C0:p\n    | runci legs failed: C0 a\n    | runci legs closed: C0 1\n"
+        ref = f"{ledger.LOGS_DIR}/{hashlib.sha256(report).hexdigest()}.log"
+        ledger.publish(ledger.store_root(root) / ref, report)
+        forged = f"{ledger.LOGS_DIR}/{'0' * 64}.log"
+        ledger.publish(ledger.store_root(root) / forged, report)
+        failed_run = {"verdict": "fail", "log_ref": ref}
+        expect("a red part's legs are read from the log its newest failed run kept, and from no forged "
+               "log, no passing run and no lane that is not a part",
+               kept_legs(root, "C0:p", [failed_run, {"verdict": "pass", "log_ref": forged}]) == ["a"]
+               and kept_legs(root, "C0:p", [{"verdict": "fail", "log_ref": forged}]) is None
+               and kept_legs(root, "C0:p", [{"verdict": "pass", "log_ref": ref}]) is None
+               and kept_legs(root, "C0", [failed_run]) is None,
+               kept_legs(root, "C0:p", [failed_run]))
         found = judged_before(root, c4)
         expect("the tip judged before is the nearest judged first parent, past a gap",
                found is not None and found.get("tip") == c2 and judged_before(root, c1) is None,
