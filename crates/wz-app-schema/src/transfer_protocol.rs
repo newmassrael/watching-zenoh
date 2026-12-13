@@ -102,9 +102,6 @@ pub use crate::transfer_plan::*;
 /// The key under which a definition's JSON names itself a transfer protocol.
 pub const TRANSFER_KEY: &str = "transfer";
 
-/// The most layouts, and the most channels, one protocol has.
-pub const MAX_CHANNELS: usize = 8;
-
 /// The most values one protocol names.
 pub const MAX_NAMED: usize = 32;
 
@@ -295,6 +292,7 @@ impl TransferProtocol {
     /// The protocol as a node runs it.
     pub fn plan(&self) -> TransferPlan<'_> {
         let mut classes = [None; Class::ALL.len()];
+        let mut carried = [0; MAX_CHANNELS];
         for (channel, at) in self.channels.iter().zip(0..) {
             for row in &channel.classes {
                 classes[row.class as usize] = Some(ClassPlan {
@@ -304,11 +302,15 @@ impl TransferProtocol {
                     when: &row.when,
                     roles: &row.roles,
                 });
+                if let Some(carried) = carried.get_mut(usize::from(at)) {
+                    *carried |= 1 << row.class as u32;
+                }
             }
         }
         let results = OfferResult::ALL.map(|result| value_called(&self.results, result.word()));
         TransferPlan {
             classes,
+            carried,
             piece_size: self.piece_size,
             order: self.order,
             id_count: self.id_count,

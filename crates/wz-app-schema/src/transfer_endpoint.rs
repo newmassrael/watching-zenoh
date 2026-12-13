@@ -404,7 +404,7 @@ enum Owed {
     Piece(usize, Option<usize>),
 }
 
-/// A sample written: its class, the node it is put to, and its length.
+/// A message written: its class, the node it is for, and its length.
 type Written = (Class, Option<Node>, usize);
 
 /// A node that takes part in a transfer protocol.
@@ -563,7 +563,8 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         now_ms: u64,
     ) -> Result<(), NoMessage> {
         self.tell_time(now_ms);
-        let message = transfer_message::read(&self.plan, channel, payload)?;
+        let mut message = Message::NONE;
+        transfer_message::read_into(&self.plan, channel, payload, &mut message)?;
         let version = message.role(Role::Version);
         if message.class == Class::Piece && (version.is_none() || version == self.plan.version) {
             if self.is_for_me(&message) {
@@ -702,19 +703,23 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         if out.len() < self.sample_bytes() {
             return None;
         }
-        let (owed, class, node, len) = loop {
+        let (owed, (class, node, len), channel, to) = loop {
             let owed = self.owed()?;
-            match self.write(owed, out) {
-                Some((class, node, len)) => break (owed, class, node, len),
-                None => self.give_up_on(owed),
+            let written = self.write(owed, out);
+            let row = written.and_then(|(class, ..)| self.plan.class(class));
+            match (written, row) {
+                // What goes to a node is put to one the program knows.
+                (Some(written), Some(row)) if row.to == To::Key || written.1.is_some() => {
+                    break (owed, written, usize::from(row.channel), row.to)
+                }
+                _ => self.give_up_on(owed),
             }
         };
         self.written = Some(owed);
-        let row = self.plan.class(class)?;
         Some(Put {
             class,
-            channel: usize::from(row.channel),
-            to: row.to,
+            channel,
+            to,
             node,
             bytes: out.get(..len)?,
         })
@@ -748,16 +753,16 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     /// Write `owed` into `out`.
     #[inline]
     fn write(&self, owed: Owed, out: &mut [u8]) -> Option<Written> {
-        let (class, node, len) = match owed {
+        match owed {
             Owed::Reply => self.write_reply(out),
             Owed::Said(at, class) => self.write_said(at, class, out),
             Owed::Piece(at, to) => self.write_piece(at, to, out),
-        }?;
-        let row = self.plan.class(class)?;
-        (row.to == To::Key || node.is_some()).then_some((class, node, len))
+        }
     }
 
     /// Let `owed` go, which cannot be written.
+    // Out of line: what is owed can be written but for a number that outgrew its place.
+    #[inline(never)]
     fn give_up_on(&mut self, owed: Owed) {
         match owed {
             Owed::Reply => self.replied(),

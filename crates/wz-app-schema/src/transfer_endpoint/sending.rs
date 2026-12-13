@@ -68,13 +68,15 @@ impl ReceiverSlot {
     /// The class of message it is owed.
     #[inline]
     fn owed_class(&self) -> Option<Class> {
-        [
-            (Peer::SEND_ABORT, Class::Abort),
-            (Peer::SEND_OFFER, Class::Offer),
-            (Peer::ASK_END, Class::End),
-        ]
-        .into_iter()
-        .find_map(|(duty, class)| self.owed.has(duty).then_some(class))
+        if self.owed.has(Peer::SEND_ABORT) {
+            Some(Class::Abort)
+        } else if self.owed.has(Peer::SEND_OFFER) {
+            Some(Class::Offer)
+        } else if self.owed.has(Peer::ASK_END) {
+            Some(Class::End)
+        } else {
+            None
+        }
     }
 
     #[inline]
@@ -117,6 +119,16 @@ struct Standing {
     asked: usize,
     /// Those that took it.
     took: usize,
+}
+
+/// What the pieces of a message come to.
+enum Next {
+    /// One is put, to this receiver or to the key's subscribers.
+    Piece(Option<usize>),
+    /// The receivers left to put the round's piece to came to their end, stalled or gone.
+    RoundOver,
+    /// None is to be put now.
+    Nothing,
 }
 
 impl<'w> Endpoint<'_, 'w> {
@@ -465,32 +477,55 @@ impl<'w> Endpoint<'_, 'w> {
     /// receiver that waits.
     #[inline]
     pub(super) fn owed_piece(&mut self) -> Option<Owed> {
-        let count = self.messages.len();
         let to_node = self.plan.class(Class::Piece)?.to == To::Node;
-        for at in (0..count).filter(|_| to_node) {
-            let moving = self
-                .messages
-                .held(at)
-                .is_some_and(|m| m.sending.state() == SendingState::Moving);
-            // A round whose last receivers came to their end, stalled or gone, is over.
-            let takes = self.receivers_of(at).any(|(_, r)| r.takes_pieces());
-            if moving && takes && self.next_receiver(at).is_none() {
-                self.end_round(at);
+        let mut at = self.turn;
+        let mut left = self.messages.len();
+        while left != 0 {
+            if at >= self.messages.len() {
+                at = 0;
+            }
+            match self.next_of(at, to_node) {
+                Next::Piece(to) => return Some(Owed::Piece(at, to)),
+                // The message is looked at again, at its next round or past its pieces.
+                Next::RoundOver => {
+                    self.end_round(at);
+                    continue;
+                }
+                Next::Nothing => {}
+            }
+            at += 1;
+            left -= 1;
+        }
+        None
+    }
+
+    /// What the pieces of the message at `at` come to, put `to_node` or to the key.
+    #[inline]
+    fn next_of(&self, at: usize, to_node: bool) -> Next {
+        let moving = |m: &&MessageSlot<'_>| m.sending.state() == SendingState::Moving;
+        let Some(message) = self.messages.held(at).filter(moving) else {
+            return Next::Nothing;
+        };
+        let mut takes = false;
+        for (of, receiver) in self.receivers_of(at) {
+            if !receiver.takes_pieces() {
+                continue;
+            }
+            takes = true;
+            // To the key, a piece is put once for all of them; to a node, to the first not served.
+            let served = to_node && of < message.cursor;
+            if !served && receiver.waits {
+                return Next::Nothing;
+            }
+            if !served && to_node {
+                return Next::Piece(Some(of));
             }
         }
-        (0..count).map(|n| (self.turn + n) % count).find_map(|at| {
-            let message = self.messages.held(at)?;
-            if message.sending.state() != SendingState::Moving {
-                return None;
-            }
-            let to = match to_node {
-                true => Some(self.next_receiver(at)?),
-                false => None,
-            };
-            let mut takes = self.receivers_of(at).filter(|(_, r)| r.takes_pieces());
-            let waits = takes.any(|(of, r)| r.waits && to.is_none_or(|to| to == of));
-            (!waits).then_some(Owed::Piece(at, to))
-        })
+        match (to_node, takes) {
+            (false, _) => Next::Piece(None),
+            (true, true) => Next::RoundOver,
+            (true, false) => Next::Nothing,
+        }
     }
 
     /// The receiver at `of` may be put to again.

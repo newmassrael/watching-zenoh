@@ -11,7 +11,7 @@ use crate::message_layout::Unread;
 use crate::transfer_message::{self, Cut, NoPlace, Numbers};
 use crate::transfer_protocol::{
     name_of, read, value_called, write, AbortReason, Answered, Class, IdCount, Message, NoMessage,
-    OfferResult, PieceOrder, PieceSize, Role, To, TransferProtocol,
+    OfferResult, PieceOrder, PieceSize, Role, To, TransferProtocol, MAX_CHANNELS,
 };
 
 /// A protocol with every class: control messages in protobuf on two channels, pieces on a third.
@@ -304,6 +304,13 @@ fn a_protocol_and_its_plan_read_and_write_alike() {
     assert_eq!(plan.class(Class::AbortAnswer), None);
     let piece = plan.class(Class::Piece).expect("a piece");
     assert_eq!((piece.channel, piece.to), (2, To::Node));
+    // Turned red by a class its channel does not carry, or is not said to.
+    for (at, channel) in full.channels().iter().enumerate() {
+        let mut carried: Vec<Class> = channel.classes().iter().map(|row| row.class()).collect();
+        carried.sort();
+        assert!(plan.carried_by(at).map(|(class, _)| class).eq(carried));
+    }
+    assert_eq!(plan.carried_by(MAX_CHANNELS).count(), 0);
     let said = OfferResult::ALL.map(|result| plan.result(result));
     let wanted = [Some(20), Some(40), Some(30), None, None, None, None];
     assert_eq!(said, wanted);
