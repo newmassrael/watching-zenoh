@@ -201,7 +201,8 @@ zext_config_apply_document(z_loaned_config_t *config, const char *json5);
  * end ZEXT_ERR_SYSTEM_GENERIC; a file past the bound, text that is not UTF-8
  * and every document zext_config_apply_document refuses
  * ZEXT_ERR_CONFIG_INVALID_VALUE; values the config's keys have no room for
- * ZEXT_ERR_CONFIG_FAILED_INSERT. */
+ * ZEXT_ERR_CONFIG_FAILED_INSERT; a heap with no room for the file
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY. */
 #if defined(ZEXT_FEATURE_CONFIG_DOCUMENT) && ZEXT_FEATURE_CONFIG_DOCUMENT == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_apply_file(z_loaned_config_t *config, const char *path);

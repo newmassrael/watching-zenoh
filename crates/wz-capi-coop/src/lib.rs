@@ -157,6 +157,9 @@ mod atomic;
 #[cfg(feature = "queryable")]
 mod calls;
 mod engine;
+// What a session's open took of memory, part by part, for a C ABI's report of it.
+#[cfg(feature = "memory-rows")]
+mod held_memory;
 // The one block a session's open takes: its state, its engine's place and, where the build fixes
 // the session's shape, its arena, kept by a count of their holders.
 mod image;

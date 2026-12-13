@@ -29,6 +29,7 @@ use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use wz_admin::adminspace::WZ_STATIC_PLUGIN_PATH;
+use wz_host_sync::ThreadRole;
 use wz_session_core::json5::{self, Json5Value};
 use wz_storage::storage_plugin_config::{
     diffs, ConfigDiff, StoragePluginConfig, VolumeDecl, MEMORY_VOLUME, STORAGE_MANAGER_PLUGIN,
@@ -148,45 +149,44 @@ impl StorageManagerPlugin {
         let weak = session.downgrade();
         let status = Arc::new(Mutex::new(Status::default()));
         let reported = status.clone();
-        let thread = std::thread::Builder::new()
-            .name(String::from("storage-manager"))
-            .spawn(move || {
-                let mut host = Host {
-                    manager: manager(),
-                    session: weak,
-                    build_volume,
-                    status: reported,
-                };
-                if !host.manager.volumes().any(|(id, _)| id == MEMORY_VOLUME) {
-                    host.manager
-                        .register_volume(MEMORY_VOLUME, Box::new(MemoryVolume));
-                }
-                let failures: Vec<StepError> = document
-                    .volumes
-                    .iter()
-                    .cloned()
-                    .map(ConfigDiff::AddVolume)
-                    .chain(
-                        document
-                            .storages
-                            .iter()
-                            .cloned()
-                            .map(ConfigDiff::AddStorage),
-                    )
-                    .filter_map(|step| host.apply(&step).err())
-                    .collect();
-                host.report();
-                let _ = started.send(failures);
-                for change in received {
-                    let applied = diffs(&change.old, &change.new)
+        static MANAGER: ThreadRole = ThreadRole::new("zext-storage");
+        let thread = MANAGER.builder().spawn(move || {
+            let mut host = Host {
+                manager: manager(),
+                session: weak,
+                build_volume,
+                status: reported,
+            };
+            if !host.manager.volumes().any(|(id, _)| id == MEMORY_VOLUME) {
+                host.manager
+                    .register_volume(MEMORY_VOLUME, Box::new(MemoryVolume));
+            }
+            let failures: Vec<StepError> = document
+                .volumes
+                .iter()
+                .cloned()
+                .map(ConfigDiff::AddVolume)
+                .chain(
+                    document
+                        .storages
                         .iter()
-                        .try_for_each(|step| host.apply(step));
-                    // What was applied before a failure stays applied, so it is reported either
-                    // way.
-                    host.report();
-                    let _ = change.applied.send(applied);
-                }
-            })?;
+                        .cloned()
+                        .map(ConfigDiff::AddStorage),
+                )
+                .filter_map(|step| host.apply(&step).err())
+                .collect();
+            host.report();
+            let _ = started.send(failures);
+            for change in received {
+                let applied = diffs(&change.old, &change.new)
+                    .iter()
+                    .try_for_each(|step| host.apply(step));
+                // What was applied before a failure stays applied, so it is reported either
+                // way.
+                host.report();
+                let _ = change.applied.send(applied);
+            }
+        })?;
         let failures = failures
             .recv()
             .map_err(|_| "the storage manager's thread ended before the manager started")?;

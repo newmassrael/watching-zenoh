@@ -571,19 +571,18 @@ mod lazy {
                 Stage::Enabled(size) => {
                     let size = size.get();
                     let (sender, receiver) = flume::bounded(1);
-                    let spawned = std::thread::Builder::new()
-                        .name("wz-zenoh-shm-provider".to_owned())
-                        .spawn(move || {
-                            let _ = sender.send(
-                                match ShmProviderBuilder::default_backend(size).wait() {
-                                    Ok(provider) => Some(Arc::new(provider)),
-                                    Err(error) => {
-                                        tracing::error!("Error creating lazy ShmProvider: {error}");
-                                        None
-                                    }
-                                },
-                            );
-                        });
+                    static PROVIDER: wz_host_sync::ThreadRole =
+                        wz_host_sync::ThreadRole::new("zext-shmpool");
+                    let spawned = PROVIDER.builder().spawn(move || {
+                        let _ =
+                            sender.send(match ShmProviderBuilder::default_backend(size).wait() {
+                                Ok(provider) => Some(Arc::new(provider)),
+                                Err(error) => {
+                                    tracing::error!("Error creating lazy ShmProvider: {error}");
+                                    None
+                                }
+                            });
+                    });
                     if let Err(error) = spawned {
                         tracing::error!("Error creating lazy ShmProvider: {error}");
                         *stage = Stage::Error;
