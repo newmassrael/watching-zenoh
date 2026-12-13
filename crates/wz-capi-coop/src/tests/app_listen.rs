@@ -477,10 +477,10 @@ mod under_way {
     /// as zenoh adds such a listener; under the policy off, as zenoh-pico's open, an open that
     /// tries nothing again fails with nothing left to open. The CONTROL is the step before the
     /// first wait is over, which asks the program nothing. Turned red by an open that does not
-    /// read the policy (`LinkPlan::listen_behind` not asked), by a port it could not listen on that
-    /// fails the open under the policy (`LinkPlan::goes_on_without`), and by a refused port that is
-    /// not listened on again (`LinkSupervisor::port_refused` keeping no port that never
-    /// listened, or `LinkSupervisor::port_due_again` not reading it).
+    /// read the policy (`LinkPlan::open_ports` retrying such a port in the call), by a port it
+    /// could not listen on that fails the open under the policy (`LinkPlan::goes_on_without`),
+    /// and by a refused port that is not listened on again (`LinkSupervisor::port_refused`
+    /// keeping no port that never listened, or `LinkSupervisor::port_due_again` not reading it).
     #[cfg(feature = "listen-in-background")]
     #[test]
     fn a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy() {

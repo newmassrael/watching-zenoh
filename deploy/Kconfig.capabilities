@@ -967,6 +967,14 @@ config WZ_CAP_ENTITY_LINK_TABLE
 	  A config's table of rows that gives an entity declared with no set of links the set of the first row whose key includes its key, lent by the program or stated by the config's document as zext/entity-links (zext_config_set_entity_links, wz-own door).
 	  Exported by: pico.
 
+config WZ_CAP_ENTITY_LINK_RULES
+	bool "entity-link-rules"
+	default n
+	select WZ_CAP_SWITCH_DOORS
+	help
+	  How an entity's set of links is read: the link and the peer as two conditions, the registered peers alone, or a subscriber that hears every link (the link_rule member of the options of zext_declare_subscriber, zext_declare_queryable, zext_declare_querier and zext_declare_publisher, wz-own).
+	  Exported by: pico.
+
 config WZ_CAP_PEER_SLOTS
 	bool "peer-slots"
 	default n

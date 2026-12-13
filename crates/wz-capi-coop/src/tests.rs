@@ -6940,6 +6940,16 @@ mod on_use_listen;
     feature = "threads"
 ))]
 mod crossing_links;
+// A dial role that reaches a node the session holds a link to closes it in its handshake and
+// stands by, whatever the session's policies (`link-admission` carries the handshake's question),
+// and stands by from its link up where a build without it lets that link come up and be cut.
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod glare;
 // One face to a node is the link admission's (`link-admission`); without it each link is a face.
 #[cfg(all(
     feature = "link-admission",

@@ -184,6 +184,7 @@ pub(crate) fn print_usage() {
     eprintln!("                             FIRST endpoint that opens wins, as zenoh's client");
     eprintln!("                             does with connect/endpoints");
     eprintln!("    --coop-engine            run the --listen / --connect session, the");
+    eprintln!("                             --peer / --client-node mesh node, the");
     eprintln!("                             --storage-host node, or the sessions");
     eprintln!("                             of a --sessions / --check-sessions /");
     eprintln!("                             --device-requires document, on the zenoh API over");

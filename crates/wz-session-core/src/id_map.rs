@@ -510,6 +510,25 @@ pub trait PeerIds<V, H>: Default {
         let _ = (keys, slot);
     }
 
+    /// The value bound to `id`, the table lent `keys` for its slot `slot` for this read alone:
+    /// what the table [`Self::lend_ref`] lends finds. A table whose rows lie apart from it reads
+    /// them in one call, the read of its space among it.
+    ///
+    /// # Safety
+    /// As [`Self::lend`]'s.
+    unsafe fn find_lent<'a>(
+        &'a self,
+        keys: &'a H,
+        slot: crate::row_pool::PeerSlot,
+        id: u64,
+    ) -> Option<&'a V>
+    where
+        V: 'a,
+    {
+        // SAFETY: the caller's.
+        unsafe { self.lend_ref(keys, slot) }.find(id)
+    }
+
     /// Count the table to `rows` rows while it holds no id: a table whose rows are counted when
     /// it is made (`CountedIdMap`) takes `rows` as its count from here on and answers `true`,
     /// and keeps its count while it holds an id. A table of a fixed capacity, of rows lent from a
@@ -612,6 +631,20 @@ impl<V, const N: usize> PeerIds<V, crate::key_arena::LentKeys> for PooledIdMap<V
         let space = crate::row_pool::lent_space::<crate::row_pool::Keyed<V>>(keys, slot);
         // SAFETY: as `lend`'s.
         unsafe { PooledIdMap::lend_ref(self, &space) }
+    }
+
+    #[inline]
+    unsafe fn find_lent<'a>(
+        &'a self,
+        keys: &'a crate::key_arena::LentKeys,
+        slot: crate::row_pool::PeerSlot,
+        id: u64,
+    ) -> Option<&'a V>
+    where
+        V: 'a,
+    {
+        // SAFETY: as `lend`'s.
+        unsafe { self.rows.get_lent_id(keys, slot, id) }
     }
 
     // One body for each value type, out of line: every owner of a table releases it as it forgets
@@ -967,7 +1000,8 @@ impl<'a, T: 'a, H: 'a> PairedIds<'a, T, H> {
 
 impl<'a, V: 'a, T: PeerIds<V, H> + 'a, H: 'a> IdRead<'a, V> for PairedIds<'a, T, H> {
     fn find(&self, id: u64) -> Option<&'a V> {
-        self.lend::<V>().find(id)
+        // SAFETY: the pairing the caller of `Self::new` promised for `'a`.
+        unsafe { <T as PeerIds<V, H>>::find_lent(self.table, self.keys, self.slot, id) }
     }
 
     fn count(&self) -> usize {
