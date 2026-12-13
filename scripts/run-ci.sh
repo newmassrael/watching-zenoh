@@ -4013,6 +4013,10 @@ layer_c0_test_discipline() {
     # dissector's verdict with the one reason the capture's kernel status answers. The scenarios run on a
     # build host, in the namespace sandbox.
     _runci_leg upstream_traces.selftest -- python3 scripts/formal/upstream_traces.py --selftest
+    # What measures the memory of Layer FM's units (`bx --command formal-unit-memory`): the memory a
+    # unit is given from the runs of a judge that is a function here, the record it writes, and the
+    # bound of a unit nothing measured held to the lane's declared memory. The runs need the judge.
+    _runci_leg unit_memory.selftest -- python3 scripts/formal/unit_memory.py --selftest
     # The supply path of the TLA+ tools the trace checker of docs/formal/api-trace runs on: the
     # toolchain SCE pins read, and the places and the admission of the jar over literals. The
     # checker's own selftest needs those tools and runs in Layer FM, after the judge installs them.
@@ -6666,7 +6670,11 @@ layer_c1mc_model_checked_sessions() {
 # the product of the action `formal-units` of bx.toml (runci_plan.py, PRODUCT_PARTED), made once
 # for each SCE commit and tree of docs/formal; the lane finds its part in its own tree's plan, which
 # is the same judge's of the same files, and a part that plan does not hold is a FAIL. Each unit is
-# granted the cores and memory the lane's entry of scripts/lib/lanes.toml says (`resources`).
+# granted the cores the lane's entry of scripts/lib/lanes.toml says (`resources`).
+#
+# THE MEMORY. A unit says its own (scripts/lib/formal_units.py, THE MEMORY OF A UNIT): the plan asks
+# bx for it and the lane hands it to the judge (`--memory`), which sizes the heap of its tools to
+# it, so a unit has one heap on every machine and one that outgrows it is a red that names the unit.
 #
 # Hosted, once a night (nightly.yml, `formal-models`). `WZ_FM_SHARDS=N` with `WZ_FM_SHARD=K`
 # (0 <= K < N), as each job of the matrix sets, takes the units in rounds of N from the heaviest
@@ -6688,7 +6696,7 @@ layer_fm_formal_models() {
     # Named for this lane alone: shellcheck reads a name across functions, and the lanes beside
     # it hold their part number in a string named shard.
     local bin fm_shards="${WZ_FM_SHARDS:-1}" fm_shard="${WZ_FM_SHARD:-0}" fm_unit_part="${WZ_FM_PART:-}"
-    local fm_workers fm_units fm_part fm_manifest fm_unit fm_trace=0
+    local fm_workers fm_units fm_part fm_manifest fm_unit fm_mem_gb fm_trace=0
     local -a fm_args=() fm_lines=()
     if [[ -n "$fm_unit_part" ]]; then
         if [[ -n "${WZ_FM_SHARD:-}${WZ_FM_SHARDS:-}" ]]; then
@@ -6711,7 +6719,8 @@ layer_fm_formal_models() {
         echo "Layer FM FAIL: the cores of the run could not be read (scripts/lib/jobs.py --cores)" >&2
         return 1
     fi
-    # The units this run takes, as the pinned judge lists this tree's: `<part> TAB <manifest> TAB <unit>`.
+    # The units this run takes, as the pinned judge lists this tree's: `<part> TAB <manifest> TAB
+    # <unit> TAB <GB>`.
     if ! fm_units="$(python3 scripts/lib/formal_units.py units --bin "$bin" "${fm_args[@]}")"; then
         echo "Layer FM FAIL: the judge's list of this tree's units could not be read (formal_units.py units," \
             "above)" >&2
@@ -6734,11 +6743,12 @@ layer_fm_formal_models() {
             *) echo "Layer FM FAIL: docs/formal/api-trace (exit $rc)" >&2; return 1 ;;
         esac
     }
-    # One unit through the pinned tools; 15 is a pinned tool missing.
+    # One unit through the pinned tools, at its memory in GB; 15 is a pinned tool missing.
     _fm_unit() {
-        local manifest="$1" unit="$2" fm_started=$SECONDS rc=0
-        "$bin" formal models --manifest "$manifest" --unit "$unit" --workers "$fm_workers" || rc=$?
-        echo "Layer FM: $manifest $unit, $(( SECONDS - fm_started ))s"
+        local manifest="$1" unit="$2" mem_gb="$3" fm_started=$SECONDS rc=0
+        "$bin" formal models --manifest "$manifest" --unit "$unit" --workers "$fm_workers" \
+            --memory "$(( mem_gb * 1024 ))" || rc=$?
+        echo "Layer FM: $manifest $unit, $(( SECONDS - fm_started ))s at $mem_gb GB"
         case $rc in
             0) ;;
             15) echo "Layer FM FAIL: $manifest $unit: a pinned formal tool is missing although the lane" \
@@ -6758,9 +6768,9 @@ layer_fm_formal_models() {
         _runci_leg api-trace -- _fm_api_trace
     fi
     for fm_part in "${fm_lines[@]}"; do
-        IFS=$'\t' read -r fm_part fm_manifest fm_unit <<<"$fm_part"
+        IFS=$'\t' read -r fm_part fm_manifest fm_unit fm_mem_gb <<<"$fm_part"
         # A leg's name is lowercase; formal_units.py refuses two parts that differ only in case.
-        _runci_leg "unit.${fm_part,,}" -- _fm_unit "$fm_manifest" "$fm_unit"
+        _runci_leg "unit.${fm_part,,}" -- _fm_unit "$fm_manifest" "$fm_unit" "$fm_mem_gb"
     done
     _runci_legs_close
 }
@@ -14044,9 +14054,9 @@ layer_zpu_pico_upstream_linux() {
     _runci_leg router -- _runci_fixture_unless_named zenohd WZ_ZENOHD_BIN
     _runci_leg build -- bash scripts/pico-upstream-programs.sh host-peer-ext-admin -- --build-into "$built"
     _runci_leg part-1 --after router,build -- env WZ_ZENOHD_BIN="$router" \
-        bash scripts/pico-upstream-programs.sh --prebuilt "$built" -- --part 1/2 --until "$until"
+        bash scripts/pico-upstream-programs.sh --prebuilt "$built" -- --part 1/2 --until "$until" --keep-output "$RUNCI_FAILED_DIR/pico-upstream"
     _runci_leg part-2 --after router,build -- env WZ_ZENOHD_BIN="$router" \
-        bash scripts/pico-upstream-programs.sh --prebuilt "$built" -- --part 2/2 --until "$until"
+        bash scripts/pico-upstream-programs.sh --prebuilt "$built" -- --part 2/2 --until "$until" --keep-output "$RUNCI_FAILED_DIR/pico-upstream"
     _runci_legs_close
 }
 

@@ -114,9 +114,10 @@ Reason: a misspelt member silently stepped over is a session that opens on defau
 not choose; zenoh-c refuses it, and so does this reader.
 
 **Rule 3, the path on Windows is UTF-8, opened through the wide API.** The path is read as UTF-8,
-turned into UTF-16 and opened with `CreateFileW`; on a POSIX host its bytes go to `fopen` as they
+turned into UTF-16 and opened with `CreateFileW`; on a POSIX host its bytes go to `open` as they
 are. The certificate files of the TLS keys keep the narrow `CreateFileA` read, as zenoh-pico's Mbed
-TLS opens them.
+TLS opens them. Both are the platform's one file door (`wz_platform::file`), which the zenoh-c
+ABI's `zc_config_from_file` reads through too.
 Reason: zenoh-c takes the path as UTF-8 (`Z_EINVAL` otherwise) and opens it through Rust's
 `std::fs`, which uses the wide API on Windows; a narrow open reads the bytes in the process's ANSI
 code page, so a UTF-8 path with a non-ASCII character would name another file or none. There is no
