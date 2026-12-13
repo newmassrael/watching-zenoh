@@ -10278,6 +10278,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         R::with_mutex_mut(&self.link.link_lease, |slot| *slot = Some(lease));
     }
 
+    /// [`Self::install_placed_link_admission`] for the link the node's dial role dials, which
+    /// yields to an established link to the node it reaches
+    /// ([`crate::link_admission::LinkAdmission::open_dial_role`]).
+    #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
+    pub fn install_placed_dial_role_admission(
+        &self,
+        authority: crate::placed::PlacedRef<dyn crate::link_admission::LinkAdmission>,
+    ) {
+        let lease = crate::link_admission::LinkLease::placed_dial_role(authority);
+        R::with_mutex_mut(&self.link.link_lease, |slot| *slot = Some(lease));
+    }
+
     /// The node's answer to the remote's zid, once known; `true` for a link the node does not
     /// guard. See [`crate::link_admission::LinkAdmission::reserve`].
     // Called from the admission of a frame walk alone (`drive::decide_admitted`).
@@ -10365,8 +10377,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Whether this link is admitted by its node in its handshake: a lease of the node's admission
     /// is installed ([`Self::install_link_admission`]), as on every link of a node that admits
-    /// its links (a tokio peer's or router's, and a cooperative session's under its
-    /// `link-admission` policy). A peer's `MaxLinks` before the link is up then reads as the link
+    /// its links (a tokio peer's or router's, and a cooperative session's whose build carries
+    /// `link-admission`, its policy on or off). A peer's `MaxLinks` before the link is up then reads as the link
     /// refused; on a link with none, a client's among them, it is any Close, as upstream's open
     /// takes one.
     // Read by the admission of a frame walk alone (`drive::decide_admitted`).

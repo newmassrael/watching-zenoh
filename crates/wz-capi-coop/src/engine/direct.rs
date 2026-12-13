@@ -12584,6 +12584,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 role,
                 endpoint,
                 node: dialled_for(endpoint, state.engine.found_node()),
+                dial_role: face_id == DIAL_FACE,
             },
             WireMaking {
                 params,

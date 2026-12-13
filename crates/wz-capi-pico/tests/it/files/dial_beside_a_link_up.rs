@@ -14,10 +14,10 @@
 //! session dialling the node again for as long as its open retries.
 //!
 //! What is held: the link the node dialled stays up (the session sends it no Close and does not
-//! end its stream) and the session's open returns. What the session then does about the node is
-//! its `crossing-links` policy's: under `tie-by-zid` it does not dial the node again while that
-//! link holds it, and under `keep-each`, zenoh-pico's and a pico build's default, its dial role
-//! stands by for no node and dials the node again.
+//! end its stream), the session's open returns, and the session does not dial the node again while
+//! that link holds it, under either `crossing-links` policy: under `keep-each`, zenoh-pico's and a
+//! pico build's default, no link is judged by its node, but the dial role dials for a session with
+//! the node, which stands, as zenoh-pico's peer dials no node again while it holds a link to it.
 
 #![cfg(feature = "link-tcp")]
 #![cfg(all(feature = "peer", feature = "multi-thread", feature = "unstable-api"))]
@@ -307,9 +307,8 @@ fn state_crossing_links(_: &mut z_owned_config_t, crossing: &CStr) {
 }
 
 /// What the session held under `crossing`: the link the node dialled kept before and after the
-/// node cut the session's dial, and the open returned, either way; under `tie-by-zid` the dial
-/// role stands by for the node that link holds and dials it no more, and under `keep-each`, as
-/// zenoh-pico's peer, no dial role stands by for a node, so the dial the node cut is made again.
+/// node cut the session's dial, the open returned, and the dial role standing by for the node
+/// that link holds, dialling it no more, under either policy.
 fn hold(seen: &Seen, crossing: CrossingLinks) {
     assert!(
         seen.kept_before_the_cut,
@@ -324,18 +323,11 @@ fn hold(seen: &Seen, crossing: CrossingLinks) {
         seen.kept_after_the_cut,
         "the session ended the link the node dialled after its own dial was cut"
     );
-    match crossing {
-        CrossingLinks::TieByZid => assert_eq!(
-            seen.redials, 0,
-            "under tie-by-zid the session dials no node a link up holds, however long its open \
-             retries"
-        ),
-        CrossingLinks::KeepEach => assert!(
-            seen.redials > 0,
-            "under keep-each no dial role stands by for a node, so the dial the node cut is made \
-             again"
-        ),
-    }
+    assert_eq!(
+        seen.redials, 0,
+        "under {crossing:?} the session dials no node a link up holds, however long its open \
+         retries"
+    );
 }
 
 /// The scenario under the `crossing-links` a session of this ABI opens at where its config states
@@ -358,6 +350,6 @@ fn a_link_up_from_a_node_that_keeps_its_first_is_kept_and_its_dial_not_redialled
 /// The scenario under `keep-each`, stated by the program.
 #[cfg(feature = "config-policy")]
 #[test]
-fn a_dial_a_node_cut_beside_its_link_up_is_made_again_under_keep_each() {
+fn a_dial_a_node_cut_beside_its_link_up_is_not_made_again_under_keep_each() {
     hold(&play(Some(c"keep-each")), CrossingLinks::KeepEach);
 }
