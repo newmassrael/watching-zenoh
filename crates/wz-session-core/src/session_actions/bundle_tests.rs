@@ -8727,6 +8727,53 @@ mod unicast_transport {
         );
     }
 
+    /// A read of the deadlines holds the application layer's wake where it is the nearest of them,
+    /// the lease's standing: an established session's due read at the wake's old due holds the
+    /// wake as moved, not the lease's or the keep-alive's further deadline. CONTROL: the session is
+    /// established, its lease armed, and the due its timers hold lies past the wake. Turned red by
+    /// a read that writes the lease's deadline over the wake it began from.
+    #[test]
+    fn a_read_holds_the_wake_where_it_is_nearer_than_the_lease() {
+        use crate::drive::step_session;
+        use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+
+        let (actions, _link) = bundle();
+        let mut engine = engine(&actions);
+        for event in [
+            E::OutboundStart,
+            E::LinkOpened,
+            E::InitAckReceived,
+            E::OpenAckReceived,
+        ] {
+            step_session(&mut engine, event);
+        }
+        assert!(
+            actions.link.lease_armed(),
+            "CONTROL: Established armed the lease"
+        );
+        let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
+        let transport =
+            UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
+                slot.write(())
+            })
+            .expect("built");
+        let mut no_events = |_: IterationEvent<'_, '_>| {};
+        transport.on_time(&mut engine, &*actions, 0, &mut no_events);
+        let held = actions.link.wait_due_ms();
+        assert!(
+            held > 20 && held != crate::due_word::DUE_READ_ANEW,
+            "CONTROL: the established session held no due within 20 ms, and held {held}"
+        );
+        actions.set_app_wake_deadline_ms(Some(9));
+        actions.set_app_wake_deadline_ms(Some(20));
+        transport.on_time(&mut engine, &*actions, 9, &mut no_events);
+        assert_eq!(
+            actions.link.wait_due_ms(),
+            20,
+            "the read at the wake's old due holds the wake as moved"
+        );
+    }
+
     /// A datagram handed to the transport is read after the application layer's deadline is raised,
     /// and the receive counts the path it took. Turned red by an `on_datagram` that reads the
     /// datagram first, leaves the deadline out, or dispatches past the receive's count.

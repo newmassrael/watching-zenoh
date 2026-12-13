@@ -5686,6 +5686,29 @@ mod wake_budget_tests {
         );
     }
 
+    /// A link's first wait is for its session's first deadline, read where the link's due lies,
+    /// and not a wait of nothing that only has a turn read the due: an activated acceptor's link
+    /// waits for its handshake's bound from its first step. Turned red by a wait read from a due
+    /// word no turn has read yet, which waits for nothing.
+    #[cfg(feature = "session-unicast-accept")]
+    #[test]
+    fn a_links_first_wait_is_for_its_sessions_first_deadline() {
+        let link = Rc::new(Recording::default());
+        let (_hold, mut pump, _now_ms) = acceptor_over(link.clone());
+        let window = wz_session_core::session_timeouts::handshake_deadline_for(
+            pump.session.engine.get_current_state(),
+            &SessionTimeouts::from_build(),
+        )
+        .expect("an activated acceptor waits on its handshake's bound")
+        .deadline_ms;
+        let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
+        let first = link.budgets.borrow().first().copied();
+        assert!(
+            first.is_some_and(|ms| ms > 0 && ms <= window + 1),
+            "the first wait is bounded by the handshake's {window} ms, and was {first:?}"
+        );
+    }
+
     /// A session stepped with a transport its owner keeps is due as that transport's timers last
     /// held its link's due: at once before a turn read it, then at the application layer's
     /// deadline its actions hold, the nearer. Turned red by a `LinkSession::due_ms` that leaves
