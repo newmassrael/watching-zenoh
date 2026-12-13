@@ -4704,45 +4704,38 @@ impl RoomTable {
     #[cfg(wz_behind_waiters)]
     fn stand(&mut self, line: &mut Line, set: &DroppedOn) -> (bool, bool) {
         let mark = *line.mark.get_or_insert(self.mark);
-        let was = *line;
-        line.joined = DroppedOn::none(mark);
-        line.second = DroppedOn::none(mark);
-        let mut behind = 0_usize;
-        let mut lined = false;
-        let mut full = false;
-        for (at, place) in self.held_rows() {
-            let asked = line.lined && set.contains(at);
-            if place.since <= mark {
-                let stood = was.joined.contains(at).then(|| was.second.contains(at));
-                let second = match stood {
-                    Some(second) if !asked => {
-                        place.line.leave(second);
-                        None
-                    }
-                    None if asked => {
-                        let joined = place.line.join();
-                        full |= joined.is_none();
-                        joined
-                    }
-                    stood => stood,
-                };
-                if let Some(second) = second {
-                    line.joined.insert(at);
-                    if second {
-                        line.second.insert(at);
+        loop {
+            let mut behind = 0_usize;
+            let mut lined = false;
+            let mut full = false;
+            for (at, place) in self.held_rows() {
+                let asked = line.lined && set.contains(at);
+                // The line's places are moved where they lie: a place is read and moved once, and
+                // one let go of since is read by no one (`Line::behind_at`).
+                if place.since <= mark && line.joined.contains(at) != asked {
+                    if asked {
+                        match place.line.join() {
+                            Some(second) => {
+                                line.joined.set(at, true);
+                                line.second.set(at, second);
+                            }
+                            None => full = true,
+                        }
+                    } else {
+                        place.line.leave(line.second.contains(at));
+                        line.joined.set(at, false);
                     }
                 }
+                if asked && line.behind_at(at, place) {
+                    behind = behind.saturating_add(1);
+                }
+                lined |= place.line.counts();
             }
-            if asked && line.behind_at(at, place) {
-                behind = behind.saturating_add(1);
+            if !full {
+                return (behind == set.len(), lined);
             }
-            lined |= place.line.counts();
-        }
-        if full {
             line.lined = false;
-            return self.stand(line, set);
         }
-        (behind == set.len(), lined)
     }
 
     /// Whether a send stands in the line of any face that holds its place: a send in a line

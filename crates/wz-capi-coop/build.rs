@@ -495,8 +495,8 @@ fn main() {
         println!("cargo:rustc-cfg=wz_row_reaches");
     }
     // The session's state taken for a send under its lock (`Session::live_to_send`): a put's where
-    // another send may hold the session, each send of a form that sends under that lock (`Session::live_on_link`), and the transport's
-    // counters, read under the same hold.
+    // another send may hold the session, each send of a form that sends under that lock
+    // (`Session::live_on_link`), and the transport's counters, read under the same hold.
     let one_send_place = takes_faces && !face_places;
     if (pushes && !one_link)
         || one_send_place
