@@ -4645,6 +4645,18 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         planes: &[],
         carries: TRANSFERS_R3_CARRIES,
     },
+    // Revision 4: `ended_as` says `not_received` of a receiver that said at the
+    // end that it does not have the message, which was `refused`, the word of
+    // one that refused the transfer, until now. No key moves; nothing retires.
+    DocumentShape {
+        document: TRANSFERS,
+        revision: 4,
+        keys: TRANSFERS_R3_KEYS,
+        retiring: &[],
+        families: TRANSFERS_R4_FAMILIES,
+        planes: &[],
+        carries: TRANSFERS_R3_CARRIES,
+    },
     // The selector's verdict over the field document's rows, with none
     // of what the field document renders beside it.
     //
@@ -48197,6 +48209,54 @@ pub const TRANSFERS_R3_FAMILIES: &[ValueFamily] = &[
     },
 ];
 
+/// What a receiver's part of a transfer came to at `transfers` revision 4.
+pub const TRANSFERS_ENDED_AS_R4: &[&str] = &[
+    "aborted",
+    "busy",
+    "not_received",
+    "open",
+    "refused",
+    "released",
+    "sent",
+];
+
+/// The value families the `transfers` document declares at revision 4: revision
+/// 3's, `ended_as` widened.
+pub const TRANSFERS_R4_FAMILIES: &[ValueFamily] = &[
+    ValueFamily {
+        key: "ended_as",
+        values: TRANSFERS_ENDED_AS_R4,
+    },
+    ValueFamily {
+        key: "family",
+        values: ADDR_FAMILY_R15,
+    },
+    ValueFamily {
+        key: "given_up_by",
+        values: TRANSFERS_SIDE_R1,
+    },
+    ValueFamily {
+        key: "link",
+        values: LINK_KIND_R7,
+    },
+    ValueFamily {
+        key: "role",
+        values: TRANSFER_ROLE_R101,
+    },
+    ValueFamily {
+        key: "sender_end",
+        values: TRANSFERS_SENDER_END_R1,
+    },
+    ValueFamily {
+        key: "state",
+        values: TRANSFERS_STATE_R1,
+    },
+    ValueFamily {
+        key: "target_cause",
+        values: TRANSFER_TARGET_CAUSE_R100,
+    },
+];
+
 /// Beside which keys each of them stands, at revision 1: always the same ones.
 pub const TRANSFERS_R1_CARRIES: &[KeyCarries] = &[
     KeyCarries {
@@ -72895,7 +72955,8 @@ mod tests {
             (SESSION_TABLE, 18),
             // To 2 with the field document's 101.
             // To 3 when a receiver gained `ended_as` and `reopened`.
-            (TRANSFERS, 3),
+            // To 4 when `ended_as` learned `not_received`.
+            (TRANSFERS, 4),
             // The selector's verdict over the field document's rows.
             // To 2 on the same move as fields 27: the word on a `Request`, a
             // `ResponseFinal` and a del row stopped being `unjudged`.

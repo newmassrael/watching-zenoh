@@ -653,6 +653,26 @@ impl TcpFacts {
         &self.attempts
     }
 
+    /// How long a message takes from the capture to each end and one back, `a`'s
+    /// then `b`'s, as the first connection's opening took it: the SYN to the
+    /// SYN/ACK for the end that accepted, the SYN/ACK to its acknowledgement for
+    /// the one that opened. `None` where the capture did not see that. The first
+    /// connection's and no later one's, so what is read by it does not move as
+    /// the capture grows.
+    pub fn round_trips_ns(&self) -> [Option<u64>; 2] {
+        match self.attempts.first() {
+            Some(first) if first.answer == SynAnswer::SynAck => {
+                let (opener, acceptor) = (first.answer_to_ack_ns, first.syn_to_answer_ns);
+                if first.opener_is_a {
+                    [opener, acceptor]
+                } else {
+                    [acceptor, opener]
+                }
+            }
+            _ => [None, None],
+        }
+    }
+
     /// Attempts past that bound.
     pub fn attempts_more(&self) -> u64 {
         self.attempts_more
@@ -1184,6 +1204,7 @@ pub(crate) mod tests {
         assert_eq!(a.syns, 1);
         assert_eq!(a.syn_to_answer_ns, Some(180_000));
         assert_eq!(a.answer_to_ack_ns, Some(40_000));
+        assert_eq!(f.round_trips_ns(), [Some(40_000), Some(180_000)]);
         assert!(!a.port_reuse);
         assert_eq!(f.window_scale(0), Some(7));
         assert_eq!(f.window_scale(1), Some(8));

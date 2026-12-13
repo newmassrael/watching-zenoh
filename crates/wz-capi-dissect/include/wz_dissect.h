@@ -4231,7 +4231,7 @@ int wz_dissect_pcap_session_table_keyed(const unsigned char *bytes, size_t len,
  * says of each message which transfer it is of; this says of each transfer
  * what became of it:
  *
- *     {"document":{"name":"transfers","revision":3},"ok":true,
+ *     {"document":{"name":"transfers","revision":4},"ok":true,
  *      "transfers":[{"flow":{...},"sender_end":"a","protocol":"handover-a",
  *         "id":N,"state":"released","begun":{"at":AT},"last":{"at":AT},
  *         "offer":SAID,"offer_seen":true,
@@ -4277,20 +4277,27 @@ int wz_dissect_pcap_session_table_keyed(const unsigned char *bytes, size_t len,
  *
  *     `open`        nothing yet
  *     `busy`        it was busy and has not been offered the transfer again
- *     `refused`     it refused the transfer, or at the end the message
+ *     `refused`     it refused the transfer
+ *     `not_received` it said at the end that it does not have the message
+ *                   (since revision 4; until then `refused`)
  *     `aborted`     the transfer was given up with it, by either side
  *     `released`    it said it has the message
  *     `sent`        the sender said it sent every piece, in a protocol whose
  *                   receivers do not answer that
  *
- * `busy` is the one a later message moves: a receiver that then takes the
- * transfer is `open` again and comes to another end. `reopened` counts how
- * often it was offered the transfer again after it was busy, 0 where never; an
- * answer that says another such offer was not seen counts it. Every other end
- * is the one end of that receiver in that row: an offer, under the same id, of
- * a transfer every receiver refused, to one of them, is another row. A time
- * that ran out and a link that went are the sender's own to know, so a receiver
- * lost that way stays `open`.
+ * It is the first word that ended the part, and `answer` and `end_answer` each
+ * hold the last one said, so neither of them tells which end this is. `busy` is
+ * the one a later message moves: a receiver that then takes the transfer is
+ * `open` again and comes to another end. `reopened` counts how often it was
+ * offered the transfer again after it was busy, 0 where never; an answer that
+ * says another such offer was not seen counts it. Every other end is the one
+ * end of that receiver in that row: an offer, under the same id, of a transfer
+ * every receiver refused, to one of them, is another row, unless the sender
+ * repeated it before it can have heard the refusal. That is told by the round
+ * trip the flow's TCP opening took; on a flow whose opening this capture
+ * did not see, over UDP and without packet times the two are not told apart, and
+ * the offer begins another row. A time that ran out and a link that went are the
+ * sender's own to know, so a receiver lost that way stays `open`.
  *
  * `offer_seen` is whether this capture saw an offer, of the transfer on the row
  * and to that receiver (by its number, or naming none) on each receiver:
@@ -9237,7 +9244,7 @@ int wz_dissect_live_session_table_since(wz_dissect_live *h, uint64_t after_seq,
  * `window.through_seq` the last document gave you; where `window.whole` is
  * true, replace what you hold.
  *
- *     {"document":{"name":"transfers","revision":3},"ok":true,
+ *     {"document":{"name":"transfers","revision":4},"ok":true,
  *      "window":{"after_seq":C,"through_seq":T,"whole":false},
  *      "transfers":[{"row_id":R,"change_seq":S,"flow":{...},"list_id":L,
  *                    ...},...],

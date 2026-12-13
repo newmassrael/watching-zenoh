@@ -27,6 +27,13 @@
 //! piece of a transfer nothing announced is joined all the same: what is not
 //! known of it is the key.
 //!
+//! An offer the sender repeated before it heard the refusal is of the transfer
+//! refused. It is told from a new one where it follows the refusal sooner than
+//! that could reach the sender and an offer come back, by the round trip the
+//! flow's opening took ([`Sighting::round_trip_ns`]). With no clock or no
+//! opening seen, and on a link that has none, the two are not told apart and
+//! the offer begins a transfer.
+//!
 //! # Nothing is guessed
 //!
 //! A message completed with no announcement seen, or whose number the table of
@@ -255,6 +262,9 @@ pub struct Sighting<'s> {
     pub keyexpr: &'s str,
     /// Its payload.
     pub payload: &'s [u8],
+    /// How long a message takes from the capture to the end this one travelled
+    /// from and one back, in nanoseconds, where that is known.
+    pub round_trip_ns: Option<u64>,
     /// Where it stands.
     pub at: At,
 }
@@ -403,6 +413,8 @@ pub struct Receiver {
     offered: bool,
     /// What its last word on the offer comes to.
     answered: Option<Answered>,
+    /// Where it first refused, which ends its part whatever it says after.
+    refused: Option<At>,
     /// Its part of the transfer.
     #[cfg(feature = "dissect")]
     part: transfer_part::Part,
@@ -625,12 +637,22 @@ impl Transfer {
 
     /// Whether every receiver of it refused it, the one an offer names by
     /// `number` among them: that offer is of another transfer under its id. One
-    /// to a receiver not asked before is the next offer of this one.
-    fn is_refused(&self, number: Option<u64>) -> bool {
-        let refused = |receiver: &Receiver| receiver.answered == Some(Answered::Refused);
-        !self.receivers.is_empty()
-            && self.receivers.iter().all(refused)
-            && (number.is_none() || self.receivers.iter().any(|r| r.number == number))
+    /// to a receiver not asked before is the next offer of this one, and one
+    /// `seen` before its sender can have heard the refusal is this one's again.
+    fn is_refused(&self, number: Option<u64>, seen: &Sighting<'_>) -> bool {
+        let unheard = |refused: &At| {
+            let (then, now) = (refused.observed_at_ns?, seen.at.observed_at_ns?);
+            Some(now.checked_sub(then)? < seen.round_trip_ns?)
+        };
+        let mut asked = self
+            .receivers
+            .iter()
+            .filter(|r| number.is_none() || r.number == number)
+            .filter_map(|r| r.refused.as_ref())
+            .peekable();
+        asked.peek().is_some()
+            && asked.all(|refused| unheard(refused) != Some(true))
+            && self.receivers.iter().all(|r| r.refused.is_some())
     }
 
     /// Whether an offer of it was seen; `None` where its protocol has none.
@@ -723,6 +745,9 @@ impl Transfer {
                 };
                 if class == Class::Answer {
                     receiver.answered = word;
+                    if word == Some(Answered::Refused) {
+                        receiver.refused.get_or_insert(seen.at);
+                    }
                 }
                 #[cfg(feature = "dissect")]
                 match (class, word) {
@@ -997,7 +1022,7 @@ impl TransferLedger {
         let number = role_of(&told.roles, Role::Receiver);
         let before = self.current.get(&key).and_then(|n| self.kept.get_mut(n));
         if before.is_some_and(|transfer| {
-            transfer.over |= transfer.is_refused(number);
+            transfer.over |= transfer.is_refused(number, seen);
             transfer.over
                 || transfer
                     .opened
