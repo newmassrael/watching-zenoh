@@ -1609,6 +1609,8 @@ mod tests {
     mod multilink;
     #[cfg(feature = "unstable")]
     mod node_admin;
+    #[cfg(feature = "unstable")]
+    mod regions;
     mod router_rules;
 
     /// The NICs the host names for its loopback address, as its stack answers a socket bound

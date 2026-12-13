@@ -1138,7 +1138,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             else {
                 return;
             };
-            let key = row.key().as_str();
+            let key = row.key();
             let queryables = row.plane().interest_kind()
                 == wz_session_core::session_tables::InterestKind::Queryables;
             #[cfg(feature = "open-plan")]
