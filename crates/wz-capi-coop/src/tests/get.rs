@@ -1601,17 +1601,20 @@ pub(super) unsafe fn count_end(context: *mut core::ffi::c_void) {
     unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
 }
 
-/// Where the tables take their memory on use, each table of the gets takes all its rows at its
-/// first value and keeps them (`wz_session_core::on_use::FirstUse`): a get asked here, left open,
-/// takes them, so the count of a get after it reads what every get takes, as a count elsewhere
-/// reads it of the first. Its query has reached the router when this returns.
+/// Where the tables take their memory on use, each table of the gets takes a page of its rows as a
+/// row first reaches it and keeps it (`wz_session_core::on_use::PagedRows`): the first page holds
+/// one row and the second two, so two gets asked here, left open, take both, and the get after them
+/// lies in a row the second page already holds. Its count reads what a get takes of its own, as a
+/// count elsewhere reads it of the first. Both queries have reached the router when this returns.
 #[cfg(wz_on_use)]
 fn take_the_gets_rows(sim: &Sim, router: &StandIn, engine: &EngineHold<SimEngine>) {
     let before = router.seen(|s| s.queries);
-    let (issued, _first) = ask(engine, "demo/g/first", &remote_get(), None);
-    assert_eq!(issued, Ok(1), "CONTROL: the first get is asked");
-    sim.reads_until(engine, "the first get's query to reach the router", || {
-        router.seen(|s| s.queries) == before + 1
+    for key in ["demo/g/first", "demo/g/second"] {
+        let (issued, _open) = ask(engine, key, &remote_get(), None);
+        assert_eq!(issued, Ok(1), "CONTROL: the get is asked");
+    }
+    sim.reads_until(engine, "both gets' queries to reach the router", || {
+        router.seen(|s| s.queries) == before + 2
     });
 }
 

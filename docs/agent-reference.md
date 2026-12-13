@@ -334,15 +334,16 @@ is the one place anything leaves it.
   profile's run lock `.wz-test-run-lock`, held shared.
 - `artifact_reap.py evict` takes only test units that build compiled (`fresh`
   false and `profile.test` true, `artifact_filenames.built_executables`), and
-  a unit whole:
-  `deps/<name>-<h>`, `deps/<name>-<h>.<ext>` and `.fingerprint/<pkg>-<h>/`,
-  the fingerprint first. It plans and removes under `remove_units`: the run
-  lock and cargo's three locks of the directory, exclusive, in cargo's order.
+  a unit whole: every entry of the profile that carries the hash the
+  executable's path does, at whatever place cargo's layout puts it
+  (`unit_entries`), each moved out of cargo's sight before it is deleted. It
+  plans and removes under `remove_units`: the run lock and cargo's three locks
+  of the directory, exclusive, in cargo's order. A name that is no unit's of
+  that profile, and a directory cargo holds no lock in, are refused.
   `sweep-target.sh`'s exact reap removes through the same function. A bin
   unit a `cargo test` builds for its integration tests is not a test unit:
   cargo names its executable by the uplifted link `<profile>/<name>`, and it is
-  the package's program, left to every command that runs it (`wz-ap-demo`
-  was refused as no `deps/` executable before the test filter was read).
+  the package's program, left to every command that runs it.
 - The units of one build (package, feature arguments, environment) go after
   the last leg of that build in the invocation; an eviction that finds a lock
   held is retried after the next leg, and the run's end waits for the locks.
@@ -359,9 +360,15 @@ What was read in cargo 1.97.0 (`src/tools/cargo` at rust tag 1.97.0):
   linked again, not judged fresh. The `could not execute process ... (never
   executed)` failure is the other shape: an executable removed between another
   cargo's build and its run, which the old `find ... -delete` over every
-  executable of `deps/` did to any command sharing the target.
+  executable of the target did to any command sharing it.
 - `pkg_dir` and `c_extra_filename` both return `Metadata::unit_id`, so the
   executable and the fingerprint directory of a unit carry one hash.
+
+Where a unit's files lie is not in that list: cargo 1.97 spread them over
+`deps/`, `build/` and `.fingerprint/`, and 1.100 keeps them in
+`build/<pkg>/<h>/`. `artifact_reap.py --check` (layer C0) builds a package with
+the cargo of this tree and holds the reap and the eviction to what that cargo
+then finds current, so a toolchain that moves them again turns it red.
 
 Why not one eviction at the end of the run: the run lock already keeps an
 eviction off a runner's binaries at any moment, and holding every leg's units
@@ -373,7 +380,8 @@ another directory, and removes nothing in those three cases; after it, no unit
 has an executable without its fingerprint or the reverse, the compiled unit
 and the one whose executable was already gone are gone, and the unit found
 current, the unit no message names, a library unit and a bin unit named by its
-uplifted link are whole. `artifact_filenames.py --selftest` holds that a unit
+uplifted link are whole; the same over units that are one directory each.
+`artifact_filenames.py --selftest` holds that a unit
 found current, and a bin unit's program, are not taken as built tests.
 
 Residue: a cargo outside `run-tests` that runs a test of the very unit a leg
