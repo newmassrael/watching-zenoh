@@ -866,6 +866,18 @@ impl<P: Storage> RemoteDeclPeer<P> {
         unsafe { PeerIds::lend(declared.of_mut(kind), keys, kind.rows()) }
     }
 
+    /// The declaration of `kind` bound to `id`, the table lent its space for this read alone.
+    #[cfg(feature = "codec-declare")]
+    fn declared_find<'a>(
+        declared: &'a ByKind<PeerDeclarations<P>>,
+        keys: &'a P::Keys,
+        kind: DeclKind,
+        id: u64,
+    ) -> Option<&'a PeerDeclaration<P>> {
+        // SAFETY: as `declared_mut`'s.
+        unsafe { PeerIds::find_lent(declared.of(kind), keys, kind.rows(), id) }
+    }
+
     /// The declarations of `kind` lent their space, to read.
     fn declared_ref<'a>(
         declared: &'a ByKind<PeerDeclarations<P>>,
@@ -1548,8 +1560,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let view = BorrowedDecl {
             id,
             keyexpr: resolved,
-            held: RemoteDeclPeer::<Q>::declared_ref(&peer.declared, keys, kind)
-                .find(id)
+            held: RemoteDeclPeer::<Q>::declared_find(&peer.declared, keys, kind, id)
                 .and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr)),
         };
         self.dispatch_declared_borrowed(&view);
