@@ -6449,6 +6449,69 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5603": {
+      "decision_summary": "Derive the DLL lanes of a commit older than a file their readers name: each file is read when it is used, and one that vanished while its crate names it is refused.",
+      "changes_bullets": [
+        "fix(dll-lanes): Derive a commit older than a file its reader names."
+      ],
+      "verification_bullets": [
+        "dll_lanes --lanes --at e708617dab pass (exit 2 before); --at HEAD pass; selftests dll_lanes 96, capi_library_build 58, capability_cost_gate 247, engine_swap_perf_gate 95; four reversions observed red"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5604": {
+      "decision_summary": "Hold by a test that a frame a stream took in part is finished before the next, and record zenoh-pico's torn batch as a defect not followed.",
+      "changes_bullets": [
+        "docs(census): Exclude the short-write tests from the logic census.",
+        "docs(parity): Record pico's peer send that tears a short-written batch.",
+        "test(coop): Finish a frame the stream took in part before the next."
+      ],
+      "verification_bullets": [
+        "coop short_writes named tests; citation gate --check pass; tests and docs only"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5605": {
+      "decision_summary": "Print the units of a commit by units-at --at, one wz-formal-units/1 document, with exits 0 answered, 2 refused and 3 not available here.",
+      "changes_bullets": [
+        "feat(formal-units): Print the units of a commit by units-at --at.",
+        "fix(dll-lanes): Derive a commit older than a file its reader names."
+      ],
+      "verification_bullets": [
+        "units-at --at origin/main answers from the real product (exit 0), an unknown commit is refused (exit 2); formal_units selftest 88, lane_digest 495; five reversions observed red"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5606": {
+      "decision_summary": "Keep a kept get answer in a cell at its row's own place.",
+      "changes_bullets": [
+        "refactor(session-core): Keep a kept answer in a cell at its row's place."
+      ],
+      "verification_bullets": [
+        "session-core and coop named tests; clippy four forms; flash 0/-448/-224 by symbols; size-verdict at 4f627ad606: pdef and api below 0, nostd +8 of rodata padding with no symbol moved, the same +8 a script-only control read there, and +0 on a147508152"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

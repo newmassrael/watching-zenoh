@@ -5041,7 +5041,7 @@ def cmd_selftest() -> int:
            and built_as(bare) == "-p wz-capi-pico-lib --features abi/os-host,abi/link-udp")
     nostd_reference = cost.reference_build(bare_plan.link_args)
     expect("the reference of arm W without std is compiled without unwind tables and linked as arm W is",
-           set(cost.NO_UNWIND_CFLAGS) <= set(nostd_reference[1])
+           set(cost.capi_library_build.no_unwind_cflags()) <= set(nostd_reference[1])
            and cost.PACKED_RELOCS_LINK in nostd_reference[0] and cost.GNU_LD in nostd_reference[0])
     # -- the standard library ---------------------------------------------------------------------------
     expect("a run builds the standard library it is told, else the one form the release ships",
