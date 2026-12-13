@@ -861,17 +861,18 @@ impl<T: TransportFaces> TransportState<T> {
         }
     }
 
-    /// The bound, in milliseconds, the dial of a link to `endpoint`, as the config writes it, and
-    /// its handshake, or the handshake of a link taken on it, are given where its statement states
-    /// one apart from the session's (`link-settings`), the statement of `node`, the node it is
-    /// dialled for, read inside it; `None` for the session's.
+    /// What the life of a link dialled to `endpoint` or taken on it, as the config writes it, reads
+    /// of its statement (`link-settings`), the statement of `node`, the node it is dialled for,
+    /// read inside it.
     #[cfg(feature = "link-settings")]
-    pub fn handshake_bound_ms(
+    pub fn life_times(
         &self,
         endpoint: &str,
         node: Option<&crate::faces::NodeZid>,
-    ) -> Option<u64> {
-        self.link_settings_for(endpoint, node)?.handshake_ms
+    ) -> wz_session_core::link_settings::LifeTimes {
+        self.link_settings_for(endpoint, node)
+            .unwrap_or_default()
+            .life_times()
     }
 
     /// The stack the link to `endpoint`, as the config writes it, rides: its statement's, or the

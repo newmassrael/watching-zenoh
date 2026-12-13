@@ -305,19 +305,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         self.engine.transport.links.advance_face_id();
         let at = held.at();
-        // The bound its first dial is given where that endpoint states one; the walk's later dials
-        // are given theirs by the look (`FaceIo::dial_bound_ms`).
+        // What its first dial's endpoint states of the link's life; the walk's later dials are given
+        // theirs by the look (`FaceIo::life_times`).
         #[cfg(feature = "link-settings")]
-        let bound = {
+        let times = {
             let transport = &self.engine.transport;
             match &dial {
-                Beside::Row { row, .. } => transport.handshake_bound_ms(
+                Beside::Row { row, .. } => transport.life_times(
                     transport.endpoints.dial_text(*row),
                     dialled_for(Some(&DialEndpoint::Listed(*row)), self.engine.found_node())
                         .as_ref(),
                 ),
                 Beside::Named { named, node } => {
-                    transport.handshake_bound_ms(named.as_str(), node.as_ref())
+                    transport.life_times(named.as_str(), node.as_ref())
                 }
             }
         };
@@ -367,7 +367,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let lives = &mut self.engine.lives;
             let _ = place.row.life.input(LinkInput::Open, now_us, lives);
             #[cfg(feature = "link-settings")]
-            place.row.life.bound_dial(bound);
+            place.row.life.bound_dial(times);
             let _ = place.row.life.input(answer, now_us, lives);
         }
         Ok(id)
@@ -400,7 +400,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let transport = &self.engine.transport;
             LinkTimes {
                 accept_timeout_ms: transport
-                    .handshake_bound_ms(transport.endpoints.listen_text(port), None)
+                    .life_times(transport.endpoints.listen_text(port), None)
+                    .open_ms
                     .unwrap_or(times.accept_timeout_ms),
                 ..times
             }

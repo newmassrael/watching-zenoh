@@ -2597,19 +2597,13 @@ fn world_rests() -> bool {
 
 /// An open's input of `config` whose links read the statements `statements`: the source a
 /// session of a path's tasks opens from, in this world or on the host's links.
-#[cfg(any(
-    feature = "link-tasks",
-    all(feature = "link-settings", feature = "push")
-))]
+#[cfg(any(feature = "link-tasks", feature = "link-settings"))]
 pub(super) struct Stated {
     pub(super) config: CoopConfig,
     pub(super) statements: wz_session_core::link_settings::LinkStatements,
 }
 
-#[cfg(any(
-    feature = "link-tasks",
-    all(feature = "link-settings", feature = "push")
-))]
+#[cfg(any(feature = "link-tasks", feature = "link-settings"))]
 impl crate::open_source::OpenSource for Stated {
     fn open_with<R>(self, open: impl FnOnce(crate::open_source::OpenInput<'_>) -> R) -> R {
         let Self { config, statements } = self;
@@ -2778,6 +2772,32 @@ impl Sim {
     ) -> EngineHold<DialEngine> {
         let engine = Session::open(self.dial_links(dials), self.clock(), self.entropy(), config)
             .expect("the session opens");
+        opened_on(&engine, SESSION_HOST);
+        engine
+    }
+
+    /// [`Self::open_dialling`] of `config` whose links read the statements `statements`.
+    #[cfg(feature = "link-settings")]
+    pub(super) fn open_dialling_stating(
+        &self,
+        config: CoopConfig,
+        statements: wz_session_core::link_settings::LinkStatements,
+        dials: &Dials,
+    ) -> EngineHold<DialEngine> {
+        let policy = crate::engine::resolve_policy(&config);
+        let engine = Session::open_made_in(
+            self.dial_links(dials),
+            self.clock(),
+            self.entropy(),
+            Stated { config, statements },
+            policy,
+            crate::OpenKeyIds::none(),
+            crate::arena::OpenStorage {
+                memory: &crate::arena::AllocatorMemory,
+                plan: crate::arena::PlanFrom::config(),
+            },
+        )
+        .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
         engine
     }
@@ -4843,6 +4863,71 @@ fn a_session_dials_again_over_a_dial_answered_later() {
         router.seen(|s| s.declares >= 1)
     });
     assert_eq!(dials.count(), 1, "the dial under way was not begun again");
+}
+
+/// A session whose link was lost and whose dials are refused tries its endpoint again at the waits
+/// the endpoint states, growing to the longest of them and holding there. The CONTROL is the same
+/// endpoint with no statement, dialled once in the same time, the session's own wait being far
+/// off. Turned red by a wait read off the session's alone (`FaceIo::life_times` not read for the
+/// dial), or by one that does not grow.
+#[cfg(feature = "link-settings")]
+#[test]
+fn a_lost_link_is_dialled_again_at_its_endpoints_own_waits() {
+    use wz_capi_port::PeerLists;
+    use wz_session_core::link_settings::{LinkRetry, LinkSettings, LinkStatements};
+
+    for stated in [true, false] {
+        let sim = Sim::new(0x5eed_d1a4);
+        let dials = Dials::new();
+        let router = sim.stand_in(CatchAll::None);
+        let config = CoopConfig {
+            lease_ms: 600,
+            redial_ms: core::num::NonZeroU64::new(5_000),
+            open_timeout_ms: 300,
+            ..sim.config()
+        };
+        let mut statements = LinkStatements::new();
+        if stated {
+            let retry = LinkSettings {
+                retry: Some(LinkRetry {
+                    first_ms: 40,
+                    most_ms: 80,
+                }),
+                ..LinkSettings::default()
+            };
+            statements
+                .state(&config.endpoints[0], retry)
+                .expect("waits of at least a millisecond");
+        }
+        let engine = sim.open_dialling_stating(config, statements, &dials);
+        dials.plan(DialPlan::HeldThenRefused(0));
+        router.freeze();
+        sim.steps_with_time(&engine, 10, "the lease to run out", || {
+            engine.peer_identities().is_empty()
+        });
+        sim.steps_with_time(&engine, 10, "the first dial again", || dials.count() >= 1);
+        let first = sim.clock.now_us();
+        let mut at = vec![first];
+        for _ in 0..24 {
+            SessionDrive::step_once(&*engine, 0).expect("a session without its read task steps");
+            sim.advance_ms(10);
+            SessionDrive::step_once(&*engine, 0).expect("a session without its read task steps");
+            while at.len() < dials.count() {
+                at.push(sim.clock.now_us());
+            }
+        }
+        let waits: Vec<u64> = at
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]) / 1_000)
+            .collect();
+        if stated {
+            assert_eq!(waits.len(), 3, "{waits:?}");
+            assert!((30..=40).contains(&waits[0]), "{waits:?}");
+            assert_eq!(waits[1..], [80, 80]);
+        } else {
+            assert!(waits.is_empty(), "CONTROL: {waits:?}");
+        }
+    }
 }
 
 /// A session whose link was lost dials again over a dial the network answers while a read of the

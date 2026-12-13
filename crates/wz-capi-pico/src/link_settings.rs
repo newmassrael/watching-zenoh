@@ -20,7 +20,8 @@ use core::ffi::{c_char, CStr};
 use core::mem::size_of;
 
 use wz_session_core::link_settings::{
-    LinkCarrier, LinkSettings, LinkSettingsRefused, LinkStatements, PathRefused, PathTasks,
+    LinkCarrier, LinkRetry, LinkSettings, LinkSettingsRefused, LinkStatements, PathRefused,
+    PathTasks,
 };
 use wz_session_core::policy::{CrossingLinks, SnResolution};
 
@@ -116,6 +117,12 @@ pub struct zext_link_settings_t {
     /// How long a message that may not be dropped waits for room on the link or the group, in
     /// milliseconds; 0 for the session's.
     pub send_ms: u64,
+    /// How long the session waits after the first try of the endpoint that failed, in
+    /// milliseconds; 0 for the session's own pace.
+    pub retry_ms: u64,
+    /// The longest of those waits, each next twice the last, in milliseconds; 0 waits `retry_ms`
+    /// after every try. Read with `retry_ms` alone.
+    pub retry_most_ms: u64,
 }
 
 // The tests' statements start from it; the door writes its defaults row by row.
@@ -141,6 +148,8 @@ impl zext_link_settings_t {
         crossing: ZEXT_LINK_CROSSING_SESSION,
         reserved_link: [0; 7],
         send_ms: 0,
+        retry_ms: 0,
+        retry_most_ms: 0,
     };
 }
 
@@ -162,7 +171,9 @@ const _: () = {
     assert!(core::mem::offset_of!(zext_link_settings_t, crossing) == 64);
     assert!(core::mem::offset_of!(zext_link_settings_t, reserved_link) == 65);
     assert!(core::mem::offset_of!(zext_link_settings_t, send_ms) == 72);
-    assert!(size_of::<zext_link_settings_t>() == 80);
+    assert!(core::mem::offset_of!(zext_link_settings_t, retry_ms) == 80);
+    assert!(core::mem::offset_of!(zext_link_settings_t, retry_most_ms) == 88);
+    assert!(size_of::<zext_link_settings_t>() == 96);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
@@ -231,6 +242,16 @@ fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
         0 => None,
         members => Some(usize::try_from(members).map_err(|_| Z_EINVAL)?),
     };
+    let retry = match (raw.retry_ms, raw.retry_most_ms) {
+        (0, 0) => None,
+        // A longest wait with no first one to grow from states no waits.
+        (0, _) => return Err(Z_EINVAL),
+        (first_ms, 0) => Some(LinkRetry {
+            first_ms,
+            most_ms: first_ms,
+        }),
+        (first_ms, most_ms) => Some(LinkRetry { first_ms, most_ms }),
+    };
     Ok(LinkSettings {
         sn_resolution,
         initial_sn,
@@ -243,6 +264,7 @@ fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
         handshake_ms: (raw.handshake_ms != 0).then_some(raw.handshake_ms),
         crossing: crossing_of(raw.crossing)?,
         send_ms: (raw.send_ms != 0).then_some(raw.send_ms),
+        retry,
     })
 }
 
@@ -291,7 +313,8 @@ pub unsafe extern "C" fn zext_link_settings_default(settings: *mut zext_link_set
 /// `Z_EINVAL` for a locator that is empty or not UTF-8, a width, carrier or crossing code no
 /// constant names, an `initial_sn_stated` other than 0 or 1, a reserved byte set, and an origin
 /// past the ring of the width the same statement states; a batch, lease, keep-alive, beacon
-/// interval, member cap, handshake bound or wait for room of 0 is the session's; `ZEXT_ERR_POLICY_OFF` for a
+/// interval, member cap, handshake bound, wait for room or wait between tries of 0 is the
+/// session's, and a `retry_most_ms` with no `retry_ms` is `Z_EINVAL`; `ZEXT_ERR_POLICY_OFF` for a
 /// width the build's `sn-resolution` domain leaves out, and a crossing its `crossing-links`
 /// domain leaves out; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room
 /// for a new endpoint. A refused call leaves the config as it was, the earlier statement included.
@@ -1536,6 +1559,48 @@ mod tests {
                 })
             );
         }
+    }
+
+    /// The waits between the tries of an endpoint are read as stated: a longest of 0 holds every
+    /// wait at the first, none is the session's pace, a longest with no first is refused, and a
+    /// program built before them hands a struct that ends at the wait for room, which states none.
+    /// Turned red by a longest of 0 read as no bound, by one with no first taken, or by a byte read
+    /// past the program's size.
+    #[test]
+    fn the_waits_between_tries_are_read_and_none_is_the_sessions() {
+        let waits = |first_ms, most_ms| Some(LinkRetry { first_ms, most_ms });
+        let mut cfg = config(false);
+        for (retry_ms, retry_most_ms, read) in [
+            (40, 0, waits(40, 40)),
+            (40, 320, waits(40, 320)),
+            (0, 0, None),
+        ] {
+            let raw = zext_link_settings_t {
+                retry_ms,
+                retry_most_ms,
+                ..zext_link_settings_t::DEFAULT
+            };
+            assert_eq!(state(&mut cfg, DIAL, &raw), Z_OK);
+            assert_eq!(
+                held(&cfg, DIAL),
+                Some(LinkSettings {
+                    retry: read,
+                    ..LinkSettings::default()
+                })
+            );
+        }
+        let no_first = zext_link_settings_t {
+            retry_most_ms: 320,
+            ..zext_link_settings_t::DEFAULT
+        };
+        assert_eq!(state(&mut cfg, DIAL, &no_first), Z_EINVAL);
+        let earlier = zext_link_settings_t {
+            struct_size: core::mem::offset_of!(zext_link_settings_t, retry_ms),
+            retry_ms: 9,
+            ..zext_link_settings_t::DEFAULT
+        };
+        assert_eq!(state(&mut cfg, DIAL, &earlier), Z_OK);
+        assert_eq!(held(&cfg, DIAL), Some(LinkSettings::default()));
     }
 
     /// The cooperative engine opens what a statement states, so the open hands it the statements

@@ -388,8 +388,16 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * message sent on several links waits on each for that link's: one whose wait
  * is spent is settled as the session settles an expired wait, and the message
  * goes on waiting on the rest. A put to a set of nodes, all of them or none,
- * ends at the first. A program built before it hands a struct that ends at
- * reserved_link. */
+ * ends at the first. retry_ms is how long the session waits after a first try
+ * of the endpoint that failed, a dial, a listen or a join, in place of its own
+ * pace; each next wait is twice the last up to retry_most_ms, and every wait is
+ * retry_ms where retry_most_ms is 0 or no longer than it. Both 0 for the
+ * session's pace; a retry_most_ms with no retry_ms is refused. They are counted
+ * from the first again once the link was up. Whether the session tries again,
+ * and until when, stays the session's; where it dials several endpoints in
+ * turn, the turn comes again at the shortest wait one of them states, an
+ * endpoint that states none waiting the session's. A program built before them
+ * hands a struct that ends at reserved_link. */
 typedef struct zext_link_settings_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -412,6 +420,8 @@ typedef struct zext_link_settings_t {
                                     a link's alone */
   uint8_t reserved_link[7]; /* zero */
   uint64_t send_ms;         /* 0: the session's */
+  uint64_t retry_ms;        /* 0: the session's pace */
+  uint64_t retry_most_ms;   /* 0: every wait is retry_ms */
 } zext_link_settings_t;
 
 /* Fill in the default statement, no further than its struct_size: the
@@ -430,10 +440,11 @@ zext_link_settings_default(zext_link_settings_t *settings);
  * byte set past this library's, and for ZEXT_LINK_CARRIER_PROGRAM in a build
  * without the app-transport capability; Z_EINVAL for a locator that is
  * empty or not UTF-8, a width, carrier or crossing code no constant names, an
- * initial_sn_stated byte other than false or true, a reserved byte set, and
- * an origin past the ring of the width the same statement states;
- * ZEXT_ERR_POLICY_OFF for a width the build's sn-resolution domain leaves out,
- * and a crossing its crossing-links domain leaves out;
+ * initial_sn_stated byte other than false or true, a reserved byte set, a
+ * retry_most_ms with no retry_ms, and an origin past the ring of the width the
+ * same statement states; ZEXT_ERR_POLICY_OFF for a width the build's
+ * sn-resolution domain leaves out, and a crossing its crossing-links domain
+ * leaves out;
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room for a new endpoint.
  * A refused call leaves the config as it was, the earlier statement included.
  *

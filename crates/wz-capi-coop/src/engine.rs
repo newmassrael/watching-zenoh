@@ -742,7 +742,8 @@ impl OpenPersistence {
     /// open returned, at the pace of [`Self::listen`]: the pace as the port's last refusal left it
     /// (`kept`), or counted from now for its first, moved on, and when the try is made; `None`
     /// once the retry is over, at once where the open tries nothing again. A group's joins are
-    /// paced by its row's life, given the same pace (`group_link_times`).
+    /// paced by its row's life, given the same pace (`group_link_times`). `retry`, the waits the
+    /// port's endpoint states, stand in for the pace's.
     // Out of line: a port refused as it is listened on again and one refused while it listens
     // read the one pace.
     #[cfg(feature = "listen")]
@@ -751,9 +752,13 @@ impl OpenPersistence {
         &self,
         kept: Option<RetryPace>,
         now_us: u64,
+        #[cfg(feature = "link-settings")] retry: Option<wz_session_core::link_settings::LinkRetry>,
     ) -> Option<(RetryPace, u64)> {
         let mut pace =
             kept.unwrap_or_else(|| RetryPace::from(self.listen, self.listen_pace, now_us));
+        #[cfg(feature = "link-settings")]
+        let wait_us = pace.next_wait_us_by(now_us, retry)?;
+        #[cfg(not(feature = "link-settings"))]
         let wait_us = pace.next_wait_us(now_us)?;
         Some((pace, now_us.saturating_add(wait_us)))
     }
@@ -10599,9 +10604,13 @@ impl<
     }
 
     #[cfg(feature = "link-settings")]
-    fn bound_dial(faces: &mut FaceTable<Rec>, at: usize, open_ms: Option<u64>) {
+    fn bound_dial(
+        faces: &mut FaceTable<Rec>,
+        at: usize,
+        times: wz_session_core::link_settings::LifeTimes,
+    ) {
         if let Some(place) = faces.get_mut(at) {
-            place.row.life.bound_dial(open_ms);
+            place.row.life.bound_dial(times);
         }
     }
 
@@ -10699,6 +10708,7 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     #[cfg(any(feature = "listen", feature = "group"))]
     fn listen_retrying<T, E>(
         &mut self,
+        #[cfg(feature = "link-settings")] retry: Option<wz_session_core::link_settings::LinkRetry>,
         by_network: impl Fn(&E) -> bool,
         open: impl FnMut(&mut Self) -> Result<T, E>,
     ) -> Result<T, E>;
@@ -10833,7 +10843,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let listened = if behind {
                     self.engine.transport.listen_row(row)
                 } else {
+                    #[cfg(feature = "link-settings")]
+                    let retry = {
+                        let transport = &self.engine.transport;
+                        transport
+                            .life_times(transport.endpoints.listen_text(row), None)
+                            .retry
+                    };
                     self.listen_retrying(
+                        #[cfg(feature = "link-settings")]
+                        retry,
                         |refused| {
                             matches!(refused, TransportRefusal::Listen(why) if matches!(why.why, Refusal::Link(_)))
                         },
@@ -10866,6 +10885,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(feature = "listen", feature = "group"))]
     fn listen_retrying<T, E>(
         &mut self,
+        #[cfg(feature = "link-settings")] retry: Option<wz_session_core::link_settings::LinkRetry>,
         by_network: impl Fn(&E) -> bool,
         mut open: impl FnMut(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {
@@ -10877,7 +10897,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Err(refused) if by_network(&refused) => refused,
                 other => return other,
             };
-            let Some(wait_us) = pace.next_wait_us(waited_us) else {
+            #[cfg(feature = "link-settings")]
+            let wait_us = pace.next_wait_us_by(waited_us, retry);
+            #[cfg(not(feature = "link-settings"))]
+            let wait_us = pace.next_wait_us(waited_us);
+            let Some(wait_us) = wait_us else {
                 return Err(refused);
             };
             sleep_us(wait_us);
@@ -10974,11 +10998,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return self.judge_ports(refused, false);
         };
         let row = *row;
+        #[cfg(feature = "link-settings")]
+        let port_retry = {
+            let transport = &self.engine.transport;
+            transport
+                .life_times(transport.endpoints.listen_text(row), None)
+                .retry
+        };
         let links = &mut self.engine.transport.links;
         let ahead = match retry {
             PortRetry::Behind { now_us } if matches!(why, Refusal::Link(_)) => {
                 let persistence = self.engine.config.persistence;
-                if links.port_refused(row, |kept| persistence.listen_next(kept, now_us)) {
+                if links.port_refused(row, |kept| {
+                    persistence.listen_next(
+                        kept,
+                        now_us,
+                        #[cfg(feature = "link-settings")]
+                        port_retry,
+                    )
+                }) {
                     return Ok(());
                 }
                 false
@@ -11411,7 +11449,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     {
         let id = self.engine.transport.links.next_face_id();
         let held = HeldFace::new(at_place, id);
+        #[cfg(feature = "link-settings")]
+        let retry = self
+            .engine
+            .groups
+            .plan(at)
+            .and_then(|plan| plan.stated()?.retry);
         self.listen_retrying(
+            #[cfg(feature = "link-settings")]
+            retry,
             // A group on another's port is refused for as long as the other is joined.
             |refused| {
                 matches!(refused, OpenError::Group(why)

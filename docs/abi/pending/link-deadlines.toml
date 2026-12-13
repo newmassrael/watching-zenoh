@@ -1,8 +1,10 @@
 summary = '''
-A wait for room of one link stated apart from the session's (zext_link_settings_t): send_ms is how
-long a message that may not be dropped waits for room on a link, at most the lease the link
-advertises, or on a group, appended to the sized struct, 0 for the session's. A message sent on
-several links waits on each for that link's own. A program sized before it states none.
+Times of one link stated apart from the session's (zext_link_settings_t), appended to the sized
+struct, 0 for the session's. send_ms is how long a message that may not be dropped waits for room on
+a link, at most the lease the link advertises, or on a group; a message sent on several links waits
+on each for that link's own. retry_ms and retry_most_ms are the first and the longest of the waits
+between the session's tries of the endpoint, each wait twice the last. A program sized before them
+states none.
 '''
 change = "addition"
 family = "capi-pico"

@@ -108,6 +108,50 @@ pub struct LinkSettings {
     /// milliseconds; `None` for the session's `wait_before_close`. On a link it ends no later
     /// than the lease the link advertises, as the session's does at the session's.
     pub send_ms: Option<u64>,
+    /// How long the session waits between its tries of the endpoint; `None` for the session's
+    /// own pace. Whether it tries again, and until when, stays the session's.
+    pub retry: Option<LinkRetry>,
+}
+
+/// The waits between the tries of one endpoint ([`LinkSettings::retry`]): the first, each next
+/// twice the last, as zenoh-pico's backoff grows them, up to the longest. One whose longest is its
+/// first waits the same before every try.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkRetry {
+    /// The first wait, in milliseconds.
+    pub first_ms: u64,
+    /// The longest wait, in milliseconds: one below the first holds every wait at the first.
+    pub most_ms: u64,
+}
+
+impl LinkRetry {
+    /// The wait after `round` waits, in milliseconds.
+    pub const fn wait_ms(self, round: u32) -> u64 {
+        let grown = match 1u64.checked_shl(round) {
+            Some(times) => self.first_ms.saturating_mul(times),
+            None => u64::MAX,
+        };
+        let most_ms = if self.most_ms > self.first_ms {
+            self.most_ms
+        } else {
+            self.first_ms
+        };
+        if grown < most_ms {
+            grown
+        } else {
+            most_ms
+        }
+    }
+}
+
+/// What the life of an endpoint's link reads of its statement: its times that differ from the
+/// session's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LifeTimes {
+    /// [`LinkSettings::handshake_ms`].
+    pub open_ms: Option<u64>,
+    /// [`LinkSettings::retry`].
+    pub retry: Option<LinkRetry>,
 }
 
 /// A member of a statement, as a refusal names it.
@@ -131,6 +175,8 @@ pub enum LinkMember {
     Carrier,
     /// [`LinkSettings::send_ms`].
     Send,
+    /// [`LinkSettings::retry`], its first wait.
+    Retry,
 }
 
 /// What an endpoint's statement is judged against at the open: the layer outside it, a session's
@@ -172,7 +218,8 @@ pub enum LinkSettingsRefused {
     /// A zid that names no node: no byte, more than 16, or every byte zero.
     NoNode,
     /// A member stated as zero, which names no value: a lease, a keep-alive count, a beacon
-    /// interval, a handshake, a send's wait, a batch and a member cap are each at least 1.
+    /// interval, a handshake, a send's wait, a first wait between tries, a batch and a member cap
+    /// are each at least 1.
     Zero(LinkMember),
     /// A member of a group's kind stated for a link, one of a link's kind for a group, or a
     /// carrier for a node.
@@ -217,6 +264,7 @@ impl LinkSettings {
             ),
             (LinkMember::Handshake, self.handshake_ms),
             (LinkMember::Send, self.send_ms),
+            (LinkMember::Retry, self.retry.map(|retry| retry.first_ms)),
         ]
         .into_iter()
         .find(|(_, value)| *value == Some(0));
@@ -303,6 +351,14 @@ impl LinkSettings {
         self.handshake_ms.unwrap_or(outer)
     }
 
+    /// What the life of the link reads of the statement.
+    pub fn life_times(&self) -> LifeTimes {
+        LifeTimes {
+            open_ms: self.handshake_ms,
+            retry: self.retry,
+        }
+    }
+
     /// How long, in microseconds, a message that may not be dropped waits for room on a link that
     /// advertises the lease `lease_ms`, where the statement states a wait of the link's own: never
     /// past that lease, by the end of which a link whose peer reads nothing is ended anyway.
@@ -330,6 +386,7 @@ impl LinkSettings {
             handshake_ms: self.handshake_ms.or(outer.handshake_ms),
             crossing: self.crossing.or(outer.crossing),
             send_ms: self.send_ms.or(outer.send_ms),
+            retry: self.retry.or(outer.retry),
         }
     }
 
@@ -1012,7 +1069,7 @@ mod tests {
     /// from the zero check, or by a check of `>= 1` read as `> 1`.
     #[test]
     fn a_member_stated_as_zero_is_refused() {
-        let cases: [(LinkMember, StatedAs); 7] = [
+        let cases: [(LinkMember, StatedAs); 8] = [
             (LinkMember::Batch, |n| LinkSettings {
                 batch_size: Some(u16::from(n)),
                 ..LinkSettings::default()
@@ -1039,6 +1096,13 @@ mod tests {
             }),
             (LinkMember::Send, |n| LinkSettings {
                 send_ms: Some(u64::from(n)),
+                ..LinkSettings::default()
+            }),
+            (LinkMember::Retry, |n| LinkSettings {
+                retry: Some(LinkRetry {
+                    first_ms: u64::from(n),
+                    most_ms: 0,
+                }),
                 ..LinkSettings::default()
             }),
         ];
@@ -1228,6 +1292,34 @@ mod tests {
         assert_eq!(LinkSettings::default().send_wait_us(10_000), None);
     }
 
+    /// The waits between an endpoint's tries grow twofold from the first to the longest, hold at
+    /// the first where the longest is no longer, and never wrap; either kind states them. Turned
+    /// red by a wait that grows past the longest, one below the first, or a shift that wraps.
+    #[test]
+    fn the_waits_between_tries_grow_to_the_longest_and_hold_there() {
+        let grown = LinkRetry {
+            first_ms: 100,
+            most_ms: 1_000,
+        };
+        let waits = [0, 1, 2, 3, 4, 5, 63, 64, u32::MAX].map(|round| grown.wait_ms(round));
+        assert_eq!(
+            waits,
+            [100, 200, 400, 800, 1_000, 1_000, 1_000, 1_000, 1_000]
+        );
+        let held = LinkRetry {
+            first_ms: 250,
+            most_ms: 0,
+        };
+        assert_eq!([0, 1, 64].map(|round| held.wait_ms(round)), [250; 3]);
+        let stated = LinkSettings {
+            retry: Some(grown),
+            ..LinkSettings::default()
+        };
+        assert_eq!(stated.admit_under(link_under(SnResolution::Bits32)), Ok(()));
+        assert_eq!(stated.admit_under(group_under(None)), Ok(()));
+        assert_eq!(stated.life_times().retry, Some(grown));
+    }
+
     /// A crossing is one the build's `crossing-links` domain holds, as the session's own is.
     /// Turned red by a judge that admits every value.
     #[test]
@@ -1265,6 +1357,10 @@ mod tests {
             handshake_ms: Some(1_000),
             crossing: Some(CrossingLinks::TieByZid),
             send_ms: Some(900),
+            retry: Some(LinkRetry {
+                first_ms: 100,
+                most_ms: 800,
+            }),
         };
         assert_eq!(LinkSettings::default().within(outer), outer);
         assert_eq!(outer.within(LinkSettings::default()), outer);
@@ -1280,6 +1376,10 @@ mod tests {
             handshake_ms: Some(400),
             crossing: Some(CrossingLinks::KeepEach),
             send_ms: Some(200),
+            retry: Some(LinkRetry {
+                first_ms: 50,
+                most_ms: 50,
+            }),
         };
         assert_eq!(
             inner.within(outer),

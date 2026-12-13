@@ -6591,16 +6591,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(feature = "link-settings")]
-    fn dial_bound_ms(
+    fn life_times(
         &mut self,
         state: &EngineState<L, C, Abi>,
         _at: usize,
         row: usize,
-    ) -> Option<u64> {
+    ) -> wz_session_core::link_settings::LifeTimes {
+        // A group's row dials no endpoint of the session's: its join reads its group's statement.
+        #[cfg(feature = "group")]
+        if self.group() {
+            let groups = &state.engine.groups;
+            return group_at(&state.faces, groups, self.face.at())
+                .and_then(|group| groups.plan(group.row())?.stated())
+                .unwrap_or_default()
+                .life_times();
+        }
         let transport = &state.engine.transport;
         // The node the dial is made for, as its link's handshake is told it (`dialled_for`).
         let node = dialled_for(Some(&DialEndpoint::Listed(row)), state.engine.found_node());
-        transport.handshake_bound_ms(transport.endpoints.dial_text(row), node.as_ref())
+        transport.life_times(transport.endpoints.dial_text(row), node.as_ref())
     }
 
     #[cfg(feature = "connectivity")]

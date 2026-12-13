@@ -839,6 +839,88 @@ mod under_way {
         transport.release_drive(word);
     }
 
+    /// A port and a group whose endpoints state the waits between their tries, refused after the
+    /// open returned, are tried again at those waits, the second longer than the first, and not at
+    /// the pace of the open's persistence, whose first wait is 100 ms. The CONTROL is the step a
+    /// millisecond before each wait is over. Turned red by a port or a group tried again at the
+    /// persistence's pace (`OpenPersistence::listen_next` or the group's life given no statement).
+    #[cfg(feature = "link-settings")]
+    #[test]
+    fn a_port_and_a_group_refused_are_tried_again_at_their_own_waits() {
+        use wz_session_core::link_settings::{LinkRetry, LinkSettings, LinkStatements};
+
+        let persistence = OpenPersistence {
+            listen: OpenRetry::For { ms: 60_000 },
+            ..OpenPersistence::default()
+        };
+        let port = format!("tcp/{LATE}");
+        let tried = [
+            (
+                port.clone(),
+                CoopConfig {
+                    listen: vec![port],
+                    persistence,
+                    ..client_config()
+                },
+            ),
+            #[cfg(feature = "group")]
+            (
+                String::from(crate::tests::group_stack::GROUP),
+                CoopConfig {
+                    persistence,
+                    ..crate::tests::group_stack::member_config(1, crate::tests::group_stack::GROUP)
+                },
+            ),
+        ];
+        for (endpoint, config) in tried {
+            let sim = Sim::new(SEED);
+            let (transport, asked, word) = bound_transport();
+            let mut statements = LinkStatements::new();
+            let retry = LinkSettings {
+                retry: Some(LinkRetry {
+                    first_ms: 20,
+                    most_ms: 30,
+                }),
+                ..LinkSettings::default()
+            };
+            statements
+                .state(&endpoint, retry)
+                .expect("waits of at least a millisecond");
+            let links = app_links(SessionTransport::new(
+                Arc::clone(&transport),
+                &config.limits,
+            ));
+            let policy = crate::engine::resolve_policy(&config);
+            let engine: Held = Session::open_made_in(
+                links,
+                sim.clock(),
+                sim.entropy(),
+                crate::tests::sim::Stated { config, statements },
+                policy,
+                crate::OpenKeyIds::none(),
+                crate::arena::OpenStorage {
+                    memory: &crate::arena::AllocatorMemory,
+                    plan: crate::arena::PlanFrom::config(),
+                },
+            )
+            .unwrap_or_else(|refused| panic!("{endpoint}: refused at the open: {refused:?}"));
+            for (wait_ms, opens) in [(20, 2), (30, 3), (30, 4)] {
+                transport
+                    .event(asked.port(&endpoint), ProgramEvent::Closed)
+                    .unwrap();
+                assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+                sim.advance_ms(wait_ms - 1);
+                assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+                assert_eq!(asked.opens(&endpoint), opens - 1, "CONTROL: {endpoint}");
+                sim.advance_ms(1);
+                assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+                assert_eq!(asked.opens(&endpoint), opens, "{endpoint}: {wait_ms} ms");
+            }
+            drop(engine);
+            transport.release_drive(word);
+        }
+    }
+
     /// A session that dials an endpoint no one answers and holds a port the program reports only
     /// later: the open rests the dial on the port while it is under way, and does not count it as
     /// listening, so an open told to reach its endpoints fails as unreachable, not as partial
