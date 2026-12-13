@@ -7274,6 +7274,89 @@
       "carry_forward_bullets": [
         "read at its first run: group get 1.43 and declare-recv 1.54 of pico; tcp get 1.28 and 1.34, declare-recv 1.46; each has a lane"
       ]
+    },
+    "Round 5650": {
+      "decision_summary": "Read the rows of a table through one lent view, and say in the plan what of T2 is left.",
+      "changes_bullets": [
+        "docs(u1-table-core): State T2 after the one-call bind and unbind.",
+        "fix(session-core): Build the repeats' one-call record with declarations.",
+        "fix(session-core): Keep the alias lend for the tests that bind by it.",
+        "refactor(session-core): Bind and unbind a lent id table in one call."
+      ],
+      "verification_bullets": [
+        "accepted on its measured tip c268ed45b5, whose code it keeps; one commit of docs on it"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5651": {
+      "decision_summary": "Run the replay tool's live half on the cooperative engine, its tests waiting on the transport's own end and no clock.",
+      "changes_bullets": [
+        "refactor(replay): Replay through the zenoh API on the coop engine."
+      ],
+      "verification_bullets": [
+        "the four live tests, clippy of wz-replay, fourteen static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5652": {
+      "decision_summary": "Build the ten consumer forms of the facade on the cooperative engine too.",
+      "changes_bullets": [
+        "test(ci): Build the facade's planes on the cooperative engine too."
+      ],
+      "verification_bullets": [
+        "cargo check of the ten new forms; bash -n of run-ci.sh; form_coverage_gate on the merge no longer names the arm this item is for; sixteen static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "form_coverage_gate names one thing another landing brought, the form of the zenoh package that C1cn checks; the next item repays it"
+      ]
+    },
+    "Round 5653": {
+      "decision_summary": "Run the storage host's legs of E6h, E6i and E6j on the cooperative engine too.",
+      "changes_bullets": [
+        "test(integration): Stand the storage host legs on the coop engine."
+      ],
+      "verification_bullets": [
+        "clippy of wz-integration-tests, fourteen static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the ten new legs have not run yet: E6h, E6i and E6j are run right after the landing"
+      ]
+    },
+    "Round 5654": {
+      "decision_summary": "Judge the fuzzed pico library by one table of the codes its headers state, with the features the release ships.",
+      "changes_bullets": [
+        "fix(fuzz): Judge a put before its link by the link's own state.",
+        "fix(fuzz): Read a door's parity as clippy asks.",
+        "fix(fuzz): Judge pico_links' answers by one table of the headers.",
+        "fix(fuzz): Hand the Windows fuzzer its corpus by an absolute path.",
+        "fix(fuzz): Cut a struct short of its first version, not its whole.",
+        "fix(fuzz): Forward the six capabilities the profile came to name."
+      ],
+      "verification_bullets": [
+        "fuzz.sh regress of pico_links, pico_session and pico_statements on the merge; three tests of the table against the real library; clippy of wz-fuzz-pico-ext; sixteen static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the table's tests get a lane in the next item, and the Windows fuzz run is read on the Windows host"
+      ]
     }
   },
   "inventory_entries": {
