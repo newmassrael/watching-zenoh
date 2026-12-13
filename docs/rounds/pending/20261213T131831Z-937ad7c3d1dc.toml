@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Give each formal unit the memory its run needs, from what was measured, with 8 GB while nothing was.
+'''
+changes = '''
+- fix(formal): Say a unit's GB in its entry, beside its name.
+- feat(formal): Give each unit of Layer FM a memory of its own.
+'''
+verification = '''
+- unit_memory selftest 23; wz-plan formal_units 5 and digest 1; clippy of wz-plan; formal_units 120, runci_plan 107, lane_digest 504
+'''
+carry = '''
+- the per-unit values are measured after this landing
+'''
