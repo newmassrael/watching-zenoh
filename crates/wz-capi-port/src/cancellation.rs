@@ -1076,6 +1076,98 @@ mod tests {
         }
     }
 
+    /// A registration its token refuses, a cancel having begun, takes no count of the token and
+    /// lets go of the handle it was given at once, and its link's drop leaves the token's count as
+    /// it found it, a link still standing counted. The CONTROL is the standing link's count. Turned
+    /// red by a refusal that counts the link (the count rises), keeps the handle (the token's
+    /// handles stay two) or a drop of the refused link that gives back a count it never took.
+    #[test]
+    fn a_refused_registration_takes_no_count_and_lets_go_of_its_token() {
+        let token = CancellationToken::new().expect("a token place is free");
+        let engine = engine();
+        let standing = registered(&token, engine);
+        token.cancel_without_waiting();
+        assert_eq!(token.active(), 1, "CONTROL: the standing link is counted");
+        let refused = Box::new(TokenLink::new());
+        let key = FanKey::serial();
+        // SAFETY: the link lies in its box and is dropped before the token.
+        let linked =
+            unsafe { refused.register(TokenRef::shared(token.clone()), canceller_of(engine), key) };
+        assert!(!linked, "a cancel began: the registration is refused");
+        assert_eq!(token.active(), 1, "the refused link is not counted");
+        assert_eq!(
+            Strong::strong_count(&token),
+            2,
+            "the refused link let go of its handle: this one's and the standing link's are left"
+        );
+        drop(refused);
+        assert_eq!(token.active(), 1, "its drop gives back nothing");
+        assert!(
+            !engine.taken().contains(&(key, "cancel")),
+            "the refused link's get is cancelled by no one"
+        );
+        drop(standing);
+        assert_eq!(token.active(), 0);
+    }
+
+    /// An engine that cancels the token again while it is told the first cancel, and reads it.
+    #[derive(Default)]
+    struct CancelsInTell {
+        seen: Seen,
+        token: Mutex<Option<Strong<CancellationToken>>>,
+        read: Mutex<Option<bool>>,
+    }
+
+    impl FanCanceller for CancelsInTell {
+        fn cancel_fan(&self, key: FanKey) {
+            if let Some(token) = self.token.lock().unwrap().take() {
+                token.cancel_without_waiting();
+                *self.read.lock().unwrap() = Some(token.is_cancelled());
+            }
+            self.seen.cancel_fan(key);
+        }
+        fn fan_over(&self, key: FanKey) {
+            self.seen.fan_over(key);
+        }
+    }
+
+    /// A cancel begun while another tells its links returns at once and tells no link again, and
+    /// the token reads as cancelled only once the first has told every link. The CONTROL is the
+    /// one cancel the link's engine is told. Turned red by a cancel that does not see the one
+    /// begun (it marks the token cancelled under the first's telling, or tells again).
+    #[test]
+    fn a_cancel_begun_inside_another_cancels_telling_returns_at_once() {
+        let token = CancellationToken::new().expect("a token place is free");
+        let engine: &'static CancelsInTell = Box::leak(Box::default());
+        *engine.token.lock().unwrap() = Some(token.clone());
+        let key = FanKey::serial();
+        let link = Box::new(TokenLink::new());
+        // SAFETY: the link lies in its box and is dropped before the token.
+        assert!(unsafe {
+            link.register(
+                TokenRef::shared(token.clone()),
+                Canceller::Static(engine),
+                key,
+            )
+        });
+        token.cancel_without_waiting();
+        assert_eq!(
+            engine.seen.taken(),
+            vec![(key, "cancel")],
+            "CONTROL: the link's engine is told once"
+        );
+        assert_eq!(
+            *engine.read.lock().unwrap(),
+            Some(false),
+            "not cancelled while the first cancel tells"
+        );
+        assert!(token.is_cancelled());
+        assert_eq!(token.active(), 1, "the link is counted until its drop");
+        drop(link);
+        assert_eq!(engine.seen.taken(), vec![(key, "cancel"), (key, "over")]);
+        assert_eq!(token.active(), 0);
+    }
+
     /// What the engine-end canceller was told, with the engine it named.
     static TOLD: Mutex<Vec<(EngineAt, FanEnd)>> = Mutex::new(Vec::new());
 
