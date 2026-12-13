@@ -206,8 +206,10 @@ impl Entry<'_> {
     }
 
     /// The entry's address when it is the interface's own and not a group it joined.
-    fn unicast(&self) -> Option<IpAddr> {
-        self.address.filter(|address| !address.is_multicast())
+    fn unicast(&self) -> Option<&IpAddr> {
+        self.address
+            .as_ref()
+            .filter(|address| !address.is_multicast())
     }
 }
 
@@ -298,7 +300,7 @@ impl Question<'_, '_> {
                 if let Some(address) = routable {
                     **first = Some(LinkInterface {
                         index: entry.interface_index(),
-                        address,
+                        address: *address,
                     });
                 }
             }
@@ -315,7 +317,7 @@ impl Question<'_, '_> {
                 seen.up |= entry.up;
                 seen.running |= entry.running;
                 if let Some(address) = unicast.filter(|address| keep(address)) {
-                    out.keep(address, |held| *held == address);
+                    out.keep(*address, |held| held == address);
                 }
             }
             Question::IndicesOfAddress { address, out } => {
@@ -327,7 +329,7 @@ impl Question<'_, '_> {
                 }
             }
             Question::MulticastInterfaces { out } => {
-                let (true, Some(IpAddr::V4(ipv4))) = (entry.carries_multicast(), unicast) else {
+                let (true, Some(&IpAddr::V4(ipv4))) = (entry.carries_multicast(), unicast) else {
                     return;
                 };
                 let index = entry.interface_index();

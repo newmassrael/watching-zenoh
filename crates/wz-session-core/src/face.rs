@@ -70,14 +70,20 @@ const _: () = assert!(
     "a link's end is held whole"
 );
 
-/// `text` held in place, whole: every text a snapshot or a row is handed was held to the bound of
-/// its place before it, by the engine that admitted the link (`LinkEnds::held_whole`) or by the
-/// join of the group, each of which refuses a longer one.
+/// `text` held in a place of its own, as [`hold_in`] holds it.
 fn held<const N: usize>(text: &str) -> PlacedText<N> {
     let mut held = PlacedText::new();
-    let whole = held.push_str(text).is_ok();
-    debug_assert!(whole, "a text past the bound its door held it to: {text}");
+    hold_in(&mut held, text);
     held
+}
+
+/// `text` held in `place`, whole, in place of what it held: every text a snapshot or a row is
+/// handed was held to the bound of its place before it, by the engine that admitted the link
+/// (`LinkEnds::held_whole`) or by the join of the group, each of which refuses a longer one.
+fn hold_in<const N: usize>(place: &mut PlacedText<N>, text: &str) {
+    place.clear();
+    let whole = place.push_str(text).is_ok();
+    debug_assert!(whole, "a text past the bound its door held it to: {text}");
 }
 
 /// One PHYSICAL link of an established face, held in place: a snapshot takes nothing of the heap
@@ -656,7 +662,7 @@ impl EndTexts {
     #[inline(never)]
     fn hold(&mut self, at: usize, text: &str) {
         if let Some(entry) = self.texts.get_mut(at) {
-            *entry = held(text);
+            hold_in(entry, text);
         }
     }
 }
@@ -786,7 +792,7 @@ impl LinkTexts {
 
     /// `endpoint`, held as the group's, by the handle that names it.
     fn hold_endpoint(&mut self, endpoint: &str) -> EndpointId {
-        self.group = Some(held(endpoint));
+        hold_in(self.group.insert(GroupRowText::new()), endpoint);
         EndpointId(0)
     }
 }
