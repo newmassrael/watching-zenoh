@@ -1273,7 +1273,7 @@ config WZ_CAP_PREPARED_GROUP_PUTS
 	bool "prepared-group-puts"
 	default n
 	help
-	  A bare put a take sent to every group of the session kept for the bare puts after it, which send it with nothing of the session taken but the place it is sent under: each group's own where each face has its place, the session's send lock in the multi-threaded library where the session's transport is its groups (wz-own). Off, each put to the groups is decided by a take of the session before it is sent, and the library keeps none. A build with no group builds nothing of it.
+	  A bare put a take sent to every group of the session kept for the bare puts after it, which send it with nothing of the session taken but the place it is sent under: each group's own where each face has its place, the session's send lock in the multi-threaded library (wz-own). A session with groups beside its links keeps one only while no link is up. Off, each put to the groups is decided by a take of the session before it is sent, and the library keeps none. A build with no group builds nothing of it.
 	  Exported by: pico.
 
 config WZ_CAP_RX_KEY_PLANS

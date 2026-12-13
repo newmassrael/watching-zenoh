@@ -1293,8 +1293,9 @@ face-send-places = ["peer", "wz-capi-coop?/face-send-places"]
 # `prepared-group-puts`: a bare put a take sent to every group kept for the bare puts after it
 # (`wz-capi-coop`'s `prepared-group-puts`), which send it with nothing of the session taken but the
 # place it is sent under: each group row's own with `face-send-places`, the session's send lock in
-# the multi-threaded library without it, where the session's transport is its groups. Off, each put
-# to the groups is decided by a take of the session before it is sent, and the library keeps none.
+# the multi-threaded library without it. A session with groups beside its links keeps one only while
+# no link is up. Off, each put to the groups is decided by a take of the session before it is sent,
+# and the library keeps none.
 # A build with no group has no put to keep, and the switch builds nothing there.
 prepared-group-puts = ["wz-capi-coop?/prepared-group-puts"]
 # `rx-key-plans`: the receive key plans (`wz-capi-coop`'s `rx-key-plans`): a Push that names a key
