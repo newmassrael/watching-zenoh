@@ -2033,9 +2033,9 @@ def selftest_one_hung_test() -> None:
         with contextlib.redirect_stdout(io.StringIO()):
             assert isolated_run(base, here, log, 5, None, runner) is None
     whole = ("running 2 tests\ntest a ... FAILED\n\nfailures:\n\n---- a stdout ----\n"
-             "thread 'a' panicked at x.rs:1:2:\nboom\n\n---- b stdout ----\nsaid\n\n"
+             "thread 'a' panicked at src/x.rs:1:2:\nboom\n\n---- b stdout ----\nsaid\n\n"
              "failures:\n    a\n    b\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored\n")
-    assert failure_texts(whole) == [("a", "thread 'a' panicked at x.rs:1:2:\nboom"), ("b", "said")], failure_texts(whole)
+    assert failure_texts(whole) == [("a", "thread 'a' panicked at src/x.rs:1:2:\nboom"), ("b", "said")], failure_texts(whole)
     assert failure_texts("test result: ok. 1 passed; 0 failed; 0 ignored\n") == []
 
 

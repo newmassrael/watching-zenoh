@@ -630,6 +630,129 @@ fn bytes_that_are_not_a_descriptor_set_are_refused_at_their_byte() {
     );
 }
 
+/// The part of `descriptor.proto` the reader reads, as a schema of its own: the typed reader of a
+/// payload, given it, says what a `FileDescriptorSet` is.
+#[cfg(feature = "proto-text")]
+const DESCRIPTOR_AS_READ: &str = r#"syntax = "proto2";
+package google.protobuf;
+message FileDescriptorSet { repeated FileDescriptorProto file = 1; }
+message FileDescriptorProto {
+  optional string name = 1;
+  optional string package = 2;
+  repeated string dependency = 3;
+  repeated DescriptorProto message_type = 4;
+  repeated EnumDescriptorProto enum_type = 5;
+  optional FileOptions options = 8;
+  repeated int32 weak_dependency = 11;
+  optional string syntax = 12;
+  optional int32 edition = 14;
+}
+message DescriptorProto {
+  optional string name = 1;
+  repeated FieldDescriptorProto field = 2;
+  repeated DescriptorProto nested_type = 3;
+  repeated EnumDescriptorProto enum_type = 4;
+  optional MessageOptions options = 7;
+  repeated OneofDescriptorProto oneof_decl = 8;
+}
+message FieldDescriptorProto {
+  optional string name = 1;
+  optional int32 number = 3;
+  optional int32 label = 4;
+  optional int32 type = 5;
+  optional string type_name = 6;
+  optional FieldOptions options = 8;
+  optional int32 oneof_index = 9;
+  optional bool proto3_optional = 17;
+}
+message OneofDescriptorProto { optional string name = 1; }
+message EnumDescriptorProto {
+  optional string name = 1;
+  repeated EnumValueDescriptorProto value = 2;
+}
+message EnumValueDescriptorProto {
+  optional string name = 1;
+  optional int32 number = 2;
+}
+message FileOptions { optional NanoPBOptions nanopb = 1010; }
+message MessageOptions { optional NanoPBOptions nanopb = 1010; }
+message FieldOptions { optional NanoPBOptions nanopb = 1010; }
+message NanoPBOptions { optional int32 max_size = 1; }
+"#;
+
+/// The reader walks a descriptor set by its own table of `descriptor.proto`; the typed reader is
+/// the oracle of that walk. Both refuse the same bytes, in the same words: the fixture cut at every
+/// byte and with every byte replaced, and each way a run of bytes is not what its field holds.
+#[cfg(feature = "proto-text")]
+#[test]
+fn bytes_are_no_descriptor_set_exactly_where_the_typed_reader_says_so() {
+    use crate::proto_schema::ProtoFile;
+
+    let schema = SchemaSet::read(&[ProtoFile {
+        name: "descriptor.proto",
+        text: DESCRIPTOR_AS_READ.as_bytes(),
+    }])
+    .expect("the schema reads");
+    let root = schema
+        .message("google.protobuf.FileDescriptorSet")
+        .expect("it holds the set");
+    let same = |bytes: &[u8]| -> Option<String> {
+        let typed = schema.decode(root, bytes).err().map(|e| e.to_string());
+        let ours = SchemaSet::from_descriptor_set(bytes).err().and_then(|why| {
+            let said = why.to_string();
+            said.strip_prefix("the bytes are not a FileDescriptorSet: ")
+                .map(String::from)
+        });
+        assert_eq!(ours, typed, "{bytes:02x?}");
+        ours
+    };
+
+    for end in 0..=DESCRIPTOR_SET.len() {
+        same(&DESCRIPTOR_SET[..end]);
+    }
+    let mut bytes = DESCRIPTOR_SET.to_vec();
+    for at in 0..bytes.len() {
+        for value in [0x00, 0x07, 0x7f, 0x80, 0xff] {
+            let was = core::mem::replace(&mut bytes[at], value);
+            same(&bytes);
+            bytes[at] = was;
+        }
+    }
+
+    let inside = |number: u64, run: &[u8]| {
+        let mut file = Vec::new();
+        len_field(&mut file, number, run);
+        set(&[file])
+    };
+    assert_eq!(
+        same(&inside(12, &[b'p', 0xff])).as_deref(),
+        Some(
+            "byte 5 (google.protobuf.FileDescriptorProto.syntax): a `string` field holds bytes \
+             that are not UTF-8"
+        )
+    );
+    assert_eq!(
+        same(&inside(11, &[0x01, 0x80])).as_deref(),
+        Some(
+            "byte 5 (google.protobuf.FileDescriptorProto.weak_dependency): the bytes end inside a \
+             packed varint"
+        )
+    );
+    let mut nested = Vec::new();
+    for _ in 0..62 {
+        let mut holder = Vec::new();
+        len_field(&mut holder, 3, &nested);
+        nested = holder;
+    }
+    let why = same(&inside(4, &nested)).expect("a message too many is refused");
+    assert!(
+        why.ends_with(
+            "(google.protobuf.DescriptorProto.nested_type): messages nest deeper than 64 levels"
+        ),
+        "{why}"
+    );
+}
+
 #[test]
 fn editions_and_weak_imports_are_refused() {
     let mut editions = Vec::new();

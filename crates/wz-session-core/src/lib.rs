@@ -1304,6 +1304,12 @@ pub mod publish_options;
 #[cfg(feature = "alloc")]
 pub mod handed;
 
+// What a publish sent under promises keeps of its faces: each face's promise and what its egress
+// gate answered, at the face's place. Gated as the set of faces it names them by is, and as the
+// session it sends over, whose word a gate is asked by (`EgressAsk`).
+#[cfg(all(feature = "alloc", feature = "session-unicast"))]
+pub mod promises;
+
 // What one query asks for, independent of the runtime that sends it (`QueryOptions`, the
 // default timeout, the consolidation a requester transmits and applies). Moved down from
 // `wz-runtime-tokio`, which re-exports it, so a session on any runtime asks with one set of
@@ -3215,10 +3221,13 @@ pub mod group_hold;
 #[cfg(feature = "session-multicast")]
 mod multicast_peer_rows;
 
-// Whether a table whose rows a remote peer adds (a group's members, their fragments' buffers, a
-// face's peers) grows past its fixed rows: types alone, so ungated, and an image that names no
-// growth links nothing of it.
+// Whether a table whose rows a remote peer adds (a group's members, a face's peers) grows past its
+// fixed rows: types alone, so ungated, and an image that names no growth links nothing of it.
 pub mod table_growth;
+
+// What a row of a group's member table holds past the table's own columns: its member's gates and
+// its member's chains. Types alone, so ungated, as the buffers a row may hold are.
+pub mod member_row;
 
 // The hasher of a session's tables whose keys a remote chooses, seeded from the session's entropy
 // source and not the process's. Only an allocator holds a hashed table.

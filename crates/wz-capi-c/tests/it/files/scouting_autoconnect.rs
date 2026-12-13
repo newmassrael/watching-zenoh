@@ -20,7 +20,7 @@
 //! `#[ignore]`d and owned by Layer M for the reason `scouting_open.rs` states, and its first arm
 //! is the control that shows the host delivers.
 
-#![cfg(all(feature = "peer", feature = "scout"))]
+#![cfg(feature = "peer-scouting")]
 
 use crate::opened::Opened;
 use std::ffi::{c_void, CString};

@@ -19,9 +19,10 @@ and the Windows package job still reads the DLL whole.
 
 A verdict builds a base that may be older than this file, so `size-verdict.sh` hands this file's
 text to the build and nothing here is imported from the measured tree but its packager. The link is
-that tree's own `dll_check`, whatever its commands are there: this file replaces two functions
-`dll_check` calls by name, `library_features` to read and to narrow the capabilities it builds, and
-`linked_findings` to keep the link it is handed. `--selftest` holds this tree's `dll_check` to both.
+that tree's own `dll_check`, whatever its commands are there: this file replaces three functions
+`dll_check` calls by name, `resolve_build` to give the build a profile kept outside the tree and to
+say what it was, `library_features` to read and to narrow the capabilities it builds, and
+`linked_findings` to keep the link it is handed. `--selftest` holds this tree's `dll_check` to them.
 What `dll_check` judges (names, imports) is Layer C1pd's and is not read here.
 
 ## What it prints
@@ -32,12 +33,16 @@ What `dll_check` judges (names, imports) is Layer C1pd's and is not read here.
   first name it holds. A map of another link (its `.text` is not the DLL's) names nothing, and the
   code is one line that says so: names attribute a move and never measure it;
 - `CAP <feature>`: each capability the DLL was built with;
+- `PROFILE <id> sha256 <digest>`: the profile file it was built from, for `--profile-file` alone (a
+  registered profile's content is the tree's commit's);
 - `FP rustc <line>`: `rustc -vV`. The linker and the standard library are that toolchain's, and no
   file of the host is linked, so two hosts of one compiler build one DLL.
 
 ## Modes
 
-- `build --profile ID [--only CAP,...]`: link the DLL of the registered profile ID and print it.
+- `build (--profile ID | --profile-file PATH) [--only CAP,...]`: link the DLL of the registered
+  profile ID, or of one kept outside the tree as its packager reads it (`profile_input.py`; how a run
+  on another machine is given the file is in that module's docstring), and print it.
   `--only` builds it with those capabilities of the profile's alone, under the profile's limits and
   policies; one the profile does not have is refused.
 - `--selftest`: the map reader, the narrowing and the hold on `dll_check` on synthetic input.
@@ -59,7 +64,7 @@ from pathlib import Path
 #: The release's width: one DLL is judged, and the other width compiles the same bodies.
 ARCH = "x64"
 #: The functions of the packager `dll_check` calls by name and this file replaces.
-TAKEN = ("library_features", "linked_findings")
+TAKEN = ("library_features", "linked_findings", "resolve_build")
 #: A line of lld-link's map: address, size, alignment, then the output section's name, or an input
 #: section indented by 8, or a symbol indented by 16.
 _MAP_LINE = re.compile(r"^([0-9a-fA-F]{8,16}) ([0-9a-fA-F]{8,16}) +\d+ ( {16}| {8}|)(\S.*)$")
@@ -128,11 +133,20 @@ def names_read(source: str, function: str) -> set[str]:
             for name in ast.walk(body) if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Load)}
 
 
-def link(package: types.ModuleType, library: types.ModuleType, profile: str, only: list[str] | None,
-         scratch: Path) -> tuple[Path, list[str], Path]:
-    """The DLL of `profile` linked by `package.dll_check` (the packager of the tree measured, and
-    `library` its `capi_library_build`): the DLL, the capabilities it has and the map of its link,
-    which a tree that asks its linker for none writes in `scratch`."""
+def link(package: types.ModuleType, library: types.ModuleType, named: tuple[str, str], only: list[str] | None,
+         scratch: Path) -> tuple[Path, list[str], Path, dict | None]:
+    """The DLL of the profile the packager's option and value `named` give, linked by
+    `package.dll_check` (the packager of the tree measured, and `library` its `capi_library_build`):
+    the DLL, the capabilities it has, the map of its link, which a tree that asks its linker for none
+    writes in `scratch`, and what the packager records of a profile file."""
+    profile = named[1]
+    plans: list[dict] = []
+    resolve = package.resolve_build
+
+    def resolved(decl: dict, _option: str, _name: str) -> dict:
+        plans.append(resolve(decl, *named))
+        return plans[-1]
+
     linked: list[Path] = []
     built: list[list[str]] = []
     maps: list[Path] = []
@@ -152,6 +166,7 @@ def link(package: types.ModuleType, library: types.ModuleType, profile: str, onl
         linked.append(one.dll)  # type: ignore[attr-defined]
         return []
 
+    package.resolve_build = resolved  # type: ignore[attr-defined]
     package.library_features = features  # type: ignore[attr-defined]
     package.linked_findings = findings  # type: ignore[attr-defined]
     first = getattr(library, "first_link_args", None)
@@ -167,20 +182,21 @@ def link(package: types.ModuleType, library: types.ModuleType, profile: str, onl
 
         library.first_link_args = first_link  # type: ignore[attr-defined]
     package.dll_check([profile], [ARCH])
-    if len(linked) != 1 or len(built) != 1 or len(maps) != 1:
-        raise Unbuilt(f"dll_check handed over {len(linked)} link(s) of {len(built)} feature list(s) and "
-                      f"{len(maps)} map(s), not one of each")
-    return linked[0], built[0], maps[0]
+    if not len(linked) == len(built) == len(maps) == len(plans) == 1:
+        raise Unbuilt(f"dll_check handed over {len(linked)} link(s) of {len(plans)} profile(s), {len(built)} "
+                      f"feature list(s) and {len(maps)} map(s), not one of each")
+    return linked[0], built[0], maps[0], plans[0].get("profile_file")
 
 
-def build(profile: str, only: list[str] | None) -> int:
+def build(named: tuple[str, str], only: list[str] | None) -> int:
     """`build`, in the tree that is the working directory."""
     # The measured tree's modules, found from its root: this text may be another tree's.
     sys.path.insert(0, str(Path("scripts/lib").resolve()))
     package = importlib.import_module("pico_windows_package")
     library = importlib.import_module("capi_library_build")
     try:
-        dll, capabilities, link_map = link(package, library, profile, only, Path("target/ship-image").resolve())
+        scratch = importlib.import_module("artifact_root").artifact("target/ship-image")
+        dll, capabilities, link_map, file = link(package, library, named, only, scratch)
         sections = package.pe_sections(dll.read_bytes())
     except (Unbuilt, package.Refusal, OSError) as err:
         print(f"ship-image: {err}", file=sys.stderr)
@@ -191,6 +207,8 @@ def build(profile: str, only: list[str] | None) -> int:
         print(line)
     for capability in capabilities:
         print(f"CAP {capability}")
+    if file is not None:
+        print(f"PROFILE {Path(file['name']).stem} sha256 {file['sha256']}")
     said = subprocess.run(["rustc", "-vV"], cwd="crates", capture_output=True, text=True, check=True).stdout
     for line in said.splitlines():
         if line.strip():
@@ -229,14 +247,19 @@ def selftest() -> int:
 
     def packager(features: list[str], handed: int = 1) -> types.SimpleNamespace:
         def dll_check(profiles: list[str], arches: list[str]) -> int:
-            fake.asked = (profiles, arches, fake.library_features(features, {}))
+            plan = fake.resolve_build({}, "--profile", profiles[0])
+            fake.asked = (plan["asked"], arches, fake.library_features(plan["features"], {}))
             if hasattr(fake.library, "first_link_args"):
                 fake.library.first_link_args(Path("/t/x.map"))
             for _ in range(handed):
                 fake.linked_findings(types.SimpleNamespace(dll=Path("/t/x.dll")), None, ())
             return 1
 
-        fake = types.SimpleNamespace(dll_check=dll_check, library_features=lambda stated, _table: list(stated),
+        def resolve_build(_decl: dict, option: str, name: str) -> dict:
+            file = {"name": Path(name).name, "sha256": "d" * 64} if option == "--profile-file" else None
+            return {"asked": (option, name), "features": features, "profile_file": file}
+
+        fake = types.SimpleNamespace(dll_check=dll_check, resolve_build=resolve_build, library_features=lambda stated, _table: list(stated),
                                      linked_findings=None, DLL_CHECK_LINK_ARGS=("-C", "x"),
                                      library=types.SimpleNamespace(first_link_args=lambda m: (str(m),)))
         return fake
@@ -254,23 +277,29 @@ def selftest() -> int:
                    symbol_lines(path, code, list))
 
         whole = packager(["os-host", "peer", "query"])
-        expect("the whole profile is linked", link(whole, whole.library, "p", None, scratch)
-               == (Path("/t/x.dll"), ["os-host", "peer", "query"], Path("/t/x.map")))
-        expect("... the profile asked for, at the release's width", whole.asked[:2] == (["p"], [ARCH]), whole.asked)
+        named = ("--profile", "p")
+        expect("the whole profile is linked", link(whole, whole.library, named, None, scratch)
+               == (Path("/t/x.dll"), ["os-host", "peer", "query"], Path("/t/x.map"), None))
+        expect("... the profile asked for, at the release's width", whole.asked[:2] == (named, [ARCH]), whole.asked)
+        outside = packager(["os-host"])
+        kept = ("--profile-file", "/t/mine.conf")
+        expect("a profile file is resolved by the packager's own option, and recorded as the packager does",
+               link(outside, outside.library, kept, None, scratch)[3] == {"name": "mine.conf", "sha256": "d" * 64}
+               and outside.asked[0] == kept, outside.asked)
         part = packager(["os-host", "peer", "query"])
         expect("--only narrows the capabilities the link is built with",
-               link(part, part.library, "p", ["query", "os-host"], scratch)[1] == ["os-host", "query"]
+               link(part, part.library, named, ["query", "os-host"], scratch)[1] == ["os-host", "query"]
                and part.asked[2] == ["os-host", "query"], part.asked)
         old = packager(["os-host"])
         del old.library.first_link_args
-        got = link(old, old.library, "p", None, scratch)
+        got = link(old, old.library, named, None, scratch)
         expect("a tree whose link writes no map is given one", got[2] == scratch / "ship.map" and scratch.is_dir()
                and f"link-arg=/lldmap:{scratch / 'ship.map'}" in old.DLL_CHECK_LINK_ARGS, old.DLL_CHECK_LINK_ARGS)
         for what, fake, only in (("a capability the profile does not have", packager(["os-host"]), ["peer"]),
                                  ("a check that links nothing", packager(["os-host"], 0), None),
                                  ("a check that links twice", packager(["os-host"], 2), None)):
             try:
-                link(fake, fake.library, "p", only, scratch)
+                link(fake, fake.library, named, only, scratch)
                 failures.append(f"{what} is not refused")
             except Unbuilt:
                 pass
@@ -294,10 +323,13 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="ship_image.py")
     sub = parser.add_subparsers(dest="mode", required=True)
     bld = sub.add_parser("build")
-    bld.add_argument("--profile", required=True)
+    which = bld.add_mutually_exclusive_group(required=True)
+    which.add_argument("--profile")
+    which.add_argument("--profile-file")
     bld.add_argument("--only", type=lambda words: words.split(","))
     args = parser.parse_args(argv)
-    return build(args.profile, args.only)
+    named = ("--profile", args.profile) if args.profile_file is None else ("--profile-file", args.profile_file)
+    return build(named, args.only)
 
 
 if __name__ == "__main__":

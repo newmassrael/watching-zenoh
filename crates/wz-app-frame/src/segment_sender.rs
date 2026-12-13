@@ -75,10 +75,11 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use wz_app_schema::refusal;
+use wz_session_core::put_pieces;
 use wz_session_core::text_out::{show, Hex, PieceOut, Pieces};
-use wz_session_core::{put_pieces, sentence};
 
-use crate::e2e_profile::{read_json, DocError, Pointer};
+use crate::e2e_profile::{read_json, DocError, Pointer, Refused};
 use crate::segment_profile::{crc_over, Field, OffsetUnit, SegmentProfile};
 
 /// What a sender does after the message that carried the largest transfer
@@ -265,7 +266,8 @@ impl SegmentSender {
         rollover: Rollover,
     ) -> Result<Self, Refusal> {
         let profile = SegmentProfile::parse(profile_text).map_err(Refusal::Profile)?;
-        let template = template(&profile, values_text).map_err(Refusal::Values)?;
+        let template = template(&profile, values_text)
+            .map_err(|refused| Refusal::Values(DocError::from(refused)))?;
         let header = template.clone();
         Ok(Self {
             profile,
@@ -542,7 +544,7 @@ impl SegmentSender {
 /// every other byte zero. Refuses a values text that states a field the
 /// profile or the mechanism writes, names a field the profile does not have,
 /// holds a value past its field, or leaves one of the caller's fields out.
-fn template(profile: &SegmentProfile, values_text: &str) -> Result<Vec<u8>, DocError> {
+fn template(profile: &SegmentProfile, values_text: &str) -> Result<Vec<u8>, Refused> {
     let root = read_json(values_text)?;
     let doc = Pointer::text("");
     let entries = doc.object(&root)?;
@@ -578,38 +580,46 @@ fn template(profile: &SegmentProfile, values_text: &str) -> Result<Vec<u8>, DocE
     for (key, value) in entries {
         let path = doc.key(key);
         let Some(index) = fields.iter().position(|f| &f.name == key) else {
-            return Err(path.refuse(sentence!["the profile has no field called `", key, "`"]));
+            return Err(refusal![
+                path,
+                "the profile has no field called `",
+                key,
+                "`"
+            ]);
         };
         if let Some(why) = written_by(index) {
-            return Err(path.refuse(sentence![
+            return Err(refusal![
+                path,
                 "the field `",
                 key,
                 "` ",
                 why,
                 ": it cannot be stated"
-            ]));
+            ]);
         }
         let value = path.read_uint(value)?;
         let field = &fields[index];
         if value > field.max_value() {
-            return Err(path.refuse(sentence![
+            return Err(refusal![
+                path,
                 Hex(value),
                 " does not fit the field's ",
                 field.bytes,
                 " bytes"
-            ]));
+            ]);
         }
         field.write(&mut header, value);
         stated[index] = true;
     }
     if let Some(missing) = (0..fields.len()).find(|&i| !stated[i] && written_by(i).is_none()) {
         let name = &fields[missing].name;
-        return Err(doc.key(name).refuse(sentence![
+        return Err(refusal![
+            doc.key(name),
             "the field `",
             name,
             "` is not stated: every field the profile and the mechanism do not write needs a \
              value"
-        ]));
+        ]);
     }
     Ok(header)
 }

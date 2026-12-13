@@ -33,9 +33,10 @@ use wz_session_core::sentence;
 use wz_session_core::text_out::Hex;
 
 use crate::crc_table::width_mask;
-use crate::e2e_profile::{read_field_head, read_name, read_split};
-use crate::json_doc::{optional, DocError, Entries, Pointer};
+use crate::e2e_profile::{read_new_name, read_split, read_width};
+use crate::json_doc::{Members, Pointer, Refused};
 use crate::layout_table::{Cell, Layout, NumberedField, Order, RecordField, Wire, MAX_FIELDS};
+use crate::refusal;
 
 /// The largest field number a protobuf message has.
 const MAX_NUMBER: u64 = (1 << 29) - 1;
@@ -58,12 +59,11 @@ pub struct MessageLayout {
 
 impl MessageLayout {
     /// Read the layout `value`, which stands at `path`.
-    pub fn read(value: &Json5Value, path: &Pointer<'_>) -> Result<Self, DocError> {
-        let entries = path.object(value)?;
-        path.check_keys(entries, "record, protobuf")?;
-        match (optional(entries, "record"), optional(entries, "protobuf")) {
-            (Some(fields), None) => read_record(fields, &path.key("record")),
-            (None, Some(fields)) => read_protobuf(fields, &path.key("protobuf")),
+    pub fn read(value: &Json5Value, path: &Pointer<'_>) -> Result<Self, Refused> {
+        let forms = path.members(value, "record, protobuf")?;
+        match (forms.get("record"), forms.get("protobuf")) {
+            (Some(fields), None) => read_fields(fields, &path.key("record"), false),
+            (None, Some(fields)) => read_fields(fields, &path.key("protobuf"), true),
             _ => Err(path.refuse("a layout is either a `record` or a `protobuf` message")),
         }
     }
@@ -94,10 +94,16 @@ impl MessageLayout {
     }
 
     /// The cell called by the string `value` at `path`, refused there when there is none.
-    pub fn cell_at(&self, value: &Json5Value, path: &Pointer<'_>) -> Result<Cell, DocError> {
+    pub fn cell_at(&self, value: &Json5Value, path: &Pointer<'_>) -> Result<Cell, Refused> {
         let name = path.read_string(value)?;
+        self.cell_called(name, path)
+    }
+
+    /// The cell called `name`, refused at `path` when there is none.
+    #[inline(never)]
+    pub(crate) fn cell_called(&self, name: &str, path: &Pointer<'_>) -> Result<Cell, Refused> {
         self.cell(name)
-            .ok_or_else(|| path.refuse(sentence!["no field is called `", name, "`"]))
+            .ok_or_else(|| path.refuse_named("no field is called `", name, "`"))
     }
 
     /// Whether `cell` stands in a field that holds a fixed value.
@@ -120,56 +126,38 @@ impl MessageLayout {
     }
 }
 
-/// The byte order `entries`, at `here`, states: big when it states none.
-pub(crate) fn read_order(entries: &Entries, here: &Pointer<'_>) -> Result<Order, DocError> {
-    let Some(value) = optional(entries, "order") else {
-        return Ok(Order::Big);
-    };
-    let at = here.key("order");
-    match at.read_string(value)? {
-        "big" => Ok(Order::Big),
-        "little" => Ok(Order::Little),
-        other => Err(at.refuse(sentence![
-            "`",
-            other,
-            "` is not a byte order: write \"big\" or \"little\""
-        ])),
-    }
+/// The byte order `field` states: big when it states none.
+pub(crate) fn read_order(field: &Members<'_>) -> Result<Order, Refused> {
+    let not = "a byte order: write \"big\" or \"little\"";
+    Ok(match field.choice("order", "big, little", not)? {
+        0 => Order::Big,
+        _ => Order::Little,
+    })
 }
 
-/// The value `entries`, at `here`, holds a field of `bytes` bytes to.
-pub(crate) fn read_equals(
-    entries: &Entries,
-    here: &Pointer<'_>,
-    bytes: usize,
-) -> Result<Option<u64>, DocError> {
-    let Some(value) = optional(entries, "equals") else {
+/// The value `field` holds its `bytes` bytes to.
+pub(crate) fn read_equals(field: &Members<'_>, bytes: usize) -> Result<Option<u64>, Refused> {
+    if field.get("equals").is_none() {
         return Ok(None);
-    };
-    let at = here.key("equals");
-    let wanted = at.read_uint(value)?;
+    }
+    let at = field.key("equals");
+    let wanted = field.uint("equals")?;
     if wanted & !width_mask((bytes * 8) as u8) != 0 {
-        return Err(at.refuse(sentence![
+        return Err(refusal![
+            at,
             Hex(wanted),
             " does not fit the field's ",
             bytes,
             " bytes"
-        ]));
+        ]);
     }
     Ok(Some(wanted))
 }
 
 /// The fields of a list at `path`, as many as a layout has.
-fn items<'v>(value: &'v Json5Value, path: &Pointer<'_>) -> Result<&'v [Json5Value], DocError> {
+fn items<'v>(value: &'v Json5Value, path: &Pointer<'_>) -> Result<&'v [Json5Value], Refused> {
     let items = path.array(value)?;
-    if items.is_empty() || items.len() > MAX_FIELDS {
-        return Err(path.refuse(sentence![
-            "a layout has 1 to ",
-            MAX_FIELDS,
-            " fields, this one has ",
-            items.len()
-        ]));
-    }
+    path.check_count(items.len(), MAX_FIELDS, "a layout", "fields")?;
     Ok(items)
 }
 
@@ -185,19 +173,15 @@ fn name_cells(
     index: usize,
     bits: u8,
     fixed: bool,
-    entries: &Entries,
-    here: &Pointer<'_>,
-) -> Result<(), DocError> {
+    stated: &Members<'_>,
+) -> Result<(), Refused> {
     let field = index as u8;
-    let split_at = here.key("split");
-    let parts = match optional(entries, "split") {
+    let split_at = stated.key("split");
+    let parts = match stated.get("split") {
         None => Vec::new(),
         Some(_) if fixed => {
-            return Err(split_at.refuse(sentence![
-                "the field `",
-                name,
-                "` holds a fixed value (`equals`), so it has no parts"
-            ]))
+            let why = "` holds a fixed value (`equals`), so it has no parts";
+            return Err(split_at.refuse_named("the field `", &name, why));
         }
         Some(value) => read_split(value, &split_at, bits, "name, lsb, width")?,
     };
@@ -212,9 +196,8 @@ fn name_cells(
     for (i, part) in parts.into_iter().enumerate() {
         let full = sentence![name, ".", part.name];
         if called(names, &full) {
-            return Err(split_at
-                .index(i)
-                .refuse(sentence!["two fields are called `", full, "`"]));
+            let at = split_at.index(i);
+            return Err(at.refuse_named("two fields are called `", &full, "`"));
         }
         names.push((
             full,
@@ -228,107 +211,82 @@ fn name_cells(
     Ok(())
 }
 
-fn read_record(value: &Json5Value, path: &Pointer<'_>) -> Result<MessageLayout, DocError> {
+/// The layout whose fields are the list `value` at `path`: a protobuf message's where they are
+/// `numbered`, a fixed header's otherwise.
+fn read_fields(
+    value: &Json5Value,
+    path: &Pointer<'_>,
+    numbered: bool,
+) -> Result<MessageLayout, Refused> {
+    let stated = match numbered {
+        true => "name, number, wire, equals, split",
+        false => "name, bytes, order, equals, split",
+    };
     let mut names = Vec::new();
-    let mut fields = Vec::new();
+    let mut records: Vec<RecordField> = Vec::new();
+    let mut numbers: Vec<NumberedField> = Vec::new();
     let mut offset = 0usize;
     for (index, item) in items(value, path)?.iter().enumerate() {
         let here = path.index(index);
-        let entries = here.object(item)?;
-        here.check_keys(entries, "name, bytes, order, equals, split")?;
-        let (name, bytes) = read_field_head(&here, entries, &|name| called(&names, name))?;
-        let order = read_order(entries, &here)?;
-        let equals = read_equals(entries, &here, bytes)?;
-        let bits = (bytes * 8) as u8;
-        name_cells(
-            &mut names,
-            name,
-            index,
-            bits,
-            equals.is_some(),
-            entries,
-            &here,
-        )?;
-        fields.push(RecordField {
-            offset,
-            bytes,
-            order,
-            equals,
-        });
+        let field = here.members(item, stated)?;
+        let name = read_new_name(&field, &|name| called(&names, name))?;
+        let (bytes, fixed) = match numbered {
+            true => {
+                let number = read_number(&field, &numbers)?;
+                let wire = read_wire(&field)?;
+                let bytes = usize::from(wire.bits() / 8);
+                let equals = read_equals(&field, bytes)?;
+                numbers.push(NumberedField {
+                    number,
+                    wire,
+                    equals,
+                });
+                (bytes, equals.is_some())
+            }
+            false => {
+                let bytes = read_width(&field)?;
+                let order = read_order(&field)?;
+                let equals = read_equals(&field, bytes)?;
+                records.push(RecordField {
+                    offset,
+                    bytes,
+                    order,
+                    equals,
+                });
+                (bytes, equals.is_some())
+            }
+        };
         offset += bytes;
+        let bits = (bytes * 8) as u8;
+        name_cells(&mut names, name, index, bits, fixed, &field)?;
     }
-    Ok(MessageLayout {
-        form: Form::Record {
+    let form = match numbered {
+        true => Form::Protobuf(numbers),
+        false => Form::Record {
             header_bytes: offset,
-            fields,
+            fields: records,
         },
-        names,
-    })
-}
-
-fn read_protobuf(value: &Json5Value, path: &Pointer<'_>) -> Result<MessageLayout, DocError> {
-    let mut names = Vec::new();
-    let mut fields: Vec<NumberedField> = Vec::new();
-    for (index, item) in items(value, path)?.iter().enumerate() {
-        let here = path.index(index);
-        let entries = here.object(item)?;
-        here.check_keys(entries, "name, number, wire, equals, split")?;
-        let name_at = here.key("name");
-        let name = read_name(&name_at, here.required(entries, "name")?)?;
-        if called(&names, &name) {
-            return Err(name_at.refuse(sentence!["two fields are called `", name, "`"]));
-        }
-        let number_at = here.key("number");
-        let number = number_at.read_uint(here.required(entries, "number")?)?;
-        if number == 0 || number > MAX_NUMBER {
-            return Err(number_at.refuse(sentence![
-                "a field number is 1 to ",
-                MAX_NUMBER,
-                ", this one is ",
-                number
-            ]));
-        }
-        let number = number as u32;
-        if fields.iter().any(|f| f.number == number) {
-            return Err(number_at.refuse("two fields have this number"));
-        }
-        let wire = read_wire(entries, &here)?;
-        let bits = wire.bits();
-        let equals = read_equals(entries, &here, usize::from(bits / 8))?;
-        name_cells(
-            &mut names,
-            name,
-            index,
-            bits,
-            equals.is_some(),
-            entries,
-            &here,
-        )?;
-        fields.push(NumberedField {
-            number,
-            wire,
-            equals,
-        });
-    }
-    Ok(MessageLayout {
-        form: Form::Protobuf(fields),
-        names,
-    })
-}
-
-fn read_wire(entries: &Entries, here: &Pointer<'_>) -> Result<Wire, DocError> {
-    let Some(value) = optional(entries, "wire") else {
-        return Ok(Wire::Varint);
     };
-    let at = here.key("wire");
-    match at.read_string(value)? {
-        "varint" => Ok(Wire::Varint),
-        "fixed32" => Ok(Wire::Fixed32),
-        "fixed64" => Ok(Wire::Fixed64),
-        other => Err(at.refuse(sentence![
-            "`",
-            other,
-            "` is not how a number is written: write \"varint\", \"fixed32\" or \"fixed64\""
-        ])),
+    Ok(MessageLayout { form, names })
+}
+
+/// The field number `field` states, which none of `earlier` has.
+fn read_number(field: &Members<'_>, earlier: &[NumberedField]) -> Result<u32, Refused> {
+    let at = field.key("number");
+    let number = at.check_range(field.uint("number")?, MAX_NUMBER, "a field number is", "")? as u32;
+    match earlier.iter().any(|f| f.number == number) {
+        true => Err(at.refuse("two fields have this number")),
+        false => Ok(number),
     }
+}
+
+fn read_wire(field: &Members<'_>) -> Result<Wire, Refused> {
+    let not = "how a number is written: write \"varint\", \"fixed32\" or \"fixed64\"";
+    Ok(
+        match field.choice("wire", "varint, fixed32, fixed64", not)? {
+            0 => Wire::Varint,
+            1 => Wire::Fixed32,
+            _ => Wire::Fixed64,
+        },
+    )
 }

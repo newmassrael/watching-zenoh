@@ -846,7 +846,7 @@ section 5, with `deploy/pico_perf_ceiling_windows.json` in place of the Linux ta
 ## 7. Every landing, read after it landed
 
 The matrix, the counts and the other measurements of this page say where one tree stands. Which landing moved
-a figure is read after the landings, as the size of main's images is: `scripts/lib/perf_landings.py` reads main's
+a figure is read after the landings: `scripts/lib/perf_landings.py` reads main's
 newest landing against the last reading, board by board, and writes what a landing made worse under its name in
 `deploy/perf_landings.json`. It holds no landing and refuses none.
 

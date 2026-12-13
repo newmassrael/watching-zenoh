@@ -58,7 +58,7 @@ use wz_session_core::byte_cells::LentByteCells;
 use wz_session_core::caps;
 #[cfg(feature = "alloc")]
 use wz_session_core::chain_staging::OwnStaging;
-use wz_session_core::chain_staging::{ChainStaging, LentStaging};
+use wz_session_core::chain_staging::{ChainStaging, LentStaging, ReclaimsChains};
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::reassembly_dispatch::{
     ChainPeers, PoolOverflow, ReassemblyConfig, ReassemblyDispatcher,
@@ -218,7 +218,7 @@ pub trait ChainStore {
     /// each staging holds one of.
     type Source: 'static;
     /// A Router's staging.
-    type Chains: ChainStaging<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP> + 'static;
+    type Chains: ReclaimsChains<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP> + 'static;
     /// The staging of one Router, over `source`.
     fn chains(source: &Self::Source) -> Self::Chains;
 }
@@ -332,22 +332,23 @@ pub type SessionReassembly<P, S = SessionChains> =
 pub type SessionFaceRejoin<S = SessionChains> =
     wz_session_core::face_rejoin::FaceRejoin<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP, S>;
 
-/// The buffers of a group's members of a session, two for each of `MEMBERS` rows of the group's
-/// member table, claimed of the session's chain buffers `S`, and a row for each member the table
-/// admits past them where it grows as `G` does: what a group's read rejoins its members' messages
-/// in where its engine names no Router, as each of zenoh-pico's member entries holds a buffer for
-/// each reliability.
+/// What the members of a session's group claim their buffers of, the session's chain buffers `S`,
+/// the buffers themselves, two for each member, lying in the member's row of the group's member
+/// table ([`SessionMemberRow`]): what a group's read rejoins its members' messages in where its
+/// engine names no Router, as each of zenoh-pico's member entries holds a buffer for each
+/// reliability.
 #[cfg(any(feature = "alloc", feature = "session-slot"))]
-pub type SessionMemberRejoin<
-    const MEMBERS: usize,
-    S = SessionChains,
-    G = wz_session_core::table_growth::FixedTable,
-> = wz_session_core::face_rejoin::MemberRejoin<
-    MEMBERS,
-    SESSION_REASSEMBLY_SLOTS,
-    SESSION_CHAIN_CAP,
-    S,
-    G,
+pub type SessionMemberRejoin<S = SessionChains> =
+    wz_session_core::face_rejoin::MemberRejoin<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP, S>;
+
+/// A row of a group's member table whose member's gates are kept in `W` and which holds its
+/// member's two buffers, claimed of what a [`SessionMemberRejoin`] over the same `S` stages in.
+#[cfg(any(feature = "alloc", feature = "session-slot"))]
+pub type SessionMemberRow<W, S = SessionChains> = wz_session_core::member_row::RowWithChains<
+    W,
+    wz_session_core::face_rejoin::RejoinPair<
+        <S as ChainStaging<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP>>::Chain,
+    >,
 >;
 
 /// The Router of a session whose snapshot is `policy`, staging into `chains`, holding the chains

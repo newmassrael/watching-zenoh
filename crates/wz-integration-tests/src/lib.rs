@@ -385,6 +385,18 @@ pub mod common {
         workspace_binary_with("wz-ap-demo", features)
     }
 
+    /// What a node of the zenoh API logs, on one line, when a client that may write its
+    /// configuration writes `value` at `key` below `root`, its `@/<zid>/<whatami>`, and `key` is
+    /// not one a running node lets be written: upstream's words
+    /// (`zenoh/src/net/runtime/adminspace.rs` @ `error!("Error inserting conf value {} : {} - {}"`
+    /// over `zenoh/src/api/config.rs` @ `fn ensure_config_key_is_dynamically_writable`).
+    pub fn config_write_refusal(root: &str, key: &str, value: &str) -> String {
+        format!(
+            "Error inserting conf value {root}/config/{key} : {value} - Error inserting conf value \
+             {key} : updating config is only supported for keys starting with `plugins/`"
+        )
+    }
+
     /// The flag a leg gives every `wz-ap-demo` it spawns to run it on the zenoh API over the
     /// cooperative engine (`crates/wz-ap-demo/src/coop_demo.rs`).
     pub const COOP_ENGINE: &str = "--coop-engine";
@@ -10269,15 +10281,37 @@ mod tests {
         );
     }
 
+    /// An accept ends at its deadline with no dialler, and takes the dial that came before it.
+    /// Red when the wait is for a dial alone, which is the test that hangs on a child that died.
+    #[test]
+    fn an_accept_ends_at_its_deadline_and_takes_a_dial_before_it() {
+        use super::bounded::{accept_before, CHILD_RUN_BOUND};
+        use std::net::{TcpListener, TcpStream};
+        use std::time::Instant;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a listener binds");
+        assert!(accept_before(&listener, Instant::now()).is_none());
+        let client = TcpStream::connect(listener.local_addr().expect("its address"))
+            .expect("the client dials");
+        let served =
+            accept_before(&listener, Instant::now() + CHILD_RUN_BOUND).expect("the dial is taken");
+        assert_eq!(
+            served.peer_addr().expect("the dialler's address"),
+            client.local_addr().expect("the client's address")
+        );
+    }
+
     /// The counting relay serves every dial made to it with the same taps: a client that dials
     /// again is relayed, and what each connection carried is read off the one relay, batch by
     /// batch.
     #[test]
     fn the_counting_relay_serves_each_dial_and_reads_each_batch() {
+        use super::bounded::{accept_before, CHILD_RUN_BOUND};
         use super::common::{spawn_counting_relay, RelayFault};
         use super::wire_tap::Side;
         use std::io::{Read as _, Write as _};
         use std::net::{TcpListener, TcpStream};
+        use std::time::Instant;
 
         let upstream = TcpListener::bind("127.0.0.1:0").expect("a stand-in upstream binds");
         let port = upstream
@@ -10291,7 +10325,8 @@ mod tests {
         for batch in sent {
             let mut client =
                 TcpStream::connect(("127.0.0.1", relay.port())).expect("the client dials");
-            let (mut served, _) = upstream.accept().expect("the relay dials the upstream");
+            let mut served = accept_before(&upstream, Instant::now() + CHILD_RUN_BOUND)
+                .expect("the relay dials the upstream");
             let length = u16::try_from(batch.len()).unwrap().to_le_bytes();
             client.write_all(&length).unwrap();
             client.write_all(batch).unwrap();
@@ -10316,10 +10351,12 @@ mod tests {
     /// `batch_lengths`) or that reads the MID off the length prefix instead of the header.
     #[test]
     fn the_counting_relay_reads_the_session_batches_past_the_handshake() {
+        use super::bounded::{accept_before, CHILD_RUN_BOUND};
         use super::common::{spawn_counting_relay, RelayFault};
         use super::wire_tap::Side;
         use std::io::{Read as _, Write as _};
         use std::net::{TcpListener, TcpStream};
+        use std::time::Instant;
 
         let upstream = TcpListener::bind("127.0.0.1:0").expect("a stand-in upstream binds");
         let port = upstream
@@ -10328,7 +10365,8 @@ mod tests {
             .port();
         let relay = spawn_counting_relay(port, 0x06, RelayFault::None);
         let mut client = TcpStream::connect(("127.0.0.1", relay.port())).expect("the client dials");
-        let (mut served, _) = upstream.accept().expect("the relay dials the upstream");
+        let mut served = accept_before(&upstream, Instant::now() + CHILD_RUN_BOUND)
+            .expect("the relay dials the upstream");
         let relay_batch = |from: &mut TcpStream, to: &mut TcpStream, batch: &[u8]| {
             let length = u16::try_from(batch.len()).unwrap().to_le_bytes();
             from.write_all(&length).unwrap();
@@ -10397,6 +10435,8 @@ pub mod wire_tap {
     use std::net::{Shutdown, TcpListener, TcpStream};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
+
+    use crate::bounded::{accept_before, CHILD_RUN_BOUND};
 
     /// Which endpoint wrote a recorded segment.
     ///
@@ -10491,7 +10531,9 @@ pub mod wire_tap {
         let log: Recording = Arc::new(Mutex::new(Vec::new()));
         let log_thread = Arc::clone(&log);
         let carrier = std::thread::spawn(move || {
-            let Ok((client, _)) = listener.accept() else {
+            // A dialler that never comes leaves the recording empty, which its leg reads.
+            let dialled_by = Instant::now() + CHILD_RUN_BOUND;
+            let Some(client) = accept_before(&listener, dialled_by) else {
                 return;
             };
             let Ok(server) = TcpStream::connect(("127.0.0.1", upstream_port)) else {

@@ -71,6 +71,7 @@
   <sce:feature name="codec-response" requires="codec-frame"/>
   <sce:feature name="codec-response-final"/>
   <sce:feature name="codec-scout"/>
+  <sce:feature name="commit-rows"/>
   <sce:feature name="connect-endpoints"/>
   <sce:feature name="declaration-aggregation"/>
   <sce:feature name="declaration-sync-watch" requires="alloc"/>
@@ -142,8 +143,8 @@
   <sce:feature name="multicast-declarations" requires="alloc codec-declare codec-push session-multicast"/>
   <sce:feature name="multicast-ingress-gate" requires="alloc session-multicast"/>
   <sce:feature name="multicast-locator-keys"/>
-  <sce:feature name="original-zenoh"/>
-  <sce:feature name="original-zenoh-c"/>
+  <sce:feature name="original-zenoh" requires="tcp-mss-batch"/>
+  <sce:feature name="original-zenoh-c" requires="tcp-mss-batch"/>
   <sce:feature name="original-zenoh-pico"/>
   <sce:feature name="outbound-key-canon"/>
   <sce:feature name="paced-window" requires="alloc session-unicast transport-batching"/>
@@ -151,6 +152,7 @@
   <sce:feature name="policy-selection"/>
   <sce:feature name="pool-monitor"/>
   <sce:feature name="process-runtime"/>
+  <sce:feature name="publish-fallback" requires="publish-statements"/>
   <sce:feature name="publish-statements"/>
   <sce:feature name="publish-targets" requires="publish-statements"/>
   <sce:feature name="pubsub-attachment" requires="attachment-bytes"/>
@@ -224,7 +226,9 @@
   <sce:feature name="storage-profile"/>
   <sce:feature name="supervision"/>
   <sce:feature name="switchboard" requires="codec-push"/>
+  <sce:feature name="tcp-mss-batch"/>
   <sce:feature name="test-doors"/>
+  <sce:feature name="told-link-facts"/>
   <sce:feature name="transfer-endpoint"/>
   <sce:feature name="transport-batching"/>
   <sce:feature name="transport-closed-whole" requires="face-departures"/>
@@ -246,5 +250,6 @@
   <sce:feature name="tx-held-wait"/>
   <sce:feature name="tx-kept-chain" requires="alloc"/>
   <sce:feature name="tx-lend-only" requires="transport-tx-lend"/>
+  <sce:feature name="unheld-token-retraction"/>
   <sce:feature name="wire-bincode" requires="alloc"/>
 </scxml>

@@ -30,12 +30,12 @@ use core::ptr::addr_of_mut;
 
 use wz_app_frame::e2e_profile::DocError;
 use wz_app_frame::transfer_endpoint::{
-    Admission, End, Endpoint, Event, Failure, MessageSlot, NewRefused, Node, Offer, Options,
-    Outcome, PlaceSlot, Put, Receiver, ReceiverSlot, Refusal, SendRefused, Storage, Unjudged,
-    Verdict,
+    Admission, End, Endpoint, Event, Failure, NewRefused, Node, Offer, Options, Outcome, Parts,
+    Put, Receiver, Refusal, SendRefused, Unjudged, Verdict,
 };
 use wz_app_frame::transfer_message::{AbortReason, Class, OfferResult, To};
 use wz_app_frame::transfer_protocol::TransferProtocol;
+use wz_host_sync::MutexGuard;
 use wz_session_core::sentence;
 
 use crate::abi::z_owned_string_t;
@@ -542,27 +542,34 @@ unsafe impl SizedOut for zext_transfer_endpoint_event_t {
 }
 
 impl zext_transfer_endpoint_event_t {
-    /// The numbers of a transfer offered, with the bits of those a message said.
-    fn offered(offer: &Offer) -> Self {
-        let mut event = Self {
-            id: offer.id,
-            ..Self::default()
-        };
-        let said = [
-            (offer.sender, ZEXT_TRANSFER_HAS_SENDER, &mut event.sender),
-            (offer.target, ZEXT_TRANSFER_HAS_TARGET, &mut event.target),
-            (offer.total, ZEXT_TRANSFER_HAS_TOTAL, &mut event.total),
-            (offer.key, ZEXT_TRANSFER_HAS_KEY, &mut event.key),
-        ];
-        let mut has = 0;
-        for (value, bit, field) in said {
+    /// Say the numbers of `offer`, with the bits of those a message said.
+    fn say(&mut self, offer: &Offer) {
+        self.id = offer.id;
+        for (value, bit, field) in [
+            (offer.sender, ZEXT_TRANSFER_HAS_SENDER, &mut self.sender),
+            (offer.target, ZEXT_TRANSFER_HAS_TARGET, &mut self.target),
+            (offer.total, ZEXT_TRANSFER_HAS_TOTAL, &mut self.total),
+            (offer.key, ZEXT_TRANSFER_HAS_KEY, &mut self.key),
+        ] {
             if let Some(value) = value {
                 *field = value;
-                has |= bit;
+                self.has |= bit;
             }
         }
-        event.has = has;
-        event
+    }
+
+    /// Say that `offer` holds `place`, and whether the program is asked of it.
+    fn say_held(
+        &mut self,
+        kind: zext_transfer_event_kind_t,
+        place: usize,
+        offer: &Offer,
+        asks: bool,
+    ) {
+        self.kind = kind;
+        self.place = u32::try_from(place).unwrap_or(u32::MAX);
+        self.asks = u8::from(asks);
+        self.say(offer);
     }
 }
 
@@ -665,46 +672,23 @@ fn refused_send(why: SendRefused) -> &'static str {
     }
 }
 
-/// What the endpoint borrows for as long as it lives: the parsed protocol and the slots, each
-/// allocated once, when the endpoint is made, and freed once, after it.
-struct Held {
-    protocol: *mut TransferProtocol,
-    messages: *mut [Option<MessageSlot<'static>>],
-    receivers: *mut [Option<ReceiverSlot>],
-    places: *mut [Option<PlaceSlot>],
-}
+/// What the endpoint borrows for as long as it lives: made once, when the endpoint is, and let go
+/// once, after it.
+struct Held(*mut Parts<'static>);
 
 impl Drop for Held {
     fn drop(&mut self) {
-        // SAFETY: each was made by `Box::into_raw` in `Held::new` and is freed once, here; the
-        // endpoint that borrowed them is a field `State` declares before this one, dropped first.
-        unsafe {
-            drop(Box::from_raw(self.messages));
-            drop(Box::from_raw(self.receivers));
-            drop(Box::from_raw(self.places));
-            drop(Box::from_raw(self.protocol));
-        }
+        // SAFETY: made by `Box::into_raw` in `read_parts` and let go once, here; the endpoint that
+        // borrowed it is a field `State` declares before this one, dropped first.
+        unsafe { Box::from_raw(self.0) }.release();
     }
 }
 
 impl Held {
-    fn new(protocol: TransferProtocol, shape: &zext_transfer_endpoint_shape_t) -> Self {
-        fn slots<T>(count: usize) -> *mut [Option<T>] {
-            let slots: Vec<Option<T>> = (0..count).map(|_| None).collect();
-            Box::into_raw(slots.into_boxed_slice())
-        }
-        Self {
-            protocol: Box::into_raw(Box::new(protocol)),
-            messages: slots(shape.messages),
-            receivers: slots(shape.receivers),
-            places: slots(shape.places),
-        }
-    }
-
     /// The protocol, for as long as the endpoint lives.
     fn protocol(&self) -> &TransferProtocol {
-        // SAFETY: made in `Held::new` and freed only by the drop; nothing writes it.
-        unsafe { &*self.protocol }
+        // SAFETY: made in `read_parts` and let go only by the drop; nothing writes it.
+        unsafe { &(*self.0).protocol }
     }
 }
 
@@ -768,6 +752,27 @@ fn now_of(state: &State, now_ms: u64) -> u64 {
     {
         let _ = state;
         now_ms
+    }
+}
+
+/// The state behind a loaned endpoint, locked; `None` for null and the gravestone. One body, which
+/// every door that only acts on the state begins with.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint, which outlives the guard.
+#[inline(never)]
+unsafe fn state_of<'a>(
+    this_: *const zext_loaned_transfer_endpoint_t,
+) -> Option<MutexGuard<'a, State>> {
+    Some(locked(behind::<State>(word(this_))?))
+}
+
+/// The code of a door that names a thing: whether it was there.
+fn found(is_there: bool) -> ZResult {
+    if is_there {
+        Z_OK
+    } else {
+        ZEXT_ERR_NOT_FOUND
     }
 }
 
@@ -959,10 +964,9 @@ pub unsafe extern "C" fn zext_transfer_endpoint_new_in(
         let Some(text) = utf8_arg(protocol_json) else {
             return Z_EINVAL;
         };
-        let Some(protocol) = read_protocol(text, refusal) else {
+        let Some(held) = read_parts(text, &shape, refusal) else {
             return Z_ERR_CONFIG_INVALID_VALUE;
         };
-        let held = Held::new(protocol, &shape);
         let room = if need == 0 {
             &mut []
         } else {
@@ -981,16 +985,20 @@ pub unsafe extern "C" fn zext_transfer_endpoint_new_in(
     })
 }
 
-/// The protocol `text` describes, or `None` with the reason in `refusal`. Out of line, so the
-/// parse's answer, its refusal among them, is in a frame of its own and not beside the endpoint
-/// made after it.
+/// What an endpoint of the protocol `text` describes borrows, with the slots of `shape`, or `None`
+/// with the reason in `refusal`. Out of line, so the parse's answer, its refusal among them, is in a
+/// frame of its own and not beside the endpoint made after it.
 ///
 /// # Safety
 /// `refusal` is null or writable.
 #[inline(never)]
-unsafe fn read_protocol(text: &str, refusal: *mut z_owned_string_t) -> Option<TransferProtocol> {
-    match TransferProtocol::parse(text) {
-        Ok(protocol) => Some(protocol),
+unsafe fn read_parts(
+    text: &str,
+    shape: &zext_transfer_endpoint_shape_t,
+    refusal: *mut z_owned_string_t,
+) -> Option<Held> {
+    match Parts::read(text, shape.messages, shape.receivers, shape.places) {
+        Ok(parts) => Some(Held(Box::into_raw(parts))),
         Err(why) => {
             refuse_protocol(refusal, &why);
             None
@@ -1021,18 +1029,9 @@ fn made(
     options: Options,
     receivers: usize,
 ) -> Result<*mut c_void, NewRefused> {
-    // SAFETY: the slots and the protocol were made by `Held::new` and are freed by its drop
-    // alone, after the endpoint that borrows them.
-    let storage = unsafe {
-        Storage {
-            messages: &mut *held.messages,
-            receivers: &mut *held.receivers,
-            places: &mut *held.places,
-            room,
-        }
-    };
-    // SAFETY: as above.
-    let plan = unsafe { (*held.protocol).plan() };
+    // SAFETY: the parts were made in `read_parts` and are let go by the drop of `held` alone, after
+    // the endpoint that borrows them.
+    let (plan, storage) = unsafe { (*held.0).lend(room) };
     let admitted = Endpoint::fit(plan, options, storage)?;
     // SAFETY: each field of the state is written once, at the place `adopt_in` hands, before it
     // returns.
@@ -1109,7 +1108,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_find_channel(
     out: *mut usize,
 ) -> ZResult {
     guarded(|| {
-        let Some(state) = behind::<State>(word(this_)) else {
+        let Some(state) = state_of(this_) else {
             return Z_ERR_NULL;
         };
         if name.is_null() || out.is_null() {
@@ -1118,7 +1117,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_find_channel(
         let Some(name) = utf8_arg(name) else {
             return Z_EINVAL;
         };
-        match locked(state).held.protocol().channel(name) {
+        match state.held.protocol().channel(name) {
             Some(at) => {
                 *out = at;
                 Z_OK
@@ -1150,14 +1149,13 @@ pub unsafe extern "C" fn zext_transfer_endpoint_receive(
     now_ms: u64,
 ) -> ZResult {
     guarded(|| {
-        let Some(state) = behind::<State>(word(this_)) else {
+        let Some(mut state) = state_of(this_) else {
             return Z_ERR_NULL;
         };
         if payload.is_null() && len != 0 {
             return Z_ERR_NULL;
         }
         let from = (!from.is_null()).then(|| node_of(&*from));
-        let mut state = locked(state);
         if bound(&state) || channel >= state.held.protocol().channels().len() {
             return Z_EINVAL;
         }
@@ -1259,13 +1257,12 @@ unsafe fn send_message(
 ) -> ZResult {
     guarded(|| {
         clear_refusal(refusal);
-        let Some(state) = behind::<State>(word(this_)) else {
+        let Some(mut state) = state_of(this_) else {
             return Z_ERR_NULL;
         };
         if (message.is_null() && len != 0) || (recipients.is_null() && count != 0) {
             return Z_ERR_NULL;
         }
-        let mut state = locked(state);
         let State {
             endpoint,
             to,
@@ -1325,21 +1322,17 @@ pub unsafe extern "C" fn zext_transfer_endpoint_node_gone(
     now_ms: u64,
 ) -> ZResult {
     guarded(|| {
-        let Some(state) = behind::<State>(word(this_)) else {
+        let Some(mut state) = state_of(this_) else {
             return Z_ERR_NULL;
         };
         if node.is_null() {
             return Z_ERR_NULL;
         }
         let node = node_of(&*node);
-        let mut state = locked(state);
         if bound(&state) {
             return Z_EINVAL;
         }
-        match state.endpoint.node_gone(node, now_ms) {
-            true => Z_OK,
-            false => ZEXT_ERR_NOT_FOUND,
-        }
+        found(state.endpoint.node_gone(node, now_ms))
     })
 }
 
@@ -1357,14 +1350,10 @@ pub unsafe extern "C" fn zext_transfer_endpoint_cancel(
     reason: u64,
 ) -> ZResult {
     guarded(|| {
-        let Some(state) = behind::<State>(word(this_)) else {
+        let Some(mut state) = state_of(this_) else {
             return Z_ERR_NULL;
         };
-        if locked(state).endpoint.cancel(message, reason) {
-            Z_OK
-        } else {
-            ZEXT_ERR_NOT_FOUND
-        }
+        found(state.endpoint.cancel(message, reason))
     })
 }
 
@@ -1386,17 +1375,12 @@ pub unsafe extern "C" fn zext_transfer_endpoint_cancel_received(
     now_ms: u64,
 ) -> ZResult {
     guarded(|| {
-        let Some(state) = behind::<State>(word(this_)) else {
+        let Some(mut state) = state_of(this_) else {
             return Z_ERR_NULL;
         };
         let sender = (!sender.is_null()).then(|| *sender);
-        let mut state = locked(state);
         let now_ms = now_of(&state, now_ms);
-        if state.endpoint.cancel_received(id, sender, reason, now_ms) {
-            Z_OK
-        } else {
-            ZEXT_ERR_NOT_FOUND
-        }
+        found(state.endpoint.cancel_received(id, sender, reason, now_ms))
     })
 }
 
@@ -1414,10 +1398,9 @@ pub unsafe extern "C" fn zext_transfer_endpoint_poll(
     now_ms: u64,
 ) -> ZResult {
     guarded(|| {
-        let Some(state) = behind::<State>(word(this_)) else {
+        let Some(mut state) = state_of(this_) else {
             return Z_ERR_NULL;
         };
-        let mut state = locked(state);
         if bound(&state) {
             return Z_EINVAL;
         }
@@ -1440,13 +1423,13 @@ pub unsafe extern "C" fn zext_transfer_endpoint_get_next_due(
     out: *mut u64,
 ) -> ZResult {
     guarded(|| {
-        let Some(state) = behind::<State>(word(this_)) else {
+        let Some(state) = state_of(this_) else {
             return Z_ERR_NULL;
         };
         if out.is_null() {
             return Z_ERR_NULL;
         }
-        match locked(state).endpoint.next_due_ms() {
+        match state.endpoint.next_due_ms() {
             Some(due) => {
                 *out = due;
                 Z_OK
@@ -1478,10 +1461,9 @@ pub unsafe extern "C" fn zext_transfer_endpoint_next_put(
             Err(code) => return code,
         };
         out.put(&zext_transfer_put_t::default());
-        let Some(state) = behind::<State>(word(this_)) else {
+        let Some(mut state) = state_of(this_) else {
             return Z_ERR_NULL;
         };
-        let mut state = locked(state);
         if bound(&state) {
             return Z_EINVAL;
         }
@@ -1514,7 +1496,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_settle(
     now_ms: u64,
 ) -> ZResult {
     guarded(|| {
-        let Some(state) = behind::<State>(word(this_)) else {
+        let Some(mut state) = state_of(this_) else {
             return Z_ERR_NULL;
         };
         let outcome = match outcome {
@@ -1523,7 +1505,6 @@ pub unsafe extern "C" fn zext_transfer_endpoint_settle(
             ZEXT_TRANSFER_PUT_LATER => Outcome::Later,
             _ => return Z_EINVAL,
         };
-        let mut state = locked(state);
         if bound(&state) {
             return Z_EINVAL;
         }
@@ -1552,31 +1533,24 @@ pub unsafe extern "C" fn zext_transfer_endpoint_next_event(
             Ok(out) => out,
             Err(code) => return code,
         };
-        out.put(&zext_transfer_endpoint_event_t::default());
-        let Some(state) = behind::<State>(word(this_)) else {
+        // One event, written field by field: each way an event is told says only its own.
+        let mut told = zext_transfer_endpoint_event_t::default();
+        out.put(&told);
+        let Some(mut state) = state_of(this_) else {
             return Z_ERR_NULL;
         };
-        let mut state = locked(state);
         let Some(event) = state.endpoint.next_event() else {
             return ZEXT_ERR_NOT_FOUND;
         };
-        let told = match event {
-            Event::Offered { place, offer, asks } => zext_transfer_endpoint_event_t {
-                kind: ZEXT_TRANSFER_EVENT_OFFERED,
-                place: u32::try_from(place).unwrap_or(u32::MAX),
-                asks: u8::from(asks),
-                ..zext_transfer_endpoint_event_t::offered(&offer)
-            },
+        match event {
+            Event::Offered { place, offer, asks } => {
+                told.say_held(ZEXT_TRANSFER_EVENT_OFFERED, place, &offer, asks);
+            }
             Event::Received { place, offer, asks } => {
                 let whole = state.endpoint.whole(place).unwrap_or(&[]);
-                zext_transfer_endpoint_event_t {
-                    kind: ZEXT_TRANSFER_EVENT_RECEIVED,
-                    place: u32::try_from(place).unwrap_or(u32::MAX),
-                    asks: u8::from(asks),
-                    whole: whole.as_ptr(),
-                    whole_len: whole.len(),
-                    ..zext_transfer_endpoint_event_t::offered(&offer)
-                }
+                told.say_held(ZEXT_TRANSFER_EVENT_RECEIVED, place, &offer, asks);
+                told.whole = whole.as_ptr();
+                told.whole_len = whole.len();
             }
             Event::Failed {
                 offer,
@@ -1584,14 +1558,13 @@ pub unsafe extern "C" fn zext_transfer_endpoint_next_event(
                 reason,
                 bytes,
             } => {
-                let offered = zext_transfer_endpoint_event_t::offered(&offer);
-                zext_transfer_endpoint_event_t {
-                    kind: ZEXT_TRANSFER_EVENT_FAILED,
-                    failure: failure_of(why),
-                    reason: reason.unwrap_or(0),
-                    has: offered.has | reason.map_or(0, |_| ZEXT_TRANSFER_HAS_REASON),
-                    bytes,
-                    ..offered
+                told.kind = ZEXT_TRANSFER_EVENT_FAILED;
+                told.say(&offer);
+                told.failure = failure_of(why);
+                told.bytes = bytes;
+                if let Some(reason) = reason {
+                    told.reason = reason;
+                    told.has |= ZEXT_TRANSFER_HAS_REASON;
                 }
             }
             Event::ReceiverEnded {
@@ -1600,22 +1573,22 @@ pub unsafe extern "C" fn zext_transfer_endpoint_next_event(
                 end,
                 result,
                 answer,
-            } => zext_transfer_endpoint_event_t {
-                kind: ZEXT_TRANSFER_EVENT_RECEIVER_ENDED,
-                message,
-                receiver,
-                end: end_of(end),
-                answer: answer.map_or(ZEXT_TRANSFER_ANSWER_NONE, answer_of),
-                result: result.unwrap_or(0),
-                has: result.map_or(0, |_| ZEXT_TRANSFER_HAS_RESULT),
-                ..zext_transfer_endpoint_event_t::default()
-            },
-            Event::Over { message } => zext_transfer_endpoint_event_t {
-                kind: ZEXT_TRANSFER_EVENT_OVER,
-                message,
-                ..zext_transfer_endpoint_event_t::default()
-            },
-        };
+            } => {
+                told.kind = ZEXT_TRANSFER_EVENT_RECEIVER_ENDED;
+                told.message = message;
+                told.receiver = receiver;
+                told.end = end_of(end);
+                told.answer = answer.map_or(ZEXT_TRANSFER_ANSWER_NONE, answer_of);
+                if let Some(result) = result {
+                    told.result = result;
+                    told.has |= ZEXT_TRANSFER_HAS_RESULT;
+                }
+            }
+            Event::Over { message } => {
+                told.kind = ZEXT_TRANSFER_EVENT_OVER;
+                told.message = message;
+            }
+        }
         out.put(&told);
         Z_OK
     })
@@ -1644,7 +1617,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_admit(
     now_ms: u64,
 ) -> ZResult {
     guarded(|| {
-        let Some(state) = behind::<State>(word(this_)) else {
+        let Some(mut state) = state_of(this_) else {
             return Z_ERR_NULL;
         };
         let Some(admission) = admission_of(answer, room) else {
@@ -1653,13 +1626,8 @@ pub unsafe extern "C" fn zext_transfer_endpoint_admit(
         let Ok(place) = usize::try_from(place) else {
             return ZEXT_ERR_NOT_FOUND;
         };
-        let mut state = locked(state);
         let now_ms = now_of(&state, now_ms);
-        if state.endpoint.admit(place, admission, now_ms) {
-            Z_OK
-        } else {
-            ZEXT_ERR_NOT_FOUND
-        }
+        found(state.endpoint.admit(place, admission, now_ms))
     })
 }
 
@@ -1700,7 +1668,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_judge(
     now_ms: u64,
 ) -> ZResult {
     guarded(|| {
-        let Some(state) = behind::<State>(word(this_)) else {
+        let Some(mut state) = state_of(this_) else {
             return Z_ERR_NULL;
         };
         let Some(verdict) = verdict_of(reason) else {
@@ -1709,7 +1677,6 @@ pub unsafe extern "C" fn zext_transfer_endpoint_judge(
         let Ok(place) = usize::try_from(place) else {
             return ZEXT_ERR_NOT_FOUND;
         };
-        let mut state = locked(state);
         let now_ms = now_of(&state, now_ms);
         match state.endpoint.judge(place, verdict, now_ms) {
             Ok(()) => Z_OK,
@@ -1747,19 +1714,14 @@ pub unsafe extern "C" fn zext_transfer_endpoint_give_back(
     now_ms: u64,
 ) -> ZResult {
     guarded(|| {
-        let Some(state) = behind::<State>(word(this_)) else {
+        let Some(mut state) = state_of(this_) else {
             return Z_ERR_NULL;
         };
         let Ok(place) = usize::try_from(place) else {
             return ZEXT_ERR_NOT_FOUND;
         };
-        let mut state = locked(state);
         let now_ms = now_of(&state, now_ms);
-        if state.endpoint.give_back(place, now_ms) {
-            Z_OK
-        } else {
-            ZEXT_ERR_NOT_FOUND
-        }
+        found(state.endpoint.give_back(place, now_ms))
     })
 }
 

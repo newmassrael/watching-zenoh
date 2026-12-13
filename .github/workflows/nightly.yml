@@ -1097,7 +1097,7 @@ jobs:
   # measurement, and `timeout-minutes` is a ceiling until then. Each release profile is built in its
   # debug and its release form for a target no cache entry holds, compiled from nothing.
   pico-windows-release:
-    name: the release profiles' library for x64 and x86 Windows, compiled and linked on Linux (Layers C1pw, C1pd)
+    name: the release profiles' library for Windows, compiled and linked on Linux (Layers C1pw, C1pd)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-windows-release')) }}
     runs-on: ubuntu-22.04
@@ -1334,7 +1334,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Prerequisites ready
@@ -1738,6 +1738,15 @@ jobs:
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
+      - name: Install the Rust toolchain the pinned zenoh release declares
+        # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
+        # read from the release record, as the interop job reads it.
+        run: |
+          set -euo pipefail
+          channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
+          echo "zenoh's pinned release declares $channel"
+          rustup toolchain install "$channel" --profile minimal
+
       # ThreadSanitizer maps its shadow at fixed addresses, which the runner kernel's
       # high-entropy mmap randomisation can collide with; 28 bits is the value its runtime
       # documents as compatible.
@@ -1817,6 +1826,15 @@ jobs:
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Install the Rust toolchain the pinned zenoh release declares
+        # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
+        # read from the release record, as the interop job reads it.
+        run: |
+          set -euo pipefail
+          channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
+          echo "zenoh's pinned release declares $channel"
+          rustup toolchain install "$channel" --profile minimal
 
       - name: Prerequisites ready
         id: ready

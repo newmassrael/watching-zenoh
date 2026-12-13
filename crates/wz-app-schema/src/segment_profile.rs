@@ -107,18 +107,18 @@
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
-use wz_session_core::sentence;
 
 use wz_session_core::json5::Json5Value;
 
 use crate::crc_table::{width_mask, Crc};
 use crate::e2e_profile::{
-    field_called, optional, read_crc_object, read_field_head, read_json, read_name, Covered,
-    CrcFields, DocError, Pointer, MAX_FIELDS,
+    field_called, read_crc_object, read_field_head, read_json, read_own_name, Covered, CrcFields,
+    DocError, Members, Pointer, MAX_FIELDS,
 };
-use crate::json_doc::Entries;
+use crate::json_doc::Refused;
 pub use crate::layout_table::Order;
 use crate::message_layout::{read_equals, read_order};
+use crate::refusal;
 
 /// The largest whole message a segment profile may admit, in bytes.
 ///
@@ -309,19 +309,27 @@ impl SegmentProfile {
     /// reads the document of its text: a profile that stands inside a larger document is read
     /// where it stands, with no text written and read again.
     pub fn from_tree(root: &Json5Value) -> Result<Self, DocError> {
+        Self::read(root).map_err(DocError::from)
+    }
+
+    // Out of line, so the reader stays one body of this crate, which runs once and is built for
+    // size, and is not made again inside a door that is built for speed.
+    #[inline(never)]
+    fn read(root: &Json5Value) -> Result<Self, Refused> {
         let doc = Pointer::text("");
-        let entries = doc.object(root)?;
-        doc.check_keys(entries, "name, segments")?;
-        let name = read_name(&doc.key("name"), doc.required(entries, "name")?)?;
+        let members = doc.members(root, "name, segments")?;
+        let name = read_own_name(&members)?;
 
         let path = Pointer::text("/segments");
-        let body = path.object(doc.required(entries, SEGMENTS_KEY)?)?;
-        path.check_keys(body, "fields, crc, stream, transfer, total, offset, offset_unit, segment_bytes, last, total_max",
+        let body = path.members(
+            members.required(SEGMENTS_KEY)?,
+            "fields, crc, stream, transfer, total, offset, offset_unit, segment_bytes, last, \
+             total_max",
         )?;
-        let fields = read_fields(path.required(body, "fields")?, &path.key("fields"))?;
+        let fields = read_fields(body.required("fields")?, &path.key("fields"))?;
         let header_bytes = fields.iter().map(|f| f.bytes).sum();
 
-        let crc = match optional(body, "crc") {
+        let crc = match body.get("crc") {
             Some(value) => Some(read_crc(value, &path.key("crc"), &fields)?),
             None => None,
         };
@@ -338,20 +346,21 @@ impl SegmentProfile {
         if let Some(crc) = &crc {
             taken.push((crc.field, "crc"));
         }
-        let mut role = |key: &'static str| -> Result<usize, DocError> {
+        type Taken = Vec<(usize, &'static str)>;
+        let role = |taken: &mut Taken, key: &'static str| -> Result<usize, Refused> {
             let role_at = path.key(key);
-            let name = role_at.read_string(path.required(body, key)?)?;
+            let name = body.string(key)?;
             let index = field_called(&fields.as_slice(), name, &role_at)?;
-            claim(&fields, &mut taken, index, key, &role_at)?;
+            claim(&fields, taken, index, key, &role_at)?;
             Ok(index)
         };
-        let transfer = role("transfer")?;
-        let total = role("total")?;
-        let offset = role("offset")?;
+        let transfer = role(&mut taken, "transfer")?;
+        let total = role(&mut taken, "total")?;
+        let offset = role(&mut taken, "offset")?;
 
         let stream_at = path.key("stream");
         let mut stream = Vec::new();
-        if let Some(value) = optional(body, "stream") {
+        if let Some(value) = body.get("stream") {
             for (i, item) in stream_at.array(value)?.iter().enumerate() {
                 let here = stream_at.index(i);
                 let name = here.read_string(item)?;
@@ -361,29 +370,14 @@ impl SegmentProfile {
             }
         }
 
-        let last = match optional(body, "last") {
-            Some(value) => {
-                let last_at = path.key("last");
-                let name = last_at.read_string(value)?;
-                let index = field_called(&fields.as_slice(), name, &last_at)?;
-                claim(&fields, &mut taken, index, "last", &last_at)?;
-                Some(index)
-            }
+        let last = match body.get("last") {
+            Some(_) => Some(role(&mut taken, "last")?),
             None => None,
         };
 
-        let max_at = path.key("total_max");
-        let total_max = max_at.read_uint(path.required(body, "total_max")?)?;
-        if total_max == 0 || total_max > MAX_TOTAL_BYTES {
-            return Err(max_at.refuse(sentence![
-                "`total_max` is 1 to ",
-                MAX_TOTAL_BYTES,
-                " bytes, this one is ",
-                total_max
-            ]));
-        }
+        let total_max = read_bytes(&body, "total_max", "`total_max` is")?;
 
-        let (offset_unit, segment_bytes) = read_unit(body, &path)?;
+        let (offset_unit, segment_bytes) = read_unit(&body)?;
 
         Ok(Self {
             name,
@@ -478,51 +472,40 @@ impl SegmentProfile {
 /// The offset's unit and, for one in segments, the segment's bytes: required
 /// with `"segments"` and refused with `"bytes"`, so a value never stands
 /// unread.
-fn read_unit(body: &Entries, path: &Pointer<'_>) -> Result<(OffsetUnit, Option<u64>), DocError> {
-    let unit_at = path.key("offset_unit");
-    let unit = match optional(body, "offset_unit") {
-        None => OffsetUnit::Bytes,
-        Some(value) => match unit_at.read_string(value)? {
-            "bytes" => OffsetUnit::Bytes,
-            "segments" => OffsetUnit::Segments,
-            other => {
-                return Err(unit_at.refuse(sentence![
-                    "`",
-                    other,
-                    "` is not an offset unit: write \"bytes\" or \"segments\""
-                ]))
-            }
-        },
+fn read_unit(body: &Members<'_>) -> Result<(OffsetUnit, Option<u64>), Refused> {
+    let not = "an offset unit: write \"bytes\" or \"segments\"";
+    let unit = match body.choice("offset_unit", "bytes, segments", not)? {
+        0 => OffsetUnit::Bytes,
+        _ => OffsetUnit::Segments,
     };
-    let bytes_at = path.key("segment_bytes");
-    let bytes = match (unit, optional(body, "segment_bytes")) {
+    let bytes = match (unit, body.get("segment_bytes")) {
         (OffsetUnit::Bytes, None) => None,
         (OffsetUnit::Bytes, Some(_)) => {
-            return Err(bytes_at.refuse(
+            return Err(body.key("segment_bytes").refuse(
                 "`segment_bytes` scales an offset in segments, and this profile's offsets are \
                  in bytes",
             ))
         }
         (OffsetUnit::Segments, None) => {
-            return Err(path.refuse(
+            return Err(body.at().refuse(
                 "an offset in segments needs `segment_bytes`, the bytes of the segments it \
                  counts",
             ))
         }
-        (OffsetUnit::Segments, Some(value)) => {
-            let bytes = bytes_at.read_uint(value)?;
-            if bytes == 0 || bytes > MAX_TOTAL_BYTES {
-                return Err(bytes_at.refuse(sentence![
-                    "`segment_bytes` is 1 to ",
-                    MAX_TOTAL_BYTES,
-                    " bytes, this one is ",
-                    bytes
-                ]));
-            }
-            Some(bytes)
+        (OffsetUnit::Segments, Some(_)) => {
+            Some(read_bytes(body, "segment_bytes", "`segment_bytes` is")?)
         }
     };
     Ok((unit, bytes))
+}
+
+/// The member `key` of `body`, a number of bytes a message may have: 1 to [`MAX_TOTAL_BYTES`],
+/// refused otherwise as what `what` says it is.
+#[inline(never)]
+pub(crate) fn read_bytes(body: &Members<'_>, key: &str, what: &str) -> Result<u64, Refused> {
+    let bytes = body.uint(key)?;
+    body.key(key)
+        .check_range(bytes, MAX_TOTAL_BYTES, what, " bytes")
 }
 
 /// Give `index` the role `role`, refusing a field that already has one or that
@@ -534,51 +517,45 @@ fn claim(
     index: usize,
     role: &'static str,
     path: &Pointer<'_>,
-) -> Result<(), DocError> {
+) -> Result<(), Refused> {
     let name = &fields[index].name;
     if let Some((_, earlier)) = taken.iter().find(|(i, _)| *i == index) {
-        return Err(path.refuse(sentence![
+        return Err(refusal![
+            path,
             "the field `",
             name,
             "` is already the ",
             earlier,
             " field: a field has one role"
-        ]));
+        ]);
     }
     if fields[index].equals.is_some() {
-        return Err(path.refuse(sentence![
+        return Err(refusal![
+            path,
             "the field `",
             name,
             "` holds a fixed value (`equals`), so it cannot be the ",
             role,
             " field"
-        ]));
+        ]);
     }
     taken.push((index, role));
     Ok(())
 }
 
-fn read_fields(value: &Json5Value, path: &Pointer<'_>) -> Result<Vec<Field>, DocError> {
+fn read_fields(value: &Json5Value, path: &Pointer<'_>) -> Result<Vec<Field>, Refused> {
     let items = path.array(value)?;
-    if items.is_empty() || items.len() > MAX_FIELDS {
-        return Err(path.refuse(sentence![
-            "a segment profile has 1 to ",
-            MAX_FIELDS,
-            " fields, this one has ",
-            items.len()
-        ]));
-    }
+    path.check_count(items.len(), MAX_FIELDS, "a segment profile", "fields")?;
     let mut fields: Vec<Field> = Vec::with_capacity(items.len());
     let mut offset = 0usize;
     for (i, item) in items.iter().enumerate() {
         let here = path.index(i);
-        let entries = here.object(item)?;
-        here.check_keys(entries, "name, bytes, order, equals")?;
+        let field = here.members(item, "name, bytes, order, equals")?;
 
         let named = |name: &str| fields.iter().any(|f| f.name == name);
-        let (name, bytes) = read_field_head(&here, entries, &named)?;
-        let order = read_order(entries, &here)?;
-        let equals = read_equals(entries, &here, bytes)?;
+        let (name, bytes) = read_field_head(&field, &named)?;
+        let order = read_order(&field)?;
+        let equals = read_equals(&field, bytes)?;
         fields.push(Field {
             name,
             bytes,
@@ -600,13 +577,14 @@ impl CrcFields for &[Field] {
         self[index].bytes
     }
 
-    fn may_hold_crc(&self, index: usize, path: &Pointer<'_>) -> Result<(), DocError> {
+    fn may_hold_crc(&self, index: usize, path: &Pointer<'_>) -> Result<(), Refused> {
         if self[index].equals.is_some() {
-            return Err(path.refuse(sentence![
+            return Err(refusal![
+                path,
                 "the crc field `",
                 self[index].name,
                 "` holds a fixed value (`equals`): it holds the result"
-            ]));
+            ]);
         }
         Ok(())
     }
@@ -616,7 +594,7 @@ impl CrcFields for &[Field] {
     }
 }
 
-fn read_crc(value: &Json5Value, path: &Pointer<'_>, fields: &[Field]) -> Result<CrcSpec, DocError> {
+fn read_crc(value: &Json5Value, path: &Pointer<'_>, fields: &[Field]) -> Result<CrcSpec, Refused> {
     let crc = read_crc_object(value, path, &fields)?;
     let mut cover = Vec::with_capacity(crc.cover.len());
     for (i, entry) in crc.cover.into_iter().enumerate() {

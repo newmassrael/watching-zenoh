@@ -8,8 +8,9 @@
 //! `S_MID_HELLO` is `0x02` and so is `T_MID_OPEN`
 //! (`wz_codecs::wire_const`). Which namespace a byte belongs to is decided by
 //! the link that carried it, not by the byte — so a decoder handed the wrong
-//! namespace does not fail, it MISREADS, and a misread is worse than an
-//! un-read because every downstream assertion still holds.
+//! namespace need not fail, it MISREADS whatever its own rules do not refuse,
+//! and a misread is worse than an un-read because every downstream assertion
+//! still holds.
 //!
 //! [`parse_scouting`] is the other half of that pair: it decodes one datagram
 //! in the SCOUTING namespace, exactly as [`crate::inbound::parse_inbound`]
@@ -406,9 +407,15 @@ mod tests {
 
     #[cfg(feature = "codec-scout")]
     fn scout_wire(flags: u8) -> alloc::vec::Vec<u8> {
+        scout_wire_asking(0x03, flags)
+    }
+
+    /// [`scout_wire`] asking for the roles of `what`.
+    #[cfg(feature = "codec-scout")]
+    fn scout_wire_asking(what: u8, flags: u8) -> alloc::vec::Vec<u8> {
         let mut scout = Scout::new();
         scout.version = 0x09;
-        scout.set_what(0x03);
+        scout.set_what(what);
         scout.set_i(true);
         scout.set_zid_len_m1(3);
         scout.zid = Some(
@@ -445,17 +452,36 @@ mod tests {
     /// module fixes: the same bytes read through the TRANSPORT namespace do
     /// not fail — they come back as a confident `Init`. A test that only
     /// asserted the positive arm would pass on a build that still misroutes.
+    ///
+    /// An Init's role lies where a Scout's `what` has its low two bits, so the
+    /// one Scout a participant's transport read does refuse is one asking for
+    /// the router and the peer together, whose bits are no role's: every other
+    /// mask a Scout asks with comes back as an `Init`.
     #[cfg(all(feature = "codec-scout", feature = "codec-init-body"))]
     #[test]
     fn the_same_bytes_read_as_transport_are_a_confident_init() {
-        let wire = scout_wire(0);
-        let misread = crate::inbound::parse_inbound(&wire)
-            .expect("this is the defect: it does not fail, it misreads");
-        assert!(
-            matches!(misread, crate::inbound::InboundFrame::Init { .. }),
-            "a SCOUT read in the transport namespace comes back as Init, not \
-             as an error: {misread:?}"
-        );
+        for what in 0b001..=0b111u8 {
+            let wire = scout_wire_asking(what, 0);
+            assert!(
+                matches!(parse_scouting(&wire), Ok(ScoutingFrame::Scout { .. })),
+                "CONTROL: a Scout asking {what:#05b}"
+            );
+            let read = crate::inbound::parse_inbound(&wire);
+            if what & 0b11 == 0b11 {
+                assert_eq!(
+                    read.err(),
+                    Some(InboundParseError::UndefinedRole),
+                    "a SCOUT asking {what:#05b} read as an Init names no role"
+                );
+                continue;
+            }
+            let misread = read.expect("this is the defect: it does not fail, it misreads");
+            assert!(
+                matches!(misread, crate::inbound::InboundFrame::Init { .. }),
+                "a SCOUT asking {what:#05b} read in the transport namespace comes \
+                 back as Init, not as an error: {misread:?}"
+            );
+        }
     }
 
     #[cfg(feature = "codec-hello")]

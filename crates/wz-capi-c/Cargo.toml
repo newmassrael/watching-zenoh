@@ -103,6 +103,7 @@ default = [
     "timestamping",
     "peer",
     "scout",
+    "peer-scouting",
     "query",
     "queryable",
     "liveliness",
@@ -262,15 +263,23 @@ os-host = [
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
 # the nodes of a mesh. A build without them opens a client session to the endpoints it dials.
 # Each engine holds them, the cooperative one as its listening role (`wz-capi-coop`'s `listen`,
-# `udp/` among its ports as zenoh-c's peer listens on one), its answer to the Scouts of the
-# session's scouting group (`scout-answer`), which zenoh's peer gives, and its connection to the
-# nodes its scouting finds (`scout-autoconnect`), as zenoh's runtime connects every role whose
-# autoconnect is on, so it selects neither.
+# `udp/` among its ports as zenoh-c's peer listens on one), so it selects neither. The role brings
+# no scouting: a peer of a build without it listens and dials the endpoints its document states.
 peer = [
-    "scout",
     "wz-capi-core?/peer",
     "wz-capi-coop?/listen",
     "wz-capi-coop?/udp-listen",
+    # Where the session says it listens (`SessionApi::listen_locators`), scouting or not.
+    "wz-capi-coop?/host-locators",
+]
+# What zenoh's peer does with its scouting group: it answers the Scouts of the group
+# (`wz-capi-coop`'s `scout-answer`) and connects to the nodes its own scouting finds
+# (`scout-autoconnect`), as zenoh's runtime connects every role whose autoconnect is on. Each
+# engine does both, so it selects neither. A build without it opens a peer as one whose document
+# turns both off.
+peer-scouting = [
+    "peer",
+    "scout",
     "wz-capi-coop?/scout-answer",
     "wz-capi-coop?/scout-autoconnect",
 ]

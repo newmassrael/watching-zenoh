@@ -367,14 +367,21 @@ compile_error!(
 #[cfg(all(feature = "advanced", not(feature = "os-host")))]
 compile_error!("wz-capi-pico: `advanced` needs a host's lock and wall clock: `os-host`");
 
-// `scout` asks each interface of a host by a socket of its own, and `multicast-transport` joins a
-// group on a host's sockets (`wz-runtime-posix`), which a Zephyr image has none of; `peer` and
-// `multicast-transport` bring `scout`. Beside `os-zephyr` alone it is refused by name, rather than
-// by the host's paths the image lacks.
+// `scout` asks each interface of a host by a socket of its own (`wz-runtime-posix`), which a Zephyr
+// image has none of. Beside `os-zephyr` alone it is refused by name, rather than by the host's
+// paths the image lacks.
 #[cfg(all(feature = "os-zephyr", feature = "scout", not(feature = "os-host")))]
 compile_error!(
-    "wz-capi-pico: `scout`, which `peer` and `multicast-transport` bring, opens a host's \
-     multicast sockets, and a Zephyr image has none: an image scouts with `scout-mcu`"
+    "wz-capi-pico: `scout` opens a host's multicast sockets, and a Zephyr image has none: an image \
+     scouts with `scout-mcu`"
+);
+
+// `peer` listens on a host's sockets and `multicast-transport`, which brings it, joins a group on
+// them; the links of a Zephyr image (`wz-runtime-zephyr`) dial and listen on nothing.
+#[cfg(all(feature = "os-zephyr", feature = "peer", not(feature = "os-host")))]
+compile_error!(
+    "wz-capi-pico: `peer`, which `multicast-transport` brings, listens on a host's sockets, and \
+     the links of a Zephyr image only dial"
 );
 
 pub mod abi;

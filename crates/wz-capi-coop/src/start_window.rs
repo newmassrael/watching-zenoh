@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The window the open of a peer or a router made from its plan (`open-plan`) is held for, as
+//! zenoh's runtime holds it (`zenoh/src/net/runtime/orchestrator.rs`). It is the role's and not its
+//! scouting's: a peer that only dials waits for what it dials behind its open, and a router waits
+//! whatever it does.
+
+use core::time::Duration;
+
+use wz_capi_port::EngineCallbacks;
+use wz_host_sync::Instant;
+use wz_open_plan::open_plan::OpenPlan;
+use wz_open_plan::startup_phase::{endpoint_policy, endpoint_schedule, PhaseArm};
+use wz_runtime_coop::ClockSource;
+use wz_session_core::WhatAmI;
+
+use crate::{CoopLinks, Session};
+
+/// How often an open in its start window looks whether what it waits for has been reached.
+const WINDOW_LOOK: Duration = Duration::from_millis(10);
+
+/// What a session's open waits for once its read runs, read off its plan.
+pub struct StartWindow {
+    /// How long a peer's open waits for its start conditions, where it waits.
+    window: Option<Duration>,
+    /// The rows of the endpoints the peer connects behind its open, each of which its start
+    /// conditions wait for.
+    behind: Vec<usize>,
+    /// How long a router's open is held, whatever it found.
+    router_hold: Option<Duration>,
+}
+
+impl StartWindow {
+    /// A peer that scouts or states endpoints to dial waits up to `scouting/delay` for its
+    /// start conditions, unless `open/return_conditions/connect_scouted` is off, as zenoh's
+    /// does (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `&& tokio::time::timeout(delay, self.state.start_conditions.notified())`): a node
+    /// reached, and each endpoint it connects in the background
+    /// (`self.spawn_peer_connector(endpoint.clone()).await`) among those reached. A router's
+    /// open is held `scouting/delay` in full, as zenoh's `start_router` ends
+    /// (`tokio::time::sleep(delay).await;`).
+    pub fn of(plan: &OpenPlan) -> Self {
+        let waits =
+            plan.role == WhatAmI::Peer && (plan.scouting.is_some() || !plan.connect.is_empty());
+        let behind = plan
+            .connect
+            .iter()
+            .enumerate()
+            .filter(|(_, endpoint)| {
+                let policy = endpoint_policy(plan.dial.policy, endpoint);
+                let schedule = endpoint_schedule(plan.dial.schedule, endpoint);
+                policy.arm(schedule) == PhaseArm::RetryInBackground
+            })
+            .map(|(row, _)| row)
+            .collect();
+        Self {
+            window: plan.dial.start_window.filter(|_| waits),
+            behind,
+            router_hold: (plan.role == WhatAmI::Router).then_some(plan.dial.router_hold),
+        }
+    }
+
+    /// Hold the open of `engine`'s session for its window.
+    pub fn hold<L, C, Abi>(&self, engine: &Session<L, C, Abi>)
+    where
+        L: CoopLinks + 'static,
+        C: ClockSource + Clone + 'static,
+        Abi: EngineCallbacks,
+    {
+        match (self.router_hold, self.window) {
+            (Some(hold), _) => wz_host_sync::sleep(hold),
+            (None, Some(window)) => {
+                // A window past the clock's reach has no end but the start it waits for.
+                let deadline = Instant::now().checked_add(window);
+                while !self.started(engine)
+                    && deadline.is_none_or(|deadline| Instant::now() < deadline)
+                {
+                    wz_host_sync::sleep(WINDOW_LOOK);
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// Whether the start conditions of a peer's open are met: zenoh's are told only as a node's
+    /// face comes up, a connector of an endpoint behind the open ending with it
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `if peer_connectors.iter().all(|pc| pc.terminated) {`), so a node is reached and every
+    /// endpoint `behind` is among those reached.
+    fn started<L, C, Abi>(&self, engine: &Session<L, C, Abi>) -> bool
+    where
+        L: CoopLinks + 'static,
+        C: ClockSource + Clone + 'static,
+        Abi: EngineCallbacks,
+    {
+        engine.faces_up() > 0 && self.behind.iter().all(|row| engine.endpoint_up(*row))
+    }
+}

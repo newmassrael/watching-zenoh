@@ -44,6 +44,8 @@ impl EngineBuild for CoopBuild {
         // session's own scouting for the nodes to connect to. A build that scouts as zenoh does
         // (`scout-survey`) plans it, for its ABI to find a client's node with before the open.
         scout: cfg!(feature = "scout-survey"),
+        scout_answer: cfg!(feature = "scout-answer"),
+        scout_autoconnect: cfg!(feature = "scout-autoconnect"),
         gossip: cfg!(feature = "gossip"),
         // The session routes between its faces as a node of the plan's role (`router`,
         // `CoopConfig::node`), which keeps its south apart as the plan states.
@@ -2269,7 +2271,7 @@ mod tests {
     /// face its limits admit, less its dial's, for the nodes it will find; one whose autoconnect
     /// names nobody and that does not gossip, and a client, which only looks for its first node,
     /// hold none. Turned red by a peer that autoconnects with no face to open.
-    #[cfg(all(feature = "listen", feature = "scout-survey"))]
+    #[cfg(feature = "scout-autoconnect")]
     #[test]
     fn a_peer_that_connects_to_what_it_finds_holds_the_faces_for_them() {
         let admitted = admitted_faces(&wz_session_core::limits::SessionLimits::defaults())
