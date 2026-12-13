@@ -318,7 +318,8 @@ reading mark the hold must find (`begin_due_read`, `hold_due`). The group's memb
 group lane's, on `PeerRx` (section 7), built so (`aaceb5925a`, `3d42024b18`, `145f2809bd`): the group's due
 holds its beacon (a `join_interval_ms` after the last JOIN, the group's keep-alive), its members' first
 lapse and its chains' first deadline; a member's receipt stores its heard stamp in its `PeerRx` and
-nothing else; an admission or a JOIN that restates a lease re-arms the due; at the due one walk judges
+nothing else; an admission or a JOIN that restates a lease lowers the table's one first lapse
+(`MulticastDispatcher::first_lapse_ms`), and the step's end the due to it; at that lapse one walk judges
 each member's lease a whole lease after it was heard (`MulticastDispatcher::sweep_one` over a
 `LapseWalk`) and reads the next lapse of those left, whatever the step read, in the direct form's step
 (the due a word of the group's row) and the MCU pump alike (the pump's tick sweep is gone).

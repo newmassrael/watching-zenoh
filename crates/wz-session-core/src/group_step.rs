@@ -153,14 +153,14 @@ pub trait GroupChains<const MAX_PEERS: usize, G: TableGrowth, W: MemberRow> {
         stats: &R,
     ) -> Option<Self::Resume>;
     /// At the group's due: let go of the members whose lease lapsed at `now_ms` and the chains
-    /// past their deadline, each told `events`, and answer the first instant one of those left is
-    /// due, `u64::MAX` for none.
+    /// past their deadline, each told `events`. What is left says when it is next due
+    /// ([`MulticastDispatcher::first_lapse_ms`], [`Self::due_ms`]).
     fn sweep<F: EventSink + ?Sized>(
         &mut self,
         table: &mut TableRef<'_, MAX_PEERS, G, W>,
         now_ms: u64,
         events: &mut Held<'_, F>,
-    ) -> u64;
+    );
     /// The first deadline of a chain, `u64::MAX` for none.
     fn due_ms(&self) -> u64;
     /// Let go of every member's chains: a session of the group ended, or one begins over the rows
@@ -222,7 +222,7 @@ impl<const MAX_PEERS: usize, G: TableGrowth, W: MemberRow> GroupChains<MAX_PEERS
         table: &mut TableRef<'_, MAX_PEERS, G, W>,
         now_ms: u64,
         events: &mut Held<'_, F>,
-    ) -> u64 {
+    ) {
         let mut walk = LapseWalk::new();
         while let Some(departed) =
             table
@@ -233,7 +233,6 @@ impl<const MAX_PEERS: usize, G: TableGrowth, W: MemberRow> GroupChains<MAX_PEERS
                 events.event(IterationEvent::MulticastPeerLost(lost));
             }
         }
-        walk.next_due_ms()
     }
 
     fn due_ms(&self) -> u64 {
@@ -286,9 +285,8 @@ where
         table: &mut TableRef<'_, MAX_PEERS, G, W>,
         now_ms: u64,
         events: &mut Held<'_, F>,
-    ) -> u64 {
-        let lapse_ms = crate::multicast_rx::sweep_group_kept(table, self, now_ms, events);
-        lapse_ms.min(self.due_ms())
+    ) {
+        crate::multicast_rx::sweep_group_kept(table, self, now_ms, events);
     }
 
     fn due_ms(&self) -> u64 {
@@ -345,8 +343,8 @@ where
         table: &mut TableRef<'_, MAX_PEERS, G, W>,
         now_ms: u64,
         events: &mut Held<'_, F>,
-    ) -> u64 {
-        crate::multicast_rx::sweep_group_kept(table, self, now_ms, events)
+    ) {
+        crate::multicast_rx::sweep_group_kept(table, self, now_ms, events);
     }
 
     fn due_ms(&self) -> u64 {
@@ -405,7 +403,7 @@ where
         table: &mut TableRef<'_, MAX_PEERS, G, W>,
         now_ms: u64,
         events: &mut Held<'_, F>,
-    ) -> u64 {
+    ) {
         match self {
             Self::Router(router) => router.sweep(table, now_ms, events),
             Self::Own(own) => own.sweep(table, now_ms, events),
@@ -506,8 +504,9 @@ pub struct GroupStep<W: WordCell, P> {
     beacon_due_ms: u64,
     /// The session's one due, as its last reading of its deadlines held it: the first of its
     /// beacon, its members' first lapse and its chains' first deadline. A receipt moves a lapse
-    /// only later and writes nothing here; what may bring a deadline earlier (a member admitted or
-    /// restating its lease, a JOIN asked, a chain begun, a datagram kept) re-arms it.
+    /// only later and writes nothing here; a step that brought a deadline earlier (a member
+    /// admitted or restating its lease, a chain begun) lowers it to that, and a JOIN asked or a
+    /// datagram kept has it read anew.
     due: DueWord<W>,
     /// Where the walk of the datagram the socket keeps stopped.
     resume: Option<P>,
@@ -576,12 +575,11 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
 
     /// Whether a step at `now_ms` makes a send of its own, as [`Self::step`] decides it: its
     /// beacon a `join_interval_ms` after the last, or the end of its keep-alive tick. What a holder
-    /// that holds its send path for a step's own sends holds it for. A due re-armed by what can
-    /// only bring a lapse or a chain earlier (a member admitted or restating its lease, a chain
-    /// begun, a datagram kept) owes no send: a member's beacon read between two of the session's
-    /// owes the session's own nothing.
+    /// that holds its send path for a step's own sends holds it for. A due that came for a lapse, a
+    /// chain or a datagram kept owes no send: a member's beacon read between two of the session's
+    /// owes the session's own nothing. The due itself is not read: it is never held past these.
     pub fn owes_sends(&self, now_ms: u64) -> bool {
-        self.due.held().is_none_or(|due_ms| now_ms >= due_ms) && now_ms >= self.sends_due_ms()
+        now_ms >= self.sends_due_ms()
     }
 
     /// When the step's next send of its own is due: its beacon, or the end of its keep-alive tick.
@@ -837,9 +835,9 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     }
 
     /// End the step `begun` began, its reads made, `read_to_bound` where they ended on their
-    /// bound: a lapse a member's admission brought earlier re-armed, and, at the due, the members'
-    /// leases and the chains judged, whatever the step read, departures told `events`, and what
-    /// is left held as the next due.
+    /// bound: at the due, the members' leases and the chains judged, whatever the step read,
+    /// departures told `events`; and the first of what is left, and of what the reads brought,
+    /// held as the next due.
     pub fn settle<L, H, Q, E, const MAX_PEERS: usize, G, W2>(
         &mut self,
         begun: Begun<'_>,
@@ -859,27 +857,21 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         // The reads' records let the lock go, and the step's end reads the table, the chains and the
         // due under it.
         let mut events = Held::of(events);
-        // A member admitted, or one that restated its lease, may lapse before the held due.
-        if table.exclusive(events.hold()).take_lapse_rearm() {
-            self.due.rearm();
-        }
         // The members' leases and the chains are judged at the due, whatever this step read, as a
         // link's lease is: a member heard since its lease was read lapses later, and the walk finds
-        // it so. What is left is held as the next due.
+        // it so.
         if begun.due_came {
-            let lapse_ms = chains.sweep(table, begun.now_ms, &mut events);
-            let sends_ms = self.sends_due_ms();
-            self.due.hold(sends_ms.min(lapse_ms));
+            chains.sweep(table, begun.now_ms, &mut events);
+            self.due.hold(self.sends_due_ms());
         }
-        // A datagram the socket keeps is read on at once, and a chain a member began before the
-        // held due may come first: either has the due read anew.
-        if self.resume.is_some()
-            || self
-                .due
-                .held()
-                .is_some_and(|due_ms| chains.due_ms() < due_ms)
-        {
+        if self.resume.is_some() {
+            // A datagram the socket keeps is read on at once.
             self.due.rearm();
+        } else {
+            // What the reads brought, a member's lapse or a chain's deadline, may come before what
+            // is held, as may the first of those the walk left.
+            let lapse_ms = table.exclusive(events.hold()).first_lapse_ms();
+            self.due.lower(lapse_ms.min(chains.due_ms()));
         }
     }
 
@@ -1336,8 +1328,7 @@ mod tests {
             _table: &mut TableRef<'_, MAX_PEERS, G, W>,
             _now_ms: u64,
             _events: &mut Held<'_, F>,
-        ) -> u64 {
-            self.due_ms
+        ) {
         }
 
         fn due_ms(&self) -> u64 {
@@ -1910,8 +1901,7 @@ mod tests {
             _table: &mut TableRef<'_, MAX_PEERS, G, W>,
             _now_ms: u64,
             _events: &mut Held<'_, F>,
-        ) -> u64 {
-            u64::MAX
+        ) {
         }
 
         fn due_ms(&self) -> u64 {
@@ -2034,10 +2024,11 @@ mod tests {
     }
 
     /// A step owes a JOIN of its own at the first step, a beacon's interval after the last, and at
-    /// once after one is asked, and a member's JOIN read between two beacons, which re-arms the due
-    /// for the member's lease, owes none. The CONTROL is the due the member's JOIN left to be read
-    /// anew, and the beacon each step that owed one sent. Turned red by a JOIN owed wherever the
-    /// due is to be read anew (`GroupStep::owes_sends`).
+    /// once after one is asked, and a member's JOIN read between two beacons, which brings the due
+    /// down to the member's lapse where the build judges each member by its own, owes none. The
+    /// CONTROL is the due the member's JOIN left, and the beacon each step that owed one sent.
+    /// Turned red by a JOIN owed wherever the due came (`GroupStep::owes_sends`), by a member's
+    /// lapse not brought to the due, or by a due left to be read anew for it (`GroupStep::settle`).
     #[test]
     fn a_members_join_read_between_two_beacons_owes_no_beacon() {
         let interval_ms = params([0xAA, 0xBB, 0xCC, 0xDD]).join_interval_ms;
@@ -2052,18 +2043,26 @@ mod tests {
         assert_eq!(wire.sent.len(), 1, "CONTROL: the first beacon");
         assert!(!step.owes_sends(0), "none until its interval");
 
-        wire.inbound
-            .push_back((join_of([0x11, 0x22, 0x33, 0x44]), at(7447)));
+        let member = MulticastParams {
+            lease_ms: 400,
+            ..params([0x11, 0x22, 0x33, 0x44])
+        };
+        let join = encode_join(
+            &member,
+            &MulticastTxConduits::new(mask_from_res(member.seq_num_res)),
+        );
+        wire.inbound.push_back((join, at(7447)));
         assert!(step_at(&mut dispatcher, &mut wire, &mut step, 100, 1, &mut quiet).is_none());
         assert_eq!(dispatcher.active_peers(), 1, "the member admitted");
+        let due_ms = crate::policy::LeaseExpiry::of_the_build(501, interval_ms);
         assert_eq!(
             step.held_due_ms(),
-            None,
-            "CONTROL: the member's JOIN left the due to be read anew"
+            Some(due_ms),
+            "CONTROL: the member's lapse, or the beacon where the group judges together"
         );
         assert!(
-            !step.owes_sends(100),
-            "a member's JOIN owes the session's own beacon nothing"
+            !step.owes_sends(100) && !step.owes_sends(501),
+            "a member's JOIN and its lapse owe the session's own beacon nothing"
         );
         assert!(
             step.owes_sends(interval_ms),
