@@ -3789,6 +3789,117 @@ mod tests {
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 1);
     }
 
+    /// What a C callback read of the query it was handed, through the program's accessors.
+    #[derive(Debug, Default, PartialEq)]
+    struct ReadQuery {
+        calls: usize,
+        key: String,
+        parameters: Vec<u8>,
+        payload: Option<Vec<u8>>,
+        attachment: Option<Vec<u8>>,
+        /// The packed id and the schema; `None` when the accessor lent the default encoding.
+        encoding: Option<(u32, Option<Vec<u8>>)>,
+        source: Option<([u8; 16], u32, u32)>,
+    }
+
+    unsafe extern "C" fn read_query(query: *const z_loaned_query_t, context: *mut c_void) {
+        let read = &mut *context.cast::<ReadQuery>();
+        read.calls += 1;
+        read.key = keyexpr_str(z_query_keyexpr(query))
+            .expect("a key")
+            .to_owned();
+        let mut parameters: z_view_string_t = core::mem::zeroed();
+        z_query_parameters(query, &mut parameters);
+        read.parameters = if parameters._start.is_null() {
+            Vec::new()
+        } else {
+            core::slice::from_raw_parts(parameters._start, parameters._len).to_vec()
+        };
+        read.payload =
+            crate::bytes::bytes_ref(z_query_payload(query)).map(|bytes| bytes.as_slice().to_vec());
+        read.attachment = crate::bytes::bytes_ref(z_query_attachment(query))
+            .map(|bytes| bytes.as_slice().to_vec());
+        let encoding = z_query_encoding(query);
+        read.encoding = (!core::ptr::eq(encoding, crate::encoding::z_encoding_loan_default()))
+            .then(|| {
+                let hint = crate::encoding::encoding_view(encoding).expect("an encoding");
+                (hint.packed_id, hint.schema.map(<[u8]>::to_vec))
+            });
+        let info = z_query_source_info(query);
+        read.source = (!info.is_null()).then(|| {
+            let id = crate::pubsub::z_source_info_id(info);
+            (id.zid.id, id.eid, crate::pubsub::z_source_info_sn(info))
+        });
+    }
+
+    /// A queryable's row hands its C callback a query whose accessors read what the record holds:
+    /// its key, parameters, payload, attachment, encoding and source, and, of a record that carries
+    /// none of them, empty parameters, an empty payload and attachment, the default encoding and no
+    /// source. Turned red by a hand-out that passes the program another pointer or context, or a
+    /// query marshal whose views are bound before it lies where the callback reads it.
+    #[test]
+    fn a_queryable_callback_reads_through_its_accessors_what_the_record_holds() {
+        let info = wz_session_core::sample::SourceInfo::new(&[0x31; 16], 5, 6);
+        let full = QueryRef {
+            parameters: Some(&b"a=1;b=two"[..]),
+            payload: Some(&b"value"[..]),
+            encoding: Some((7, Some(&b"utf8"[..]))),
+            attachment: Some(&b"attachment"[..]),
+            source_info: Some(&info),
+            ..QueryRef::new(
+                7,
+                "demo/read/full",
+                wz_session_core::sample::QosLevel::DEFAULT,
+            )
+        };
+        let bare = QueryRef::new(
+            8,
+            "demo/read/bare",
+            wz_session_core::sample::QosLevel::DEFAULT,
+        );
+        let mut read = ReadQuery::default();
+        let context = (&mut read as *mut ReadQuery).cast::<c_void>();
+        let sink = queryable_sink(
+            CQueryClosure::uncounted(context, Some(read_query), None),
+            no_session(),
+            None,
+        );
+        let row = QueryRow {
+            generation: 1,
+            rid: 7,
+        };
+        let ask = |query: &QueryRef<'_>| {
+            wz_session_core::callbacks::QueryableCallback::ask(&sink, query, row, 0);
+            // SAFETY: the context is `read`, which the callback wrote and returned from.
+            unsafe { core::mem::take(&mut *context.cast::<ReadQuery>()) }
+        };
+        assert_eq!(
+            ask(&full),
+            ReadQuery {
+                calls: 1,
+                key: "demo/read/full".to_owned(),
+                parameters: b"a=1;b=two".to_vec(),
+                payload: Some(b"value".to_vec()),
+                attachment: Some(b"attachment".to_vec()),
+                encoding: Some((7, Some(b"utf8".to_vec()))),
+                source: Some(([0x31; 16], 5, 6)),
+            }
+        );
+        assert_eq!(
+            ask(&bare),
+            ReadQuery {
+                calls: 1,
+                key: "demo/read/bare".to_owned(),
+                parameters: Vec::new(),
+                payload: Some(Vec::new()),
+                attachment: Some(Vec::new()),
+                encoding: None,
+                source: None,
+            }
+        );
+        drop(sink);
+    }
+
     /// A query its callback keeps is kept through the session the queryable's row names, by the
     /// row of the call: the row's weak session reaches the marshal's keep, which finds it gone and
     /// answers the escape as on a closed session. The CONTROL is the same row's call with no session

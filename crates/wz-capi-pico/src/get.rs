@@ -2514,6 +2514,68 @@ mod tests {
         });
     }
 
+    /// What a C reply callback read of the reply it was handed, through the program's accessors.
+    #[derive(Debug, Default, PartialEq)]
+    struct ReadReply {
+        calls: usize,
+        ok: bool,
+        key: String,
+        payload: Option<Vec<u8>>,
+    }
+
+    unsafe extern "C" fn read_reply(reply: *mut z_loaned_reply_t, context: *mut c_void) {
+        let read = &mut *context.cast::<ReadReply>();
+        read.calls += 1;
+        read.ok = z_reply_is_ok(reply);
+        let payload = if read.ok {
+            let sample = z_reply_ok(reply);
+            read.key = crate::keyexpr::keyexpr_str(crate::pubsub::z_sample_keyexpr(sample))
+                .expect("a key")
+                .to_owned();
+            crate::pubsub::z_sample_payload(sample)
+        } else {
+            z_reply_err_payload(z_reply_err(reply))
+        };
+        read.payload = crate::bytes::bytes_ref(payload).map(|bytes| bytes.as_slice().to_vec());
+    }
+
+    /// A get's callback hands its C closure a reply whose accessors read what the record holds: a
+    /// data reply's key and payload, and an error's payload. Turned red by a hand-out that passes
+    /// the program another pointer or context.
+    #[test]
+    fn a_gets_callback_reads_through_its_accessors_what_the_reply_holds() {
+        let mut read = ReadReply::default();
+        let context = (&mut read as *mut ReadReply).cast::<c_void>();
+        let callback = reply_callback(
+            CReplyClosure::uncounted(context, Some(read_reply), None),
+            None,
+        );
+        let hand = |reply: &ReplyRef<'_>| {
+            wz_session_core::callbacks::GetCallback::hand(&callback, reply);
+            // SAFETY: the context is `read`, which the callback wrote and returned from.
+            unsafe { core::mem::take(&mut *context.cast::<ReadReply>()) }
+        };
+        assert_eq!(
+            hand(&stamped(Some(42))),
+            ReadReply {
+                calls: 1,
+                ok: true,
+                key: "demo/stamped".to_owned(),
+                payload: Some(b"v".to_vec()),
+            }
+        );
+        assert_eq!(
+            hand(&ReplyRef::new(2, "", ReplyKind::Err, b"boom")),
+            ReadReply {
+                calls: 1,
+                ok: false,
+                key: String::new(),
+                payload: Some(b"boom".to_vec()),
+            }
+        );
+        drop(callback);
+    }
+
     /// A reply whose byte strings its answerer lends along chains of its chunks, as a cache of the
     /// session answers its own get, is marshalled with each of them whole, in order, read from a
     /// copy held for the call: its payload, attachment, schema and timestamp. An error lent along
