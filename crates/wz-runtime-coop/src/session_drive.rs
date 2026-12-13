@@ -3413,11 +3413,13 @@ impl<
         transport: &mut UnicastTransport<R>,
         on_event: &mut F,
     ) -> Option<DriverOutcome> {
-        match self.open_step(transport) {
+        match self.open_step() {
             Opened::Ended(outcome) => return Some(outcome),
             Opened::Raised => return None,
             Opened::Ready => {}
         }
+        self.wait_in_link(transport);
+        self.actions.offer_kept();
         // A Router lent to the receive only for its session's step (`RxReassembly::ready`): outside
         // the lend the step walks nothing, and the link keeps its input for a step that can stage
         // it.
@@ -3438,19 +3440,21 @@ impl<
     /// link's own service, and the time handed to `transport` (the application layer's wake, the
     /// reassembly sweep and the timers, [`UnicastTransport::on_time`]). What a driver that holds
     /// the pump itself calls when something of the session is due ([`Self::due_ms`],
-    /// [`Self::owes_out_of_band`]) and not at every unit of input. `Some(outcome)` once the
-    /// session is finished.
+    /// [`Self::owes_out_of_band`]) and not at every unit of input. That driver does the waiting,
+    /// so the link is told to wait for nothing. `Some(outcome)` once the session is finished.
     pub fn service_due<R: RxReassembly, F: EventSink>(
         &mut self,
         transport: &mut UnicastTransport<R>,
         now_ms: u64,
         on_event: &mut F,
     ) -> Option<DriverOutcome> {
-        match self.open_step(transport) {
+        match self.open_step() {
             Opened::Ended(outcome) => return Some(outcome),
             Opened::Raised => return None,
             Opened::Ready => {}
         }
+        self.link.service_within(0);
+        self.actions.offer_kept();
         // A session told its link is lost is handed no time in the same turn: the next service
         // finds it finished.
         #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
@@ -3478,11 +3482,11 @@ impl<
     /// The first instant, in the session's monotonic milliseconds, at which this session's
     /// bookkeeping falls due ([`Self::service_due`]): its link's due as `transport`'s timers hold
     /// it, the application layer's wake with the transport's deadlines, read here where it is to
-    /// be read anew ([`UnicastTransport::due_ms`]), and the runtime's next timer. A Router the
-    /// transport is lent keeps the deadline of its chains with its owner, which sweeps it. `None`
-    /// when nothing is armed. A session whose machine finished is due at once: the service that
-    /// ends it is all it owes ([`Self::service_due`]), and a step that finished it by what it took
-    /// serves nothing.
+    /// be read anew ([`UnicastTransport::due_ms`]). A timer of the runtime is none of it: no
+    /// service of the session fires one. A Router the transport is lent keeps the deadline of its
+    /// chains with its owner, which sweeps it. `None` when nothing is armed. A session whose
+    /// machine finished is due at once: the service that ends it is all it owes
+    /// ([`Self::service_due`]), and a step that finished it by what it took serves nothing.
     // Out of line: a link's look asks it before the walk and the walk again after, and at each
     // unit the walk takes.
     #[inline(never)]
@@ -3490,21 +3494,13 @@ impl<
         if self.engine.is_in_final_state() {
             return Some(now_ms);
         }
-        let session = transport.due_ms(&mut self.engine, &self.actions, now_ms);
-        let runtime = self
-            .runtime
-            .time_to_next_timer_us()
-            .map(|timer_us| now_ms.saturating_add(timer_us.div_ceil(1000)));
+        let due_ms = transport.due_ms(&mut self.engine, &self.actions, now_ms);
         // The link's expiry is the session's deadline too, though no timer of its transport's.
         #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
-        let session = match (session, self.expiry_due_ms(now_ms)) {
-            (Some(session), Some(expiry)) => Some(session.min(expiry)),
-            (due, None) | (None, due) => due,
-        };
-        match (session, runtime) {
-            (Some(session), Some(runtime)) => Some(session.min(runtime)),
-            (due, None) | (None, due) => due,
+        if let Some(expiry_ms) = self.expiry_due_ms(now_ms) {
+            return Some(due_ms.map_or(expiry_ms, |due_ms| due_ms.min(expiry_ms)));
         }
+        due_ms
     }
 
     /// When, on the session's clock, the link is next to be asked how long is left before its
@@ -3577,9 +3573,12 @@ impl<
     }
 
     /// The part of an iteration before the clock is read: the role's deferred activation, the end
-    /// of a finished session or of the test iteration cap, a request from outside the loop, which
-    /// ends the iteration once raised, and the link's own service.
-    fn open_step<R>(&mut self, transport: &mut UnicastTransport<R>) -> Opened {
+    /// of a finished session or of the test iteration cap, and a request from outside the loop,
+    /// which ends the iteration once raised. The link's own service is the caller's after it
+    /// ([`Self::step`], [`Self::service_due`]), which knows whether the link is what waits, and so
+    /// is the offer of a kept batch: the service may have written the frame that stood in front of
+    /// a batch a conduit keeps for want of the link's room to begin it.
+    fn open_step(&mut self) -> Opened {
         // The role's activation, deferred from the pump's making (`session-slot`).
         #[cfg(feature = "session-slot")]
         if let Some(role) = self.pending_role.take() {
@@ -3604,22 +3603,27 @@ impl<
         if wz_session_core::drive::check_out_of_band(&self.actions, &mut self.engine) {
             return Opened::Raised;
         }
-
-        if self.link.uses_wake_budget() {
-            // How long the link may wait for a datagram, rounded up so the wait never ends before
-            // the due it was read from: none past the session's due, `u64::MAX` for none.
-            let now_ms = self.clock.now_monotonic_ms();
-            let wake_budget_ms = self
-                .due_ms(transport, now_ms)
-                .map_or(u64::MAX, |due_ms| due_ms.saturating_sub(now_ms));
-            self.link.service_within(wake_budget_ms);
-        } else {
-            self.link.service();
-        }
-        // The service may have written the frame that stood in front of a batch a conduit keeps
-        // for want of the link's room to begin it: offered again here, the step that owns it.
-        self.actions.offer_kept();
         Opened::Ready
+    }
+
+    /// The link's service of a loop that waits in its link ([`Self::step`]): for a link that
+    /// makes use of it, bounded by how long nothing is due, the session's due and the next timer
+    /// of the runtime, whose pass waits for this one; `u64::MAX` where neither stands.
+    fn wait_in_link<R>(&mut self, transport: &mut UnicastTransport<R>) {
+        if !self.link.uses_wake_budget() {
+            self.link.service();
+            return;
+        }
+        let now_ms = self.clock.now_monotonic_ms();
+        let session_ms = self
+            .due_ms(transport, now_ms)
+            .map_or(u64::MAX, |due_ms| due_ms.saturating_sub(now_ms));
+        // Rounded up, so the wait never ends before the timer it was read from.
+        let runtime_ms = self
+            .runtime
+            .time_to_next_timer_us()
+            .map_or(u64::MAX, |timer_us| timer_us.div_ceil(1000));
+        self.link.service_within(session_ms.min(runtime_ms));
     }
 
     /// Hand the session one unit of input through `turn`, and when the link had none and is gone
