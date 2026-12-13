@@ -196,6 +196,7 @@ ABI crate in the closure, at least one lane, and a job for each lane.
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import hashlib
 import io
@@ -1842,6 +1843,51 @@ def check(root: Path) -> int:
     return 1 if findings else 0
 
 
+def reached_modules(lib: Path, start: str) -> list[str]:
+    """The modules of the reader at `lib` the module `start` reaches, itself among them, sorted: by
+    every import statement of each, one in a function too."""
+    found: set[str] = set()
+    todo = [start]
+    while todo:
+        name = todo.pop()
+        if name in found:
+            continue
+        found.add(name)
+        for node in ast.walk(ast.parse((lib / f"{name}.py").read_text(encoding="utf-8"))):
+            named: list[str] = []
+            if isinstance(node, ast.Import):
+                named = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                named = [node.module]
+            todo += [n for n in named if (lib / f"{n}.py").is_file()]
+    return sorted(found)
+
+
+#: What imports the modules its arguments name, in the unpacked tree it runs in: one JSON line,
+#: {module: how its import failed, or each file of the tree it read that is no module}, of each module
+#: whose import did either. A file is said of the first module whose import read it.
+IMPORT_READS = """
+import json, os, pathlib, sys
+tree = pathlib.Path.cwd()
+found = {}
+def heard(event, args):
+    if event != "open" or not args or not isinstance(args[0], (str, bytes, os.PathLike)):
+        return
+    path = pathlib.Path(os.path.abspath(os.fsdecode(args[0])))
+    if path.is_relative_to(tree) and path.suffix not in (".py", ".pyc"):
+        found.setdefault(name, []).append("read " + path.relative_to(tree).as_posix())
+sys.path.insert(0, str(tree / "scripts" / "lib"))
+sys.dont_write_bytecode = True
+sys.addaudithook(heard)
+for name in sys.argv[1:]:
+    try:
+        __import__(name)
+    except Exception as err:
+        found.setdefault(name, []).append("failed: " + repr(err))
+print(json.dumps(found))
+"""
+
+
 def selftest() -> int:
     """`_selftest` over a planner's store of its own: the default one is the machine's
     (`plan_store.py`), and a selftest reading back what another run kept passes on records it did
@@ -2483,6 +2529,28 @@ def _selftest() -> int:
         expect("an old tree is read by the running reader, its own data kept",
                written == len(reader_files(running_lib())) and (unpacked / SELF).is_file()
                and (unpacked / "scripts" / "lib" / "lanes.toml").read_text(encoding="utf-8") == "old\n")
+    # A commit is derived by a reader younger than it, whose modules are imported in the commit's tree:
+    # red if one a derivation reaches reads a file of the tree as it is imported, for the tree of a
+    # commit older than the file does not hold it. The commit here is older than every file of wz, so
+    # its derivation ends where the derivation itself first reads one, the build declaration.
+    with git_tree.Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as tmp:
+        eldest = fx.commit({"README.md": "eldest\n"})
+        try:
+            derive_at(fx.root, eldest)
+            ended = "derived"
+        except Refusal as err:
+            ended = str(err)
+        expect("a commit older than every file of wz ends at its build declaration, every module imported",
+               f"the DLL's builds at {eldest}: " in ended and "wz-config.toml" in ended, ended)
+        eldest_tree = Path(tmp) / "tree"
+        eldest_tree.mkdir()
+        unpack(fx.root, eldest, eldest_tree)
+        overlay(running_lib(), eldest_tree)
+        reached = reached_modules(running_lib(), Path(SELF).stem)
+        status, stdout, stderr = run_whole([sys.executable, "-I", "-c", IMPORT_READS, *reached], eldest_tree, _git_env())
+        import_reads = json.loads(stdout) if status == 0 else {"": stderr}
+        expect("no module a derivation reaches reads a file of the tree as it is imported",
+               {"pico_windows_package", "lane_digest", "wz_package"} <= set(reached) and import_reads == {}, import_reads)
     # A unit's digest at a commit, its receipts' key, is the commit's own reader's: red if the running
     # reader's lane_digest keys a commit another wrote the receipts of, a unit that reader cannot
     # digest is given a digest or run, or a reader that cannot run is read as giving one.
