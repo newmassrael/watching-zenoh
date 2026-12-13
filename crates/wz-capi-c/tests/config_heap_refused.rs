@@ -199,36 +199,42 @@ fn a_copy_document_or_value_the_heap_has_no_room_for_is_refused() {
 
 /// A config file read on a full heap is refused with `Z_EINVAL` and leaves the gravestone, where
 /// reading it to a string would end the program; with room it is read, and a path span with a NUL
-/// inside is refused as not a path. Turned red by `read_file_text` growing its text the
-/// infallible way, by a refusal answered with another code, or by the span's NUL check going.
+/// inside is refused as not a path. A long path is refused as a short one is: `std::fs` copies it
+/// to the heap on every host, and on Windows a short one too. Turned red by `read_file_text`
+/// taking the path's copy or its text the infallible way, by a refusal answered with another code,
+/// or by the span's NUL check going.
 #[test]
 fn a_config_file_the_heap_has_no_room_for_is_refused() {
-    let path = std::env::temp_dir().join(format!("wz-config-heap-{}.json5", std::process::id()));
-    std::fs::write(&path, "{ mode: \"client\" }").expect("a temporary config file");
-    let text = path.to_str().expect("a UTF-8 temporary path");
-    let named = std::ffi::CString::new(text).expect("a path without a NUL");
-
+    let directory = std::env::temp_dir().join(format!("wz-config-heap-{}", std::process::id()));
+    let far = directory.join("d".repeat(200)).join("d".repeat(200));
+    std::fs::create_dir_all(&far).expect("the temporary directories");
     // SAFETY: a zeroed config is the gravestone the door overwrites.
     let mut cfg: z_owned_config_t = unsafe { std::mem::zeroed() };
-    // SAFETY: a writable owned config and a NUL-terminated path.
-    let rc = refused(|| unsafe { zc_config_from_file(&mut cfg, named.as_ptr()) });
-    assert_eq!(rc, Z_EINVAL);
-    // SAFETY: a live owned config.
-    assert!(
-        !unsafe { z_internal_config_check(&cfg) },
-        "no config was read"
-    );
+    for path in [directory.join("near.json5"), far.join("far.json5")] {
+        std::fs::write(&path, "{ mode: \"client\" }").expect("a temporary config file");
+        let text = path.to_str().expect("a UTF-8 temporary path");
+        let named = std::ffi::CString::new(text).expect("a path without a NUL");
 
-    // SAFETY: as above; the span is the path's bytes.
-    let rc = unsafe { zc_config_from_file_substr(&mut cfg, named.as_ptr(), text.len()) };
-    assert_eq!(rc, Z_OK);
-    let (rc, mode) = get(&cfg, c"mode");
-    assert_eq!((rc, mode.as_deref()), (Z_OK, Some("\"client\"")));
-    drop_config(&mut cfg);
+        // SAFETY: a writable owned config and a NUL-terminated path.
+        let rc = refused(|| unsafe { zc_config_from_file(&mut cfg, named.as_ptr()) });
+        assert_eq!(rc, Z_EINVAL, "{text}");
+        // SAFETY: a live owned config.
+        assert!(
+            !unsafe { z_internal_config_check(&cfg) },
+            "no config was read: {text}"
+        );
+
+        // SAFETY: as above; the span is the path's bytes.
+        let rc = unsafe { zc_config_from_file_substr(&mut cfg, named.as_ptr(), text.len()) };
+        assert_eq!(rc, Z_OK, "{text}");
+        let (rc, mode) = get(&cfg, c"mode");
+        assert_eq!((rc, mode.as_deref()), (Z_OK, Some("\"client\"")), "{text}");
+        drop_config(&mut cfg);
+    }
 
     let nul_inside = b"a\0b";
     // SAFETY: a writable owned config and three readable bytes.
     let rc = unsafe { zc_config_from_file_substr(&mut cfg, nul_inside.as_ptr().cast(), 3) };
     assert_eq!(rc, Z_EPARSE);
-    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir_all(&directory);
 }
