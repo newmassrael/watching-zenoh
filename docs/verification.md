@@ -39,7 +39,9 @@ name never passes by running nothing.
 Every lane builds with the nightly `crates/wz-fuzz/rust-toolchain.toml` pins, the one nightly of
 the tree: branch coverage, the sanitizers, `-Zbuild-std` and the interpreter exist only there.
 Moving it is a commit of its own, for the fuzz targets and these lanes together.
-`scripts/verify.sh` installs it and the components a lane needs.
+`scripts/verify.sh` installs it and the components a lane needs. The sanitizer lanes also need
+`llvm-symbolizer` on PATH (the package `llvm`), which names the functions of a report's stacks, and
+refuse to run without it.
 
 ## Layer Vcov: line, branch and function coverage
 

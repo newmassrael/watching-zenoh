@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Let a row lent to a carrier hold its arena's count with it, so an open refused after the lend returns no memory its rows still use.
+'''
+changes = '''
+- fix(runtime-coop): Name the lent rows only where their memory counts.
+- test(capi-pico): Size the pool region and a fault's report as they are.
+- build(verify): Name the functions of every sanitizer report.
+- fix(app-transport): Keep the memory of lent rows until they go back.
+- test(capi-pico): Take the link's end from either drive thread.
+- test(capi-pico): Put a long chain again until its link takes it whole.
+'''
+verification = '''
+- named tests 8+17+88+8+5, the new one red before; clippy in five crates; 14 static gates
+'''
+carry = '''
+- the three image sizes are read after this landing; the address-sanitizer lane runs on it
+'''
