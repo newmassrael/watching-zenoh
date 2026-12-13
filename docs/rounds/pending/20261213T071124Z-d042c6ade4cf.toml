@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+End the no-heap program's roles on events, not on a wall-clock bound three sessions shared.
+'''
+changes = '''
+- test(capi-pico): End the no-heap program's roles on events.
+'''
+verification = '''
+- the program parses with no warning in both thread arms; a turn waits up to 200 ms by the engine's own bounds, as zenoh-pico's does, so three sessions of 100 turns could spend the 60 s bound
+'''
+carry = '''
+- the C1nh legs and the Windows single-threaded run of the program are read after the landing
+'''
