@@ -11,6 +11,10 @@
 # moves fails that lane with the row to write. The forms other files decide are derived into
 # scripts/lib/lane_forms_derived.toml.
 
+# The facade over the cooperative engine of a host, with the handshake of `facade-unicast` and no
+# other runtime: the engine carries only the planes the facade's features name.
+"base facade-coop" = "runtime-coop-host,transport-unicast,transport-link-tcp,transport-keepalive,session-unicast-open,session-unicast-accept,codec-frame,codec-keep-alive,codec-init-body,codec-open-body,codec-close,keyexpr-literal,keyexpr-canon"
+
 # The facade with its runtime and nothing else: the transport axis is added to it whole.
 "base facade-runtime" = "runtime-tokio"
 
@@ -47,7 +51,7 @@
 "forms capi-c-arms zenoh-c-shared-memory" = "zenoh-c-shared-memory"
 
 # Each form is one deliberately incomplete consumer plane over the handshake core: the facade
-# build (C4b, on `facade-unicast`) and the tokio crate's build, behaviour and clippy (C4c, C1j
+# builds (C4b, on `facade-unicast` and on `facade-coop`) and the tokio crate's build, behaviour and clippy (C4c, C1j
 # and C4d, on `tokio-unicast`) read the one set, so none of them drifts from another.
 "forms consumer-planes" = "one consumer plane each, on a handshake core"
 "forms consumer-planes declare-observer" = "codec-declare,declare-subscriber,declare-queryable,liveliness-token,liveliness-subscriber"

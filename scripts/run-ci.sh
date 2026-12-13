@@ -19449,16 +19449,24 @@ layer_c4_preset_matrix() {
 # must SELECT a runtime; the crate IS one) plus the facade-only forwarding markers
 # `keyexpr-literal` / `transport-keepalive`. Link is transport-link-tcp, matching the crate base
 # and every wz-e2e-* binary. handshake-only (empty extras) is build-guarded at the facade too.
+#
+# The same set is built again on `facade-coop`, the host's cooperative engine in the runtime's
+# place: the facade's features name the parts of that engine a build carries, and no other lane
+# builds it with a part left out or through the facade at all.
 layer_c4b_facade_subset_matrix() {
     local i
-    local -a planes features
+    local -a planes features coop_planes coop_features
     _c4b_build() {
         (cd crates && cargo build -p wz --no-default-features --features "$1" --quiet)
     }
     _runci_forms_into planes features consumer-planes facade-unicast || return 1
+    _runci_forms_into coop_planes coop_features consumer-planes facade-coop || return 1
     _runci_legs_open C4b || return 1
     for i in "${!features[@]}"; do
         _runci_leg "${planes[i]}" -- _c4b_build "${features[i]}"
+    done
+    for i in "${!coop_features[@]}"; do
+        _runci_leg "coop.${coop_planes[i]}" -- _c4b_build "${coop_features[i]}"
     done
     _runci_legs_close
 }
