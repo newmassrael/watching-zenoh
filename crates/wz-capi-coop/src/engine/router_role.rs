@@ -96,8 +96,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Hos
     fn offload(send: impl FnOnce() + Send + 'static) -> Result<(), std::io::Error> {
         // In the span the read that moves it off runs in, as the read's own work is.
         let caller = wz_platform::caller_span::CallerSpan::current();
-        wz_host_sync::std_thread::spawn("wz-router-chain".into(), move || caller.in_scope(send))
-            .map(drop)
+        static CHAIN: wz_host_sync::ThreadRole = wz_host_sync::ThreadRole::new("zext-chain");
+        wz_host_sync::std_thread::spawn(&CHAIN, move || caller.in_scope(send)).map(drop)
     }
 
     // A group the session joined is a face of its router (`Session::route_groups`), reached
