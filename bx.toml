@@ -533,6 +533,15 @@ alone = true
 network = "allow"
 keep = false
 
+# The release's Windows size rows, every blank one of a width in one run. WZ_PICO_ARCH is x64 or x86;
+# the rows to write are in report/summary.md, and a run that finds a blank row ends 1.
+[commands.pico-size-windows]
+platform = "windows"
+run = "python -I scripts/lib/pico_upstream_windows_run.py --run-size build/pico-size-windows"
+artifacts = ["build/pico-size-windows/report"]
+network = "allow"
+keep = false
+
 [commands.pico-upstream-windows-measure]
 platform = "windows"
 run = "python -I scripts/lib/pico_upstream_windows_run.py --run-measure build/pico-upstream-windows-measure"
