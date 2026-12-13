@@ -1047,6 +1047,15 @@ outbound-key-canon = [
 declaration-refusal-excludes = [
     "wz-capi-coop?/declaration-refusal-excludes",
 ]
+# `unheld-token-retraction`: a peer's retraction of a token the session does not hold is told to
+# the liveliness subscribers as a `Delete` under the key its extension carries, as zenoh's session
+# tells it. Off in the zenoh-pico preset, whose session drops such a retraction
+# (`vendor/zenoh-pico/src/session/liveliness.c` @
+# `z_result_t _z_liveliness_process_remote_token_undeclare(_z_session_t *zn, uint32_t id,`). The
+# session core's feature of the same name, through the cooperative engine's.
+unheld-token-retraction = [
+    "wz-capi-coop?/unheld-token-retraction",
+]
 # `config-limits`: the numbered key `ZEXT_CONFIG_LIMITS_KEY` (`zext.h`) by which a config states
 # its session's limits and, with process pools, the values a program holds apart from any
 # session, judged at the insert and read by the open (`src/config_limits.rs`). A parity contract
@@ -1746,6 +1755,7 @@ pinning-lock = [
     "transmit-hold",
     "open-declared",
     "declaration-refusal-excludes",
+    "unheld-token-retraction",
     "link-peer",
     "link-facts",
     "link-accessors",

@@ -1338,4 +1338,11 @@ config WZ_CAP_DECLARATION_REFUSAL_EXCLUDES
 	  A peer whose link refuses a change of the session's declarations leaves the view (wz-own): its link is ended, no later change reaches it, and its return is a join whose transfer repairs what it missed. Off, the refusing peer misses the change and keeps a stale or missing row until its link ends, as zenoh-pico's peer reads no peer's refusal. In neither form is a change taken back from the peers that took it.
 	  Exported by: pico.
 
+config WZ_CAP_UNHELD_TOKEN_RETRACTION
+	bool "unheld-token-retraction"
+	default n
+	help
+	  A peer's retraction of a token the session does not hold is told to the liveliness subscribers as a Delete under the key the retraction carries, as zenoh's session tells it. Off, such a retraction tells nothing, as zenoh-pico's session drops a retraction of an id it does not hold; a held token's retraction is told either way.
+	  Exported by: pico.
+
 endmenu

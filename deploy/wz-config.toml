@@ -3557,6 +3557,26 @@ abis = ["core", "pico"]
 implies = []
 help = "A peer whose link refuses a change of the session's declarations leaves the view (wz-own): its link is ended, no later change reaches it, and its return is a join whose transfer repairs what it missed. Off, the refusing peer misses the change and keeps a stale or missing row until its link ends, as zenoh-pico's peer reads no peer's refusal. In neither form is a change taken back from the peers that took it."
 
+[[capability]]
+id = "unheld-token-retraction"
+kconfig = "WZ_CAP_UNHELD_TOKEN_RETRACTION"
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's session drops a
+# peer's retraction of a token id it does not hold
+# (`vendor/zenoh-pico/src/session/liveliness.c` @ `z_result_t _z_liveliness_process_remote_token_undeclare(_z_session_t *zn, uint32_t id,`),
+# where zenoh's tells it under the key the retraction's extension carries
+# (`zenoh/src/api/session.rs` @ `} else if m.ext_wire_expr.wire_expr != WireExpr::empty() {`).
+# Seen by the liveliness subscribers: off, a retraction by key of a token the session never heard
+# declared tells them nothing. A behaviour of the session core's liveliness subscribers (its
+# feature of the same name, through wz-capi-coop's), not a door, so it implies nothing; the tokio
+# engine's runtime takes the session core with its defaults, so it tells the retraction whatever is
+# named.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A peer's retraction of a token the session does not hold is told to the liveliness subscribers as a Delete under the key the retraction carries, as zenoh's session tells it. Off, such a retraction tells nothing, as zenoh-pico's session drops a retraction of an id it does not hold; a held token's retraction is told either way."
+
 # ## The upstream switches (a complete map: every upstream switch is classified)
 #
 # Every build switch of zenoh-pico (each `Z_FEATURE_*` its CMakeLists defines) and of zenoh-c
