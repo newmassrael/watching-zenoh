@@ -9521,6 +9521,22 @@
       "carry_forward_bullets": [
         "the programs were not run on a library built from a profile file"
       ]
+    },
+    "Round 5780": {
+      "decision_summary": "Count, for each capability of the engine, the lock forms a leg tests it in.",
+      "changes_bullets": [
+        "feat(gates): Count each engine capability in each lock form.",
+        "fix(legs): Read only the statements of dependencies a form turns on."
+      ],
+      "verification_bullets": [
+        "leg_forms and lock_form_gate selftests; the gate over this repository; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "108 empty places are written as rows by name; the legs to fill them have an owner"
+      ]
     }
   },
   "inventory_entries": {
