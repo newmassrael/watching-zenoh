@@ -2978,7 +2978,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         no_room.insert(at);
                         return Ok(0);
                     }
-                    let kept = alone.actions.kept_chain_sent(sender);
+                    let kept = self.kept_before(again, || alone.actions.kept_chain_sent(sender));
                     let mut sent = Ok(0);
                     let fate = self.send_alone(leg, alone, how, sender, &mut sent);
                     #[cfg(wz_write_reports)]

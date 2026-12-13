@@ -3294,6 +3294,10 @@ pub(crate) struct Takes {
     /// send lock or its lock (`Session::legs_after_take`, `Session::send_on_links`).
     #[cfg(any(feature = "push", all(feature = "listen", wz_face_places)))]
     pub(crate) place_tries: core::sync::atomic::AtomicUsize,
+    /// The reads of what a link kept of a send's chain before a pass sent to it again
+    /// (`Session::kept_before`).
+    #[cfg(any(all(wz_send_legs, wz_send_lock), all(feature = "push", wz_face_places)))]
+    pub(crate) chain_reads: core::sync::atomic::AtomicUsize,
     /// The waits between the passes of a publish that states an admission retry, each followed by
     /// a write of what every link owes (`Session::retry_on_faces`).
     #[cfg(all(feature = "admission-retry", feature = "listen"))]
@@ -17865,12 +17869,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 );
                 #[cfg(all(test, feature = "std", feature = "push"))]
                 self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
-                // What the link kept of the send's chain before this pass: nothing on a send's
-                // first, whose name (`Self::chain_sender`) no link has kept a chain under but the
-                // program's own, which waits for no room and so reads none of it.
-                let kept = again
-                    .and(wait)
-                    .and_then(|_| actions.kept_chain_sent(sender));
+                let kept =
+                    wait.and_then(|_| self.kept_before(again, || actions.kept_chain_sent(sender)));
                 let sent = leg.send_on(at, actions, how, sender);
                 if let Some(wait) = wait {
                     wait.answered(sent.fate, kept, || actions.kept_chain_sent(sender));
