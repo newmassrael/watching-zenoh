@@ -128,15 +128,15 @@ pub(crate) fn declare_filtered(
     existing: Option<&DeclaredKeyexpr>,
     destination: wz_session_core::locality::Locality,
     schema: Option<&[u8]>,
-    links: wz_session_core::link_restriction::LinkRestriction,
+    links: wz_session_core::link_restriction::EntityLinks,
     node: Option<wz_session_core::session_zid::SessionZid>,
 ) -> Result<Filtered, ZResult> {
     let engine = session.engine;
     // The filter's Interest names the key by the caller's declaration, which must then be told to
     // every link the Interest is asked of: the entity's set where the engine asks only the set's
     // links, every link where it asks every link whatever set the writes go by.
-    let asked_on = if links.is_restricted() && engine.asks_write_filters_on_link_set() {
-        wz_session_core::link_restriction::RowLinks::keeping(links)
+    let asked_on = if links.set().is_restricted() && engine.asks_write_filters_on_link_set() {
+        wz_session_core::link_restriction::RowLinks::keeping(links.set())
     } else {
         wz_session_core::link_restriction::RowLinks::ANY
     };
@@ -202,7 +202,7 @@ pub(crate) struct DoorFiltered<'a> {
     pub(crate) key: &'a str,
     /// What a querier keeps for its gets; a publisher's filter's row keeps its own.
     #[cfg(feature = "switch-doors")]
-    pub(crate) links: wz_session_core::link_restriction::LinkRestriction,
+    pub(crate) links: wz_session_core::link_restriction::EntityLinks,
     pub(crate) filtered: Filtered,
 }
 
@@ -219,7 +219,7 @@ pub(crate) struct DoorFiltered<'a> {
 pub(crate) unsafe fn declare_door_filtered<'a>(
     zs: *const crate::session::z_loaned_session_t,
     keyexpr: *const crate::abi::z_loaned_keyexpr_t,
-    links: wz_session_core::link_restriction::LinkRestriction,
+    links: wz_session_core::link_restriction::EntityLinks,
     ask: FilteredAsk<'_>,
 ) -> Result<DoorFiltered<'a>, ZResult> {
     // SAFETY: the caller's.
@@ -227,7 +227,7 @@ pub(crate) unsafe fn declare_door_filtered<'a>(
         crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Declare)
     }?;
     #[cfg(feature = "entity-link-table")]
-    let links = handle.ext.entity_links.entity_set(key, links);
+    let links = links.with_set(handle.ext.entity_links.entity_set(key, links.set()));
     let session = PicoSession::of(handle);
     let filtered = declare_filtered(
         session,
@@ -586,7 +586,7 @@ mod tests {
             None,
             wz_session_core::locality::Locality::Remote,
             None,
-            wz_session_core::link_restriction::LinkRestriction::Any,
+            wz_session_core::link_restriction::EntityLinks::ANY,
             None,
         )
         .unwrap_or_else(|code| panic!("a session with room declares the key, not {code}"));

@@ -145,6 +145,7 @@ capabilities! {
     140 "link-tasks"
     141 "static-key-ids"
     142 "link-history-gate"
+    143 "entity-link-rules"
 }
 
 retired_capabilities! {

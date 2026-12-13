@@ -175,41 +175,19 @@ fn encoding_parts<'r>(encoding: &wz_codecs::encoding::Encoding<'r>) -> (u32, Opt
 /// again, and the bytes they hand out stay in the frame.
 fn lent_body<'r, 'f>(response: &'r ResponseRead<'f>) -> Result<Option<LentBody<'r, 'f>>, Fallback> {
     match &response.view.body {
-        ResponseViewVariant::CodecZenohReply(reply) => match &reply.body {
-            #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
-            ReplyViewVariant::CodecZenohMsgPut(put) => {
-                let wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } =
-                    &put.extensions_has_0x12
-                else {
-                    return Err(Fallback::Sliced);
-                };
-                Ok(Some(LentBody {
-                    kind: ReplyKind::Put,
-                    payload: payload.into_inner().as_slice(),
-                    err_encoding: None,
-                    #[cfg(feature = "pubsub-encoding")]
-                    put_encoding: put.encoding.as_option().map(encoding_parts),
-                    #[cfg(not(feature = "pubsub-encoding"))]
-                    put_encoding: None,
-                    attachment: kept_attachment(response, false),
-                    source_info: kept_source_info(response),
-                    timestamp: lent_timestamp(put.timestamp.as_option()),
-                }))
-            }
-            #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
-            ReplyViewVariant::CodecZenohMsgDel(del) => Ok(Some(LentBody {
-                kind: ReplyKind::Del,
-                payload: &[],
-                err_encoding: None,
-                put_encoding: None,
-                attachment: kept_attachment(response, true),
-                source_info: kept_source_info(response),
-                timestamp: lent_timestamp(del.timestamp.as_option()),
-            })),
-            // An unknown inner body tag, or a kind this build does not deliver:
-            // dropped, as the owned path drops it.
-            _ => Ok(None),
-        },
+        #[cfg(any(
+            feature = "pubsub-put",
+            feature = "pubsub-delete",
+            feature = "query-reply"
+        ))]
+        ResponseViewVariant::CodecZenohReply(reply) => lent_reply_body(response, &reply.body),
+        // A build that delivers no kind of reply drops each, as the owned path drops it.
+        #[cfg(not(any(
+            feature = "pubsub-put",
+            feature = "pubsub-delete",
+            feature = "query-reply"
+        )))]
+        ResponseViewVariant::CodecZenohReply(_) => Ok(None),
         ResponseViewVariant::CodecZenohErr(err) => Ok(Some(LentBody {
             kind: ReplyKind::Err,
             payload: err.payload.into_inner().as_slice(),
@@ -221,6 +199,58 @@ fn lent_body<'r, 'f>(response: &'r ResponseRead<'f>) -> Result<Option<LentBody<'
         })),
         ResponseViewVariant::Default { .. } => Ok(None),
     }
+}
+
+/// The body of a Reply as a lent reply delivers it: a Put's payload and encoding, or a Del's
+/// none, by its arm, and what the two arms share (the attachment, the source info, the timestamp)
+/// read once after it, so the receive holds one reading of a reply's chain whichever its kind.
+/// `Ok(None)` for an unknown inner body tag or a kind this build does not deliver, which the
+/// owned path drops too, and the fallback for a Put whose payload is sliced.
+#[cfg(any(
+    feature = "pubsub-put",
+    feature = "pubsub-delete",
+    feature = "query-reply"
+))]
+fn lent_reply_body<'r, 'f>(
+    response: &'r ResponseRead<'f>,
+    body: &'r ReplyViewVariant<'f>,
+) -> Result<Option<LentBody<'r, 'f>>, Fallback> {
+    let (kind, payload, put_encoding, timestamp) = match body {
+        #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
+        ReplyViewVariant::CodecZenohMsgPut(put) => {
+            let wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } =
+                &put.extensions_has_0x12
+            else {
+                return Err(Fallback::Sliced);
+            };
+            #[cfg(feature = "pubsub-encoding")]
+            let encoding = put.encoding.as_option().map(encoding_parts);
+            #[cfg(not(feature = "pubsub-encoding"))]
+            let encoding = None;
+            (
+                ReplyKind::Put,
+                payload.into_inner().as_slice(),
+                encoding,
+                put.timestamp.as_option(),
+            )
+        }
+        #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
+        ReplyViewVariant::CodecZenohMsgDel(del) => {
+            (ReplyKind::Del, &[][..], None, del.timestamp.as_option())
+        }
+        // An unknown inner body tag, or a kind this build does not deliver: dropped, as the owned
+        // path drops it.
+        _ => return Ok(None),
+    };
+    Ok(Some(LentBody {
+        kind,
+        payload,
+        err_encoding: None,
+        put_encoding,
+        attachment: kept_attachment(response, kind == ReplyKind::Del),
+        source_info: kept_source_info(response),
+        timestamp: lent_timestamp(timestamp),
+    }))
 }
 
 /// The attachment of a reply body's chain, under the gate the owned path reads it under

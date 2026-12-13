@@ -127,10 +127,10 @@ copies in A, conflict markers and all, prints the reason as the last line on std
 so the path stays unmerged as it would with no driver. --merge ends 0 or 1, never 2.
 
 `.gitattributes` names the driver `wz-derived` for these paths; git config keeps a driver's
-command, so each clone registers it once:
-
-    git config merge.wz-derived.driver \
-      'python3 scripts/lib/derived_merge.py --merge %O %A %B %P --marker-size=%L || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }'
+command, so each clone registers it once
+with `python3 scripts/lib/merge_drivers.py --install`, which registers each merge bx.toml
+declares: its command, then
+`|| { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }`.
 
 %L is the size of the conflict markers git asks the merge for: two more than the outer merge's
 where git first merges a history's two merge bases into one, so that inner merge's conflicts stay

@@ -2394,7 +2394,7 @@ fn fire_by_selection<C, P: Storage>(
     let selection = catalogue.selection(key, EntityKind::Subscriber);
     let mut fired = 0usize;
     for subscriber in subscribers.iter_mut() {
-        if !subscriber.allowed_origin.allows_remote() || !subscriber.links.admits(face) {
+        if !subscriber.allowed_origin.allows_remote() || !subscriber.links.hears(face) {
             continue;
         }
         let reached = match subscriber.entity {
@@ -2948,7 +2948,7 @@ pub(crate) fn row_reaches_asked(
     heard: HeardFrom,
 ) -> bool {
     let pass = match heard {
-        HeardFrom::Peer(face) => row.origin.allows_remote() && row.links.admits(face),
+        HeardFrom::Peer(face) => row.origin.allows_remote() && row.links.hears(face),
         HeardFrom::Session => row.origin.allows_local(),
     };
     // R2662 — the subscriber's pattern is the CANDIDATE; the matcher
@@ -11654,6 +11654,47 @@ mod local_subscribers_tests {
             2,
             "the session's own publish reaches both"
         );
+    }
+
+    /// A subscriber whose rule hears every link (`LinkRule::HEAR_ALL`) hears a peer through a
+    /// face its set does not name, while the faces it may be told to stay its set's. CONTROL: the
+    /// same set with no rule hears that face's message not. Turned red by `row_reaches_asked`
+    /// judging the face by `RowLinks::admits` again.
+    #[cfg(all(feature = "shared-application-half", feature = "entity-link-rules"))]
+    #[test]
+    fn a_subscriber_that_hears_every_link_hears_a_face_its_set_does_not_name() {
+        use crate::link_restriction::{FaceLink, LinkRestriction, LinkRule, LinkSlot, RowLinks};
+        let mut table = SubscriberTable::<BoxedSink>::new();
+        let near = FaceLink::of(LinkSlot::new(1));
+        let set = LinkRestriction::only([2]).expect("one slot");
+        let rule = LinkRule::of_bits(LinkRule::HEAR_ALL, true).expect("a subscriber's rule");
+        let hearing = RowLinks::ruled(set, rule, 0);
+        let all = table
+            .register_sink_linked("a/b", Locality::Any, hearing, BoxedSink::new(|_| {}))
+            .unwrap();
+        let plain = table
+            .register_sink_linked(
+                "a/b",
+                Locality::Any,
+                RowLinks::of(set),
+                BoxedSink::new(|_| {}),
+            )
+            .unwrap();
+        let mut ids = std::vec::Vec::new();
+        let how = PeerDelivery {
+            face: near,
+            ..PeerDelivery::default()
+        };
+        table.deliver_from_peer("a/b", None, how, |id, _row: RowAccess<'_, BoxedSink>| {
+            ids.push(id)
+        });
+        assert_eq!(
+            ids,
+            std::vec![all],
+            "CONTROL: the row of no rule hears it not"
+        );
+        assert_ne!(all, plain);
+        assert!(!hearing.admits(near), "told to its set alone");
     }
 
     /// A peer's interest is answered with the subscriptions its face may be told of: one
