@@ -1182,7 +1182,8 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// session's clock (`u64::MAX`: none). The layer owns deadlines the transport does not know
     /// (a pending query's), and a loop whose link sleeps while the session is idle must wake no
     /// later than the earliest of them or the query ends late by as much as the sleep. Written by
-    /// the layer ([`Self::set_app_wake_deadline_ms`]), read by the pump when it budgets a wait.
+    /// the layer ([`Self::set_app_wake_deadline_ms`]), read by the link's timers with its other
+    /// deadlines into the link's due, the one word a wait reads.
     app_wake_deadline_ms: AtomicU64,
     /// R248 — monotonic outbound liveliness `token_id` allocator.
     /// Mirrors zenoh-pico's `_z_get_entity_id`
@@ -2352,6 +2353,14 @@ impl<R: SessionRuntime> LinkState<R> {
     #[inline]
     pub(crate) fn wait_due_ms(&self) -> u64 {
         self.due_ms.wait_due_ms()
+    }
+
+    /// Bring the link's due down to `due_ms` where that is earlier than the due held, once a write
+    /// that brought a deadline to it is written ([`crate::due_word::DueWord::lower`]): a reader that
+    /// sees the lowered due sees the write.
+    #[inline]
+    pub(crate) fn lower_due(&self, due_ms: u64) {
+        self.due_ms.lower(due_ms);
     }
 
     /// Mark the due as being read, before the deadlines are: a re-arm written while they are read
@@ -13430,9 +13439,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Tell the drive loop the earliest moment the application layer needs it awake, in this
     /// session's clock; `None` withdraws the request. Replaces the previous value: the layer
     /// states the earliest of ALL its deadlines each time, which keeps one writer per session.
+    ///
+    /// The wake lies in the link's due, which a wait reads alone: a wake earlier than the one it
+    /// replaces brings the due down to it at once. A wake moved later, or withdrawn, writes
+    /// nothing, as a deadline a receipt moves later does: the due held is read again when it
+    /// comes, and the read holds what is due then.
     pub fn set_app_wake_deadline_ms(&self, deadline_ms: Option<u64>) {
-        self.app_wake_deadline_ms
-            .store(deadline_ms.unwrap_or(u64::MAX), Ordering::Relaxed);
+        let deadline_ms = deadline_ms.unwrap_or(u64::MAX);
+        if deadline_ms
+            < self
+                .app_wake_deadline_ms
+                .swap(deadline_ms, Ordering::Relaxed)
+        {
+            self.link.lower_due(deadline_ms);
+        }
     }
 
     /// Spend the application layer's deadline if it is due at `now_ms`: `true` once, after which

@@ -6109,6 +6109,58 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5584": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "refactor(wz-session-core): Write each VLE of wz by one encoder.",
+        "test(wz-session-core): Hold every VLE write to the codec's bytes."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -432/-208/-224; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5585": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "docs(u2-doors-as-data): State O1 done.",
+        "refactor(capi-pico): Default a write's levels where its row reads them.",
+        "docs(u1-table-core): State T3 after the keyexpr change.",
+        "refactor(session-core): Change a key expression row in one call."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -192/-16/-208; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5586": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "refactor(wz-session-core): Lower the link's due to an earlier wake.",
+        "test(wz-session-core): Bring the due down to an earlier wake at once.",
+        "refactor(wz-session-core): Hold the application wake in the link's due.",
+        "test(wz-session-core): Hold the application wake in the link's due."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -480/-256/-272; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
