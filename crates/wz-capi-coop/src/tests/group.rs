@@ -5936,6 +5936,72 @@ mod in_place {
         );
     }
 
+    /// A member's declaration is handed under the hold the group's step is made under, which the
+    /// Declare's arm takes over and lets go of before it calls out (`DirectSink::take_session`):
+    /// the record takes the session's lock no time of its own. CONTROL: the declaration reached
+    /// the session, whose write filter on its key it shuts. Turned red by a step that lets its hold
+    /// go around the record for the arm to take the session itself, one release and one take a
+    /// record.
+    #[test]
+    fn a_members_declaration_is_handed_under_the_steps_hold() {
+        use std::sync::atomic::Ordering::SeqCst;
+        use wz_session_core::driver_loop::RecordKind;
+
+        const KEY: &str = "demo/held-declare/a";
+        let network = Arc::new(Network::default());
+        let session = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+        let filter = session
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY,
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        assert!(
+            session.write_filter_active(filter),
+            "CONTROL: no member holds a subscriber yet"
+        );
+        let takes = &session.takes;
+        let declares = takes.record_hands[RecordKind::Declare as usize].load(SeqCst);
+        let mut datagram = beacon(7);
+        datagram.extend_from_slice(&encode_frame_with_declare(
+            0,
+            build_declare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                2,
+                0,
+                Some(KEY),
+            )
+            .expect("a subscriber"),
+            true,
+        ));
+        hand_in(&network, 1, 7, &datagram);
+        for _ in 0..200 {
+            if !session.write_filter_active(filter) {
+                break;
+            }
+            SessionDrive::read(&*session, false).expect("the session reads");
+        }
+        assert!(
+            !session.write_filter_active(filter),
+            "CONTROL: the member's subscriber shut the filter"
+        );
+        assert!(
+            takes.record_hands[RecordKind::Declare as usize].load(SeqCst) > declares,
+            "CONTROL: the declaration was handed"
+        );
+        assert_eq!(
+            takes.record_holds[RecordKind::Declare as usize].load(SeqCst),
+            0,
+            "a member's declaration took the session's lock of its own"
+        );
+        SessionDrive::close(&*session);
+    }
+
     /// A JOIN asked of a session no read is under way on leaves inside the call, through the group's
     /// row's send place, with no read: no face and no group's row is turned for it. CONTROL: the
     /// open's first turn of the row sent the first JOIN. Turned red by a call that leaves the JOIN

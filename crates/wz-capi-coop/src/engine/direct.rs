@@ -918,22 +918,44 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
-    /// Let go of the session's lock the step is made under: whether it was held.
-    #[cfg(feature = "threads")]
-    fn let_go(&mut self) -> bool {
-        let guard = self.held.take();
-        let held = guard.is_some();
-        drop(guard);
-        held
+    /// The session for the dispatch of one record or event: the hold the step is made under, where
+    /// it holds one (a group's, and a link's in the one-lock form), handed to the dispatch rather
+    /// than let go of and taken again, else a take of its own (`Session::live`). The step takes its
+    /// hold again after the record (`Self::hold_again`). A closed session hands nothing.
+    fn take_session(&mut self) -> Option<LiveCore<'a, L, C, Abi>> {
+        #[cfg(feature = "threads")]
+        if let Some(held) = self.held.take() {
+            if self.engine.closed.load(Ordering::Acquire) {
+                return None;
+            }
+            return Some(super::LiveCore::of(held));
+        }
+        self.engine.live()
     }
 
-    /// Take the session's lock again where `held`, as [`Self::let_go`] found it: by the
-    /// out-of-line take (`Session::lock_called`), as the take itself costs tens of instructions
-    /// beside which the call is small, and each site of the hand that takes the lock again (a
-    /// record handed out, an event, a wait in a group's receive) is not written out with it.
+    /// Let go of the hold the step is made under, and whether there was one: at the step's end,
+    /// for a wait in a group's receive, and for an arm that takes a send place before the
+    /// session's lock, as every send on the place takes them, the step taking it again after
+    /// the record (`Self::hold_again`).
+    #[cfg(all(
+        feature = "threads",
+        any(
+            feature = "group",
+            all(feature = "interest-answer", wz_plans, wz_face_places)
+        )
+    ))]
+    fn let_go(&mut self) -> bool {
+        self.held.take().is_some()
+    }
+
+    /// Take the session's lock again where the step held it before a record, an event or a wait
+    /// (`held`) and it was let go of since: by the out-of-line take (`Session::lock_called`), as
+    /// the take itself costs tens of instructions beside which the call is small, and each site
+    /// of the hand that takes the lock again (a record handed out, an event, a wait in a group's
+    /// receive) is not written out with it.
     #[cfg(feature = "threads")]
     fn hold_again(&mut self, held: bool) {
-        if held {
+        if held && self.held.is_none() {
             self.held = Some(self.engine.lock_called());
         }
     }
@@ -1010,7 +1032,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cfg(all(test, feature = "std", feature = "queryable"))]
     fn end_push_run(&mut self, within_frame: bool) {
         if core::mem::take(&mut *self.records.after_pushes) && within_frame {
-            // Counted under a take of the lock no count of the session's takes sees: the test's own.
+            // Counted under the step's hold where it has one, else a take of the lock no count of
+            // the session's takes sees: the test's own.
+            #[cfg(feature = "threads")]
+            if let Some(held) = self.held.as_mut() {
+                held.0.delivery.counts.count_run_ended_within_frame();
+                return;
+            }
             self.engine
                 .lock()
                 .0
@@ -1077,7 +1105,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.records.repeats.forget();
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         self.end_push_run(true);
-        let Some(mut held) = self.engine.live() else {
+        let Some(mut held) = self.take_session() else {
             return;
         };
         let ended = self
@@ -1266,7 +1294,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
         // A closed session hands the record nothing. Only the arms that write through the hold take
         // it mutably, and a build may leave out all of them.
-        let Some(held) = self.engine.live() else {
+        let Some(held) = self.take_session() else {
             return AfterRecord::NOTHING;
         };
         match kind {
@@ -1417,10 +1445,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let Some(group) = &self.group else {
             return AfterRecord::NOTHING;
         };
-        let notes = &group.notes;
-        if !notes.answers_interests() {
+        if !group.notes.answers_interests() {
             return AfterRecord::NOTHING;
         }
+        #[cfg(feature = "threads")]
+        self.let_go();
+        let Some(group) = &self.group else {
+            return AfterRecord::NOTHING;
+        };
+        let notes = &group.notes;
         let face = self.records.face;
         let mut turn = self.engine.place_turn();
         let (key, mut session) = turn.split();
@@ -1447,6 +1480,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
     #[inline(never)]
     fn answer_link_interest(&mut self, record: &InPlaceRecord<'_, '_>) -> AfterRecord {
+        #[cfg(feature = "threads")]
+        self.let_go();
         let engine = self.engine;
         #[cfg(test)]
         engine
@@ -1475,7 +1510,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[inline(never)]
     fn keep_client_interest(&mut self, record: &InPlaceRecord<'_, '_>) {
         let engine = self.engine;
-        if let Some(mut held) = engine.live() {
+        if let Some(mut held) = self.take_session() {
             engine.keep_client_interest(&mut held, &self.records, record);
         }
     }
@@ -1675,21 +1710,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.hand(event);
             return;
         }
-        #[cfg(all(feature = "group", feature = "threads", test))]
-        if self.group_held() {
-            self.engine
-                .takes
-                .group_events_let_go
-                .fetch_add(1, Ordering::Relaxed);
-        }
         #[cfg(feature = "threads")]
-        let held = self.let_go();
+        let held = self.held.is_some();
+        #[cfg(all(feature = "group", feature = "threads", test))]
+        let group_held = self.group_held();
         #[cfg(feature = "group")]
         let left = match &event {
             IterationEvent::MulticastPeerLost(lost) => Some(lost.sender),
             _ => None,
         };
+        // Dispatched under the step's hold, which the dispatch lets go of before it calls out.
         self.hand(event);
+        #[cfg(all(feature = "group", feature = "threads", test))]
+        if group_held && self.held.is_none() {
+            self.engine
+                .takes
+                .group_events_let_go
+                .fetch_add(1, Ordering::Relaxed);
+        }
         #[cfg(feature = "group")]
         if let Some(sender) = left {
             self.retract_member(sender);
@@ -1731,16 +1769,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             }
         }
+        #[cfg(feature = "threads")]
+        let held = self.held.is_some();
         #[cfg(all(feature = "group", feature = "threads", test))]
-        if self.group_held() {
+        let group_held = self.group_held();
+        // Dispatched under the step's hold, which the record's arm takes over and lets go of before
+        // it calls out (`Self::take_session`): the session is taken once for the record, not let
+        // go of and taken again around it.
+        self.hand_record(record);
+        #[cfg(all(feature = "group", feature = "threads", test))]
+        if group_held && self.held.is_none() {
             self.engine
                 .takes
                 .group_records_let_go
                 .fetch_add(1, Ordering::Relaxed);
         }
-        #[cfg(feature = "threads")]
-        let held = self.let_go();
-        self.hand_record(record);
         #[cfg(feature = "threads")]
         self.hold_again(held);
     }
