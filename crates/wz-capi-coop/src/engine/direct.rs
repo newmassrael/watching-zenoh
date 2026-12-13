@@ -1358,40 +1358,39 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 self.engine.send_answers_owed();
                 AfterRecord::NOTHING
             }
-            // A get past its deadline ends before the reply is admitted
-            // (`Session::time_out_due_gets`), and is handed out after the reply's call.
+            // Read by the pending gets alone. A get past its deadline ends before either is
+            // admitted (`Session::time_out_due_gets`). A Response's get so ended is handed out
+            // after the reply's call. The leg a ResponseFinal ends is the session's own ask and
+            // stages nothing for the face's peer; the get it ends is read off this hold and handed
+            // out once the hold is let go of, before the records that follow it.
             #[cfg(feature = "query")]
-            RecordKind::Response => {
+            RecordKind::Response | RecordKind::ResponseFinal => {
                 let mut held = held;
                 self.engine.time_out_due_gets(&mut held.0);
-                let gets_ended = self.engine.ended_gets(&held.0);
-                self.engine.hand_reply(
-                    held,
-                    self.records.face,
-                    #[cfg(wz_group_senders)]
-                    self.sender(),
-                    record,
-                );
+                let face = self.records.face;
+                #[cfg(wz_group_senders)]
+                let sender = self.sender();
+                let gets_ended = if kind == RecordKind::Response {
+                    let gets_ended = self.engine.ended_gets(&held.0);
+                    self.engine.hand_reply(
+                        held,
+                        face,
+                        #[cfg(wz_group_senders)]
+                        sender,
+                        record,
+                    );
+                    gets_ended
+                } else {
+                    held.0.hand().dispatch_reply(
+                        face,
+                        #[cfg(wz_group_senders)]
+                        sender,
+                        record,
+                    );
+                    self.engine.ended_gets(&held.0)
+                };
                 AfterRecord {
                     gets_ended,
-                    watches: false,
-                }
-            }
-            // Read by the pending gets alone. The leg it ends is the session's own ask and stages
-            // nothing for the face's peer; the get it ends is read off this hold and handed out
-            // once the hold is let go of, before the records that follow it.
-            #[cfg(feature = "query")]
-            RecordKind::ResponseFinal => {
-                let mut held = held;
-                self.engine.time_out_due_gets(&mut held.0);
-                held.0.hand().dispatch_reply(
-                    self.records.face,
-                    #[cfg(wz_group_senders)]
-                    self.sender(),
-                    record,
-                );
-                AfterRecord {
-                    gets_ended: self.engine.ended_gets(&held.0),
                     watches: false,
                 }
             }
@@ -1540,6 +1539,23 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
         #[cfg(all(wz_plans, wz_face_places))]
         drop(place);
+    }
+
+    /// Hand `record` where it is a Push and the step is made under a hold of the session's lock,
+    /// whether it was: under that hold, which its hand lets go of before the first callback, so
+    /// the session is taken once for it, not let go of and taken again around it.
+    #[inline(always)]
+    fn record_under_hold(&mut self, record: &InPlaceRecord<'_, '_>) -> bool {
+        #[cfg(all(feature = "threads", feature = "push"))]
+        if record.kind() == RecordKind::Push {
+            if let Some(held) = self.held.take() {
+                self.hand_push_held(held, record);
+                return true;
+            }
+        }
+        #[cfg(not(all(feature = "threads", feature = "push")))]
+        let _ = record;
+        false
     }
 
     /// A group's Push under `held`, the hold its step is made under (`Self::record`), as
@@ -1706,12 +1722,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 _ => {}
             }
         }
-        // One no plane reads is handed nothing and calls nothing: the lock stays held across it,
-        // so the member named ahead of each datagram's records costs no let-go and no take again.
-        if passed_over(&event) {
-            self.hand(event);
-            return;
-        }
         #[cfg(feature = "threads")]
         let held = self.held.is_some();
         #[cfg(all(feature = "group", feature = "threads", test))]
@@ -1721,7 +1731,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             IterationEvent::MulticastPeerLost(lost) => Some(lost.sender),
             _ => None,
         };
-        // Dispatched under the step's hold, which the dispatch lets go of before it calls out.
+        // Dispatched under the step's hold, which the dispatch lets go of before it calls out. One
+        // no plane reads (`passed_over`) takes no session and calls nothing: the lock stays held
+        // across it, so the member named ahead of each datagram's records costs no let-go and no
+        // take again.
         self.hand(event);
         #[cfg(all(feature = "group", feature = "threads", test))]
         if group_held && self.held.is_none() {
@@ -1760,31 +1773,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.routes_group_record(&record) {
             return;
         }
-        // A Push is handed under the hold the step is made under, which its hand lets go of
-        // before the first callback: the session is taken once for it, not let go of and taken
-        // again around it.
-        #[cfg(all(feature = "threads", feature = "push"))]
-        if record.kind() == RecordKind::Push {
-            if let Some(held) = self.held.take() {
-                self.hand_push_held(held, &record);
-                self.hold_again(true);
-                return;
-            }
-        }
         #[cfg(feature = "threads")]
         let held = self.held.is_some();
-        #[cfg(all(feature = "group", feature = "threads", test))]
-        let group_held = self.group_held();
-        // Dispatched under the step's hold, which the record's arm takes over and lets go of before
-        // it calls out (`Self::take_session`): the session is taken once for the record, not let
-        // go of and taken again around it.
-        self.hand_record(record);
-        #[cfg(all(feature = "group", feature = "threads", test))]
-        if group_held && self.held.is_none() {
-            self.engine
-                .takes
-                .group_records_let_go
-                .fetch_add(1, Ordering::Relaxed);
+        if !self.record_under_hold(&record) {
+            #[cfg(all(feature = "group", feature = "threads", test))]
+            let group_held = self.group_held();
+            // Dispatched under the step's hold, which the record's arm takes over and lets go of
+            // before it calls out (`Self::take_session`): the session is taken once for the
+            // record, not let go of and taken again around it.
+            self.hand_record(record);
+            #[cfg(all(feature = "group", feature = "threads", test))]
+            if group_held && self.held.is_none() {
+                self.engine
+                    .takes
+                    .group_records_let_go
+                    .fetch_add(1, Ordering::Relaxed);
+            }
         }
         #[cfg(feature = "threads")]
         self.hold_again(held);

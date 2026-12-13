@@ -5908,7 +5908,7 @@ mod in_place {
     /// The member a group's walk names ahead of each datagram's records is handed with the lock the
     /// group's step is made under held across it: a stream of samples from one member lets that
     /// lock go for no event. Turned red by a step that lets its lock go and takes it again around
-    /// an event no plane reads (`DirectSink::event` without its `passed_over` branch), one release
+    /// an event no plane reads (`DirectSink::hand` without its `passed_over` return), one release
     /// and one take of the session's lock a datagram.
     #[test]
     fn a_members_datagrams_let_the_steps_lock_go_for_no_event() {
@@ -5924,7 +5924,7 @@ mod in_place {
     /// A member's Push is handed under the hold the group's step is made under, which its hand
     /// lets go of before the subscriber's callback: no sample lets the step's lock go and takes
     /// the session again for its own hand. Turned red by a Push handed as every other record is
-    /// (`DirectSink::record` without its Push arm), one release and one take a sample.
+    /// (`DirectSink::record_under_hold` handing none), one release and one take a sample.
     #[test]
     fn a_members_push_is_handed_under_the_steps_hold() {
         assert_eq!(
