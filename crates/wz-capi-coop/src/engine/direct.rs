@@ -12672,14 +12672,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         actions: &LinkActions<C, SinkOf<L>>,
         to: wz_session_core::query_plane::UnsentFinal,
-        parts: ReplyParts<'_>,
+        parts: &ReplyParts<'_>,
         reads: bool,
     ) -> bool {
+        use wz_session_core::session_actions::SentReply;
+
         let owes = self.direct.get(to.place()).map(|face| &face.owes);
-        let hold = |parts: ReplyParts<'_>| match owes {
+        let hold = |sent: SentReply| match owes {
             Some(owes) => self
                 .answers_owed
-                .hold(to, owes, |out| actions.write_reply_parts(parts, out)),
+                .hold(to, owes, |out| actions.write_reply_parts(parts, sent, out)),
             // A query whose place holds no face has no mark to hold a reply under.
             None => {
                 self.answers_owed.count_unheld();
@@ -12693,7 +12695,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _ = self.write_owed(to.place(), Some(on), ask, RoomAsk::Tries, None, &of_link);
             if self.holds_replies_for(&to) {
                 if reads {
-                    return hold(parts);
+                    return hold(SentReply::Own);
                 }
                 actions.note_room_refused();
                 return true;
