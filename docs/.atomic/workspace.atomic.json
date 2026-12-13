@@ -6991,6 +6991,78 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5633": {
+      "decision_summary": "Give a publish's dropped faces to the layer that owns them, and repay reds of Layer C0.",
+      "changes_bullets": [
+        "fix(pico-options): Read the facts const a facts static names.",
+        "docs(tests): Give the two merge drivers their system rows.",
+        "refactor(face-send): Keep what a publish finds of a session in L2.",
+        "fix(tool-memory): Read a measured tool once its own program runs."
+      ],
+      "verification_bullets": [
+        "tool_install_inputs_gate and tool_memory_gate pass on the merge; face_send 6, congestion 25; size-verdict 0/0/-16, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "three gates each still name one new thing that a landing of 2026-12-13 brought: fact_owner_gate the rows of PublisherGates, python_selftest_layer_gate formal_units.py, round_fed_gate_reach pico_upstream_windows_run.py; the next item repays the three. completeness_gate waits for a recorded run of Layer Z"
+      ]
+    },
+    "Round 5634": {
+      "decision_summary": "Read the release's Windows size rows in one declared run, and let the Windows commands bring their results back.",
+      "changes_bullets": [
+        "build(git): Ignore what the Windows commands bring back.",
+        "feat(bx): Declare the run that reads the Windows size rows.",
+        "feat(bx): Read the release's Windows size rows in one run."
+      ],
+      "verification_bullets": [
+        "selftest 28 of 28, bx --explain-declaration, eighteen static gates; the first real run waits for the one Windows host"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the 34 blank size rows are filled from the first runs of both widths"
+      ]
+    },
+    "Round 5635": {
+      "decision_summary": "Look a record's face up once, take the session for it once, and hand events and replies from one site each.",
+      "changes_bullets": [
+        "refactor(capi-coop): Hand events and replies by one site each.",
+        "refactor(capi-coop): Take the session for a record out of line.",
+        "fix(capi-coop): Read a face's lookups in a test build without push.",
+        "test(capi-coop): Count no take of a record handed under its step's.",
+        "refactor(capi-coop): Hand a record the step's hold, not a new take.",
+        "refactor(capi-coop): Look a record's face up once, end arrivals once."
+      ],
+      "verification_bullets": [
+        "the named set of wz-capi-coop, 49 tests; clippy and sixteen static gates on the same tree before the restack; size-verdict -32/-368/-384, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "instruction counts of both arms are read after the landing"
+      ]
+    },
+    "Round 5636": {
+      "decision_summary": "Make a close that tells its peers, and the rule of a Final, choices of the build for the pico library.",
+      "changes_bullets": [
+        "test(sets): Cut the census into the shards its new legs need.",
+        "build(config): Write what the two close and Final switches derive.",
+        "feat(capi-pico): Add the close-tells-peers and Final-rule switches."
+      ],
+      "verification_bullets": [
+        "three named tests in the form with the switch and without it; clippy of wz-capi-pico in two forms, wz-capi-coop and wz-capi-core; pdef +0, nostd and api no symbol and no text byte moved with +8 of rodata that a branch of scripts alone read there too"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

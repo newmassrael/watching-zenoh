@@ -544,12 +544,18 @@ const PICO_WIRE_DIALECT: wz_session_core::wire_dialect::WireDialect =
 /// pico's transmit model and the width of the sequence numbers its handshake advertises, under
 /// `policy` and `limits`, the two snapshots of the open: what both engines' opens are given.
 /// The queue is built in this ABI's dialect, so a link's end says nothing to its peer, as
-/// zenoh-pico's close writes nothing on its transport.
+/// zenoh-pico's close writes nothing on its transport. A build with `close-tells-peers` tells the
+/// peer of each link with a Close as the link ends, as zenoh's close tells every link
+/// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+/// `let msg: TransportMessage = Close {`); the rest of its wire stays zenoh-pico's.
 fn pico_link_policy(policy: &SessionPolicy, limits: &SessionLimits) -> (TxQueueConf, SnResolution) {
-    (
-        TxQueueConf::pico_of_snapshot_in(policy, limits, PICO_WIRE_DIALECT),
-        policy.sn_resolution(),
-    )
+    let queue = TxQueueConf::pico_of_snapshot_in(policy, limits, PICO_WIRE_DIALECT);
+    #[cfg(feature = "close-tells-peers")]
+    let queue = TxQueueConf {
+        tells_its_end: true,
+        ..queue
+    };
+    (queue, policy.sn_resolution())
 }
 
 // --- ABI structs (session owned = pico rc `{ void* _val; void* _cnt }`) ----
@@ -3065,8 +3071,15 @@ pub(crate) struct OpenRequest {
 /// that Final (`vendor/zenoh-pico/src/session/interest.c` @
 /// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`), pushes nothing to its
 /// first transport, and sends none in client mode, which the rule does not either.
+#[cfg(not(feature = "initial-final-every-peer-link"))]
 const INITIAL_FINAL: wz_capi_coop::InitialFinal =
     wz_capi_coop::InitialFinal::BESIDE_THE_FIRST_TRANSPORT;
+
+/// With `initial-final-every-peer-link`, every peer link is told the Final, the first transport
+/// too, as zenoh's peer tells every new face it meets as a peer
+/// (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`).
+#[cfg(feature = "initial-final-every-peer-link")]
+const INITIAL_FINAL: wz_capi_coop::InitialFinal = wz_capi_coop::InitialFinal::EVERY_PEER_LINK;
 
 /// `links` whose opens wait on the clock of the session they are for: its time base's, for a
 /// session on one (`time_base`), so an open the program has not reported up is given up when the
@@ -7419,14 +7432,17 @@ mod build_numbers {
     /// What an open is given of its links follows the snapshot it is handed and not the build:
     /// the width its handshake advertises and the two policies its transmit queue carries. The
     /// queue is built in this ABI's dialect whatever the snapshot, so a link's end says nothing to
-    /// its peer. Turned red by a queue built in no dialect (`pico_link_policy`).
+    /// its peer, unless the build tells it (`close-tells-peers`). Turned red by a queue built in
+    /// no dialect, or one that tells the peer whatever the build (`pico_link_policy`).
     #[test]
     fn the_links_of_an_open_follow_the_snapshot_it_is_handed() {
-        assert!(
-            !pico_link_policy(&SessionPolicy::defaults(), &SessionLimits::defaults())
+        let tells = cfg!(feature = "close-tells-peers");
+        assert_eq!(
+            pico_link_policy(&SessionPolicy::defaults(), &SessionLimits::defaults())
                 .0
                 .tells_its_end,
-            "a link's end says nothing to its peer, as zenoh-pico's close"
+            tells,
+            "a link's end tells its peer only where the build says so, zenoh-pico's close nothing"
         );
         let build = SessionPolicy::defaults();
         let other = if build.sn_resolution() == SnResolution::Bits16 {
@@ -7444,7 +7460,10 @@ mod build_numbers {
         assert_eq!(width, other);
         assert_eq!(
             queue,
-            TxQueueConf::pico_of_snapshot_in(&handed, &limits, PICO_WIRE_DIALECT)
+            TxQueueConf {
+                tells_its_end: tells,
+                ..TxQueueConf::pico_of_snapshot_in(&handed, &limits, PICO_WIRE_DIALECT)
+            }
         );
         // Control: the open that resolves its own snapshot is given the build's width.
         let config = ConfigState::default();
