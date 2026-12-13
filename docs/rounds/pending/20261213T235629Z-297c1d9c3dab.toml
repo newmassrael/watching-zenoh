@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Hold the earliest expiry of a group in its member table, so a beacon walks no member.
+'''
+changes = '''
+- docs(size): Recount a group's step against its target.
+- test(session-core): Pin that a kept datagram is read on at once.
+- fix(group): State a group's due once at its step's end.
+- docs(size): Withdraw the one writer of a group's declarations.
+- test(session-core): Read a tickless group's due by the build's rule.
+- refactor(group): Hold a member table's first lapse in the table.
+'''
+verification = '''
+- nostd 0, pdef -64, api -64, ship -288, RAM 0; named tests of core, coop, mcu and tokio green, every mutant red, 14 gates green.
+'''
+carry = '''
+- The step counts 7130 B against the 6000 it was set; thumbv7em and the real-socket host-group lane were not run.
+'''
