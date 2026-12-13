@@ -214,7 +214,10 @@
 # PICO_CMP_WINDOW_S (10) set the round trips and the window of the free-running throughput pair (a diagnostic of
 # `parity`, not a cell), and PICO_CMP_NODROP_TRIAL_S (3) the seconds of a trial of parity's no-drop search.
 # PICO_CMP_TRANSPORT (`subprofile`, `opprofile`): tcp, the default, or multicast, the transport the pair
-# measured runs on (the transport of subprofile and opprofile, below). PICO_CMP_SEPARATE_THREADS=1 (`opprofile`):
+# measured runs on (the transport of subprofile and opprofile, below). PICO_CMP_WZ_TURN_ON (`subprofile`,
+# `opprofile`): capabilities, comma-separated, the shipped wz arm is built with turned on over its preset
+# (perf_matrix.py preset-arm --turn-on), to read what a build-chosen capability saves; refused beside the package
+# arm, whose profile states its own. PICO_CMP_SEPARATE_THREADS=1 (`opprofile`):
 # the op role's callgrind keeps each thread apart, and its line is read by thread too (THE THREADS, below).
 # PICO_CMP_KEYS=N (`subprofile`): the publisher puts on N keys in turn (paced_pub -K: thr/0 to thr/N-1, each its
 # own publisher and so its own declared id) and the subscriber takes thr/*, so every message names another key than
@@ -341,6 +344,7 @@ bench_tree_stamp() {
     {
         bench_tree_digest
         echo "engine=${PICO_CMP_ENGINE:-} stdlib=${PICO_CMP_STDLIB:-} external=${WZ_PERF_EXTERNAL_LIB:-}"
+        echo "level=${PICO_CMP_LEVEL:-} turned_on=${PICO_CMP_WZ_TURN_ON:-}"
         echo "package=${PICO_CMP_PACKAGE_PROFILE:-} platform=${PICO_CMP_PACKAGE_PLATFORM:-}"
     } | sha256sum | cut -d' ' -f1
 }
@@ -521,10 +525,20 @@ build_shipped() {
     shipped_stdlib="$(python3 -I "$root/scripts/host-bench/perf_matrix.py" bench-stdlib ${PICO_CMP_STDLIB:+"$PICO_CMP_STDLIB"})" \
         || { echo "pico-compare: NOT-MEASURED, the standard library of the wz arm did not resolve"; exit 2; }
     python3 -I "$root/scripts/host-bench/perf_matrix.py" preset-arm --out "$shipped_dir" --original zenoh-pico \
-        --stdlib "$shipped_stdlib" >"$shipped_dir/build.txt" \
+        --stdlib "$shipped_stdlib" ${PICO_CMP_WZ_TURN_ON:+--turn-on "$PICO_CMP_WZ_TURN_ON"} >"$shipped_dir/build.txt" \
         || { cat "$shipped_dir/build.txt"; grep -m 5 -A 12 -E '^error' "$shipped_dir/build-wz.log"
              echo "pico-compare: NOT-MEASURED, the shipped wz arm did not build (see $shipped_dir/build-wz.log)"; exit 2; }
+    printf '%s\n' "${PICO_CMP_WZ_TURN_ON:-}" >"$shipped_dir/turned-on"
     stamp_tree "$shipped_dir/tree-digest"
+}
+# shipped_turn_on_refusal <dir>: why the shipped arm under <dir>, which PICO_CMP_NO_BUILD=1 reads, is not the build
+# PICO_CMP_WZ_TURN_ON asks for, or nothing.
+shipped_turn_on_refusal() {
+    local built
+    built="$(cat "$1/turned-on" 2>/dev/null)" \
+        || { echo "the shipped wz arm under $1 records no capability it turned on"; return; }
+    [ "$built" = "${PICO_CMP_WZ_TURN_ON:-}" ] \
+        || echo "PICO_CMP_WZ_TURN_ON='${PICO_CMP_WZ_TURN_ON:-}', and the shipped wz arm under $1 was built with '$built' turned on"
 }
 
 # THE PACKAGE ARM. With PICO_CMP_PACKAGE_PROFILE, the wz arm of subprofile and opprofile is instead the pico library
@@ -533,16 +547,16 @@ build_shipped() {
 # down to the functions it is spent in. Its programs are built over the config.h of that profile's build
 # (perf_matrix.py package-include), as arm X's probe is: they allocate the structs the package's library writes.
 # The package is laid out as its entry lays it out, with no trace of its own run: an instruction count does not read
-# the layout. PICO_CMP_STDLIB and PICO_CMP_LEVEL, which name a form of the shipped arm, are refused beside it; the
-# profile states its own. The shipped arm is read by a run without the variable.
+# the layout. PICO_CMP_STDLIB, PICO_CMP_LEVEL and PICO_CMP_WZ_TURN_ON, which name a form of the shipped arm, are
+# refused beside it; the profile states its own. The shipped arm is read by a run without the variable.
 package_profile="${PICO_CMP_PACKAGE_PROFILE:-}"
 package_dir=""
 # package_arm_refusal <profile>: why <profile> cannot name the package arm, or nothing.
 package_arm_refusal() {
     if ! [[ "$1" =~ ^[a-z0-9]+([-_][a-z0-9]+)*$ ]] || [ ! -f "$root/configs/profiles/$1.conf" ]; then
         echo "PICO_CMP_PACKAGE_PROFILE=$1 names no registered profile (configs/profiles/<id>.conf)"
-    elif [ -n "${PICO_CMP_STDLIB:-}" ] || [ -n "${PICO_CMP_LEVEL:-}" ]; then
-        echo "PICO_CMP_STDLIB and PICO_CMP_LEVEL name a form of the shipped arm, and the profile $1 states its own"
+    elif [ -n "${PICO_CMP_STDLIB:-}" ] || [ -n "${PICO_CMP_LEVEL:-}" ] || [ -n "${PICO_CMP_WZ_TURN_ON:-}" ]; then
+        echo "PICO_CMP_STDLIB, PICO_CMP_LEVEL and PICO_CMP_WZ_TURN_ON name a form of the shipped arm, and the profile $1 states its own"
     fi
 }
 # build_package_arm: the pico library and the package arm in $package_dir: the package in package/, the headers its
@@ -590,6 +604,8 @@ case "${1:-}" in
         else
             if [ "${PICO_CMP_NO_BUILD:-0}" = 1 ]; then
                 stamped_tree "$shipped_dir/tree-digest" "the shipped wz arm under $shipped_dir"
+                turn_on_why="$(shipped_turn_on_refusal "$shipped_dir")"
+                [ -z "$turn_on_why" ] || { echo "pico-compare: NOT-MEASURED, $turn_on_why"; exit 2; }
             else
                 bench_build shipped build_shipped
             fi
@@ -4194,6 +4210,12 @@ echo "count_sub: heard a member of the group 9 ms after the start of the program
     bench_transport="$q"
     selftest_check "bench_tree_digest: the same tree reads as the same digest" "$(bench_tree_digest)" \
         "$(bench_tree_digest)"
+    held=""
+    for p in PICO_CMP_ENGINE PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON PICO_CMP_PACKAGE_PROFILE \
+        PICO_CMP_PACKAGE_PLATFORM WZ_PERF_EXTERNAL_LIB; do
+        [ "$(unset "$p"; bench_tree_stamp)" != "$(export "$p=other"; bench_tree_stamp)" ] || held="$held $p"
+    done
+    selftest_check "bench_tree_stamp: each setting that chooses a build names another build of one tree" "$held" ""
     bench_tree_digest >"$dir/tree-digest"
     (stamped_tree "$dir/tree-digest" "a build of this tree" >/dev/null)
     selftest_check "stamped_tree: a build made from this tree is read" "$?" 0
@@ -4378,7 +4400,7 @@ time.sleep(30)' "$port" &
     printf 'flags\t\t: fpu sse2 pni\n' >"$dir/cpuinfo"
     selftest_check "opprofile_cpuid: sse3 without cx16 is the baseline" "$(opprofile_cpuid "$dir/cpuinfo")" baseline
     selftest_check "package_arm_refusal: a registered profile names the package arm" \
-        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL; package_arm_refusal host-peer-ext-admin)" ""
+        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON; package_arm_refusal host-peer-ext-admin)" ""
     selftest_check "package_arm_refusal: a profile with no file is refused" \
         "$(package_arm_refusal no-such-profile)" \
         "PICO_CMP_PACKAGE_PROFILE=no-such-profile names no registered profile (configs/profiles/<id>.conf)"
@@ -4386,8 +4408,15 @@ time.sleep(30)' "$port" &
         "$(package_arm_refusal ../host-peer-ext-admin)" \
         "PICO_CMP_PACKAGE_PROFILE=../host-peer-ext-admin names no registered profile (configs/profiles/<id>.conf)"
     selftest_check "package_arm_refusal: a level of the shipped arm beside it is refused" \
-        "$(unset PICO_CMP_STDLIB; PICO_CMP_LEVEL=size package_arm_refusal host-peer-ext-admin)" \
-        "PICO_CMP_STDLIB and PICO_CMP_LEVEL name a form of the shipped arm, and the profile host-peer-ext-admin states its own"
+        "$(unset PICO_CMP_STDLIB PICO_CMP_WZ_TURN_ON; PICO_CMP_LEVEL=size package_arm_refusal host-peer-ext-admin)" \
+        "PICO_CMP_STDLIB, PICO_CMP_LEVEL and PICO_CMP_WZ_TURN_ON name a form of the shipped arm, and the profile host-peer-ext-admin states its own"
+    selftest_check "package_arm_refusal: a capability turned on in the shipped arm beside it is refused" \
+        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL; PICO_CMP_WZ_TURN_ON=prepared-group-puts package_arm_refusal host-peer-ext-admin)" \
+        "PICO_CMP_STDLIB, PICO_CMP_LEVEL and PICO_CMP_WZ_TURN_ON name a form of the shipped arm, and the profile host-peer-ext-admin states its own"
+    printf 'prepared-group-puts\n' >"$dir/turned-on"
+    selftest_check "shipped_turn_on_refusal: an arm built with what is asked stands; another, or none recorded, is refused" \
+        "$(PICO_CMP_WZ_TURN_ON=prepared-group-puts shipped_turn_on_refusal "$dir")/$(unset PICO_CMP_WZ_TURN_ON; shipped_turn_on_refusal "$dir")/$(rm -f "$dir/turned-on"; shipped_turn_on_refusal "$dir")" \
+        "/PICO_CMP_WZ_TURN_ON='', and the shipped wz arm under $dir was built with 'prepared-group-puts' turned on/the shipped wz arm under $dir records no capability it turned on"
     rm -rf "$dir"
     if [ "$selftest_failed" = 0 ]; then
         echo "pico-compare: selftest passed"

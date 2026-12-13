@@ -67,12 +67,14 @@ committed rows.
         trace, else committed for both, the sides that lack their own named (`pair_layout`); the record written to
         OUT, which `run --run-text-record` takes and refuses when its sides differ (`layout_refusal`), and the word
         printed
-    perf_matrix.py preset-arm --out DIR --original ORIGINAL --stdlib STDLIB
+    perf_matrix.py preset-arm --out DIR --original ORIGINAL --stdlib STDLIB [--turn-on CAP[,CAP...]]
         arm W of the parity matrix's pico family (scripts/pico-compare.sh parity pico): wz-capi-pico-lib for
         configs/ORIGINAL_defconfig alone, its features and its limits and policies from the one resolver
         (`wz_config.configuration_of`, `capability_cost_gate.case_limits`), with STDLIB (`bench-stdlib`), built as
         the size gate builds the case of that form, as `wz-arm` builds its own; its library copied to
-        DIR/lib-W, its log to DIR/build-wz.log, and two lines naming the build printed for the run's record
+        DIR/lib-W, its log to DIR/build-wz.log, and two lines naming the build printed for the run's record.
+        With --turn-on, each capability CAP turned on over that configuration (`wz_config.with_capabilities`),
+        to read the instructions a build-chosen capability saves before a profile carries it
     perf_matrix.py pico-sys-include REPORT
         the include directory of the one zenoh-pico-sys build cargo's JSON REPORT names
     perf_matrix.py resident-text RESULT LIBRARY [ARM]
@@ -2684,14 +2686,25 @@ def cmd_pair_layout(head: pathlib.Path, base: pathlib.Path, out: pathlib.Path) -
     return 0
 
 
-def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str) -> int:
+def turn_on_list(text: str) -> list[str]:
+    """The capabilities `--turn-on` names, comma-separated; an empty name or one named twice is refused
+    (Refused), as a list the run's record would read otherwise than its build."""
+    names = text.split(",") if text else []
+    if any(not name for name in names) or len(set(names)) != len(names):
+        raise Refused(f"--turn-on {text!r} names an empty capability or one twice")
+    return names
+
+
+def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str, turn_on: tuple[str, ...] = ()) -> int:
     """Arm W of the parity matrix (docs/upstream-parity.md section 5b) for the pico family: wz-capi-pico-lib for
     configs/<original>_defconfig alone, its features from the one resolver's configuration
     (`wz_config.configuration_of`), with `stdlib`, built as the size gate builds the case of that form
     (`bench_case`, `capability_cost_gate.case_build` in the gate's `build_env`), and so under the limits and
     policies of that same configuration (`capability_cost_gate.case_limits`, `wz_config.build_of`), so the
     parity's size and memory cells read the library a release ships unless told another form; its library copied
-    to OUT/lib-W and its build's log to OUT/build-wz.log. The two lines it prints are the run record's."""
+    to OUT/lib-W and its build's log to OUT/build-wz.log. The two lines it prints are the run record's.
+    With `turn_on`, each of those capabilities is turned on over the configuration
+    (`wz_config.with_capabilities`), one it cannot turn on refused unbuilt, and the first line names them."""
     import capability_cost_gate as cost
     import wz_config
 
@@ -2700,7 +2713,8 @@ def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str) -> int:
         return 2
     decl = wz_config.load_decl()
     try:
-        named = wz_config.resolved_features(decl, "pico", wz_config.configuration_of("pico", []))
+        kconf = wz_config.with_capabilities(decl, wz_config.configuration_of("pico", []), list(turn_on))
+        named = wz_config.resolved_features(decl, "pico", kconf)
         engine = wz_config.statement_engine("pico")
         wz_config.engine_stdlib(engine, stdlib)
         case = bench_case("W", engine, stdlib, named)
@@ -2721,7 +2735,8 @@ def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str) -> int:
     shutil.copy2(plan.lib, lib / plan.lib.name)
     print(f"wz_build={built_as(case)}; stdlib {stdlib}, profile {case.profile}, "
           f"cargo configuration {list(case.cargo_configs) or 'none'}, linker arguments {list(plan.link_args)} "
-          f"(the size gate's {shape_name(engine, stdlib)})", flush=True)
+          f"(the size gate's {shape_name(engine, stdlib)})"
+          + (f", capabilities turned on over the preset: {','.join(turn_on)}" if turn_on else ""), flush=True)
     print(f"wz_build_env={' '.join(plan.limits)}", flush=True)
     return 0
 
@@ -5029,6 +5044,11 @@ def cmd_selftest() -> int:
         not_pico = cmd_preset_arm(pathlib.Path("."), "zenoh-c", "nostd")
     expect("the parity's preset arm is built for an original of the pico ABI only, and refuses another unbuilt",
            not_pico == 2 and "no original built through the pico ABI" in said.getvalue())
+    expect("--turn-on names each capability once, in its order; none is no list, and an empty or twice-named one "
+           "is refused",
+           turn_on_list("a,b") == ["a", "b"] and turn_on_list("") == []
+           and refused_call(lambda: turn_on_list("a,,b")) and refused_call(lambda: turn_on_list("a,a"))
+           and refused_call(lambda: turn_on_list(",")))
     # A ship rule of the selftest's own: reading a real one runs cargo metadata.
     ship = cost.ShipRule(cost.SHIP_ARGS_DIR / "selftest.args", ())
     bare_plan = cost.case_build(bare, {}, "x86_64-unknown-linux-gnu",
@@ -6306,8 +6326,14 @@ def main(argv: list[str]) -> int:
         preset.add_argument("--out", required=True)
         preset.add_argument("--original", required=True)
         preset.add_argument("--stdlib", required=True, choices=STDLIBS)
+        preset.add_argument("--turn-on", default="")
         asked = preset.parse_args(argv[2:])
-        return cmd_preset_arm(pathlib.Path(asked.out), asked.original, asked.stdlib)
+        try:
+            turn_on = tuple(turn_on_list(asked.turn_on))
+        except Refused as error:
+            print(f"perf-matrix: NOT-MEASURED, {error}", flush=True)
+            return 2
+        return cmd_preset_arm(pathlib.Path(asked.out), asked.original, asked.stdlib, turn_on)
     if len(argv) in (4, 5) and argv[1] == "resident-text":
         return cmd_resident_text(pathlib.Path(argv[2]), pathlib.Path(argv[3]), argv[4] if len(argv) == 5 else "W")
     if len(argv) in (3, 4) and argv[1] == "run-text-check":
