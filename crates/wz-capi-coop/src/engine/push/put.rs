@@ -1219,7 +1219,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // alone: one a subscriber of the session wants is not plain. Where every face shares the
         // send lock it is asked for under that lock (`Self::put_on_faces`).
         #[cfg(wz_face_places)]
-        if let Some((_, sent)) = self.put_prepared(put) {
+        if let Some(sent) = self.put_prepared(put) {
             return FilteredPut::Sent(sent);
         }
         // Each face's place is taken before the session, as every send on it takes them; one that
@@ -1974,7 +1974,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let PutBy::Plain { given: None, .. } = put.by else {
             return None;
         };
-        #[cfg(feature = "group")]
+        // Where each face's place is apart the door asked already (`Self::put_prepared`).
+        #[cfg(all(feature = "group", wz_send_lock))]
         if self.joins_groups {
             return None;
         }
@@ -2023,14 +2024,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `put`'s legs sent as its plan prepared them (`Self::prepared_of`), with nothing of the
     /// session taken but the place each leg is sent under: its key, head and facts what the take
     /// that found the plan standing wrote, its faces those it reached, sent as a take's legs are
-    /// (`Self::send_prepared`), as zenoh-pico's put takes no lock but its transmit lock. `None`
-    /// where none stands; a take sends it.
+    /// (`Self::send_prepared`), as zenoh-pico's put takes no lock but its transmit lock. A put of
+    /// a session that sends it to its groups alone is sent them so (`Self::put_prepared_group`),
+    /// its one kept put read once whichever of the two it is. `None` where none stands; a take
+    /// sends it.
     #[cfg(wz_face_places)]
     #[inline(always)]
-    pub(in crate::engine) fn put_prepared<'p>(
+    pub(in crate::engine) fn put_prepared(
         &self,
-        put: &PutOn<'p>,
-    ) -> Option<(Answer<'p>, Result<usize, FanoutError>)> {
+        put: &PutOn<'_>,
+    ) -> Option<Result<usize, FanoutError>> {
+        #[cfg(feature = "group")]
+        if self.joins_groups {
+            if !self.puts_to_groups_alone() {
+                return None;
+            }
+            let droppable = put.by.droppable() && self.drops_for_room();
+            return self
+                .put_prepared_group(put, droppable)
+                .map(|(_, sent)| sent);
+        }
         // SAFETY: no face shares a send lock here.
         let prepared = unsafe { self.prepared_of(put) }?;
         let body = Self::prepared_body(put, &prepared);
@@ -2047,7 +2060,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.plans.fetch_add(1, Ordering::Relaxed);
             self.takes.prepared.fetch_add(1, Ordering::Relaxed);
         }
-        Some((Answer::Through(prepared.key().text()), sent))
+        Some(sent)
     }
 
     /// The legs of a prepared put (`Self::put_prepared`) where each face's leg is sent apart: each
@@ -2136,10 +2149,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether a put of the session goes to its groups alone, so that one sent to them may be kept
     /// and sent as kept: its transport is its groups, or none of its faces is up beside them, a
-    /// face that comes up after taking the puts after it. Never in a build that keeps none.
-    #[cfg(all(wz_prepared_group_puts, wz_send_lock))]
+    /// face that comes up after taking the puts after it. Never in a build that keeps none, nor once
+    /// the session's router holds its groups (`Self::route_groups`), which sends them the put.
+    #[cfg(wz_prepared_group_puts)]
     #[inline(always)]
     fn puts_to_groups_alone(&self) -> bool {
+        #[cfg(feature = "router")]
+        if self.routes_groups() {
+            return false;
+        }
         #[cfg(feature = "multicast-beside-unicast")]
         {
             <GroupPutsKept as Presence>::KEPT && self.joins_groups && !self.direct.any_awake()
@@ -2233,15 +2251,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let reaches_rows = faces_awake;
         if !reaches_rows {
             return (None, Ok(0));
-        }
-        // A bare put whose faces rest and whose plan a take found standing for its groups is sent
-        // to them as that take prepared it, with nothing of the session taken; one prepared for
-        // its faces was sent before this (`Self::put_on_links`).
-        #[cfg(feature = "group")]
-        if !faces_awake {
-            if let Some(sent) = self.put_prepared_group(put, droppable) {
-                return sent;
-            }
         }
         // The take holds no face's place, and a droppable put that finds the session held is
         // dropped by no holder there: it is dropped, if at all, on each face's place after.
