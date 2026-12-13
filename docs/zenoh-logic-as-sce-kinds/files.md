@@ -431,6 +431,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/send_lock.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/shared_key_ids.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/shared_memory.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/short_writes.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/sim.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/snapshot.rs` | S7 | |
 | `crates/wz-capi-coop/src/tests/step.rs` | excluded: test | Test-only file by its name. |
