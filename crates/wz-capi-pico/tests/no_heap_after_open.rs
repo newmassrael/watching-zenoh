@@ -5395,7 +5395,7 @@ impl Stage {
                     feature = "link-facts"
                 ))]
                 {
-                    Some(Open::LinkHistory(LinkHistory::open()))
+                    Some(Open::LinkHistory(Box::new(LinkHistory::open())))
                 }
                 #[cfg(not(all(
                     feature = "link-history-gate",
@@ -5480,13 +5480,14 @@ enum Open {
         feature = "link-facts"
     ))]
     LeaseExpiry(TimeBasePair),
+    /// Boxed, as the bench is.
     #[cfg(all(
         feature = "link-history-gate",
         feature = "lease-expiry-close",
         feature = "time-base",
         feature = "link-facts"
     ))]
-    LinkHistory(LinkHistory),
+    LinkHistory(Box<LinkHistory>),
     #[cfg(feature = "config-e2e")]
     E2eDocument(Pair),
     /// Boxed, as the bench is.
