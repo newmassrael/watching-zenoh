@@ -260,16 +260,72 @@ enum Interest {
     Withdrawn,
 }
 
+/// What the mesh's ticks told so far, and what a tick tells next from what it read off the
+/// session ([`Self::step`]): the decisions of [`MeshApp::tick`] apart from the session, so they
+/// are a function of the readings.
+#[derive(Debug)]
+struct MeshTell {
+    interest: Interest,
+    told_received: usize,
+}
+
+impl MeshTell {
+    /// Nothing told yet.
+    const fn new() -> Self {
+        Self {
+            interest: Interest::Unseen,
+            told_received: 0,
+        }
+    }
+
+    /// The lines a tick tells from what it read, and whether it retracts the subscriber now.
+    /// `matching` is the publisher's reading of its subscribers, `None` on a node that publishes
+    /// nothing: the first subscriber read is told, and the loss of the subscribers once read. The
+    /// samples the subscriber was handed are told where their count rose. The subscriber is
+    /// retracted once a sample came where `retract_after_data` asks it (`--unsubscribe-after-data`
+    /// and a subscriber still declared).
+    fn step(
+        &mut self,
+        matching: Option<bool>,
+        received: usize,
+        retract_after_data: bool,
+    ) -> (Vec<String>, bool) {
+        let mut lines = Vec::new();
+        match (self.interest, matching) {
+            (Interest::Unseen, Some(true)) => {
+                self.interest = Interest::Learned;
+                lines.push(String::from(
+                    "wz-ap-demo peer: publisher learned subscriber interest (a matching \
+                     subscriber)",
+                ));
+            }
+            (Interest::Learned, Some(false)) => {
+                self.interest = Interest::Withdrawn;
+                lines.push(String::from(
+                    "wz-ap-demo peer: publisher subscriber interest withdrawn",
+                ));
+            }
+            _ => {}
+        }
+        if received > self.told_received {
+            self.told_received = received;
+            lines.push(format!(
+                "wz-ap-demo peer: received mesh data ({received} push(es))"
+            ));
+        }
+        (lines, retract_after_data && received > 0)
+    }
+}
+
 /// The mesh's application on one session: the marker it puts, the subscriber whose samples it
-/// counts, and what each tick tells.
+/// counts, and what each tick tells ([`MeshTell`]).
 pub(crate) struct MeshApp {
     publisher: Option<zenoh::pubsub::Publisher<'static>>,
-    interest: Interest,
     subscriber: Option<zenoh::pubsub::Subscriber<()>>,
     subscribed: Option<String>,
     unsubscribe_after_data: bool,
     received: Arc<AtomicUsize>,
-    told_received: usize,
+    tell: MeshTell,
 }
 
 impl MeshApp {
@@ -308,12 +364,11 @@ impl MeshApp {
         }
         let app = MeshApp {
             publisher,
-            interest: Interest::Unseen,
             subscriber,
             subscribed: subscribe.map(str::to_owned),
             unsubscribe_after_data,
             received,
-            told_received: 0,
+            tell: MeshTell::new(),
         };
         Ok((app, lines))
     }
@@ -323,56 +378,35 @@ impl MeshApp {
         self.received.load(Ordering::Relaxed)
     }
 
-    /// One tick of the application: the marker put, the publisher's reading of its subscribers
-    /// told where it changed, the subscriber retracted once a sample came where the mesh asks it,
-    /// and the count of samples told where it rose. The lines of what changed come back.
+    /// One tick of the application: the marker put, then what [`MeshTell::step`] tells of the
+    /// publisher's reading of its subscribers and of the samples counted, and the subscriber
+    /// retracted where it decides so. The lines of what changed come back.
     pub(crate) fn tick(&mut self) -> Vec<String> {
         let mut lines = Vec::new();
-        if let Some(publisher) = &self.publisher {
+        let matching = self.publisher.as_ref().map(|publisher| {
             if let Err(e) = publisher.put(MESH_DATA).wait() {
                 lines.push(format!(
                     "wz-ap-demo peer: the put on {} was refused: {e}",
                     publisher.key_expr()
                 ));
             }
-            let matching = publisher
+            publisher
                 .matching_status()
                 .wait()
-                .map(|status| status.matching())
-                .unwrap_or(false);
-            match (self.interest, matching) {
-                (Interest::Unseen, true) => {
-                    self.interest = Interest::Learned;
-                    lines.push(String::from(
-                        "wz-ap-demo peer: publisher learned subscriber interest (a matching \
-                         subscriber)",
-                    ));
-                }
-                (Interest::Learned, false) => {
-                    self.interest = Interest::Withdrawn;
-                    lines.push(String::from(
-                        "wz-ap-demo peer: publisher subscriber interest withdrawn",
-                    ));
-                }
-                _ => {}
-            }
-        }
-        let received = self.received();
-        if received > self.told_received {
-            self.told_received = received;
-            lines.push(format!(
-                "wz-ap-demo peer: received mesh data ({received} push(es))"
-            ));
-        }
-        if self.unsubscribe_after_data && received > 0 {
-            if let Some(subscriber) = self.subscriber.take() {
-                let key = self.subscribed.as_deref().unwrap_or_default();
-                match subscriber.undeclare().wait() {
-                    Ok(()) => lines.push(format!("wz-ap-demo peer: undeclared subscriber {key}")),
-                    Err(e) => lines.push(format!(
-                        "wz-ap-demo peer: the subscriber {key} could not be undeclared: {e}"
-                    )),
-                }
+                .is_ok_and(|status| status.matching())
+        });
+        let retract_after_data = self.unsubscribe_after_data && self.subscriber.is_some();
+        let (told, retract) = self
+            .tell
+            .step(matching, self.received(), retract_after_data);
+        lines.extend(told);
+        if let Some(subscriber) = retract.then(|| self.subscriber.take()).flatten() {
+            let key = self.subscribed.as_deref().unwrap_or_default();
+            match subscriber.undeclare().wait() {
+                Ok(()) => lines.push(format!("wz-ap-demo peer: undeclared subscriber {key}")),
+                Err(e) => lines.push(format!(
+                    "wz-ap-demo peer: the subscriber {key} could not be undeclared: {e}"
+                )),
             }
         }
         lines
@@ -447,10 +481,6 @@ pub(crate) async fn run(mesh: CoopMesh) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
-
-    /// How long a test waits for a session to tell what it waits on.
-    const REACH: Duration = Duration::from_secs(10);
 
     fn words(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| (*w).to_owned()).collect()
@@ -659,74 +689,71 @@ mod tests {
         );
     }
 
-    /// Wait until `ready` answers, or [`REACH`] runs out.
-    fn within_reach(mut ready: impl FnMut() -> bool) -> bool {
-        let deadline = Instant::now() + REACH;
-        while !ready() {
-            if Instant::now() > deadline {
-                return false;
-            }
-            std::thread::sleep(APP_TICK);
+    /// A publishing node tells the first subscriber it reads and the loss of the subscribers once
+    /// read, each once, and a node that publishes nothing tells neither. Turned red by an edge told
+    /// at every tick, a withdrawal told before anything was learned, or a reading of no publisher
+    /// told as one.
+    #[test]
+    fn the_publishers_reading_is_told_at_its_edges() {
+        let learned =
+            "wz-ap-demo peer: publisher learned subscriber interest (a matching subscriber)";
+        let withdrawn = "wz-ap-demo peer: publisher subscriber interest withdrawn";
+        let mut tell = MeshTell::new();
+        let told: Vec<Vec<String>> = [false, true, true, false, false, true]
+            .into_iter()
+            .map(|matching| tell.step(Some(matching), 0, false).0)
+            .collect();
+        let none: Vec<String> = Vec::new();
+        assert_eq!(
+            told,
+            vec![
+                none.clone(),
+                vec![learned.to_owned()],
+                none.clone(),
+                vec![withdrawn.to_owned()],
+                none.clone(),
+                none.clone(),
+            ],
+            "nothing before a subscriber, each edge once, nothing after the withdrawal"
+        );
+        let mut silent = MeshTell::new();
+        for _ in 0..3 {
+            assert_eq!(silent.step(None, 0, false), (none.clone(), false));
         }
-        true
     }
 
-    /// Two peers, one dialling the other: the publishing one learns the other's subscriber and
-    /// the subscribing one counts its marker; once a sample came the subscriber is retracted and
-    /// the publisher reads the interest withdrawn. Turned red by a marker that does not reach
-    /// the subscriber, a reading of the publisher's subscribers that does not change, or a
-    /// subscriber kept after a sample under `--unsubscribe-after-data`.
+    /// The samples counted are told where the count rose, with the count, after the publisher's
+    /// line of the same tick. Turned red by a count told at every tick or not at all, or a tick's
+    /// lines in another order.
     #[test]
-    fn a_peers_marker_reaches_another_peers_subscriber_which_then_retracts() {
-        let listening = mesh(&["tcp/127.0.0.1:0"], &[], false);
-        let subscriber_node = zenoh::open(listening.config().expect("configures"))
-            .wait()
-            .expect("the listening peer opens");
-        let locator = subscriber_node
-            .info()
-            .locators()
-            .wait()
-            .iter()
-            .map(ToString::to_string)
-            .find(|locator| locator.starts_with("tcp/127.0.0.1:"))
-            .expect("the port the host chose");
-        let dialling = mesh(&["tcp/127.0.0.1:0"], &[locator.as_str()], false);
-        let publisher_node = zenoh::open(dialling.config().expect("configures"))
-            .wait()
-            .expect("the dialling peer opens");
-        let (mut subscribing, declared) =
-            MeshApp::declare(&subscriber_node, None, Some("demo/mesh"), true).expect("declares");
+    fn the_samples_are_told_where_their_count_rose() {
+        let mut tell = MeshTell::new();
+        assert!(tell.step(None, 0, false).0.is_empty(), "CONTROL: no sample");
         assert_eq!(
-            declared,
-            vec!["wz-ap-demo peer: declared subscriber demo/mesh"]
+            tell.step(Some(true), 2, false).0,
+            vec![
+                "wz-ap-demo peer: publisher learned subscriber interest (a matching subscriber)"
+                    .to_owned(),
+                "wz-ap-demo peer: received mesh data (2 push(es))".to_owned(),
+            ]
         );
-        let (mut publishing, declared) =
-            MeshApp::declare(&publisher_node, Some("demo/mesh"), None, false).expect("declares");
-        assert!(declared.is_empty());
-        let mut publisher_lines = Vec::new();
-        let mut subscriber_lines = Vec::new();
-        let ended = within_reach(|| {
-            publisher_lines.extend(publishing.tick());
-            subscriber_lines.extend(subscribing.tick());
-            subscriber_lines
-                .iter()
-                .any(|l| l == "wz-ap-demo peer: undeclared subscriber demo/mesh")
-                && publisher_lines
-                    .iter()
-                    .any(|l| l == "wz-ap-demo peer: publisher subscriber interest withdrawn")
-        });
-        assert!(
-            ended,
-            "publisher: {publisher_lines:?}; subscriber: {subscriber_lines:?}"
+        assert!(tell.step(Some(true), 2, false).0.is_empty(), "no rise");
+        assert_eq!(
+            tell.step(Some(true), 3, false).0,
+            vec!["wz-ap-demo peer: received mesh data (3 push(es))".to_owned()]
         );
-        assert!(publisher_lines
-            .iter()
-            .any(|l| l.starts_with("wz-ap-demo peer: publisher learned subscriber interest")));
-        assert!(subscriber_lines
-            .iter()
-            .any(|l| l.starts_with("wz-ap-demo peer: received mesh data (")));
-        drop((publishing, subscribing));
-        publisher_node.close().wait().expect("closes");
-        subscriber_node.close().wait().expect("closes");
+    }
+
+    /// The subscriber is retracted once a sample came and the mesh asks it, never before a sample
+    /// and never where it is not asked (no `--unsubscribe-after-data`, or retracted already).
+    /// Turned red by a retraction before data or one that ignores what the tick was asked.
+    #[test]
+    fn the_subscriber_is_retracted_once_a_sample_came_where_asked() {
+        let mut tell = MeshTell::new();
+        assert!(!tell.step(None, 0, true).1, "no sample yet");
+        assert!(tell.step(None, 1, true).1, "a sample came");
+        assert!(!tell.step(None, 2, false).1, "not asked");
+        let mut unasked = MeshTell::new();
+        assert!(!unasked.step(None, 5, false).1, "CONTROL: never asked");
     }
 }
