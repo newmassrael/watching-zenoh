@@ -2203,9 +2203,9 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         Ok((self.verdict(), self.answers))
     }
 
-    /// [`Self::finish`] for an Init, whose region name is read off `walk`, the walk of the chain
-    /// the read showed, at the last region entry it showed: a walk to that entry, and none for a
-    /// chain that carries no region.
+    /// [`Self::finish`] with the region name read off `walk`, the walk of the chain the read showed,
+    /// at the last region entry it showed: a walk to that entry, and none for a chain that carries
+    /// no region.
     #[cfg(all(
         feature = "codec-frame",
         feature = "session-unicast",
@@ -2213,7 +2213,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         feature = "codec-init-body",
         feature = "handshake-regions"
     ))]
-    pub(crate) fn finish_init(
+    pub(crate) fn finish_over(
         self,
         mut walk: impl Iterator<Item = wz_codecs::ext_entry::ExtEntryView<'a>>,
     ) -> Result<

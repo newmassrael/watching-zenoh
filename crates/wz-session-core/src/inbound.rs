@@ -2485,184 +2485,199 @@ pub(crate) fn read_control(
         feature = "codec-keep-alive"
     ))]
     let mut hook = ChainAdmission::new(rules, Transport(header & 0x1F));
-    // Each arm names the message's facts, the chain the judgement reads beside them and the
-    // admission of the chain the message carried: the message's one read shows each entry of that
-    // chain to the crate's chain hook, which answers its refusals, its admission and what the
-    // readers of an Init's or an Open's chain take of it.
-    let none = ReadChain::EMPTY;
-    let (facts, chain, admission): (ControlFacts<'_>, ReadChain<'_>, ExtAdmission) =
-        match header & 0x1F {
-            #[cfg(feature = "codec-init-body")]
-            wire_const::T_MID_INIT => {
-                let mut view = TransportInitView::default();
-                TransportInitView::decode_with(&mut cursor, &mut view, &mut hook)?;
-                // The fixed profile refuses a body its storage cannot hold, the cookie past its
-                // capacity; the view holds any, so the decoder's storing is asked for its verdict.
-                #[cfg(feature = "session-slot")]
-                view.body.clone().try_into_owned_in::<HandshakeStorage>()?;
-                // A cookie past the build's bound is refused as the slot profile's storing refuses
-                // it, and not read only to be left out of the Open that echoes it.
-                #[cfg(all(feature = "session-fixed-storage", not(feature = "session-slot")))]
-                refuse_unkept_cookie(
-                    view.body
+    // An Init whose zid is no zid, refused once its chain's own refusal has been asked.
+    #[cfg(feature = "codec-init-body")]
+    let mut unnamed = None;
+    // Each arm reads its message, showing each entry of the chain it carries to the one hook, and
+    // names the message's facts and the chain the judgement reads beside them, an Init's or an
+    // Open's.
+    let (facts, list): (ControlFacts<'_>, ReadList<'_>) = match header & 0x1F {
+        #[cfg(feature = "codec-init-body")]
+        wire_const::T_MID_INIT => {
+            let mut view = TransportInitView::default();
+            TransportInitView::decode_with(&mut cursor, &mut view, &mut hook)?;
+            // The fixed profile refuses a body its storage cannot hold, the cookie past its
+            // capacity; the view holds any, so the decoder's storing is asked for its verdict.
+            #[cfg(feature = "session-slot")]
+            view.body.clone().try_into_owned_in::<HandshakeStorage>()?;
+            // A cookie past the build's bound is refused as the slot profile's storing refuses
+            // it, and not read only to be left out of the Open that echoes it.
+            #[cfg(all(feature = "session-fixed-storage", not(feature = "session-slot")))]
+            refuse_unkept_cookie(
+                view.body
+                    .cookie
+                    .as_option()
+                    .map(|cookie| cookie.inner().as_slice()),
+            )?;
+            let zid = match crate::session_zid::SessionZid::new(view.body.zid.inner()) {
+                Ok(zid) => Some(zid),
+                Err(refused) => {
+                    unnamed = Some(refused);
+                    None
+                }
+            };
+            (
+                ControlFacts::Init(InitFacts {
+                    is_ack: (view.header & wire_const::FLAG_T_INIT_A) != 0,
+                    version: view.body.version,
+                    whatami: view.body.whatami(),
+                    zid,
+                    s: view.body.s,
+                    cookie: view
+                        .body
                         .cookie
                         .as_option()
                         .map(|cookie| cookie.inner().as_slice()),
-                )?;
-                #[cfg(feature = "handshake-regions")]
-                let (admission, answers) =
-                    hook.finish_init(crate::ext_view::walked(view.extensions.as_option()))?;
-                #[cfg(not(feature = "handshake-regions"))]
-                let (admission, answers) = hook.finish()?;
-                let list = view.extensions.as_option().map(|list| *list.inner());
-                // A zid that is no zid is refused, after the chain as the decoder refuses it
-                // (`refuse_unnamed_zid`), and the one it is goes on in the facts.
-                let zid = crate::session_zid::SessionZid::new(view.body.zid.inner())
-                    .map_err(InboundParseError::InvalidZid)?;
-                (
-                    ControlFacts::Init(InitFacts {
-                        is_ack: (view.header & wire_const::FLAG_T_INIT_A) != 0,
-                        version: view.body.version,
-                        whatami: view.body.whatami(),
-                        zid: Some(zid),
-                        s: view.body.s,
-                        cookie: view
-                            .body
-                            .cookie
-                            .as_option()
-                            .map(|cookie| cookie.inner().as_slice()),
-                    }),
-                    ReadChain::read(list, answers),
-                    admission,
-                )
-            }
-            #[cfg(feature = "codec-open-body")]
-            wire_const::T_MID_OPEN => {
-                let mut view = TransportOpenView::default();
-                TransportOpenView::decode_with(&mut cursor, &mut view, &mut hook)?;
-                #[cfg(feature = "session-slot")]
-                view.body.clone().try_into_owned_in::<HandshakeStorage>()?;
-                // A cookie past the build's bound is refused as the slot profile's storing refuses
-                // it, and not read only to be left out of the Open that echoes it.
-                #[cfg(all(feature = "session-fixed-storage", not(feature = "session-slot")))]
-                refuse_unkept_cookie(
-                    view.body
+                }),
+                view.extensions.as_option().map(|list| *list.inner()),
+            )
+        }
+        #[cfg(feature = "codec-open-body")]
+        wire_const::T_MID_OPEN => {
+            let mut view = TransportOpenView::default();
+            TransportOpenView::decode_with(&mut cursor, &mut view, &mut hook)?;
+            #[cfg(feature = "session-slot")]
+            view.body.clone().try_into_owned_in::<HandshakeStorage>()?;
+            // A cookie past the build's bound is refused as the slot profile's storing refuses
+            // it, and not read only to be left out of the Open that echoes it.
+            #[cfg(all(feature = "session-fixed-storage", not(feature = "session-slot")))]
+            refuse_unkept_cookie(
+                view.body
+                    .cookie
+                    .as_option()
+                    .map(|cookie| cookie.inner().as_slice()),
+            )?;
+            (
+                ControlFacts::Open(OpenFacts {
+                    is_ack: (view.header & wire_const::FLAG_T_OPEN_A) != 0,
+                    // R311ku — the seconds form is projected back to milliseconds at the wire
+                    // boundary, as the decoded Open's lease is.
+                    lease: crate::lease::lease_from_wire(
+                        (view.header & wire_const::FLAG_T_OPEN_T) != 0,
+                        view.body.lease,
+                    ),
+                    initial_sn: view.body.initial_sn,
+                    cookie: view
+                        .body
                         .cookie
                         .as_option()
                         .map(|cookie| cookie.inner().as_slice()),
-                )?;
-                let (admission, answers) = hook.finish()?;
-                let list = view.extensions.as_option().map(|list| *list.inner());
-                (
-                    ControlFacts::Open(OpenFacts {
-                        is_ack: (view.header & wire_const::FLAG_T_OPEN_A) != 0,
-                        // R311ku — the seconds form is projected back to milliseconds at the wire
-                        // boundary, as the decoded Open's lease is.
-                        lease: crate::lease::lease_from_wire(
-                            (view.header & wire_const::FLAG_T_OPEN_T) != 0,
-                            view.body.lease,
-                        ),
-                        initial_sn: view.body.initial_sn,
-                        cookie: view
-                            .body
-                            .cookie
-                            .as_option()
-                            .map(|cookie| cookie.inner().as_slice()),
-                    }),
-                    ReadChain::read(list, answers),
-                    admission,
-                )
-            }
-            // A Close's and a KeepAlive's chains are judged for their admission and handed to no
-            // reader.
-            #[cfg(feature = "codec-close")]
-            wire_const::T_MID_CLOSE => {
-                let mut view = TransportCloseView::default();
-                TransportCloseView::decode_with(&mut cursor, &mut view, &mut hook)?;
-                let (admission, _) = hook.finish()?;
-                (
-                    ControlFacts::Close {
-                        reason: view.body.reason,
-                        session: (view.header & wire_const::FLAG_T_CLOSE_S) != 0,
-                    },
-                    none,
-                    admission,
-                )
-            }
-            #[cfg(feature = "codec-keep-alive")]
-            wire_const::T_MID_KEEP_ALIVE => {
-                read_keep_alive(&mut cursor, &mut hook)?;
-                let (admission, _) = hook.finish()?;
-                (ControlFacts::KeepAlive, none, admission)
-            }
-            // A JOIN is acted on in nothing it says, but it is read to its end with the decoder's
-            // refusals, in the decoder's order (the message, its chain, its zid), so the walk of
-            // the unit steps over it as the decoder's reading does. Nothing of it is kept: the zid
-            // is judged where it lies and the chain by its admission alone.
-            #[cfg(feature = "codec-join")]
-            wire_const::T_MID_JOIN => {
-                // Shown to the one hook the header named, which a JOIN's chain is judged by.
-                #[cfg(any(
-                    feature = "codec-init-body",
-                    feature = "codec-open-body",
-                    feature = "codec-close",
-                    feature = "codec-keep-alive"
-                ))]
-                let admission = {
-                    pass_join(&mut cursor, Some(&mut hook))?;
-                    hook.finish()?.0
-                };
-                #[cfg(not(any(
-                    feature = "codec-init-body",
-                    feature = "codec-open-body",
-                    feature = "codec-close",
-                    feature = "codec-keep-alive"
-                )))]
-                let admission = {
-                    pass_join(&mut cursor, None)?;
-                    ExtAdmission::Unjudged
-                };
-                (ControlFacts::Unhandled, none, admission)
-            }
-            // A transport OAM likewise: its encoding and its chain are judged as the decoder judges
-            // them, and nothing of it is kept.
-            wire_const::T_MID_OAM => {
-                #[cfg(any(
-                    feature = "codec-init-body",
-                    feature = "codec-open-body",
-                    feature = "codec-close",
-                    feature = "codec-keep-alive"
-                ))]
-                let admission = {
-                    pass_oam(&mut cursor, &mut hook)?;
-                    hook.finish()?.0
-                };
-                #[cfg(not(any(
-                    feature = "codec-init-body",
-                    feature = "codec-open-body",
-                    feature = "codec-close",
-                    feature = "codec-keep-alive"
-                )))]
-                let admission = {
-                    pass_oam(
-                        &mut cursor,
-                        &mut crate::ext_admit::transport_read_hook(rules, wire_const::T_MID_OAM),
-                    )?;
-                    ExtAdmission::Unjudged
-                };
-                (ControlFacts::Unhandled, none, admission)
-            }
-            _ => {
-                return Ok((
-                    ControlRead {
-                        facts: ControlFacts::Unread(core::marker::PhantomData),
-                        chain: none,
-                        admission: ExtAdmission::Unjudged,
-                    },
-                    0,
-                ))
-            }
-        };
+                }),
+                view.extensions.as_option().map(|list| *list.inner()),
+            )
+        }
+        // A Close's and a KeepAlive's chains are judged for their admission and handed to no
+        // reader.
+        #[cfg(feature = "codec-close")]
+        wire_const::T_MID_CLOSE => {
+            let mut view = TransportCloseView::default();
+            TransportCloseView::decode_with(&mut cursor, &mut view, &mut hook)?;
+            (
+                ControlFacts::Close {
+                    reason: view.body.reason,
+                    session: (view.header & wire_const::FLAG_T_CLOSE_S) != 0,
+                },
+                None,
+            )
+        }
+        #[cfg(feature = "codec-keep-alive")]
+        wire_const::T_MID_KEEP_ALIVE => {
+            read_keep_alive(&mut cursor, &mut hook)?;
+            (ControlFacts::KeepAlive, None)
+        }
+        // A JOIN is acted on in nothing it says, but it is read to its end with the decoder's
+        // refusals, in the decoder's order (the message, its chain, its zid), so the walk of
+        // the unit steps over it as the decoder's reading does. Nothing of it is kept: the zid
+        // is judged where it lies and the chain by its admission alone.
+        #[cfg(feature = "codec-join")]
+        wire_const::T_MID_JOIN => {
+            // Shown to the one hook the header named, which a JOIN's chain is judged by.
+            #[cfg(any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            ))]
+            pass_join(&mut cursor, Some(&mut hook))?;
+            #[cfg(not(any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            )))]
+            pass_join(&mut cursor, None)?;
+            (ControlFacts::Unhandled, None)
+        }
+        // A transport OAM likewise: its encoding and its chain are judged as the decoder judges
+        // them, and nothing of it is kept.
+        wire_const::T_MID_OAM => {
+            #[cfg(any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            ))]
+            pass_oam(&mut cursor, &mut hook)?;
+            #[cfg(not(any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            )))]
+            pass_oam(
+                &mut cursor,
+                &mut crate::ext_admit::transport_read_hook(rules, wire_const::T_MID_OAM),
+            )?;
+            (ControlFacts::Unhandled, None)
+        }
+        _ => {
+            return Ok((
+                ControlRead {
+                    facts: ControlFacts::Unread(core::marker::PhantomData),
+                    chain: ReadChain::EMPTY,
+                    admission: ExtAdmission::Unjudged,
+                },
+                0,
+            ))
+        }
+    };
+    // What the hook holds of the chain the message showed it is asked here alone: the chain's
+    // refusal, its admission, and what the readers of an Init's or an Open's chain take of it.
+    #[cfg(all(feature = "codec-init-body", feature = "handshake-regions"))]
+    let (admission, answers) = hook.finish_over(crate::ext_view::walked_from(
+        list.as_ref().map(|list| list.iter()),
+    ))?;
+    #[cfg(all(
+        any(
+            feature = "codec-init-body",
+            feature = "codec-open-body",
+            feature = "codec-close",
+            feature = "codec-keep-alive"
+        ),
+        not(all(feature = "codec-init-body", feature = "handshake-regions"))
+    ))]
+    let (admission, answers) = hook.finish()?;
+    #[cfg(not(any(
+        feature = "codec-init-body",
+        feature = "codec-open-body",
+        feature = "codec-close",
+        feature = "codec-keep-alive"
+    )))]
+    let admission = ExtAdmission::Unjudged;
+    #[cfg(feature = "codec-init-body")]
+    if let Some(refused) = unnamed {
+        return Err(InboundParseError::InvalidZid(refused));
+    }
+    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+    let chain = ReadChain::read(list, answers);
+    // A build that reads neither hands the judgement no chain.
+    #[cfg(not(any(feature = "codec-init-body", feature = "codec-open-body")))]
+    let chain = {
+        #[cfg(any(feature = "codec-close", feature = "codec-keep-alive"))]
+        let _ = answers;
+        let _ = list;
+        ReadChain::EMPTY
+    };
     Ok((
         ControlRead {
             facts,
