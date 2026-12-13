@@ -37,7 +37,6 @@ use wz_runtime_coop::session_runtime::SessionHandle;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef, ReplySink};
-use wz_session_core::sample::QosLevel;
 use wz_session_core::slot_observer::{ObserverCell, ObserverSinks, Requesters};
 
 use crate::app_layer::{GetError, GetRequest, NoReplies, SessionEvents, SlotDispatch};
@@ -273,11 +272,11 @@ where
             keyexpr: self.key.get().unwrap_or(""),
             parameters: b"",
             // The peer's default, as `z_get` with its default options and pico's example ask: no
-            // consolidation flag on the wire.
+            // consolidation flag on the wire, and the request QoS, which blocks.
             consolidation: None,
             target: None,
             timeout_ms: self.timeout_ms.get(),
-            qos: QosLevel::DEFAULT,
+            qos: GetRequest::request_qos(),
         }
     }
 
@@ -680,6 +679,24 @@ mod tests {
         });
         at(0);
         plan
+    }
+
+    /// A plan's query is asked at the request QoS, which blocks, as `z_get` with its default
+    /// options asks. The CONTROL is the wire's default, which drops. Turned red by a plan whose
+    /// request states the wire's default QoS.
+    #[test]
+    fn a_plans_query_is_asked_at_the_request_qos() {
+        use wz_session_core::qos::CongestionControl;
+        use wz_session_core::sample::QosLevel;
+        assert_eq!(
+            QosLevel::DEFAULT.congestion(),
+            CongestionControl::Drop,
+            "CONTROL: the wire's default drops"
+        );
+        let plan = plan(1, 0, 1);
+        let qos = plan.request().qos;
+        assert_eq!(qos, GetRequest::request_qos());
+        assert_eq!(qos.congestion(), CongestionControl::Block);
     }
 
     #[test]

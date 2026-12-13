@@ -181,3 +181,113 @@ fn a_put_answers_its_sends_own_refusal_and_else_the_blocks() {
         "{error}"
     );
 }
+
+/// The gate of each link an advanced publisher's puts go on (`link-history-gate`): the wait the
+/// host is handed, and the words of a refusal.
+#[cfg(feature = "link-history-gate")]
+mod link_gates {
+    use super::*;
+
+    /// A link gate's wait reaches the host in milliseconds, and a wait under one millisecond or past
+    /// what the engine counts is refused before the host is handed anything. Turned red by a wait not
+    /// handed on (`host_options` leaving `link_history` out) or read without its range.
+    #[test]
+    fn a_link_gates_wait_reaches_the_host_in_milliseconds_and_is_refused_out_of_their_range() {
+        let mut asked = Asked::default();
+        asked.cache(CacheConfig::default());
+        let options = asked.host_options(None).expect("no gate is admitted");
+        assert_eq!(options.link_history, None, "no gate asked, none handed on");
+        asked.link_history = Some(Duration::from_millis(1500));
+        let options = asked
+            .host_options(None)
+            .expect("a wait of 1500 ms is admitted");
+        assert_eq!(
+            options.link_history.map(core::num::NonZeroU32::get),
+            Some(1500)
+        );
+        for wait in [
+            Duration::from_micros(999),
+            Duration::from_millis(u64::from(u32::MAX) + 1),
+        ] {
+            asked.link_history = Some(wait);
+            let error = asked
+                .host_options(None)
+                .expect_err("a wait out of range is refused");
+            assert!(
+                error.to_string().starts_with("a link gate's wait of "),
+                "{error}"
+            );
+        }
+    }
+
+    /// A gate asked without a cache is reported in this crate's words. Turned red by the arm of
+    /// `declaration_error` for it missing, which falls to the refusal's debug name.
+    #[test]
+    fn a_link_gate_without_a_cache_is_named_in_the_error() {
+        let key = KeyExpr::try_from("demo/adv").expect("a key");
+        let message =
+            declaration_error(&key, AdvancedPublisherError::LinkGateWithoutCache).to_string();
+        assert!(
+            message.starts_with(
+                "Cannot create AdvancedPublisher demo/adv: a link gate opens on the cache's answer"
+            ),
+            "{message}"
+        );
+    }
+
+    /// A gate of each new link (`link-history-gate`) on the tokio engine, which keeps none: refused in
+    /// that engine's words, after the cache's queryable was declared; a gate without a cache, or with
+    /// a wait under a millisecond, is refused before anything is declared. CONTROL: the same publisher
+    /// without the gate stands. Turned red by a gate the host does not hand the engine (the publisher
+    /// would stand), or by the cache check or the wait's range missing.
+    #[test]
+    fn a_link_gate_is_refused_without_a_cache_out_of_range_and_by_an_engine_that_keeps_none() {
+        use zenoh::Wait;
+
+        use crate::AdvancedPublisherBuilderExt;
+
+        let config = zenoh::Config::from_json5(
+            r#"{ mode: "peer", scouting: { multicast: { enabled: false } }, timestamping: { enabled: true } }"#,
+        )
+        .expect("a configuration zenoh reads");
+        let session = zenoh::open(config).wait().expect("the peer opens");
+        let wait = Duration::from_millis(500);
+        let refused = session
+            .declare_publisher("wz/adv/gate")
+            .cache(CacheConfig::default())
+            .link_history(wait)
+            .wait()
+            .expect_err("the tokio engine keeps no gate")
+            .to_string();
+        assert!(
+            refused.contains("the session's engine refused its link gate"),
+            "{refused}"
+        );
+        let refused = session
+            .declare_publisher("wz/adv/gate")
+            .advanced()
+            .link_history(wait)
+            .wait()
+            .expect_err("a gate needs the cache")
+            .to_string();
+        assert!(
+            refused.contains("a link gate opens on the cache's answer"),
+            "{refused}"
+        );
+        let refused = session
+            .declare_publisher("wz/adv/gate")
+            .cache(CacheConfig::default())
+            .link_history(Duration::from_micros(500))
+            .wait()
+            .expect_err("a wait under a millisecond gates nothing")
+            .to_string();
+        assert!(refused.contains("a link gate's wait of "), "{refused}");
+        let standing = session
+            .declare_publisher("wz/adv/gate")
+            .cache(CacheConfig::default())
+            .wait()
+            .expect("the same publisher without the gate stands");
+        drop(standing);
+        session.close().wait().expect("the session closes");
+    }
+}

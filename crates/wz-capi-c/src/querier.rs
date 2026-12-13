@@ -85,9 +85,9 @@ pub unsafe extern "C" fn z_querier_options_default(this_: *mut z_querier_options
             // R311y545 — BLOCK, and it is 0 in zenoh-c (the enum is
             // INVERTED against zenoh-pico's). This literal was 1, which
             // spells DROP here; upstream's request-side default is
-            // `CongestionControl::DEFAULT_REQUEST` = Block. Named rather
-            // than a literal now, because the literal is what went wrong.
-            congestion_control: crate::publisher::Z_CONGESTION_CONTROL_BLOCK,
+            // `CongestionControl::DEFAULT_REQUEST` = Block, which the zenoh
+            // preset states and the request default getter reads.
+            congestion_control: crate::publisher::z_internal_congestion_control_default_request(),
             is_express: false,
             allowed_destination: 0,
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]

@@ -30,7 +30,11 @@
 //!
 //! The pools are one region, laid out by one plan and reserved once, in one block
 //! ([`Reserved::region`]): by a program's first object (`z_config_default`), from the build's
-//! counts, unless the program reserved its own before it through the doors. On the cooperative
+//! counts, unless the program reserved its own before it through the doors. The block's head is
+//! the library's context ([`Context`]), what the library holds for the process that no session
+//! owns, the pools after it: the process keeps of it a pointer and the lock it is reserved under
+//! ([`RESERVED`]), and a program that hands the block over (`object-pool-region`) holds the
+//! context too. On the cooperative
 //! engine the block is the memory a session's arena is reserved from (`crate::session`'s
 //! `PRESET_MEMORY`): a host's fresh pages, so a host library takes none of it from the program's
 //! `malloc` and a page no object reaches is never resident, and an image's heap. Nothing is reserved
@@ -867,10 +871,9 @@ pub(crate) struct ClassReport {
 /// Every pool, laid out over one memory as one table of chunks, a class for each pool: the kinds'
 /// first, then the pools of payload blocks, each pool's slots after the one before. The memory is
 /// the slots and nothing else ([`ChunkTable::span`]): a free slot links the next free one
-/// through its first bytes, written when the pools are laid over memory not said zero.
+/// through its first bytes, written when the pools are laid over memory not said zero. The memory
+/// is lent: the context the pools lie in holds it and gives it back ([`Context`]).
 pub(crate) struct Pools {
-    base: NonNull<u8>,
-    origin: Origin,
     table: ChunkTable<POOLS>,
     #[cfg(any(test, feature = "object-pool"))]
     counts: [ClassCount; CLASSES + 1],
@@ -887,12 +890,10 @@ pub(crate) struct Pools {
 }
 
 impl Pools {
-    /// Pools of no slot over the memory at `base`, which [`Self::lay`] lays where they are held:
-    /// what it fills is too large to be laid aside and copied in.
-    fn unlaid(base: NonNull<u8>, origin: Origin) -> Self {
+    /// Pools of no slot over no memory, which [`Self::lay`] lays where they are held: what it
+    /// fills is too large to be laid aside and copied in.
+    fn unlaid() -> Self {
         Self {
-            base,
-            origin,
             table: ChunkTable::none(),
             #[cfg(any(test, feature = "object-pool"))]
             counts: [ClassCount::default(); CLASSES + 1],
@@ -903,37 +904,33 @@ impl Pools {
         }
     }
 
-    /// Open `instruments` over the region's tail, `tail` laid after pools of `pools` bytes: the
-    /// slots of the process's event log and the places of its registry of clocks, carved from the
-    /// region the first object reserved. Open
+    /// Open `instruments` over the region's tail, `tail` laid after pools of `pools` bytes from
+    /// `base`: the slots of the process's event log and the places of its registry of clocks,
+    /// carved from the region the first object reserved, over memory said `zeroed` or not. Open
     /// already, by another ABI of the process, they are used as they are and the tail is left
     /// alone.
     ///
     /// # Safety
     /// The region's memory from `base` holds the pools' bytes and the tail after them
-    /// ([`Tail::placed`]), the tail used by nothing else while the pools live.
+    /// ([`Tail::placed`]), the tail used by nothing else while the pools live, and zero where
+    /// `zeroed` says so.
     #[cfg(any(feature = "event-ring", feature = "clock-source"))]
     unsafe fn open_instruments(
         &mut self,
         instruments: &'static Instruments,
+        base: NonNull<u8>,
         pools: usize,
         tail: Tail,
+        zeroed: bool,
     ) {
         let Ok((at, end)) = tail.placed(pools) else {
             return;
         };
         // SAFETY: the caller's: `at` lies inside the region's memory, before its end.
-        let block = unsafe { self.base.add(at) };
+        let block = unsafe { base.add(at) };
         // SAFETY: the caller's: the tail's bytes are the region's, unused but by the instruments,
-        // and zero where the origin says the memory is.
-        let opened = unsafe {
-            instruments.open(
-                block,
-                end.saturating_sub(at),
-                self.origin.zeroed(),
-                tail.slots,
-            )
-        };
+        // and zero where `zeroed` says the memory is.
+        let opened = unsafe { instruments.open(block, end.saturating_sub(at), zeroed, tail.slots) };
         // Any refusal leaves them as they were: open by another ABI, which this one then uses, or
         // a tail the reservation sized for this very opening, which no refusal can name.
         self.instruments = opened.ok().map(|opened| (instruments, opened));
@@ -949,22 +946,22 @@ impl Pools {
         }
     }
 
-    /// Lay `plan` out over the pools' memory as the table its classes lay, made when it was
-    /// checked ([`Plan::checked`]), every slot free: none of them written over memory its origin
-    /// says is zero, one link in each over any other. A plan not checked lays pools of no slot.
+    /// Lay `plan` out over the memory at `base` as the table its classes lay, made when it was
+    /// checked ([`Plan::checked`]), every slot free: none of them written over memory said
+    /// `zeroed`, one link in each over any other. A plan not checked lays pools of no slot.
     ///
     /// # Safety
-    /// The pools are [`Self::unlaid`] and hold no object. Before a slot is taken their `base` is
-    /// aligned to `SLOT_ALIGN`, the plan's bytes from it are writable and used by nothing else
-    /// while the pools live, and their `origin` says where they came from.
-    unsafe fn lay(&mut self, plan: &Plan) {
+    /// The pools are [`Self::unlaid`] and hold no object. `base` is aligned to `SLOT_ALIGN`, the
+    /// plan's bytes from it are writable and used by nothing else while the pools live, and zero
+    /// where `zeroed` says so.
+    unsafe fn lay(&mut self, base: NonNull<u8>, plan: &Plan, zeroed: bool) {
         // SAFETY: the caller's: the plan's bytes from `base` are the pools' alone, and zero where
-        // their origin says so.
+        // `zeroed` says so.
         let laid = unsafe {
-            if self.origin.zeroed() {
-                self.table.lay(self.base, &plan.table)
+            if zeroed {
+                self.table.lay(base, &plan.table)
             } else {
-                self.table.lay_dirty(self.base, &plan.table)
+                self.table.lay_dirty(base, &plan.table)
             }
         };
         debug_assert!(laid, "the pools' memory is aligned to a slot");
@@ -973,11 +970,11 @@ impl Pools {
     /// Lay `plan` out over the memory at `base`, every slot free ([`Self::lay`]).
     ///
     /// # Safety
-    /// As [`Self::lay`], for `base` and `origin`.
+    /// As [`Self::lay`].
     #[cfg(test)]
-    unsafe fn over(base: NonNull<u8>, plan: &Plan, origin: Origin) -> Self {
-        let mut pools = Self::unlaid(base, origin);
-        pools.lay(plan);
+    unsafe fn over(base: NonNull<u8>, plan: &Plan, zeroed: bool) -> Self {
+        let mut pools = Self::unlaid();
+        pools.lay(base, plan, zeroed);
         pools
     }
 
@@ -1074,13 +1071,14 @@ impl Pools {
     /// Whether `place` lies in the memory of the pools.
     #[cfg(test)]
     fn lies_in(&self, place: NonNull<u8>) -> bool {
-        (place.as_ptr() as usize).wrapping_sub(self.base.as_ptr() as usize) < self.table.bytes()
+        (place.as_ptr() as usize).wrapping_sub(self.table.base().as_ptr() as usize)
+            < self.table.bytes()
     }
 
     /// Whether `place` lies in the pools of payload blocks.
     #[cfg(test)]
     fn lies_in_payloads(&self, place: NonNull<u8>) -> bool {
-        let at = (place.as_ptr() as usize).wrapping_sub(self.base.as_ptr() as usize);
+        let at = (place.as_ptr() as usize).wrapping_sub(self.table.base().as_ptr() as usize);
         let kinds: usize = (0..KINDS)
             .map(|kind| self.table.capacity(kind) * self.table.size(kind))
             .sum();
@@ -1089,7 +1087,7 @@ impl Pools {
 
     /// Give `place` back to the pool it lies in; `false` when it lies in none of them.
     fn give_back(&mut self, place: NonNull<u8>) -> bool {
-        let at = (place.as_ptr() as usize).wrapping_sub(self.base.as_ptr() as usize);
+        let at = (place.as_ptr() as usize).wrapping_sub(self.table.base().as_ptr() as usize);
         if at >= self.table.bytes() {
             return false;
         }
@@ -1185,43 +1183,222 @@ impl Pools {
     }
 }
 
+/// Pools let go of the instruments they opened over their region's tail before the context they
+/// lie in gives the region's memory back ([`Context::let_go`]): none of their doors is in when the
+/// memory goes.
+#[cfg(any(feature = "event-ring", feature = "clock-source"))]
 impl Drop for Pools {
     fn drop(&mut self) {
-        // The instruments over the tail go first: none of their doors is in when the memory goes.
-        #[cfg(any(feature = "event-ring", feature = "clock-source"))]
         self.let_go_of_instruments();
-        // SAFETY: the pools are gone, and with them every use of their memory.
-        unsafe { self.origin.free(self.base) }
     }
 }
 
-/// The process pools: one region, reserved once ([`Self::region`]), or none before the first
-/// object and after a program's door gave it up (`release`).
+/// The library's context: what the library holds for the whole process that no session owns,
+/// laid at the head of the one block it lies in with its pools after it ([`HEAD`]), so that the
+/// process holds no more of it than a pointer ([`RESERVED`]). The block is the one the first
+/// object reserves ([`Reserved::region`]) or one a program hands over (`object-pool-region`),
+/// and the context gives it back as its origin says ([`Self::let_go`]).
+struct Context {
+    /// Where the block came from, and so what letting it go does with it.
+    origin: Origin,
+    pools: Pools,
+    /// The library's own log, which a sink the program sets is handed (`log-sink`).
+    #[cfg(feature = "log-sink")]
+    log: crate::log_sink::Log,
+}
+
+impl Context {
+    /// Let the context at `context` go: its pools first, then the block it heads, given back as
+    /// its origin says.
+    ///
+    /// # Safety
+    /// `context` heads a block laid by [`Reserved::lay`] that no reservation holds any longer,
+    /// and nothing uses the block after.
+    unsafe fn let_go(context: NonNull<Self>) {
+        // SAFETY: the caller's: a laid context, read before it is dropped.
+        let origin = unsafe { context.as_ref().origin };
+        // SAFETY: the caller's: the context is dropped once, where it lies.
+        unsafe { context.as_ptr().drop_in_place() };
+        // SAFETY: the caller's: the block the context headed, which nothing uses after.
+        unsafe { origin.free(context.cast()) }
+    }
+
+    /// The log of the context at `context`.
+    #[cfg(feature = "log-sink")]
+    fn log(context: NonNull<Self>) -> NonNull<crate::log_sink::Log> {
+        // SAFETY: a field of the context, so inside it and not null.
+        unsafe { NonNull::new_unchecked(core::ptr::addr_of_mut!((*context.as_ptr()).log)) }
+    }
+}
+
+/// The bytes the context takes at the head of its block: the pools' slots follow it on a slot's
+/// alignment.
+const HEAD: usize = size_of::<Context>().next_multiple_of(SLOT_ALIGN);
+
+// The block lies on a slot's alignment, which holds the context's own.
+const _: () = assert!(align_of::<Context>() <= SLOT_ALIGN);
+
+/// The memory a test's region is reserved from: a block of the bytes it is asked, aligned to a
+/// slot, and the origin that lets it go, or `None` when it has none.
+#[cfg(test)]
+type RegionMemory = fn(usize) -> Option<(NonNull<u8>, Origin)>;
+
+/// The library's context, reserved once ([`Self::region`]), or none before the first object and
+/// after a program's door gave it up (`release`): a pointer to the block it heads, which the
+/// reservation holds and lets go of when it is dropped.
 struct Reserved {
-    pools: Option<Pools>,
-    /// The instruments the region opens over its tail: the process's (`event-ring`,
-    /// `clock-source`).
-    #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+    context: Option<NonNull<Context>>,
+    /// The instruments a test's region opens over its tail, its own rather than the process's.
+    #[cfg(all(test, any(feature = "event-ring", feature = "clock-source")))]
     instruments: &'static Instruments,
+    /// The memory a test's region is reserved from.
+    #[cfg(test)]
+    memory: RegionMemory,
+    /// What reaches a test's context's log, its own rather than the process's.
+    #[cfg(all(test, feature = "log-sink"))]
+    attached: &'static crate::log_sink::Attached,
 }
 
 impl Reserved {
-    /// None reserved, its region to open the process's instruments.
+    /// None reserved, its region to be reserved from the build's memory ([`build_memory`]) and
+    /// to open the process's instruments.
     const NONE: Self = Self {
-        pools: None,
-        #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+        context: None,
+        #[cfg(all(test, any(feature = "event-ring", feature = "clock-source")))]
         instruments: &wz_node_time::instruments::PROCESS,
+        #[cfg(test)]
+        memory: build_memory,
+        #[cfg(all(test, feature = "log-sink"))]
+        attached: &crate::log_sink::ATTACHED,
     };
 
     /// None reserved, its region to open instruments of its own rather than the process's: a
     /// test's, which the process's region and the other tests' never meet.
     #[cfg(test)]
     fn apart() -> Self {
+        Self::apart_from(build_memory)
+    }
+
+    /// [`Self::apart`], its region to be reserved from `memory`.
+    #[cfg(test)]
+    fn apart_from(memory: RegionMemory) -> Self {
         Self {
-            pools: None,
+            context: None,
             #[cfg(any(feature = "event-ring", feature = "clock-source"))]
             instruments: alloc::boxed::Box::leak(alloc::boxed::Box::new(Instruments::new())),
+            memory,
+            #[cfg(feature = "log-sink")]
+            attached: alloc::boxed::Box::leak(alloc::boxed::Box::new(
+                crate::log_sink::Attached::new(),
+            )),
         }
+    }
+
+    /// What reaches the log of the context held: the process's, or a test's own.
+    #[cfg(feature = "log-sink")]
+    fn attached(&self) -> &'static crate::log_sink::Attached {
+        #[cfg(test)]
+        {
+            self.attached
+        }
+        #[cfg(not(test))]
+        {
+            &crate::log_sink::ATTACHED
+        }
+    }
+
+    /// Make the log of the context the one the threads that write and deliver records reach
+    /// (`crate::log_sink::Attached`), the context reserved here when none is ([`Self::region`]):
+    /// `false` when none could be, and the next asking asks again.
+    #[cfg(feature = "log-sink")]
+    fn attach_log(&mut self) -> bool {
+        if self.region().is_none() {
+            return false;
+        }
+        let Some(context) = self.context else {
+            return false;
+        };
+        self.attached().publish(Context::log(context));
+        true
+    }
+
+    /// Whether the context held is let go of, under its lock: kept while an object is held in its
+    /// pools or `rows` keeps the count of sessions, else taken, its log taken away first
+    /// (`log-sink`) and reached again when `rows` keeps it. `held` is the log held still
+    /// (`crate::log_sink::Attached::still`), which must be the one reached.
+    #[cfg(feature = "object-pool")]
+    fn decide_release(
+        &mut self,
+        #[cfg(feature = "log-sink")] held: Option<NonNull<crate::log_sink::Log>>,
+        rows: &mut Option<impl FnOnce() -> bool>,
+    ) -> Decided {
+        #[cfg(feature = "log-sink")]
+        if self.attached().reached() != held {
+            return Decided::Moved;
+        }
+        if self.pools().is_some_and(|pools| pools.held() > 0) {
+            return Decided::Kept;
+        }
+        if self.context.is_none() {
+            return Decided::Released(None, false);
+        }
+        #[cfg(feature = "log-sink")]
+        let taken = self.attached().take();
+        if !rows.take().is_some_and(|rows| rows()) {
+            #[cfg(feature = "log-sink")]
+            if let Some(log) = taken {
+                self.attached().publish(log);
+            }
+            return Decided::Kept;
+        }
+        // Under the lock: an object that reserves the next region after it finds the instruments
+        // released, and opens them over its own tail.
+        #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+        if let Some(pools) = self.pools_mut() {
+            pools.let_go_of_instruments();
+        }
+        #[cfg(feature = "log-sink")]
+        let reached = taken.is_some();
+        #[cfg(not(feature = "log-sink"))]
+        let reached = false;
+        Decided::Released(self.context.take(), reached)
+    }
+
+    /// The instruments a region opens over its tail: the process's, or a test's own.
+    #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+    fn instruments(&self) -> &'static Instruments {
+        #[cfg(test)]
+        {
+            self.instruments
+        }
+        #[cfg(not(test))]
+        {
+            &wz_node_time::instruments::PROCESS
+        }
+    }
+
+    /// The pools of the context held, or `None`.
+    #[cfg(any(test, feature = "object-pool"))]
+    fn pools(&self) -> Option<&Pools> {
+        let context = self.context?;
+        // SAFETY: a context held is laid and lives until it is taken from here, and is reached
+        // only through the reservation, under the lock it is held behind.
+        Some(unsafe { &(*context.as_ptr()).pools })
+    }
+
+    /// Where the block of the context held came from, or `None`.
+    #[cfg(test)]
+    fn origin(&self) -> Option<Origin> {
+        let context = self.context?;
+        // SAFETY: as `pools`.
+        Some(unsafe { context.as_ref().origin })
+    }
+
+    /// [`Self::pools`], to take from and give back to.
+    fn pools_mut(&mut self) -> Option<&mut Pools> {
+        let context = self.context?;
+        // SAFETY: as `pools`, and `&mut self` is the one way to the context.
+        Some(unsafe { &mut (*context.as_ptr()).pools })
     }
 
     /// The region, reserved here from [`first_plan`] in one block of the build's memory
@@ -1230,7 +1407,11 @@ impl Reserved {
     /// open's judgement.
     #[inline(never)]
     fn region(&mut self) -> Option<&mut Pools> {
-        self.region_from(build_memory)
+        #[cfg(not(test))]
+        let memory = build_memory;
+        #[cfg(test)]
+        let memory = self.memory;
+        self.region_from(memory)
     }
 
     /// [`Self::region`], reserved when none is from `memory`, which gives a block of the bytes it
@@ -1239,39 +1420,61 @@ impl Reserved {
         &mut self,
         memory: impl FnOnce(usize) -> Option<(NonNull<u8>, Origin)>,
     ) -> Option<&mut Pools> {
-        if self.pools.is_none() {
+        if self.context.is_none() {
             let plan = first_plan()?;
             let tail = Tail::taken();
-            let (base, origin) = region_bytes(plan, tail).ok().and_then(memory)?;
-            // SAFETY: no region is held; the block is the origin's, of the plan's bytes and the
-            // tail's after them, aligned to the slot, and no one else's.
-            unsafe { self.lay(base, plan, tail, origin) };
+            let (block, origin) = region_bytes(plan, tail).ok().and_then(memory)?;
+            // SAFETY: no context is held; the block is the origin's, of the region's bytes, aligned
+            // to the slot, and no one else's.
+            unsafe { self.lay(block, plan, tail, origin) };
         }
-        self.pools.as_mut()
+        self.pools_mut()
     }
 
-    /// Hold `plan` laid out over the memory at `base` as the region, laid where it is held rather
-    /// than returned and copied in: what it fills is too large to be laid aside. The tail after
-    /// the pools opens the process's instruments (`event-ring`, `clock-source`).
+    /// Lay the context over the block at `block`, `plan`'s pools after its head ([`HEAD`]) and
+    /// `tail` after them, and hold it: laid where it lies rather than made aside and copied in, as
+    /// what it fills is too large to be laid aside. The tail opens the process's instruments
+    /// (`event-ring`, `clock-source`).
     ///
     /// # Safety
-    /// No region is held, `base` and `origin` are as [`Pools::lay`] asks, and the memory holds
-    /// [`region_bytes`] of `plan` and `tail`.
-    unsafe fn lay(&mut self, base: NonNull<u8>, plan: &Plan, tail: Tail, origin: Origin) {
-        // Laid into the empty slot only, so nothing held before is let go of here: once the memory
-        // was asked for, the compiler cannot always see the slot is still empty, and an assignment
-        // kept the call that gives an old region back through its origin's memory.
-        let None = self.pools else {
+    /// `block` is aligned to `SLOT_ALIGN` and holds [`region_bytes`] of `plan` and `tail`,
+    /// writable and used by nothing else until the context is let go, and zero where `origin`
+    /// says so; `origin` says where it came from.
+    unsafe fn lay(&mut self, block: NonNull<u8>, plan: &Plan, tail: Tail, origin: Origin) {
+        // A context held is kept and the block left to the caller: one region at a time.
+        let None = self.context else {
             return;
         };
-        let pools = self.pools.insert(Pools::unlaid(base, origin));
-        pools.lay(plan);
+        let context = block.cast::<Context>();
+        let zeroed = origin.zeroed();
+        let at = context.as_ptr();
+        // SAFETY: the caller's: the block's head is writable, aligned for a context (`HEAD`'s
+        // assertion), and no one else's. Laid field by field, as the log is too large to be made
+        // aside and copied in.
+        unsafe {
+            core::ptr::addr_of_mut!((*at).origin).write(origin);
+            core::ptr::addr_of_mut!((*at).pools).write(Pools::unlaid());
+        }
+        #[cfg(feature = "log-sink")]
+        {
+            // SAFETY: the caller's: the log's bytes lie in the head, zero where `origin` says so.
+            unsafe { crate::log_sink::Log::lay(Context::log(context), zeroed) };
+        }
+        // SAFETY: the caller's: the pools' bytes follow the head inside the block.
+        let base = unsafe { block.add(HEAD) };
+        // SAFETY: laid just now, and reached by nothing else.
+        let pools = unsafe { &mut (*context.as_ptr()).pools };
+        // SAFETY: the caller's: `base` is on a slot's alignment, as `HEAD` is a multiple of it,
+        // and the plan's bytes from it are the block's.
+        unsafe { pools.lay(base, plan, zeroed) };
         #[cfg(any(feature = "event-ring", feature = "clock-source"))]
         if let Ok(bytes) = plan.bytes() {
-            pools.open_instruments(self.instruments, bytes, tail);
+            // SAFETY: the caller's: the tail's bytes follow the pools' inside the block.
+            unsafe { pools.open_instruments(self.instruments(), base, bytes, tail, zeroed) };
         }
         #[cfg(not(any(feature = "event-ring", feature = "clock-source")))]
         let _ = tail;
+        self.context = Some(context);
     }
 
     /// Admit an open whose config states `held` against the region, reserved here when none is
@@ -1306,10 +1509,24 @@ impl OpenRefusal {
     }
 }
 
-// SAFETY: the memory of the pools is reached only through the lock this is held behind, by one
-// thread at a time, and no pointer into it is handed out except to the slot's own object.
+impl Drop for Reserved {
+    /// The context held goes with its reservation: a test's, as the process's is never dropped.
+    fn drop(&mut self) {
+        if let Some(context) = self.context.take() {
+            // SAFETY: held, so laid, and held by nothing after the take.
+            unsafe { Context::let_go(context) }
+        }
+    }
+}
+
+// SAFETY: the context and the memory of the pools are reached only through the lock this is held
+// behind, by one thread at a time, and no pointer into it is handed out except to the slot's own
+// object.
 unsafe impl Send for Reserved {}
 
+/// The library's context of the process: with the lock it is held behind, the one word the process
+/// writes for it. The lock is its once-word: the context is looked for and laid in one hold of it,
+/// so of two threads that make the first object at once one lays it and the other finds it laid.
 static RESERVED: Lock<Reserved> = Lock::new(Reserved::NONE);
 
 /// A slot for a `T` of `kind`, from that kind's pool, or `None` when it has none free. The
@@ -1323,7 +1540,36 @@ pub(crate) fn take<T>(kind: Kind) -> Option<NonNull<u8>> {
 /// object calls this one body, which holds the lock, the region and the pool's count.
 #[inline(never)]
 fn take_slot(kind: Kind, size: usize) -> Option<NonNull<u8>> {
-    RESERVED.with(|reserved| reserved.region()?.take(kind, size))
+    take_in(&RESERVED, kind, size)
+}
+
+/// What the library's context is reserved behind: the process's lock ([`RESERVED`]), or in this
+/// crate's tests a holder of a test's own that says whether it is held.
+trait Holder {
+    /// Run `f` on the reservation, which nothing else reaches meanwhile.
+    fn hold<R>(&self, f: impl FnOnce(&mut Reserved) -> R) -> R;
+}
+
+impl Holder for Lock<Reserved> {
+    #[inline(always)]
+    fn hold<R>(&self, f: impl FnOnce(&mut Reserved) -> R) -> R {
+        self.with(f)
+    }
+}
+
+/// [`take_slot`] from the context `reserved` holds, looked for and reserved when none is in the
+/// same hold: the process's, or a test's own.
+#[inline(always)]
+fn take_in(reserved: &impl Holder, kind: Kind, size: usize) -> Option<NonNull<u8>> {
+    reserved.hold(|reserved| reserved.region()?.take(kind, size))
+}
+
+/// Make the log of the library's context the one the threads that write and deliver records
+/// reach, the context reserved here when none is: `false` when none could be. What a sink's
+/// setting asks (`crate::log_sink`).
+#[cfg(feature = "log-sink")]
+pub(crate) fn attach_log() -> bool {
+    RESERVED.with(Reserved::attach_log)
 }
 
 /// Admit an open whose config states `held`: the region, reserved here when none is, holds at
@@ -1503,10 +1749,11 @@ impl Tail {
     }
 }
 
-/// The bytes of the region of `plan` with `tail` after its pools: what the region's memory holds.
+/// The bytes of the region of `plan`, the context's head before its pools and `tail` after them:
+/// what the region's memory holds.
 pub(crate) fn region_bytes(plan: &Plan, tail: Tail) -> Result<usize, Unplanned> {
     let (_, end) = tail.placed(plan.bytes()?)?;
-    Ok(end)
+    HEAD.checked_add(end).ok_or(Unplanned::TooLarge)
 }
 
 /// The layout of pools of `bytes` bytes, aligned to a slot; `None` when no layout admits the
@@ -1595,21 +1842,25 @@ pub(crate) const REGION_MEMORY: &dyn ArenaMemory = &wz_capi_coop::arena::Allocat
 static REGION_BLOCK: wz_capi_coop::arena::StaticBlocks<1, BUILT_REGION_BYTES> =
     wz_capi_coop::arena::StaticBlocks::new();
 
-/// The bytes of the build's region where nothing follows its pools ([`BUILT_PLAN`]'s), worked out
-/// when the library is compiled; a build whose counts make no pools is refused there.
+/// The bytes of the build's region where nothing follows its pools: the context's head and
+/// [`BUILT_PLAN`]'s pools, worked out when the library is compiled; a build whose counts make no
+/// pools is refused there.
 #[cfg(all(
     not(any(feature = "event-ring", feature = "clock-source")),
     any(test, not(all(feature = "os-host", any(unix, windows))))
 ))]
 const BUILT_REGION_BYTES: usize = match &BUILT_PLAN {
     Ok(plan) => match plan.bytes() {
-        Ok(bytes) => bytes,
+        Ok(bytes) => match HEAD.checked_add(bytes) {
+            Some(region) => region,
+            None => 0,
+        },
         Err(_) => 0,
     },
     Err(_) => 0,
 };
 
-// A plan holds one slot at least, so no bytes are no plan.
+// A plan that cannot be laid makes no bytes.
 #[cfg(all(
     not(any(feature = "event-ring", feature = "clock-source")),
     any(test, not(all(feature = "os-host", any(unix, windows))))
@@ -1622,14 +1873,17 @@ const _: () = assert!(
 // The block lies on the alignment its slots ask.
 const _: () = assert!(SLOT_ALIGN <= wz_capi_coop::arena::STATIC_BLOCK_ALIGN);
 
-/// The pools of `plan` from the heap in one allocation, or `None` when the heap has not the
-/// memory.
+/// A test's own context with the pools of `plan`, from the heap in one allocation, or `None` when
+/// the heap has not the memory.
 #[cfg(test)]
-fn reserve_from_heap(plan: &Plan) -> Option<Pools> {
-    let (base, layout) = heap_memory(plan.bytes().ok()?)?;
-    // SAFETY: the allocation is this layout's, aligned to the slot, as long as the plan and no
-    // one else's.
-    Some(unsafe { Pools::over(base, plan, Origin::Heap(layout)) })
+fn reserve_from_heap(plan: &Plan) -> Option<Reserved> {
+    let tail = Tail::taken();
+    let (block, layout) = heap_memory(region_bytes(plan, tail).ok()?)?;
+    let mut reserved = Reserved::apart();
+    // SAFETY: the allocation is this layout's, of the region's bytes, aligned to the slot, and no
+    // one else's; no context is held.
+    unsafe { reserved.lay(block, plan, tail, Origin::Heap(layout)) };
+    Some(reserved)
 }
 
 /// The plan of the build's pools ([`open_plan`] of the build's held values), worked out when the
@@ -1753,12 +2007,7 @@ mod test_runner {
 /// Whether `place` lies in the pools reserved now.
 #[cfg(test)]
 pub(crate) fn lies_in_pools(place: NonNull<u8>) -> bool {
-    RESERVED.with(|reserved| {
-        reserved
-            .pools
-            .as_ref()
-            .is_some_and(|pools| pools.lies_in(place))
-    })
+    RESERVED.with(|reserved| reserved.pools().is_some_and(|pools| pools.lies_in(place)))
 }
 
 /// Whether `place` lies in the pools of payload blocks reserved now.
@@ -1766,8 +2015,7 @@ pub(crate) fn lies_in_pools(place: NonNull<u8>) -> bool {
 pub(crate) fn lies_in_payloads(place: NonNull<u8>) -> bool {
     RESERVED.with(|reserved| {
         reserved
-            .pools
-            .as_ref()
+            .pools()
             .is_some_and(|pools| pools.lies_in_payloads(place))
     })
 }
@@ -1779,8 +2027,7 @@ pub(crate) fn lies_in_payloads(place: NonNull<u8>) -> bool {
 pub(crate) fn give_back(place: NonNull<u8>) -> bool {
     RESERVED.with(|reserved| {
         reserved
-            .pools
-            .as_mut()
+            .pools_mut()
             .is_some_and(|pools| pools.give_back(place))
     })
 }
@@ -1819,15 +2066,16 @@ pub(crate) fn plan_of(stated: &Counts) -> Result<Plan, Unplanned> {
     Plan::of(&objects)
 }
 
-/// Lay `plan` out over the `bytes` bytes of memory at `base`, `tail` after its pools, and hold it
-/// as the reservation, with `sessions` sessions open at once, unless one is held already: then the
-/// memory is not touched, and is let go as `origin` says. The sessions hold the engine's table to
-/// that many rows (`wz_capi_coop::RowClaim::hold_to`), which a heap with no room for them refuses,
-/// the memory let go the same way, as is memory short of the region ([`region_bytes`]).
+/// Lay the context over the `bytes` bytes of memory at `base`, `plan`'s pools after its head and
+/// `tail` after them, and hold it as the reservation, with `sessions` sessions open at once, unless
+/// one is held already: then the memory is not touched, and is let go as `origin` says. The
+/// sessions hold the engine's table to that many rows (`wz_capi_coop::RowClaim::hold_to`), which a
+/// heap with no room for them refuses, the memory let go the same way, as is memory short of the
+/// region ([`region_bytes`]).
 ///
 /// # Safety
-/// As [`Pools::lay`], for `base` and `origin`, and the `bytes` bytes from `base` are the
-/// reservation's alone.
+/// `base` is aligned to `SLOT_ALIGN`, the `bytes` bytes from it are writable and the
+/// reservation's alone, zero where `origin` says so, and `origin` says where they came from.
 #[cfg(feature = "object-pool")]
 unsafe fn install(
     base: NonNull<u8>,
@@ -1838,7 +2086,7 @@ unsafe fn install(
     origin: Origin,
 ) -> Result<(), Refused> {
     let refused = RESERVED.with(|reserved| {
-        if reserved.pools.is_some() {
+        if reserved.context.is_some() {
             return Some(Refused::Reserved);
         }
         if !region_bytes(plan, tail).is_ok_and(|region| region <= bytes) {
@@ -1871,7 +2119,7 @@ unsafe fn install(
 pub(crate) fn reserve(plan: &Plan, sessions: usize) -> Result<(), Refused> {
     // Asked before any memory is: a region a program provides is the held pools' alone, and would
     // be refused as too short.
-    if RESERVED.with(|reserved| reserved.pools.is_some()) {
+    if RESERVED.with(|reserved| reserved.context.is_some()) {
         return Err(Refused::Reserved);
     }
     let tail = Tail::taken();
@@ -1902,7 +2150,7 @@ pub(crate) unsafe fn place(
 /// The pools of size class `class` together; with none reserved, the class's slot size alone.
 #[cfg(feature = "object-pool")]
 pub(crate) fn report(class: usize) -> ClassReport {
-    RESERVED.with(|reserved| match &reserved.pools {
+    RESERVED.with(|reserved| match reserved.pools() {
         Some(pools) => pools.report(class),
         None => ClassReport {
             slot_bytes: slot_bytes(class),
@@ -2013,7 +2261,7 @@ pub(crate) fn pool_of_kind(number: usize) -> Result<usize, KindNotReported> {
 #[cfg(feature = "object-pool")]
 pub(crate) fn kind_report(number: usize) -> Result<ClassReport, KindNotReported> {
     let pool = pool_of_kind(number)?;
-    Ok(RESERVED.with(|reserved| match &reserved.pools {
+    Ok(RESERVED.with(|reserved| match reserved.pools() {
         Some(pools) => pools.pool_report(pool),
         None => ClassReport {
             slot_bytes: Plan::SIZES.get(pool).map_or(0, |class| class.size),
@@ -2023,32 +2271,65 @@ pub(crate) fn kind_report(number: usize) -> Result<ClassReport, KindNotReported>
 }
 
 /// Give the pools up, and the count of sessions they were reserved with, unless they hold an object
-/// or a session is open: `false` then, and both are kept. A session holds a row of its engine's
-/// table and no slot of the pools, so its row is asked (`wz_capi_coop::RowClaim::let_go_of_count`).
+/// or a session is open, or a sink is set on the library's log or its `write` or `drop` runs
+/// (`log-sink`): `false` then, and all are kept. A session holds a row of its engine's table and
+/// no slot of the pools, so its row is asked (`wz_capi_coop::RowClaim::let_go_of_count`). A thread
+/// writing a record into the log is waited for, not refused for.
 #[cfg(feature = "object-pool")]
 pub(crate) fn release() -> bool {
-    let (released, kept) = RESERVED.with(|reserved| {
-        let holds = reserved
-            .pools
-            .as_ref()
-            .is_some_and(|pools| pools.held() > 0);
-        let holds =
-            holds || (reserved.pools.is_some() && !wz_capi_coop::RowClaim::let_go_of_count());
-        if holds {
-            (None, true)
-        } else {
-            // Under the lock: an object that reserves the next region after it finds the
-            // instruments released, and opens them over its own tail.
-            #[cfg(any(feature = "event-ring", feature = "clock-source"))]
-            if let Some(pools) = reserved.pools.as_mut() {
-                pools.let_go_of_instruments();
-            }
-            (reserved.pools.take(), false)
+    release_in(&RESERVED, wz_capi_coop::RowClaim::let_go_of_count)
+}
+
+/// What a release found under the lock of the context.
+#[cfg(feature = "object-pool")]
+enum Decided {
+    /// An object is held or a session is open: everything is kept.
+    Kept,
+    /// The log reached is not the one held still when the lock was taken: asked again.
+    #[cfg(feature = "log-sink")]
+    Moved,
+    /// The context taken, to be let go of, and whether its log was reached until now.
+    Released(Option<NonNull<Context>>, bool),
+}
+
+/// [`release`] of the context `reserved` holds, the count of sessions let go of by `rows`, which
+/// answers whether it was: the process's, or a test's own.
+#[cfg(feature = "object-pool")]
+fn release_in(reserved: &impl Holder, rows: impl FnOnce() -> bool) -> bool {
+    let mut rows = Some(rows);
+    #[cfg(feature = "log-sink")]
+    let attached = reserved.hold(|reserved| reserved.attached());
+    // The log is held still (its turn) before the lock is taken, as a delivery holds the turn
+    // and may take the lock inside the program's sink: one order, turn then lock.
+    #[cfg(feature = "log-sink")]
+    let decided = loop {
+        let decided = attached
+            .still(|held| reserved.hold(|reserved| reserved.decide_release(held, &mut rows)))
+            .unwrap_or(Decided::Kept);
+        if !matches!(decided, Decided::Moved) {
+            break decided;
         }
-    });
+    };
+    #[cfg(not(feature = "log-sink"))]
+    let decided = reserved.hold(|reserved| reserved.decide_release(&mut rows));
+    let Decided::Released(context, reached) = decided else {
+        return false;
+    };
+    // After the lock, holding nothing, as a thread that reached the log may take the lock before
+    // it lets go of the log.
+    #[cfg(feature = "log-sink")]
+    if reached {
+        attached.wait_for_pins();
+    }
+    #[cfg(not(feature = "log-sink"))]
+    let _ = reached;
     // Freed after the lock, as nothing let go under it may take it again.
-    drop(released);
-    !kept
+    if let Some(context) = context {
+        // SAFETY: the context was held, so laid, no reservation holds it after the take, and no
+        // thread reaches its log any longer.
+        unsafe { Context::let_go(context) }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -2441,7 +2722,7 @@ mod tests {
         let plan = plan_of(&[(Kind::Sample, 1, 16), (Kind::Config, 1, 16)]);
         let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
         // SAFETY: the memory is aligned, long enough and used by nothing else.
-        let mut pools = unsafe { Pools::over(base, &plan, Origin::Program) };
+        let mut pools = unsafe { Pools::over(base, &plan, false) };
 
         let sample = pools.take(Kind::Sample, 16).expect("the one sample slot");
         assert_eq!(
@@ -2472,7 +2753,7 @@ mod tests {
         let plan = plan_of(&[(Kind::Config, 2, 16), (Kind::Sample, 1, 64)]);
         let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
         // SAFETY: the memory is aligned, long enough and used by nothing else.
-        let mut pools = unsafe { Pools::over(base, &plan, Origin::Program) };
+        let mut pools = unsafe { Pools::over(base, &plan, false) };
         let last_publisher = {
             let _first = pools.take(Kind::Config, 16).expect("a free slot");
             pools.take(Kind::Config, 16).expect("a free slot")
@@ -2499,7 +2780,7 @@ mod tests {
         assert_eq!(bytes, 2 * 16 + 3 * 64);
         let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
         // SAFETY: the memory is aligned, long enough and used by nothing else.
-        let mut pools = unsafe { Pools::over(base, &plan, Origin::Program) };
+        let mut pools = unsafe { Pools::over(base, &plan, false) };
 
         let first = pools.take(Kind::Config, 16).expect("a free slot");
         let second = pools.take(Kind::Config, 16).expect("a free slot");
@@ -2561,7 +2842,7 @@ mod tests {
         let plan = plan_of(&[(Kind::Sample, 2, 48), (Kind::Config, 1, 64)]);
         let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
         // SAFETY: the memory is aligned, long enough and used by nothing else.
-        let pools = unsafe { Pools::over(base, &plan, Origin::Program) };
+        let pools = unsafe { Pools::over(base, &plan, false) };
         let report = pools.report(count_of(48));
         assert_eq!(count_of(48), count_of(64), "one class holds both");
         assert_eq!(
@@ -2579,7 +2860,7 @@ mod tests {
         let plan = plan_of(&[(Kind::Sample, 2, 48)]);
         let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
         // SAFETY: the memory is aligned, long enough and used by nothing else.
-        let mut pools = unsafe { Pools::over(base, &plan, Origin::Program) };
+        let mut pools = unsafe { Pools::over(base, &plan, false) };
         assert!(pools.take(Kind::Sample, 48).is_some());
         let report = pools.report(CLASSES + 1);
         assert_eq!(
@@ -2602,7 +2883,7 @@ mod tests {
         let bytes = plan.bytes().expect("small");
         let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
         // SAFETY: the memory is aligned, long enough and used by nothing else.
-        let mut pools = unsafe { Pools::over(base, &plan, Origin::Program) };
+        let mut pools = unsafe { Pools::over(base, &plan, false) };
         // SAFETY: the pools' memory, read through the pointer they were laid over.
         let laid = unsafe { core::slice::from_raw_parts(base.as_ptr(), bytes) };
         for (at, &byte) in laid.iter().enumerate() {
@@ -2641,8 +2922,8 @@ mod tests {
         let layout = Layout::from_size_align(bytes, SLOT_ALIGN).expect("a layout");
         // SAFETY: the layout is not of zero bytes.
         let base = NonNull::new(unsafe { alloc::alloc::alloc(layout) }).expect("the test's heap");
-        // SAFETY: the allocation is this layout's, as long as the plan; the pools free it.
-        let mut pools = unsafe { Pools::over(base, &plan, Origin::Heap(layout)) };
+        // SAFETY: the allocation is this layout's, as long as the plan, given back after the pools.
+        let mut pools = unsafe { Pools::over(base, &plan, false) };
         let first = pools.take(Kind::Config, size).expect("a slot");
         let second = pools.take(Kind::Config, size).expect("a slot");
         assert_eq!(second.as_ptr() as usize - first.as_ptr() as usize, size);
@@ -2655,86 +2936,8 @@ mod tests {
         assert!(pools.give_back(first));
         assert!(pools.give_back(second));
         assert_eq!(pools.held(), 0);
-    }
-
-    /// What each kind's slots hold and what they leave unused, printed for reading: each kind's
-    /// object size, its slot as the size classes give it, the slots the build's plan lays and the
-    /// bytes left in them; and what a slot of the object's own size, rounded to a slot's alignment,
-    /// would leave. Run with `cargo test -p wz-capi-pico --lib slot_bytes_each_kind_leaves --
-    /// --ignored --nocapture`, under the environment of the build to read.
-    #[test]
-    #[ignore = "a measurement printed for reading, not a check"]
-    fn the_slot_bytes_each_kind_leaves() {
-        let plan = BUILT_PLAN.expect("the build's counts make pools");
-        let (mut laid, mut left, mut left_exact) = (0usize, 0usize, 0usize);
-        let mut row = |name: &str, kind: Kind, size: usize| {
-            let count = plan.slots()[kind as usize];
-            let slot = plan.sizes()[kind as usize];
-            let exact = size.next_multiple_of(SLOT_ALIGN);
-            let unused = slot.saturating_sub(size).saturating_mul(count);
-            let unused_exact = exact.saturating_sub(size).saturating_mul(count);
-            laid += slot.saturating_mul(count);
-            left += unused;
-            left_exact += unused_exact;
-            std::println!(
-                "slot-row: {name:<22} size_of={size:>6} slot_bytes={slot:>6} exact={exact:>6} \
-                 count={count:>4} unused={unused:>7} unused_exact={unused_exact:>7}"
-            );
-        };
-        row(
-            "sample",
-            Kind::Sample,
-            core::mem::size_of::<crate::pubsub::KeptSample>(),
-        );
-        #[cfg(feature = "query")]
-        row(
-            "reply",
-            Kind::Reply,
-            core::mem::size_of::<crate::get::KeptReply>(),
-        );
-        #[cfg(feature = "queryable")]
-        row(
-            "query",
-            Kind::Query,
-            core::mem::size_of::<crate::query::QueryMarshal>(),
-        );
-        row(
-            "config",
-            Kind::Config,
-            core::mem::size_of::<crate::config::ConfigState>(),
-        );
-        #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-        row(
-            "hello",
-            Kind::Hello,
-            core::mem::size_of::<crate::scout::KeptHello>(),
-        );
-        row(
-            "encoding",
-            Kind::Encoding,
-            core::mem::size_of::<crate::encoding::HeldEncoding>(),
-        );
-        // What a config is made of, the largest object: its entries' rows and text, and the
-        // statements of wz's own doors beside them.
-        let config = crate::config::ConfigState::default();
-        std::println!(
-            "config-part: whole={} entries={} policies={} config_entries={} config_text_bytes={}",
-            core::mem::size_of_val(&config),
-            core::mem::size_of_val(&config.entries),
-            core::mem::size_of_val(&config.policies),
-            caps::CONFIG_ENTRIES,
-            caps::CONFIG_TEXT_BYTES,
-        );
-        let payloads: usize = plan.slots()[KINDS..]
-            .iter()
-            .zip(plan.sizes()[KINDS..].iter())
-            .map(|(slots, size)| slots * size)
-            .sum();
-        std::println!(
-            "slot-total: slots={laid} unused={left} unused_exact={left_exact} payloads={payloads} \
-             reserved={:?}",
-            plan.bytes()
-        );
+        // SAFETY: the allocation is this layout's, and nothing uses it after.
+        unsafe { Origin::Heap(layout).free(base) };
     }
 
     /// The region is laid where the reservation holds it as a reservation of the same plan laid
@@ -2748,12 +2951,12 @@ mod tests {
         let bytes = plan.bytes().expect("a checked plan");
         let mut memory = alloc::vec![0u128; bytes.div_ceil(16)];
         let at = NonNull::new(memory.as_mut_ptr()).expect("a vector").cast();
-        let mut aside = Pools::unlaid(at, Origin::Program);
+        let mut aside = Pools::unlaid();
         // SAFETY: the memory holds the plan's bytes and is used by nothing else while it lives.
-        unsafe { aside.lay(plan) };
+        unsafe { aside.lay(at, plan, false) };
         let mut reserved = Reserved::apart();
         let pools = reserved.region().expect("the test's heap has the memory");
-        let base = pools.base;
+        let base = pools.table.base();
         assert_eq!(pools.table.bytes(), aside.table.bytes());
         assert_eq!(Ok(pools.table.bytes()), plan.bytes());
         for (pool, &slots) in plan.slots().iter().enumerate() {
@@ -2772,7 +2975,10 @@ mod tests {
             );
         }
         assert_eq!(pools.held(), 0);
-        assert_eq!(reserved.region().map(|pools| pools.base), Some(base));
+        assert_eq!(
+            reserved.region().map(|pools| pools.table.base()),
+            Some(base)
+        );
     }
 
     /// The build's default pools hold what a pico program holds when the largest channel zenoh-pico's
@@ -2784,7 +2990,8 @@ mod tests {
     fn the_default_pools_hold_a_full_channel_of_sixteen_and_two_more() {
         const HELD_BY_A_FULL_CHANNEL: usize = 16 + 1 + 1;
         let plan = BUILT_PLAN.expect("the build's counts make pools");
-        let mut pools = reserve_from_heap(&plan).expect("the test's heap has the memory");
+        let mut reserved = reserve_from_heap(&plan).expect("the test's heap has the memory");
+        let pools = reserved.pools_mut().expect("laid");
         let mut check = |kind: Kind, stated: Option<&str>| {
             if stated.is_some() {
                 return;
@@ -2922,7 +3129,8 @@ mod tests {
     fn each_pool_of_the_build_takes_its_count_and_refuses_one_more() {
         let plan = Plan::of(&built_counts().expect("the build's counts"))
             .expect("the build's counts make pools");
-        let mut pools = reserve_from_heap(&plan).expect("the test's heap has the memory");
+        let mut reserved = reserve_from_heap(&plan).expect("the test's heap has the memory");
+        let pools = reserved.pools_mut().expect("laid");
         let mut check = |kind: Kind| {
             let count = plan.slots()[kind as usize];
             let size = plan.sizes()[kind as usize];
@@ -3035,7 +3243,7 @@ mod tests {
         assert!(plan.bytes().expect("small") <= memory.0.len());
         let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
         // SAFETY: the memory is aligned, long enough and used by nothing else.
-        unsafe { Pools::over(base, &plan, Origin::Program) }
+        unsafe { Pools::over(base, &plan, false) }
     }
 
     /// A payload takes a block of the smallest pool whose blocks hold it, and of a larger one only
@@ -3054,7 +3262,7 @@ mod tests {
         assert_eq!(bytes, 32);
         assert!(pools.lies_in_payloads(small));
         assert!(
-            small.as_ptr() as usize - pools.base.as_ptr() as usize >= 2 * 32,
+            small.as_ptr() as usize - pools.table.base().as_ptr() as usize >= 2 * 32,
             "after the kinds' slots"
         );
         let (_, bytes) = pools.take_payload(32).expect("the second small block");
@@ -3163,11 +3371,12 @@ mod tests {
         let base = reserved
             .region()
             .expect("the test's heap has the memory")
-            .base;
+            .table
+            .base();
         crate::test_heap::refused(|| {
             assert_eq!(reserved.admit_open(&Held::BUILD), Ok(()));
             let pools = reserved.region().expect("the region is held");
-            assert_eq!(pools.base, base, "and not reserved again");
+            assert_eq!(pools.table.base(), base, "and not reserved again");
             for kind in [Kind::Config, Kind::Sample] {
                 if pools.table.capacity(kind as usize) > 0 {
                     let size = pools.table.size(kind as usize);
@@ -3181,6 +3390,306 @@ mod tests {
                 assert!(pools.lies_in(block));
                 assert!(pools.give_back(block));
             }
+        });
+    }
+
+    /// The context heads the block its region is reserved in, and the pools follow it on a slot's
+    /// alignment: the pools' span starts `HEAD` past the block, the block is of the head's, the
+    /// pools' and the tail's bytes, and letting the context go gives back that block. Turned red by
+    /// pools laid over the head, a region sized without it, or a block given back from another
+    /// address than the one reserved.
+    #[test]
+    fn the_context_heads_its_block_and_its_pools_follow_it() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        static BLOCK: AtomicUsize = AtomicUsize::new(0);
+        static RELEASED: AtomicUsize = AtomicUsize::new(0);
+
+        /// The allocator's memory, keeping the address of the block it reserved and of the one
+        /// given back.
+        struct Kept;
+
+        impl ArenaMemory for Kept {
+            fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+                let block = wz_capi_coop::arena::AllocatorMemory.reserve(layout)?;
+                BLOCK.store(block.as_ptr() as usize, Ordering::SeqCst);
+                Some(block)
+            }
+
+            unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
+                RELEASED.store(base.as_ptr() as usize, Ordering::SeqCst);
+                // SAFETY: the caller's: `reserve` gave `base` for `layout`, given back once.
+                unsafe { wz_capi_coop::arena::AllocatorMemory.release(base, layout) }
+            }
+        }
+
+        fn kept(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
+            arena_memory(&Kept, bytes)
+        }
+
+        assert!(HEAD >= size_of::<Context>() && HEAD.is_multiple_of(SLOT_ALIGN));
+        let plan = first_plan().expect("the test binary's counts make pools");
+        let tail = Tail::taken();
+        let mut reserved = Reserved::apart_from(kept);
+        let pools = reserved.region().expect("the test's heap has the memory");
+        let block = BLOCK.load(Ordering::SeqCst);
+        assert_eq!(
+            pools.table.base().as_ptr() as usize,
+            block + HEAD,
+            "the pools start past the context's head"
+        );
+        assert_eq!(Ok(pools.table.bytes()), plan.bytes());
+        let (_, end) = tail.placed(pools.table.bytes()).expect("a tail");
+        assert_eq!(
+            region_bytes(plan, tail),
+            Ok(HEAD + end),
+            "head, pools and tail"
+        );
+        assert_eq!(
+            reserved.context.map(|context| context.as_ptr() as usize),
+            Some(block),
+            "the context lies at the block's first byte"
+        );
+        drop(reserved);
+        assert_eq!(
+            RELEASED.load(Ordering::SeqCst),
+            block,
+            "the block given back"
+        );
+    }
+
+    /// A block the program hands over heads the context as a block the library reserves does: the
+    /// context at its first byte, the pools `HEAD` past it, laid over bytes not said zero, and the
+    /// block is the program's again once the context is let go, which gives nothing back. Turned
+    /// red by a context laid elsewhere than at the block's first byte, pools laid without a link
+    /// in each slot over the program's bytes, or an origin that frees the program's memory.
+    #[test]
+    fn a_block_the_program_hands_over_heads_the_context_and_is_left_to_it() {
+        let plan = first_plan().expect("the test binary's counts make pools");
+        let tail = Tail::taken();
+        let bytes = region_bytes(plan, tail).expect("a region");
+        let mut memory = alloc::vec![u128::MAX; bytes.div_ceil(16)];
+        let block = NonNull::new(memory.as_mut_ptr())
+            .expect("a vector")
+            .cast::<u8>();
+        let mut reserved = Reserved::apart();
+        // SAFETY: the vector holds the region's bytes on a slot's alignment, used by nothing else
+        // while the context lives; no context is held.
+        unsafe { reserved.lay(block, plan, tail, Origin::Program) };
+        assert_eq!(reserved.context.map(NonNull::cast::<u8>), Some(block));
+        let pools = reserved.pools_mut().expect("laid");
+        assert_eq!(
+            pools.table.base().as_ptr() as usize,
+            block.as_ptr() as usize + HEAD
+        );
+        let pool = Kind::Config as usize;
+        if pools.table.capacity(pool) > 0 {
+            let size = pools.table.size(pool);
+            let slot = pools.take(Kind::Config, size).expect("a slot");
+            assert!(pools.lies_in(slot));
+            assert!(pools.give_back(slot));
+            assert_eq!(pools.take(Kind::Config, size), Some(slot), "linked again");
+            assert!(pools.give_back(slot));
+        }
+        drop(reserved);
+        // The vector frees the block: an origin that had freed it too would free it twice.
+        drop(memory);
+    }
+
+    /// A sink's log is laid in the head of the context it reserves when no object has, and is the
+    /// one the threads reach; asked again, the context and its log are found where they are.
+    /// Turned red by a log laid outside the context's head, or a second context reserved for it.
+    #[cfg(feature = "log-sink")]
+    #[test]
+    fn a_sinks_log_lies_in_the_head_of_the_context_it_reserves() {
+        let mut reserved = Reserved::apart();
+        let attached = reserved.attached();
+        assert!(attached.reached().is_none(), "no log before a sink");
+        assert!(reserved.attach_log(), "the test's heap has the memory");
+        let context = reserved.context.expect("reserved for the log");
+        let log = attached.reached().expect("reached");
+        assert_eq!(log, Context::log(context));
+        let (start, at) = (context.as_ptr() as usize, log.as_ptr() as usize);
+        assert!(
+            start <= at && at + size_of::<crate::log_sink::Log>() <= start + HEAD,
+            "in the head"
+        );
+        assert!(reserved.attach_log());
+        assert_eq!(reserved.context, Some(context), "the context found again");
+        assert_eq!(attached.reached(), Some(log));
+    }
+
+    /// A release keeps a context whose log a sink is set on, its log reached as before; one the
+    /// sessions keep has its log reached again after it was taken away; with neither the context
+    /// is let go of and its log reached no more. Turned red by a release that lets a context go
+    /// under a sink, or one that leaves the log unreached when the sessions keep the context.
+    #[cfg(all(feature = "log-sink", feature = "object-pool"))]
+    #[test]
+    fn a_release_keeps_a_context_whose_log_has_a_sink() {
+        use core::cell::RefCell;
+
+        let holder = RefCell::new(Reserved::apart());
+        let attached = holder.borrow().attached();
+        assert!(holder.hold(Reserved::attach_log));
+        let log = attached.reached().expect("reached");
+        // SAFETY: the log of the context the holder holds, laid until the release below.
+        let laid = unsafe { log.as_ref() };
+        laid.set_test_sink(true);
+        assert!(!release_in(&holder, || true), "a sink is set");
+        assert!(holder.borrow().context.is_some());
+        assert_eq!(attached.reached(), Some(log));
+        laid.set_test_sink(false);
+        assert!(!release_in(&holder, || false), "the sessions keep it");
+        assert_eq!(attached.reached(), Some(log), "reached again");
+        assert!(release_in(&holder, || true));
+        assert!(holder.borrow().context.is_none());
+        assert!(attached.reached().is_none(), "reached no more");
+    }
+
+    /// A release that finds a writer holding the log waits for it rather than refusing: the log is
+    /// taken away first, the release ends once the writer lets go, and the block goes after that,
+    /// never while the writer holds it. The writer is stopped with its pin held, and lets go at a
+    /// step of the release's own wait, so nothing is left to a schedule. Turned red by a release
+    /// refused for a writer, one that gives the block back before the writer let go, or one that
+    /// does not wait.
+    #[cfg(all(feature = "log-sink", feature = "object-pool"))]
+    #[test]
+    fn a_release_waits_for_a_writers_pin_and_gives_the_block_back_after_it() {
+        use crate::log_sink::{Attached, Pin};
+        use core::cell::{Cell, RefCell};
+
+        std::thread_local! {
+            static WRITER: RefCell<Option<Pin<'static>>> = const { RefCell::new(None) };
+            static STEPS: Cell<usize> = const { Cell::new(0) };
+            static GIVEN_BACK: Cell<bool> = const { Cell::new(false) };
+            static GIVEN_BACK_WHILE_HELD: Cell<bool> = const { Cell::new(false) };
+        }
+
+        /// The allocator's memory, saying when the block is given back.
+        struct Watched;
+
+        impl ArenaMemory for Watched {
+            fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+                wz_capi_coop::arena::AllocatorMemory.reserve(layout)
+            }
+
+            unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
+                GIVEN_BACK.set(true);
+                // SAFETY: the caller's: `reserve` gave `base` for `layout`, given back once.
+                unsafe { wz_capi_coop::arena::AllocatorMemory.release(base, layout) }
+            }
+        }
+
+        fn watched(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
+            arena_memory(&Watched, bytes)
+        }
+
+        /// A step of the release's wait: the writer lets go at the third.
+        fn step() {
+            STEPS.set(STEPS.get() + 1);
+            if GIVEN_BACK.get() {
+                GIVEN_BACK_WHILE_HELD.set(true);
+            }
+            if STEPS.get() == 3 {
+                WRITER.with(|writer| drop(writer.borrow_mut().take()));
+            }
+            assert!(STEPS.get() < 10, "the wait outlived the writer's pin");
+        }
+
+        static WATCHED_LOG: Attached = Attached::waiting_with(step);
+
+        let holder = RefCell::new(Reserved::apart_from(watched));
+        holder.borrow_mut().attached = &WATCHED_LOG;
+        assert!(holder.hold(Reserved::attach_log));
+        let writer = WATCHED_LOG.pin();
+        assert!(writer.reaches(), "CONTROL: the writer reaches the log");
+        WRITER.with(|held| *held.borrow_mut() = Some(writer));
+        assert!(
+            release_in(&holder, || true),
+            "a writer is waited for, not refused for"
+        );
+        assert_eq!(STEPS.get(), 3, "the release ended once the writer let go");
+        assert!(
+            !GIVEN_BACK_WHILE_HELD.get(),
+            "the block stays while the writer holds the log"
+        );
+        assert!(GIVEN_BACK.get(), "the block is given back after");
+        assert!(holder.borrow().context.is_none());
+        assert!(WATCHED_LOG.reached().is_none());
+    }
+
+    /// A test's own holder of a reservation, which says whether it is held (`try_borrow_mut`).
+    impl Holder for core::cell::RefCell<Reserved> {
+        fn hold<R>(&self, f: impl FnOnce(&mut Reserved) -> R) -> R {
+            f(&mut self.borrow_mut())
+        }
+    }
+
+    /// The context is looked for and laid in one hold of its lock: a second take that arrives
+    /// while the first asks for the region's memory, the one step between finding none and laying
+    /// it, finds the lock held and waits, so the memory is asked once and both objects lie in the
+    /// one region. The arrival is placed, not left to a schedule: the memory the test's region is
+    /// asked of makes the second take there, through the one body every object is placed by
+    /// (`take_in`), over a holder that says whether it is held. Turned red by a take that looks for
+    /// the context in one hold of the lock and lays it in another: the second take then finds the
+    /// lock free, reserves a region of its own, and the memory is asked twice.
+    #[test]
+    fn a_take_arriving_while_the_first_reserves_finds_the_lock_held() {
+        use core::cell::{Cell, RefCell};
+
+        fn config() -> (Kind, usize) {
+            let plan = first_plan().expect("the test binary's counts make pools");
+            (Kind::Config, plan.sizes()[Kind::Config as usize])
+        }
+
+        std::thread_local! {
+            static HOLDER: RefCell<Reserved> = RefCell::new(Reserved::apart_from(asked));
+            static ASKED: Cell<usize> = const { Cell::new(0) };
+            static HELD_WHEN_ASKED: Cell<Option<bool>> = const { Cell::new(None) };
+        }
+
+        /// The region's memory, asked by the first take between finding no context and laying
+        /// one; the second take arrives here.
+        fn asked(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
+            ASKED.set(ASKED.get() + 1);
+            HOLDER.with(|holder| {
+                let held = holder.try_borrow_mut().is_err();
+                if HELD_WHEN_ASKED.get().is_none() {
+                    HELD_WHEN_ASKED.set(Some(held));
+                }
+                if !held {
+                    // What a lookup outside the lay's hold lets in: a take of its own, now.
+                    let (kind, size) = config();
+                    let _ = take_in(holder, kind, size);
+                }
+            });
+            arena_memory(&wz_capi_coop::arena::AllocatorMemory, bytes)
+        }
+
+        let (kind, size) = config();
+        let plan = first_plan().expect("the test binary's counts make pools");
+        assert!(
+            plan.slots()[kind as usize] >= 2,
+            "CONTROL: the test binary's counts hold two configs"
+        );
+        HOLDER.with(|holder| {
+            let first = take_in(holder, kind, size).expect("a slot of the first region");
+            assert_eq!(
+                HELD_WHEN_ASKED.get(),
+                Some(true),
+                "the lock is held while the memory is asked"
+            );
+            assert_eq!(ASKED.get(), 1, "the memory is asked once");
+            let second = take_in(holder, kind, size).expect("a slot of the same region");
+            assert_eq!(ASKED.get(), 1, "the second take finds the context laid");
+            assert_ne!(first, second);
+            holder.hold(|reserved| {
+                let pools = reserved.pools_mut().expect("one context, held");
+                for slot in [first, second] {
+                    assert!(pools.lies_in(slot), "in the one region");
+                    assert!(pools.give_back(slot));
+                }
+            });
         });
     }
 
@@ -3201,17 +3710,13 @@ mod tests {
             let pools = reserved.region().expect("the test's heap has the memory");
             let pool = Kind::Sample as usize;
             (
-                pools.base,
+                pools.table.base(),
                 pools.table.capacity(pool),
                 count_of(pools.table.size(pool)),
             )
         };
-        let refused = |reserved: &Reserved| {
-            reserved
-                .pools
-                .as_ref()
-                .map(|pools| pools.counts[class].refused)
-        };
+        let refused =
+            |reserved: &Reserved| reserved.pools().map(|pools| pools.counts[class].refused);
         let mut as_many = Held::BUILD;
         as_many.0[0] = slots;
         assert_eq!(reserved.admit_open(&as_many), Ok(()));
@@ -3229,9 +3734,9 @@ mod tests {
             Some(1),
             "counted in the class of its pool"
         );
-        let pools = reserved.pools.as_ref().expect("the region stays");
+        let pools = reserved.pools().expect("the region stays");
         assert_eq!(
-            (pools.base, pools.held()),
+            (pools.table.base(), pools.held()),
             (base, 0),
             "nothing reserved or taken"
         );
@@ -3250,9 +3755,9 @@ mod tests {
             Err(OpenRefusal::NoMemory)
         );
         assert_eq!(OpenRefusal::NoMemory.code(), Z_ERR_SYSTEM_OUT_OF_MEMORY);
-        assert!(reserved.pools.is_none(), "nothing is held");
+        assert!(reserved.context.is_none(), "nothing is held");
         assert_eq!(reserved.admit_open(&Held::BUILD), Ok(()));
-        assert!(reserved.pools.is_some(), "the open reserved the region");
+        assert!(reserved.context.is_some(), "the open reserved the region");
     }
 
     /// An open whose config states fewer of a held value than the region holds is admitted and
@@ -3264,10 +3769,7 @@ mod tests {
         let mut none = Held::BUILD;
         none.0[0] = 0;
         assert_eq!(reserved.admit_open(&none), Ok(()));
-        let pools = reserved
-            .pools
-            .as_mut()
-            .expect("the open reserved the region");
+        let pools = reserved.pools_mut().expect("the open reserved the region");
         let pool = Kind::Sample as usize;
         if pools.table.capacity(pool) == 0 {
             return;
@@ -3393,7 +3895,7 @@ mod tests {
     /// a value read in another value's pool, or a pool of no slot read as holding what is asked.
     #[test]
     fn pools_of_no_slot_admit_no_held_value() {
-        let mut pools = Pools::unlaid(NonNull::dangling(), Origin::Program);
+        let mut pools = Pools::unlaid();
         assert_eq!(pools.admit(&Held([0; HELD])), Ok(()));
         for (at, row) in HELD_ROWS.iter().enumerate() {
             let mut one = Held([0; HELD]);
@@ -3417,7 +3919,10 @@ mod tests {
     fn the_builds_region_on_a_host_takes_nothing_from_the_heap() {
         let plan = first_plan().expect("the test binary's counts make pools");
         let mut reserved = Reserved::apart();
-        let origin = crate::test_heap::refused(|| reserved.region().map(|pools| pools.origin));
+        let origin = crate::test_heap::refused(|| {
+            reserved.region()?;
+            reserved.origin()
+        });
         let Some(Origin::Memory(memory, layout)) = origin else {
             panic!("the region is reserved from the arena's memory, not the heap");
         };
@@ -3504,7 +4009,7 @@ mod tests {
             // SAFETY: `base` and `origin` are the block of the region's bytes `arena_memory`
             // gave, aligned to a slot, and no region is held.
             unsafe { reserved.lay(base, &plan, tail, origin) };
-            assert!(reserved.pools.is_some(), "laid");
+            assert!(reserved.context.is_some(), "laid");
             assert!(
                 arena_memory(&BLOCK, bytes).is_none(),
                 "one region at a time"
@@ -3544,7 +4049,8 @@ mod tests {
         let held = reserved
             .region_from(|bytes| arena_memory(&COUNTED, bytes))
             .expect("the test's heap has the memory")
-            .base;
+            .table
+            .base();
         let plan = first_plan().expect("pools");
         let tail = Tail::taken();
         let bytes = region_bytes(plan, tail).expect("a region");
@@ -3553,7 +4059,7 @@ mod tests {
         // slot holds a region, the case under test, so the block is left alone.
         unsafe { reserved.lay(base, plan, tail, origin) };
         assert_eq!(
-            reserved.pools.as_ref().map(|pools| pools.base),
+            reserved.pools().map(|pools| pools.table.base()),
             Some(held),
             "the held region is kept"
         );
@@ -3601,16 +4107,11 @@ mod tests {
         let (at, _) = Tail::taken().placed(pools).expect("a tail");
         assert!(at >= pools, "the tail lies after the pools");
 
-        let mut second = Reserved {
-            pools: None,
-            instruments,
-        };
+        let mut second = Reserved::apart();
+        second.instruments = instruments;
         assert!(second.region().is_some());
         assert!(
-            second
-                .pools
-                .as_ref()
-                .is_some_and(|p| p.instruments.is_none()),
+            second.pools().is_some_and(|p| p.instruments.is_none()),
             "the second region opens nothing"
         );
         drop(second);
@@ -3651,7 +4152,7 @@ mod tests {
         let plan = plan_of(&[(Kind::Sample, 1, 16), (Kind::Config, 2, 16)]);
         let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
         // SAFETY: the memory is aligned, long enough and used by nothing else.
-        let mut pools = unsafe { Pools::over(base, &plan, Origin::Program) };
+        let mut pools = unsafe { Pools::over(base, &plan, false) };
         let sample = pools.take(Kind::Sample, 16).expect("the one sample slot");
         assert_eq!(
             pools.take(Kind::Sample, 16),
@@ -3703,7 +4204,7 @@ mod tests {
     /// Turned red by a refusal counted in the class alone.
     #[test]
     fn an_open_past_a_held_value_is_a_refusal_of_its_pool() {
-        let mut pools = Pools::unlaid(NonNull::dangling(), Origin::Program);
+        let mut pools = Pools::unlaid();
         let (at, row) = HELD_ROWS
             .iter()
             .enumerate()
