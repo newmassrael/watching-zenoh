@@ -11799,15 +11799,16 @@ layer_c1pc_capi_pico_engines() {
 # builds it for Windows after a change lands. A file of the library compiled for Windows alone,
 # in a profile's feature set (the single-threaded arm's, which compiles none of the multi-threaded
 # arm's modules), is compiled by neither before then. `--type-check-release` checks each profile
-# a release ships for x86_64-pc-windows-msvc, whose standard library `rust-toolchain.toml`
-# installs, with the packager's own composition of the library's build and no link.
+# a release ships for x86_64-pc-windows-msvc and i686-pc-windows-msvc, whose standard libraries
+# `rust-toolchain.toml` installs, with the packager's own composition of the library's build and
+# no link.
 layer_c1pw_pico_windows_release_check() {
     bash scripts/provision-kconfiglib.sh || return 1
     python3 scripts/lib/pico_windows_package.py --type-check-release || {
         echo "  C1pw FAIL: a release profile's library does not compile for Windows" >&2
         return 1
     }
-    _runci_lane_did C1pw 1 "check of each release profile's library for x64 Windows, its debug and release builds"
+    _runci_lane_did C1pw 1 "check of each release profile's library for x64 and x86 Windows, its debug and release builds"
 }
 
 # ─── Layer C1pd — each release profile's DLL, linked on Linux and read ─────
