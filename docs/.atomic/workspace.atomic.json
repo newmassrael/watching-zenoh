@@ -6028,6 +6028,25 @@
       "carry_forward_bullets": [
         "publisher-end design on link-history-gate next"
       ]
+    },
+    "Round 5580": {
+      "decision_summary": "Run the mesh node of the demo on the cooperative engine, and judge the mesh's decisions apart from the host.",
+      "changes_bullets": [
+        "test(ap-demo): Judge the mesh's ticks apart from the host.",
+        "docs(logic-census): Place the cooperative mesh node in S10.",
+        "test(ap-demo): Read the mesh test's lines after its wait ends.",
+        "feat(ap-demo): Run the mesh node on the cooperative engine.",
+        "test(ap-demo): Ask the mesh modes of the cooperative engine."
+      ],
+      "verification_bullets": [
+        "red first on the --peer assertion; engine-coop coop_mesh and flag tests 11/11; clippy engine-coop; decisions tested by MeshTell::step with no clock, socket or thread"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "an end-to-end two-peer leg would sit in the system layer; not added"
+      ]
     }
   },
   "inventory_entries": {
