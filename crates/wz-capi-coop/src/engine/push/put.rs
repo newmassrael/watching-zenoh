@@ -1953,6 +1953,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None => Self::leg_of(&core.0, &publication),
         };
         let plan = (plans && first).then_some(put);
+        // The first pass walks the faces this take finds up and reached, and each pass after it
+        // some of those alone (`Self::send_on_links`), so what is counted here no leg exceeds.
+        #[cfg(feature = "transport-shm")]
+        if leg.is_some() {
+            let reach = publication.body.reach;
+            self.plan_shm_uses(
+                &core.0,
+                put,
+                keyexpr,
+                publication.body.kind,
+                core.0.up_wires_on(reach).map(|(at, _)| at),
+                #[cfg(feature = "group")]
+                Some(core.0.groups_reached(reach)),
+            );
+        }
         // A blocking leg that holds its face alone is sent with that face's send place held and
         // nothing of the session, as zenoh-pico's blocking put sends under its transmit lock
         // alone: every wait of its send for the link's room (each fragment's of a chain) would
@@ -2402,7 +2417,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 put,
                 keyexpr,
                 publication.body.kind,
-                None,
+                core::iter::empty(),
                 Some(groups_to),
             );
             // A bare put this take sends to every group is kept for the puts after it, which send
@@ -2466,7 +2481,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             put,
             keyexpr,
             publication.body.kind,
-            Some(&reached),
+            Self::places_of_legs(&core.0, &reached),
             #[cfg(feature = "group")]
             group_legs,
         );
@@ -2722,6 +2737,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The groups the put reaches, read under the take.
         #[cfg(feature = "group")]
         let groups = core.0.groups_reached(reach);
+        // Planned once the put's key is named, before any leg is sent.
+        #[cfg(feature = "transport-shm")]
+        self.plan_shm_uses(
+            &core.0,
+            put,
+            keyexpr,
+            publication.body.kind,
+            Self::places_of_legs(&core.0, &reached),
+            #[cfg(feature = "group")]
+            Some(groups),
+        );
         // A session whose transport is its group sends the put there alone.
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         let to_group = !core.0.engine.config.groups.is_empty();
@@ -2775,23 +2801,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Tell a buffer of shared memory the put sends how many references its legs take, under the
-    /// take that decided the put (`Self::put_on_faces`): one for each face its legs go to
-    /// (`faces`, `None` for a put sent to its groups alone, read by [`leg_goes_to`]) whose leg
-    /// sends the descriptor, one for each group its group legs go to (`groups`) whose leg sends
-    /// it, and one for the session's own subscribers when one of them matches the put's key now. A face sent the bytes is not counted: its stamp says so by the
-    /// rule its leg chooses by, so no reference is planned that no receiver is handed, and the last
-    /// receiver holds the buffer alone however the faces are made up. A count no leg exceeds, so a
+    /// take that decided the put: one for each face its legs go to (`faces`, their places as the
+    /// legs of the form walk them, none for a put sent to its groups alone) whose leg sends the
+    /// descriptor, one for each group its group legs go to (`groups`) whose leg sends it, and one
+    /// for the session's own subscribers when one of them matches the put's key now. A face sent
+    /// the bytes is not counted: its stamp says so by the rule its leg chooses by, so no reference
+    /// is planned that no receiver is handed, and the last receiver holds the buffer alone however
+    /// the faces are made up. A count no leg exceeds, so a
     /// buffer its owner gave up hands the owner's reference on to the last receiver with every
     /// other reference already taken (`ShmSendBuffer::plan_receivers`). A put the router speaks
     /// for plans nothing: its legs take references as they go.
-    #[cfg(all(wz_face_places, feature = "transport-shm"))]
+    #[cfg(feature = "transport-shm")]
     pub(in crate::engine) fn plan_shm_uses(
         &self,
         core: &EngineState<L, C, Abi>,
         put: &PutOn<'_>,
         keyexpr: &str,
         kind: SampleKind,
-        faces: Option<&DroppedOn>,
+        faces: impl Iterator<Item = usize>,
         #[cfg(feature = "group")] groups: Option<Option<filter_scope::GroupPlaces>>,
     ) {
         let Some(buffer) = put.shm else {
@@ -2809,15 +2836,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Each face the put reached whose tables say its link's leg sends the descriptor: the
         // stamp of the link's session (`registry::ShmStamp`), read by the rule that leg reads it
         // by (`wz_session_core::extshm::admits_protocol`).
-        let to_faces = faces.map_or(0, |faces| {
+        let sent_descriptor = |at: usize| {
             core.faces
-                .placed()
-                .filter(|(at, place)| {
-                    leg_goes_to(faces, *at, || place.face.up_wire(place.row).is_some())
-                        && place.row.peer.subscribers().shm_admits(protocol)
-                })
-                .count()
-        });
+                .get(at)
+                .is_some_and(|place| place.row.peer.subscribers().shm_admits(protocol))
+        };
+        let to_faces = faces.filter(|at| sent_descriptor(*at)).count();
         // Each group the put's group legs reach whose row says its leg sends the descriptor: a
         // group of shared memory, stamped as one (`registry::ShmStamp::UNHANDED`) from the same
         // record its send reads (`EngineState::group_shm`), by the same rule as a face.
@@ -2828,10 +2852,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .joins()
                 .filter(|group| {
                     reached.is_none_or(|reached| reached.contains(group.at()))
-                        && core
-                            .faces
-                            .get(group.at())
-                            .is_some_and(|place| place.row.peer.subscribers().shm_admits(protocol))
+                        && sent_descriptor(group.at())
                 })
                 .count()
         });
@@ -2855,6 +2876,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             0
         };
         buffer.plan_receivers(to_faces.saturating_add(to_groups).saturating_add(to_own));
+    }
+
+    /// The places of the faces the legs of a put whose take read `reached` go to, read by the
+    /// rule those legs walk the faces by ([`leg_goes_to`]), where the legs are sent once the take
+    /// let the session go.
+    #[cfg(all(feature = "transport-shm", any(wz_face_places, wz_send_lock)))]
+    fn places_of_legs<'r>(
+        core: &'r EngineState<L, C, Abi>,
+        reached: &'r DroppedOn,
+    ) -> impl Iterator<Item = usize> + 'r {
+        core.faces
+            .placed()
+            .filter(|(at, place)| {
+                leg_goes_to(reached, *at, || place.face.up_wire(place.row).is_some())
+            })
+            .map(|(at, _)| at)
     }
 
     /// The faces' legs of a put whose take read `reached` (`Self::put_on_faces`), dropped

@@ -9981,8 +9981,13 @@ fn face_ended(stands: bool, established: bool) -> bool {
 
 /// Whether the legs of a put whose take read `reached` go to the face at place `at`, whose link
 /// is up where `up` says so: what the count of a given-up buffer's receivers reads each face by
-/// (`Session::plan_shm_uses`), as the legs themselves read it (`Session::on_face_legs`).
-#[cfg(all(feature = "push", all(wz_face_places, feature = "transport-shm")))]
+/// (`Session::plan_shm_uses`), as the legs themselves read it (`Session::on_face_legs`,
+/// `Session::legs_after_take`).
+#[cfg(all(
+    feature = "push",
+    feature = "transport-shm",
+    any(wz_face_places, wz_send_lock)
+))]
 fn leg_goes_to(reached: &DroppedOn, at: usize, up: impl FnOnce() -> bool) -> bool {
     // A set that names its places was read off the faces found up (`Session::faces_reached`); one
     // that stands for every face sends a leg to each face whose link is up, so that face's link is
@@ -25950,7 +25955,12 @@ mod session_monitor_tests {
     }
 }
 
-#[cfg(all(test, wz_face_places, feature = "transport-shm", feature = "push"))]
+#[cfg(all(
+    test,
+    any(wz_face_places, wz_send_lock),
+    feature = "transport-shm",
+    feature = "push"
+))]
 mod leg_goes_to_tests {
     //! Which faces the legs of a put go to, as the count of a given-up buffer's receivers reads
     //! them.
