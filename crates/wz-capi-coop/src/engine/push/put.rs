@@ -6,6 +6,16 @@
 //! to send.
 
 use super::*;
+#[cfg(wz_prepared_group_puts)]
+use wz_session_core::session_tables::Presence;
+
+/// Whether this build keeps a bare put a take sent to every group for the bare puts after it
+/// (`prepared-group-puts`): where it keeps none, the facts a take would keep it by take no byte,
+/// and the code that would keep, read or send it is not in the build.
+#[cfg(all(wz_prepared_group_puts, feature = "prepared-group-puts"))]
+type GroupPutsKept = wz_session_core::session_tables::Present;
+#[cfg(all(wz_prepared_group_puts, not(feature = "prepared-group-puts")))]
+type GroupPutsKept = wz_session_core::session_tables::Absent;
 
 /// One publish as its leg to the links sends it (`Session::fan_out`): its key as its caller named
 /// it, which each link's leg is named from (`Session::leg_of`), and what every leg sends.
@@ -276,9 +286,9 @@ impl<'a> PutOn<'a> {
             plans,
             #[cfg(wz_face_places)]
             reach,
-            #[cfg(all(wz_face_places, feature = "group"))]
+            #[cfg(wz_prepared_group_puts)]
             plain: match facts {
-                PutFacts::Plain(params) => Some(params),
+                PutFacts::Plain(params) => <GroupPutsKept as Presence>::record(params),
                 PutFacts::Options(_) => None,
             },
         }
@@ -405,10 +415,11 @@ pub(in crate::engine) struct Decided<'r> {
     /// face's leg is sent apart (`Session::put_on_faces`), and no record carries.
     #[cfg(wz_face_places)]
     pub(in crate::engine) reach: Reach<'r>,
-    /// The facts of a plain Put the record was made from, which a session whose faces all rest
-    /// keeps for the bare puts after it (`Session::put_on_faces`); `None` for a put by options.
-    #[cfg(all(wz_face_places, feature = "group"))]
-    pub(in crate::engine) plain: Option<PlainPutParams>,
+    /// The facts of a plain Put the record was made from, which a session that sends the put to
+    /// its groups alone keeps for the bare puts after it (`Session::keep_group_put`); `None` for a
+    /// put by options.
+    #[cfg(wz_prepared_group_puts)]
+    pub(in crate::engine) plain: Option<<GroupPutsKept as Presence>::Record<PlainPutParams>>,
 }
 
 /// What a decided put's record is made from (`PutOn::decided`): the facts of a plain Put, its
@@ -1776,7 +1787,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// so a put that reads one is sent as a take begun then would have sent it. `None` where none
     /// stands: a put by options, one that brings its facts, one of a session that joins a group,
     /// whose bare puts no plan writes (`Self::put_prepared_group` sends those that go to its
-    /// groups alone where each face's leg is sent apart), one whose plan no take found standing
+    /// groups alone), one whose plan no take found standing
     /// since the last hold that moved what it stands on, and one its form's place refuses now; a
     /// take sends it.
     #[cfg(wz_prepared_puts)]
@@ -1899,24 +1910,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// row's send place held as a take's put holds it (`Self::put_on_group_rows`), as
     /// zenoh-pico's put takes no lock but its transport's transmit lock. What the put stands on
     /// moves only under the session's lock, whose hold forgets it, as for `Self::put_prepared`.
-    /// `None` where none stands, for a put that is not bare, and on a closed session, which a
-    /// take answers; a take sends it.
-    #[cfg(all(wz_face_places, feature = "group"))]
+    /// Where every face shares the session's send lock, the rows are sent under that lock as the
+    /// take's put sends them (`Self::put_by_take`), tried for a put that may be dropped. `None`
+    /// where none stands, for a put that is not bare, on a closed session, and where a put that
+    /// may be dropped finds the send lock held, which a take answers; a take sends it.
+    #[cfg(wz_prepared_group_puts)]
     #[inline(always)]
     pub(in crate::engine) fn put_prepared_group<'p>(
         &self,
         put: &PutOn<'p>,
         droppable: bool,
     ) -> Option<(Option<Answer<'p>>, Result<usize, FanoutError>)> {
+        // A build that keeps none sends every put by a take, and builds none of what follows.
+        if !<GroupPutsKept as Presence>::KEPT {
+            return None;
+        }
         let PutBy::Plain { given: None, .. } = put.by else {
             return None;
         };
+        #[cfg(wz_face_places)]
         if self.closed.load(Ordering::Acquire) {
             return None;
         }
         let filter = row_of(put.filter()?)?;
         // SAFETY: as in `Self::put_prepared`: the filter stands across its entity's put.
         let prepared = unsafe { self.prepared.read_group(filter) }?;
+        // A held lock's drop, and a session that closed, are the take's to answer, as for the
+        // faces' prepared put (`Self::send_prepared`).
+        #[cfg(wz_send_lock)]
+        let send = if droppable {
+            self.try_send_held()?
+        } else {
+            self.send_held()
+        };
+        #[cfg(wz_send_lock)]
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
         #[cfg(test)]
         self.takes.prepared.fetch_add(1, Ordering::Relaxed);
         let params = prepared.params();
@@ -1941,8 +1971,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             priority: params.priority,
             shm: put.shm,
         };
+        #[cfg(wz_face_places)]
         let sent = self.put_on_group_rows(group_put, droppable, None).answer();
+        #[cfg(wz_send_lock)]
+        let sent = self.put_on_group_rows_after_take(group_put, None).answer();
+        #[cfg(wz_send_lock)]
+        drop(send);
         Some((Some(Answer::Through(keyexpr)), sent))
+    }
+
+    /// Keep `put`, which a take sends to every group of a session that sends it to its groups
+    /// alone, for the bare puts after it (`Self::put_prepared_group`), under that take: a bare put
+    /// of its filter's way, whose facts are `plain`, named `keyexpr` and told the groups by
+    /// `wire`. One whose key a declaration names only in part is not kept: the groups are told it
+    /// by what the take read.
+    #[cfg(wz_prepared_group_puts)]
+    #[inline(always)]
+    fn keep_group_put(
+        &self,
+        put: &PutOn<'_>,
+        keyexpr: &str,
+        wire: &WireKey,
+        plain: Option<<GroupPutsKept as Presence>::Record<PlainPutParams>>,
+    ) {
+        if let (true, Some(filter), Some(params)) = (
+            matches!(put.by, PutBy::Plain { given: None, .. }),
+            put.filter().and_then(row_of),
+            plain.map(<GroupPutsKept as Presence>::take),
+        ) {
+            let (mapping_id, rest) = wire.names_in(keyexpr);
+            if mapping_id == 0 || rest.is_none() {
+                self.prepared
+                    .keep_group(filter, keyexpr, mapping_id, params);
+            }
+        }
     }
 
     /// The faces' part of `put` where each face's leg is sent apart (`Self::put_on_links`): one
@@ -2044,7 +2106,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             planned,
             plans,
             reach,
-            #[cfg(feature = "group")]
+            #[cfg(wz_prepared_group_puts)]
                 plain: plain_facts,
         } = decided;
         let keyexpr = publication.keyexpr;
@@ -2092,21 +2154,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None,
                 Some(groups_to),
             );
-            // A bare put of the filter's way that this take sends to every group is kept for the
-            // puts after it, which send it with nothing taken (`Self::put_prepared_group`). One
-            // whose key a declaration names only in part is not: the groups are told it by what
-            // this take read.
-            if let (true, Some(filter), Some(params), None) = (
-                matches!(put.by, PutBy::Plain { given: None, .. }),
-                put.filter().and_then(row_of),
-                plain_facts,
-                groups_to,
-            ) {
-                let (mapping_id, rest) = group_put.wire.names_in(keyexpr);
-                if mapping_id == 0 || rest.is_none() {
-                    self.prepared
-                        .keep_group(filter, keyexpr, mapping_id, params);
-                }
+            // A bare put this take sends to every group is kept for the puts after it, which send
+            // it with nothing taken.
+            if groups_to.is_none() {
+                self.keep_group_put(put, keyexpr, group_put.wire, plain_facts);
             }
             drop(core);
             return (
@@ -2260,6 +2311,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
         // The put's one wait, which every pass of its legs spends, a prepared put's among them.
         let wait = SendWait::of(droppable);
+        // A session whose transport is its groups sends a bare put its take kept for them as that
+        // take sent it, under the session's send lock alone.
+        #[cfg(wz_prepared_group_puts)]
+        if self.joins_groups {
+            if let Some(sent) = self.put_prepared_group(put, droppable) {
+                return sent;
+            }
+        }
         if let Some((answer, sent)) = self.put_prepared(put, &wait) {
             return (Some(answer), wait.answer(sent));
         }
@@ -2314,6 +2373,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             put: publication,
             planned,
             plans,
+            #[cfg(wz_prepared_group_puts)]
+            plain,
         } = decided;
         let keyexpr = publication.keyexpr;
         // A put addressed to a set of nodes goes to the face of every node of the set under its
@@ -2381,6 +2442,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A session whose transport is its group sends the put there alone.
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         let to_group = !core.0.engine.config.groups.is_empty();
+        // One it sends to every group, its key not a plan's, is kept for the bare puts after it,
+        // which send it under the send lock alone (`Self::put_prepared_group`).
+        #[cfg(wz_prepared_group_puts)]
+        if to_group && groups.is_none() && planned.is_none() {
+            self.keep_group_put(put, keyexpr, publication.wire.get(), plain);
+        }
         let mut core = core;
         let send = core.send.take();
         drop(core);

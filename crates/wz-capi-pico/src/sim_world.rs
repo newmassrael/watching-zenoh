@@ -40,6 +40,7 @@ use core::ffi::{c_char, c_void, CStr};
 use std::ffi::CString;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 
+use crate::abi::z_moved_config_t;
 use crate::app_transport::{
     transport_of, zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
     zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted, zext_transport_drop,
@@ -710,8 +711,40 @@ impl World {
         }
     }
 
+    /// A client session dialling the world's locator, opened by `open` of the place, the world's
+    /// config and its options in place of `z_open`, for a test whose subject is the open itself;
+    /// the code it refused the open with, and no session then. A world with no listening session
+    /// answers the dial closed at once, as a stack whose connect nothing answers does.
+    pub(crate) fn try_dialling_by(
+        self: &Arc<Self>,
+        open: impl FnOnce(
+            *mut z_owned_session_t,
+            *mut z_moved_config_t,
+            *const z_open_options_t,
+        ) -> ZResult,
+    ) -> Result<Node, ZResult> {
+        self.try_open_by(Z_CONFIG_CONNECT_KEY, false, open)
+    }
+
     /// [`Self::open`], or the code the library refused the open with.
     fn try_open(self: &Arc<Self>, key: u8, driven: bool) -> Result<Node, ZResult> {
+        self.try_open_by(key, driven, |session, config, options| {
+            // SAFETY: the open's own arguments, handed on whole.
+            unsafe { z_open(session, config, options) }
+        })
+    }
+
+    /// [`Self::try_open`], the session opened by `open`.
+    fn try_open_by(
+        self: &Arc<Self>,
+        key: u8,
+        driven: bool,
+        open: impl FnOnce(
+            *mut z_owned_session_t,
+            *mut z_moved_config_t,
+            *const z_open_options_t,
+        ) -> ZResult,
+    ) -> Result<Node, ZResult> {
         let (index, transport) = self.transport();
         // SAFETY: a zeroed handle is the null one, which the open overwrites.
         let mut node = Node(Box::new(Placed {
@@ -788,7 +821,7 @@ impl World {
             if !driven {
                 self.state().opening.push(index);
             }
-            let opened = z_open(&mut node.0.session, z_config_move(&mut config), &options);
+            let opened = open(&mut node.0.session, z_config_move(&mut config), &options);
             self.state().opening.retain(|&at| at != index);
             opened
         };

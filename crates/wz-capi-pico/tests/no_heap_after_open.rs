@@ -7227,7 +7227,7 @@ unsafe fn window(open: &mut Open, round: Round, index: usize) -> Seen {
         .iter()
         .position(|of| *of == round)
         .unwrap_or(NO_ROUND);
-    open_window(0);
+    open_window(None);
     SITE_WINDOW.store(index, Ordering::SeqCst);
     SITE_ROUND.store(place, Ordering::SeqCst);
     for _ in 0..ROUNDS {

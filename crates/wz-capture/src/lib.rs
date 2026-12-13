@@ -183,12 +183,15 @@ pub use wz_app_frame::transfer_protocol;
 pub mod transfer_ledger;
 #[cfg(test)]
 mod transfer_ledger_tests;
+// One receiver's part of a transfer, on the machine a sender keeps for it.
+#[cfg(feature = "dissect")]
+pub mod transfer_part;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod transfer_row_tests;
 #[cfg(test)]
 mod transfer_rule_tests;
 // What a capture says of the transfers two endpoints of one protocol made on a link.
-#[cfg(all(test, feature = "transfer-endpoint"))]
+#[cfg(all(test, feature = "transfer-endpoint", feature = "dissect"))]
 mod transfer_endpoint_tests;
 pub use wz_app_frame::segment_sender;
 #[cfg(test)]

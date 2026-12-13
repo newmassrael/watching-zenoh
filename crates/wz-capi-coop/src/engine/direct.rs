@@ -4804,6 +4804,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(begun) => begun,
             Err(why) => {
                 keep_refusal(state, at, EndpointAt::Dial(row), why);
+                // A refusal no retry answers ends the open's retry, where the engine's links can
+                // meet one at all.
+                if <crate::LinkCount as wz_runtime_coop::link_cells::CountKind>::MEMORY_REFUSES
+                    && !why.retries()
+                {
+                    if let Some(place) = state.faces.get_mut(at) {
+                        place.row.life.end_retry();
+                    }
+                }
                 return LinkInput::DialRefused;
             }
         };
@@ -5785,6 +5794,13 @@ pub(super) type FaceSlots<L, C, Abi> = wz_runtime_coop::once_rows::LentOnceRows<
 #[cfg(all(any(feature = "listen", feature = "group"), wz_on_use))]
 pub(super) type FaceSlots<L, C, Abi> =
     OnceRows<DirectFace<L, C, Abi>, { crate::arena::MAX_FACE_SETS }>;
+/// The rows of the read slots' table the open's lend lent, no table made over them yet: what the
+/// open holds until it makes the dial role's row (`with_dial_row`).
+#[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
+pub(super) type UnmadeFaceSlots<L, C, Abi> = wz_runtime_coop::once_rows::UnmadeOnceRows<
+    DirectFace<L, C, Abi>,
+    { crate::arena::MAX_FACE_SETS },
+>;
 
 /// Every face the read steps itself, the pump's rows of the session's faces in the order of the
 /// face table's places (`wz_runtime_coop::pump_rows`): the dial role's first, held for the
@@ -5854,25 +5870,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     }
 }
 
-/// The rows of the table, `rows` of them lent from `arena` and one at least, the dial role's alone
-/// made: its face in the row `0`, with a Router of its own under `policy` where faces hold one
-/// (`reassembly-router`), staging its chains as `chains` says. Each other row's face is made where
-/// its row lies at its place's first face or its group's join (`make_face_row`), so the open
-/// writes no row but the dial role's and a page of rows no face took stays unwritten. Refused past
-/// what the arena has left.
+/// The rows of the table the open's lend lent in its one pass (`FaceSlots`, one at least), the
+/// dial role's alone made: its face in the row `0`, with a Router of its own under `policy` where
+/// faces hold one (`reassembly-router`), staging its chains as `chains` says. Each other row's
+/// face is made where its row lies at its place's first face or its group's join
+/// (`make_face_row`), so the open writes no row but the dial role's and a page of rows no face
+/// took stays unwritten.
 #[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
-pub(super) fn lend_face_rows<
+pub(super) fn with_dial_row<
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 >(
-    arena: &mut Arena,
-    rows: usize,
+    rows: UnmadeFaceSlots<L, C, Abi>,
     #[cfg(feature = "reassembly-router")] policy: &SessionPolicy,
     #[cfg(feature = "reassembly-router")] chains: &ChainSource,
-) -> Result<FaceSlots<L, C, Abi>, LendRefused> {
-    // The first row is the dial role's, which every table holds (`PumpRows::dial`).
-    let table = FaceSlots::<L, C, Abi>::lent(arena, rows.max(1))?;
+) -> FaceSlots<L, C, Abi> {
+    let table = rows.rows();
     #[cfg(feature = "reassembly-router")]
     let router = chain_router(policy, chains);
     // SAFETY: `init_at` leaves a whole face in the row it is handed, which the table keeps where
@@ -5891,7 +5905,7 @@ pub(super) fn lend_face_rows<
         dial.is_some(),
         "a table of one row at least holds the dial role's"
     );
-    Ok(table)
+    table
 }
 
 /// The rows of the table where the session's tables take their memory on use, `rows` of them and
@@ -5936,7 +5950,7 @@ pub(super) fn count_face_rows<
 /// The face of the face table's row `at` of `rows`, made where the row holds none yet: where its
 /// row lies in the session's arena, or, where the tables take their memory on use, in an
 /// allocation of its own; with the Router `router` makes where faces hold one, kept where it lies
-/// for every face of its place after. The dial role's row is made at the open (`lend_face_rows`, `count_face_rows`).
+/// for every face of its place after. The dial role's row is made at the open (`with_dial_row`, `count_face_rows`).
 /// `None` past the rows the open lent or counted, or when the allocator has no room for the face,
 /// which a face's take answers as a face past `max_faces` and a group's join as memory the open
 /// cannot be given. Asked under the session's lock, where a face or a group is given its row, so
@@ -5962,7 +5976,7 @@ fn make_face_row<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: 
 }
 
 /// The faces, made in `at`: the dial role's with `router` where its row lies inline, or the rows
-/// `rows` the open lent or counted (`lend_face_rows`, `count_face_rows`).
+/// `rows` the open lent or counted (`with_dial_row`, `count_face_rows`).
 ///
 /// # Safety
 /// `at` is valid for writes of the table and aligned for it, and what it held is overwritten
@@ -5982,7 +5996,7 @@ pub(super) unsafe fn init_face_rows<
 ) {
     // SAFETY: `at` is valid for writes of the table that stays there (the caller's contract);
     // the dial role's row is the first of the rows written, made with them: inline, an array of
-    // one face laid out as the face; lent, each pushed whole (`lend_face_rows`); on use, the first
+    // one face laid out as the face; lent, the first made at the open (`with_dial_row`); on use, the first
     // made at the count (`count_face_rows`).
     unsafe {
         PumpRows::init_at(at, |store| {
@@ -6378,12 +6392,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return Refusal::GroupLinkDidNotOpen;
         }
-        let why = state.engine.transport.end_handshake(&state.faces, at);
-        state
+        // How the handshake ended is read off the session's one record of why its link ended,
+        // which the session keeps and the face's view of the link does not; a link no session was
+        // written for was told no end.
+        let loss = records_of(self.slot).map_or(
+            wz_session_core::transport_refusal::HandshakeLoss::Unanswered,
+            |records| records.actions.handshake_loss(),
+        );
+        let why = state
             .engine
             .transport
-            .links
-            .put_link(&mut state.faces, at, Link::Idle);
+            .end_handshake(&mut state.faces, at, loss);
         self.face.drop_recorded_link(
             state,
             self.slot,
@@ -6995,7 +7014,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub(super) fn open_links(&self, until: OpenUntil) -> Result<(), OpenError> {
         // The open is the session's reader for its handshake's turns, before anything reads it.
+        // It stands up in one place, whatever the open came to, so the open carries one stand-up;
+        // where reads lead and follow each other, it stands up before it reads.
         let seat = self.seat.sit_when_free(self);
+        #[cfg(not(wz_leaders))]
+        {
+            let mut seat = seat;
+            self.open_links_seated(until, &mut seat)
+        }
+        #[cfg(wz_leaders)]
+        self.open_links_seated(until, seat)
+    }
+
+    /// The body of [`Self::open_links`], made in the reader's seat: `own`, what the seat holds,
+    /// or, where reads lead and follow each other, the seat itself, which it stands up from before
+    /// its reads.
+    #[inline(always)]
+    fn open_links_seated(
+        &self,
+        until: OpenUntil,
+        #[cfg(not(wz_leaders))] own: &mut ReaderOwn,
+        #[cfg(wz_leaders)] seat: super::seat::Seated<'_, ReaderOwn, Self>,
+    ) -> Result<(), OpenError> {
         let mut held = self.direct.dial().hold_slot();
         let slot = &mut held.0;
         {
@@ -7017,20 +7057,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "group"))]
             core.join_groups()?;
         }
-        // Each group is joined in its row of the reads (`Self::open_groups`), and its first step
-        // sends its first JOIN, with the session let go of as a read steps it; a group whose link
-        // did not open fails the open.
-        // A node's router, made before the links are opened, holds the groups as faces before
-        // their first step reads what a member sends (`Self::route_groups`).
         #[cfg(feature = "group")]
-        {
-            self.open_groups()?;
-            #[cfg(feature = "router")]
-            self.route_groups();
-            #[cfg(all(feature = "router", feature = "access-acl-multicast"))]
-            self.tell_group_links();
-            self.first_group_steps()?;
-        }
+        self.settle_groups()?;
         let face = self.direct.dial();
         let partial = {
             let mut core = self.lock_called();
@@ -7069,29 +7097,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // takes a connection meanwhile, as upstream zenoh's runtime accepts on its listeners while
         // its open dials. The open returns once the dial role's face came to what it waits for
         // (`Self::look`'s `opened`), or with why the session ended.
-        #[cfg(not(wz_leaders))]
-        let mut seat = seat;
         #[cfg(wz_leaders)]
         drop(seat);
         while !ended && !self.dial_opened.load(Ordering::Acquire) {
             ended = self
                 .open_read(
                     #[cfg(not(wz_leaders))]
-                    &mut seat,
+                    own,
                 )
                 .is_err();
         }
         // A look that ended the session, the open's own or a read's, kept why: the open's refusal.
         if ended {
             let why = self.lock_called().0.engine.ended_by.take();
-            return Err(why.map_or(OpenError::NoEndpoint, |why| dial_refusal(why, partial)));
+            return Err(dial_refusal(why.unwrap_or(OpenError::NoEndpoint), partial));
         }
         #[cfg(feature = "listen")]
         self.open_besides(
             #[cfg(not(wz_leaders))]
-            &mut seat,
+            own,
         )?;
         Ok(())
+    }
+
+    /// The groups of the open: each joined in its row of the reads (`Self::open_groups`), then its
+    /// first step made, which sends its first JOIN with the session let go of as a read steps it
+    /// (`Self::first_group_steps`). A node's router, made before the links are opened, holds the
+    /// groups as faces before that step reads what a member sends (`Self::route_groups`).
+    // Out of line: the joins' and the steps' values are the open's alone, never in the frame its
+    // reads lie under (`Self::open_links_seated`).
+    #[cfg(feature = "group")]
+    #[inline(never)]
+    fn settle_groups(&self) -> Result<(), OpenError> {
+        self.open_groups()?;
+        #[cfg(feature = "router")]
+        self.route_groups();
+        #[cfg(all(feature = "router", feature = "access-acl-multicast"))]
+        self.tell_group_links();
+        self.first_group_steps()
     }
 
     /// One read of the open's, made as a program's read is: from the reader's seat the open holds
@@ -13041,6 +13084,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             held: link_cell,
         } = placed;
         slot.rx_mut().placed = link_cell.as_ref().map(RowCell::place);
+        // The face's place among the rooms is made with its link, not as the face comes up: an
+        // accepting face comes up after its last answer, which its peer's open may return on.
+        #[cfg(wz_on_use)]
+        if room.is_some() {
+            state.engine.rooms.make(face.at());
+        }
         #[cfg(feature = "shared-key-ids")]
         let reads_key_ids = calls.reads_key_ids;
         #[cfg(not(feature = "shared-key-ids"))]

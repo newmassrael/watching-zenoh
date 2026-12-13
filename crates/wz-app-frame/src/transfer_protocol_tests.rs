@@ -10,8 +10,8 @@ use crate::e2e_profile::DocError;
 use crate::message_layout::Unread;
 use crate::transfer_message::{self, Cut, NoPlace};
 use crate::transfer_protocol::{
-    name_of, read, role_cell, value_called, write, AbortReason, Class, IdCount, Message, NoMessage,
-    OfferResult, PieceOrder, PieceSize, Role, To, TransferProtocol,
+    name_of, read, role_cell, value_called, write, AbortReason, Answered, Class, IdCount, Message,
+    NoMessage, OfferResult, PieceOrder, PieceSize, Role, To, TransferProtocol,
 };
 
 /// A protocol with every class: control messages in protobuf on two channels, pieces on a third.
@@ -316,6 +316,59 @@ fn a_protocol_and_its_plan_read_and_write_alike() {
     assert_eq!(said, [Some(8), Some(9), None]);
     assert_eq!(AbortReason::of_word("lease"), Some(AbortReason::Lease));
     assert_eq!(AbortReason::of_word("late"), None, "a sender's own reason");
+}
+
+/// The two halves of an id, for a count at its low end, one in the middle of it and one that is
+/// all of it. Turned red by `IdCount::own` keeping the counting bits, or not closing up.
+#[test]
+fn an_id_is_its_count_and_the_senders_own() {
+    let low = IdCount { lsb: 0, width: 24 };
+    assert_eq!((low.count(0x0A00_0007), low.own(0x0A00_0007)), (7, 10));
+    let middle = IdCount { lsb: 4, width: 8 };
+    assert_eq!((middle.count(0xABCD), middle.own(0xABCD)), (0xBC, 0xAD));
+    let high = IdCount { lsb: 56, width: 8 };
+    assert_eq!(
+        (high.count(u64::MAX), high.own(u64::MAX)),
+        (0xFF, u64::MAX >> 8)
+    );
+    let whole = IdCount { lsb: 0, width: 64 };
+    assert_eq!((whole.count(u64::MAX), whole.own(u64::MAX)), (u64::MAX, 0));
+
+    // A protocol whose every bit counts leaves its sender none.
+    let full = protocol(FULL);
+    assert_eq!(
+        full.id_halves(0x05_0000_0007),
+        Some((0x05_0000_0007, Some(0)))
+    );
+    let every = protocol(&FULL.replace(r#""width":40"#, r#""width":64"#));
+    assert_eq!(every.id_halves(7), Some((7, None)));
+}
+
+/// What an answer comes to. Turned red by a rule of `TransferPlan::answered` that reads a result
+/// the protocol does not name as taken, or an end's busy as one to ask again.
+#[test]
+fn an_answer_comes_to_one_of_three() {
+    let full = protocol(FULL);
+    let plan = full.plan();
+    let offered = |result| plan.answered(Class::Answer, result);
+    assert_eq!(offered(Some(20)), Some(Answered::Accepted));
+    assert_eq!(offered(Some(30)), Some(Answered::Busy));
+    assert_eq!(offered(Some(40)), Some(Answered::Refused));
+    assert_eq!(offered(Some(41)), Some(Answered::Refused));
+    assert_eq!(offered(None), Some(Answered::Refused));
+    let ended = |result| plan.answered(Class::EndAnswer, result);
+    assert_eq!(ended(Some(20)), Some(Answered::Accepted));
+    assert_eq!(ended(None), Some(Answered::Accepted));
+    assert_eq!(ended(Some(30)), Some(Answered::Refused));
+    assert_eq!(ended(Some(41)), Some(Answered::Refused));
+    for class in Class::ALL {
+        let answers = matches!(class, Class::Answer | Class::EndAnswer);
+        assert_eq!(
+            plan.answered(class, Some(20)).is_some(),
+            answers,
+            "{class:?}"
+        );
+    }
 }
 
 /// A result is a word of the one table, each named once; any other word is refused where it

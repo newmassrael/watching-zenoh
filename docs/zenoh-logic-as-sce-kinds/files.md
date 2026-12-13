@@ -1360,6 +1360,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/link_class.rs` | S1 | |
 | `crates/wz-session-core/src/link_facts.rs` | S1 | |
 | `crates/wz-session-core/src/link_gate.rs` | S1 | |
+| `crates/wz-session-core/src/link_gate/publishers.rs` | S7 | |
 | `crates/wz-session-core/src/link_intent.rs` | S1 | |
 | `crates/wz-session-core/src/link_life.rs` | S1 | |
 | `crates/wz-session-core/src/link_report.rs` | S1 | |

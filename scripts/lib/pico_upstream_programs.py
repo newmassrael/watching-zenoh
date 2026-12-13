@@ -3076,12 +3076,18 @@ def windows_run_refusal(args: argparse.Namespace, sanitizer: str) -> str | None:
     return None
 
 
-def export_pico(into: pathlib.Path) -> pathlib.Path:
+def export_pico(into: pathlib.Path, pico: pathlib.Path = PICO) -> pathlib.Path:
     """The pinned zenoh-pico tree, exported afresh: its configure writes a header into its source
-    tree, which must not dirty the submodule."""
-    archive = subprocess.run(["git", "-C", str(PICO), "archive", "--format=tar", "HEAD"], capture_output=True)
+    tree, which must not dirty the submodule. A tree sent with no git holds the pin's files alone,
+    which are copied."""
+    if not pwp.holds_git(pico):
+        if not (pico / "CMakeLists.txt").is_file():
+            raise Refusal(f"{pico} is empty; run `git submodule update --init vendor/zenoh-pico`")
+        shutil.copytree(pico, into, dirs_exist_ok=True)
+        return into
+    archive = subprocess.run(["git", "-C", str(pico), "archive", "--format=tar", "HEAD"], capture_output=True)
     if archive.returncode != 0:
-        raise Refusal(f"git could not export {PICO}: {archive.stderr.decode(errors='replace').strip()}")
+        raise Refusal(f"git could not export {pico}: {archive.stderr.decode(errors='replace').strip()}")
     with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
         tar.extractall(into, filter="data")
     return into
@@ -6913,6 +6919,16 @@ def selftest() -> int:
                and build_dir_refusal(base / "none", base / "checkout", lambda path: False) is None
                and build_dir_refusal(inside, base / "checkout", lambda path: False) is not None
                and build_dir_refusal(inside, base / "checkout", lambda path: True) is None)
+    with tempfile.TemporaryDirectory() as tmp:
+        sent = pathlib.Path(tmp) / "zenoh-pico"
+        (sent / "src").mkdir(parents=True)
+        expect("an empty zenoh-pico with no git is refused", refused(lambda: export_pico(sent.parent / "none", sent)))
+        (sent / "CMakeLists.txt").write_text("project(zenohpico)\n", encoding="utf-8")
+        (sent / "src" / "a.c").write_text("int a;\n", encoding="utf-8")
+        copied = export_pico(sent.parent / "copy", sent)
+        expect("a zenoh-pico sent with no git is exported by its files",
+               sorted(p.relative_to(copied).as_posix() for p in copied.rglob("*") if p.is_file())
+               == ["CMakeLists.txt", "src/a.c"])
     if sys.platform.startswith("linux"):
         read_twice = [build_inputs("p", ""), build_inputs("p", "")]
         expect("this checkout's inputs are read alike twice: its tree by its identity, the profile, and each tool",

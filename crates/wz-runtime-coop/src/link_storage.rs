@@ -82,6 +82,10 @@ const fn serial_room(_: usize) -> usize {
 /// of its own ([`HeapBuffers`]), and its links' drivers hold those and name no store of a table.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub trait BufferSource<F: CellFlag>: Copy + Default {
+    /// Whether a link's buffers may be taken of the heap, which may have no room for them
+    /// ([`LinkOpenError::NoMemory`]); `false` for a source of the tables a session lent alone.
+    const FROM_HEAP: bool = true;
+
     /// The tables a link's buffers are claimed of now: `None` for buffers of the heap.
     fn tables(&self) -> Option<&LinkTables<F>>;
 
@@ -187,6 +191,8 @@ impl<F: CellFlag> LentBuffers<F> {
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl<F: CellFlag> BufferSource<F> for LentBuffers<F> {
+    const FROM_HEAP: bool = false;
+
     #[inline(always)]
     fn tables(&self) -> Option<&LinkTables<F>> {
         self.0.as_ref()
@@ -309,10 +315,10 @@ impl<F: CellFlag> BufferSource<F> for HeapBuffers<F> {
         rx: usize,
         tx: TxAsk,
     ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError> {
-        let exhausted = LinkOpenError::Exhausted;
+        let no_room = LinkOpenError::NoMemory;
         let (rx_len, slots, slot_len) = self.shape(rx, tx);
-        let rx = RxRegion::try_heap(rx_len).ok_or(exhausted)?;
-        let tx = TxRegion::try_heap(slots, slot_len).ok_or(exhausted)?;
+        let rx = RxRegion::try_heap(rx_len).ok_or(no_room)?;
+        let tx = TxRegion::try_heap(slots, slot_len).ok_or(no_room)?;
         Ok((rx, tx))
     }
 
@@ -323,7 +329,7 @@ impl<F: CellFlag> BufferSource<F> for HeapBuffers<F> {
         tx: TxAsk,
     ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError> {
         let (_, slots, slot_len) = self.shape(lent, tx);
-        let tx = TxRegion::try_heap(slots, slot_len).ok_or(LinkOpenError::Exhausted)?;
+        let tx = TxRegion::try_heap(slots, slot_len).ok_or(LinkOpenError::NoMemory)?;
         Ok((RxRegion::absent(), tx))
     }
 }
@@ -409,10 +415,10 @@ impl<F: CellFlag> BufferSource<F> for PipelineBuffers<F> {
         rx: usize,
         tx: TxAsk,
     ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError> {
-        let exhausted = LinkOpenError::Exhausted;
+        let no_room = LinkOpenError::NoMemory;
         let rx_len = self.sized.unwrap_or(rx);
-        let tx = TxRegion::lanes(self.record_len(rx, tx)).ok_or(exhausted)?;
-        let rx = RxRegion::kept(1, rx_len).ok_or(exhausted)?;
+        let tx = TxRegion::lanes(self.record_len(rx, tx)).ok_or(no_room)?;
+        let rx = RxRegion::kept(1, rx_len).ok_or(no_room)?;
         Ok((rx, tx))
     }
 
@@ -422,7 +428,7 @@ impl<F: CellFlag> BufferSource<F> for PipelineBuffers<F> {
         lent: usize,
         tx: TxAsk,
     ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError> {
-        let tx = TxRegion::lanes(self.record_len(lent, tx)).ok_or(LinkOpenError::Exhausted)?;
+        let tx = TxRegion::lanes(self.record_len(lent, tx)).ok_or(LinkOpenError::NoMemory)?;
         Ok((RxRegion::absent(), tx))
     }
 }
@@ -456,16 +462,16 @@ fn heap_link_buffers<F: CellFlag>(
 }
 
 /// A link's own buffers, allocated as it opens: a receive buffer of `rx` zero bytes and the slots
-/// `tx` asks for. Buffers the heap has no room for are a stack with no buffer left to give,
-/// [`LinkOpenError::Exhausted`].
+/// `tx` asks for. Buffers the heap has no room for are refused for want of memory,
+/// [`LinkOpenError::NoMemory`], which the open tries no more, unlike a stack with no buffer left.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 fn own_link_buffers<F: CellFlag>(
     rx: usize,
     tx: TxAsk,
 ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError> {
-    let exhausted = LinkOpenError::Exhausted;
-    let rx_bytes = RxRegion::try_heap(rx).ok_or(exhausted)?;
-    let tx = own_tx(rx, tx).ok_or(exhausted)?;
+    let no_room = LinkOpenError::NoMemory;
+    let rx_bytes = RxRegion::try_heap(rx).ok_or(no_room)?;
+    let tx = own_tx(rx, tx).ok_or(no_room)?;
     Ok((rx_bytes, tx))
 }
 
@@ -865,18 +871,19 @@ pub(crate) mod tests {
         assert_eq!((tx.slots(), tx.slot_len()), (SESSION_TX_SLOTS, 48));
     }
 
-    /// A link whose buffers the heap has no room for is refused as a stack with none left to give,
-    /// which a dial tries again; with room its buffers are zeroed and as long as asked. Turned red
-    /// by buffers allocated with `vec!` or collected, which end the process on the refusal.
+    /// A link whose buffers the heap has no room for is refused for want of memory, which the
+    /// open tries no more, and not as a stack with none left to give; with room its buffers are
+    /// zeroed and as long as asked. Turned red by buffers allocated with `vec!` or collected,
+    /// which end the process on the refusal, or a refusal read as `Exhausted`.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
-    fn a_link_the_heap_has_no_room_for_is_refused_as_exhausted() {
+    fn a_link_the_heap_has_no_room_for_is_refused_for_want_of_memory() {
         let refused = crate::table_tests::refused(|| {
             heap_link_buffers::<Cell<bool>>(None, 48, TxAsk::default())
         });
         assert!(matches!(
             refused,
-            Err(wz_session_core::transport_refusal::LinkOpenError::Exhausted)
+            Err(wz_session_core::transport_refusal::LinkOpenError::NoMemory)
         ));
         let (mut rx, tx) =
             heap_link_buffers::<Cell<bool>>(None, 48, TxAsk::default()).expect("allocated");
@@ -931,7 +938,7 @@ pub(crate) mod tests {
             crate::table_tests::refused(|| {
                 <HeapBuffers as BufferSource<Cell<bool>>>::buffers(&heap, 48, 0, 0)
             }),
-            Err(wz_session_core::transport_refusal::LinkOpenError::Exhausted)
+            Err(wz_session_core::transport_refusal::LinkOpenError::NoMemory)
         ));
 
         // Sized by a session, a link holds its batch and its slots, not the stack's ask.
@@ -944,7 +951,7 @@ pub(crate) mod tests {
             crate::table_tests::refused(|| {
                 <HeapBuffers as BufferSource<Cell<bool>>>::buffers(&sized, 48, 4, 64)
             }),
-            Err(wz_session_core::transport_refusal::LinkOpenError::Exhausted)
+            Err(wz_session_core::transport_refusal::LinkOpenError::NoMemory)
         ));
 
         // Slotted apart from its buffer, a link frames into slots of their own length.

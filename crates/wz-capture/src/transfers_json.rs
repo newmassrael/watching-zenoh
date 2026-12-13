@@ -7,7 +7,9 @@
 //! The field document says of each message which transfer it is of; this says
 //! of each transfer what became of it. What its messages SAID is under their
 //! own names (`offer`, `receivers`, `end`, `abort`), each with where it was
-//! said and how often; what this library makes of them is under `judged`.
+//! said and how often; what this library makes of them is under `judged`, and
+//! what a receiver's part came to is the one word beside its number
+//! ([`crate::transfer_part`]).
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -160,6 +162,8 @@ fn push_row<W: DocOut>(
     reading.at(&transfer.last, out);
     out.close_map();
     reading.said("offer", transfer.offer.as_ref(), out);
+    out.key("offer_seen");
+    out.opt_bool(transfer.offer_seen());
     out.key("receivers");
     out.open_array();
     for receiver in &transfer.receivers {
@@ -169,6 +173,12 @@ fn push_row<W: DocOut>(
             Some(number) => out.uint_exact(number),
             None => out.null(),
         }
+        out.key("offer_seen");
+        out.opt_bool(transfer.offer_seen_to(receiver));
+        out.key("ended_as");
+        out.text(receiver.part().ended_as().word());
+        out.key("reopened");
+        out.uint(receiver.part().reopened());
         reading.said("answer", receiver.answer.as_ref(), out);
         reading.said("end_answer", receiver.end_answer.as_ref(), out);
         reading.given_up(receiver.abort.as_ref(), out);

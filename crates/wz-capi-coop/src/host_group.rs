@@ -93,7 +93,7 @@ impl<S: MulticastSocket + 'static> GroupJoiner for HostGroups<S> {
         // Only a session that holds more than one group can join two on one port.
         let apart = self.tells_groups_apart() || cfg!(not(feature = "multicast-beside-unicast"));
         let given = self.ports.port_of(group, apart)?;
-        let rx = GroupRx::of_heap(rx, UDP_RX_CAPACITY).ok_or(LinkOpenError::Exhausted)?;
+        let rx = GroupRx::of_heap(rx, UDP_RX_CAPACITY).ok_or(LinkOpenError::NoMemory)?;
         let port = given.unwrap_or(group.group().port());
         let loopback = self.loopback_for(options);
         join::<S>(group, port, self, loopback, rx, given.is_none())
