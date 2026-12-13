@@ -1140,11 +1140,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ));
             }
         }
-        // A bare put whose plan a take found standing is sent as that take prepared it, under
-        // each face's own place alone (`Self::put_prepared`), asked for before the put's way: one
-        // its filter holds back, or that is not plain, has no prepared put. A plain put is the
-        // links' alone: one a subscriber of the session wants is not plain.
-        #[cfg(wz_face_places)]
+        // A bare put whose plan a take found standing is sent as that take prepared it, under the
+        // place its form sends a face's leg under alone, each face's own or the session's send
+        // lock (`Self::put_prepared`), asked for before the put's way: one its filter holds back,
+        // or that is not plain, has no prepared put. A plain put is the links' alone: one a
+        // subscriber of the session wants is not plain.
+        #[cfg(wz_prepared_puts)]
         if let Some((_, sent)) = self.put_prepared(put) {
             return FilteredPut::Sent(sent);
         }
@@ -1767,7 +1768,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn put_prepared<'p>(
         &self,
         put: &PutOn<'p>,
-        #[cfg(wz_send_lock)] wait: &SendWait,
     ) -> Option<(Answer<'p>, Result<usize, FanoutError>)> {
         let PutBy::Plain { given: None, .. } = put.by else {
             return None;
@@ -1816,8 +1816,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let answer = Answer::Through(prepared.key().text());
         #[cfg(wz_face_places)]
         let sent = self.send_prepared(&leg, prepared.reached());
+        // The put's one wait, made as a take's put makes it (`Self::put_on_links`).
         #[cfg(wz_send_lock)]
-        let sent = self.send_prepared(&leg, prepared.reached(), wait)?;
+        let sent = {
+            let wait = SendWait::of(put.by.droppable() && self.drops_for_room());
+            wait.answer(self.send_prepared(&leg, prepared.reached(), &wait)?)
+        };
         #[cfg(test)]
         {
             self.takes.plans.fetch_add(1, Ordering::Relaxed);
@@ -2217,8 +2221,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The faces' part of `put` where every face shares the session's send lock
-    /// (`Self::put_on_links`): a bare put whose plan a take found standing is sent as that take
-    /// prepared it (`Self::put_prepared`); any other is decided by one take of the session
+    /// (`Self::put_on_links`), which a bare put whose plan a take found standing was sent before,
+    /// as that take prepared it (`Self::put_prepared`): decided by one take of the session
     /// (`Self::decide_put`), which names its leg, reads the faces it goes to that are up and the
     /// groups it reaches, and lets the session go with its send lock kept, under which the groups
     /// and then the faces are sent it (`Self::walk_after_take`), as zenoh-pico writes its transport
@@ -2227,7 +2231,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `_z_send_n_msg`). A put that states the all-or-none form or an admission retry is sent by
     /// passes of its own (`Self::atomic_on_links`, `Self::retry_on_links`). The take's answer to
     /// the put, `None` for a put no take decided (a closed session), with what the put came to.
-    // In line: a prepared put, most puts, is sent from its door's frame, with no frame of the take's.
+    // In line: the take's body is the one out of line (`Self::put_by_take`).
     #[cfg(wz_send_lock)]
     #[inline(always)]
     pub(in crate::engine) fn put_on_faces<'p>(
@@ -2235,12 +2239,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &PutOn<'p>,
         droppable: bool,
     ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
-        // The put's one wait, which every pass of its legs spends, a prepared put's among them.
-        let wait = SendWait::of(droppable);
-        if let Some((answer, sent)) = self.put_prepared(put, &wait) {
-            return (Some(answer), wait.answer(sent));
-        }
-        self.put_by_take(put, &wait)
+        // The put's one wait, which every pass of its legs spends.
+        self.put_by_take(put, &SendWait::of(droppable))
     }
 
     /// The faces' part of a put no prepared plan sent (`Self::put_on_faces`), within its one
