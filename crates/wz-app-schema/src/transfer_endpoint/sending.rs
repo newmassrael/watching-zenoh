@@ -10,6 +10,7 @@ use wz_session_core::transfer_procedure::{
     Peer, PeerEvent, PeerState, Sending, SendingEvent, SendingState,
 };
 
+use super::receiving::offer_of;
 use super::{End, Endpoint, Event, Node, Outcome, Owed, Receiver, SendRefused, Slots, Written};
 use crate::transfer_message::{
     self, Answered, Class, IdCount, Message, Numbers, OfferResult, PieceSize, Role, To,
@@ -119,6 +120,20 @@ struct Standing {
     asked: usize,
     /// Those that took it.
     took: usize,
+}
+
+/// Whether the transfer of a receiver in `state` no longer awaits its answer to the offer, nor has
+/// had it.
+const fn has_moved_on(state: PeerState) -> bool {
+    !matches!(
+        state,
+        PeerState::Offering
+            | PeerState::Accepted
+            | PeerState::Releasing
+            | PeerState::Released
+            | PeerState::Sent
+            | PeerState::Unconfirmed
+    )
 }
 
 /// What the pieces of a message come to.
@@ -851,51 +866,66 @@ impl<'w> Endpoint<'_, 'w> {
         }
     }
 
-    /// A receiver answers an offer.
-    pub(super) fn answered(&mut self, message: &Message<'_>, from: Option<Node>, now_ms: u64) {
-        let result = message.role(Role::Result);
-        let answer = result.and_then(|value| self.plan.result_of(value));
-        let said = self.plan.answered(Class::Answer, result);
-        let accepted = said == Some(Answered::Accepted);
-        let number = message.role(Role::Receiver);
+    /// A receiver answers an offer or an end, or gives a transfer up. `false` when the message is
+    /// of no receiver of a transfer this node sends.
+    pub(super) fn receiver_says(
+        &mut self,
+        message: &Message<'_>,
+        from: Option<Node>,
+        now_ms: u64,
+    ) -> bool {
+        let by = message
+            .role(Role::Receiver)
+            .or(message.role(Role::Initiator));
         let sent = self.sent_as(message);
-        let of = sent.and_then(|at| self.receiver_called(at, number));
-        let Some(receiver) = of.and_then(|of| self.receivers.held_mut(of)) else {
-            // It took a transfer that has moved on without it.
+        let of = sent.and_then(|at| self.receiver_called(at, by));
+        let receiver = of.and_then(|of| Some((of, self.receivers.held_mut(of)?)));
+        let result = message.role(Role::Result);
+        let said = self.plan.answered(message.class, result);
+        let accepted = said == Some(Answered::Accepted);
+        let state = receiver.as_ref().map(|(_, receiver)| receiver.peer.state());
+        // It took a transfer that has moved on without it.
+        if message.class == Class::Answer && state.is_none_or(has_moved_on) {
+            let node = from.or(receiver.map(|(_, receiver)| receiver.node));
             if accepted && (sent.is_some() || message.role(Role::Sender).is_some()) {
-                self.turn_away(message, from, sent.is_some());
+                self.turn_away(message, node, sent.is_some());
             }
-            return;
-        };
-        match receiver.peer.state() {
-            PeerState::Offering => {}
-            PeerState::Accepted
-            | PeerState::Releasing
-            | PeerState::Released
-            | PeerState::Sent
-            | PeerState::Unconfirmed => return,
-            _ => {
-                let node = from.or(Some(receiver.node));
-                if accepted {
-                    self.turn_away(message, node, true);
-                }
-                return;
-            }
+            return true;
         }
-        receiver.result = result;
-        receiver.answer = answer;
-        let at = receiver.message;
-        let event = if accepted {
-            receiver.piece = message.role(Role::PieceBytes).filter(|bytes| *bytes != 0);
-            PeerEvent::AnswerAccepted
-        } else if said == Some(Answered::Busy) && receiver.busy < self.options.busy_retries {
-            receiver.busy += 1;
-            PeerEvent::AnswerBusy
-        } else {
-            PeerEvent::PeerRefused
+        let Some((of, receiver)) = receiver else {
+            return false;
         };
-        let Some(of) = of else {
-            return;
+        let (at, number) = (receiver.message, receiver.number);
+        let node = from.unwrap_or(receiver.node);
+        let event = match (message.class, receiver.peer.state()) {
+            (Class::Answer, PeerState::Offering) => {
+                receiver.result = result;
+                receiver.answer = result.and_then(|value| self.plan.result_of(value));
+                if accepted {
+                    receiver.piece = message.role(Role::PieceBytes).filter(|bytes| *bytes != 0);
+                    PeerEvent::AnswerAccepted
+                } else if said == Some(Answered::Busy) && receiver.busy < self.options.busy_retries
+                {
+                    receiver.busy += 1;
+                    PeerEvent::AnswerBusy
+                } else {
+                    PeerEvent::PeerRefused
+                }
+            }
+            (Class::EndAnswer, PeerState::Releasing) => {
+                receiver.result = result.or(receiver.result);
+                match accepted {
+                    true => PeerEvent::EndConfirmed,
+                    false => PeerEvent::PeerRefused,
+                }
+            }
+            (Class::Abort, _) => {
+                if !receiver.peer.is_over() {
+                    receiver.result = message.role(Role::Reason).or(receiver.result);
+                }
+                PeerEvent::PeerAborted
+            }
+            _ => return true,
         };
         self.drive(of, event);
         if event == PeerEvent::AnswerBusy {
@@ -906,7 +936,12 @@ impl<'w> Endpoint<'_, 'w> {
                 receiver.due = Some(now_ms.saturating_add(wait));
             }
         }
+        if event == PeerEvent::PeerAborted {
+            let result = self.plan.result(OfferResult::Accepted).unwrap_or(0);
+            self.say_as_sender(message, Class::AbortAnswer, number, Some(node), result);
+        }
         self.review(at);
+        true
     }
 
     /// Tell a receiver that took a transfer which no longer awaits it that it is given up, unless
@@ -931,13 +966,9 @@ impl<'w> Endpoint<'_, 'w> {
         node: Option<Node>,
         result: u64,
     ) {
-        let mut numbers = Numbers::NONE;
-        for role in [Role::Id, Role::Target, Role::Key] {
-            numbers.set(role, message.numbers.or_zero(role));
-        }
+        let mut numbers = self.answer(&offer_of(message), result, None);
         numbers.set(Role::Sender, self.options.me);
         numbers.set(Role::Receiver, receiver);
-        numbers.set(Role::Result, result);
         self.reply(class, node, numbers);
     }
 
@@ -949,56 +980,6 @@ impl<'w> Endpoint<'_, 'w> {
             .or(message.role(Role::Initiator));
         let result = self.plan.result(OfferResult::Accepted).unwrap_or(0);
         self.say_as_sender(message, Class::AbortAnswer, by.unwrap_or(0), from, result);
-    }
-
-    /// A receiver says whether it has the message.
-    pub(super) fn ended(&mut self, message: &Message<'_>) {
-        let Some(at) = self.sent_as(message) else {
-            return;
-        };
-        let Some(of) = self.receiver_called(at, message.role(Role::Receiver)) else {
-            return;
-        };
-        let result = message.role(Role::Result);
-        let event = match self.plan.answered(Class::EndAnswer, result) {
-            Some(Answered::Accepted) => PeerEvent::EndConfirmed,
-            _ => PeerEvent::PeerRefused,
-        };
-        let Some(receiver) = self.receivers.held_mut(of) else {
-            return;
-        };
-        if receiver.peer.state() != PeerState::Releasing {
-            return;
-        }
-        receiver.result = result.or(receiver.result);
-        self.drive(of, event);
-        self.review(at);
-    }
-
-    /// A receiver gives a transfer up. `false` when it is none this node sends.
-    pub(super) fn receiver_aborted(&mut self, message: &Message<'_>, from: Option<Node>) -> bool {
-        let Some(at) = self.sent_as(message) else {
-            return false;
-        };
-        let by = message
-            .role(Role::Receiver)
-            .or(message.role(Role::Initiator));
-        let Some(of) = self.receiver_called(at, by) else {
-            return false;
-        };
-        let reason = message.role(Role::Reason);
-        let Some(receiver) = self.receivers.held_mut(of) else {
-            return false;
-        };
-        let (number, node) = (receiver.number, from.unwrap_or(receiver.node));
-        if !receiver.peer.is_over() {
-            receiver.result = reason.or(receiver.result);
-        }
-        self.drive(of, PeerEvent::PeerAborted);
-        let result = self.plan.result(OfferResult::Accepted).unwrap_or(0);
-        self.say_as_sender(message, Class::AbortAnswer, number, Some(node), result);
-        self.review(at);
-        true
     }
 
     /// What came of a message sent, that the program was not told.

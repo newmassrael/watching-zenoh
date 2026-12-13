@@ -119,8 +119,8 @@ pub struct Storage<'s, 'w> {
     pub messages: &'s mut [Option<MessageSlot<'w>>],
     /// One for each receiver of each of them.
     pub receivers: &'s mut [Option<ReceiverSlot>],
-    /// One for each message being received at once.
-    pub places: &'s mut [Option<PlaceSlot>],
+    /// One for each message being received at once; what they hold is let go of.
+    pub places: &'s mut [PlaceSlot],
     /// The bytes of the messages being received, shared out evenly between the places.
     pub room: &'s mut [u8],
 }
@@ -413,7 +413,7 @@ pub struct Endpoint<'s, 'w> {
     options: Options,
     messages: &'s mut [Option<MessageSlot<'w>>],
     receivers: &'s mut [Option<ReceiverSlot>],
-    places: &'s mut [Option<PlaceSlot>],
+    places: &'s mut [PlaceSlot],
     room: &'s mut [u8],
     place_bytes: usize,
     /// The most bytes of a message a piece carries.
@@ -495,7 +495,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         } = admitted;
         messages.fill_with(|| None);
         receivers.fill_with(|| None);
-        places.fill_with(|| Some(PlaceSlot::new()));
+        places.fill_with(PlaceSlot::default);
         let place_bytes = room.len().checked_div(places.len()).unwrap_or(0);
         let quiet = match options.continues || options.lease_ms == 0 {
             true => Quiet::Over,
@@ -604,34 +604,24 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             }
             return;
         }
+        let answers = matches!(
+            message.class,
+            Class::Answer | Class::EndAnswer | Class::Abort
+        );
+        // A word on a transfer heard in the quiet time may be on one of a former endpoint's.
+        if answers
+            && sends != Some(false)
+            && self.hears()
+            && self.receiver_says(message, from, now_ms)
+        {
+            return;
+        }
         match message.class {
             Class::Offer if for_me => self.offered(message, from, now_ms),
             Class::End if for_me => self.asked_for_end(message, from, now_ms),
-            // A word on a transfer heard in the quiet time may be on one of a former endpoint's.
-            Class::Answer if sends != Some(false) && self.hears() => {
-                self.answered(message, from, now_ms)
-            }
-            Class::EndAnswer if sends != Some(false) && self.hears() => self.ended(message),
-            Class::Abort => self.aborted(message, from, now_ms, sends, for_me),
-            _ => {}
-        }
-    }
-
-    /// A transfer is given up by the other side of it.
-    fn aborted(
-        &mut self,
-        message: &Message<'_>,
-        from: Option<Node>,
-        now_ms: u64,
-        sends: Option<bool>,
-        for_me: bool,
-    ) {
-        let sent = sends != Some(false) && self.hears() && self.receiver_aborted(message, from);
-        match sends {
-            _ if sent => {}
             // It names this node its sender, and a node never hears its own puts.
-            Some(true) => self.aborted_unknown(message, from),
-            _ if for_me => self.sender_aborted(message, from, now_ms),
+            Class::Abort if sends == Some(true) => self.aborted_unknown(message, from),
+            Class::Abort if for_me => self.sender_aborted(message, from, now_ms),
             _ => {}
         }
     }
@@ -664,7 +654,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     #[inline(never)]
     pub fn next_due_ms(&self) -> Option<u64> {
         let receivers = (0..self.receivers.len()).filter_map(|at| self.receiver_wakes(at));
-        let places = self.places.iter().flatten().filter_map(PlaceSlot::due_ms);
+        let places = self.places.iter().filter_map(PlaceSlot::due_ms);
         let waits = self.messages.iter().any(Option::is_some);
         let quiet = match self.quiet {
             Quiet::Unbegun if waits => Some(0),
@@ -774,8 +764,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     /// What came of a message since it was last asked.
     #[inline]
     pub fn next_event(&mut self) -> Option<Event> {
-        let tells = |slot: &Option<PlaceSlot>| slot.as_ref().is_some_and(PlaceSlot::tells);
-        match self.places.iter().position(tells) {
+        match self.places.iter().position(PlaceSlot::tells) {
             Some(at) => self.place_event(at),
             None => self.message_event(),
         }
