@@ -149,8 +149,10 @@ struct Shared {
     times: Times,
     /// The session's loan, as a C program copies the struct its header declares.
     session: z_loaned_session_t,
-    /// Each channel's key, by its place in the protocol's list, and the view a put names it by.
-    keys: Vec<(Vec<u8>, z_view_keyexpr_t)>,
+    /// The view a put names each channel's key by, by the channel's place in the protocol's list.
+    keys: Vec<z_view_keyexpr_t>,
+    /// The text the views are of, never written again: each key and the NUL that ends it.
+    _text: Vec<u8>,
 }
 
 // SAFETY: the endpoint pointer is read under its lock and the state behind it under its own; the
@@ -177,7 +179,7 @@ impl Shared {
     /// any other the session took, or lost as the network loses one, which the protocol's answers
     /// and times recover.
     fn put(&self, channel: usize, bytes: &[u8], node: Option<z_id_t>) -> Outcome {
-        let Some((_, key)) = self.keys.get(channel) else {
+        let Some(key) = self.keys.get(channel) else {
             return Outcome::Unreachable;
         };
         let mut report = zext_send_report_t {
@@ -424,23 +426,24 @@ pub unsafe extern "C" fn zext_transfer_endpoint_bind(
         } else {
             core::slice::from_raw_parts(keys, count)
         };
-        let mut texts = Vec::with_capacity(count);
+        let mut text = Vec::new();
         for (at, key) in keys.iter().enumerate() {
             if key.is_null() {
                 return Z_ERR_NULL;
             }
-            let Some(text) = utf8_arg(*key) else {
+            let Some(key) = utf8_arg(*key) else {
                 write_refusal(
                     refusal,
                     &sentence!["the key of channel ", at, " is not UTF-8"],
                 );
                 return Z_EINVAL;
             };
-            if let Some(why) = unputtable(text) {
+            if let Some(why) = unputtable(key) {
                 write_refusal(refusal, &sentence!["the key of channel ", at, " ", why]);
                 return Z_EINVAL;
             }
-            texts.push(text.as_bytes().to_vec());
+            text.extend_from_slice(key.as_bytes());
+            text.push(0);
         }
         if to_node && !facts.targeted_publication {
             return ZEXT_ERR_POLICY_OFF;
@@ -450,14 +453,15 @@ pub unsafe extern "C" fn zext_transfer_endpoint_bind(
             Err(code) => return code,
         };
         let mut views = Vec::with_capacity(count);
-        for text in texts {
+        // A C string holds no NUL, so the text falls into the keys as they were named.
+        for key in text.split_inclusive(|byte| *byte == 0) {
             let mut view: z_view_keyexpr_t = core::mem::zeroed();
-            let made = z_view_keyexpr_from_substr(&mut view, text.as_ptr().cast(), text.len());
+            let made = z_view_keyexpr_from_substr(&mut view, key.as_ptr().cast(), key.len() - 1);
             if made != Z_OK {
                 write_refusal(refusal, "a key is not a key expression");
                 return Z_EINVAL;
             }
-            views.push((text, view));
+            views.push(view);
         }
         let sample_bytes = locked(state).endpoint.sample_bytes();
         let shared = Arc::new(Shared {
@@ -466,6 +470,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_bind(
             times: Times::of(clock),
             session: core::ptr::read(session),
             keys: views,
+            _text: text,
         });
         // A binding whose declarations fail is undone as it is dropped, the ones made with it.
         let mut bound = Bound {
@@ -473,7 +478,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_bind(
             subscribers: Vec::with_capacity(count),
             listener: core::mem::zeroed(),
         };
-        for (at, (_, key)) in shared.keys.iter().enumerate() {
+        for (at, key) in shared.keys.iter().enumerate() {
             let context = Box::into_raw(Box::new(Channel {
                 shared: Arc::clone(&shared),
                 at,
