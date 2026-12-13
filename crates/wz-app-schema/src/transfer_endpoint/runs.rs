@@ -35,11 +35,13 @@ impl Runs {
         len: 0,
     };
 
+    #[inline]
     fn kept(&self) -> &[(usize, usize)] {
         self.runs.get(..self.len).unwrap_or_default()
     }
 
     /// How many bytes have arrived from the first on, with none missing between.
+    #[inline]
     pub(super) fn front(&self) -> usize {
         match self.kept().first() {
             Some((0, end)) => *end,
@@ -53,6 +55,7 @@ impl Runs {
     }
 
     /// The bytes from `start` up to `end` arrived.
+    #[inline]
     pub(super) fn add(&mut self, start: usize, end: usize) -> Added {
         let kept = self.kept();
         // The runs it touches are the ones from `first` up to `past`.

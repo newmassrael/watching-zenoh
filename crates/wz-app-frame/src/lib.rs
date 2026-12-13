@@ -173,9 +173,11 @@ pub mod segment_profile;
 pub mod segment_sender;
 #[cfg(feature = "alloc")]
 pub use wz_app_schema::key_table;
+// The node of a transfer runs mostly a few times for a message of many pieces, so it is built for
+// size beside the schema's readers; what a piece runs is built where it is called.
 #[cfg(feature = "transfer-endpoint")]
-pub mod transfer_endpoint;
-pub mod transfer_message;
+pub use wz_app_schema::transfer_endpoint;
+pub use wz_app_schema::transfer_message;
 #[cfg(feature = "alloc")]
 pub mod transfer_protocol;
 // The model tests of the transfer protocols: their refusals, and unlike protocols in one language.
