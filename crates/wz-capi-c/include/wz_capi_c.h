@@ -913,10 +913,11 @@ z_result_t wz_capi_c_session_max_message_bytes(const z_loaned_session_t *session
  * the Rust item, with ze_ spelt wz_capi_c_ (and ZE_ as WZ_CAPI_C_):
  *
  *   type T         ze_{owned,loaned,moved}_<t>_t, ze_<t>_loan,
- *                  ze_<t>_drop, ze_<t>_clone,
+ *                  ze_<t>_drop, a clone as z_<t>_clone is named,
  *                  ze_internal_<t>_null / _check
  *   method m of T  ze_<t>_<m>(object, ...); a constructor takes its
- *                  out-parameter first: join of Group -> ze_group_join
+ *                  out-parameter first: join of Group is
+ *                  wz_capi_c_group_join
  *   builder        ze_<t>_options_t + ze_<t>_options_default
  *   stream result  a ze_closure_<item> callback, as zenoh-c does
  *   enum E         ze_<e>_t with ZE_<E>_<VARIANT>

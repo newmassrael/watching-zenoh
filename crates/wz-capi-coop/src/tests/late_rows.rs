@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A session whose open commits its tables' rows up to a guaranteed count and the rest as they are
+//! first used (`commit-rows`): over a memory no byte of which can be read or written before its
+//! door committed it, so a page the open or a table reaches and did not ask for ends the test, and
+//! which refuses the commit a test names.
+
+use core::alloc::Layout;
+use core::ptr::NonNull;
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use wz_capi_port::Refusal;
+use wz_session_core::caps;
+use wz_session_core::late_commit::CommitDoor;
+use wz_session_core::limit_binding::Quota;
+use wz_session_core::limits::SessionLimits;
+use wz_session_core::session_memory::MemoryTotal;
+
+use super::entity_tables::{declare_subscriber, lowered};
+use super::sim::{opened_on, IpEngine, Sim, SESSION_HOST};
+use super::CatchAll;
+use crate::arena::{
+    ArenaMemory, ArenaRefused, ArenaRegion, HeldPlaces, OpenRegion, OpenStorage, PlanFrom,
+    PlanShape,
+};
+use crate::{CoopConfig, EngineHold, OpenError};
+
+/// What the memory of this test's thread was asked, and the commit it refuses.
+#[derive(Default)]
+struct Asked {
+    /// The blocks reserved whole, those reserved by their addresses, and those given back.
+    whole: usize,
+    late: usize,
+    released: usize,
+    /// The bytes of each commit, in the order they were asked.
+    commits: Vec<usize>,
+    /// The commits answered before every later one is refused; `None`, none is refused.
+    answers: Option<usize>,
+}
+
+std::thread_local! {
+    static ASKED: RefCell<Asked> = RefCell::default();
+}
+
+/// Answer `answers` more commits and refuse those after, or refuse none.
+fn answer(answers: Option<usize>) {
+    ASKED.with_borrow_mut(|asked| asked.answers = answers);
+}
+
+/// The bytes of the commits asked and answered since the last reading, in order.
+fn committed() -> Vec<usize> {
+    ASKED.with_borrow_mut(|asked| core::mem::take(&mut asked.commits))
+}
+
+/// The host's pages, unreadable until they are committed.
+struct Guarded;
+
+impl Guarded {
+    /// `bytes` of fresh pages under `protection`.
+    fn mapped(bytes: usize, protection: libc::c_int) -> Option<NonNull<u8>> {
+        // SAFETY: a fresh private mapping of no file, at an address the system chooses.
+        let at = unsafe {
+            libc::mmap(
+                core::ptr::null_mut(),
+                bytes,
+                protection,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if at == libc::MAP_FAILED {
+            return None;
+        }
+        NonNull::new(at.cast())
+    }
+
+    /// The door: the pages made readable and writable, unless the test refuses this commit.
+    unsafe fn commit(at: NonNull<u8>, bytes: usize) -> bool {
+        let answered = ASKED.with_borrow_mut(|asked| match asked.answers.as_mut() {
+            Some(0) => false,
+            Some(left) => {
+                *left -= 1;
+                true
+            }
+            None => true,
+        });
+        if !answered {
+            return false;
+        }
+        // SAFETY: the caller's: the bytes lie in a mapping of this memory's, from a page.
+        let made = unsafe {
+            libc::mprotect(
+                at.as_ptr().cast(),
+                bytes,
+                libc::PROT_READ | libc::PROT_WRITE,
+            )
+        };
+        assert_eq!(made, 0, "the host makes {bytes} bytes usable");
+        ASKED.with_borrow_mut(|asked| asked.commits.push(bytes));
+        true
+    }
+}
+
+impl ArenaMemory for Guarded {
+    fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+        ASKED.with_borrow_mut(|asked| asked.whole += 1);
+        Self::mapped(layout.size(), libc::PROT_READ | libc::PROT_WRITE)
+    }
+
+    fn reserve_late(&self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
+        ASKED.with_borrow_mut(|asked| asked.late += 1);
+        let block = Self::mapped(layout.size(), libc::PROT_NONE)?;
+        Some((block, Some(Self::commit)))
+    }
+
+    fn reserves_zeroed(&self) -> bool {
+        true
+    }
+
+    unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
+        ASKED.with_borrow_mut(|asked| asked.released += 1);
+        // SAFETY: the caller's: a mapping of this memory's of the layout's bytes, given back once.
+        let gone = unsafe { libc::munmap(base.as_ptr().cast(), layout.size()) };
+        assert_eq!(gone, 0, "the block is this memory's");
+    }
+}
+
+static GUARDED: Guarded = Guarded;
+
+/// A session of `sim` opened under `limits` in a block of [`GUARDED`]'s.
+fn open(sim: &Sim, limits: SessionLimits) -> Result<EngineHold<IpEngine>, OpenError> {
+    let config = || CoopConfig {
+        limits,
+        ..sim.config()
+    };
+    let region = ArenaRegion::of(PlanShape::of(&config()), limits)
+        .expect("the client's limits lay a region out");
+    let region: &'static OpenRegion = Box::leak(Box::new(
+        IpEngine::open_region(region, HeldPlaces::NONE).expect("the engine's places lay out"),
+    ));
+    let engine = IpEngine::open_made_in(
+        sim.ip_links(SESSION_HOST),
+        sim.clock(),
+        sim.entropy(),
+        config,
+        wz_session_core::policy::SessionPolicy::defaults(),
+        crate::OpenKeyIds::none(),
+        OpenStorage {
+            memory: &GUARDED,
+            plan: PlanFrom::Regions(region),
+        },
+    )?;
+    opened_on(&engine, SESSION_HOST);
+    Ok(engine)
+}
+
+/// The build's limits, each table's first row guaranteed and no more.
+fn one_guaranteed() -> SessionLimits {
+    lowered(|l| l.select_open_committed_rows(Quota::at_most(1)))
+}
+
+/// The subscribers a session under `limits` holds: their limit, under the build's rows.
+fn admitted(limits: &SessionLimits) -> usize {
+    limits
+        .max_subscriptions()
+        .most()
+        .map_or(caps::MAX_SUBSCRIPTIONS, |most| {
+            most.min(caps::MAX_SUBSCRIPTIONS)
+        })
+}
+
+/// The bytes `engine` states it reserved.
+fn reserved(engine: &IpEngine) -> usize {
+    let mut total = MemoryTotal::NONE;
+    engine.memory_rows(&mut |row| total.add(&row));
+    total.bytes.expect("the session's rows are bounded")
+}
+
+/// The build guarantees every row, so its open asks its memory for one block whole and for no
+/// commit, and reports nothing waiting. Turned red by an open that asks a door under that default.
+#[test]
+fn the_builds_default_takes_the_block_whole() {
+    let sim = Sim::new(0x5eed_c0e1);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = open(&sim, SessionLimits::defaults()).expect("the session opens");
+    assert_eq!(engine.waiting_bytes(), 0);
+    ASKED.with_borrow(|asked| {
+        assert_eq!((asked.whole, asked.late, asked.commits.len()), (1, 0, 0));
+    });
+}
+
+/// An open whose config guarantees one row of each table leaves the rest of them waiting, and what
+/// it reports committed is what its memory was asked for. Every declaration the limit admits is
+/// then made, the rows committed by it in chunks, each counted off the bytes that wait; a session at
+/// rest and an undeclaration with the declaration that takes its row again commit nothing. Turned red by rows
+/// committed at the open past the guarantee, a row used before its pages are committed (the test
+/// ends), or a claim of a row that was made before which asks the memory again.
+#[test]
+fn the_rows_past_the_guarantee_are_committed_as_a_table_first_reaches_them() {
+    let sim = Sim::new(0x5eed_c0e2);
+    let _router = sim.stand_in(CatchAll::None);
+    let limits = one_guaranteed();
+    let engine = open(&sim, limits).expect("the session opens");
+    let opened: usize = committed().iter().sum();
+    let waiting = engine.waiting_bytes();
+    assert!(waiting > 0, "CONTROL: a table has rows past its first page");
+    let whole = reserved(&engine);
+    // The last page is committed whole, and the block may end inside it; a page two commits share
+    // is asked for by both.
+    assert!(
+        opened + waiting >= whole,
+        "{opened} bytes committed and {waiting} waiting of {whole}"
+    );
+
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let most = admitted(&limits);
+    let mut rows = Vec::new();
+    for at in 0..most {
+        rows.push(
+            declare_subscriber(&engine, &format!("demo/l/{at}"), &dropped)
+                .unwrap_or_else(|refused| panic!("subscriber {at} of {most}: {refused:?}")),
+        );
+    }
+    let grown = committed();
+    assert!(
+        !grown.is_empty() && grown.len() < most,
+        "the rows come in chunks: {grown:?}"
+    );
+    assert_eq!(
+        engine.waiting_bytes(),
+        waiting - grown.iter().sum::<usize>()
+    );
+    assert_eq!(reserved(&engine), whole, "what is reserved does not change");
+
+    engine.undeclare_entity(rows.pop().expect("a row"));
+    sim.rest(&engine);
+    declare_subscriber(&engine, "demo/l/again", &dropped).expect("the row given back");
+    sim.rest(&engine);
+    assert_eq!(committed(), [], "a row made once is committed once");
+    drop(engine);
+    ASKED.with_borrow(|asked| assert_eq!((asked.late, asked.released), (1, 1)));
+}
+
+/// A declaration whose row the system has no page for is refused as one past a full table is, its
+/// callback let go of, with the session as it was: nothing more committed, the declarations before it
+/// held, and the same declaration made once the memory answers. Turned red by a row counted before its
+/// page is committed, or by a refusal that closes the table.
+#[test]
+fn a_declaration_whose_page_is_refused_fails_alone() {
+    let sim = Sim::new(0x5eed_c0e3);
+    let _router = sim.stand_in(CatchAll::None);
+    let limits = one_guaranteed();
+    let engine = open(&sim, limits).expect("the session opens");
+    let _ = committed();
+    let waiting = engine.waiting_bytes();
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let most = admitted(&limits);
+    answer(Some(0));
+    let (made, refused) = (0..most)
+        .find_map(|at| {
+            declare_subscriber(&engine, &format!("demo/l/{at}"), &dropped)
+                .err()
+                .map(|refused| (at, refused))
+        })
+        .expect("a row lies past the pages committed");
+    assert!(made > 0, "CONTROL: the guaranteed row was there");
+    assert_eq!(refused, Refusal::TableFull);
+    assert_eq!(dropped.load(Ordering::SeqCst), 1, "its callback alone");
+    assert_eq!(engine.waiting_bytes(), waiting);
+    assert_eq!(committed(), []);
+    sim.rest(&engine);
+
+    answer(None);
+    for at in made..most {
+        declare_subscriber(&engine, &format!("demo/l/{at}"), &dropped)
+            .unwrap_or_else(|refused| panic!("subscriber {at} of {most}: {refused:?}"));
+    }
+    assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        engine.waiting_bytes(),
+        waiting - committed().iter().sum::<usize>()
+    );
+}
+
+/// An open refused any one of its commits, in their order, is refused for want of memory and gives its
+/// one block back; with every commit it asks answered it opens. Turned red by a refusal dropped on
+/// the way, a block kept by a refused open, or one given back twice.
+#[test]
+fn an_open_refused_any_of_its_commits_gives_its_block_back() {
+    let mut answered = 0;
+    loop {
+        let sim = Sim::new(0x5eed_c0e4);
+        let _router = sim.stand_in(CatchAll::None);
+        ASKED.set(Asked::default());
+        answer(Some(answered));
+        let opened = open(&sim, one_guaranteed());
+        let asked = committed().len();
+        assert_eq!(asked, answered, "the open asks on after {asked} commits");
+        match opened {
+            Ok(engine) => {
+                drop(engine);
+                ASKED.with_borrow(|asked| assert_eq!((asked.late, asked.released), (1, 1)));
+                break;
+            }
+            Err(OpenError::Arena(ArenaRefused::NoMemory { .. })) => {
+                ASKED.with_borrow(|asked| assert_eq!((asked.late, asked.released), (1, 1)));
+            }
+            Err(refused) => panic!("after {answered} commits: {refused:?}"),
+        }
+        answered += 1;
+    }
+    assert!(
+        answered > 3,
+        "CONTROL: the head, the arena and the rows are commits apart, {answered} of them"
+    );
+}

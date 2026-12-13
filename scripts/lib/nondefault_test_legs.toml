@@ -809,9 +809,11 @@
 # It rejoins each link's fragmented messages in the link's own buffers, without
 # `reassembly-router`, as the zenoh-pico preset does (`tests::face_rejoin::`). It reports its
 # sessions' memory (`memory-rows`), whose rows are the parts of the block its open took
-# (`tests::region::the_memory_rows_are_the_parts_of_the_block_the_open_took`).
+# (`tests::region::the_memory_rows_are_the_parts_of_the_block_the_open_took`), and commits the rows
+# past its tables' guaranteed counts as they are first used (`commit-rows`, `tests::late_rows::`).
 "wz-capi-coop:*:8dc7a778" = "wz-capi-coop|hook||"
 "wz-capi-coop:*:8dc7a778 -default" = ""
+"wz-capi-coop:*:8dc7a778 commit-rows" = ""
 "wz-capi-coop:*:8dc7a778 connectivity" = ""
 "wz-capi-coop:*:8dc7a778 key-matching-listener" = ""
 "wz-capi-coop:*:8dc7a778 listen" = ""
@@ -843,8 +845,10 @@
 # place's first face (`once_rows`), and a listener's link past its faces
 # (`tests::on_use_listen::`). It reports its sessions' memory (`memory-rows`), the block its open
 # asked for the state's row and a table's the most it takes
-# (`tests::on_use::an_on_use_open_asks_its_memory_for_its_state_alone`).
+# (`tests::on_use::an_on_use_open_asks_its_memory_for_its_state_alone`), and with `commit-rows`,
+# which leaves a session whose open places no table as it is.
 "wz-capi-coop:*:aaf27c13" = "wz-capi-coop|hook||"
+"wz-capi-coop:*:aaf27c13 commit-rows" = ""
 "wz-capi-coop:*:aaf27c13 listen" = ""
 "wz-capi-coop:*:aaf27c13 liveliness" = ""
 "wz-capi-coop:*:aaf27c13 memory-rows" = ""
@@ -2482,6 +2486,16 @@
 "wz-capi-coop:tests::publish_fallback:::8ee2be68 listen" = ""
 "wz-capi-coop:tests::publish_fallback:::8ee2be68 publish-fallback" = ""
 
+# The Pushes of one publisher handed as runs (`push-runs`) where the faces share the session's send
+# lock, the form the pico library with the capability and without `face-send-places` takes.
+"wz-capi-coop:tests::push_runs:::b063026c" = "wz-capi-coop|hook|tests::push_runs::|"
+"wz-capi-coop:tests::push_runs:::b063026c -default" = ""
+"wz-capi-coop:tests::push_runs:::b063026c listen" = ""
+"wz-capi-coop:tests::push_runs:::b063026c push" = ""
+"wz-capi-coop:tests::push_runs:::b063026c push-runs" = ""
+"wz-capi-coop:tests::push_runs:::b063026c std" = ""
+"wz-capi-coop:tests::push_runs:::b063026c threads" = ""
+
 # A publish addressed to a set of nodes on a build whose session hands its own subscribers
 # nothing (`local-subscriber` off): a set that names the session's own node is refused whole.
 "wz-capi-coop:tests::put_targets:::4276d381" = "wz-capi-coop|hook|tests::put_targets::|"
@@ -2990,6 +3004,7 @@
 "wz-capi-pico:*:24b1f6a5 advanced-time-grammar" = ""
 "wz-capi-pico:*:24b1f6a5 app-transport" = ""
 "wz-capi-pico:*:24b1f6a5 callbacks-refused" = ""
+"wz-capi-pico:*:24b1f6a5 commit-rows" = ""
 "wz-capi-pico:*:24b1f6a5 concurrent-reads" = ""
 "wz-capi-pico:*:24b1f6a5 config-drive" = ""
 "wz-capi-pico:*:24b1f6a5 config-limits" = ""
@@ -3016,6 +3031,7 @@
 "wz-capi-pico:*:24b1f6a5 multicast-send-hold" = ""
 "wz-capi-pico:*:24b1f6a5 outbound-key-canon" = ""
 "wz-capi-pico:*:24b1f6a5 prepared-group-puts" = ""
+"wz-capi-pico:*:24b1f6a5 push-runs" = ""
 "wz-capi-pico:*:24b1f6a5 query-replies-with-final" = ""
 "wz-capi-pico:*:24b1f6a5 reassembly-router" = ""
 "wz-capi-pico:*:24b1f6a5 redeclare" = ""
@@ -3167,6 +3183,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 advanced-time-grammar" = ""
 "wz-capi-pico:--test-target=it:80ccec16 app-transport" = ""
 "wz-capi-pico:--test-target=it:80ccec16 callbacks-refused" = ""
+"wz-capi-pico:--test-target=it:80ccec16 commit-rows" = ""
 "wz-capi-pico:--test-target=it:80ccec16 concurrent-reads" = ""
 "wz-capi-pico:--test-target=it:80ccec16 config-drive" = ""
 "wz-capi-pico:--test-target=it:80ccec16 config-limits" = ""
@@ -3192,6 +3209,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 object-pool" = ""
 "wz-capi-pico:--test-target=it:80ccec16 outbound-key-canon" = ""
 "wz-capi-pico:--test-target=it:80ccec16 prepared-group-puts" = ""
+"wz-capi-pico:--test-target=it:80ccec16 push-runs" = ""
 "wz-capi-pico:--test-target=it:80ccec16 query-replies-with-final" = ""
 "wz-capi-pico:--test-target=it:80ccec16 reassembly-router" = ""
 "wz-capi-pico:--test-target=it:80ccec16 redeclare" = ""
@@ -4886,6 +4904,26 @@
 "wz-capi-pico:session_memory_door::a_document:99049e0e session-step" = ""
 "wz-capi-pico:session_memory_door::a_document:99049e0e time-base" = ""
 
+# The same in the library whose open places its tables, with `commit-rows`: the lowered batch as its
+# buffers are laid, and a document that guarantees one row of each table (`OPEN_COMMITTED_ROWS`):
+# what the session reports reserved and what committed.
+"wz-capi-pico:session_memory_door::a_document:e2fb2680" = "wz-capi-pico|hook|session_memory_door::a_document|"
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 -default" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 app-transport" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 commit-rows" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 config-document" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 config-drive" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 link-tcp" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 link-udp" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 liveliness" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 multi-thread" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 object-pool" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 os-host" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 peer" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 session-memory" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 session-step" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 time-base" = ""
+
 # A session's region of the process pool (`object-pool-region`).
 "wz-capi-pico:session_region::tests:::d3759313" = "wz-capi-pico|hook|session_region::tests::|"
 "wz-capi-pico:session_region::tests:::d3759313 object-pool-region" = ""
@@ -5200,6 +5238,11 @@
 # tests (`tests/model_atomics.rs`), each of whose `required-features` is this feature.
 "wz-host-sync:models:::e3927ecf" = "wz-host-sync|hook|models::|"
 "wz-host-sync:models:::e3927ecf model" = ""
+
+# The host's pages in the form that reserves a block's addresses and commits its pages apart
+# (`wz-host-sync`'s `commit-rows`), beside the pages reserved whole.
+"wz-host-sync:pages:::0e9d155a" = "wz-host-sync|hook|pages::|"
+"wz-host-sync:pages:::0e9d155a commit-rows" = ""
 
 # The host's locks in their form of one thread (`wz-host-sync`'s `one-thread`): a lock a flag, a
 # second take on its holder failing a debug build, a condition variable no notification
@@ -6601,6 +6644,7 @@
 "wz-session-core:*:991a4e99 codec-response" = ""
 "wz-session-core:*:991a4e99 codec-response-final" = ""
 "wz-session-core:*:991a4e99 codec-scout" = ""
+"wz-session-core:*:991a4e99 commit-rows" = ""
 "wz-session-core:*:991a4e99 declare-final" = ""
 "wz-session-core:*:991a4e99 declare-interest" = ""
 "wz-session-core:*:991a4e99 declare-keyexpr" = ""

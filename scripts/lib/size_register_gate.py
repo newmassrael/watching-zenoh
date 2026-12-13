@@ -19,6 +19,9 @@ back, with the state of each.
     size_register_gate.py --file-landed             file the steps the landing lands: the landing's
                                                     derive alone (below, "Landing"); refused
                                                     anywhere else
+    size_register_gate.py --unfiled BASE..HEAD      the steps whose change the commits of the range
+                                                    carry and HEAD files nowhere: what the landing's
+                                                    preflight asks of an item before it is submitted
     size_register_gate.py --selftest                every rule on fixtures, the git checks and two
                                                     lanes' merge on temporary repositories, and
                                                     the view's derive as bx.toml declares it
@@ -45,6 +48,8 @@ of work inside one area of one case, read from the explain report the size ledge
   by the steps it names in `into`, withdrawn; none once it landed, below), the branch it is
   built on, the `families` and `cases` it reaches (`*` every case), its estimate before measurement (`estimate`, bytes
   removed, low and high), what was measured (`measured`, `case=+-bytes`), its `owner`, the
+  `change` that carries it (the Change-Id of the commit that completes it, or of the last one built
+  of it), which a step on a branch names, the
   bodies it deletes (`deletes`), the steps it follows (`after`) and, on a withdrawn step only,
   why it was withdrawn (`reason`).
 - `[[accept]]`: a losing cell no step is to take back, with the reason (an owner's ruling).
@@ -68,6 +73,13 @@ record whose change main already holds is one the landing did not file. A step w
 is landed whatever status it states, the status its lane gave it before it landed. A landed step
 has a measurement.
 
+The record is a file a lane writes, so a lane can land its change and forget it, and the register
+then says of a body main holds that it waits on a branch. So a step on a branch names its `change`
+too, and a tree whose history holds that change and files the step nowhere is refused: by
+`--unfiled` of the item's own commits before it is submitted (`land_preflight.py`, gate `size`),
+and by `--check` of whatever tree it reaches. A step that states `not-started` while its code is
+written is seen by neither: nothing in a commit says which step it builds until the register does.
+
 A step whose change landed unfiled is filed late, by a record that also names the `commit` of main
 that carries the change, and its row keeps it. The history judges that name wherever it is read:
 the commit is an ancestor of main (of `origin/main`, which on the landing's candidate is the main
@@ -83,7 +95,8 @@ it.
 not-started) or accepted with a reason; (b) every design, section, commit and branch a step names
 exists, every landed row's change is in the checked tree's history, the landed rows are as the
 filing writes them, a pending record names a step not landed and a change the tree holds and main
-does not, the commit a record or a row names is main's and carries its change, and every file under
+does not, the commit a record or a row names is main's and carries its change, a step on a branch
+names its change and none whose change the history holds is left unfiled, and every file under
 `docs/size/` is a document of the register and every document a file; (c) every landed step has a
 measurement, of cases it names, or was filed late and says why it has none; (d) the rows are what the explain reports give (with `--explain`), and every
 row's case has its reading; (e) no two steps still to land delete one body of one family and case
@@ -163,7 +176,7 @@ KEYS = {
     "step": {"id": str, "title": str, "design": str, "status": str, "families": list,
              "cases": list, "owner": str, "section": str, "branch": str,
              "estimate": list, "measured": list, "deletes": list, "after": list,
-             "into": list, "reason": str},
+             "into": list, "reason": str, "change": str},
     "accept": {"case": str, "area": str, "family": str, "reason": str},
     "document": {"path": str, "about": str, "replaces": list},
     "reading": {"case": str, "commit": str, "date": str, "pin": str},
@@ -236,6 +249,15 @@ class Git:
         """The Change-Id the commit 'sha' carries, empty for none."""
         done = self._run("log", "-1", "--format=%(trailers:key=Change-Id,valueonly,separator=%x20)", sha, "--")
         return done.stdout.strip() if done.returncode == 0 else ""
+
+    def text_at(self, rev: str, path: pathlib.Path) -> str | None:
+        """The file 'path' of the commit 'rev'; None when it holds none."""
+        done = self._run("show", f"{rev}:{path.as_posix()}")
+        return done.stdout if done.returncode == 0 else None
+
+    def files_at(self, rev: str, directory: pathlib.Path) -> list[pathlib.Path]:
+        done = self._run("ls-tree", "--name-only", rev, "--", f"{directory.as_posix()}/")
+        return [pathlib.Path(p) for p in done.stdout.splitlines()] if done.returncode == 0 else []
 
     def branches(self) -> set[str] | None:
         """Every branch name the clone holds, local or of a remote; None when it holds none but the
@@ -503,6 +525,24 @@ def late_problems(label: str, entry: dict, git: Git, notes: list[str]) -> list[s
     return []
 
 
+def unfiled_problems(steps: list[dict], filed: set[str], held: dict[str, str],
+                     main: dict[str, str] | None) -> list[str]:
+    """The steps whose `change` the history 'held' carries and that 'filed', the steps of the landed
+    rows and the pending records, does not name."""
+    found = []
+    for step in steps:
+        change = step.get("change")
+        if change not in held or step["id"] in filed or step.get("status") in ("folded", "withdrawn"):
+            continue
+        record = f'step = "{step["id"]}", change = "{change}"'
+        if main is not None and change in main:
+            record += f', commit = "{main[change][:10]}"'
+        found.append(f"step `{step['id']}`: its change {change} is in commit {held[change][:10]} of this "
+                     f"history and nothing files the step: commit {PENDING.as_posix()}/{step['id']}.toml "
+                     f"({record})")
+    return found
+
+
 def landing_problems(rows: list[dict], records: list[tuple[pathlib.Path, dict]], step_ids: list[str],
                      git: Git, shallow: bool, notes: list[str]) -> list[str]:
     """What the landed rows and the pending records break ("Landing" of the module doc): each names a
@@ -626,9 +666,14 @@ def check(text: str, root: pathlib.Path, git: Git,
     found += problems
     records, problems = read_pending(root)
     found += problems
-    landed = landed_steps(rows)
-    unmeasured = {row["step"] for row in rows if "unmeasured" in row}
+    # Judged as the filing of the records leaves it: a tree that passes with its records pending
+    # passes once the landing files them.
+    filed = rows + [record for _, record in records]
+    landed = landed_steps(filed)
+    unmeasured = {row["step"] for row in filed if "unmeasured" in row}
     found += landing_problems(rows, records, step_ids, git, shallow, notes)
+    if not shallow and any("change" in step for step in steps):
+        found += unfiled_problems(steps, landed, git.head_changes(), git.main_changes())
     for step in steps:
         label = f"step `{step['id']}`"
         stated = step.get("status")
@@ -680,7 +725,12 @@ def check(text: str, root: pathlib.Path, git: Git,
             found.append(f"{label}: landed with nothing measured")
         if step.get("measured") and step["id"] in unmeasured:
             found.append(f"{label}: measured, and its landed row says nothing was")
+        if "change" in step and not CHANGE_ID.fullmatch(step["change"]):
+            found.append(f"{label}: change {step['change']!r} is no Change-Id (`I` and 40 hex digits)")
         if stated == "branch" and step["id"] not in landed:
+            if "change" not in step:
+                found.append(f"{label}: on a branch and names no `change`, the Change-Id of the commit "
+                             "that carries it: without it no check can tell the day it lands")
             if "branch" not in step:
                 found.append(f"{label}: on a branch it does not name")
             elif branches is not None and step["branch"] not in branches:
@@ -758,6 +808,28 @@ def check(text: str, root: pathlib.Path, git: Git,
                 found.append(f"reading of {case}: pin {reading['pin']}, the report's {report['pin']}")
 
     return found, notes
+
+
+def unfiled(root: pathlib.Path, span: str) -> list[str] | None:
+    """What an item's own commits, the range 'span' (BASE..HEAD), carry and HEAD files nowhere
+    (`unfiled_problems`), read off HEAD's objects and not the checkout; None where git cannot answer."""
+    git = Git(root)
+    base, dots, head = span.partition("..")
+    held = git.changes(span) if base and dots and head else None
+    text = git.text_at(head, REGISTER) if held is not None else None
+    if text is None:
+        return None
+    register, found = parse(text)
+    if register is None:
+        return found
+    landed = git.text_at(head, LANDED) or ""
+    records = [git.text_at(head, path) for path in git.files_at(head, PENDING) if path.suffix == ".toml"]
+    try:
+        filed = {row["step"] for row in read_decl_toml(landed).get("landed", [])}
+        filed |= {read_decl_toml(record or "").get("step") for record in records}
+    except ValueError as err:
+        return [f"the records of {head} do not read: {err}"]
+    return unfiled_problems(register.all("step"), filed, held, git.changes(base))
 
 
 def read_records(records: str, kind: str) -> list[dict]:
@@ -1026,7 +1098,8 @@ def selftest() -> int:
                 "is no file under")
         refused("a section the design lacks is refused", text.replace('section = "2"', 'section = "7"'),
                 "has no section 7")
-        elsewhere = text.replace('status = "not-started"', 'status = "branch"\nbranch = "lane-y"')
+        elsewhere = text.replace('status = "not-started"',
+                                 f'status = "branch"\nbranch = "lane-y"\nchange = "{other}"')
         found_now, notes = check(elsewhere, root, git)
         expect("a branch the clone lacks is said, not judged, where the lanes' branches are not",
                found_now == [] and any("branch lane-y" in n for n in notes), (found_now, notes))
@@ -1153,11 +1226,44 @@ def selftest() -> int:
         (root / LANDED).unlink()
         refused("a step that states no status and has no landed row is refused", filed,
                 "states no status and has no row")
-        # A pending record: a step the item lands, by the change that carries it.
+        # A step on a branch names the change that carries it, and one the history holds is filed.
+        on_branch = text.replace('status = "not-started"',
+                                 f'status = "branch"\nbranch = "lane-x"\nchange = "{other}"')
+        judged("a step on a branch whose change the history lacks passes", on_branch, over(), None)
+        refused("a step on a branch that names no change is refused",
+                on_branch.replace(f'change = "{other}"\n', ''), "names no `change`")
+        refused("a step whose change is no Change-Id is refused", on_branch.replace(other, "I12"),
+                "is no Change-Id")
+        reached = on_branch.replace(other, change)
+        # Red if a landing leaves the register saying of a body main holds that it waits on a branch.
+        judged("a step on a branch whose change main holds and nothing files is refused, its record told",
+               reached, over(), f'(step = "S1", change = "{change}", commit = "aaa111")')
+        judged("a step on a branch whose change the item alone carries is refused, no commit told",
+               reached, over(main={}), f'(step = "S1", change = "{change}")')
+        judged("a withdrawn step is not asked for a record", accepted.replace(
+            'status = "withdrawn"', f'status = "withdrawn"\nchange = "{change}"'), over(), None)
+        pending_file(f'step = "S1"\nchange = "{change}"\ncommit = "aaa111"\n')
+        judged("a step on a branch whose change a record files passes", filed.replace(
+            'measured = ["peer=-120"]', f'status = "branch"\nbranch = "lane-x"\nchange = "{change}"\n'
+            'measured = ["peer=-120"]'), over(), None)
+        (root / PENDING / "s1.toml").unlink()
+        landed_file([{"step": "S1", "change": change}])
+        judged("a landed step that still states its branch passes", filed.replace(
+            'measured = ["peer=-120"]', f'status = "branch"\nbranch = "lane-x"\nchange = "{change}"\n'
+            'measured = ["peer=-120"]'), over(), None)
+        (root / LANDED).unlink()
+        # A pending record: a step the item lands, by the change that carries it. The tree is judged as
+        # its filing leaves it.
+        landing = filed.replace('measured = ["peer=-120"]', 'status = "not-started"\nmeasured = ["peer=-120"]')
         record = pending_file(f'step = "S1"\nchange = "{change}"\n')
-        found_now, _ = check(text, root, git)
+        found_now, _ = check(landing, root, git)
         expect("a record of a step not landed, whose change the item carries and main lacks, passes",
                found_now == [], found_now)
+        # Red if what the filing would break is said of main and not of the item that breaks it.
+        refused("a record of a step with nothing measured is refused before it lands",
+                landing.replace('measured = ["peer=-120"]\n', ''), "landed with nothing measured")
+        refused("a record that leaves a losing row to no step is refused before it lands", text,
+                "no step to land reaches it")
         found_now, _ = check(text, root, NoGit(branches={"main", "lane-x"}, head={change: "aaa111"},
                                                main={change: "aaa111"}))
         # Red if a change main holds stays unfiled: the landing that carried it did not file it.
@@ -1171,7 +1277,8 @@ def selftest() -> int:
         late_text = (f'step = "S1"\nchange = "{change}"\ncommit = "aaa111"\n'
                      'unmeasured = "read with S0 in one verdict"\n')
         pending_file(late_text)
-        judged("a record that names the commit of main that carries its change passes", text, over(), None)
+        judged("a record that names the commit of main that carries its change passes",
+               accepted.replace('status = "withdrawn"', 'status = "not-started"'), over(), None)
         judged("a record whose commit main does not hold is refused", text, over(on_main=set(), main={}),
                "commit aaa111 is not on main")
         judged("a record whose commit carries another change is refused", text, over(carried={"aaa111": other}),
@@ -1326,6 +1433,31 @@ def selftest() -> int:
         run("update-ref", MAIN_REF, third)
         expect("a clone's remote main is asked of its own history",
                real.main_changes() == {change: third}, real.main_changes())
+        # --unfiled reads the item's commits alone, and the register and records its tip holds.
+        (repo / "deploy").mkdir()
+        (repo / REGISTER).write_text(text.replace(
+            'status = "not-started"', f'status = "branch"\nbranch = "side"\nchange = "{other}"'),
+            encoding="utf-8")
+        run("add", "-A")
+        run("commit", "-q", "-m", "the register")
+        before_item = run("rev-parse", "HEAD").stdout.strip()
+        run("commit", "-q", "--allow-empty", "-m", f"the step\n\nChange-Id: {other}")
+        told = unfiled(repo, f"{before_item}..HEAD")
+        expect("an item that carries a step's change and files it nowhere is told so",
+               told is not None and len(told) == 1 and f'(step = "S1", change = "{other}")' in told[0], told)
+        expect("an item that carries none is not", unfiled(repo, f"{first}..{before_item}") == [],
+               unfiled(repo, f"{first}..{before_item}"))
+        (repo / PENDING).mkdir(parents=True)
+        (repo / PENDING / "S1.toml").write_text(f'step = "S1"\nchange = "{other}"\n', encoding="utf-8")
+        told = unfiled(repo, f"{before_item}..HEAD")
+        expect("a record the checkout holds and the tip does not is not the item's",
+               told is not None and len(told) == 1, told)
+        run("add", "-A")
+        run("commit", "-q", "-m", "the record")
+        expect("an item that files the step it carries passes", unfiled(repo, f"{before_item}..HEAD") == [],
+               unfiled(repo, f"{before_item}..HEAD"))
+        expect("a range git cannot read is not answered",
+               unfiled(repo, "HEAD") is None and unfiled(repo, f"{'0' * 40}..HEAD") is None)
 
     # The landing's derive of the view, as bx.toml declares it: the integrator runs it on every
     # landing, and in a copy that holds only its declared inputs (as bx runs a kept action) it
@@ -1460,6 +1592,14 @@ def main(argv: list[str]) -> int:
             return 1
         sys.stdout.write(refresh((ROOT / REGISTER).read_text(encoding="utf-8"), reports, argv[3]))
         return 0
+    if len(argv) == 2 and argv[0] == "--unfiled":
+        found = unfiled(ROOT, argv[1])
+        if found is None:
+            print(f"  size-register: git does not answer for the range {argv[1]}", file=sys.stderr)
+            return 2
+        for finding in found:
+            print(f"  size-register FAIL: {finding}", file=sys.stderr)
+        return 1 if found else 0
     held = "--branches" in argv[1:2]
     rest = argv[2:] if held else argv[1:]
     if argv[:1] == ["--check"] and (rest == [] or (len(rest) == 2 and rest[0] == "--explain")):

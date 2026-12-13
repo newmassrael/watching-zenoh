@@ -53,6 +53,19 @@ config WZ_LIMIT_KEY_ARENA_BYTES
 	  peer sends is dropped and counted. A key given back is taken again. It must be
 	  at least 1.
 
+config WZ_LIMIT_OPEN_COMMITTED_ROWS
+	int "OPEN_COMMITTED_ROWS"
+	depends on WZ_CAP_COMMIT_ROWS
+	default 4294967295
+	help
+	  The rows of each table of a session whose memory is committed at its open
+	  (commit-rows): a declaration or a get that takes one of them never finds the
+	  system out of memory. The rest of a table, up to its own limit, is committed a
+	  chunk at a time as rows past these are first used, and one whose chunk the
+	  system refuses is refused with an out-of-memory error. The default guarantees
+	  every row. A page a guaranteed row shares with the rows after it is committed
+	  with it.
+
 config WZ_LIMIT_MAX_SUBSCRIPTIONS
 	int "MAX_SUBSCRIPTIONS"
 	default 100
@@ -287,6 +300,19 @@ config WZ_LIMIT_ENGINE_ROWS
 	  storage policy it bounds nothing: an open takes a row of the heap when none
 	  is vacant, and the table keeps the row for the next open, as zenoh-pico
 	  allocates each session it opens.
+
+config WZ_LIMIT_HELD_COMMITTED_SLOTS
+	int "HELD_COMMITTED_SLOTS"
+	range 0 4294967295
+	default 4294967295
+	help
+	  The slots of each pool of the objects a program of the pico C ABI holds (its
+	  samples, queries, replies and payloads among them) whose memory is committed
+	  as the pools are reserved (commit-rows). The rest of a pool, up to its count,
+	  is committed a chunk at a time as slots past these are first taken, and an
+	  object whose chunk the system refuses is refused as one that finds its pool
+	  full is. The default guarantees every slot; a build without commit-rows
+	  commits the pools whole whatever it states.
 
 config WZ_LIMIT_HELD_SAMPLES
 	int "HELD_SAMPLES"

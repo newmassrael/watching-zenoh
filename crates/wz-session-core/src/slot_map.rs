@@ -67,6 +67,8 @@ use crate::bounded::{
     BoundedVec, CapacityFull, Described, LendRefused, Lent, LentSeq, Profile, SeqBacking, SeqGrow,
     SeqPlace, SeqsGrow, SetHandle, Span, Storage, ZeroEmpty, ZeroSeqs, ARENA_ALIGN,
 };
+#[cfg(feature = "commit-rows")]
+use crate::late_commit::LateRows;
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
@@ -1584,6 +1586,11 @@ pub trait SlotColumns<T> {
     /// See [`Self::META_AT`].
     const ROWS_AT: usize;
 
+    /// Whether the columns keep how far their rows are committed beside the rows' span
+    /// ([`LATE_AFTER_ROWS`]): those whose rows their set lends.
+    #[cfg(feature = "commit-rows")]
+    const LATE: bool = false;
+
     /// Columns of no slot.
     fn empty() -> Self;
 
@@ -1772,13 +1779,36 @@ pub struct SpanCols {
     meta: Span,
     rows: Span,
     slots: u32,
+    /// How far the rows are committed, asked where a slot is added and nowhere else.
+    #[cfg(feature = "commit-rows")]
+    late: LateRows,
 }
+
+/// How far past a slot map's rows' span its columns keep how far those rows are committed: where
+/// the walk that commits a region writes it ([`commit_laid_out`](crate::bounded::commit_laid_out)).
+#[cfg(feature = "commit-rows")]
+pub(crate) const LATE_AFTER_ROWS: usize =
+    core::mem::offset_of!(SpanCols, late) - core::mem::offset_of!(SpanCols, rows);
 
 impl SpanCols {
     /// The most slots the columns make: the rows both spans hold. A slot's index is bounded apart
     /// ([`MAX_SLOTS`], where a slot is added).
     fn room(&self) -> u32 {
         self.meta.room().min(self.rows.room())
+    }
+
+    /// Whether the place of the row of `stride` bytes at `at`, the next the table makes, is
+    /// committed, the chunk it lies in committed here where it waited: `false`, nothing changed,
+    /// when the memory has none to give, and then the table makes no slot.
+    ///
+    /// # Safety
+    /// `rows` is the columns' first row, of rows of `stride` bytes, and `at` is below their room.
+    #[cfg(feature = "commit-rows")]
+    unsafe fn row_committed(&mut self, rows: NonNull<u8>, at: usize, stride: usize) -> bool {
+        let needed = at.saturating_add(1).saturating_mul(stride);
+        // SAFETY: the caller's contract; what the columns keep was written by the walk that
+        // committed their block, or is zero, a column committed whole.
+        unsafe { self.late.reach(rows, needed) }
     }
 
     /// The first of the slots' metadata and of their rows, from `lend`, the set's handle; `None`
@@ -1863,6 +1893,8 @@ impl<T, const N: usize> SlotColumns<T> for SpanSlots<T, N> {
         core::mem::offset_of!(Self, cols) + core::mem::offset_of!(SpanCols, meta);
     const ROWS_AT: usize =
         core::mem::offset_of!(Self, cols) + core::mem::offset_of!(SpanCols, rows);
+    #[cfg(feature = "commit-rows")]
+    const LATE: bool = true;
 
     fn empty() -> Self {
         Self {
@@ -1930,6 +1962,14 @@ impl<T, const N: usize> SlotColumns<T> for SpanSlots<T, N> {
             return false;
         };
         let room = self.cols.room();
+        #[cfg(feature = "commit-rows")]
+        if self.cols.slots < room {
+            let (at, stride) = (self.cols.slots as usize, core::mem::size_of::<Option<T>>());
+            // SAFETY: the columns' first row and their rows' stride, the row below their room.
+            if !unsafe { self.cols.row_committed(rows, at, stride) } {
+                return false;
+            }
+        }
         // SAFETY: the spans hold `room` places in each column, those past the count holding
         // nothing; the count is this table's, reached by nothing else while it is borrowed; and
         // `write_none::<T>` writes a `None` of the rows' type, whose size is the stride.
@@ -1992,6 +2032,12 @@ unsafe fn add_free_span_slot(
         return;
     };
     let room = cols.room();
+    // SAFETY: the columns' first row and their rows' stride (the caller's contract), the row below
+    // their room.
+    #[cfg(feature = "commit-rows")]
+    if cols.slots < room && !unsafe { cols.row_committed(rows, at, stride) } {
+        return;
+    }
     // SAFETY: the spans hold `room` places in each column, those past the count holding nothing;
     // the count is the table's, reached by nothing else while it is borrowed; the caller's
     // contract for the stride and `write_none`.
@@ -2606,15 +2652,18 @@ impl<K, T, const N: usize, P: Described> SlotMap<K, T, N, P> {
     /// [`lend_seqs`]: crate::bounded::lend_seqs
     pub const fn places(at: usize) -> [SeqPlace; 2] {
         let cols = at.wrapping_add(core::mem::offset_of!(Self, cols));
+        let rows = set_column::<P, Option<T>>(
+            cols.wrapping_add(<P::SlotColumns<T, N> as SlotColumns<T>>::ROWS_AT),
+            N,
+        );
+        #[cfg(feature = "commit-rows")]
+        let rows = rows.late(<P::SlotColumns<T, N> as SlotColumns<T>>::LATE);
         [
             set_column::<P, Meta>(
                 cols.wrapping_add(<P::SlotColumns<T, N> as SlotColumns<T>>::META_AT),
                 N,
             ),
-            set_column::<P, Option<T>>(
-                cols.wrapping_add(<P::SlotColumns<T, N> as SlotColumns<T>>::ROWS_AT),
-                N,
-            ),
+            rows,
         ]
     }
 }

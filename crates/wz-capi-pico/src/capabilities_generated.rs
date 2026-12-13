@@ -155,6 +155,8 @@ capabilities! {
     150 "unheld-token-retraction"
     151 "group-rx-burst"
     152 "group-tx-coalesce"
+    153 "commit-rows"
+    154 "push-runs"
 }
 
 retired_capabilities! {
