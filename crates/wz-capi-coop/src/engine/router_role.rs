@@ -739,43 +739,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// turn, waited for while a read holds it, so this is called with nothing of the session held
     /// and never from a callback a read makes.
     pub fn route_faces(&self) -> usize {
-        let mut made = false;
-        self.router.get_or_init(|| {
-            made = true;
-            let zid = wz_routing_graph::Zid::from_slice(&wz_capi_port::SessionApi::zid(self));
-            // The router's deadlines (a destination's hold, a query's) are the session's: on its
-            // clock, which a program may move, and not the wall's.
-            let router = match self.live() {
-                Some(held) => Self::router_of(&held.0.engine, zid),
-                // A session closed before its router is made is never stepped again: its
-                // router's clock stands.
-                None => CoopRouter::with_clock(zid, Arc::new(|| 0u64)),
-            };
-            #[cfg(not(feature = "gossip"))]
-            let role = RouterRole::new(router, self.reader_wake.clone());
-            #[cfg(feature = "gossip")]
-            let role = {
-                let mut role = RouterRole::new(router, self.reader_wake.clone());
-                let policy = self
-                    .live()
-                    .and_then(|held| Self::autoconnect_of(&held.0.engine, zid));
-                if let Some(policy) = policy {
-                    role.autoconnect(policy);
-                }
-                role
-            };
-            // The first tick is due at once: the session's next turn of its own entry takes it.
-            // From here the router speaks for the session on its faces
-            // (`EngineHalf::speaks_on_faces`): what a face's replay still owed its peer is not
-            // told by the session.
-            if let Some(mut held) = self.live() {
-                held.0.engine.router_tick_us = 0;
-                held.0.engine.routed_matches = Some(Arc::clone(&role.matches));
-                held.0.quiet_replays();
-            }
-            role
-        });
-        if made {
+        if self.router.get().is_none() && self.make_router() {
             self.host_session_entities();
             #[cfg(feature = "group")]
             self.route_groups();
@@ -938,6 +902,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Make the session's router, under one hold of the session: two callers make one, and a
+    /// session closed before it is made makes none, as it is never stepped again and holds no
+    /// face a router could route. Answers whether this call made it.
+    fn make_router(&self) -> bool {
+        let zid = wz_routing_graph::Zid::from_slice(&wz_capi_port::SessionApi::zid(self));
+        let Some(mut held) = self.live() else {
+            return false;
+        };
+        if self.router.get().is_some() {
+            return false;
+        }
+        // The router's deadlines (a destination's hold, a query's) are the session's: on its
+        // clock, which a program may move, and not the wall's.
+        let router = Self::router_of(&held.0.engine, zid);
+        #[cfg(not(feature = "gossip"))]
+        let role = RouterRole::new(router, self.reader_wake.clone());
+        #[cfg(feature = "gossip")]
+        let role = {
+            let mut role = RouterRole::new(router, self.reader_wake.clone());
+            if let Some(policy) = Self::autoconnect_of(&held.0.engine, zid) {
+                role.autoconnect(policy);
+            }
+            role
+        };
+        // The first tick is due at once: the session's next turn of its own entry takes it.
+        // From here the router speaks for the session on its faces
+        // (`EngineHalf::speaks_on_faces`): what a face's replay still owed its peer is not
+        // told by the session.
+        held.0.engine.router_tick_us = 0;
+        held.0.engine.routed_matches = Some(Arc::clone(&role.matches));
+        held.0.quiet_replays();
+        // Set under the hold every maker takes, so no other maker set it since the look above.
+        self.router.set(role).is_ok()
+    }
+
     /// The router of the session `engine` holds, of the zid `zid`, on the session's clock: the
     /// node its config states (`CoopConfig::node`), of the session's role, under its policies
     /// and limits and keeping its south apart as the node states; a router under zenoh's own
@@ -948,15 +947,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> CoopRouter<L, C, Abi> {
         let clock = router_clock(engine.clock.clone());
         let Some(node) = engine.config.node.as_ref() else {
-            return Self::reading_shared_memory(engine, CoopRouter::with_clock(zid, clock));
+            return Self::reading_shared_memory(
+                engine,
+                CoopRouter::with_clock_keyed(zid, clock, engine.router_keys),
+            );
         };
-        let router = CoopRouter::for_node_with_clock(
+        let router = CoopRouter::for_node_with_clock_keyed(
             engine.config.whatami,
             zid,
             clock,
             node.timestamping,
             &engine.policy,
             &node.runtime_limits,
+            engine.router_keys,
         )
         .with_drop_future_timestamp(node.drop_future_timestamp)
         .with_limits(&engine.config.limits)
@@ -965,8 +968,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // carry none (`CoopConfig::link_namespace`), so the keys the router forwards for the
         // other nodes are not moved into it.
         #[cfg(feature = "routing-namespace")]
-        let router = match engine.config.namespace.clone() {
-            Some(prefix) => router.with_local_namespace(prefix),
+        let router = match engine.namespace.clone() {
+            Some(namespace) => router.with_local_namespace(namespace),
             None => router,
         };
         // Whether the graphs the router floods carry the nodes past the next hop

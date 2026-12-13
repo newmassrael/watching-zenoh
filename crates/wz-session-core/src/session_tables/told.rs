@@ -211,6 +211,9 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// The lowest place at or after `from` whose face may be owed anything.
     fn next_owing(&self, from: usize) -> Option<usize>;
 
+    /// Whether no face may be owed anything.
+    fn owes_none(&self) -> bool;
+
     /// The face at `at` may be owed something.
     fn owe(&mut self, at: usize);
 
@@ -342,6 +345,10 @@ unsafe impl<K> ToldState<K> for Untold<K> {
 
     fn next_owing(&self, _: usize) -> Option<usize> {
         None
+    }
+
+    fn owes_none(&self) -> bool {
+        true
     }
 
     fn owe(&mut self, _: usize) {}
@@ -784,6 +791,10 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
         self.owes.first_from(from)
     }
 
+    fn owes_none(&self) -> bool {
+        self.owes.is_empty()
+    }
+
     fn owe(&mut self, at: usize) {
         self.owes.set(at);
     }
@@ -1046,6 +1057,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// ([`Self::owes_face`]): what a walk of only those faces steps through.
     pub fn next_owing_face(&self, from: usize) -> Option<usize> {
         self.told.next_owing(from)
+    }
+
+    /// Whether no face may be owed anything ([`Self::owes_face`]): what a send made under the
+    /// session's lock asks before it walks the faces.
+    pub fn owes_no_face(&self) -> bool {
+        self.told.owes_none()
     }
 
     /// The face at `at` may be owed something: what a face whose replay still owes a turn or its

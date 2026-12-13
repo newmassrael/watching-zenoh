@@ -932,10 +932,10 @@ push-runs = []
 window-joins = []
 # A bare put a take sent to every group kept for the bare puts after it, which send it with nothing
 # of the session taken but the place it is sent under: each group row's own where each face has its
-# place (`face-send-places`), or the session's send lock where every face shares it and the
-# session's transport is its groups (`build.rs`, `wz_prepared_group_puts`). Without it each put to
-# the groups is decided by a take of the session, and the keep, its facts and the send from them are
-# not compiled. Named by the pico ABI's capability of the same name, off unless a build names it.
+# place (`face-send-places`), or the session's send lock where every face shares it (`build.rs`,
+# `wz_prepared_group_puts`). A session with groups beside its links keeps one only while none of
+# its faces is up. Without it each put to the groups is decided by a take of the session, and the
+# keep, its facts and the send from them are not compiled. Named by the pico ABI's capability of the same name, off unless a build names it.
 prepared-group-puts = []
 # A transport the program supplies: the session shell's links over the program's own network
 # stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them,
@@ -1295,6 +1295,8 @@ static-key-ids = ["wz-session-core/static-key-ids"]
 # Neither zenoh-c nor zenoh-pico has a door of its own for transport counters: a C program reads
 # them through that leg.
 transport-stats = [
+    # With `admin-space`, the registry its metrics leg is written from.
+    "wz-admin?/adminspace-stats",
     "wz-session-core/transport-stats",
     "wz-session-mcu/transport-stats",
     "wz-router-core?/transport-stats",
@@ -1565,6 +1567,11 @@ runtime-plan = []
 # made on use, and which lends its tables at the open until then (`--all-features` is that form).
 # Off, every table takes its memory at the open and none after (docs/upstream-parity.md, D12).
 tables-on-use = []
+# A session states what its open took of memory, part by part (`Session::memory_rows`,
+# `src/held_memory.rs`): the engine keeps the bytes of its block and the rows of the plan the block
+# was laid out by, or the counts its tables take their rows under where they take them on use. Read
+# by a C ABI's report alone (`wz-capi-pico/session-memory`), so a build without one keeps neither.
+memory-rows = []
 # A session's links take their buffers of the heap as zenoh's pipeline shapes a link's, whatever the
 # tables' policy (`build.rs`, `LinkSupply`; docs/design/link-buffer-supply.md): the batches of
 # each priority's queue, made at the open or on traffic as `transport/link/tx/queue/allocation/mode`

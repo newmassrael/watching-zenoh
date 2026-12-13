@@ -49,7 +49,10 @@ fn reconnect_replay_re_decorates_the_cached_declare() {
     actions.enter_established();
 
     // Install the namespace (survives reconnect — the actions bundle is reused).
-    actions.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("valid namespace"));
+    actions.set_namespace(wz_session_core::namespace::Namespace::with_keys(
+        OwnedNonWildKeyExpr::new("myns").expect("valid namespace"),
+        wz_session_core::table_hasher::TableHasher::from_seeds(1, 2),
+    ));
 
     // Cache a subscriber declaration with the BARE keyexpr — exactly what the
     // live `Session::declare_subscriber` caches AFTER its egress-namespaced wire

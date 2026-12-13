@@ -34,11 +34,15 @@ pub const PRODUCT_INPUTS: [&str; 3] = ["docs/formal", "vendor/sce", "scripts/lib
 pub const PLAN_STORE_ENV: &str = "WZ_PLAN_STORE";
 pub const PLAN_STORE_DIR: &str = "wz-plan-store";
 pub const STORE: &str = "lane-digest/formal-units";
+/// `BASES`: what a unit's memory rests on, the last a bound no measurement stands behind.
+const BASES: [&str; 3] = ["measured", "stale", UNMEASURED];
+const UNMEASURED: &str = "unmeasured";
 const LANE: &str = "FM";
 const SUFFIX_HEX: usize = 10;
 
 /// One unit of the product: its part, its manifest, the judge's name of it, its kind and weight,
-/// its key, and each file the judge reads for it with the sha256 of its content.
+/// its key, each file the judge reads for it with the sha256 of its content, and the GB it says,
+/// none in a product of before they were said.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unit {
     pub part: String,
@@ -48,6 +52,7 @@ pub struct Unit {
     pub weight: u64,
     pub key: String,
     pub inputs: Vec<(String, String)>,
+    pub mem_gb: Option<i64>,
 }
 
 /// `Refused` (and `Unavailable`, `unavailable` set): a product this reader does not take, or
@@ -141,6 +146,41 @@ fn is_sha256(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// `_entry_memory`: the GB an entry says (`mem_gb`), the fields of its `memory` this reader does not
+/// know left unread; none for an entry that says neither. Refused for one that does not say both its
+/// GB and what they rest on, or lacks the measurement that basis has.
+fn entry_memory(manifest: &str, unit: &str, entry: &Value) -> Result<Option<i64>, Refused> {
+    let (mem_gb, said) = (entry.get("mem_gb"), entry.get("memory"));
+    if mem_gb.is_none() && said.is_none() {
+        return Ok(None);
+    }
+    let (mem_gb, said) = (mem_gb.unwrap_or(&Value::Null), said.unwrap_or(&Value::Null));
+    let whole = |v: &Value| v.as_i64().filter(|n| *n >= 1);
+    let count = |k: &str| said.get(k).and_then(whole);
+    let basis = said
+        .get("basis")
+        .and_then(Value::as_str)
+        .filter(|b| BASES.contains(b));
+    let (Some(gb), Some(basis)) = (whole(mem_gb), basis) else {
+        return Err(refused(format!(
+            "{manifest}: unit {unit}: memory {mem_gb}, {said} says no GB and what they rest on"
+        )));
+    };
+    let commit = said.get("commit").and_then(Value::as_str).unwrap_or("");
+    let is_commit = commit.len() == 40
+        && commit
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if basis != UNMEASURED
+        && (count("samples").is_none() || count("max_kb").is_none() || !is_commit)
+    {
+        return Err(refused(format!(
+            "{manifest}: unit {unit}: memory {said} names no measurement"
+        )));
+    }
+    Ok(Some(gb))
+}
+
 /// One entry of the product as a [`Unit`].
 fn read_entry(entry: &Value) -> Result<Unit, Refused> {
     let Some(manifest) = entry.get("manifest").and_then(Value::as_str) else {
@@ -205,6 +245,7 @@ fn read_entry(entry: &Value) -> Result<Unit, Refused> {
             entry.get("part").unwrap_or(&Value::Null)
         )));
     }
+    let mem_gb = entry_memory(manifest, unit, entry)?;
     Ok(Unit {
         part,
         manifest: manifest.to_string(),
@@ -213,6 +254,7 @@ fn read_entry(entry: &Value) -> Result<Unit, Refused> {
         weight,
         key: key.to_string(),
         inputs,
+        mem_gb,
     })
 }
 
@@ -269,6 +311,15 @@ pub fn unit_line(unit: &Unit) -> String {
 pub fn parts_of(units: &[Unit]) -> Vec<String> {
     std::iter::once(API_TRACE_PART.to_string())
         .chain(units.iter().map(|u| u.part.clone()))
+        .collect()
+}
+
+/// `mem_of`: the GB of each part whose unit says its memory; the trace checker's, and a unit of a
+/// product from before it was said, ask what the lane declares.
+pub fn mem_of(units: &[Unit]) -> indexmap::IndexMap<String, i64> {
+    units
+        .iter()
+        .filter_map(|u| u.mem_gb.map(|gb| (u.part.clone(), gb)))
         .collect()
 }
 
@@ -566,6 +617,81 @@ mod tests {
             ),
         ] {
             let got = read_product(&broken).expect_err(&broken);
+            assert!(got.message.contains(says), "{broken}: {got:?}");
+        }
+    }
+
+    /// Red if the memory of an entry is not read, moves the unit's line, or is taken without its GB,
+    /// its basis or its measurement; if an entry from before it was said, or one with a field this
+    /// reader does not know, is refused.
+    #[test]
+    fn formal_units_read_the_memory_of_a_unit() {
+        let a = h('a');
+        let one = entry(
+            "ConnEvents/ConnEvents.cfg",
+            &[("docs/formal/conn-events/ConnEvents.tla", &a)],
+        );
+        let with = |said: Value| {
+            let mut e = one.clone();
+            for (field, value) in said.as_object().expect("the fields of an entry") {
+                e[field] = value.clone();
+            }
+            read_product(&product(vec![e]))
+        };
+        let commit = "1".repeat(40);
+        let bare = read_product(&product(vec![one.clone()])).unwrap();
+        assert_eq!((bare[0].mem_gb, mem_of(&bare).len()), (None, 0));
+        for (memory, gb) in [
+            (
+                serde_json::json!({"mem_gb": 4, "memory": {"basis": "measured", "samples": 3, "max_kb": 5, "commit": commit, "later": 1}}),
+                4,
+            ),
+            (
+                serde_json::json!({"mem_gb": 9, "memory": {"basis": "stale", "samples": 3, "max_kb": 5, "commit": commit}}),
+                9,
+            ),
+            (
+                serde_json::json!({"mem_gb": 8, "memory": {"basis": "unmeasured"}}),
+                8,
+            ),
+        ] {
+            let units = with(memory).unwrap();
+            assert_eq!(mem_of(&units)[units[0].part.as_str()], gb);
+            assert_eq!(unit_line(&units[0]), unit_line(&bare[0]));
+        }
+        for (broken, says) in [
+            (serde_json::json!({"mem_gb": 4, "memory": 4}), "says no GB"),
+            (serde_json::json!({"mem_gb": 4}), "says no GB"),
+            (
+                serde_json::json!({"memory": {"basis": "unmeasured"}}),
+                "says no GB",
+            ),
+            (
+                serde_json::json!({"mem_gb": 0, "memory": {"basis": "unmeasured"}}),
+                "says no GB",
+            ),
+            (
+                serde_json::json!({"mem_gb": 2.5, "memory": {"basis": "unmeasured"}}),
+                "says no GB",
+            ),
+            (
+                serde_json::json!({"mem_gb": 4, "memory": {"basis": "guessed"}}),
+                "says no GB",
+            ),
+            (
+                serde_json::json!({"mem_gb": 4, "memory": {"basis": "measured", "max_kb": 5, "commit": commit}}),
+                "names no measurement",
+            ),
+            (
+                serde_json::json!({"mem_gb": 4, "memory": {"basis": "stale", "samples": 3, "commit": commit}}),
+                "names no measurement",
+            ),
+            (
+                serde_json::json!({"mem_gb": 4, "memory": {"basis": "measured", "samples": 3, "max_kb": 5, "commit": "main"}}),
+                "names no measurement",
+            ),
+        ] {
+            let got = with(broken.clone()).expect_err("a memory of no shape");
             assert!(got.message.contains(says), "{broken}: {got:?}");
         }
     }

@@ -1912,7 +1912,8 @@ fn names_a_document(path: &str) -> bool {
 /// `.json5` or `.json` file `Z_EINVAL`; a file that cannot be opened or read to its end
 /// `Z_ERR_SYSTEM_GENERIC`; a file past the bound, text that is not UTF-8 and every document the
 /// reader refuses `Z_ERR_CONFIG_INVALID_VALUE`; values the config's keys have no room for
-/// `Z_ERR_CONFIG_FAILED_INSERT`.
+/// `Z_ERR_CONFIG_FAILED_INSERT`; a heap with no room for the file
+/// `Z_ERR_SYSTEM_OUT_OF_MEMORY`.
 ///
 /// In a build with the `config-document` capability on a host (`os-host`): an image without a
 /// file system reads its document with `zext_config_apply_document`. The file is read into the
@@ -1927,8 +1928,8 @@ pub unsafe extern "C" fn zext_config_apply_file(
     config: *mut z_loaned_config_t,
     path: *const c_char,
 ) -> ZResult {
-    use crate::os::ReadRefused;
-    use crate::result::Z_ERR_SYSTEM_GENERIC;
+    use crate::result::{Z_ERR_SYSTEM_GENERIC, Z_ERR_SYSTEM_OUT_OF_MEMORY};
+    use wz_platform::file::ReadRefused;
     guarded(|| {
         if config.is_null() || (*config).handle.is_null() || path.is_null() {
             return Z_ERR_NULL;
@@ -1939,10 +1940,11 @@ pub unsafe extern "C" fn zext_config_apply_file(
         if !names_a_document(path) {
             return Z_EINVAL;
         }
-        let bytes = match crate::os::read_config_file(path, ZEXT_CONFIG_FILE_MOST_BYTES) {
+        let bytes = match wz_platform::file::read(path, ZEXT_CONFIG_FILE_MOST_BYTES) {
             Ok(bytes) => bytes,
             Err(ReadRefused::Unreadable) => return Z_ERR_SYSTEM_GENERIC,
             Err(ReadRefused::PastBound) => return Z_ERR_CONFIG_INVALID_VALUE,
+            Err(ReadRefused::NoMemory) => return Z_ERR_SYSTEM_OUT_OF_MEMORY,
         };
         let Ok(text) = core::str::from_utf8(&bytes) else {
             return Z_ERR_CONFIG_INVALID_VALUE;

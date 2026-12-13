@@ -113,6 +113,35 @@ fn a_namespaced_session_declares_and_puts_under_its_namespace_and_reads_its_keys
     });
 }
 
+/// The namespace's keys are the two words the session's source gives once the open drew the keys
+/// before them (its groups' member index, where its groups keep one), none drawn for the zid its
+/// config states: its ingress hashes alike in every run of one seed. Turned red by keys drawn of
+/// another source or at another place among the open's draws (`Session::assemble`).
+#[test]
+fn a_namespaces_keys_are_the_sessions_draws_after_its_member_keys() {
+    use core::hash::BuildHasher as _;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open(namespaced(&sim));
+        let mut source = sim.entropy();
+        #[cfg(all(feature = "group", feature = "grow-with-peers"))]
+        let _member_keys =
+            <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::draw_index_keys(
+                &mut source,
+            )
+            .expect("the seed gives");
+        let expected =
+            wz_session_core::table_hasher::TableHasher::draw(&mut source).expect("the seed gives");
+        let namespace = engine
+            .drawn_namespace()
+            .expect("the config states a namespace");
+        for id in [0u64, 8, 0x1234_5678] {
+            assert_eq!(namespace.keys().hash_one(id), expected.hash_one(id));
+        }
+    });
+}
+
 /// The CONTROL of the namespace: a session with none declares, puts and reads its keys as it
 /// names them in the same build. Turned red by a decoration applied where no namespace is
 /// installed.
