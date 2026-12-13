@@ -8351,12 +8351,18 @@ mod tests {
 
         /// Droppable messages on a stream that takes no more bytes are each owed whole behind the
         /// one before, nothing written and nothing waited for, until the frames owed fill the
-        /// link's ring; those behind are dropped at once, closing nothing. Once the stream takes
-        /// bytes again the owed ones are written in the order they were sent, then the next. Turned
-        /// red by a question of room that waits for the stream within the message's wait, a send
-        /// that writes a stream with no room, or a ring that drops a frame it had room for.
+        /// link's ring; those behind are handed back to their caller at once, closing nothing, as
+        /// this link is asked for room once (`SessionRuntime::LINKS_WAIT_FOR_ROOM`), and one whose
+        /// caller has spent its wait is dropped. Once the stream takes bytes again the messages
+        /// taken, and no other, are written in the order they were sent, then the next. Turned red
+        /// by a question of room that waits for the stream within the message's wait, a send that
+        /// writes a stream with no room, a ring that drops a frame it had room for, or a message
+        /// told taken that is not written.
         #[test]
-        fn droppable_messages_on_a_full_stream_fill_the_ring_and_the_rest_drop_at_once() {
+        fn droppable_messages_on_a_full_stream_fill_the_ring_and_the_rest_come_back_at_once() {
+            use wz_session_core::send_wire_error::SendWireError;
+            use wz_session_core::session_actions::RoomAsk;
+
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
             let (actions, held) = established(link(), &runtime);
             // SAFETY: the copy is read while the link's parts, which hold its sink, live.
@@ -8364,11 +8370,24 @@ mod tests {
             pipe(&link).full.set(true);
             let keys: std::vec::Vec<std::string::String> =
                 (0..16).map(|n| std::format!("home/d{n:02}")).collect();
-            for key in &keys {
-                actions
-                    .send_push_literal_qos(key, b"D", true, Priority::DEFAULT)
-                    .expect("a congestion drop is not the caller's error");
-            }
+            let answers: std::vec::Vec<Result<(), SendWireError>> = keys
+                .iter()
+                .map(|key| actions.send_push_literal_qos(key, b"D", true, Priority::DEFAULT))
+                .collect();
+            let taken = answers.iter().take_while(|sent| sent.is_ok()).count();
+            assert!(
+                answers[taken..]
+                    .iter()
+                    .all(|sent| *sent == Err(SendWireError::NoRoom)),
+                "every message behind a full ring is handed back: {answers:?}"
+            );
+            let asked = actions.set_room_ask(RoomAsk::Spent);
+            assert_eq!(
+                actions.send_push_literal_qos("home/spent", b"S", true, Priority::DEFAULT),
+                Ok(()),
+                "past its wait, a congestion drop is not the caller's error"
+            );
+            actions.set_room_ask(asked);
             assert!(
                 pipe(&link).writes.borrow().is_empty(),
                 "nothing reached the stream"
@@ -8393,6 +8412,8 @@ mod tests {
             let wire = pipe(&link).writes.borrow().concat();
             let has = |key: &str| wire.windows(key.len()).any(|bytes| bytes == key.as_bytes());
             let owed = keys.iter().take_while(|key| has(key)).count();
+            assert_eq!(owed, taken, "the messages told taken are written: {wire:?}");
+            assert!(!has("home/spent"), "the one past its wait was dropped");
             assert!(
                 owed >= 2,
                 "a message behind the owed one is owed while the ring has room: {wire:?}"
@@ -8400,7 +8421,7 @@ mod tests {
             assert!(owed < keys.len(), "the ring filled: {wire:?}");
             assert!(
                 keys[owed..].iter().all(|key| !has(key)),
-                "the messages behind a full ring were dropped: {wire:?}"
+                "a message handed back is not written: {wire:?}"
             );
             let at = |key: &str| {
                 wire.windows(key.len())
