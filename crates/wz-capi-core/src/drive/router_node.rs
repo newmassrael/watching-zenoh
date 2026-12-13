@@ -530,7 +530,7 @@ fn hand_group(
     #[cfg(feature = "access-acl-multicast")] link: wz_session_core::link::LinkSubject,
 ) {
     #[cfg(feature = "access-acl-multicast")]
-    let _ = link;
+    forwarder.set_mcast_group_link(link);
     forwarder.attach_mcast_group(outbound, reads_shm);
 }
 
