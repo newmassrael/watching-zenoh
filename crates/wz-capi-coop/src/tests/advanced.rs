@@ -24,7 +24,7 @@ use wz_ext_pubsub::advanced_subscriber::HostError;
 use wz_ext_pubsub::advanced_subscriber::{AdvancedSubscriberOptions, EngineSubscriber};
 #[cfg(feature = "advanced")]
 use wz_ext_pubsub::advanced_subscriber::{HistoryConfig, RecoveryConfig};
-#[cfg(feature = "advanced")]
+#[cfg(all(feature = "advanced", feature = "push"))]
 use wz_session_core::serde_codec::z_serialize;
 
 use super::sim::{each_seed, Sim};
@@ -159,7 +159,7 @@ fn a_gap_is_filled_from_the_publishers_cache() {
 
 /// A heartbeat that announces a sequence number the subscriber has not reached asks the cache for
 /// the range up to it, bounded, and what comes back is delivered in order.
-#[cfg(feature = "advanced")]
+#[cfg(all(feature = "push", feature = "advanced"))]
 #[test]
 fn a_heartbeat_ahead_of_the_stream_asks_the_cache_for_the_range() {
     each_seed(|seed| {

@@ -291,7 +291,11 @@ codec-open-body = ["wz-runtime-tokio?/codec-open-body", "wz-runtime-coop?/codec-
 # codecs through multicast_tx_emit, so a session-lwip publishing node needs them
 # cfg-in on the MCU crate too (the AP wz-runtime-tokio?/ forward alone left the
 # MCU loop's TX arms cfg-out).
-codec-push = ["wz-runtime-tokio?/codec-push", "wz-session-lwip?/codec-push"]
+codec-push = [
+    "wz-runtime-tokio?/codec-push",
+    "wz-session-lwip?/codec-push",
+    "wz-capi-coop?/push",
+]
 # R311j — codec-request forwards wz-runtime-tokio.
 codec-request = ["wz-runtime-tokio?/codec-request", "wz-capi-coop?/query"]
 # R311k — codec-response forwards wz-runtime-tokio. After R311k all 4
@@ -500,7 +504,7 @@ platform-zephyr-fixed = ["dep:wz-runtime-zephyr"]
 pubsub-allow-loop = ["wz-runtime-tokio?/pubsub-allow-loop"]
 pubsub-attachment = ["attachment-bytes", "wz-runtime-tokio?/pubsub-attachment"]
 pubsub-congestion-control = ["pubsub-qos", "wz-runtime-tokio?/pubsub-congestion-control"]
-pubsub-delete = ["wz-runtime-tokio?/pubsub-delete"]
+pubsub-delete = ["wz-runtime-tokio?/pubsub-delete", "wz-capi-coop?/push"]
 pubsub-encoding = ["wz-runtime-tokio?/pubsub-encoding"]
 pubsub-express = ["pubsub-qos", "wz-runtime-tokio?/pubsub-express"]
 # R311y506 — `session-extqos` DROPPED from this alias. It rode here as what the
@@ -515,7 +519,11 @@ pubsub-express = ["pubsub-qos", "wz-runtime-tokio?/pubsub-express"]
 pubsub-priority = ["pubsub-qos", "wz-runtime-tokio?/pubsub-priority"]
 # R2829 — weak-forwards to wz-session-lwip, whose unicast application layer
 # (`app_layer`) delivers a Push to a subscriber only under this arm.
-pubsub-put = ["wz-runtime-tokio?/pubsub-put", "wz-session-lwip?/pubsub-put"]
+pubsub-put = [
+    "wz-runtime-tokio?/pubsub-put",
+    "wz-session-lwip?/pubsub-put",
+    "wz-capi-coop?/push",
+]
 pubsub-qos = ["wz-runtime-tokio?/pubsub-qos"]
 pubsub-sample = []
 pubsub-source-info = ["wz-runtime-tokio?/pubsub-source-info"]

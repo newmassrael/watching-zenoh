@@ -875,7 +875,7 @@ def selftest() -> int:
         values = {"a": first, "h": last}
         return "# t\n\n" + "".join(f'"{k}" = "{values.get(k, "0")}"\n' for k in "abcdefgh")
 
-    declared = land_merges((REPO_ROOT / BX_TOML).read_text(encoding="utf-8")).get("row-tables")
+    declared = land_merges((REPO_ROOT / BX_TOML).read_text(encoding="utf-8")).get("row-table")
     expect("bx.toml declares the driver of the row tables", declared is not None)
     registered = declared[1] if declared else ""
     with Fixture() as fx:

@@ -1205,6 +1205,15 @@
 "wz-capi-coop:link_sets:::86f5cf76 listen" = ""
 "wz-capi-coop:link_sets:::86f5cf76 query" = ""
 "wz-capi-coop:link_sets:::86f5cf76 queryable" = ""
+
+# An entity's set read by a rule (`entity-link-rules`, over the `link-sets` it turns on): the
+# row made once against the table of peers, a peer no row names told apart, and a subscriber,
+# a subscriber that hears every link and a get held to the rule (`tests::link_sets::world`).
+"wz-capi-coop:link_sets:::cbe86916" = "wz-capi-coop|hook|link_sets::|"
+"wz-capi-coop:link_sets:::cbe86916 entity-link-rules" = ""
+"wz-capi-coop:link_sets:::cbe86916 listen" = ""
+"wz-capi-coop:link_sets:::cbe86916 query" = ""
+"wz-capi-coop:link_sets:::cbe86916 queryable" = ""
 "wz-capi-coop:link_sets:::e25902b5" = "wz-capi-coop|hook|link_sets::|"
 "wz-capi-coop:link_sets:::e25902b5 set-reads" = ""
 
@@ -1925,6 +1934,11 @@
 "wz-capi-coop:tests::host_unixpipe:::16b630d7 queryable" = ""
 "wz-capi-coop:tests::host_unixpipe:::16b630d7 unixpipe-host" = ""
 
+# The receive key plans of the cooperative engine (`rx-key-plans`): the turn of the count of
+# moves at a Push's lend forgets every face's plans, which only a build that keeps plans compiles.
+"wz-capi-coop:tests::in_place:::04c1d766" = "wz-capi-coop|hook|tests::in_place::|"
+"wz-capi-coop:tests::in_place:::04c1d766 rx-key-plans" = ""
+
 # The same with the lent-only receive the C library's final build selects (the session core's
 # `rx-lent-only`): what the engine's links carry is delivered lent, with no owned projection to
 # fall back on.
@@ -2585,6 +2599,20 @@
 "wz-capi-coop:tests::walk_lookup:::b3954f36 lookup-walk" = ""
 "wz-capi-coop:tests::walk_lookup:::b3954f36 scout-datagram" = ""
 
+# A client that looks its node up past a group its open passes over (`tests::walk_lookup::`,
+# compiled with `group` beside the walk): the open goes on to its look.
+"wz-capi-coop:tests::walk_lookup::a_group_passed_over_at_the_open_leaves_the_look_to_open:206da9b0" = "wz-capi-coop|hook|tests::walk_lookup::a_group_passed_over_at_the_open_leaves_the_look_to_open|"
+"wz-capi-coop:tests::walk_lookup::a_group_passed_over_at_the_open_leaves_the_look_to_open:206da9b0 group" = ""
+"wz-capi-coop:tests::walk_lookup::a_group_passed_over_at_the_open_leaves_the_look_to_open:206da9b0 lookup-walk" = ""
+"wz-capi-coop:tests::walk_lookup::a_group_passed_over_at_the_open_leaves_the_look_to_open:206da9b0 scout-datagram" = ""
+
+# A client that looks its node up past a port its open passes over (`tests::walk_lookup::`,
+# compiled with `listen` beside the walk): the open goes on to its look.
+"wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7" = "wz-capi-coop|hook|tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open|"
+"wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7 listen" = ""
+"wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7 lookup-walk" = ""
+"wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7 scout-datagram" = ""
+
 # The session's clock and word over a time base the program supplies (`time_base::tests::`,
 # 3, compiled with `time-base`): the clock reads the program's time, the word is the session's
 # hold of it, and the word wakes the one watch the session keeps.
@@ -2791,6 +2819,7 @@
 "wz-capi-pico:*:24b1f6a5 query-replies-with-final" = ""
 "wz-capi-pico:*:24b1f6a5 reassembly-router" = ""
 "wz-capi-pico:*:24b1f6a5 redeclare" = ""
+"wz-capi-pico:*:24b1f6a5 rx-key-plans" = ""
 "wz-capi-pico:*:24b1f6a5 scout-group-socket" = ""
 "wz-capi-pico:*:24b1f6a5 scout-rx-verdicts" = ""
 "wz-capi-pico:*:24b1f6a5 scouting-ext-read-past" = ""
@@ -2963,6 +2992,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 query-replies-with-final" = ""
 "wz-capi-pico:--test-target=it:80ccec16 reassembly-router" = ""
 "wz-capi-pico:--test-target=it:80ccec16 redeclare" = ""
+"wz-capi-pico:--test-target=it:80ccec16 rx-key-plans" = ""
 "wz-capi-pico:--test-target=it:80ccec16 scout-group-socket" = ""
 "wz-capi-pico:--test-target=it:80ccec16 scout-rx-verdicts" = ""
 "wz-capi-pico:--test-target=it:80ccec16 scouting-ext-read-past" = ""
@@ -3619,6 +3649,10 @@
 # A kind that writes its own handle, handed its door's node (`switch-doors`).
 "wz-capi-pico:door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node:e56bee03" = "wz-capi-pico|hook|door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node|"
 "wz-capi-pico:door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node:e56bee03 switch-doors" = ""
+
+# A door's rule handed on with its set (`entity-link-rules`).
+"wz-capi-pico:door_links:::731e8679" = "wz-capi-pico|hook|door_links::|"
+"wz-capi-pico:door_links:::731e8679 entity-link-rules" = ""
 "wz-capi-pico:door_links:::e51edeb8" = "wz-capi-pico|hook|door_links::|"
 "wz-capi-pico:door_links:::e51edeb8 publish-retry" = ""
 "wz-capi-pico:door_links:::e51edeb8 switch-doors" = ""
@@ -4277,6 +4311,10 @@
 "wz-capi-pico:link_report:::db5e7839 session-step" = ""
 "wz-capi-pico:link_report:::db5e7839 time-base" = ""
 
+# A declaring door's rule of its set (`entity-link-rules`): its bits judged before the session.
+"wz-capi-pico:link_sets:::731e8679" = "wz-capi-pico|hook|link_sets::|"
+"wz-capi-pico:link_sets:::731e8679 entity-link-rules" = ""
+
 # An entity, a get or a put limited to a set of the session's links
 # (`zext_link_set_from_slots`, the `links` of a door's options): the module's unit tests, its
 # sessions over loopback on the cooperative engine, the default one (a door refused while the
@@ -4456,6 +4494,11 @@
 "wz-capi-pico:publication:::aec5aad3 unstable-api" = ""
 "wz-capi-pico:publication:::d590d835" = "wz-capi-pico|hook|publication::|"
 "wz-capi-pico:publication:::d590d835 publication-options" = ""
+
+# A publisher's options with a rule (`entity-link-rules`): a struct of a program built before
+# it states none.
+"wz-capi-pico:publication::publisher_options:::731e8679" = "wz-capi-pico|hook|publication::publisher_options::|"
+"wz-capi-pico:publication::publisher_options:::731e8679 entity-link-rules" = ""
 "wz-capi-pico:publish_retry:::3fa26c23" = "wz-capi-pico|hook|publish_retry::|"
 "wz-capi-pico:publish_retry:::3fa26c23 publish-retry" = ""
 
@@ -4765,6 +4808,11 @@
 # let go once with it (`tests::a_kept_`, the prefix each such test's name opens with).
 "wz-capi-port:tests::a_kept_:8a8040e5" = "wz-capi-port|hook|tests::a_kept_|"
 "wz-capi-port:tests::a_kept_:8a8040e5 key-anchors" = ""
+
+# An engine's provided answers refuse a rule of a set (`entity-link-rules`) as they refuse a
+# set they cannot honour.
+"wz-capi-port:tests::an_engine_that_:731e8679" = "wz-capi-port|hook|tests::an_engine_that_|"
+"wz-capi-port:tests::an_engine_that_:731e8679 entity-link-rules" = ""
 
 # A key whose rest past its declaration is a copy of its own (`owned-key-rests`), which the
 # Rust API and the advanced subscriber's host make and a C library never does: the rest is
@@ -6163,6 +6211,20 @@
 "wz-session-control:change::tests:::fc6af907" = "wz-session-control|hook|change::tests::|"
 "wz-session-control:change::tests:::fc6af907 group" = ""
 
+# The receive key plans (`rx-key-plans`): a delivery plan in each alias row of a peer's,
+# read by the message that names the key by the alias, whose tests (the plan's compile, its count
+# of moves and its turn) only a build that keeps plans compiles; with the storage profile and the
+# receive of a Push the in-place path needs, and the door the turn's tests set the count by
+# (`test-doors`). The filter is EMPTY so a test added later is claimed without touching this row.
+"wz-session-core:*:4b477122" = "wz-session-core|hook||"
+"wz-session-core:*:4b477122 codec-declare" = ""
+"wz-session-core:*:4b477122 link-sets" = ""
+"wz-session-core:*:4b477122 pubsub-put" = ""
+"wz-session-core:*:4b477122 rx-key-plans" = ""
+"wz-session-core:*:4b477122 rx-push" = ""
+"wz-session-core:*:4b477122 storage-profile" = ""
+"wz-session-core:*:4b477122 test-doors" = ""
+
 # A group member's session with no unicast session: its link halves keep no batch their link
 # refused (`wz_link_keeps`), since the drive that offers a kept batch again is the unicast
 # session's. The filter is EMPTY: the leg is the build of that form, every test it compiles.
@@ -6811,6 +6873,11 @@
 "wz-session-core:link_report:::434cc4d3 link-report" = ""
 "wz-session-core:link_restriction:::4cdb5695" = "wz-session-core|hook|link_restriction::|"
 "wz-session-core:link_restriction:::4cdb5695 link-sets" = ""
+
+# How a row reads its set by a rule (`entity-link-rules`): the two conditions, the peers no
+# table names, and a subscriber that hears every link.
+"wz-session-core:link_restriction:::731e8679" = "wz-session-core|hook|link_restriction::|"
+"wz-session-core:link_restriction:::731e8679 entity-link-rules" = ""
 
 # What one link is opened with apart from the session's (`link-settings`): its statements
 # (`link_settings::`) and the origin the Open announces in place of the derived one

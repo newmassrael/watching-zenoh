@@ -17,28 +17,24 @@ Today `bx --checks ci` runs every lane of `scripts/run-ci.sh` as a fleet unit
 
 ```
 git config core.hooksPath .githooks
-git config merge.wz-ratchet-table.driver \
-  'python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B --marker-size=%L || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }'
-git config merge.wz-size-ledger.driver \
-  'python3 scripts/lib/size_ledger_gate.py --merge %O %A %B %P --marker-size=%L || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }'
-git config merge.wz-red-lanes.driver \
-  'python3 scripts/lib/red_lanes.py --merge %O %A %B --marker-size=%L || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }'
+python3 scripts/lib/merge_drivers.py --install
 ```
 
-The second line registers the merge driver `.gitattributes` names for
-`deploy/tokio_exit_ratchet.json`: it merges the table's rows as sets and
-refuses a scalar both sides changed (`scripts/lib/tokio_exit_ratchet.py`,
-"Merging the table"); the part after `||` gives a branch whose copy of
-that program predates `--merge` or `--marker-size` git's text merge; %L
-keeps the conflicts of git's inner merge of two merge bases inside the outer one. A clone without it falls back to git's text merge
-of the table, a conflict wherever both sides moved nearby rows. The landing
-queue's integrator does not read this: bx installs `[land.merge.ratchet-table]`
-of `bx.toml` into its clone as `merge.bx-land-ratchet-table` and its
-`info/attributes` line, which outranks `.gitattributes`.
-
-The third line registers the driver of `deploy/size_ledger.json`, which merges
-the job ceilings key by key (`scripts/lib/size_ledger_gate.py`, "The ratchet at
-every landing"); bx installs `[land.merge.size-ledger]` the same way.
+The second line registers, under the name `.gitattributes` gives each
+(`wz-<name>`), every merge driver a `[land.merge.<name>]` of `bx.toml`
+declares: the row tables, the tokio exit ratchet, the red lanes, the size
+ledger, the derived files, the notes' row tables and the build profiles.
+Each is the declared command followed by
+`|| { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }`, which
+gives a branch whose copy of the program predates its arguments git's text
+merge; %L keeps the conflicts of git's inner merge of two merge bases inside
+the outer one. Run it again when a landing changes a declaration. A clone
+without a driver falls back to git's text merge of its paths, silently, so
+`merge_drivers.py --check --clone` refuses it by the driver's name in the
+land preflight and in pre-push gate 0d. The landing queue's integrator does
+not read `.gitattributes`: bx installs each `[land.merge.<name>]` into its
+clone as `merge.bx-land-<name>` and its `info/attributes` lines, which
+outrank `.gitattributes`, and gate 0d holds that clone to them.
 
 - **pre-commit** -- seven checks; ~0.35s for a ledger-only commit, plus
   rustfmt when a `.rs` is staged. Checks 5, 6 and 8 refuse an identity or a

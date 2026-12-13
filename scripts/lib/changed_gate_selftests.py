@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A gate whose OWN source a push changes must pass its OWN selftest there.
+"""A gate module runs its arms where a change touches its source or what it declares it reads.
 
 R2582 (no register item) — the citation is `no register item` for the reason
 the gate `round_fed_gate_reach` (`scripts/wz-verify.sh`) gives for its own: the class this closes is recorded
@@ -39,35 +39,97 @@ ones he did not. The looser rule's only possible error is a module that names
 the constant without accepting it, and that fails LOUDLY here as an unknown
 argument -- the safe direction for a gate to be wrong in.
 
+## A gate module also runs where what it reads changes
+
+R2582's rule selects a module by its own source alone. A commit that changes a table
+another module reads, and not that module, met the module's selftest only in a lane after
+it landed: 8da76b6b9c added a limit whose default follows another (`deploy/wz-config.toml`)
+and `pico_windows_package.py --selftest` went red in Layer C0; 34faa837a9 added a feature
+to `crates/wz-session-core/Cargo.toml` and `feature_gate_diagnostic.py` went red in Layer
+C1bn. Neither author changed the module that judged the change.
+
+So a module may declare, at its top level, what each arm of it that builds nothing reads of
+the tree, as a literal table (`ARM_READS`):
+
+    ARM_READS = {"--selftest": ("deploy/wz-config.toml", "configs/**")}
+
+an arm (`--selftest`, `--check`) to the globs of the tracked paths it reads (`*` within a
+name, `**` across directories). An arm declared so is selected where the change touches a
+path one of its globs names, or the source of a module of scripts/lib it imports,
+transitively (`import_closure`, its own source among them). Declaring an arm says it builds
+nothing and ends in seconds: the selection runs before a landing (`land_preflight.py`), where
+an arm that builds, as Layer C1bn's probes do, has no place. A module that declares nothing
+is selected by its own source alone, as before.
+
+## A declaration is measured, not believed (`--check`)
+
+`--check` holds every declaration of the tree: a literal table of arms the module accepts,
+each glob naming a tracked path, and each declared arm run under an audit of what it opens
+(`sys.addaudithook`, the `open` event): a tracked file it reads that neither its globs nor
+its import closure name is a finding, so a declaration that misses an input is refused
+where it is checked, not found by the next commit that changes that input. A program the
+arm starts (cargo, another python) is not seen into; it is named, and what it reads is the
+globs' to name. It prints how many of the modules with a `--selftest` declare what it
+reads: the population the input rule does not reach yet.
+
+    python3 scripts/lib/changed_gate_selftests.py --range A..B   the arms A..B selects, run
+    python3 scripts/lib/changed_gate_selftests.py --check        every declaration, audited
+    python3 scripts/lib/changed_gate_selftests.py --selftest
+
 ## What this does not do
 
-It runs selftests only. A gate's `--check` against the tree is the business of
-whichever hook gate already invokes it; this adds nothing there, and a changed
-gate with no `--selftest` arm is simply not a member.
+It runs the arms selected and nothing wider: a module's `--check` runs here only where the
+module declares it, and a changed module with neither a `--selftest` arm nor a declaration
+is not a member. A module that declares nothing is not selected by what it imports either:
+whether its selftest builds, or takes minutes, is not known until it declares.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
+import concurrent.futures
+import os
+import re
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
+from typing import Callable, NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LIB_PREFIX = "scripts/lib/"
 SELFTEST = "--selftest"
+#: The name of the top-level table a module declares what its build-free arms read by.
+ARM_READS_NAME = "ARM_READS"
+#: The name of the top-level tuple a module declares what a module that imports it reads through
+#: it by: every arm whose import closure holds the module reads those paths too.
+MODULE_READS_NAME = "MODULE_READS"
+#: How many lines of a failed arm's output are shown, and how many undeclared reads are named.
+TAIL_LINES = 8
+NAMED_READS = 6
 
 
-def carries_selftest_constant(source: str) -> bool:
-    """True when `--selftest` is a string constant somewhere in the code."""
+def carries_constant(source: str, word: str) -> bool:
+    """True when `word` is a string constant somewhere in the code."""
     try:
         tree = ast.parse(source)
     except SyntaxError:
         # A gate that does not parse cannot be skipped: its selftest is run and
         # fails, which is the loud answer a broken gate file deserves.
         return True
-    return any(isinstance(node, ast.Constant) and node.value == SELFTEST for node in ast.walk(tree))
+    return any(isinstance(node, ast.Constant) and node.value == word for node in ast.walk(tree))
+
+
+def carries_selftest_constant(source: str) -> bool:
+    """True when `--selftest` is a string constant somewhere in the code."""
+    return carries_constant(source, SELFTEST)
+
+
+def is_lib_module(rel: str) -> bool:
+    """A python module directly under scripts/lib."""
+    return rel.startswith(LIB_PREFIX) and rel.endswith(".py") and "/" not in rel[len(LIB_PREFIX):]
 
 
 def members(changed: list[str], read) -> list[str]:
@@ -78,9 +140,7 @@ def members(changed: list[str], read) -> list[str]:
     """
     out = []
     for rel in changed:
-        if not rel.startswith(LIB_PREFIX) or not rel.endswith(".py"):
-            continue
-        if "/" in rel[len(LIB_PREFIX) :]:
+        if not is_lib_module(rel):
             continue
         source = read(rel)
         if source is None:
@@ -91,20 +151,192 @@ def members(changed: list[str], read) -> list[str]:
     return sorted(out)
 
 
-def changed_paths(diff_range: str) -> list[str]:
-    result = subprocess.run(
-        ["git", "diff", "--name-only", diff_range],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+def _top_level_value(source: str, name: str) -> ast.expr | None:
+    """The value a top-level assignment of the module gives `name`, or None where none does. A
+    module that does not parse is a ValueError."""
+    if name not in source:
+        return None
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as err:
+        raise ValueError(f"does not parse ({err.msg}, line {err.lineno})") from None
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets = [node.target]
+        else:
+            continue
+        if any(isinstance(t, ast.Name) and t.id == name for t in targets):
+            return node.value
+    return None
+
+
+def _globs(value: object, said: str) -> tuple[str, ...]:
+    if (not isinstance(value, tuple) or not value
+            or not all(isinstance(g, str) and g and not g.startswith("/") for g in value)):
+        raise ValueError(f"{said} no tuple of relative globs")
+    return value
+
+
+def declared_reads(source: str) -> dict[str, tuple[str, ...]]:
+    """The module's `ARM_READS`: each arm it declares and the globs of what it reads; empty
+    where it declares none. A table that is no literal mapping of an arm (`--word`) to a
+    non-empty tuple of globs is a ValueError, so a declaration nobody can read does not
+    select nothing in silence."""
+    node = _top_level_value(source, ARM_READS_NAME)
+    if node is None:
+        return {}
+    try:
+        table = ast.literal_eval(node)
+    except ValueError:
+        raise ValueError(f"{ARM_READS_NAME} is no literal table") from None
+    if not isinstance(table, dict) or not table:
+        raise ValueError(f"{ARM_READS_NAME} is no table of arms")
+    out: dict[str, tuple[str, ...]] = {}
+    for arm, globs in table.items():
+        if not isinstance(arm, str) or not re.fullmatch(r"--[a-z][a-z0-9-]*", arm):
+            raise ValueError(f"{ARM_READS_NAME} names {arm!r}, which is no arm (--word)")
+        out[arm] = _globs(globs, f"{ARM_READS_NAME} gives {arm}")
+    return out
+
+
+def module_reads(source: str) -> tuple[str, ...]:
+    """The module's `MODULE_READS`: the globs of what a module importing it reads through it;
+    empty where it declares none, a ValueError where it is no literal tuple of globs."""
+    node = _top_level_value(source, MODULE_READS_NAME)
+    if node is None:
+        return ()
+    try:
+        value = ast.literal_eval(node)
+    except ValueError:
+        raise ValueError(f"{MODULE_READS_NAME} is no literal tuple") from None
+    return _globs(value, f"{MODULE_READS_NAME} is")
+
+
+def inherited_reads(closure: set[str], read) -> tuple[str, ...]:
+    """The globs every module of `closure` declares a module importing it reads through it."""
+    out: list[str] = []
+    for rel in sorted(closure):
+        source = read(rel)
+        if source is not None:
+            try:
+                out.extend(module_reads(source))
+            except ValueError as err:
+                raise ValueError(f"{rel}: {err}") from None
+    return tuple(out)
+
+
+def glob_regex(pattern: str) -> re.Pattern[str]:
+    """A glob of tracked paths as a regex: `*` and `?` within one name, `**` across names
+    (`a/**` every path below a, `**/x` x at any depth)."""
+    out, i = [], 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append("(?:[^/]+/)*")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return re.compile("".join(out))
+
+
+def matches(path: str, globs: tuple[str, ...]) -> bool:
+    return any(glob_regex(g).fullmatch(path) for g in globs)
+
+
+#: A line that imports a module by a bare name: `import a`, `import a, b`, `from a import x`.
+#: Read as text, so an import in a docstring is read too: a name no module of scripts/lib has
+#: is no sibling, and one more than the code imports only selects more.
+_IMPORT = re.compile(
+    r"^[ \t]*(?:from[ \t]+([A-Za-z_]\w*)[ \t]+import\b|import[ \t]+([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)*))",
+    re.M)
+
+
+def sibling_imports(source: str, siblings: set[str]) -> set[str]:
+    """The modules of scripts/lib (`siblings`, their paths) `source` imports by name."""
+    out: set[str] = set()
+    for m in _IMPORT.finditer(source):
+        for name in (m.group(1) or m.group(2)).split(","):
+            rel = f"{LIB_PREFIX}{name.strip()}.py"
+            if rel in siblings:
+                out.add(rel)
+    return out
+
+
+def import_closure(rel: str, read, siblings: set[str]) -> set[str]:
+    """`rel` and every module of scripts/lib it imports, transitively."""
+    seen: set[str] = set()
+    todo = [rel]
+    while todo:
+        at = todo.pop()
+        if at in seen:
+            continue
+        seen.add(at)
+        source = read(at)
+        if source is not None:
+            todo.extend(sibling_imports(source, siblings) - seen)
+    return seen
+
+
+class Arm(NamedTuple):
+    module: str
+    arm: str
+    why: str
+
+
+def selection(changed: list[str], read, modules: list[str]) -> list[Arm]:
+    """The arms a change of `changed` selects among `modules` (the modules of scripts/lib):
+    the `--selftest` of a changed module that has one, and each declared arm whose globs, the
+    `MODULE_READS` of a module it imports, or its import closure hold a changed path. A
+    declaration that cannot be read is a ValueError naming its module. Pure over `read`
+    (path -> source or None)."""
+    siblings = set(modules)
+    picked: dict[tuple[str, str], str] = {}
+    for rel in members(changed, read):
+        picked[(rel, SELFTEST)] = "its source changed"
+    for rel in modules:
+        source = read(rel)
+        if source is None:
+            continue
+        try:
+            reads = declared_reads(source)
+        except ValueError as err:
+            raise ValueError(f"{rel}: {err}") from None
+        if not reads:
+            continue
+        closure = import_closure(rel, read, siblings)
+        inherited = inherited_reads(closure, read)
+        for arm, globs in reads.items():
+            hit = next((p for p in changed if p in closure or matches(p, globs + inherited)), None)
+            if hit is not None:
+                picked.setdefault((rel, arm), f"it reads {hit}")
+    return [Arm(module, arm, why) for (module, arm), why in sorted(picked.items())]
+
+
+def git_lines(*args: str) -> list[str]:
+    result = subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, check=False)
     if result.returncode != 0:
-        raise SystemExit(
-            f"changed-gate-selftests: git diff {diff_range} failed "
-            f"(rc={result.returncode}): {result.stderr.strip()}"
-        )
+        raise SystemExit(f"changed-gate-selftests: git {' '.join(args)} failed "
+                         f"(rc={result.returncode}): {result.stderr.strip()}")
     return [line for line in result.stdout.split("\n") if line]
+
+
+def changed_paths(diff_range: str) -> list[str]:
+    return git_lines("diff", "--name-only", diff_range)
+
+
+def lib_modules() -> list[str]:
+    return sorted(rel for rel in git_lines("ls-files", "--", f"{LIB_PREFIX}*.py") if is_lib_module(rel))
 
 
 def read_tracked(rel: str) -> str | None:
@@ -114,35 +346,204 @@ def read_tracked(rel: str) -> str | None:
     return path.read_text(encoding="utf-8")
 
 
+def run_arms(arms: list[Arm], run: Callable[[Arm], tuple[int, str, float]]) -> list[tuple[Arm, int, str, float]]:
+    """Each arm run by `run` (its status, its output and its seconds), side by side, in order."""
+    width = max(1, min(len(arms), os.cpu_count() or 1))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=width) as pool:
+        return [(arm, *done) for arm, done in zip(arms, pool.map(run, arms))]
+
+
+def run_one(arm: Arm) -> tuple[int, str, float]:
+    began = time.monotonic()
+    result = subprocess.run([sys.executable, "-B", arm.module, arm.arm], cwd=REPO_ROOT, capture_output=True,
+                            text=True, stdin=subprocess.DEVNULL, check=False)
+    return result.returncode, result.stdout + result.stderr, time.monotonic() - began
+
+
 def run(diff_range: str) -> int:
-    population = members(changed_paths(diff_range), read_tracked)
-    if not population:
-        print(f"changed-gate-selftests: no gate module with a selftest arm changed in {diff_range}")
+    try:
+        arms = selection(changed_paths(diff_range), read_tracked, lib_modules())
+    except ValueError as err:
+        print(f"changed-gate-selftests: FAIL -- a declaration cannot be read: {err}", file=sys.stderr)
+        return 1
+    if not arms:
+        print(f"changed-gate-selftests: no gate module changed in {diff_range}, and no declared arm reads "
+              "what it changes")
         return 0
     failed = []
-    for rel in population:
-        result = subprocess.run(
-            [sys.executable, rel, SELFTEST],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        verdict = "ok" if result.returncode == 0 else f"FAIL rc={result.returncode}"
-        print(f"  {verdict:10s} {rel} {SELFTEST}")
-        if result.returncode != 0:
-            failed.append((rel, result.stdout + result.stderr))
-    print(
-        f"changed-gate-selftests: {len(population)} changed gate(s) with a selftest arm, "
-        f"{len(failed)} failed"
-    )
-    for rel, output in failed:
-        tail = "\n".join(output.strip().split("\n")[-8:])
-        print(f"--- {rel} ---\n{tail}", file=sys.stderr)
+    for arm, status, output, secs in run_arms(arms, run_one):
+        verdict = "ok" if status == 0 else f"FAIL rc={status}"
+        print(f"  {verdict:10s} {arm.module} {arm.arm} ({secs:.1f} s; {arm.why})")
+        if status != 0:
+            failed.append((arm, output))
+    print(f"changed-gate-selftests: {len(arms)} arm(s) selected, {len(failed)} failed")
+    for arm, output in failed:
+        tail = "\n".join(output.strip().split("\n")[-TAIL_LINES:])
+        print(f"--- {arm.module} {arm.arm} ---\n{tail}", file=sys.stderr)
     return 1 if failed else 0
 
 
+#: Run as `python3 -c AUDIT <module> <arm>`: the arm, with every file it opens to read written,
+#: a line each, to `$WZ_ARM_READS_OUT`, and every program it starts as `spawn <name>`.
+AUDIT = r'''
+import os, runpy, sys
+_out = open(os.environ["WZ_ARM_READS_OUT"], "w", encoding="utf-8")
+def _hook(event, args, _out=_out, _os=os):
+    if event == "open" and args and isinstance(args[0], (str, bytes, _os.PathLike)):
+        mode, flags = args[1], (args[2] if len(args) > 2 else 0)
+        if isinstance(mode, str):
+            writing = any(c in mode for c in "wax") and "+" not in mode
+        else:
+            writing = isinstance(flags, int) and flags & 3 == _os.O_WRONLY
+        if not writing:
+            _out.write(_os.path.abspath(_os.fsdecode(args[0])) + "\n")
+            _out.flush()
+    elif event == "subprocess.Popen" and args:
+        _out.write("spawn " + _os.path.basename(_os.fsdecode(args[0] or "?")) + "\n")
+        _out.flush()
+sys.addaudithook(_hook)
+_module, _arm = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.dirname(os.path.abspath(_module)))
+sys.argv = [_module, _arm]
+runpy.run_path(_module, run_name="__main__")
+'''
+
+
+def tracked_reads(lines: list[str], root: str, tracked: set[str], gitlinks: set[str]) -> tuple[set[str], set[str]]:
+    """What an audit's lines say an arm read of the tree (each path below `root` that is
+    tracked, or the gitlink a path inside a submodule is under), and the programs it started."""
+    reads: set[str] = set()
+    spawned: set[str] = set()
+    prefix = root.rstrip("/") + "/"
+    for line in lines:
+        if line.startswith("spawn "):
+            spawned.add(line[len("spawn "):])
+            continue
+        path = os.path.normpath(line)
+        if not path.startswith(prefix):
+            continue
+        rel = path[len(prefix):]
+        if rel in tracked:
+            reads.add(rel)
+            continue
+        link = next((g for g in gitlinks if rel.startswith(g + "/")), None)
+        if link is not None:
+            reads.add(link)
+    return reads, spawned
+
+
+def audit_arm(rel: str, arm: str, tracked: set[str], gitlinks: set[str]) -> tuple[int, set[str], set[str], str]:
+    """The arm run under the audit: its status, what it read of the tree, the programs it
+    started, and the end of what it printed."""
+    with tempfile.TemporaryDirectory(prefix="wz-arm-reads-") as held:
+        out = Path(held, "reads")
+        result = subprocess.run([sys.executable, "-B", "-c", AUDIT, rel, arm], cwd=REPO_ROOT, capture_output=True,
+                                text=True, stdin=subprocess.DEVNULL, check=False,
+                                env={**os.environ, "WZ_ARM_READS_OUT": str(out)})
+        lines = out.read_text(encoding="utf-8").splitlines() if out.is_file() else []
+    reads, spawned = tracked_reads(lines, str(REPO_ROOT), tracked, gitlinks)
+    tail = "\n".join((result.stdout + result.stderr).strip().split("\n")[-TAIL_LINES:])
+    return result.returncode, reads, spawned, tail
+
+
+def undeclared(reads: set[str], closure: set[str], globs: tuple[str, ...]) -> list[str]:
+    """The paths an arm read that neither its globs nor its import closure name."""
+    return sorted(p for p in reads if p not in closure and not matches(p, globs))
+
+
+def check() -> int:
+    modules = lib_modules()
+    siblings = set(modules)
+    tracked = set(git_lines("ls-files"))
+    gitlinks = {line.split("\t", 1)[1] for line in git_lines("ls-files", "-s") if line.startswith("160000 ")}
+    findings: list[str] = []
+    with_selftest = 0
+    declared: list[tuple[str, str, tuple[str, ...]]] = []
+    for rel in modules:
+        source = read_tracked(rel)
+        if source is None:
+            continue
+        with_selftest += carries_selftest_constant(source)
+        try:
+            reads = declared_reads(source)
+            for glob in module_reads(source):
+                if not any(matches(path, (glob,)) for path in tracked | gitlinks):
+                    findings.append(f"{rel}: {MODULE_READS_NAME} {glob} names no tracked path, so it declares a read "
+                                    "of nothing")
+        except ValueError as err:
+            findings.append(f"{rel}: {err}")
+            continue
+        for arm, globs in reads.items():
+            if not carries_constant(source, arm):
+                findings.append(f"{rel}: {ARM_READS_NAME} declares {arm}, an arm the module does not accept")
+                continue
+            for glob in globs:
+                if not any(matches(path, (glob,)) for path in tracked | gitlinks):
+                    findings.append(f"{rel} {arm}: {glob} names no tracked path, so it declares a read of nothing")
+            declared.append((rel, arm, globs))
+    for rel, arm, globs in declared:
+        status, reads, spawned, tail = audit_arm(rel, arm, tracked, gitlinks)
+        if status != 0:
+            findings.append(f"{rel} {arm} ended rc={status} under the audit, so what it reads was not all "
+                            "seen:\n      " + tail.replace("\n", "\n      "))
+        closure = import_closure(rel, read_tracked, siblings)
+        try:
+            inherited = inherited_reads(closure, read_tracked)
+        except ValueError:
+            inherited = ()  # said above, as the finding of the module that declares it
+        missed = undeclared(reads, closure, globs + inherited)
+        if missed:
+            more = f" and {len(missed) - NAMED_READS} more" if len(missed) > NAMED_READS else ""
+            findings.append(f"{rel} {arm} reads what {ARM_READS_NAME} does not name: "
+                            f"{', '.join(missed[:NAMED_READS])}{more}")
+        started = f"; it started {', '.join(sorted(spawned))}, whose reads the globs name" if spawned else ""
+        print(f"  {rel} {arm}: {len(reads)} tracked path(s) read, {len(missed)} undeclared{started}")
+    if findings:
+        print("changed-gate-selftests: FAIL", file=sys.stderr)
+        for finding in findings:
+            print(f"  - {finding}", file=sys.stderr)
+        return 1
+    selftests_declared = len({rel for rel, arm, _ in declared if arm == SELFTEST})
+    print(f"changed-gate-selftests: {len(declared)} declared arm(s) read what they declare; "
+          f"{selftests_declared} of the {with_selftest} module(s) of scripts/lib with a --selftest declare what "
+          "it reads, and the rest are selected by their own source alone")
+    return 0
+
+
+#: The changes that met a gate module's arm only in a lane after they landed, by the paths
+#: their commits changed, and the arm each selects now.
+INCIDENTS = (
+    ("a limit whose default follows another (8da76b6b9c)",
+     ("crates/wz-conformance-build/src/items_generated.rs", "crates/wz-conformance-build/statement_vectors.json",
+      "crates/wz-session-core/src/caps.rs", "crates/wz-session-core/src/caps_binding_generated.rs",
+      "crates/wz-session-core/src/caps_generated.rs", "crates/wz-session-core/src/limits_generated.rs",
+      "deploy/Kconfig.limits", "deploy/wz-config.toml", "scripts/lib/wz_config.py"),
+     ("scripts/lib/pico_windows_package.py", SELFTEST)),
+    ("the same limit with its reader's module unchanged",
+     ("deploy/Kconfig.limits", "deploy/wz-config.toml", "crates/wz-session-core/src/caps_generated.rs"),
+     ("scripts/lib/pico_windows_package.py", SELFTEST)),
+    ("a feature of the session core (34faa837a9)",
+     ("crates/wz-capi-coop/Cargo.toml", "crates/wz-session-core/Cargo.toml", "deploy/size_register.toml",
+      "docs/size/steps/group-face-kind.md", "sources/features/wz-session-core.scxml",
+      "sources/session/unicast_link.scxml"),
+     ("scripts/lib/feature_gate_diagnostic.py", "--check")),
+)
+
+
+def lib_modules_on_disk() -> list[str]:
+    """The modules of scripts/lib in this checkout, read off the directory (the selftest asks
+    no program)."""
+    return sorted(p.relative_to(REPO_ROOT).as_posix() for p in (REPO_ROOT / LIB_PREFIX).glob("*.py"))
+
+
 def selftest() -> int:
+    failures: list[str] = []
+
+    def expect(name: str, ok: bool, got: object = None) -> None:
+        print(f"  [{'ok' if ok else 'FAIL'}] {name}" + ("" if ok else f": {got!r}"))
+        if not ok:
+            failures.append(name)
+
     sources = {
         "scripts/lib/argparse_gate.py": 'p.add_argument("--selftest")\n',
         "scripts/lib/compare_gate.py": 'if sys.argv[1:] == ["--selftest"]:\n    pass\n',
@@ -153,51 +554,174 @@ def selftest() -> int:
         "crates/wz/src/lib.rs": '"--selftest"\n',
     }
     read = sources.get
-    cases = [
+    for name, changed, want in (
         ("an argparse arm is a member", ["scripts/lib/argparse_gate.py"], ["scripts/lib/argparse_gate.py"]),
-        (
-            "a hand-rolled compare arm is a member -- the shape the tighter rule MISSED",
-            ["scripts/lib/compare_gate.py"],
-            ["scripts/lib/compare_gate.py"],
-        ),
+        ("a hand-rolled compare arm is a member -- the shape the tighter rule MISSED",
+         ["scripts/lib/compare_gate.py"], ["scripts/lib/compare_gate.py"]),
         ("a mention in a COMMENT is not a member", ["scripts/lib/comment_only.py"], []),
         ("a gate with no selftest arm is not a member", ["scripts/lib/no_arm.py"], []),
-        (
-            "a gate that does not PARSE is a member, so its failure is loud",
-            ["scripts/lib/broken.py"],
-            ["scripts/lib/broken.py"],
-        ),
+        ("a gate that does not PARSE is a member, so its failure is loud",
+         ["scripts/lib/broken.py"], ["scripts/lib/broken.py"]),
         ("a file outside scripts/lib is not a member", ["crates/wz/src/lib.rs"], []),
         ("a nested path under scripts/lib is not a member", ["scripts/lib/nested/deep.py"], []),
         ("a path the push DELETED is not a member", ["scripts/lib/gone.py"], []),
-        (
-            "the population is exactly the changed members, sorted",
-            ["scripts/lib/no_arm.py", "scripts/lib/compare_gate.py", "scripts/lib/argparse_gate.py"],
-            ["scripts/lib/argparse_gate.py", "scripts/lib/compare_gate.py"],
-        ),
-    ]
-    failed = 0
-    for name, changed, want in cases:
+        ("the population is exactly the changed members, sorted",
+         ["scripts/lib/no_arm.py", "scripts/lib/compare_gate.py", "scripts/lib/argparse_gate.py"],
+         ["scripts/lib/argparse_gate.py", "scripts/lib/compare_gate.py"]),
+    ):
         got = members(changed, read)
-        ok = got == want
-        print(f"  [{'ok' if ok else 'FAIL'}] {name}: {got}")
-        failed += 0 if ok else 1
-    if failed:
-        print(f"changed-gate-selftests selftest: {failed} of {len(cases)} arm(s) FAILED")
+        expect(name, got == want, got)
+
+    # The declaration. Red when a table the module states is not read as stated, or one that
+    # cannot be read passes as no declaration.
+    stated = 'ARM_READS = {"--selftest": ("deploy/a.toml", "configs/**"), "--check": ("crates/*/Cargo.toml",)}\n'
+    expect("a literal table is read as its arms and globs",
+           declared_reads(stated) == {"--selftest": ("deploy/a.toml", "configs/**"),
+                                      "--check": ("crates/*/Cargo.toml",)}, declared_reads(stated))
+    expect("an annotated table is read too",
+           declared_reads('ARM_READS: dict = {"--check": ("a",)}\n') == {"--check": ("a",)})
+    expect("a module that names the table only in a comment or a string declares nothing",
+           declared_reads('# ARM_READS = {"--check": ("a",)}\nX = "ARM_READS"\n') == {})
+    expect("a table inside a function is no declaration of the module",
+           declared_reads('def f():\n    ARM_READS = {"--check": ("a",)}\n') == {})
+    for name, text, words in (
+        ("a computed table", 'ARM_READS = dict(x=("a",))\n', "no literal table"),
+        ("an empty table", "ARM_READS = {}\n", "no table of arms"),
+        ("a key that is no arm", 'ARM_READS = {"check": ("a",)}\n', "no arm"),
+        ("a list in place of a tuple", 'ARM_READS = {"--check": ["a"]}\n', "no tuple"),
+        ("no glob", 'ARM_READS = {"--check": ()}\n', "no tuple"),
+        ("an absolute glob", 'ARM_READS = {"--check": ("/etc/x",)}\n', "no tuple"),
+        ("a module that does not parse", "ARM_READS = {\n", "does not parse"),
+    ):
+        try:
+            declared_reads(text)
+            expect(f"{name} is refused", False, "read")
+        except ValueError as err:
+            expect(f"{name} is refused, saying why ({err})", words in str(err), str(err))
+
+    # The globs. Red when a star crosses a directory, or a double star does not.
+    for glob, path, want in (
+        ("deploy/Kconfig.*", "deploy/Kconfig.limits", True),
+        ("deploy/Kconfig.*", "deploy/Kconfig", False),
+        ("configs/**", "configs/profiles/host-peer.conf", True),
+        ("crates/*/Cargo.toml", "crates/wz-session-core/Cargo.toml", True),
+        ("crates/*/Cargo.toml", "crates/a/b/Cargo.toml", False),
+        ("**/Cargo.toml", "Cargo.toml", True),
+        ("**/Cargo.toml", "crates/a/b/Cargo.toml", True),
+        ("deploy/wz-config.toml", "deploy/wz-config.toml.bak", False),
+        ("a?c", "abc", True),
+        ("a?c", "a/c", False),
+    ):
+        expect(f"{glob} {'names' if want else 'does not name'} {path}", matches(path, (glob,)) == want)
+
+    # The import closure: what an arm reads of its siblings' code.
+    lib = {
+        "scripts/lib/top.py": "import os\nimport mid  # noqa\nfrom json import loads\n",
+        "scripts/lib/mid.py": "from low import x\n",
+        "scripts/lib/low.py": '"""A note: import library of the DLL."""\nimport mid, os\n',
+        "scripts/lib/other.py": "import json\n",
+    }
+    siblings = set(lib)
+    expect("the closure is the module and every sibling it imports, transitively, through a cycle",
+           import_closure("scripts/lib/top.py", lib.get, siblings)
+           == {"scripts/lib/top.py", "scripts/lib/mid.py", "scripts/lib/low.py"},
+           import_closure("scripts/lib/top.py", lib.get, siblings))
+    expect("a standard module and a word no sibling has are no siblings",
+           sibling_imports(lib["scripts/lib/low.py"], siblings) == {"scripts/lib/mid.py"})
+
+    # The selection over a fixture library. Red when a declared arm is not selected by its globs
+    # or its imports, when one is selected by what it does not read, or when a changed module's
+    # own selftest is lost.
+    lib = {
+        "scripts/lib/judge.py": 'import helper\nARM_READS = {"--selftest": ("deploy/table.toml",), '
+                                '"--check": ("crates/*/Cargo.toml",)}\np.add_argument("--selftest")\n',
+        "scripts/lib/helper.py": 'MODULE_READS = ("deploy/helped.toml",)\n',
+        "scripts/lib/alone.py": 'p.add_argument("--selftest")\n',
+        "scripts/lib/bad.py": "ARM_READS = {1: 2}\n",
+    }
+    modules = sorted(set(lib) - {"scripts/lib/bad.py"})
+    for name, changed, want in (
+        ("a glob of the arm names the change", ["deploy/table.toml"], [("scripts/lib/judge.py", SELFTEST)]),
+        ("a module the arms import changed", ["scripts/lib/helper.py"],
+         [("scripts/lib/judge.py", "--check"), ("scripts/lib/judge.py", SELFTEST)]),
+        ("the declaring module itself changed", ["scripts/lib/judge.py"],
+         [("scripts/lib/judge.py", "--check"), ("scripts/lib/judge.py", SELFTEST)]),
+        ("another arm's glob", ["crates/wz-a/Cargo.toml"], [("scripts/lib/judge.py", "--check")]),
+        ("a module the arms import reads the change", ["deploy/helped.toml"],
+         [("scripts/lib/judge.py", "--check"), ("scripts/lib/judge.py", SELFTEST)]),
+        ("nothing an arm reads", ["deploy/other.toml", "crates/wz-a/src/lib.rs"], []),
+        ("an undeclared module, by its own source alone", ["scripts/lib/alone.py", "deploy/table.toml"],
+         [("scripts/lib/alone.py", SELFTEST), ("scripts/lib/judge.py", SELFTEST)]),
+    ):
+        got = [(a.module, a.arm) for a in selection(changed, lib.get, modules)]
+        expect(f"selected where {name}", got == want, got)
+    why = selection(["deploy/table.toml"], lib.get, modules)
+    expect("a selected arm says the path it reads", [a.why for a in why] == ["it reads deploy/table.toml"], why)
+    try:
+        selection(["x"], lib.get, sorted(lib))
+        expect("a declaration that cannot be read stops the selection", False)
+    except ValueError as err:
+        expect("a declaration that cannot be read stops the selection, naming its module",
+               str(err).startswith("scripts/lib/bad.py: "), str(err))
+
+    expect("a module's reads are a literal tuple of globs",
+           module_reads('MODULE_READS = ("a/*.toml",)\n') == ("a/*.toml",) and module_reads("X = 1\n") == ())
+    for name, text in (("a list", 'MODULE_READS = ["a"]\n'), ("a computed tuple", "MODULE_READS = tuple(x)\n")):
+        try:
+            module_reads(text)
+            expect(f"a module's reads as {name} are refused", False)
+        except ValueError as err:
+            expect(f"a module's reads as {name} are refused ({err})", "MODULE_READS is no" in str(err), str(err))
+    broken = {**lib, "scripts/lib/helper.py": "MODULE_READS = [1]\n"}
+    try:
+        selection(["x"], broken.get, modules)
+        expect("reads an imported module cannot say stop the selection", False)
+    except ValueError as err:
+        expect("reads an imported module cannot say stop the selection, naming that module",
+               str(err).startswith("scripts/lib/helper.py: "), str(err))
+
+    # The audit's reading of its lines.
+    root = "/w/tree"
+    reads, spawned = tracked_reads(
+        ["/w/tree/deploy/a.toml", "/w/tree/./configs/p.conf", "/usr/lib/python3/json/__init__.py",
+         "/w/tree/scripts/lib/__pycache__/x.pyc", "/w/tree/vendor/sub/include/a.h", "/w/treeish/deploy/a.toml",
+         "spawn cargo"],
+        root, {"deploy/a.toml", "configs/p.conf"}, {"vendor/sub"})
+    expect("an audit reads the tracked paths below the root, a submodule's file as its gitlink, and the "
+           "programs started", (reads, spawned) == ({"deploy/a.toml", "configs/p.conf", "vendor/sub"}, {"cargo"}),
+           (reads, spawned))
+    expect("a read neither the globs nor the closure name is undeclared, and only that",
+           undeclared({"deploy/a.toml", "scripts/lib/helper.py", "configs/p.conf"}, {"scripts/lib/helper.py"},
+                      ("deploy/*.toml",)) == ["configs/p.conf"])
+
+    # The two changes of 2026-12-12, on this tree's own declarations. Red while the module that
+    # judged each declares nothing of what it reads.
+    on_disk = lib_modules_on_disk()
+    for name, changed, arm in INCIDENTS:
+        got = [(a.module, a.arm) for a in selection(list(changed), read_tracked, on_disk)]
+        expect(f"{name} selects {arm[0]} {arm[1]}", arm in got, got)
+    got = selection(["docs/notes.md"], read_tracked, on_disk)
+    expect("CONTROL: a change no arm reads selects nothing", got == [], got)
+
+    if failures:
+        print(f"changed-gate-selftests selftest: {len(failures)} arm(s) FAILED")
         return 1
-    print(f"changed-gate-selftests selftest: {len(cases)}/{len(cases)} arm(s) pass")
+    print("changed-gate-selftests selftest: every arm passes")
     return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--selftest", action="store_true", help="drive the membership rule")
-    parser.add_argument("--range", dest="diff_range", help="the push's diff range, A..B")
+    parser.add_argument("--check", action="store_true", help="hold every declaration of what an arm reads")
+    parser.add_argument("--range", dest="diff_range", help="the change's diff range, A..B")
     args = parser.parse_args()
     if args.selftest:
         return selftest()
+    if args.check:
+        return check()
     if not args.diff_range:
-        parser.error("--range A..B is required unless --selftest")
+        parser.error("--range A..B is required unless --selftest or --check")
     return run(args.diff_range)
 
 

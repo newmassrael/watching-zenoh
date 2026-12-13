@@ -63,10 +63,10 @@ the landing preflight on each merge it makes (`made_findings`, `scripts/lib/land
 which returns the item whose merge makes such a finding as a conflict.
 
 `.gitattributes` names the driver `wz-doc-rows` for `PATHS`; git config keeps a driver's command, so
-each clone registers it once:
-
-    git config merge.wz-doc-rows.driver \
-      'python3 scripts/lib/doc_rows.py --merge %O %A %B %P --marker-size=%L || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }'
+each clone registers it once
+with `python3 scripts/lib/merge_drivers.py --install`, which registers each merge bx.toml
+declares: its command, then
+`|| { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }`.
 
 %L is the size of the conflict markers git asks the merge for: two more than the outer merge's
 where git first merges a history's two merge bases into one, so that inner merge's conflicts stay

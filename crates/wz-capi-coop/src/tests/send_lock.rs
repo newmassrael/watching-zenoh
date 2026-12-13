@@ -79,13 +79,19 @@ fn an_operation_waits_for_the_send_lock_and_the_session_lock_stays_free() {
 
 /// How long a scenario of the send-lock form may run before the test calls it stalled: a guard
 /// against a send lock taken again on its own thread or never let go, never a verdict of speed.
-#[cfg(any(feature = "listen", all(feature = "group", feature = "app-transport")))]
+#[cfg(all(
+    feature = "push",
+    any(feature = "listen", all(feature = "group", feature = "app-transport"))
+))]
 const STALL: Duration = Duration::from_secs(30);
 
 /// Run `scenario` on a thread of its own and wait for it at most [`STALL`]: a scenario that a
 /// send lock held for ever stops fails the test by name rather than hanging it. A panic in the
 /// scenario is the test's.
-#[cfg(any(feature = "listen", all(feature = "group", feature = "app-transport")))]
+#[cfg(all(
+    feature = "push",
+    any(feature = "listen", all(feature = "group", feature = "app-transport"))
+))]
 fn within(what: &str, scenario: impl FnOnce() + Send + 'static) {
     use std::sync::mpsc::RecvTimeoutError;
 
@@ -106,7 +112,10 @@ fn within(what: &str, scenario: impl FnOnce() + Send + 'static) {
 }
 
 /// Wait until `done`, which the sessions' read tasks bring about, for at most ten seconds.
-#[cfg(any(feature = "listen", all(feature = "group", feature = "app-transport")))]
+#[cfg(all(
+    feature = "push",
+    any(feature = "listen", all(feature = "group", feature = "app-transport"))
+))]
 fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !done() {
@@ -119,7 +128,7 @@ fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 /// seconds. One that falls short names how far it came and how long before the deadline it last
 /// moved, so a wait whose count stopped early (a send stalled in the session) is told apart from
 /// one still rising when the deadline came (a slow host).
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "push", feature = "listen"))]
 fn arrives(what: &str, want: usize, mut count: impl FnMut() -> usize) {
     let start = Instant::now();
     let (mut last, mut moved) = (count(), start);
@@ -140,7 +149,7 @@ fn arrives(what: &str, want: usize, mut count: impl FnMut() -> usize) {
 }
 
 /// A listener's read and its program's puts in the send-lock form, over loopback.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "push", feature = "listen"))]
 mod listener {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -235,7 +244,7 @@ mod listener {
 }
 
 /// Group members' reads and their programs' puts in the send-lock form, over an in-memory group.
-#[cfg(all(feature = "group", feature = "app-transport"))]
+#[cfg(all(feature = "push", feature = "group", feature = "app-transport"))]
 mod group {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -320,7 +329,7 @@ mod group {
 
 /// A publisher's bare puts sent as the take of its plan prepared them, with the send lock alone held
 /// (`Session::put_prepared`), beside what else takes that lock on other threads.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "push", feature = "listen"))]
 mod prepared {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;

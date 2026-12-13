@@ -3897,7 +3897,7 @@ mod arena_key_tests {
             interest: wz_capi_port::InterestRule::WhileRouterPeer,
             destination: wz_session_core::locality::Locality::Remote,
             schema: None,
-            links: wz_session_core::link_restriction::LinkRestriction::Any,
+            links: wz_session_core::link_restriction::EntityLinks::ANY,
             node: None,
         };
         let declared = engine.declare_filtered(request(None)).expect("declared");
@@ -3995,7 +3995,7 @@ mod arena_key_tests {
                 held: None,
                 announced_on: Some(WireKey::literal()),
                 retracts_naming_key: true,
-                links: wz_session_core::link_restriction::LinkRestriction::Any,
+                links: wz_session_core::link_restriction::EntityLinks::ANY,
                 order: wz_capi_port::EntityOrder::subscriber(
                     wz_session_core::locality::Locality::Any,
                     sink,

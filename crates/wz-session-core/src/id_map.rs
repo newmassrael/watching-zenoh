@@ -55,6 +55,8 @@ use crate::bounded::{CapacityFull, KeyMaker, KeyUnkept, Profile, Storage};
 use crate::caps;
 #[cfg(feature = "alloc")]
 use crate::row_pool::RowList;
+use crate::session_tables::{Presence, Present};
+use core::fmt;
 
 /// A table of values by the id the peer gave them.
 ///
@@ -510,6 +512,25 @@ pub trait PeerIds<V, H>: Default {
         let _ = (keys, slot);
     }
 
+    /// The value bound to `id`, the table lent `keys` for its slot `slot` for this read alone:
+    /// what the table [`Self::lend_ref`] lends finds. A table whose rows lie apart from it reads
+    /// them in one call, the read of its space among it.
+    ///
+    /// # Safety
+    /// As [`Self::lend`]'s.
+    unsafe fn find_lent<'a>(
+        &'a self,
+        keys: &'a H,
+        slot: crate::row_pool::PeerSlot,
+        id: u64,
+    ) -> Option<&'a V>
+    where
+        V: 'a,
+    {
+        // SAFETY: the caller's.
+        unsafe { self.lend_ref(keys, slot) }.find(id)
+    }
+
     /// Count the table to `rows` rows while it holds no id: a table whose rows are counted when
     /// it is made (`CountedIdMap`) takes `rows` as its count from here on and answers `true`,
     /// and keeps its count while it holds an id. A table of a fixed capacity, of rows lent from a
@@ -612,6 +633,20 @@ impl<V, const N: usize> PeerIds<V, crate::key_arena::LentKeys> for PooledIdMap<V
         let space = crate::row_pool::lent_space::<crate::row_pool::Keyed<V>>(keys, slot);
         // SAFETY: as `lend`'s.
         unsafe { PooledIdMap::lend_ref(self, &space) }
+    }
+
+    #[inline]
+    unsafe fn find_lent<'a>(
+        &'a self,
+        keys: &'a crate::key_arena::LentKeys,
+        slot: crate::row_pool::PeerSlot,
+        id: u64,
+    ) -> Option<&'a V>
+    where
+        V: 'a,
+    {
+        // SAFETY: as `lend`'s.
+        unsafe { self.rows.get_lent_id(keys, slot, id) }
     }
 
     // One body for each value type, out of line: every owner of a table releases it as it forgets
@@ -967,7 +1002,8 @@ impl<'a, T: 'a, H: 'a> PairedIds<'a, T, H> {
 
 impl<'a, V: 'a, T: PeerIds<V, H> + 'a, H: 'a> IdRead<'a, V> for PairedIds<'a, T, H> {
     fn find(&self, id: u64) -> Option<&'a V> {
-        self.lend::<V>().find(id)
+        // SAFETY: the pairing the caller of `Self::new` promised for `'a`.
+        unsafe { <T as PeerIds<V, H>>::find_lent(self.table, self.keys, self.slot, id) }
     }
 
     fn count(&self) -> usize {
@@ -1224,7 +1260,49 @@ pub fn key_text(literal: &str) -> Result<KeyText, KeyexprTooLong> {
 /// The peer's keyexpr aliases: `DeclKexpr.id -> keyexpr`, at most
 /// [`caps::MAX_PEER_KEYEXPR_ALIASES`] where the policy enforces a capacity.
 pub type PeerAliases<P = Profile> =
-    <P as Storage>::Ids<KeyText<P>, { caps::MAX_PEER_KEYEXPR_ALIASES }>;
+    <P as Storage>::Ids<PeerAliasRow<P>, { caps::MAX_PEER_KEYEXPR_ALIASES }>;
+
+/// A row of the peer's keyexpr aliases of the policy `P`: its key's text in the policy's form, and
+/// the key's plan where the policy keeps one.
+pub type PeerAliasRow<P = Profile> = AliasRow<KeyText<P>, <P as Storage>::PlanPresence>;
+
+/// A key the peer declared, as its alias table holds it: the key's text in the policy's form, and
+/// the key's delivery plan ([`crate::session_tables::KeyPlan`]) where the policy keeps one
+/// ([`Storage::PlanPresence`]), which comes and goes with the alias. The id names both, so a
+/// message that names the id finds its plan where it finds its key.
+pub struct AliasRow<Key, Plans: Presence = Present> {
+    key: Key,
+    plan: Plans::Table<crate::session_tables::KeyPlan>,
+}
+
+impl<Key, Plans: Presence> AliasRow<Key, Plans> {
+    /// `key`, its plan not compiled yet.
+    pub fn new(key: Key) -> Self {
+        Self {
+            key,
+            plan: Plans::empty(),
+        }
+    }
+
+    /// The key.
+    pub const fn key(&self) -> &Key {
+        &self.key
+    }
+
+    /// The key's delivery plan, none where the policy keeps none.
+    pub fn plan(&self) -> Option<&crate::session_tables::KeyPlan> {
+        Plans::get(&self.plan)
+    }
+}
+
+impl<Key: fmt::Debug, Plans: Presence> fmt::Debug for AliasRow<Key, Plans> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AliasRow")
+            .field("key", &self.key)
+            .field("plan", &self.plan())
+            .finish()
+    }
+}
 
 /// What a peer's declaration of a subscriber, a queryable or a liveliness token is remembered as,
 /// in a table that holds one per id: the keyexpr it names and whether the entity answers for it
