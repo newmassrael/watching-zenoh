@@ -4920,6 +4920,13 @@
 "wz-ext-pubsub:advanced_publisher::host::tests:::1a15bf12 engine-host" = ""
 "wz-ext-pubsub:advanced_publisher::host::tests:::1a15bf12 publisher-host" = ""
 
+# An advanced publisher's gate of each new link on its cache (`link-history-gate`, hosted by
+# `publisher-host`): refused without a cache, refused by an engine that keeps none with what stood
+# retracted, and stated on no filter for a publisher that writes to no link.
+"wz-ext-pubsub:advanced_publisher::host::tests::link_gates:::bf2bdae0" = "wz-ext-pubsub|hook|advanced_publisher::host::tests::link_gates::|"
+"wz-ext-pubsub:advanced_publisher::host::tests::link_gates:::bf2bdae0 link-history-gate" = ""
+"wz-ext-pubsub:advanced_publisher::host::tests::link_gates:::bf2bdae0 publisher-host" = ""
+
 # The same crate without the sweep, as the zenoh-pico preset builds it (its
 # `advanced-source-retention` off): the hosted subscriber starts no retention job and keeps a
 # quiet source, and the host's tests read the events of that build. NOT YET MEASURED.
@@ -8506,6 +8513,12 @@
 # without touching this row.
 "zenoh-ext:*:3f76efba" = "zenoh-ext|hook||"
 "zenoh-ext:*:3f76efba unstable" = ""
+
+# The Rust API's gate of each link an advanced publisher's puts go on (`link-history-gate`): the
+# wait's reading, the words of its refusals, and the declaration on a session of the tokio engine,
+# which keeps no gate.
+"zenoh-ext:advanced_publisher::tests::link_gates:::140143c2" = "zenoh-ext|hook|advanced_publisher::tests::link_gates::|"
+"zenoh-ext:advanced_publisher::tests::link_gates:::140143c2 link-history-gate" = ""
 
 # zenoh-ext's group on the cooperative engine (`zenoh_ext::group`, the group the C ABIs join over
 # the session's engine): two peers that join one group see each other, a member that leaves runs
