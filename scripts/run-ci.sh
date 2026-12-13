@@ -3049,6 +3049,7 @@ layer_a3_audit_catalog_status() {
 # the catalog to the interop corpus (derived from the harness call graph) and to cargo's
 # feature closure (which mechanically refutes a claim for code that is not compiled in).
 layer_a4_audit_crossimpl_proof() {
+    python3 scripts/lib/crossimpl_links.py --selftest || return 1
     bash scripts/audit-crossimpl-proof.sh
 }
 

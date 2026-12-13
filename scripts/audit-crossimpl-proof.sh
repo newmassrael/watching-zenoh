@@ -55,6 +55,9 @@
 #                            was wrong.
 #   A4-7 kind agrees with class  a `wz->zenohd` claim may only come from a file that
 #                            actually spawns zenohd, etc.
+#   A4-9 no witness lost     every (atom, test) of deploy/crossimpl-links.toml is still an
+#                            accepted claim. --write lists the ones it lacks
+#                            (scripts/lib/crossimpl_links.py).
 #
 # The roll-up is a REPORT, not a gate (A3 does the same: hard fails + a roll-up).
 #
@@ -101,4 +104,4 @@ INV_FILE="$(mktemp)"
 trap 'rm -f "$INV_FILE"' EXIT
 mnemosyne-cli query --list-inventory --json 2>/dev/null >"$INV_FILE"
 
-INV_FILE="$INV_FILE" python3 "$SCRIPT_DIR/lib/crossimpl_audit.py"
+INV_FILE="$INV_FILE" python3 "$SCRIPT_DIR/lib/crossimpl_audit.py" "$@"
