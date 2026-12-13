@@ -10140,6 +10140,56 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5815": {
+      "decision_summary": "Read a lent table in one call each (U1 T2 done).",
+      "changes_bullets": [
+        "refactor(session-core): Read an entity's other ids once its row is out.",
+        "docs(u1-table-core): State T2 done after the one-call walk.",
+        "refactor(session-core): Read a peer's lent rows in one call each."
+      ],
+      "verification_bullets": [
+        "nostd -96, pdef -288, api -656, ship -480, RAM 0 against f1692ff68a; named tests and clippy of the crate green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "T3 of the one session core follows docs/design/u1-table-core.md."
+      ]
+    },
+    "Round 5816": {
+      "decision_summary": "Walk the faces of a promised put in one body.",
+      "changes_bullets": [
+        "test(capi-coop): Make a put between promises on the world's thread.",
+        "refactor(capi-coop): Name a lent leg where a promised put walks.",
+        "docs(size): File the release DLL's fourth capability step.",
+        "refactor(capi-coop): Walk the faces of a promised put in one body."
+      ],
+      "verification_bullets": [
+        "put_targets and every_face 22 green with the red control; ship -812, RAM 0 against 5abf7e6941; put 3353.9 as before it."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C and F of the ship capabilities follow on ship-caps-cf-1217."
+      ]
+    },
+    "Round 5817": {
+      "decision_summary": "Write a session end behind a frame taken in part, where the close tells its peers.",
+      "changes_bullets": [
+        "fix(runtime-coop): Write a Close behind the rest of a one-record frame."
+      ],
+      "verification_bullets": [
+        "nostd, pdef, api and RAM all 0; 1+6+6+94 named tests and six clippy forms green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The two new legs (wz-runtime-coop beed2781, wz-capi-coop 65d3fe41) run first in the C1bnl lane."
+      ]
     }
   },
   "inventory_entries": {
