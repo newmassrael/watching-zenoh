@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Build the reduced library forms again: the core's reader stands where every caller can reach it.
+'''
+changes = '''
+- test(capi-coop): Compile a ping's helpers only where its tests are.
+- fix(capi-coop): Make a face's lent set only where a dispatch lends it.
+- fix(capi-coop): Mark a put's hold only where a build has puts.
+- fix(capi-coop): Make a step's hold a hold in a build without push.
+'''
+verification = '''
+- cargo check of facade-coop and nine forms, clippy in two forms, 7 named tests, 16 static gates
+'''
+carry = '''
+- size not measured: the code of a build with push is unchanged
+'''
