@@ -3260,12 +3260,13 @@ pub(crate) struct Takes {
     /// a read waited in a group's receive (`direct`).
     #[cfg(feature = "group")]
     pub(crate) group_inputs_rested: core::sync::atomic::AtomicUsize,
-    /// The events of a group's step handed with the lock the step is made under let go of: those
-    /// a plane reads (`direct`). A step holds that lock only where other threads reach the session.
+    /// The events of a group's step whose dispatch let go of the lock the step is made under, which
+    /// it is handed: those a plane reads (`direct`). A step holds that lock only where other
+    /// threads reach the session.
     #[cfg(all(feature = "group", feature = "threads"))]
     pub(crate) group_events_let_go: core::sync::atomic::AtomicUsize,
-    /// The records of a group's step handed with the lock the step is made under let go of and
-    /// taken again for the record's own hand: every kind but a Push (`direct`).
+    /// The records of a group's step whose hand let go of the lock the step is made under, which
+    /// the record's arm is handed: every kind but a Push, handed it apart (`direct`).
     #[cfg(all(feature = "group", feature = "threads"))]
     pub(crate) group_records_let_go: core::sync::atomic::AtomicUsize,
     /// The tries of a face's read slot a read made (`direct`): before its wait, and to turn the
@@ -16278,6 +16279,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_push_runs)]
         let alone = alone + self.takes.repeats.load(Ordering::Relaxed);
         (alone, lookups, fanned)
+    }
+
+    /// How often a face's tables were looked up since the open (`DispatchCounts::lookups`): what
+    /// a test of the lookups one record's hand makes counts.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "queryable",
+        feature = "liveliness-get"
+    ))]
+    pub(crate) fn face_lookups(&self) -> u64 {
+        self.lock().0.delivery.counts.lookups()
     }
 
     /// The lent Responses and ResponseFinals the session's links handed to the pending gets alone

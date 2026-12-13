@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Look a record's face up once, take the session for it once, and hand events and replies from one site each.
+'''
+changes = '''
+- refactor(capi-coop): Hand events and replies by one site each.
+- refactor(capi-coop): Take the session for a record out of line.
+- fix(capi-coop): Read a face's lookups in a test build without push.
+- test(capi-coop): Count no take of a record handed under its step's.
+- refactor(capi-coop): Hand a record the step's hold, not a new take.
+- refactor(capi-coop): Look a record's face up once, end arrivals once.
+'''
+verification = '''
+- the named set of wz-capi-coop, 49 tests; clippy and sixteen static gates on the same tree before the restack; size-verdict -32/-368/-384, RAM 0
+'''
+carry = '''
+- instruction counts of both arms are read after the landing
+'''
