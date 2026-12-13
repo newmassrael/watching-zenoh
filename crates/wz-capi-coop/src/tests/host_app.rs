@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::ops::Deref;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -20,6 +20,7 @@ use wz_session_core::app_transport::{
     AppPort, AppTransport, LockedCall, SessionTransport, TableLock,
 };
 use wz_session_core::locality::Locality;
+use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
@@ -73,6 +74,10 @@ struct Bridge {
     peers: Mutex<HashMap<(Side, LinkHandle), LinkHandle>>,
     /// Each group link a session joined, by the session's side.
     groups: Mutex<Vec<(Side, LinkHandle)>>,
+    /// The Frames the sessions sent on their groups.
+    group_frames: AtomicUsize,
+    /// Whether the listener's stream links take nothing more, as a full socket takes nothing.
+    full: AtomicBool,
     /// What the test asks at each write of a stream link of a side, before its bytes are handed
     /// on, and the side.
     watch: Mutex<Option<Watch>>,
@@ -157,7 +162,17 @@ impl AppPort for End {
     fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
         let Self(bridge, side) = self;
         if bridge.groups.lock().unwrap().contains(&(*side, link)) {
+            // The low five bits of a header are its message's id.
+            if bytes
+                .first()
+                .is_some_and(|head| head & 0x1f == wz_session_core::wire_const::T_MID_FRAME)
+            {
+                bridge.group_frames.fetch_add(1, Ordering::SeqCst);
+            }
             return ProgramSend::Wrote(bytes.len());
+        }
+        if *side == Side::Listener && bridge.full.load(Ordering::SeqCst) {
+            return ProgramSend::WouldBlock;
         }
         if let Some((watched, watch)) = bridge.watch.lock().unwrap().as_ref() {
             if watched == side {
@@ -215,6 +230,17 @@ impl Drop for Stepped {
 /// A session on `side` of `bridge` opened with `config`, its transport the bridge's, and the
 /// transport, which the session's links hold.
 fn open_on(bridge: &Arc<Bridge>, side: Side, config: CoopConfig) -> (Stepped, Arc<AppTransport>) {
+    let policy = crate::engine::resolve_policy(&config);
+    open_on_under(bridge, side, config, policy)
+}
+
+/// [`open_on`] under `policy`, the session's policies in place of the build's defaults.
+fn open_on_under(
+    bridge: &Arc<Bridge>,
+    side: Side,
+    config: CoopConfig,
+    policy: SessionPolicy,
+) -> (Stepped, Arc<AppTransport>) {
     let transport = Arc::new(AppTransport::new(
         Box::new(Table(Mutex::new(AppLinkTable::new()))),
         Box::new(End(Arc::clone(bridge), side)),
@@ -232,7 +258,7 @@ fn open_on(bridge: &Arc<Bridge>, side: Side, config: CoopConfig) -> (Stepped, Ar
         &config.limits,
     ))
     .waited_by_owner();
-    let engine = Session::open(links, host::Clock, host::Entropy, config)
+    let engine = Session::open_with_policy(links, host::Clock, host::Entropy, config, policy)
         .expect("the session opens over the program's transport");
     (Stepped::new(engine), transport)
 }
@@ -569,6 +595,111 @@ mod puts_beside_a_group {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+        drop(reader);
+        drop(publisher);
+    }
+
+    /// A put that states an admission retry, with a peer up beside the group whose link takes
+    /// nothing more, is sent to the group once, on its first pass, while every further pass offers
+    /// it to the peer alone, and succeeds. CONTROL: the peer hears the retried puts while its link
+    /// takes them. Turned red by a retry that sends the groups the put on each pass, or on none
+    /// (`Session::retry_on_links`).
+    #[cfg(feature = "admission-retry")]
+    #[test]
+    fn a_put_that_states_a_retry_goes_to_the_group_on_its_first_pass_alone() {
+        use wz_session_core::admission_retry::AdmissionRetry;
+        use wz_session_core::app_link_table::STREAM_FRAME_MAX;
+        use wz_session_core::limit_binding::Quota;
+        use wz_session_core::policy::PublisherAdmissionRetry;
+        use wz_session_core::qos::Priority;
+        use wz_session_core::session_init_params::TxQueueConf;
+
+        const RETRY: AdmissionRetry = AdmissionRetry {
+            attempts: 3,
+            delay_ms: 1,
+        };
+        /// What each put carries: one Frame of the group's batch, and a fortieth of a link's.
+        static PAYLOAD: [u8; 1_500] = [b'r'; 1_500];
+        /// The most puts made before one finds the peer's link full: past the frame the link holds
+        /// for the program and the two batches of the lane behind it.
+        const FILL_AT_MOST: usize = 256;
+
+        let bridge = Arc::new(Bridge::default());
+        let mut config = CoopConfig {
+            listen: vec![AT.to_owned()],
+            lease_ms: 60_000,
+            tx_queue: TxQueueConf {
+                sizes: [2; Priority::NUM],
+                ..client_config().tx_queue
+            },
+            ..member_config(0xa1, GROUP)
+        };
+        // The read task sends the group nothing while the puts are counted: a put finds the
+        // group's send place free.
+        config.groups[0].profile.join_interval_ms = 600_000;
+        config.groups[0].profile.lease_ms = 1_800_000;
+        // A link's queue of one frame, which any byte held for the program fills.
+        config
+            .limits
+            .select_app_link_queue_bytes(Quota::at_most(STREAM_FRAME_MAX))
+            .expect("a queue of one whole frame");
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_publisher_admission_retry(PublisherAdmissionRetry::On)
+            .expect("a build carrying admission-retry admits it on");
+        let (publisher, _listening) = open_on_under(&bridge, Side::Listener, config, policy);
+        let (reader, _dialling) = open_on(
+            &bridge,
+            Side::Dialler,
+            CoopConfig {
+                endpoints: vec![AT.to_owned()],
+                zid: config_zid(0xc1),
+                lease_ms: 60_000,
+                ..client_config()
+            },
+        );
+        let heard = Arc::new(AtomicUsize::new(0));
+        let count = heard.clone();
+        reader
+            .declare_entity_on_wire(
+                KEY,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    }),
+                ),
+            )
+            .expect("the reader declares the subscriber");
+        let retried = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(CongestionControl::Block)
+            .with_admission_retry(RETRY);
+        let put = || publisher.publish_on_wire_all(KEY, &WireKey::literal(), &PAYLOAD, &retried);
+        let stalled = Instant::now() + STALL;
+        while heard.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < stalled, "STALL: no put reached the peer");
+            assert_eq!(put(), Ok(0), "CONTROL: a retried put both take");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        bridge.full.store(true, Ordering::SeqCst);
+        let frames = || bridge.group_frames.load(Ordering::SeqCst);
+        let pauses = || publisher.takes.retry_pauses.load(Ordering::Relaxed);
+        let found_full = (0..FILL_AT_MOST).find_map(|_| {
+            let (sent, paused) = (frames(), pauses());
+            assert_eq!(put(), Ok(0), "a retry that found no room succeeds");
+            let paused = pauses() - paused;
+            (paused > 0).then(|| (paused, frames() - sent))
+        });
+        assert_eq!(
+            found_full,
+            Some((usize::from(RETRY.attempts), 1)),
+            "a pause for each further pass, and the group's one write"
+        );
+        bridge.full.store(false, Ordering::SeqCst);
         drop(reader);
         drop(publisher);
     }
