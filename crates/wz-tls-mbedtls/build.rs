@@ -114,6 +114,19 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         cmake_config.define("CMAKE_C_FLAGS_RELEASE", "/O2 /Ob2 /DNDEBUG");
     }
+    // Where nothing unwinds, the C carries no unwind tables either, as the Rust side carries
+    // none. The profile's debug information still describes the frames: with it the compiler
+    // writes them to .debug_frame, which a debugger reads from the split debug file. CMake's
+    // Release type, named below, asks for no debug information, so it is asked for here.
+    let no_unwind = wz_cdylib_build::target_drops_c_unwind_tables();
+    if no_unwind {
+        for flag in wz_cdylib_build::no_unwind_c_flags() {
+            cmake_config.cflag(flag);
+        }
+        if env::var("DEBUG").as_deref() == Ok("true") {
+            cmake_config.cflag("-g");
+        }
+    }
     let dst = cmake_config
         .define("TF_PSA_CRYPTO_DIR", &crypto)
         .define("MBEDTLS_CONFIG_FILE", config.join(TLS_CONFIG))
@@ -150,6 +163,12 @@ fn main() {
     }
     if quic {
         channel.define("WZ_TLS_QUIC", Some("1"));
+    }
+    // The cc crate gives the channel the profile's debug information itself.
+    if no_unwind {
+        for flag in wz_cdylib_build::no_unwind_c_flags() {
+            channel.flag(flag);
+        }
     }
     channel.compile("wz_tls");
     emit_system_imports(Path::new(&env::var("OUT_DIR").expect("set by cargo")));

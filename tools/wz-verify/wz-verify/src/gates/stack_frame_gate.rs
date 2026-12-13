@@ -6,8 +6,8 @@
 //!
 //! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
 //! stack_frame_gate`, in place of its script. The script stays for `--check`, which reads an ELF a
-//! build made, and for the modules that import it (`scripts/kit-lane.sh`, `image_top_report`,
-//! `resource_budget_gate`, `stack_bound_gate`), until they are ported.
+//! build made, and for the modules that import it (`scripts/kit-lane.sh`, `capability_cost_gate`,
+//! `image_top_report`, `resource_budget_gate`, `stack_bound_gate`), until they are ported.
 //!
 //! The port of `scripts/lib/stack_frame_gate.py`, whose docstring states the rule. The static
 //! modes (`--population`, `--selftest`, `--list`) print what the script prints; the frame reader,
@@ -23,9 +23,9 @@
 //! 2. `worst_chain` visits a function's callees in address order, where the script iterates a
 //!    Python `set` of addresses. The two differ only in which of two chains of the same depth is
 //!    named, and only over a real disassembly, which this port does not read (difference 1).
-//! 3. A number the patterns capture is read as ASCII decimal digits; Python's `int` also reads
-//!    the other Unicode decimal digits `\d` matches, which no objdump listing or declared stack
-//!    holds. A number this cannot read is 0.
+//! 3. A number the patterns capture is read as ASCII decimal digits, or hex digits after `0x`;
+//!    Python's `int` also reads the other Unicode decimal digits `\d` matches, which no objdump
+//!    listing or declared stack holds. A number this cannot read is 0.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
@@ -147,8 +147,14 @@ fn re(pattern: &str) -> Re {
 pub(crate) static COLD: LazyLock<Re> = LazyLock::new(|| {
     re(r"panic|unwrap_failed|expect_failed|rust_begin_unwind|index_fail|slice_(?:start|end)_index")
 });
-static HEAD: LazyLock<Re> = LazyLock::new(|| re(r"^([0-9a-f]{8}) <(.*)>:$"));
-static SUB_IMM: LazyLock<Re> = LazyLock::new(|| re(r"\bsub(?:w|\.w)?\s+sp,\s*(?:sp,\s*)?#(\d+)"));
+static HEAD: LazyLock<Re> = LazyLock::new(|| re(r"^([0-9a-f]{8}|[0-9a-f]{16}) <(.*)>:$"));
+/// An immediate as objdump prints it: decimal in Thumb code, `0x` hex in AArch64 and x86_64 code.
+const NUMBER: &str = r"(0x[0-9a-f]+|\d+)";
+static SUB_IMM: LazyLock<Re> = LazyLock::new(|| {
+    re(&format!(
+        r"\bsub(?:w|\.w)?\s+sp,\s*(?:sp,\s*)?#{NUMBER}(?:,\s*lsl\s*#(\d+))?"
+    ))
+});
 static PUSH: LazyLock<Re> =
     LazyLock::new(|| re(r"\b(?:push|stmdb)(?:\.w)?\s+(?:sp!,\s*)?\{([^}]*)\}"));
 static MOVW: LazyLock<Re> = LazyLock::new(|| re(r"\bmovw\s+(r\d+|ip),\s*#(\d+)"));
@@ -156,6 +162,28 @@ static MOVT: LazyLock<Re> = LazyLock::new(|| re(r"\bmovt\s+(r\d+|ip),\s*#(\d+)")
 static SUB_REG: LazyLock<Re> = LazyLock::new(|| re(r"\bsub(?:\.w)?\s+sp,\s*sp,\s*(r\d+|ip)"));
 /// A word stored below sp with the pointer written back: it lowers sp as a push does.
 static PREDEC: LazyLock<Re> = LazyLock::new(|| re(r"\bstr(?:\.w)?\s+\w+,\s*\[sp,\s*#-(\d+)\]!"));
+/// AArch64: a register pair stored below sp with the pointer written back.
+static PAIR_PREDEC: LazyLock<Re> =
+    LazyLock::new(|| re(r"\bstp\s+\w+,\s*\w+,\s*\[sp,\s*#-(\d+)\]!"));
+/// x86_64 in AT&T syntax: a register saved, sp lowered by an immediate, and the `add` of a
+/// negative one (`0xff..80` as GNU objdump prints -128, `-128` as LLVM's does).
+static PUSH_REG: LazyLock<Re> = LazyLock::new(|| re(r"\bpushq?\s+%\w+"));
+static SUB_RSP: LazyLock<Re> = LazyLock::new(|| re(&format!(r"\bsubq?\s+\${NUMBER},\s*%rsp\b")));
+static ADD_RSP: LazyLock<Re> =
+    LazyLock::new(|| re(r"\baddq?\s+\$(0xf[0-9a-f]{15}|-\d+),\s*%rsp\b"));
+/// The store of zero that touches each page of a probed frame; it lowers nothing.
+static PROBE: LazyLock<Re> = LazyLock::new(|| re(r"\$0x0,\s*\(%rsp\)|\bstr\s+xzr,\s*\[sp\]"));
+/// The limit a probe loop runs sp down to, set below sp before the loop: on x86_64 from a copy of
+/// sp (`mov %rsp,%r11`, then `sub $N,%r11`), on AArch64 at once (`sub x9, sp, #N, lsl #12`).
+static SP_COPY: LazyLock<Re> = LazyLock::new(|| re(r"\bmovq?\s+%rsp,\s*%(\w+)"));
+static LIMIT_X86: LazyLock<Re> = LazyLock::new(|| re(&format!(r"\bsubq?\s+\${NUMBER},\s*%(\w+)")));
+static LIMIT_A64: LazyLock<Re> = LazyLock::new(|| {
+    re(&format!(
+        r"\bsub\s+(x\d+),\s*sp,\s*#{NUMBER}(?:,\s*lsl\s*#(\d+))?"
+    ))
+});
+/// The probe loop's branch back, which ends it.
+static LOOP_BACK: LazyLock<Re> = LazyLock::new(|| re(r"\bj(?:ne|nz)\s|\bb\.ne\s"));
 static CALL: LazyLock<Re> = LazyLock::new(|| re(r"\t(?:bl|b|b\.w)\t([0-9a-f]+) <"));
 /// A call through a register, `blx rN` or the tail call `bx rN`; `bx lr` is a return.
 /// A call through a register: a `blx`, or a `bx` to any register but `lr`.
@@ -177,6 +205,15 @@ fn head(s: &str, n: usize) -> &str {
 
 /// `(frame bytes, demangled name)` for each function whose prologue lowers sp.
 pub fn frames(disassembly: &str) -> Vec<(i64, String)> {
+    prologue_frames(disassembly)
+        .into_iter()
+        .filter(|(frame, _)| *frame != 0)
+        .collect()
+}
+
+/// `(frame bytes, demangled name)` for each function of a disassembly, in its order: what its
+/// prologue lowers sp by, 0 where it lowers none.
+pub fn prologue_frames(disassembly: &str) -> Vec<(i64, String)> {
     let lines = py::splitlines(disassembly);
     let mut found = Vec::new();
     let mut i = 0;
@@ -187,15 +224,21 @@ pub fn frames(disassembly: &str) -> Vec<(i64, String)> {
         };
         let mut frame = 0i64;
         let mut regs: HashMap<&str, i64> = HashMap::new();
+        let mut sp_copy: Option<&str> = None;
+        let mut probing = false;
         let mut seen = 0;
         let mut j = i + 1;
         while j < lines.len() && HEAD.match_(lines[j]).is_none() && seen < PROLOGUE {
             let line = lines[j];
             j += 1;
-            if !line.contains('\t') {
+            if !line.contains('\t') || PROBE.search(line).is_some() {
                 continue;
             }
             seen += 1;
+            if probing {
+                probing = LOOP_BACK.search(line).is_none();
+                continue;
+            }
             if let Some(push) = PUSH.search(line) {
                 let pushed = push.g(1).split(',').filter(|r| !py::strip(r).is_empty());
                 frame += 4 * pushed.count() as i64;
@@ -204,7 +247,33 @@ pub fn frames(disassembly: &str) -> Vec<(i64, String)> {
                 frame += int(predec.g(1));
             }
             if let Some(sub) = SUB_IMM.search(line) {
-                frame += int(sub.g(1));
+                frame += number(sub.g(1), sub.get(2));
+            }
+            if let Some(pair) = PAIR_PREDEC.search(line) {
+                frame += int(pair.g(1));
+            }
+            if PUSH_REG.search(line).is_some() {
+                frame += 8;
+            }
+            if let Some(sub) = SUB_RSP.search(line) {
+                frame += number(sub.g(1), None);
+            }
+            if let Some(add) = ADD_RSP.search(line) {
+                frame += lowered_by_add(add.g(1));
+            }
+            if let Some(copy) = SP_COPY.search(line) {
+                sp_copy = Some(copy.g(1));
+            }
+            if let Some(limit) = LIMIT_X86
+                .search(line)
+                .filter(|limit| Some(limit.g(2)) == sp_copy)
+            {
+                frame += number(limit.g(1), None);
+                probing = true;
+            }
+            if let Some(limit) = LIMIT_A64.search(line) {
+                frame += number(limit.g(2), limit.get(3));
+                probing = true;
             }
             if let Some(movw) = MOVW.search(line) {
                 regs.insert(movw.g(1), int(movw.g(2)));
@@ -220,12 +289,34 @@ pub fn frames(disassembly: &str) -> Vec<(i64, String)> {
                 }
             }
         }
-        if frame != 0 {
-            found.push((frame, head.g(2).to_string()));
-        }
+        found.push((frame, head.g(2).to_string()));
         i = j;
     }
     found
+}
+
+/// An immediate a pattern captured, shifted left by AArch64's `lsl` where one was (difference 3).
+fn number(text: &str, shift: Option<&str>) -> i64 {
+    let value = match text.strip_prefix("0x") {
+        Some(hex) => i64::from_str_radix(hex, 16).unwrap_or(0),
+        None => int(text),
+    };
+    match shift {
+        Some(by) => u32::try_from(int(by))
+            .ok()
+            .and_then(|by| value.checked_shl(by))
+            .unwrap_or(0),
+        None => value,
+    }
+}
+
+/// What the `add` of a negative immediate to sp lowers it by: the immediate as LLVM's objdump
+/// prints it (`-128`), or its 64-bit two's complement as GNU objdump does.
+fn lowered_by_add(raw: &str) -> i64 {
+    match raw.strip_prefix("0x") {
+        Some(hex) => u64::from_str_radix(hex, 16).map_or(0, |v| v.wrapping_neg() as i64),
+        None => -int(raw),
+    }
 }
 
 /// The deepest chain of direct calls the reader could follow.
@@ -654,6 +745,78 @@ const FIXTURE: &str = "\
     6008:\tbdf0      \tpop\t{r4, r5, r6, r7, pc}
 ";
 
+/// The prologues of a host library, as GNU objdump prints them: x86_64 in AT&T syntax, AArch64.
+const HOST_FIXTURE: &str = "\
+0000000000010000 <x86_pushes_and_sub>:
+   10000:\t55                   \tpush   %rbp
+   10001:\t41 57                \tpush   %r15
+   10003:\t53                   \tpush   %rbx
+   10004:\t48 81 ec 98 15 00 00 \tsub    $0x1598,%rsp
+   1000b:\tc3                   \tret
+
+0000000000011000 <x86_unrolled_probes>:
+   11000:\t55                   \tpush   %rbp
+   11001:\t41 57                \tpush   %r15
+   11003:\t41 56                \tpush   %r14
+   11005:\t41 55                \tpush   %r13
+   11007:\t41 54                \tpush   %r12
+   11009:\t53                   \tpush   %rbx
+   1100a:\t48 81 ec 00 10 00 00 \tsub    $0x1000,%rsp
+   11011:\t48 c7 04 24 00 00 00 \tmovq   $0x0,(%rsp)
+   11019:\t48 81 ec 00 10 00 00 \tsub    $0x1000,%rsp
+   11020:\t48 c7 04 24 00 00 00 \tmovq   $0x0,(%rsp)
+   11028:\t48 81 ec 00 10 00 00 \tsub    $0x1000,%rsp
+   1102f:\t48 c7 04 24 00 00 00 \tmovq   $0x0,(%rsp)
+   11037:\t48 81 ec 00 10 00 00 \tsub    $0x1000,%rsp
+   1103e:\t48 c7 04 24 00 00 00 \tmovq   $0x0,(%rsp)
+   11046:\t48 81 ec 68 24 00 00 \tsub    $0x2468,%rsp
+   1104d:\tc3                   \tret
+
+0000000000012000 <x86_probe_loop>:
+   12000:\t49 89 e3             \tmov    %rsp,%r11
+   12003:\t49 81 eb 00 90 00 00 \tsub    $0x9000,%r11
+   1200a:\t48 81 ec 00 10 00 00 \tsub    $0x1000,%rsp
+   12011:\t48 c7 04 24 00 00 00 \tmovq   $0x0,(%rsp)
+   12019:\t4c 39 dc             \tcmp    %r11,%rsp
+   1201c:\t75 ec                \tjne    1200a <x86_probe_loop+0xa>
+   1201e:\t48 81 ec e8 01 00 00 \tsub    $0x1e8,%rsp
+   12025:\tc3                   \tret
+
+0000000000013000 <x86_add_of_minus_128>:
+   13000:\t53                   \tpush   %rbx
+   13001:\t48 83 c4 80          \tadd    $0xffffffffffffff80,%rsp
+   13005:\tc3                   \tret
+
+0000000000014000 <x86_no_frame>:
+   14000:\t49 89 fb             \tmov    %rdi,%r11
+   14003:\t49 83 eb 01          \tsub    $0x1,%r11
+   14007:\tc3                   \tret
+
+0000000000020000 <a64_pair_and_sub>:
+   20000:\ta9bf7bfd \tstp\tx29, x30, [sp, #-16]!
+   20004:\t910003fd \tmov\tx29, sp
+   20008:\td10c03ff \tsub\tsp, sp, #0x300
+   2000c:\td65f03c0 \tret
+
+0000000000021000 <a64_shifted_sub>:
+   21000:\ta9be7bfd \tstp\tx29, x30, [sp, #-32]!
+   21004:\tf9000bf3 \tstr\tx19, [sp, #16]
+   21008:\td1400bff \tsub\tsp, sp, #0x2, lsl #12
+   2100c:\tf90003ff \tstr\txzr, [sp]
+   21010:\td111c3ff \tsub\tsp, sp, #0x470
+   21014:\td65f03c0 \tret
+
+0000000000022000 <a64_probe_loop>:
+   22000:\ta9bf7bfd \tstp\tx29, x30, [sp, #-16]!
+   22004:\td14027e9 \tsub\tx9, sp, #0x9, lsl #12
+   22008:\td14007ff \tsub\tsp, sp, #0x1, lsl #12
+   2200c:\teb2963ff \tcmp\tsp, x9
+   22010:\tf90003ff \tstr\txzr, [sp]
+   22014:\t54ffffa1 \tb.ne\t22008 <a64_probe_loop+0x8>
+   22018:\td10783ff \tsub\tsp, sp, #0x1e0
+   2201c:\td65f03c0 \tret
+";
+
 /// A small program as `objdump -d -C` prints it: `entry` (frame 24) calls `mid` (frame 40, which
 /// calls `leaf`, frame 16), calls a panic (frame 520) and makes one call through a register;
 /// `poll_erased::<task>` (frame 72) is called by nothing and calls `leaf`.
@@ -743,6 +906,60 @@ fn selftest_failures() -> Vec<String> {
         "a word stored below sp with write-back is a frame word",
         read_of("aligned_push"),
         Seen::Int(Some(20 + 4)),
+    );
+    let host: HashMap<String, i64> = prologue_frames(HOST_FIXTURE)
+        .into_iter()
+        .map(|(frame, name)| (name, frame))
+        .collect();
+    let host_of = |name: &str| Seen::Int(host.get(name).copied());
+    expect(
+        "x86_64: three pushes and a sub",
+        host_of("x86_pushes_and_sub"),
+        Seen::Int(Some(24 + 0x1598)),
+    );
+    expect(
+        "x86_64: four unrolled probes past six pushes, the last sub still read",
+        host_of("x86_unrolled_probes"),
+        Seen::Int(Some(48 + 4 * 4096 + 0x2468)),
+    );
+    expect(
+        "x86_64: a probe loop takes its limit, not its page again",
+        host_of("x86_probe_loop"),
+        Seen::Int(Some(0x9000 + 0x1E8)),
+    );
+    expect(
+        "x86_64: the add of -128",
+        host_of("x86_add_of_minus_128"),
+        Seen::Int(Some(8 + 128)),
+    );
+    expect(
+        "x86_64: a register sub not from sp is no frame",
+        host_of("x86_no_frame"),
+        Seen::Int(Some(0)),
+    );
+    expect(
+        "aarch64: a pair written back and a sub",
+        host_of("a64_pair_and_sub"),
+        Seen::Int(Some(16 + 0x300)),
+    );
+    expect(
+        "aarch64: a shifted sub past a probe",
+        host_of("a64_shifted_sub"),
+        Seen::Int(Some(32 + 0x2000 + 0x470)),
+    );
+    expect(
+        "aarch64: a probe loop takes its limit, not its page again",
+        host_of("a64_probe_loop"),
+        Seen::Int(Some(16 + 0x9000 + 0x1E0)),
+    );
+    expect(
+        "a function with no frame is absent from frames",
+        Seen::Bool(
+            frames(HOST_FIXTURE)
+                .iter()
+                .any(|(_, name)| name == "x86_no_frame"),
+        ),
+        Seen::Bool(false),
     );
 
     let many: Vec<(i64, String)> = (0..MIN_FRAMED_FUNCTIONS)
@@ -937,7 +1154,8 @@ impl Gate for StackFrame {
                  frame and an image with almost none, past two clean controls (4,816 bytes on \
                  16 KiB, and exactly half); follows a chain through a polled task past a panic, \
                  counts a call through a register, and refuses a chain over the stack and a figure \
-                 past the tolerance",
+                 past the tolerance; reads x86_64's pushes, subs, unrolled probes, probe loop and add \
+                 of -128, and aarch64's written-back pair, shifted sub and probe loop",
             );
         } else {
             report.code = 1;
@@ -982,8 +1200,8 @@ impl Gate for StackFrame {
 #[cfg(test)]
 mod tests {
     use super::{
-        check, frames, judge, judge_chain, selftest_failures, worst_chain, CHAIN_FIXTURE, CLI,
-        FIXTURE, IMAGES, MIN_FRAMED_FUNCTIONS, PEAK_TOLERANCE,
+        check, frames, judge, judge_chain, prologue_frames, selftest_failures, worst_chain,
+        CHAIN_FIXTURE, CLI, FIXTURE, HOST_FIXTURE, IMAGES, MIN_FRAMED_FUNCTIONS, PEAK_TOLERANCE,
     };
     use std::collections::HashMap;
 
@@ -1021,6 +1239,32 @@ mod tests {
         assert_eq!(read.get("small_sub"), Some(&16));
         assert!(!read.contains_key("no_frame"));
         assert_eq!(read.get("aligned_push"), Some(&24));
+    }
+
+    #[test]
+    fn stack_frame_gate_reads_each_host_prologue_shape() {
+        let read: HashMap<String, i64> = prologue_frames(HOST_FIXTURE)
+            .into_iter()
+            .map(|(f, n)| (n, f))
+            .collect();
+        assert_eq!(read.get("x86_pushes_and_sub"), Some(&(24 + 0x1598)));
+        // Red if a probe's store counts against the instructions read: the last sub is past them.
+        assert_eq!(
+            read.get("x86_unrolled_probes"),
+            Some(&(48 + 4 * 4096 + 0x2468))
+        );
+        // Red if the loop's own sub of a page is counted on top of its limit.
+        assert_eq!(read.get("x86_probe_loop"), Some(&(0x9000 + 0x1E8)));
+        assert_eq!(read.get("x86_add_of_minus_128"), Some(&136));
+        // Red if a register sub is taken for a probe limit without a copy of sp before it.
+        assert_eq!(read.get("x86_no_frame"), Some(&0));
+        assert_eq!(read.get("a64_pair_and_sub"), Some(&(16 + 0x300)));
+        // Red if the shift of a sub is lost, or a hex immediate read as decimal.
+        assert_eq!(read.get("a64_shifted_sub"), Some(&(32 + 0x2000 + 0x470)));
+        assert_eq!(read.get("a64_probe_loop"), Some(&(16 + 0x9000 + 0x1E0)));
+        assert!(!frames(HOST_FIXTURE)
+            .iter()
+            .any(|(_, name)| name == "x86_no_frame"));
     }
 
     #[test]

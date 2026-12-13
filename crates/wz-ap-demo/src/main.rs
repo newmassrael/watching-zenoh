@@ -102,6 +102,8 @@ mod args;
 #[cfg(feature = "engine-coop")]
 mod coop_demo;
 #[cfg(feature = "engine-coop")]
+mod coop_mesh;
+#[cfg(feature = "engine-coop")]
 mod coop_storage_host;
 mod flags;
 mod runner;
@@ -582,8 +584,8 @@ fn demo_main() -> ExitCode {
     // `--client-node <listen>` is the same mesh announcing the client role: a client that binds
     // its listen endpoints and dials its router, as upstream's client does
     // (`zenoh/src/net/runtime/orchestrator.rs` @ `async fn start_client(&self) -> ZResult<()> {`).
-    // `--coop-engine` runs the single-session run alone; the run-modes below would take the
-    // flag and run on the tokio engine regardless.
+    // `--coop-engine` runs the single-session run and these two on the cooperative engine; the
+    // router run-modes below would take the flag and run on the tokio engine regardless.
     #[cfg(feature = "engine-coop")]
     let coop_engine = match crate::coop_demo::coop_engine_flag(rest) {
         Ok(asked) => asked,
@@ -609,6 +611,47 @@ fn demo_main() -> ExitCode {
         (None, Some(listen)) => Some((listen, true)),
         (None, None) => None,
     };
+    // `--coop-engine`: the mesh node on the zenoh API over the cooperative engine, beside the
+    // tokio one until a lane's verdict on it is the same (docs/design/tokio-engine-exit.md, T9).
+    #[cfg(feature = "engine-coop")]
+    if let (true, Some((listen, as_client))) = (coop_engine, &mesh_arm) {
+        let zid = match parse_pair(rest, "--zid")
+            .map(|h| parse_zid_hex(&h))
+            .transpose()
+        {
+            Ok(zid) => zid,
+            Err(e) => {
+                eprintln!("wz-ap-demo: --zid {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let linkstate = match crate::args::parse_peer_mode(rest) {
+            Ok(linkstate) => linkstate,
+            Err(message) => {
+                eprintln!("wz-ap-demo: {message}");
+                return ExitCode::from(2);
+            }
+        };
+        return run_coop_mesh_mode(crate::coop_mesh::CoopMesh {
+            listen: crate::args::split_endpoint_list(listen),
+            connect: parse_pair(rest, "--connect")
+                .map(|list| crate::args::split_endpoint_list(&list))
+                .unwrap_or_default(),
+            as_client: *as_client,
+            zid,
+            linkstate,
+            publish: parse_pair(rest, "--publish"),
+            subscribe: parse_pair(rest, "--subscribe"),
+            unsubscribe_after_data: rest.iter().any(|a| a == "--unsubscribe-after-data"),
+            tuning,
+            timestamping,
+            connect_phase: crate::coop_demo::ConnectPhase {
+                retry: connect_retry,
+                timeout: connect_timeout,
+            },
+            uncarried: crate::coop_mesh::uncarried_flags(rest),
+        });
+    }
     if let Some((peer_listen, as_client)) = mesh_arm {
         #[cfg(feature = "routing-peer")]
         {
@@ -3363,6 +3406,27 @@ fn run_storage_host_mode(listen: String, opts: crate::runner::StorageHostOpts) -
         }
     };
     match runtime.block_on(crate::runner::run_storage_host(&listen, opts)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("wz-ap-demo: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// The mesh node on the cooperative engine (`--coop-engine --peer <listen>` or
+/// `--client-node <listen>`, [`coop_mesh::run`]).
+#[cfg(feature = "engine-coop")]
+fn run_coop_mesh_mode(mesh: crate::coop_mesh::CoopMesh) -> ExitCode {
+    env_logger::Builder::from_env(env_logger::Env::default().filter_or("RUST_LOG", "info")).init();
+    let runtime = match build_demo_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("wz-ap-demo: tokio runtime build failed: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    match runtime.block_on(crate::coop_mesh::run(mesh)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("wz-ap-demo: {e}");

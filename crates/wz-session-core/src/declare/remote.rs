@@ -1520,7 +1520,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             return self.missed(kind, peer, keys, local_matching);
         }
         peer.changed(kind);
-        let met = meets(resolved);
+        let met = meets.call(resolved);
         // An entity the peer already declared with this completeness is not news: the row is
         // kept for a withdrawal by either id and the application hears of it once.
         #[cfg(feature = "alloc")]
@@ -1606,7 +1606,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             return false;
         };
         peer.changed(kind);
-        let met = meets(row.keyexpr.as_ref());
+        let met = meets.call(row.keyexpr.as_ref());
         // Told gone when the entity's last declaration goes, under the id it was told by.
         #[cfg(feature = "alloc")]
         let report = {
@@ -1714,7 +1714,21 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
 #[derive(Clone, Copy)]
 pub(crate) struct Reads<'r> {
     pub(crate) local: &'r dyn Fn(&Criterion) -> bool,
-    pub(crate) meets: &'r dyn Fn(&str) -> bool,
+    pub(crate) meets: KeyMeets<'r>,
+}
+
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+crate::thin_fn! {
+    /// Whether a key meets one of the session's write filters, as a dispatch reads each row it
+    /// moves (`Told`): a thin callback, so the closure a caller hands is one body in the image
+    /// and not a second copy behind a vtable's `call_once`.
+    pub struct KeyMeets: Fn(key: &str) -> bool;
+}
+
+/// Every key read as met (`Reads::every`).
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+fn met_by_every_key(_: &str) -> bool {
+    true
 }
 
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
@@ -1723,7 +1737,7 @@ impl<'r> Reads<'r> {
     pub(crate) fn every(local: &'r dyn Fn(&Criterion) -> bool) -> Self {
         Self {
             local,
-            meets: &|_| true,
+            meets: KeyMeets::new(&met_by_every_key),
         }
     }
 }
@@ -1924,7 +1938,7 @@ mod tests {
             MappingSpaces::with_own(&theirs, &own),
             Reads {
                 local: &|_| false,
-                meets,
+                meets: KeyMeets::new(&meets),
             },
         )
     }
@@ -2054,7 +2068,7 @@ mod tests {
             MappingSpaces::with_own(&theirs, own),
             Reads {
                 local: &|_| false,
-                meets: &|_| false,
+                meets: KeyMeets::new(&|_| false),
             },
         )
     }

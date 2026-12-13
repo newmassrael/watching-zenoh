@@ -1365,7 +1365,7 @@ impl Declarer<EngineHold> for PlainEntities {
             self.existing(),
             announced_on,
             order,
-            self.links,
+            wz_session_core::link_restriction::EntityLinks::of(self.links),
         )
         .map(|declared| declared.id)
         .map_err(entity_refused)
@@ -1551,13 +1551,26 @@ pub unsafe extern "C" fn ze_declare_advanced_subscriber(
     callback: *mut z_moved_closure_sample_t,
     options: *mut ze_advanced_subscriber_options_t,
 ) -> ZResult {
-    guarded(|| declare_advanced_subscriber(zs, subscriber, keyexpr, callback, options, None))
+    guarded(|| {
+        declare_advanced_subscriber(
+            zs,
+            subscriber,
+            keyexpr,
+            callback,
+            options,
+            None,
+            #[cfg(feature = "link-history-gate")]
+            false,
+        )
+    })
 }
 
 /// The body of every door that declares an owned advanced subscriber: pico's, and the one whose
 /// subscriber holds samples back in bytes the program lends (`storage`, given back on every
 /// refusal and once the subscriber's part is gone; refused with `Z_EINVAL` when shorter than
-/// `zext_advanced_subscriber_storage_size(1, 0)`).
+/// `zext_advanced_subscriber_storage_size(1, 0)`), and that gates each new link on its history
+/// where `link_history` asks it (`link-history-gate`; `Z_EINVAL` where `options` ask no
+/// history).
 ///
 /// # Safety
 /// The doors' arguments, as `ze_declare_advanced_subscriber` takes them.
@@ -1570,12 +1583,22 @@ pub(crate) unsafe fn declare_advanced_subscriber(
     callback: *mut z_moved_closure_sample_t,
     options: *mut ze_advanced_subscriber_options_t,
     storage: Option<crate::history_storage::HistoryStorage>,
+    #[cfg(feature = "link-history-gate")] link_history: bool,
 ) -> ZResult {
     if subscriber.is_null() || callback.is_null() {
         return Z_ERR_NULL;
     }
     *subscriber = ze_owned_advanced_subscriber_t::null_value();
-    match declare_subscriber_state(zs, keyexpr, callback, options, false, storage) {
+    match declare_subscriber_state(
+        zs,
+        keyexpr,
+        callback,
+        options,
+        false,
+        storage,
+        #[cfg(feature = "link-history-gate")]
+        link_history,
+    ) {
         Ok(state) => {
             (*subscriber).handle = state.cast::<c_void>();
             Z_OK
@@ -1618,6 +1641,7 @@ unsafe fn declare_subscriber_state(
     options: *mut ze_advanced_subscriber_options_t,
     background: bool,
     storage: Option<crate::history_storage::HistoryStorage>,
+    #[cfg(feature = "link-history-gate")] link_history: bool,
 ) -> Result<*mut AdvSubState, ZResult> {
     // Consume the moved closure FIRST (consume-on-all-paths).
     let closure = take_sample_closure(callback);
@@ -1724,6 +1748,12 @@ unsafe fn declare_subscriber_state(
     let entities =
         unsafe { PlainEntities::new(keyexpr, crate::write_filter::session_mode(handle), links) };
     let opts = advanced_subscriber_options(options).with_source_sweep(handle.ext.sweeps_sources);
+    #[cfg(feature = "link-history-gate")]
+    let opts = if link_history {
+        opts.with_link_history()
+    } else {
+        opts
+    };
     // The subscriber is declared in the state's place, which was filled with none.
     // SAFETY: as above; nothing else reaches the field until the state is handed out.
     let place = unsafe { &mut *core::ptr::addr_of_mut!((*state).subscriber) };
@@ -1755,6 +1785,9 @@ unsafe fn declare_subscriber_state(
                 HostError::HistoryBoundZero { .. } => Z_EINVAL,
                 // The session's cache memory has no share free for the subscriber's hold-back.
                 HostError::HoldBackSpent => Z_ERR_SYSTEM_OUT_OF_MEMORY,
+                // A link's gate waits on the history, which the caller's options do not ask.
+                #[cfg(feature = "link-history-gate")]
+                HostError::LinkGateWithoutHistory => Z_EINVAL,
                 _ => Z_ERR_GENERIC,
             })
         }
@@ -2554,7 +2587,16 @@ pub unsafe extern "C" fn ze_declare_background_advanced_subscriber(
         if callback.is_null() {
             return Z_ERR_NULL;
         }
-        match declare_subscriber_state(zs, keyexpr, callback, options, true, None) {
+        match declare_subscriber_state(
+            zs,
+            keyexpr,
+            callback,
+            options,
+            true,
+            None,
+            #[cfg(feature = "link-history-gate")]
+            false,
+        ) {
             Ok(state) => {
                 // No handle is left, so nothing will retract what the subscriber declared: it
                 // runs in the background, its entities standing until the session ends. Its owner
@@ -5159,6 +5201,82 @@ mod tests {
         assert_eq!(drops.load(Ordering::SeqCst), 5);
         assert!(subscriber.handle.is_null());
         drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A gate of each link asked of options that ask no history is refused with `Z_EINVAL`, its
+    /// closure consumed and no handle written; asked with the history, the subscriber is declared
+    /// and undeclared as any other. Turned red by the host's refusal answered as another code
+    /// (`HostError::LinkGateWithoutHistory` not mapped), or by the gate never handed to the host
+    /// (`with_link_history` not applied), which declares the first.
+    #[cfg(all(feature = "peer", feature = "link-tcp", feature = "link-history-gate"))]
+    #[test]
+    fn a_link_gate_is_declared_with_the_history_and_refused_without_it() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::history_storage::{
+            zext_advanced_subscriber_options_t, zext_declare_advanced_subscriber,
+        };
+        use crate::result::Z_EINVAL;
+        use crate::session::{
+            listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: a view is plain data, and the text is a live C string.
+        let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let viewed = unsafe {
+            crate::keyexpr::z_view_keyexpr_from_str(&mut view, c"demo/adv/sub/gated".as_ptr())
+        };
+        assert_eq!(viewed, Z_OK);
+        // SAFETY: the view is live for the rest of the frame.
+        let ke = unsafe { crate::keyexpr::z_view_keyexpr_loan(&view) };
+        let ext = zext_advanced_subscriber_options_t {
+            link_history: 1,
+            ..zext_advanced_subscriber_options_t::DEFAULT
+        };
+        let drops = AtomicUsize::new(0);
+        let declare = |subscriber: &mut ze_owned_advanced_subscriber_t,
+                       options: *mut ze_advanced_subscriber_options_t| {
+            let mut callback = counted_sample_closure(&drops);
+            // SAFETY: every pointer is live, `options` null or the frame's.
+            unsafe {
+                zext_declare_advanced_subscriber(
+                    loaned,
+                    subscriber,
+                    ke,
+                    &mut callback,
+                    options,
+                    &ext,
+                )
+            }
+        };
+        let mut subscriber = ze_owned_advanced_subscriber_t::null_value();
+        assert_eq!(
+            declare(&mut subscriber, core::ptr::null_mut()),
+            Z_EINVAL,
+            "no history asked"
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 1, "the closure consumed");
+        assert!(subscriber.handle.is_null());
+
+        // SAFETY: options are plain data, written whole by their default below.
+        let mut options: ze_advanced_subscriber_options_t = unsafe { core::mem::zeroed() };
+        // SAFETY: `options` is the frame's.
+        unsafe { ze_advanced_subscriber_options_default(&mut options) };
+        options.history.is_enabled = true;
+        assert_eq!(declare(&mut subscriber, &mut options), Z_OK);
+        assert!(!subscriber.handle.is_null());
+        // SAFETY: the subscriber is live and owned here, and given up by this call.
+        let code = unsafe {
+            ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber))
+        };
+        assert_eq!(code, Z_OK);
+        assert_eq!(drops.load(Ordering::SeqCst), 2, "with the closure");
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }

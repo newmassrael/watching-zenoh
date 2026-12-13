@@ -1142,6 +1142,23 @@ abis = ["core", "pico"]
 implies = []
 help = "The advanced subscriber's sweep of its sources: every retention period a source not heard from and whose token is gone lets go of its row. Off, a source keeps its row until the subscriber goes or a new source takes the row met longest ago, as zenoh-pico's subscriber keeps its sources."
 
+# Each new link of an advanced subscriber gated on its history: a link that comes up after the
+# declaration has the history of the node at its far end asked of that node alone, and the live
+# samples it carries are dropped until that get ends. Off in a build that names nothing, as in the
+# zenoh-pico preset: zenoh-pico's subscriber gates no link, and zenoh's holds a new source's live
+# samples while its history is out rather than drop them. It watches the session's faces and reads
+# the node each sample came over, so it implies the connectivity plane and `link-peer`, and
+# `advanced`, whose subscriber it gates.
+[[capability]]
+id = "link-history-gate"
+kconfig = "WZ_CAP_LINK_HISTORY_GATE"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["advanced", "connectivity", "link-peer"]
+help = "Each new link of an advanced subscriber gated on its history (the link_history member of zext_advanced_subscriber_options_t, wz-own): a link that comes up after the declaration has its far node's history asked of that node alone, and its live samples are dropped until that get ends."
+
 # The node clock an advanced publisher stamps its samples from (upstream zenoh's HLC, under the
 # `clock-quality-stamping` policy). Off in a build that names nothing, as in the zenoh-pico preset:
 # zenoh-pico's publisher stamps each sample with `z_timestamp_new`, the system clock, and has no
@@ -2721,6 +2738,22 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["switch-doors"]
 help = "A config's table of rows that gives an entity declared with no set of links the set of the first row whose key includes its key, lent by the program or stated by the config's document as zext/entity-links (zext_config_set_entity_links, wz-own door)."
+
+[[capability]]
+id = "entity-link-rules"
+kconfig = "WZ_CAP_ENTITY_LINK_RULES"
+# Off by default: zenoh-pico has no set of links, so no reading of one. The pico ABI's link_rule
+# member of the options of its subscriber's, queryable's, querier's and publisher's declaring doors
+# (ZEXT_LINK_RULE_*): the link of the set and the peers a table names as two conditions, the
+# registered peers alone, or a subscriber that hears every link while it is declared to its set
+# alone; a door over the sets switch-doors states, which it implies. On the cooperative engine it
+# selects its entity-link-rules. Without it a rule stated is refused by name.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["switch-doors"]
+help = "How an entity's set of links is read: the link and the peer as two conditions, the registered peers alone, or a subscriber that hears every link (the link_rule member of the options of zext_declare_subscriber, zext_declare_queryable, zext_declare_querier and zext_declare_publisher, wz-own)."
 
 [[capability]]
 id = "peer-slots"

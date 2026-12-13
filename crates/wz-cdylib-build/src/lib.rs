@@ -64,6 +64,11 @@
 //! major and revision, the product version the package gives it, and the file name the library
 //! ships under.
 //!
+//! # The unwind tables of the C a library compiles
+//!
+//! [`no_unwind_c_flags`] are the C compiler's flags a build script compiles C into a library that
+//! never unwinds with, where [`target_drops_c_unwind_tables`] says the target drops Rust's own.
+//!
 //! # The file name of a Windows DLL
 //!
 //! [`dll_file_name`] is the one rule a DLL's file name follows, from the version it is named by
@@ -72,6 +77,7 @@
 mod dll_name;
 mod import_library;
 mod pico;
+mod unwind;
 mod version_resource;
 
 pub use dll_name::{dll_file_name, ProductVersion, VERSION_PART_MAX};
@@ -85,6 +91,7 @@ pub use pico::{
     PICO_DEFAULT_CORE, PICO_EXT_NAME_ENV, PICO_LINK_SCRIPTS, PICO_NAMED_SYSTEM_LIBRARIES,
     PICO_PRODUCT_VERSION_ENV, PICO_REVISION_SOURCE,
 };
+pub use unwind::{c_unwind_tables_dropped, no_unwind_c_flags, target_drops_c_unwind_tables};
 pub use version_resource::{
     emit_version_resource, stated_u32, takes_version_resource, version_info, version_resource,
     LibraryVersion,

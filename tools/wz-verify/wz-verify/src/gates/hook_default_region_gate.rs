@@ -104,6 +104,18 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
+        needles: &["scripts/lib/merge_drivers.py --check --clone"],
+        seconds: "not timed in the hook; --check alone, the tree's reads, took 0.35 s over this \
+                  repository (2026-12-13), and --clone adds two attribute reads and one config read",
+        why: "a merge driver is a name .gitattributes gives a path and a command each clone \
+              registered by hand, and git merges a path whose driver the clone lacks as text, \
+              silently; nothing read whether a session's clone or the landing queue integrator's \
+              held the drivers bx.toml declares; this refuses a push whose tree names a merge or \
+              a path otherwise than bx.toml, or from a clone that does not merge a declared path \
+              by the declared command",
+        judges: true,
+    },
+    Required {
         needles: &["scripts/lib/red_lanes.py --judge"],
         seconds: "0.39 (origin/main~5..origin/main, no row on main; a row adds lane_digest's \
                   digest of that unit at both ends)",
@@ -1041,7 +1053,7 @@ mod tests {
         );
         assert_eq!(
             lines[1 + REQUIRED.len() + DEFERRED.len()],
-            "hook-default-region: OK -- 12 check(s) run on every push through .githooks/pre-push, \
+            "hook-default-region: OK -- 14 check(s) run on every push through .githooks/pre-push, \
              10 deferral(s) are still deferred, 12 check(s) left to hosted lanes run there"
         );
         let refused = check(

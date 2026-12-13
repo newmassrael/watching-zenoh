@@ -34,6 +34,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ap-demo/src/advanced_lines.rs` | S10 | |
 | `crates/wz-ap-demo/src/args.rs` | S10 | |
 | `crates/wz-ap-demo/src/coop_demo.rs` | S10 | |
+| `crates/wz-ap-demo/src/coop_mesh.rs` | S10 | |
 | `crates/wz-ap-demo/src/coop_storage_host.rs` | S10 | |
 | `crates/wz-ap-demo/src/flags.rs` | S10 | |
 | `crates/wz-ap-demo/src/main.rs` | S10 | |
@@ -697,6 +698,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/advanced_publisher/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/held.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/host.rs` | S6 | |
+| `crates/wz-ext-pubsub/src/advanced_subscriber/host/links.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/host/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/miss_listeners.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/mod.rs` | S10 | |
@@ -1349,6 +1351,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/link_admission.rs` | S1 | |
 | `crates/wz-session-core/src/link_class.rs` | S1 | |
 | `crates/wz-session-core/src/link_facts.rs` | S1 | |
+| `crates/wz-session-core/src/link_gate.rs` | S1 | |
 | `crates/wz-session-core/src/link_intent.rs` | S1 | |
 | `crates/wz-session-core/src/link_life.rs` | S1 | |
 | `crates/wz-session-core/src/link_report.rs` | S1 | |
@@ -1551,6 +1554,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/test_axes.rs` | excluded: test | The values a unit test walks of an axis, fewer of them under Miri; compiled only under `#[cfg(all(test, ...))]` (`lib.rs`). |
 | `crates/wz-session-core/src/test_heap.rs` | excluded: test | The allocator of the unit tests, which refuses every allocation of a thread that asks it to; compiled only under `#[cfg(all(test, feature = "alloc"))]` (`lib.rs`). |
 | `crates/wz-session-core/src/text_out.rs` | S3 | |
+| `crates/wz-session-core/src/thin_call.rs` | S2 | |
 | `crates/wz-session-core/src/time_range.rs` | S10 | |
 | `crates/wz-session-core/src/timestamp_visibility.rs` | S2 | |
 | `crates/wz-session-core/src/transfer_procedure.rs` | S11 | |

@@ -386,6 +386,42 @@ import capi_headers  # noqa: E402  (a header as a package ships it, each note's 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
+# What `--selftest` reads of the tree beside the modules it imports (scripts/lib/
+# changed_gate_selftests.py, whose `--check` measures it): the declaration, its Kconfig sources and
+# the profiles a build is resolved from, the manifests, and the files of the library a package ships
+# that the checks of a package read. A change to one of them runs the selftest before it lands.
+ARM_READS = {
+    "--selftest": (
+        "deploy/wz-config.toml",
+        "deploy/Kconfig",
+        "deploy/Kconfig.*",
+        "configs/**",
+        "bx.toml",
+        "scripts/requirements-*.txt",
+        "crates/**/Cargo.toml",
+        "crates/.cargo/*.toml",
+        ".github/actions/pico-windows-package/action.yml",
+        "crates/wz-capi-c/src/lib.rs",
+        "crates/wz-capi-core/src/lib.rs",
+        "crates/wz-capi-pico/examples/c/*.c",
+        "crates/wz-capi-pico/link/*",
+        "crates/wz-capi-pico/package/**",
+        "crates/wz-capi-pico/src/lib.rs",
+        "crates/wz-capi-pico/src/session.rs",
+        "crates/wz-capi-pico/src/revision_generated.rs",
+        "crates/wz-capi-pico/tests/c/*.c",
+        "crates/wz-cdylib-build/no-unwind.cflags",
+        "crates/wz-cdylib-build/src/*.rs",
+        "crates/wz-msvc-runtime/src/symbols.rs",
+        "crates/wz-tls-mbedtls/build.rs",
+        "crates/wz-zenoh/DEFAULT_CONFIG.json5",
+        "deploy/pico_host_ceiling.json",
+        "docs/abi/capi-pico/register.toml",
+        "scripts/host-bench/windows/size_ceiling.ps1",
+        "scripts/lib/ucrt_apiset_exports.json",
+        "vendor/zenoh-pico",
+    ),
+}
 # The list a package's code is laid out by when `--run-text` names none: wz's own, which its Linux
 # library is linked by.
 RUN_TEXT_LIST = run_text.RUN_TEXT_SCRIPT
@@ -590,8 +626,8 @@ RELEASE_DOORS = (
     "declarations-synced-event", "device-requires",
     "e2e-receiver", "e2e-sender", "e2e-sender-demux", "e2e-supervision", "encoding-parts",
     "entity-link-table", "entropy-source", "event-ring", "get-options", "get-to-peer", "instance-key",
-    "key-set-closed", "key-wire-forms", "keyexpr-on-links", "link-event-cause", "link-facts", "link-peer",
-    "link-report", "link-set-reads", "link-settings", "locality-check", "log-sink", "matching-links",
+    "key-set-closed", "key-wire-forms", "keyexpr-on-links", "link-event-cause", "link-facts",
+    "link-history-gate", "link-peer", "link-report", "link-set-reads", "link-settings", "locality-check", "log-sink", "matching-links",
     "message-catalog", "message-payload", "multicast-beside-unicast", "multicast-locator-keys",
     "object-pool", "object-pool-region",
     "open-declared", "peer-slots", "placed-channels",
@@ -8140,11 +8176,13 @@ def selftest() -> int:
         # that switch and what it implies alone, the policies not at all, and the limits only where
         # a value switch of zenoh-pico's is anchored, whose numbers its reference is built at, or
         # where a limit is derived from those alone (`[limit.derived]`), whose number the resolver
-        # computes from them and no profile states.
+        # computes from them and no profile states, or takes one of their numbers as its default
+        # (`default_from`), which it follows where no profile states it.
         symbols = {lim["id"]: lim["kconfig"] for lim in twin_decl["limits"]}
         value_ids = {lid for _, lid in wz_config.limit_rows(twin_decl)}
         value_ids |= {lim["id"] for lim in twin_decl["limits"]
                       if "derived" in lim and set(wz_config.derivation_sources(lim)) <= value_ids}
+        value_ids |= {lim["id"] for lim in twin_decl["limits"] if lim.get("default_from") in value_ids}
         value_symbols = {symbols[lid] for lid in value_ids}
         arm_values = {}
         for arm, (base_profile, switch) in LAYOUT_ARMS.items():

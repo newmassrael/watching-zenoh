@@ -788,10 +788,17 @@ typedef struct zext_advanced_publisher_options_t {
 } zext_advanced_publisher_options_t;
 
 /* What zext_declare_advanced_subscriber adds to
- * ze_declare_advanced_subscriber, sized as the publisher's. */
+ * ze_declare_advanced_subscriber, sized as the publisher's. A program built
+ * before link_history ends its struct where it begins, and gates no link. */
 typedef struct zext_advanced_subscriber_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   zext_history_storage_t storage; /* bytes NULL: the library's span */
+  bool link_history; /* true: each link that comes up after the declaration
+                        has the history of its far node asked of that node
+                        alone, and its live samples are dropped until that
+                        get ends (link-history-gate). Since revision
+                        @abi-revision(subscriber-link-history). */
+  uint8_t reserved_link_history[7]; /* zero */
 } zext_advanced_subscriber_options_t;
 
 /* What an advanced subscriber lost that no miss listener could be told of,
@@ -891,12 +898,22 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * listeners of once given up; a timestamped source's is lost, and counted
  * (zext_advanced_subscriber_get_losses).
  *
+ * With link_history, each link that comes up after the declaration has the
+ * history of the node at its far end asked of that node alone, and the live
+ * samples that link carries are DROPPED until that get ends, by its final or
+ * its timeout; zenoh's own subscriber holds them while the history is out
+ * and hands them on after. A sample dropped so is a hole of its source,
+ * recovered or told as any other. The links that stand at the declaration
+ * are asked by the history's own get and are not gated.
+ *
  * Z_OK; what ze_declare_advanced_subscriber answers; Z_EINVAL for an ext
  * whose struct_size is short of the struct, a storage with no bytes and
  * another member set, an unknown overflow, a reserved byte set, bytes off
- * their alignment or too few; ZEXT_ERR_UNSUPPORTED for a longer ext with a
- * member this build lacks. The callback is consumed on every path once
- * subscriber and callback are not NULL.
+ * their alignment or too few, or link_history with options that ask no
+ * history; ZEXT_ERR_UNSUPPORTED for a longer ext with a member this build
+ * lacks, a reserved byte of the gate set, or link_history in a build without
+ * link-history-gate. The callback is consumed on every path once subscriber
+ * and callback are not NULL.
  * Requires: Z_FEATURE_ADVANCED_SUBSCRIPTION. */
 ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_subscriber(
     const z_loaned_session_t *session,

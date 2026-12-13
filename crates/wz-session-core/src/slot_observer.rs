@@ -2396,7 +2396,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             record,
             peer_table,
             &own,
-            &|key| own_tables.watches_declared(crate::declare::remote::DeclKind::Subscriber, key),
+            crate::declare::remote::KeyMeets::new(&|key| {
+                own_tables.watches_declared(crate::declare::remote::DeclKind::Subscriber, key)
+            }),
         );
         #[cfg(not(feature = "declare-subscriber"))]
         let subscribers = crate::declare::remote::Told::Elsewhere;
@@ -2410,7 +2412,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             record,
             peer_table,
             &own,
-            &|key| own_tables.watches_declared(crate::declare::remote::DeclKind::Queryable, key),
+            crate::declare::remote::KeyMeets::new(&|key| {
+                own_tables.watches_declared(crate::declare::remote::DeclKind::Queryable, key)
+            }),
         );
         #[cfg(not(feature = "declare-queryable"))]
         let queryables = crate::declare::remote::Told::Elsewhere;

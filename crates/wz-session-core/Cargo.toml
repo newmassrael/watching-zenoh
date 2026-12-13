@@ -322,6 +322,14 @@ link-sets = []
 # the pico ABI's capability of the same name selects.
 link-peer = []
 
+# `entity-link-rules`: how a row reads its set (`link_restriction::LinkRule`): either name of a face,
+# as without it; the links of its making and the peers a table names as two conditions that must both
+# hold, the peers no table names admitted unless the row asks registered peers alone; and a
+# subscriber that hears every link while its declaration goes to its set alone. Without it a row
+# keeps no rule and reads its set by either name. Off by default, as zenoh-pico has no set; named by
+# the cooperative engine's `entity-link-rules`.
+entity-link-rules = ["link-sets"]
+
 # `sample-verdict`: the verdict a session's judge gave a received sample, carried by the sample's
 # record (`SampleRef::verdict`) to every subscriber it is handed to, so a frame protected end to end
 # is judged once however many subscribers its key reaches (`sink::SampleJudge`). Without it a
@@ -384,6 +392,12 @@ addressed-gets = []
 # face or group a send was decided for. Off by default, as upstream reports no link apart; named
 # by the cooperative engine's `link-report`.
 link-report = []
+
+# `link-history-gate`: a gate on each link an entity's live traffic crosses (`link_gate`), closed
+# when the link comes up and opened once the history that link owes the entity is in, or at a
+# deadline. Off by default, as upstream holds a new source's live samples back rather than gate a
+# link; named by the advanced subscriber's and the cooperative engine's `link-history-gate`.
+link-history-gate = []
 
 # `face-departures`: a face's departure is held for the session's watchers of its faces until it is
 # told, and its place with it. The dial role's lost link waits in `Departing` until its owner says

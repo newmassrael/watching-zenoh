@@ -1256,6 +1256,33 @@ table lists whole by its id with nothing declared, and reads a received id of th
 allocation. No function, type or value of the ABI changes; a library built without it is as before.
 '''
 
+[[revision]]
+revision = 77
+major = 1
+records = ["subscriber-link-history"]
+summary = '''
+Each new link gated on its history at an advanced subscriber (the link-history-gate capability):
+zext_advanced_subscriber_options_t gains link_history, after which each link that comes up after
+the declaration has the history of the node at its far end asked of that node alone, and the live
+samples that link carries are dropped until that get ends, by its final or its timeout, where
+zenoh's own subscriber holds them. The options' base ends where link_history begins, so a program
+built before it gates no link. Off, as in the zenoh-pico preset, link_history set is
+ZEXT_ERR_UNSUPPORTED.
+'''
+
+[[revision]]
+revision = 78
+major = 1
+records = ["entity-link-rules"]
+summary = '''
+The capability entity-link-rules: the link_rule member, with reserved_rule, appended to
+zext_subscriber_options_t, zext_queryable_options_t, zext_querier_options_t and
+zext_publisher_options_t, and the ZEXT_LINK_RULE_* bits it is stated in: how an entity's set of
+links is read (the link and the peer as two conditions, the registered peers alone, a subscriber
+that hears every link). A struct_size that ends before link_rule states no rule, and the set reads
+as before; a library built without the capability refuses a rule stated.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -2465,3 +2492,13 @@ since = 75
 id = 141
 name = "static-key-ids"
 since = 76
+
+[[capability]]
+id = 142
+name = "link-history-gate"
+since = 77
+
+[[capability]]
+id = 143
+name = "entity-link-rules"
+since = 78

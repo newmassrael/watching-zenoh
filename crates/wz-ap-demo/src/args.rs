@@ -459,7 +459,11 @@ pub(crate) fn parse_repeated(args: &[String], flag: &str) -> Vec<String> {
 /// reads it too because a mode has to be the same across a subsystem: the
 /// router's peer region must run what its peers run. `Err` names the bad
 /// value. Gated on the two consumers, as `parse_max_sessions` below is.
-#[cfg(any(feature = "routing-peer", feature = "router-hat-router"))]
+#[cfg(any(
+    feature = "routing-peer",
+    feature = "router-hat-router",
+    feature = "engine-coop"
+))]
 pub(crate) fn parse_peer_mode(args: &[String]) -> Result<bool, String> {
     match parse_pair(args, "--peer-mode").as_deref() {
         None | Some("peer-to-peer") => Ok(false),

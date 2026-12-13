@@ -157,16 +157,18 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
     let mut from = 0;
     loop {
         let read: &SessionTables<F, P> = tables;
-        let Some((owed, change)) = read.next_owed(at, link, &mut from) else {
+        // The walk writes each change here, where it is made, and the sink reads it in place.
+        let mut change = None;
+        let Some(owed) = read.next_owed(at, link, &mut from, &mut change) else {
             tables.owes_nothing(at);
             return WriteEnd::Done;
         };
         if left == 0 {
             return WriteEnd::Spent;
         }
-        let wrote = match change {
+        let wrote = match &change {
             Some(Change::Unnamed) | None => Wrote::Took,
-            Some(change) => sink(read, owed, &change),
+            Some(change) => sink(read, owed, change),
         };
         match wrote {
             Wrote::Took => {

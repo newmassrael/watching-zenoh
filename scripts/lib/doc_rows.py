@@ -58,13 +58,15 @@ written, so a re-merge without the driver (`scripts/lib/merge_keeps_parents_gate
 the driver's merge inside conflict regions alone.
 
 What a merge cannot judge, a name both sides gave to two rows at two places of one file, is
-judged by `--check` on the merged tree, as the readers of row_table's tables judge theirs.
+judged by `--check` on the merged tree, as the readers of row_table's tables judge theirs, and by
+the landing preflight on each merge it makes (`made_findings`, `scripts/lib/land_preflight.py`),
+which returns the item whose merge makes such a finding as a conflict.
 
 `.gitattributes` names the driver `wz-doc-rows` for `PATHS`; git config keeps a driver's command, so
-each clone registers it once:
-
-    git config merge.wz-doc-rows.driver \
-      'python3 scripts/lib/doc_rows.py --merge %O %A %B %P --marker-size=%L || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }'
+each clone registers it once
+with `python3 scripts/lib/merge_drivers.py --install`, which registers each merge bx.toml
+declares: its command, then
+`|| { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }`.
 
 %L is the size of the conflict markers git asks the merge for: two more than the outer merge's
 where git first merges a history's two merge bases into one, so that inner merge's conflicts stay
@@ -87,6 +89,8 @@ landing queue's integrator installs the driver from `[land.merge.doc-rows]` of b
     merge_rows(base, ours, theirs)       the lines of one conflict merged; `Refused` when not
     merge_files(O, A, B, path, marker_size=7)
                                          the driver's work, into A
+    made_findings(path, before, after, closed)
+                                         what --check finds of `after` that `before` did not hold
 
     python3 scripts/lib/doc_rows.py --selftest    the cases and the replay of the merges above
     python3 scripts/lib/doc_rows.py --check       every id of PATHS' row tables closed or a
@@ -106,6 +110,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from dataclasses import dataclass
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -348,10 +353,10 @@ def merge_files(base: pathlib.Path, ours: pathlib.Path, theirs: pathlib.Path,
 # --- the check ------------------------------------------------------------------------------------
 
 
-def id_findings(path: str, text: str, closed: frozenset[str]) -> list[str]:
-    """Where a row table of a numbered file carries an id neither closed nor a name, an id twice
-    in one table, or a name twice in the file."""
-    out: list[str] = []
+def _id_marks(path: str, text: str, closed: frozenset[str]) -> list[tuple[str, str, int, str]]:
+    """What id_findings finds, each as what it is, of which id, how many rows it holds, and the
+    finding: what made_findings counts, since a finding's lines move with every row above it."""
+    out: list[tuple[str, str, int, str]] = []
     named: dict[str, list[int]] = {}
     for table in tables(text):
         if table.head != "#":
@@ -364,20 +369,45 @@ def id_findings(path: str, text: str, closed: frozenset[str]) -> list[str]:
             if _NAME.match(key):
                 named.setdefault(key, []).append(line)
             elif _LEGACY.match(key):
-                out.append(f"{path}:{line}: the row {key} takes an id the file's rows did not hold when "
-                           f"numbering closed; a row added now takes a name (lowercase words joined by '-')")
+                out.append(("unclosed", key, 1,
+                            f"{path}:{line}: the row {key} takes an id the file's rows did not hold when "
+                            f"numbering closed; a row added now takes a name (lowercase words joined by '-')"))
             else:
-                out.append(f"{path}:{line}: the row id {key!r} is neither one the file held when numbering "
-                           f"closed nor a name (lowercase words joined by '-')")
+                out.append(("unnamed", key, 1,
+                            f"{path}:{line}: the row id {key!r} is neither one the file held when numbering "
+                            f"closed nor a name (lowercase words joined by '-')"))
         for key, at in sorted(seen.items()):
             if len(at) > 1 and key not in named:
-                out.append(f"{path}:{table.line}: the table carries the id {key} on {len(at)} rows (lines "
-                           f"{', '.join(map(str, at))})")
+                out.append(("in-table", key, len(at),
+                            f"{path}:{table.line}: the table carries the id {key} on {len(at)} rows (lines "
+                            f"{', '.join(map(str, at))})"))
     for key, at in sorted(named.items()):
         if len(at) > 1:
-            out.append(f"{path}: the name {key} is carried by {len(at)} rows (lines {', '.join(map(str, at))}), "
-                       f"which a citation of it cannot tell apart")
+            out.append(("in-file", key, len(at),
+                        f"{path}: the name {key} is carried by {len(at)} rows (lines {', '.join(map(str, at))}), "
+                        f"which a citation of it cannot tell apart"))
     return out
+
+
+def id_findings(path: str, text: str, closed: frozenset[str]) -> list[str]:
+    """Where a row table of a numbered file carries an id neither closed nor a name, an id twice
+    in one table, or a name twice in the file."""
+    return [said for *_, said in _id_marks(path, text, closed)]
+
+
+def made_findings(path: str, before: str, after: str, closed: frozenset[str]) -> list[str]:
+    """The findings of `after` that `before` does not hold: of each kind and id, those where
+    `after` holds more rows than `before` did. A merge onto `before` that keeps a row each side
+    added under one name at two places makes one, as git merges those rows cleanly; what the file
+    carried already is not the merge's."""
+    held: Counter[tuple[str, str]] = Counter()
+    for what, key, rows, _ in _id_marks(path, before, closed):
+        held[(what, key)] += rows
+    marks = _id_marks(path, after, closed)
+    now: Counter[tuple[str, str]] = Counter()
+    for what, key, rows, _ in marks:
+        now[(what, key)] += rows
+    return [said for what, key, _, said in marks if now[(what, key)] > held[(what, key)]]
 
 
 def _tracked(root: pathlib.Path) -> list[str]:
@@ -558,6 +588,18 @@ def selftest() -> int:
     expect("an id of neither form is a finding", len(found) == 2 and "'Row_x'" in found[0], found)
     expect("a table of another header is not held",
            id_findings("n.md", "| step | x |\n|---|---|\n| 9 | y |\n", closed) == [])
+    # What a merge makes of the file, against what its first parent held: red when two rows each
+    # side named alike at two places pass, or when what the file already carried is charged to it.
+    ours = rows + "| 1 | a |\n| one-row | a |\n\n" + rows + "| 2 | b |\n"
+    found = made_findings("n.md", ours, ours + "| one-row | b |\n", closed)
+    expect("a merge that keeps one name at two places makes a finding",
+           len(found) == 1 and "the name one-row is carried by 2 rows" in found[0], found)
+    held = rows + "| 9 | x |\n\n" + rows + "| 9 | y |\n"
+    found = made_findings("n.md", held, "a line above\n\n" + held + "| other-row | z |\n", closed)
+    expect("CONTROL: findings the file held already, moved down a line, make none", found == [], found)
+    found = made_findings("n.md", held, held + "| 9 | w |\n", closed)
+    expect("one more row of an id already taken makes its findings again",
+           any("the row 9 takes an id" in f for f in found) and any("on 2 rows" in f for f in found), found)
     expect("a row line is one of an id of either form",
            [bool(ROW_ID_LINE.match(x)) for x in ("| 12 | a |", "| C3 | a |", "| driven-reader | a |",
                                                   "| a row | b |", "| `x` | b |")] == [True, True, True, False, False])
