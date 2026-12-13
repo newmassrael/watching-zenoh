@@ -18,9 +18,11 @@ mod models {
     use std::sync::atomic::AtomicBool as Seen;
     use std::sync::Arc;
 
-    use wz_host_sync::atomic::{fence, AtomicU32, Ordering};
+    use core::ptr::NonNull;
+
+    use wz_host_sync::atomic::{fence, AtomicU32, AtomicU8, Ordering};
     use wz_host_sync::model::{check, check_with, Search};
-    use wz_host_sync::{spawn_fn, Parker, RawLock};
+    use wz_host_sync::{spawn_fn, spawn_on, Parker, RawLock, ThreadRecord};
 
     /// Message passing over a flag: one thread writes the data and then the flag, the other reads
     /// the flag and then the data. Under `order` for the flag's store and load, the data the reader
@@ -457,6 +459,115 @@ mod models {
     #[test]
     fn a_search_of_no_preemption_reads_no_stale_store() {
         message_passing_within(0);
+    }
+
+    /// The two ends of a thread's record letting go of it, the handle on the scenario's thread and
+    /// the thread's end on a thread of the model, by `let_go`: each clears its bit of the word and
+    /// the last gives the record back. The search fails a run in which it is given back twice, or
+    /// not at all (the join returns with none given).
+    fn two_ends_letting_go(let_go: fn(&Ends, u8)) {
+        check(move || {
+            let ends = Arc::new(Ends {
+                holders: AtomicU8::new(HANDLE | THREAD),
+                given: AtomicU32::new(0),
+            });
+            let thread = {
+                let ends = Arc::clone(&ends);
+                spawn_fn(move || let_go(&ends, THREAD)).expect("a thread of the model")
+            };
+            let_go(&ends, HANDLE);
+            thread.join();
+            assert_eq!(ends.given.load(Ordering::SeqCst), 1, "given back once");
+        });
+    }
+
+    const HANDLE: u8 = 1;
+    const THREAD: u8 = 2;
+
+    /// A record's word of ends and the count of its give-backs.
+    struct Ends {
+        holders: AtomicU8,
+        given: AtomicU32,
+    }
+
+    impl Ends {
+        fn give_back(&self) {
+            assert_eq!(
+                self.given.fetch_add(1, Ordering::SeqCst),
+                0,
+                "given back twice"
+            );
+        }
+    }
+
+    /// The fault first: an end that clears its bit and then reads the word again to learn whether
+    /// it was the last, so both ends letting go at once can read it empty and both give it back.
+    #[test]
+    #[should_panic(expected = "given back twice")]
+    fn an_end_that_reads_the_word_again_gives_the_record_back_twice() {
+        two_ends_letting_go(|ends, mine| {
+            ends.holders.fetch_and(!mine, Ordering::AcqRel);
+            if ends.holders.load(Ordering::Acquire) == 0 {
+                ends.give_back();
+            }
+        });
+    }
+
+    /// CONTROL of the one above: an end that learns from what its own clear read, as a thread's
+    /// record does (`wz_host_sync`'s `let_go`), is the last exactly once in every run.
+    #[test]
+    fn an_end_that_reads_what_its_clear_found_gives_the_record_back_once() {
+        two_ends_letting_go(|ends, mine| {
+            if ends.holders.fetch_and(!mine, Ordering::AcqRel) & !mine == 0 {
+                ends.give_back();
+            }
+        });
+    }
+
+    /// The owner of a record in a scenario: the record first, so its give-back reaches the rest,
+    /// the count of give-backs, and the parker the give-back wakes.
+    #[repr(C)]
+    struct Owner {
+        record: ThreadRecord,
+        given: AtomicU32,
+        parker: Parker,
+    }
+
+    /// The give-back of an [`Owner`]'s record: no end holds the record, and it runs once.
+    unsafe fn owner_given_back(record: NonNull<ThreadRecord>) {
+        // SAFETY: the record is the first field of an `Owner` its scenario leaks.
+        let owner = unsafe { record.cast::<Owner>().as_ref() };
+        assert!(owner.record.is_free(), "given back while an end holds it");
+        assert_eq!(
+            owner.given.fetch_add(1, Ordering::SeqCst),
+            0,
+            "given back twice"
+        );
+        owner.parker.unpark();
+    }
+
+    /// A thread dropped unjoined as its body returns, under every schedule of the two: the
+    /// handle's drop and the thread's end let go of the record at once, and the last of them gives
+    /// it back, once, with no end holding it, whichever comes first. Turned red by a let-go that
+    /// learns whether it was the last from a second read of the word, or one that runs the
+    /// give-back while the other end holds the record.
+    #[test]
+    fn a_threads_two_ends_letting_go_at_once_give_its_record_back_once() {
+        check(|| {
+            // Leaked: the give-back's wake may still be returning when the scenario ends.
+            let owner: &'static Owner = Box::leak(Box::new(Owner {
+                record: ThreadRecord::new(),
+                given: AtomicU32::new(0),
+                parker: Parker::new(),
+            }));
+            // SAFETY: the record is free and leaked, so it outlives its give-back.
+            let thread =
+                unsafe { spawn_on(NonNull::from(&owner.record), Some(owner_given_back), || ()) }
+                    .expect("a thread of the model");
+            drop(thread);
+            owner.parker.park();
+            assert_eq!(owner.given.load(Ordering::SeqCst), 1);
+        });
     }
 
     /// On a thread of no run each access is `core`'s.

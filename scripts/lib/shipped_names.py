@@ -59,9 +59,14 @@ checked file by file.
   its imports and its strings alike. The code sections of a PE image, of an ELF and of each member of
   a static or an import library are not read, their instructions being no text (`outside_code`);
   an overlay is, and a file whose code cannot be told apart from the rest (code over its headers or
-  another section, or holding a directory a name is read from) is read whole. Only the package's own
-  words are no finding: the names its maker gives it (its libraries, its header, its crate) and the
-  licence it ships.
+  another section, or holding a directory a name is read from) is read whole. Nor is one of AES's eight
+  round tables read (`outside_aes_tables`), which Mbed TLS keeps as constants
+  (`MBEDTLS_AES_ROM_TABLES`) among an image's strings: their words are public arithmetic on the cipher's
+  S-box, and the one of the S-box's 0x2D is 'wZ--', '-wZ-' and '--wZ' in three of them. No name is missed
+  by it: only a whole table is left unread, its 1024 bytes each what the arithmetic gives, so a name laid
+  over any byte of one, or beside it, leaves bytes that are no table or stands outside it, and is read.
+  Only the package's own words are no finding: the names its maker gives it (its libraries, its header,
+  its crate) and the licence it ships.
 * In a text the core writes for a package (`design_word_path_findings`): a word of the core's own
   design (`DESIGN_WORDS`): a rule's id, 'door' for a function, a path of its design documents.
   Another project's text the package carries (zenoh-pico's headers) is not read.
@@ -607,17 +612,53 @@ def outside_code(data: bytes) -> bytes:
     return bytes(out)
 
 
+@functools.lru_cache(maxsize=None)
+def aes_tables() -> tuple[bytes, ...]:
+    """AES's round tables as a little-endian image holds them: the four of encryption, then the four of
+    decryption, each the 256 words of an S-box value times the column the round mixes it by (FIPS 197,
+    5.1.3 and 5.3.3), a table's words its neighbour's rotated one byte."""
+    def times(a: int, b: int) -> int:
+        product = 0
+        while b:
+            if b & 1:
+                product ^= a
+            a = (a << 1) ^ (0x11B if a & 0x80 else 0)
+            b >>= 1
+        return product
+
+    inverse = [0] + [next(b for b in range(1, 256) if times(a, b) == 1) for a in range(1, 256)]
+    turned = [value | value << 8 for value in inverse]
+    box = [(v >> 8 ^ v >> 7 ^ v >> 6 ^ v >> 5 ^ v >> 4 ^ 0x63) & 0xFF for v in turned]
+    unbox = [0] * 256
+    for at, value in enumerate(box):
+        unbox[value] = at
+    tables = []
+    for values, column in ((box, (2, 1, 1, 3)), (unbox, (14, 9, 13, 11))):
+        words = [bytes(times(value, by) for by in column) for value in values]
+        tables += [b"".join(word[4 - turn:] + word[:4 - turn] for word in words) for turn in range(4)]
+    return tuple(tables)
+
+
+def outside_aes_tables(data: bytes) -> bytes:
+    """`data` with the bytes of each whole round table of AES (`aes_tables`) made NUL, every other byte
+    where it was."""
+    for table in aes_tables():
+        data = data.replace(table, bytes(len(table)))
+    return data
+
+
 def core_name_findings(data: bytes, what: str, own: Iterable[str] = (), *, content: bool = True) -> list[str]:
     """The core's names in the shipped file named `what` (its path in the package): in that name,
     and, when `content` (not for a file whose words are its maker's own, as the licence it ships),
     in its bytes, a text line by line and any other file in its token runs (`token_runs`), a PE
-    image's less its code (`outside_code`). The package's own words `own` apart; past `SHOWN`
-    counted."""
+    image's less its code (`outside_code`) and any one's less AES's tables (`outside_aes_tables`). The
+    package's own words `own` apart; past `SHOWN` counted."""
     own = tuple(own)
     out = [f"{what}: {CORE_NAME_KIND} in the file's name: {name!r}" for name in core_names(what, own)]
     if not content:
         return out
-    units = data.decode("utf-8").splitlines() if is_text(data) else token_runs(outside_code(data))
+    units = (data.decode("utf-8").splitlines() if is_text(data)
+             else token_runs(outside_aes_tables(outside_code(data))))
     found = [(name, unit) for unit in units for name in core_names(unit, own)]
     out += [f"{what}: {CORE_NAME_KIND}: {name!r} in {unit.strip()[:120]!r}" for name, unit in found[:SHOWN]]
     if len(found) > SHOWN:
@@ -1182,6 +1223,31 @@ def selftest() -> int:
     expect("a PE image whose code lies over its headers or another section, or whose section table runs past "
            "the file, is read whole",
            [pe_code_spans(image) for image in over] == [None] * 3 and [found(image) for image in over] == [1] * 3)
+    tables = aes_tables()
+    expect("AES's round tables are eight of 256 words, and three of encryption's spell the core's name in one",
+           [len(table) for table in tables] == [1024] * 8
+           and [core_names(run) for table in tables for run in token_runs(table) if core_names(run)] == [["wZ"]] * 3)
+    ciphered = b"\0z_open\0" + b"".join(tables)
+    cut, named = bytearray(ciphered), bytearray(ciphered)
+    cut[9 + 1024] ^= 1
+    named[9 + 100:9 + 109] = b"\0wz_open\0"
+    expect("a whole table among an image's constants is no finding, in a PE image and in an ELF",
+           found(pe_image([(b".rdata", rdata, ciphered, None)])) == 0
+           and found(elf_facts.build_elf([(".rodata", 1, ciphered, None)])) == 0)
+    expect("a table one byte of which is another's is read, and so is a name laid over a table, beside one, or "
+           "spelled as a table spells it outside one",
+           [found(pe_image([(b".rdata", rdata, bytes(stored), None)]))
+            for stored in (cut, named, ciphered + b"\0wz_open\0", b"\0--wZ\0")] == [1, 1, 1, 1])
+    source = build_normalization.CHECKOUT / "vendor" / "tf-psa-crypto" / "drivers" / "builtin" / "src" / "aes.c"
+    if source.is_file():
+        words = [bytes.fromhex("".join(reversed(row))) for row in
+                 re.findall(r"V\(([0-9A-F]{2}), ([0-9A-F]{2}), ([0-9A-F]{2}), ([0-9A-F]{2})\)",
+                            source.read_text(encoding="utf-8"))]
+        expect("the tables are the ones the vendored Mbed TLS writes out",
+               b"".join(words) == tables[0] + tables[4])
+    else:
+        print("  shipped-names selftest: SKIP the vendored Mbed TLS's tables: its submodule is not checked out "
+              "(not a pass)")
     expect("bytes that are no PE image are read whole",
            pe_code_spans(binary) == [] and outside_code(binary) == binary)
 

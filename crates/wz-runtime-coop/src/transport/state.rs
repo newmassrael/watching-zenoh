@@ -434,6 +434,11 @@ pub struct PumpPlace<'p, T: TransportFaces> {
     /// The word of the owner's row the link keeps its due in, where the owner reads its links'
     /// dues from its rows for its one wait (`wz_session_core::due_word`); `None`, the link's own.
     pub due: Option<DueLend<DueWordOf<T>>>,
+    /// The word of the owner's row the room the link promises is counted in, which outlives the
+    /// link and every permit of its promises (`wz_session_core::promise_word`); `None`, a link
+    /// whose promises hold nothing.
+    #[cfg(wz_room_promises)]
+    pub promises: Option<wz_session_core::promise_word::PromiseLend>,
     /// The gate of the owner's row the link is placed in, which every send of the link's session
     /// resolves through and which the owner retires before it lets the link's bytes go
     /// ([`PlacedWire::held`]).
@@ -450,6 +455,8 @@ pub struct PumpPlace<'p, T: TransportFaces> {
 /// its due in (`None`, its own), the place its session is written in and the row's gate.
 struct RowLend<'g, T: TransportFaces> {
     due: Option<DueLend<DueWordOf<T>>>,
+    #[cfg(wz_room_promises)]
+    promises: Option<wz_session_core::promise_word::PromiseLend>,
     session: NonNull<RowSessionOf<T>>,
     gate: &'g RowGate<DueWordOf<T>>,
 }
@@ -740,7 +747,18 @@ impl<T: TransportFaces> TransportState<T> {
         (role, dial_role): (SessionRole, bool),
         row: RowLend<'_, T>,
     ) -> PlacedActions<T> {
-        let RowLend { due, session, gate } = row;
+        let RowLend {
+            due,
+            #[cfg(wz_room_promises)]
+            promises,
+            session,
+            gate,
+        } = row;
+        // The link counts what it promises in its row's word before any send can ask it.
+        #[cfg(wz_room_promises)]
+        if let Some(word) = promises {
+            wz_session_core::link::BoxedLinkDriver::lend_promises(&*sink, word);
+        }
         // SAFETY: the gate lies in the owner's row, which stays where it lies longer than
         // any link it holds; the link lies in the cell the hold keeps, whose drop retires
         // the gate before the bytes go, and which the owner lets go of only with every hold
@@ -1012,12 +1030,16 @@ impl<T: TransportFaces> TransportState<T> {
     }
 
     /// End the handshake of the face at `at` that is over, and say why: the Close this end staged
-    /// for it, its task's end, or its deadline. Its task is told to stop, and ends in the session's next
-    /// pass of its tasks; the link is let go of then by the caller.
-    pub fn end_handshake(&self, faces: &FaceRowsOf<T>, at: usize) -> Refusal {
-        let why = Refusal::from(self.links.handshake_end(faces, at));
-        self.links.abort_link(faces, at);
-        why
+    /// for it, else `loss`, how its session's one record of the end reads
+    /// (`LinkSupervisor::end_handshake`). Its task is told to stop, and ends
+    /// in the session's next pass of its tasks; the face holds no link after.
+    pub fn end_handshake(
+        &mut self,
+        faces: &mut FaceRowsOf<T>,
+        at: usize,
+        loss: wz_session_core::transport_refusal::HandshakeLoss,
+    ) -> Refusal {
+        Refusal::from(self.links.end_handshake(faces, at, loss))
     }
 
     /// The session of the link `opened` as face `face`, in `role`, dialled to or taken on
@@ -1047,10 +1069,18 @@ impl<T: TransportFaces> TransportState<T> {
             place,
             stage,
             due,
+            #[cfg(wz_room_promises)]
+            promises,
             session,
             gate,
         } = place;
-        let row = RowLend { due, session, gate };
+        let row = RowLend {
+            due,
+            #[cfg(wz_room_promises)]
+            promises,
+            session,
+            gate,
+        };
         let mut written = RowWritten(None);
         let built = self.build_wire(calls, opened, opened_as, making, row, &mut written)?;
         let pump = self

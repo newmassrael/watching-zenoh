@@ -22,6 +22,7 @@ use crate::driver_loop::{EventSink, IterationEvent};
 use crate::due_word::{DueLend, DueWord};
 #[cfg(feature = "session-unicast")]
 use crate::face_read::FaceRx;
+use crate::group_hold::{Held, Hold};
 use crate::handshake_encode::encode_multicast_close_into_slice;
 use crate::link::LostCause;
 use crate::multicast_dispatch::{
@@ -152,11 +153,11 @@ pub trait GroupChains<const MAX_PEERS: usize, G: TableGrowth, W: WordCell> {
     /// At the group's due: let go of the members whose lease lapsed at `now_ms` and the chains
     /// past their deadline, each told `events`, and answer the first instant one of those left is
     /// due, `u64::MAX` for none.
-    fn sweep<E: EventSink + ?Sized>(
+    fn sweep<F: EventSink + ?Sized>(
         &mut self,
         table: &mut TableRef<'_, MAX_PEERS, G, W>,
         now_ms: u64,
-        events: &mut E,
+        events: &mut Held<'_, F>,
     ) -> u64;
     /// The first deadline of a chain, `u64::MAX` for none.
     fn due_ms(&self) -> u64;
@@ -198,19 +199,14 @@ impl<const MAX_PEERS: usize, G: TableGrowth, W: WordCell> GroupChains<MAX_PEERS,
         stats: &R,
     ) -> Option<Self::Resume> {
         let GroupDatagram { bytes, src, now_ms } = read.datagram;
-        let next = dispatch_multicast_inbound_held(
-            table,
-            params,
-            bytes,
-            src,
-            now_ms,
-            &mut |event: IterationEvent<'_, '_>| events.event(event),
-            stats,
-        );
+        let next =
+            dispatch_multicast_inbound_held(table, params, bytes, src, now_ms, events, stats);
         if let MulticastRxNext::Close = next {
+            let mut events = Held::of(events);
             let mut closed = None;
-            // SAFETY: the member is let go of before its departure is handed out.
-            unsafe { table.exclusive() }.close_by_src_with(src, |lost| closed = Some(lost));
+            table
+                .exclusive(events.hold())
+                .close_by_src_with(src, |lost| closed = Some(lost));
             if let Some(lost) = closed {
                 events.event(IterationEvent::MulticastPeerLost(lost));
             }
@@ -218,16 +214,17 @@ impl<const MAX_PEERS: usize, G: TableGrowth, W: WordCell> GroupChains<MAX_PEERS,
         None
     }
 
-    fn sweep<E: EventSink + ?Sized>(
+    fn sweep<F: EventSink + ?Sized>(
         &mut self,
         table: &mut TableRef<'_, MAX_PEERS, G, W>,
         now_ms: u64,
-        events: &mut E,
+        events: &mut Held<'_, F>,
     ) -> u64 {
         let mut walk = LapseWalk::new();
-        // SAFETY: each expired member is let go of before its departure is handed out.
         while let Some(departed) =
-            unsafe { table.exclusive() }.sweep_one(now_ms, &mut walk, &mut |_| {})
+            table
+                .exclusive(events.hold())
+                .sweep_one(now_ms, &mut walk, &mut |_| {})
         {
             if let Some(lost) = departed {
                 events.event(IterationEvent::MulticastPeerLost(lost));
@@ -281,18 +278,13 @@ where
         )
     }
 
-    fn sweep<E: EventSink + ?Sized>(
+    fn sweep<F: EventSink + ?Sized>(
         &mut self,
         table: &mut TableRef<'_, MAX_PEERS, G, W>,
         now_ms: u64,
-        events: &mut E,
+        events: &mut Held<'_, F>,
     ) -> u64 {
-        let lapse_ms = crate::multicast_rx::sweep_multicast_kept(
-            table,
-            self,
-            now_ms,
-            &mut |event: IterationEvent<'_, '_>| events.event(event),
-        );
+        let lapse_ms = crate::multicast_rx::sweep_group_kept(table, self, now_ms, events);
         lapse_ms.min(self.due_ms())
     }
 
@@ -345,18 +337,13 @@ where
         )
     }
 
-    fn sweep<E: EventSink + ?Sized>(
+    fn sweep<F: EventSink + ?Sized>(
         &mut self,
         table: &mut TableRef<'_, MAX_PEERS, G, W>,
         now_ms: u64,
-        events: &mut E,
+        events: &mut Held<'_, F>,
     ) -> u64 {
-        crate::multicast_rx::sweep_group_kept(table, self, now_ms, &mut |event: IterationEvent<
-            '_,
-            '_,
-        >| {
-            events.event(event)
-        })
+        crate::multicast_rx::sweep_group_kept(table, self, now_ms, events)
     }
 
     fn due_ms(&self) -> u64 {
@@ -410,11 +397,11 @@ where
         }
     }
 
-    fn sweep<E: EventSink + ?Sized>(
+    fn sweep<F: EventSink + ?Sized>(
         &mut self,
         table: &mut TableRef<'_, MAX_PEERS, G, W>,
         now_ms: u64,
-        events: &mut E,
+        events: &mut Held<'_, F>,
     ) -> u64 {
         match self {
             Self::Router(router) => router.sweep(table, now_ms, events),
@@ -620,6 +607,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         now: u64,
         params: &MulticastParams,
         table: &TableRef<'_, MAX_PEERS, G, W2>,
+        held: Hold<'_>,
     ) -> Option<(u64, bool)>
     where
         G: TableGrowth,
@@ -634,7 +622,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         }
         let own_ms = params.lease_ms;
         let least_ms = table
-            .get()
+            .get(held)
             .least_member_lease_ms()
             .map_or(own_ms, |member_ms| member_ms.min(own_ms));
         Some((
@@ -645,7 +633,8 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
 
     /// Begin a step of the session over `parts`' table and link, with its holder's parts: the stop,
     /// the carrier, the holder's budget, what the socket refused, the beacon and what the holder
-    /// sends of its own, each made before anything the step reads is handed out (`GroupHost::sent`).
+    /// sends of its own, each made before anything the step reads is handed out (`GroupHost::sent`),
+    /// under the table's lock, `held` since.
     /// What the reads ([`Self::read_one`]) and the step's end ([`Self::settle`]) are made against;
     /// `Err(outcome)` once the session ended, when nothing is read.
     pub fn begin<'i, L, H, Q, R, const MAX_PEERS: usize, G, W2>(
@@ -653,6 +642,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         input: StepInput<'i>,
         parts: &mut StepParts<'_, '_, L, H, Q, MAX_PEERS, G, W2>,
         stats: &R,
+        held: Hold<'_>,
     ) -> Result<Begun<'i>, MulticastOutcome>
     where
         L: GroupLink + ?Sized,
@@ -673,7 +663,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         if core::mem::take(&mut self.lost_at_open) {
             return Err(MulticastOutcome::LinkLost(LostCause::OsError(0)));
         }
-        if !table.get().is_running() {
+        if !table.get(held).is_running() {
             return Err(MulticastOutcome::Stopped);
         }
         if stop {
@@ -690,16 +680,14 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             host.sent();
             link.service();
             host.pass();
-            // SAFETY: nothing is handed out while the session is stopped.
-            let dispatcher = unsafe { table.exclusive() };
+            let dispatcher = table.exclusive(held);
             let stopped = dispatcher.stop();
             perform_link_duties(dispatcher, link, stopped);
             return Err(MulticastOutcome::Stopped);
         }
         // A carrier that went is the session's link lost; no Close can leave over it.
         if !link.carrier_up() {
-            // SAFETY: nothing is handed out while the session is let go of.
-            let dispatcher = unsafe { table.exclusive() };
+            let dispatcher = table.exclusive(held);
             let lost = dispatcher.notify_link_lost();
             perform_link_duties(dispatcher, link, lost);
             return Err(MulticastOutcome::LinkLost(LostCause::OsError(0)));
@@ -723,7 +711,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             // The tick ends after the beacon, whose JOIN is speech in it, as zenoh-pico's JOIN task
             // marks its transport as having transmitted.
             #[cfg(feature = "transport-keepalive")]
-            let tick = self.alive_tick(now, params, table);
+            let tick = self.alive_tick(now, params, table, held);
             #[cfg(feature = "transport-keepalive")]
             let end_tick = tick.is_some_and(|(_, ends)| ends);
             #[cfg(not(feature = "transport-keepalive"))]
@@ -827,16 +815,18 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         self.read_to_bound = read_to_bound;
         let table = &mut *parts.table;
         let chains = &mut *parts.chains;
+        // The reads' records let the lock go, and the step's end reads the table, the chains and the
+        // due under it.
+        let mut events = Held::of(events);
         // A member admitted, or one that restated its lease, may lapse before the held due.
-        // SAFETY: the datagrams' records are all handed out by now.
-        if unsafe { table.exclusive() }.take_lapse_rearm() {
+        if table.exclusive(events.hold()).take_lapse_rearm() {
             self.due.rearm();
         }
         // The members' leases and the chains are judged at the due, whatever this step read, as a
         // link's lease is: a member heard since its lease was read lapses later, and the walk finds
         // it so. What is left is held as the next due.
         if begun.due_came {
-            let lapse_ms = chains.sweep(table, begun.now_ms, events);
+            let lapse_ms = chains.sweep(table, begun.now_ms, &mut events);
             let sends_ms = self.sends_due_ms();
             self.due.hold(sends_ms.min(lapse_ms));
         }
@@ -873,7 +863,8 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         G: TableGrowth,
         W2: WordCell,
     {
-        let begun = match self.begin(input, &mut parts, stats) {
+        let held = Held::of(&mut *events);
+        let begun = match self.begin(input, &mut parts, stats, held.hold()) {
             Ok(begun) => begun,
             Err(outcome) => return Some(outcome),
         };
@@ -1251,11 +1242,11 @@ mod tests {
             None
         }
 
-        fn sweep<E: EventSink + ?Sized>(
+        fn sweep<F: EventSink + ?Sized>(
             &mut self,
             _table: &mut TableRef<'_, MAX_PEERS, G, W>,
             _now_ms: u64,
-            _events: &mut E,
+            _events: &mut Held<'_, F>,
         ) -> u64 {
             self.due_ms
         }
@@ -1500,7 +1491,7 @@ mod tests {
             most,
             stop: false,
         };
-        let begun = match step.begin(input, &mut parts, &()) {
+        let begun = match step.begin(input, &mut parts, &(), Held::of(&mut *hand).hold()) {
             Ok(begun) => begun,
             Err(outcome) => return Some(outcome),
         };
@@ -1636,7 +1627,9 @@ mod tests {
                 most: one,
                 stop: false,
             };
-            let begun = step.begin(input, &mut parts, &()).expect("the step begins");
+            let begun = step
+                .begin(input, &mut parts, &(), Held::of(&mut hand).hold())
+                .expect("the step begins");
             let mut reads = step.reads(begun, one, parts, &());
             let mut clock = || 0;
             for now_ms in [100, 1_000] {
@@ -1735,6 +1728,7 @@ mod tests {
                 chains: &mut NoChains,
             },
             &(),
+            Held::of(&mut crate::driver_loop::Unread).hold(),
         );
         assert!(
             matches!(begun, Err(MulticastOutcome::Stopped)),

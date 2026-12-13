@@ -546,8 +546,7 @@ impl<S, O: WsOpen, N: CountKind> WsLinks<S, O, N> {
         {
             return Err(LinkOpenError::Unsupported);
         }
-        let cell = CellRc::<DialCell<O, N>, N>::claim_of(&self.shape.place.cells)
-            .ok_or(LinkOpenError::Exhausted)?;
+        let cell = CellRc::<DialCell<O, N>, N>::try_claim_of(&self.shape.place.cells)?;
         let (key, keys) = client_keys(&self.opener)?;
         let (rx, tx) = self.shape.buffers()?;
         let stream = self.opener.stream_dial().dial_started(at.at)?;

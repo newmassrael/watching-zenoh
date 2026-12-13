@@ -213,17 +213,16 @@ const fn mix(mut word: u64) -> u64 {
 }
 
 /// The table the build was given (`WZ_STATIC_KEY_IDS`, read by `build.rs`).
-#[cfg(not(test))]
-mod built {
-    include!(env!("WZ_STATIC_KEY_TABLE"));
-}
-
+///
 /// The crate's own tests are built with the fixture's table (`static_key_ids/fixture.json`), so
 /// every plane that reads the build's table is tested over keys it holds. Its ids and keys are
 /// apart from every other test's (`built/...`, and ids from 60995 to 62999), so a test that declares or
-/// hands a dictionary of its own meets none of them.
-#[cfg(test)]
+/// hands a dictionary of its own meets none of them. One module holds both, so the name is
+/// declared once whatever the cfg.
 mod built {
+    #[cfg(not(test))]
+    include!(env!("WZ_STATIC_KEY_TABLE"));
+    #[cfg(test)]
     include!("static_key_ids/fixture_generated.rs");
 }
 

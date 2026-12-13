@@ -136,33 +136,16 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         feature = "transport-multilink"
     ))]
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
-    // The machine's one answer for this message: the establishment message its current step
-    // takes, `None` outside the establishment. Every check below that belongs to one step keys
-    // on it, and a handshake message reaches those checks only as that awaited message or
-    // outside the establishment (`handshake_stray::judge`).
-    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
-    let state = engine.get_current_state();
-    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
-    let awaited = awaited_in(state);
-    // A handshake message out of its step is judged first, before any admission,
-    // check or merge below can take anything from it.
+    // A handshake message is judged first by the machine's step, before any admission, check or
+    // merge below can take anything from it, and goes on only as the message that step awaits. So
+    // which step this is, is asked once and here: below, an InitAck is the initiator's awaited
+    // InitAck, and so are the other three theirs.
     #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
     if let Some(message) = facts.handshake_message() {
-        if let Some(outcome) = judge_handshake_step(message, state, awaited, to_engine, actions) {
+        let state = engine.get_current_state();
+        if let Some(outcome) = judge_handshake_step(message, state, to_engine, actions) {
             return outcome;
         }
-    }
-    // An Init that passed the judgement with no step awaiting it (outside the establishment: one
-    // that reaches an established session under `handshake-stray-message = fail`) is no
-    // negotiation. It is handed to the machine as before, which takes it in no step, and nothing
-    // below reads it: none of its facts is recorded and none of its extensions merged (the patch
-    // level, the region, lowlatency, QoS, compression, shared memory, authentication, multilink),
-    // so a session past its establishment keeps what it negotiated. Every Init that goes on is the
-    // one its step awaits (`handshake_stray::judge` passes another only where none is awaited).
-    #[cfg(feature = "codec-init-body")]
-    if matches!(facts, crate::inbound::ControlFacts::Init(_)) && awaited.is_none() {
-        *to_engine = Some(event);
-        return DriverLoopOutcome::AdvancedFsm;
     }
     // The peer's chain is read once for every reader below: its patch level and its region
     // identity off an Init as one walk answers them (some for every Init; a chain read where it
@@ -238,15 +221,9 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // recorded only once it is admitted
     // (`SessionLinkActions::admit_init`), below.
     //
-    // R311kj review fix — scoped to `SentInitSyn`, the ONE
-    // Initiator state that awaits the InitAck (pico validates
-    // exactly there in its open sequence). The R311kc
-    // `!is_established()` scope was role-blind: a bogus
-    // enlarging InitAck aimed at an ACCEPTOR mid-handshake
-    // tore the session down where pico (and pre-R311kc wz)
-    // lets the FSM ignore the no-transition event. Outside
-    // SentInitSyn the frame now falls through to the FSM,
-    // which ignores it (pico drops it).
+    // Only the InitAck the initiator awaits comes this far (`judge_handshake_step`), where pico
+    // validates it in its open sequence: an enlarging one aimed at an acceptor mid-handshake is
+    // judged out of its step above and never by these sizes.
     //
     // R311y817 — the PATCH extension is the FOURTH member of
     // that same pico rule block and was the one wz did not
@@ -267,27 +244,25 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         is_ack: true, s, ..
     }) = facts
     {
-        if awaited == Some(crate::handshake_stray::HandshakeMessage::InitAck) {
-            if !actions.init_ack_caps_acceptable(s.map(|s| s.sn_res), s.map(|s| s.batch_size)) {
-                *to_engine = Some(E::FramingError);
-                return DriverLoopOutcome::InitAckCapsRejected;
-            }
-            // R311y823 — the PATCH reject leaves through
-            // `establishment.ext_rejected`, not `framing.error`,
-            // because the reason byte differs on the wire. zenoh
-            // reserves INVALID for the two BODY resolutions
-            // checked immediately above (`open.rs:288,304`; it
-            // adopts a larger batch rather than refusing it) and
-            // closes GENERIC for every EXTENSION handler failure
-            // (`open.rs:321-364`) -- and `link.close` puts that
-            // byte in a Close the peer reads
-            // (`unicast/link.rs:103-114`). The patch is an
-            // extension, so it takes the extension's reason even
-            // though it is the fourth member of pico's rule block.
-            if !actions.init_ack_patch_acceptable(peer_patch.unwrap_or_default()) {
-                *to_engine = Some(E::EstablishmentExtRejected);
-                return DriverLoopOutcome::InitAckPatchRejected;
-            }
+        if !actions.init_ack_caps_acceptable(s.map(|s| s.sn_res), s.map(|s| s.batch_size)) {
+            *to_engine = Some(E::FramingError);
+            return DriverLoopOutcome::InitAckCapsRejected;
+        }
+        // R311y823 — the PATCH reject leaves through
+        // `establishment.ext_rejected`, not `framing.error`,
+        // because the reason byte differs on the wire. zenoh
+        // reserves INVALID for the two BODY resolutions
+        // checked immediately above (`open.rs:288,304`; it
+        // adopts a larger batch rather than refusing it) and
+        // closes GENERIC for every EXTENSION handler failure
+        // (`open.rs:321-364`) -- and `link.close` puts that
+        // byte in a Close the peer reads
+        // (`unicast/link.rs:103-114`). The patch is an
+        // extension, so it takes the extension's reason even
+        // though it is the fourth member of pico's rule block.
+        if !actions.init_ack_patch_acceptable(peer_patch.unwrap_or_default()) {
+            *to_engine = Some(E::EstablishmentExtRejected);
+            return DriverLoopOutcome::InitAckPatchRejected;
         }
     }
     // R311il — §2.7 dispatcher admission pre-classify. The
@@ -311,8 +286,6 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         E::InitSynReceived => actions.half_open_cap_available() && actions.accept_rate_token(),
         #[cfg(feature = "session-unicast-accept")]
         E::OpenSynReceived => actions.cookie_valid(),
-        // R2782 — the initiator's twin, an OpenAck admitted only while one is awaited, is
-        // judged below with the rest of what the OpenAck takes, in one hold of the facts.
         _ => true,
     };
     if !admit {
@@ -321,12 +294,9 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         // an unknown cookie (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
         // `"Rejecting OpenSyn on: {}. Unknown cookie."`). The Close amplifies nothing: it is
         // shorter than the OpenSyn it answers and goes back over a link that already took this
-        // node's InitAck. Past the establishment the same refusal is a replay, dropped as
-        // upstream drops an Open that reaches a session.
+        // node's InitAck.
         #[cfg(all(feature = "session-unicast-accept", feature = "codec-open-body"))]
-        if matches!(event, E::OpenSynReceived)
-            && awaited == Some(crate::handshake_stray::HandshakeMessage::OpenSyn)
-        {
+        if matches!(event, E::OpenSynReceived) {
             use crate::handshake_stray::{judge_refused_cookie, StrayVerdict};
             let policy = actions.params.policy.handshake_stray_message();
             if judge_refused_cookie(policy) == StrayVerdict::Reject {
@@ -343,9 +313,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // After the admission gate, so an InitSyn over the half-open
     // cap or the rate limit is still dropped silently rather than
     // answered with a Close: the anti-amplification rule outranks
-    // the courtesy of saying why. Scoped to the state that awaits
-    // an InitSyn, as the InitAck checks above are scoped to the one
-    // that awaits an InitAck.
+    // the courtesy of saying why.
     #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
     if let crate::inbound::ControlFacts::Init(crate::inbound::InitFacts {
         is_ack: false,
@@ -353,16 +321,13 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         ..
     }) = facts
     {
-        if awaited == Some(crate::handshake_stray::HandshakeMessage::InitSyn)
-            && *version != wz_codecs::wire_const::PROTOCOL_VERSION
-        {
+        if *version != wz_codecs::wire_const::PROTOCOL_VERSION {
             *to_engine = Some(E::FramingError);
             return DriverLoopOutcome::InitSynVersionRejected { version: *version };
         }
     }
     // The Init the step takes, admitted, is recorded here and nowhere else: the peer's zid, role
     // and sizing caps the checks and the effects below read, with its region and its patch level.
-    // An Init outside the step the machine is in returned above, so this is the step's own.
     //
     // R311y578 — take the `min(local, peer)` protocol PATCH
     // level off every admitted Init frame (zenoh-pico
@@ -444,9 +409,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // refused Open seeds no SN and adopts no lease.
     //
     // An OpenAck is admitted, its bound refused or taken and the rest of it taken in one hold of
-    // the facts (`admit_open_ack`); it is dropped silently, as any frame not admitted is, when
-    // none is awaited (R2782: a replay after `Established` was measured to reset the RX
-    // baseline).
+    // the facts (`admit_open_ack`).
     //
     // A build without `handshake-regions` reads no bound off either Open: the chain answers none,
     // so an OpenSyn has nothing to refuse and an OpenAck takes none. A session whose link does not
@@ -472,14 +435,9 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         ..
     }) = facts
     {
-        use crate::session_actions::OpenAckAdmission as A;
-        match actions.admit_open_ack(*lease, *initial_sn, chain.remote_bound()) {
-            A::Taken => {}
-            A::NotAwaited => return DriverLoopOutcome::SideEffectOnly,
-            A::BoundRefused => {
-                *to_engine = Some(E::EstablishmentExtRejected);
-                return DriverLoopOutcome::OpenRemoteBoundRejected;
-            }
+        if !actions.admit_open_ack(*lease, *initial_sn, chain.remote_bound()) {
+            *to_engine = Some(E::EstablishmentExtRejected);
+            return DriverLoopOutcome::OpenRemoteBoundRejected;
         }
     }
     // A build without the accepting role reaches this function with no OpenSyn: the frame
@@ -697,9 +655,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         is_ack: true, zid, ..
     }) = facts
     {
-        if awaited == Some(crate::handshake_stray::HandshakeMessage::InitAck)
-            && !actions.init_ack_zid_acceptable(zid.as_deref().unwrap_or_default())
-        {
+        if !actions.init_ack_zid_acceptable(zid.as_deref().unwrap_or_default()) {
             *to_engine = Some(E::FramingError);
             return DriverLoopOutcome::InitAckPeerMismatch;
         }
@@ -739,13 +695,11 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
                 is_ack: true,
                 zid,
                 ..
-            }) if awaited == Some(crate::handshake_stray::HandshakeMessage::InitAck) => {
-                actions.link_admitted(zid.as_ref())
-            }
+            }) => actions.link_admitted(zid.as_ref()),
             #[cfg(all(feature = "codec-open-body", feature = "session-unicast-accept"))]
             crate::inbound::ControlFacts::Open(crate::inbound::OpenFacts {
                 is_ack: false, ..
-            }) if awaited == Some(crate::handshake_stray::HandshakeMessage::OpenSyn) => {
+            }) => {
                 // The zid is the one the InitSyn named. It is read by the
                 // method, not here with `peer_zid()`: that copies it into a
                 // `Vec`, one allocation per accepted handshake of every
@@ -786,7 +740,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         let sends_an_open = match facts {
             crate::inbound::ControlFacts::Init(crate::inbound::InitFacts {
                 is_ack: true, ..
-            }) => awaited == Some(crate::handshake_stray::HandshakeMessage::InitAck),
+            }) => true,
             // The acceptor's Open, which only a build with the accepting role is handed here.
             #[cfg(feature = "session-unicast-accept")]
             crate::inbound::ControlFacts::Open(crate::inbound::OpenFacts {
@@ -856,11 +810,14 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
 
 /// [`decide_admitted`]'s first judgement of a handshake message, under the session's
 /// `handshake-stray-message` ([`crate::handshake_stray`]): `Some` is the outcome of a message the
-/// dispatch goes no further with, judged by the machine's `state` and the message its step takes
-/// (`awaited`, [`awaited_in`] of it). A message out of the establishment step the machine is in ends
-/// the attempt under `fail` (the event handed back is `framing.error`) and is dropped under
-/// `ignore`; under `ignore` an Init or Open that reaches an established session is dropped too,
-/// before it is admitted or merged.
+/// dispatch goes no further with, judged by the message the step of the machine's `state` takes
+/// ([`awaited_in`]). A message out of the establishment step the machine is in ends the attempt
+/// under `fail` (the event handed back is `framing.error`) and is dropped under `ignore`. One that
+/// no step awaits, the session being in none (a late Init or Open that reaches an established
+/// session), is no negotiation and is dropped under every value, as no step of the machine takes
+/// it: none of its facts is recorded and none of its extensions merged, so a session past its
+/// establishment keeps what it negotiated, the RX baseline a replayed OpenAck would seed anew
+/// with the rest.
 // Called from the admission of a frame walk alone (`decide_admitted`), which reads frames.
 #[cfg(all(
     wz_frame_admission,
@@ -869,7 +826,6 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
 fn judge_handshake_step<R: SessionRuntime, T: TimeSource>(
     message: crate::handshake_stray::HandshakeMessage,
     state: crate::session_fsm_unicast::SessionFsmUnicastState,
-    awaited: Option<crate::handshake_stray::HandshakeMessage>,
     to_engine: &mut Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
     actions: &SessionLinkActions<R, T>,
 ) -> Option<DriverLoopOutcome> {
@@ -877,9 +833,14 @@ fn judge_handshake_step<R: SessionRuntime, T: TimeSource>(
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     use crate::session_fsm_unicast::SessionFsmUnicastState as S;
     let policy = actions.params.policy.handshake_stray_message();
-    if state == S::Established && established_drops_silently(policy) {
-        return Some(DriverLoopOutcome::HandshakeStrayIgnored);
-    }
+    let Some(awaited) = awaited_in(state) else {
+        let ignored = state == S::Established && established_drops_silently(policy);
+        return Some(if ignored {
+            DriverLoopOutcome::HandshakeStrayIgnored
+        } else {
+            DriverLoopOutcome::SideEffectOnly
+        });
+    };
     match judge(awaited, message, policy) {
         StrayVerdict::Pass => None,
         StrayVerdict::Reject => {
@@ -2212,6 +2173,9 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     } else {
         unit.len()
     };
+    if unicast_reads_past(message, engine) {
+        return (DriverLoopOutcome::SideEffectOnly, None, used);
+    }
     let mut decided = None;
     let outcome = match crate::inbound::control_event(message.ext_admission(), facts) {
         Some(event) => {
@@ -2238,6 +2202,22 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
         },
     };
     (outcome, decided, used)
+}
+
+/// Whether an established session reads on past `message`, a JOIN or a transport OAM whose chain is
+/// admissible, as zenoh's does (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+/// `"Transport: {}. Message handling not implemented: {:?}",`): it has no use for either and neither
+/// ends the link. The machine's state is asked, as the establishment takes one message a step and
+/// refuses any other.
+#[cfg(feature = "codec-frame")]
+fn unicast_reads_past<R: SessionRuntime, T: TimeSource>(
+    message: &crate::inbound::ControlRead<'_>,
+    engine: &SessionEngine<R, T>,
+) -> bool {
+    matches!(message.facts(), crate::inbound::ControlFacts::Unhandled)
+        && !message.ext_admission().is_refusal()
+        && engine.get_current_state()
+            == crate::session_fsm_unicast::SessionFsmUnicastState::Established
 }
 
 /// The accounting of a unit's bytes, the on-the-wire total, before anything is decoded out of
@@ -3605,8 +3585,8 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
 ) {
-    if let Some(cause) = end_cause_of(event) {
-        engine.policy().actions().note_end_cause(cause);
+    if let Some((cause, peer_close)) = end_cause_of(event) {
+        engine.policy().actions().note_end(cause, peer_close);
     }
     engine.process_event(event);
     engine.policy().actions().carry_link_intents();
@@ -3614,20 +3594,21 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
 
 /// Why a session's link ends when its machine is handed `event`, for the events that end it with
 /// a cause of their own: the lease that ran out, the peer's Close, and a message this side refused,
-/// which it closes the link for. A loss of the link itself is told with its cause where it is read
-/// ([`dispatch_link_lost`]).
+/// which it closes the link for; and whether it is the peer's Close, which the session's record
+/// marks apart from a link its peer let go of (`SessionLinkActions::handshake_loss`). A loss of the
+/// link itself is told with its cause where it is read ([`dispatch_link_lost`]).
 fn end_cause_of(
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
-) -> Option<crate::link::LinkCause> {
+) -> Option<(crate::link::LinkCause, bool)> {
     use crate::link::{LinkCause, LinkCauseKind};
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
-    let kind = match event {
-        E::LeaseExpired => LinkCauseKind::Timeout,
-        E::PeerClose => LinkCauseKind::ClosedByPeer,
-        E::FramingError => LinkCauseKind::Other,
+    let (kind, peer_close) = match event {
+        E::LeaseExpired => (LinkCauseKind::Timeout, false),
+        E::PeerClose => (LinkCauseKind::ClosedByPeer, true),
+        E::FramingError => (LinkCauseKind::Other, false),
         _ => return None,
     };
-    Some(LinkCause::new(kind, 0))
+    Some((LinkCause::new(kind, 0), peer_close))
 }
 
 /// Build a session machine ([`SessionFsmUnicastMachine`]) over the generated engine-free
@@ -4297,22 +4278,23 @@ mod end_cause_tests {
     use crate::link::{LinkCause, LinkCauseKind};
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
 
-    /// The lease that ran out ends the link as a timeout, the peer's Close as the peer's close and
-    /// a message this side refused as another failure; an event that ends nothing tells no cause.
-    /// Turned red by an end told as another kind.
+    /// The lease that ran out ends the link as a timeout, the peer's Close as the peer's close,
+    /// marked as its Close, and a message this side refused as another failure; an event that
+    /// ends nothing tells no cause. Turned red by an end told as another kind, or a mark on any
+    /// end but the peer's Close.
     #[test]
     fn an_event_that_ends_the_link_names_its_cause() {
         assert_eq!(
             end_cause_of(E::LeaseExpired),
-            Some(LinkCause::new(LinkCauseKind::Timeout, 0))
+            Some((LinkCause::new(LinkCauseKind::Timeout, 0), false))
         );
         assert_eq!(
             end_cause_of(E::PeerClose),
-            Some(LinkCause::new(LinkCauseKind::ClosedByPeer, 0))
+            Some((LinkCause::new(LinkCauseKind::ClosedByPeer, 0), true))
         );
         assert_eq!(
             end_cause_of(E::FramingError),
-            Some(LinkCause::new(LinkCauseKind::Other, 0))
+            Some((LinkCause::new(LinkCauseKind::Other, 0), false))
         );
         assert_eq!(end_cause_of(E::LinkLost), None);
         assert_eq!(end_cause_of(E::SessionClose), None);

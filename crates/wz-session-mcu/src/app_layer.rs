@@ -349,8 +349,23 @@ pub struct GetRequest<'a> {
     /// table's few rows for ever, so there is no unbounded query here. A nonzero value is also
     /// sent to the peer as the request's timeout.
     pub timeout_ms: u32,
-    /// The QoS of the request; the default is not written.
+    /// The QoS of the request: [`GetRequest::request_qos`] for a get whose caller states none.
+    /// The wire's default, which drops, is not written.
     pub qos: wz_session_core::sample::QosLevel,
+}
+
+#[cfg(feature = "query-get")]
+impl GetRequest<'_> {
+    /// The QoS a get is asked at when its caller states none: the request default of the wire
+    /// dialect `SlotDispatch::get` writes it in (`QueryParts::PLAIN`'s), which blocks, as
+    /// zenoh-pico's `z_get_options_default` writes BLOCK. The Final that ends a get is sent at the
+    /// get's QoS, so on a link with no room it is held rather than dropped and the sink is told
+    /// the get ended.
+    pub const fn request_qos() -> wz_session_core::sample::QosLevel {
+        wz_session_core::query_parts::QueryParts::PLAIN
+            .dialect
+            .request_qos()
+    }
 }
 
 /// How long a query with no timeout of its own stays pending: zenoh's default.

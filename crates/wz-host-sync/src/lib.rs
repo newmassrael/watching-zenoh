@@ -15,9 +15,11 @@
 //! system. A POSIX host with no wait on an address waits on one of a few pthread pairs that the
 //! word's address picks.
 //!
-//! [`spawn_fn`] starts a thread of the system, its body moved into a record of a pool of
-//! [`THREADS`] and not into memory of the heap, and [`current_thread`] names the calling thread by
-//! the number [`Thread::id`] gives the thread a spawn started. [`Parker`] is what one thread waits on
+//! [`spawn_on`] starts a thread of the system, its body moved into a record its owner keeps
+//! ([`ThreadRecord`]) and given back by the last of the thread and its handle to let go of it;
+//! [`spawn_fn`] lays the record in a block of the heap for a thread whose owner cannot keep it
+//! (`alloc`). [`current_thread`] names the calling thread by the number [`Thread::id`] gives the
+//! thread a spawn started. [`Parker`] is what one thread waits on
 //! until another wakes it, with or without a timeout on [`monotonic_ns`], the host's monotonic
 //! clock; a timed wait is on that clock, so a date set on the host moves no deadline.
 //!
@@ -53,7 +55,7 @@
 //! one thread takes.
 //!
 //! `std_thread` starts a thread of `std`'s (the `std-thread` feature), named and as many as
-//! the host gives, for a library with `std` whose thread is not one of the pool's.
+//! the host gives, for a library with `std` whose thread is not one of the host's own.
 //!
 //! A build with the model checker (the `model` feature, which a crate's tests turn on) answers
 //! every wait on a word, wake, thread, sleep and clock reading of a thread of a model's run from
@@ -63,11 +65,18 @@
 
 #![no_std]
 
-// Nothing here allocates: a lock and a condition variable are a word of their owner's, and a
-// thread's body lies in a record of a static pool.
+// Nothing here allocates but a record `spawn_fn` lays in a block of the heap (`alloc`): a lock and
+// a condition variable are a word of their owner's, and a thread's body lies in a record of its
+// owner's.
 
 #[cfg(any(test, feature = "model", feature = "std-thread"))]
 extern crate std;
+
+#[cfg(all(
+    any(unix, windows),
+    any(feature = "alloc", feature = "std-thread", test)
+))]
+extern crate alloc;
 
 // The raw lock's trait and the body of a build of one thread need no host: they are what a build
 // with no host compiles, beside the typed lock over them (`in_place::Mutex`).
@@ -105,7 +114,9 @@ use core::ffi::c_void;
 #[cfg(any(unix, windows))]
 use core::mem::MaybeUninit;
 #[cfg(any(unix, windows))]
-use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use core::ptr::NonNull;
+#[cfg(any(unix, windows))]
+use core::sync::atomic::Ordering;
 #[cfg(any(unix, windows))]
 use core::time::Duration;
 
@@ -714,75 +725,8 @@ impl Instant {
     }
 }
 
-// The limits this crate sizes its pool by, generated from the one declaration
-// (`deploy/wz-config.toml`) the session core reads them from too.
-#[cfg(any(unix, windows))]
-#[path = "limits_generated.rs"]
-mod limits;
-
-/// A limit: `stated` is the text of the build's `WZ_LIMIT_<NAME>`, if it set one; the session
-/// core's own reading of the same text.
-#[cfg(any(unix, windows))]
-const fn limit(stated: Option<&str>, default: usize) -> usize {
-    let Some(text) = stated else {
-        return default;
-    };
-    let digits = text.as_bytes();
-    assert!(!digits.is_empty(), "a WZ_LIMIT_* value is empty");
-    let mut value = 0usize;
-    let mut rest = digits;
-    while let [digit, tail @ ..] = rest {
-        assert!(
-            digit.is_ascii_digit(),
-            "a WZ_LIMIT_* value is not a decimal number"
-        );
-        let next = match value.checked_mul(10) {
-            Some(tens) => tens.checked_add(digit.saturating_sub(b'0') as usize),
-            None => None,
-        };
-        assert!(
-            next.is_some(),
-            "a WZ_LIMIT_* value is past the address space"
-        );
-        value = match next {
-            Some(next) => next,
-            None => 0,
-        };
-        rest = tail;
-    }
-    value
-}
-
-/// How many threads [`spawn_fn`] runs at once in the process: the records of its pool, each the
-/// place of one thread's body until it runs it and of the word that says it has ended. The
-/// engine's read task is one for each session that started it (two where it is a team), and a
-/// reception supervisor's polling task one for each that polls on a task; a spawn past them is
-/// refused as a system that gives no thread is, which the C ABI answers with the code
-/// zenoh-pico's start of a task has for it. The build states it as the limit `HOST_THREADS`
-/// (`WZ_LIMIT_HOST_THREADS`): 64 by default, one word of taken bits, and in a zenoh preset's build
-/// (`limits-zenoh`) as many as its sessions need, as zenoh bounds no sessions of a process. A
-/// Zephyr image sizes its kernel's threads by `CONFIG_WZ_OS_THREADS`
-/// (`deploy/zephyr-common/Kconfig.wz`). The stack is the system's, reserved by the thread's own
-/// creation as zenoh-pico's tasks' are (`vendor/zenoh-pico/src/system/windows/system.c` @
-/// `*task = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)fun, arg, 0, NULL);`).
-#[cfg(any(unix, windows))]
-pub const THREADS: usize = limits::HOST_THREADS;
-
-/// The records one word of taken bits names ([`ThreadPool::taken`]).
-#[cfg(any(unix, windows))]
-const WORD_RECORDS: usize = u64::BITS as usize;
-
-/// The pools [`THREADS`] records lie in: one where they fit one word of taken bits, else one for
-/// each word's worth of them.
-#[cfg(any(unix, windows))]
-const POOLS: usize = THREADS.div_ceil(WORD_RECORDS);
-
-/// The records of each pool of the process: all of [`THREADS`] in one, or a word's worth in each.
-#[cfg(any(unix, windows))]
-const POOL_RECORDS: usize = if POOLS > 1 { WORD_RECORDS } else { THREADS };
-
 /// The bytes a thread's body may take: a body is moved into its record whole, so one that does
-/// not fit is refused when it is compiled ([`spawn_fn`]). A multiple of eight.
+/// not fit is refused when it is compiled ([`spawn_on`]). A multiple of eight.
 #[cfg(any(unix, windows))]
 pub const BODY_BYTES: usize = 64;
 
@@ -798,175 +742,86 @@ const HELD_BY_THREAD: u8 = 2;
 #[cfg(any(unix, windows))]
 type BodyRoom = MaybeUninit<[u64; BODY_BYTES / 8]>;
 
-/// One thread's place in the pool: its body until the thread moves it out and runs it, and the
-/// word that says the body has returned. The thread reaches it through the one pointer its
-/// system's call hands it, so a thread takes no memory but its record and the stack the system
-/// gives it.
+/// What the last end of a thread runs with its record once neither the thread nor its handle
+/// reaches it ([`spawn_on`]): where the record's owner lets the memory it lies in go.
 #[cfg(any(unix, windows))]
-struct ThreadRecord {
-    /// Which ends still hold the record ([`HELD_BY_HANDLE`], [`HELD_BY_THREAD`]). Each end lets go
-    /// once, in either order, and the last gives the record back to its pool, so a thread dropped
-    /// unjoined gives its record back when it ends and a joined one when it is joined.
-    holders: AtomicU8,
+pub type GiveBack = unsafe fn(NonNull<ThreadRecord>);
+
+/// One thread's record, in storage its owner keeps, as Zephyr's `struct k_thread` and FreeRTOS's
+/// `StaticTask_t` are a thread's: its body until the thread moves it out and runs it, the word
+/// that says the body has returned, and which of the thread's two ends (the thread, and the
+/// [`Thread`] that names it) still reach it. The thread reaches it through the one pointer its
+/// system's call hands it, so a thread takes no memory but its record and the stack the system
+/// gives it, and the library keeps no record of its own.
+#[cfg(any(unix, windows))]
+pub struct ThreadRecord {
+    /// Which ends still hold the record ([`HELD_BY_HANDLE`], [`HELD_BY_THREAD`]). Each end lets
+    /// go once, in either order, and the last runs the give-back, so a thread dropped unjoined
+    /// hands its record back when it ends and a joined one when it is joined.
+    holders: atomic::AtomicU8,
     /// Set once the body has returned.
     finished: AtomicBool,
-    /// The record's place in its pool, and the pool's word of taken records
-    /// ([`ThreadPool::taken`]) that the last end clears its bit of; written by the take.
-    index: UnsafeCell<u8>,
-    home: UnsafeCell<Option<&'static AtomicU64>>,
+    /// Run by the last end; written by the spawn, before either end has the record.
+    give_back: UnsafeCell<Option<GiveBack>>,
     /// Moves the body out of [`Self::room`] and runs it; written with it, before the thread
     /// starts.
     run: UnsafeCell<Option<unsafe fn(*mut u8)>>,
     room: UnsafeCell<BodyRoom>,
 }
 
-// SAFETY: `index`, `home`, `run` and `room` are written by the one thread that took the record
-// (its bit of the pool's word from 0) before the thread it starts reads them, the system's start of
-// a thread ordering the two, and before the handle that names the thread exists; the rest are
-// atomics.
+// SAFETY: `give_back`, `run` and `room` are written by the spawn while the record is free, so no
+// end reaches it, before the thread it starts reads them, the system's start of a thread ordering
+// the two, and before the handle that names the thread exists; the rest are atomics.
 #[cfg(any(unix, windows))]
 unsafe impl Sync for ThreadRecord {}
 
 #[cfg(any(unix, windows))]
 impl ThreadRecord {
     /// A record no end holds.
-    const fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
-            holders: AtomicU8::new(0),
+            holders: atomic::AtomicU8::new(0),
             finished: AtomicBool::new(false),
-            index: UnsafeCell::new(0),
-            home: UnsafeCell::new(None),
+            give_back: UnsafeCell::new(None),
             run: UnsafeCell::new(None),
             room: UnsafeCell::new(MaybeUninit::uninit()),
         }
     }
 
-    /// Let go of the record for `ends`; the last end gives it back to its pool. The release orders
-    /// what the ends did with the record before the next spawn that takes it.
-    fn let_go(&self, ends: u8) {
-        if (self.holders.fetch_and(!ends, Ordering::AcqRel) & !ends) != 0 {
-            return;
-        }
-        // SAFETY: written by the take before either end could reach the record (`Sync` above).
-        let (home, index) = unsafe { (*self.home.get(), *self.index.get()) };
-        if let Some(taken) = home {
-            taken.fetch_and(!(1u64 << index), Ordering::Release);
-        }
+    /// Whether no end holds the record: a spawn may take it, and its owner may let it go.
+    pub fn is_free(&self) -> bool {
+        self.holders.load(Ordering::Acquire) == 0
     }
 }
 
-/// Records and the word that says which of them an end holds: bit `i` is set from the take of
-/// `records[i]` until its last end lets go. A spawn finds a free record by the word's lowest clear
-/// bit and takes it by one exchange of the word, so a take reads no record but the one it takes:
-/// a walk of the records, an exchange on each, is unrolled over a pool of constant length into a
-/// copy for each record at the one place a spawn is compiled.
-#[repr(C)]
 #[cfg(any(unix, windows))]
-struct ThreadPool<R: ?Sized = [ThreadRecord]> {
-    taken: AtomicU64,
-    records: R,
+impl Default for ThreadRecord {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
-/// Bytes from the start of [`ProcessWords`] that lie on one page whatever page size the host has:
-/// its alignment, a divisor of every page size.
+/// Let go of `record` for `ends`; the last end runs its give-back, after which nothing here
+/// reaches the record.
+///
+/// # Safety
+/// `ends` hold `record` and let go of it once.
 #[cfg(any(unix, windows))]
-const PROCESS_HEAD_BYTES: usize = 128;
-
-/// The words of the process every thread of a session writes: its pools of thread records, which
-/// a spawn takes from the first with a record free. The first pool's word and its first record lie
-/// inside the head's [`PROCESS_HEAD_BYTES`], so a process that spawns one thread writes one page
-/// of the library's zeroed data and not two.
-#[repr(C, align(128))]
-#[cfg(any(unix, windows))]
-struct ProcessWords {
-    pools: [ThreadPool<[ThreadRecord; POOL_RECORDS]>; POOLS],
-}
-
-#[cfg(any(unix, windows))]
-const _: () = {
-    assert!(core::mem::align_of::<ProcessWords>() == PROCESS_HEAD_BYTES);
-    assert!(
-        core::mem::offset_of!(ProcessWords, pools)
-            + core::mem::offset_of!(ThreadPool<[ThreadRecord; POOL_RECORDS]>, records)
-            + core::mem::size_of::<ThreadRecord>()
-            <= PROCESS_HEAD_BYTES,
-        "the pool's word and the first thread record lie in the head"
-    );
-    assert!(
-        POOL_RECORDS <= WORD_RECORDS,
-        "every record of a pool has a bit of its word"
-    );
-    assert!(
-        POOLS * POOL_RECORDS == THREADS,
-        "a pool past one word's records is whole words of them"
-    );
-};
-
-/// The process's pools of thread records.
-#[cfg(any(unix, windows))]
-static PROCESS: ProcessWords = ProcessWords {
-    pools: [const {
-        ThreadPool {
-            taken: AtomicU64::new(0),
-            records: [const { ThreadRecord::new() }; POOL_RECORDS],
-        }
-    }; POOLS],
-};
-
-/// A record of the process's pools no end holds, now held by both ([`take_from`]).
-#[cfg(any(unix, windows))]
-fn take_process_record() -> Option<&'static ThreadRecord> {
-    take_from(&PROCESS.pools)
-}
-
-/// A record of `pools` no end holds, now held by both: the first pool's lowest free one, else the
-/// next pool's, so a process that runs no more threads than one word holds reads one word, as a
-/// pool of one word does; `None` when every record of every pool is held.
-#[cfg(any(unix, windows))]
-fn take_from<const N: usize>(
-    pools: &'static [ThreadPool<[ThreadRecord; N]>],
-) -> Option<&'static ThreadRecord> {
-    pools.iter().find_map(|pool| take_record(pool))
-}
-
-/// The lowest record of `pool` no end holds, now held by both, its thread not yet finished;
-/// `None` when every record is held.
-#[cfg(any(unix, windows))]
-fn take_record(pool: &'static ThreadPool) -> Option<&'static ThreadRecord> {
-    let count = pool.records.len();
-    let all = match u32::try_from(count).ok().and_then(|n| 1u64.checked_shl(n)) {
-        Some(past) => past - 1,
-        None => u64::MAX,
-    };
-    let mut taken = pool.taken.load(Ordering::Relaxed);
-    let index = loop {
-        let free = all & !taken;
-        if free == 0 {
-            return None;
-        }
-        let index = free.trailing_zeros();
-        match pool.taken.compare_exchange_weak(
-            taken,
-            taken | (1 << index),
-            Ordering::Acquire,
-            Ordering::Relaxed,
-        ) {
-            Ok(_) => break index,
-            Err(now) => taken = now,
-        }
-    };
-    let record = pool.records.get(index as usize)?;
-    record
+unsafe fn let_go(record: NonNull<ThreadRecord>, ends: u8) {
+    // SAFETY: an end holds the record, so it is laid; the give-back was written before either end
+    // had it, and is read before this end lets go, as the other may give the record back at once.
+    let give_back = unsafe { *record.as_ref().give_back.get() };
+    // SAFETY: as above.
+    let before = unsafe { record.as_ref() }
         .holders
-        .store(HELD_BY_HANDLE | HELD_BY_THREAD, Ordering::Relaxed);
-    record.finished.store(false, Ordering::Relaxed);
-    // SAFETY: the record's bit was clear and is now this take's, so no end and no other take
-    // reaches the record until the take hands it on (`ThreadRecord`'s `Sync`).
-    unsafe {
-        record.index.get().write(index as u8);
-        record.home.get().write(Some(&pool.taken));
+        .fetch_and(!ends, Ordering::AcqRel);
+    if before & !ends != 0 {
+        return;
     }
-    Some(record)
+    if let Some(give_back) = give_back {
+        // SAFETY: no end holds the record any longer, so it is the owner's again.
+        unsafe { give_back(record) };
+    }
 }
 
 /// What every system's thread entry calls with the pointer it was handed: run the body of the
@@ -976,12 +831,19 @@ fn take_record(pool: &'static ThreadPool) -> Option<&'static ThreadRecord> {
 /// `arg` is the record [`start`] started this thread with.
 #[cfg(any(unix, windows))]
 unsafe fn enter(arg: *mut c_void) {
-    let record = &*arg.cast_const().cast::<ThreadRecord>();
-    if let Some(run) = *record.run.get() {
-        run(record.room.get().cast::<u8>());
+    let Some(record) = NonNull::new(arg.cast::<ThreadRecord>()) else {
+        return;
+    };
+    // SAFETY: the thread holds its record until it lets go below.
+    let laid = unsafe { record.as_ref() };
+    // SAFETY: written by the spawn before this thread started (`ThreadRecord`'s `Sync`).
+    if let Some(run) = unsafe { *laid.run.get() } {
+        // SAFETY: the room holds the body `run` moves out, once.
+        unsafe { run(laid.room.get().cast::<u8>()) };
     }
-    record.finished.store(true, Ordering::Release);
-    record.let_go(HELD_BY_THREAD);
+    laid.finished.store(true, Ordering::Release);
+    // SAFETY: the thread's end, once.
+    unsafe { let_go(record, HELD_BY_THREAD) };
 }
 
 /// Moves the body of type `F` out of the room at `room` and runs it.
@@ -998,20 +860,19 @@ unsafe fn run_body<F: FnOnce()>(room: *mut u8) {
 /// system gave none, the body then still in the record.
 ///
 /// # Safety
-/// `record` was taken by [`take_record`] and its body and `run` written.
+/// `record` is held by both ends and its body, `run` and give-back written.
 #[cfg(any(unix, windows))]
-unsafe fn start(record: &'static ThreadRecord) -> Option<Thread> {
-    let arg = core::ptr::from_ref(record).cast_mut().cast::<c_void>();
-    sys::spawn(arg).map(|(handle, id)| Thread { handle, id, record })
+unsafe fn start(record: NonNull<ThreadRecord>) -> Option<Thread> {
+    sys::spawn(record.as_ptr().cast::<c_void>()).map(|(handle, id)| Thread { handle, id, record })
 }
 
-/// A thread [`spawn_fn`] started, until it is joined. Dropped unjoined it is detached: it runs on,
-/// and the system lets it go when it ends, and its record comes back to the pool then.
+/// A thread [`spawn_on`] started, until it is joined. Dropped unjoined it is detached: it runs on,
+/// and the system lets it go when it ends, its record's give-back run then.
 #[cfg(any(unix, windows))]
 pub struct Thread {
     handle: sys::Thread,
     id: usize,
-    record: &'static ThreadRecord,
+    record: NonNull<ThreadRecord>,
 }
 
 // SAFETY: a thread of the system may be joined or detached from any other thread, and its record
@@ -1031,7 +892,10 @@ impl Thread {
 
     /// Whether the thread's body has returned, without waiting for it.
     pub fn is_finished(&self) -> bool {
-        self.record.finished.load(Ordering::Acquire)
+        // SAFETY: the handle holds the record until it is joined or dropped.
+        unsafe { self.record.as_ref() }
+            .finished
+            .load(Ordering::Acquire)
     }
 
     /// Wait until the thread has ended.
@@ -1039,7 +903,8 @@ impl Thread {
         let this = core::mem::ManuallyDrop::new(self);
         // SAFETY: the handle is a started thread's, joined once: `this` is never dropped.
         unsafe { sys::join(this.handle) };
-        this.record.let_go(HELD_BY_HANDLE);
+        // SAFETY: the handle's end, once.
+        unsafe { let_go(this.record, HELD_BY_HANDLE) };
     }
 }
 
@@ -1048,34 +913,170 @@ impl Drop for Thread {
     fn drop(&mut self) {
         // SAFETY: the handle is a started thread's that nothing has joined (`join` consumes it).
         unsafe { sys::detach(self.handle) };
-        self.record.let_go(HELD_BY_HANDLE);
+        // SAFETY: the handle's end, once.
+        unsafe { let_go(self.record, HELD_BY_HANDLE) };
     }
 }
 
-/// Run `body` on a thread of the system: the thread, or `None` when the pool has no free record
-/// ([`THREADS`]) or the system gave no thread, `body` then dropped here. Nothing is allocated:
-/// the body is moved into the record. A body larger than [`BODY_BYTES`] or aligned past a `u64`
-/// is refused when it is compiled.
+/// Run `body` on a thread of the system whose record is `record`, in its owner's storage: the
+/// thread, or `None` when the system gave no thread, `body` then dropped here and `record` free
+/// as it was handed, `give_back` not run, as no end held it. Nothing is allocated: the body is
+/// moved into the record. A body larger than [`BODY_BYTES`] or aligned past a `u64` is refused
+/// when it is compiled.
 ///
-/// A build of one thread refuses every thread, `body` dropped here: its locks are flags that keep
-/// no other thread out.
+/// The record is held by the thread until its body returns and by the [`Thread`] until it is
+/// joined or dropped; the last of the two to let go runs `give_back` with it, which may let the
+/// memory it lies in go, and with none the record reads as free again ([`ThreadRecord::is_free`]).
+/// A joined thread's handle is that last end, so a thread its owner joins hands its record back
+/// before the join returns.
+///
+/// A build of one thread refuses every thread: its locks are flags that keep no other thread out.
+///
+/// # Safety
+/// `record` is free, and lies where it is, written by nothing but the thread and its handle,
+/// until its last end let go of it: until `give_back` ran with it, or, with none, until it reads
+/// as free.
 #[cfg(any(unix, windows))]
-pub fn spawn_fn<F: FnOnce() + Send + 'static>(body: F) -> Option<Thread> {
+pub unsafe fn spawn_on<F: FnOnce() + Send + 'static>(
+    record: NonNull<ThreadRecord>,
+    give_back: Option<GiveBack>,
+    body: F,
+) -> Option<Thread> {
     if cfg!(feature = "one-thread") {
         drop(body);
         return None;
     }
-    spawn_in(take_process_record(), body)
+    // SAFETY: the caller's.
+    unsafe { spawn_in(record, give_back, body, start) }
 }
 
-/// [`spawn_fn`] on `taken`, a record a take of a pool answered: `None`, the body then dropped
-/// here, where it found none. The part that depends on the body's type is the move into the room
-/// and the pointer to its run; taking a record and starting the thread are one function for every
-/// body.
-#[cfg(any(unix, windows))]
-fn spawn_in<F: FnOnce() + Send + 'static>(
-    taken: Option<&'static ThreadRecord>,
+/// [`spawn_fn`] on a thread of `role`, which names itself by the role and how many of the role's
+/// threads were spawned before it (`ThreadRole`) before `body` runs, so the system's tools and a
+/// reader of the process's threads tell it by what it is for. The number is taken here, in the
+/// order the role's threads are spawned, and the name is written on the thread: nothing is
+/// allocated, and the body's record holds no more than the role and the number.
+#[cfg(all(any(unix, windows), feature = "thread-names"))]
+pub fn spawn_as<F: FnOnce() + Send + 'static>(
+    role: &'static ThreadRole,
     body: F,
+) -> Option<Thread> {
+    let number = role.spawned.fetch_add(1, Ordering::Relaxed);
+    spawn_fn(move || {
+        role.name_this_thread(number);
+        body();
+    })
+}
+
+/// [`spawn_fn`]: a build without `thread-names` names no thread, as zenoh-pico's tasks are started
+/// with no name, so a thread of a role keeps its maker's name.
+#[cfg(all(
+    any(unix, windows),
+    any(feature = "alloc", feature = "std-thread", test),
+    not(feature = "thread-names")
+))]
+pub fn spawn_as<F: FnOnce() + Send + 'static>(
+    _role: &'static ThreadRole,
+    body: F,
+) -> Option<Thread> {
+    spawn_fn(body)
+}
+
+/// The bytes a thread's name holds, its ending NUL among them: what Linux keeps of a name.
+#[cfg(all(any(unix, windows), feature = "thread-names"))]
+const NAME_BYTES: usize = 16;
+/// The digits of a thread's number in its name, two hexadecimal ones, the number's byte: a role's
+/// threads are told apart up to 256 of them in one process, and a digit is one look-up, where a
+/// decimal one is a division.
+#[cfg(all(any(unix, windows), feature = "thread-names"))]
+const NUMBER_DIGITS: usize = 2;
+/// The most of a role's name a thread's name keeps: what is left of 15 bytes past a dash and the
+/// digits.
+#[cfg(all(any(unix, windows), feature = "thread-names"))]
+const ROLE_BYTES: usize = NAME_BYTES - 2 - NUMBER_DIGITS;
+
+/// What a kind of thread the library starts is for, which names each of its threads by the role
+/// and how many of the role's threads were spawned before it (`spawn_as`): the same names in every
+/// run that spawns the role's threads in the same order. The count is the host's own atomic, not
+/// the model's: naming a thread orders nothing another thread reads.
+#[cfg(all(any(unix, windows), feature = "thread-names"))]
+pub struct ThreadRole {
+    /// The role's first `ROLE_BYTES` bytes and a dash, the digits' room past them and a NUL.
+    name: [u8; NAME_BYTES],
+    /// Where the digits go in `name`.
+    digits_at: u8,
+    /// How many of the role's threads were spawned, past 255 from 0 again.
+    spawned: core::sync::atomic::AtomicU8,
+}
+
+/// What a kind of thread the library starts is for: nothing a thread is told in a build without
+/// `thread-names`, so a role holds no name and a library links none.
+#[cfg(all(any(unix, windows), not(feature = "thread-names")))]
+pub struct ThreadRole(());
+
+#[cfg(all(any(unix, windows), not(feature = "thread-names")))]
+impl ThreadRole {
+    /// The role `_role`, whose name no thread is given.
+    pub const fn new(_role: &'static str) -> Self {
+        Self(())
+    }
+}
+
+#[cfg(all(any(unix, windows), feature = "thread-names"))]
+impl ThreadRole {
+    /// The role `role`, none of its threads spawned yet.
+    pub const fn new(role: &'static str) -> Self {
+        let role = role.as_bytes();
+        let kept = if role.len() < ROLE_BYTES {
+            role.len()
+        } else {
+            ROLE_BYTES
+        };
+        let mut name = [0u8; NAME_BYTES];
+        let mut at = 0;
+        while at < kept {
+            name[at] = role[at];
+            at += 1;
+        }
+        name[kept] = b'-';
+        Self {
+            name,
+            digits_at: (kept + 1) as u8,
+            spawned: core::sync::atomic::AtomicU8::new(0),
+        }
+    }
+
+    /// The name of the role's thread `number`, NUL-ended: the number in two hexadecimal digits.
+    fn name_of(&self, number: u8) -> [u8; NAME_BYTES] {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let mut name = self.name;
+        let at = usize::from(self.digits_at);
+        if let Some([high, low]) = name.get_mut(at..at + NUMBER_DIGITS) {
+            *high = DIGITS[usize::from(number >> 4)];
+            *low = DIGITS[usize::from(number & 0xf)];
+        }
+        name
+    }
+
+    /// Name the calling thread the role's thread `number`. Out of line: every role's threads name
+    /// themselves by this one body.
+    #[inline(never)]
+    fn name_this_thread(&self, number: u8) {
+        host::name_this_thread(&self.name_of(number));
+    }
+}
+
+/// [`spawn_on`] through `start`, which starts the thread of a record that holds its body: the
+/// host's, or a test's that starts none. The part that depends on the body's type is the move into
+/// the room and the pointer to its run; starting the thread is one function for every body.
+///
+/// # Safety
+/// As [`spawn_on`].
+#[cfg(any(unix, windows))]
+unsafe fn spawn_in<F: FnOnce() + Send + 'static>(
+    record: NonNull<ThreadRecord>,
+    give_back: Option<GiveBack>,
+    body: F,
+    start: unsafe fn(NonNull<ThreadRecord>) -> Option<Thread>,
 ) -> Option<Thread> {
     const {
         assert!(
@@ -1084,19 +1085,72 @@ fn spawn_in<F: FnOnce() + Send + 'static>(
             "a thread's body fits the room of its record"
         );
     }
-    let record = taken?;
-    // SAFETY: the record was just taken, so nothing else reads or writes its room or its run; the
-    // room holds an `F` (asserted above), which the thread moves out once, or which is moved out
-    // here when no thread was started, before the record is let go.
+    // SAFETY: the record is free (the caller's), so nothing else reads or writes it until an end
+    // has it.
+    let laid = unsafe { record.as_ref() };
+    // SAFETY: as above; the room holds an `F` (asserted above), which the thread moves out once,
+    // or which is moved out here when no thread was started.
     unsafe {
-        record.room.get().cast::<F>().write(body);
-        record.run.get().write(Some(run_body::<F>));
-        let thread = start(record);
-        if thread.is_none() {
-            drop(record.room.get().cast::<F>().read());
-            record.let_go(HELD_BY_HANDLE | HELD_BY_THREAD);
-        }
-        thread
+        laid.room.get().cast::<F>().write(body);
+        laid.run.get().write(Some(run_body::<F>));
+        laid.give_back.get().write(give_back);
+    }
+    laid.finished.store(false, Ordering::Relaxed);
+    laid.holders
+        .store(HELD_BY_HANDLE | HELD_BY_THREAD, Ordering::Relaxed);
+    // SAFETY: the record is held by both ends and written whole.
+    let thread = unsafe { start(record) };
+    if thread.is_none() {
+        // No thread runs the body and no handle names it: the body comes back out, and the record
+        // is free again, its give-back not run.
+        // SAFETY: the room holds the body, which no thread moved out.
+        let body = unsafe { laid.room.get().cast::<F>().read() };
+        laid.holders.store(0, Ordering::Release);
+        drop(body);
+    }
+    thread
+}
+
+/// Run `body` on a thread of the system whose record lies in a block of the heap the record's
+/// last end gives back: FreeRTOS's `xTaskCreate` beside [`spawn_on`]'s `xTaskCreateStatic`, for a
+/// thread whose owner cannot keep its record until it ends (one that may drop the last hold of
+/// what it runs, or one dropped unjoined). The thread, or `None` when the heap has no room for the
+/// record or the system gave no thread, `body` then dropped here. A build of one thread refuses
+/// every thread.
+#[cfg(all(
+    any(unix, windows),
+    any(feature = "alloc", feature = "std-thread", test)
+))]
+pub fn spawn_fn<F: FnOnce() + Send + 'static>(body: F) -> Option<Thread> {
+    // SAFETY: a record's layout has a size.
+    let block = unsafe { alloc::alloc::alloc(core::alloc::Layout::new::<ThreadRecord>()) };
+    let record = NonNull::new(block.cast::<ThreadRecord>())?;
+    // SAFETY: the block is the record's, aligned and sized for it, and no one else's.
+    unsafe { record.as_ptr().write(ThreadRecord::new()) };
+    // SAFETY: the record is free and lies in its own block, which only its give-back lets go.
+    let thread = unsafe { spawn_on(record, Some(given_back_to_the_heap), body) };
+    if thread.is_none() {
+        // SAFETY: no end held the record, so the block is this spawn's to give back.
+        unsafe { given_back_to_the_heap(record) };
+    }
+    thread
+}
+
+/// The give-back of a record [`spawn_fn`] laid in a block of the heap: the block goes back.
+///
+/// # Safety
+/// `record` lies in a block [`spawn_fn`] reserved, and nothing reaches it after.
+#[cfg(all(
+    any(unix, windows),
+    any(feature = "alloc", feature = "std-thread", test)
+))]
+unsafe fn given_back_to_the_heap(record: NonNull<ThreadRecord>) {
+    // SAFETY: the caller's: the block was reserved with this layout, and is given back once.
+    unsafe {
+        alloc::alloc::dealloc(
+            record.as_ptr().cast::<u8>(),
+            core::alloc::Layout::new::<ThreadRecord>(),
+        );
     }
 }
 
@@ -1179,10 +1233,8 @@ pub fn sleep_us(us: u64) {
 mod tests {
     use super::*;
 
-    #[cfg(not(feature = "one-thread"))]
     use core::sync::atomic::AtomicUsize;
     use std::boxed::Box;
-    #[cfg(not(feature = "one-thread"))]
     use std::sync::Arc;
     use std::time::{Duration, Instant};
     #[cfg(not(feature = "one-thread"))]
@@ -1643,22 +1695,6 @@ mod tests {
         .expect("a host gives a thread")
     }
 
-    /// How many records of `pool` no end holds: those whose bit of the pool's word is clear.
-    fn free_records(pool: &ThreadPool) -> usize {
-        let taken = pool.taken.load(Ordering::SeqCst);
-        (0..pool.records.len())
-            .filter(|index| taken & (1 << index) == 0)
-            .count()
-    }
-
-    /// A pool of `N` records no end holds.
-    const fn pool<const N: usize>() -> ThreadPool<[ThreadRecord; N]> {
-        ThreadPool {
-            taken: AtomicU64::new(0),
-            records: [const { ThreadRecord::new() }; N],
-        }
-    }
-
     /// A body that runs until `go` is set.
     #[cfg(not(feature = "one-thread"))]
     fn held_until(go: &Arc<AtomicBool>) -> impl FnOnce() + Send + 'static {
@@ -1826,6 +1862,87 @@ mod tests {
         assert_ne!(id, current_thread());
     }
 
+    /// A name is the role, a dash and the number in two hexadecimal digits, NUL-ended, the role
+    /// cut to fit 15 bytes. Turned red by a name that drops a digit, swaps the two, keeps a role
+    /// past what fits, or writes no NUL after it.
+    #[cfg(feature = "thread-names")]
+    #[test]
+    fn a_name_is_the_role_and_two_hexadecimal_digits_of_its_number() {
+        fn ended(text: &[u8]) -> [u8; NAME_BYTES] {
+            let mut name = [0u8; NAME_BYTES];
+            name[..text.len()].copy_from_slice(text);
+            name
+        }
+        let read = ThreadRole::new("wz-read");
+        assert_eq!(read.name_of(0), ended(b"wz-read-00"));
+        assert_eq!(read.name_of(0x2a), ended(b"wz-read-2a"));
+        assert_eq!(read.name_of(0xff), ended(b"wz-read-ff"));
+        let long = ThreadRole::new("a-role-longer-than-fits");
+        assert_eq!(long.name_of(7), ended(b"a-role-longe-07"));
+    }
+
+    /// The calling thread's name, read with the call Linux reads a name by.
+    #[cfg(all(target_os = "linux", not(feature = "one-thread")))]
+    fn own_name() -> [u8; 16] {
+        let mut name = [0u8; 16];
+        // SAFETY: the call writes at most 16 bytes, NUL-ended, into the buffer.
+        unsafe { libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr()) };
+        name
+    }
+
+    /// The name the thread `spawn` starts reads for itself, joined before it is answered.
+    #[cfg(all(target_os = "linux", not(feature = "one-thread")))]
+    fn seen_on(spawn: impl FnOnce(Arc<Mutex<[u8; 16]>>) -> Option<Thread>) -> [u8; 16] {
+        let seen = Arc::new(Mutex::new([0u8; 16]));
+        spawn(seen.clone()).expect("a host gives a thread").join();
+        let mut name = [0u8; 16];
+        name.copy_from_slice(&*seen.lock());
+        name
+    }
+
+    /// A thread of a role names itself by the role and its number before its body runs, and the
+    /// role's next thread takes the next number; a thread spawned with no role keeps the name it
+    /// was given. Read from the thread itself with the call Linux reads a name by. Turned red by a
+    /// spawn that names no thread, names it after the body ran, a role that hands one number
+    /// twice, or a thread with no role named.
+    #[cfg(all(
+        target_os = "linux",
+        not(feature = "one-thread"),
+        feature = "thread-names"
+    ))]
+    #[test]
+    fn a_thread_of_a_role_is_named_by_the_role_and_its_number_before_its_body_runs() {
+        static ROLE: ThreadRole = ThreadRole::new("wz-test");
+        let of_role = || seen_on(|seen| spawn_as(&ROLE, move || *seen.lock() = own_name()));
+        let first = of_role();
+        let second = of_role();
+        assert_eq!(&first[..11], b"wz-test-00\0");
+        assert_eq!(&second[..11], b"wz-test-01\0");
+        assert_eq!(
+            seen_on(|seen| spawn_fn(move || *seen.lock() = own_name())),
+            own_name(),
+            "a thread of no role keeps its maker's name"
+        );
+    }
+
+    /// Without `thread-names` a thread of a role keeps its maker's name, as a task zenoh-pico
+    /// starts does, and a role holds nothing a library would link. Turned red by a spawn that names
+    /// its thread in that build, or a role that keeps its name there.
+    #[cfg(all(
+        target_os = "linux",
+        not(feature = "one-thread"),
+        not(feature = "thread-names")
+    ))]
+    #[test]
+    fn a_thread_of_a_role_keeps_its_makers_name_without_thread_names() {
+        static ROLE: ThreadRole = ThreadRole::new("wz-test");
+        assert_eq!(core::mem::size_of::<ThreadRole>(), 0);
+        assert_eq!(
+            seen_on(|seen| spawn_as(&ROLE, move || *seen.lock() = own_name())),
+            own_name()
+        );
+    }
+
     /// A sleep in microseconds lasts at least what it asks, below a millisecond and past one. Turned
     /// red by a sleep that reads its count in a coarser unit or drops the part below a second.
     #[cfg(unix)]
@@ -1862,130 +1979,164 @@ mod tests {
         thread.join();
     }
 
-    /// A pool whose records are all held gives no thread and drops the body it was handed; a
-    /// joined thread gives its record back at the join, a thread dropped unjoined when its body
-    /// returns, and the records are taken again. CONTROL: both records are free before the first
-    /// spawn.
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_full_pool_refuses_a_thread_and_its_records_come_back() {
-        static POOL: ThreadPool<[ThreadRecord; 2]> = pool();
-        assert_eq!(free_records(&POOL), 2, "CONTROL: no record is held");
-        let go = Arc::new(AtomicBool::new(false));
-        let joined = spawn_in(take_record(&POOL), held_until(&go)).expect("a free record");
-        let detached = spawn_in(take_record(&POOL), held_until(&go)).expect("a free record");
-        assert_eq!(free_records(&POOL), 0);
-        let witness = Arc::new(());
-        let refused = {
-            let witness = witness.clone();
-            spawn_in(take_record(&POOL), move || drop(witness))
-        };
-        assert!(
-            refused.is_none(),
-            "a pool with no free record gives no thread"
-        );
-        assert_eq!(
-            Arc::strong_count(&witness),
-            1,
-            "the refused body was dropped"
-        );
-        drop(detached);
-        go.store(true, Ordering::SeqCst);
-        joined.join();
-        let started = Instant::now();
-        while free_records(&POOL) < 2 {
-            assert!(
-                started.elapsed() < Duration::from_secs(5),
-                "the detached thread never gave its record back"
-            );
-            sleep_ms(1);
-        }
-        let seen = Arc::new(AtomicUsize::new(0));
-        let again = {
-            let seen = seen.clone();
-            spawn_in(take_record(&POOL), move || {
-                seen.store(current_thread(), Ordering::SeqCst)
+    /// An owner's storage of a record and what its give-back saw: how many times it ran, and on
+    /// which thread. The record is the first field, so the give-back reaches its owner from it.
+    #[repr(C)]
+    struct Owned {
+        record: ThreadRecord,
+        given: AtomicUsize,
+        on: AtomicUsize,
+    }
+
+    impl Owned {
+        fn new() -> Box<Self> {
+            Box::new(Self {
+                record: ThreadRecord::new(),
+                given: AtomicUsize::new(0),
+                on: AtomicUsize::new(0),
             })
         }
-        .expect("a record given back is taken again");
-        let id = again.id();
+
+        fn record(&self) -> NonNull<ThreadRecord> {
+            NonNull::from(&self.record)
+        }
+
+        /// How many times the give-back ran, and the thread it ran on last.
+        fn given(&self) -> (usize, usize) {
+            (
+                self.given.load(Ordering::SeqCst),
+                self.on.load(Ordering::SeqCst),
+            )
+        }
+    }
+
+    /// The give-back of an [`Owned`]'s record: counted, with the thread it ran on.
+    unsafe fn owned_given_back(record: NonNull<ThreadRecord>) {
+        // SAFETY: the record is the first field of an `Owned` its test keeps past the give-back.
+        let owned = unsafe { record.cast::<Owned>().as_ref() };
+        owned.on.store(current_thread(), Ordering::SeqCst);
+        owned.given.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Wait, five seconds at most, until `done` holds.
+    #[cfg(not(feature = "one-thread"))]
+    fn within_five_seconds(what: &str, done: impl Fn() -> bool) {
+        let started = Instant::now();
+        while !done() {
+            assert!(started.elapsed() < Duration::from_secs(5), "{what}");
+            sleep_ms(1);
+        }
+    }
+
+    /// A joined thread's record is given back once, by the join, before it returns, and is taken
+    /// again; with no give-back it reads as free after the join. CONTROL: both ends hold it while
+    /// the thread runs. Turned red by a give-back the thread's end runs while the handle holds the
+    /// record, or one that runs twice.
+    #[cfg(not(feature = "one-thread"))]
+    #[test]
+    fn a_joined_thread_gives_its_record_back_before_the_join_returns() {
+        let owned = Owned::new();
+        let go = Arc::new(AtomicBool::new(false));
+        // SAFETY: the record is free and the box outlives the thread, which is joined below.
+        let thread = unsafe { spawn_on(owned.record(), Some(owned_given_back), held_until(&go)) }
+            .expect("a host gives a thread");
+        assert!(!owned.record.is_free(), "CONTROL: both ends hold it");
+        go.store(true, Ordering::SeqCst);
+        thread.join();
+        assert_eq!(
+            owned.given(),
+            (1, current_thread()),
+            "given back once, by the join"
+        );
+        assert!(owned.record.is_free());
+        // SAFETY: as above.
+        let again = unsafe { spawn_on(owned.record(), None, || ()) }
+            .expect("a record given back is taken again");
         again.join();
-        assert_eq!(seen.load(Ordering::SeqCst), id);
-        assert_eq!(free_records(&POOL), 2);
+        assert!(
+            owned.record.is_free(),
+            "free after the join, with no give-back"
+        );
+        assert_eq!(owned.given().0, 1, "no give-back ran for the second");
     }
 
-    /// A take answers the lowest record whose bit of the pool's word is clear and sets that bit, the
-    /// record held by both ends; the bit clears only when the last end lets go, whichever goes
-    /// first, and the record is taken again then. Turned red by a take that answers a record whose
-    /// bit is set, by a let go that clears the bit while an end still holds the record, or by one
-    /// that never clears it.
+    /// A thread dropped while its body runs keeps its record until the body returns, and its end
+    /// gives the record back, once. Turned red by a drop that gives the record back while the
+    /// thread runs, or an end that never gives it back.
+    #[cfg(not(feature = "one-thread"))]
     #[test]
-    fn a_take_answers_the_lowest_free_record_and_the_last_end_gives_it_back() {
-        static POOL: ThreadPool<[ThreadRecord; 3]> = pool();
-        let at = |record: &ThreadRecord| {
-            (core::ptr::from_ref(record) as usize - core::ptr::from_ref(&POOL.records[0]) as usize)
-                / core::mem::size_of::<ThreadRecord>()
-        };
-        let first = take_record(&POOL).expect("a free record");
-        let second = take_record(&POOL).expect("a free record");
-        assert_eq!((at(first), at(second)), (0, 1));
-        assert_eq!(
-            first.holders.load(Ordering::SeqCst),
-            HELD_BY_HANDLE | HELD_BY_THREAD
-        );
-        assert_eq!(POOL.taken.load(Ordering::SeqCst), 0b011);
-        first.let_go(HELD_BY_THREAD);
-        assert_eq!(
-            POOL.taken.load(Ordering::SeqCst),
-            0b011,
-            "the handle still holds the first record"
-        );
-        let third = take_record(&POOL).expect("the last free record");
-        assert_eq!(at(third), 2);
-        assert!(take_record(&POOL).is_none(), "every record is held");
-        first.let_go(HELD_BY_HANDLE);
-        assert_eq!(POOL.taken.load(Ordering::SeqCst), 0b110);
-        let again = take_record(&POOL).expect("the record given back");
-        assert_eq!(at(again), 0);
-        for record in [again, second, third] {
-            record.let_go(HELD_BY_HANDLE | HELD_BY_THREAD);
-        }
-        assert_eq!(free_records(&POOL), 3);
+    fn a_thread_dropped_while_it_runs_gives_its_record_back_when_it_ends() {
+        let owned = Owned::new();
+        let go = Arc::new(AtomicBool::new(false));
+        // SAFETY: the record is free and the box outlives the give-back, waited for below.
+        let thread = unsafe { spawn_on(owned.record(), Some(owned_given_back), held_until(&go)) }
+            .expect("a host gives a thread");
+        let id = thread.id();
+        drop(thread);
+        assert_eq!(owned.given().0, 0, "the thread still holds it");
+        go.store(true, Ordering::SeqCst);
+        within_five_seconds("the thread never gave its record back", || {
+            owned.given().0 == 1
+        });
+        assert_eq!(owned.given(), (1, id), "given back by the thread's end");
     }
 
-    /// A take past the first pool's records is answered from the next pool's lowest free one, a
-    /// record given back clears its own pool's bit, and the first pool's record is taken first
-    /// again; a take of pools whose every record is held answers none. CONTROL: the first take is
-    /// the first pool's first record. Turned red by a walk that stops at the first pool, or by a
-    /// let go that clears the bit of a pool other than the record's own.
+    /// A thread that ended before its handle was dropped gives its record back at the drop, at
+    /// once, on the dropping thread. Turned red by an end that gives the record back while the
+    /// handle holds it, or a drop that does not.
+    #[cfg(not(feature = "one-thread"))]
     #[test]
-    fn a_take_past_one_pool_is_answered_from_the_next_and_gives_back_to_its_own() {
-        static POOLS: [ThreadPool<[ThreadRecord; 2]>; 2] = [pool(), pool()];
-        let in_pool = |record: &ThreadRecord| {
-            POOLS
-                .iter()
-                .position(|pool| pool.records.iter().any(|r| core::ptr::eq(r, record)))
-        };
-        let first = take_from(&POOLS).expect("a free record");
-        assert_eq!(in_pool(first), Some(0), "CONTROL: the first pool first");
-        let second = take_from(&POOLS).expect("a free record");
-        let third = take_from(&POOLS).expect("the next pool's record");
-        let fourth = take_from(&POOLS).expect("the next pool's last record");
+    fn a_thread_ended_before_its_drop_gives_its_record_back_at_the_drop() {
+        let owned = Owned::new();
+        // SAFETY: the record is free and the box outlives the thread's handle, dropped below.
+        let thread = unsafe { spawn_on(owned.record(), Some(owned_given_back), || ()) }
+            .expect("a host gives a thread");
+        within_five_seconds("the thread never let go of its record", || {
+            owned.record.holders.load(Ordering::SeqCst) == HELD_BY_HANDLE
+        });
+        assert_eq!(owned.given().0, 0, "the handle still holds it");
+        drop(thread);
         assert_eq!(
-            (in_pool(second), in_pool(third), in_pool(fourth)),
-            (Some(0), Some(1), Some(1))
+            owned.given(),
+            (1, current_thread()),
+            "given back by the drop, at once"
         );
-        assert!(take_from(&POOLS).is_none(), "every record is held");
-        third.let_go(HELD_BY_HANDLE | HELD_BY_THREAD);
-        assert_eq!(POOLS[1].taken.load(Ordering::SeqCst), 0b10);
-        assert_eq!(POOLS[0].taken.load(Ordering::SeqCst), 0b11);
-        first.let_go(HELD_BY_HANDLE | HELD_BY_THREAD);
-        let again = take_from(&POOLS).expect("a record given back");
-        assert!(core::ptr::eq(again, first), "the first pool's record first");
-        for record in [again, second, fourth] {
-            record.let_go(HELD_BY_HANDLE | HELD_BY_THREAD);
+    }
+
+    /// A spawn the system gives no thread drops its body, and leaves its record free as it was
+    /// handed, with nothing given back, as no end held it. Turned red by a refused spawn that keeps
+    /// the body, leaves the record held, or runs the give-back.
+    #[test]
+    fn a_spawn_the_system_refuses_leaves_its_record_free_and_gives_nothing_back() {
+        unsafe fn refused(_record: NonNull<ThreadRecord>) -> Option<Thread> {
+            None
         }
-        assert_eq!(free_records(&POOLS[0]) + free_records(&POOLS[1]), 4);
+        let owned = Owned::new();
+        let witness = Arc::new(());
+        let body = {
+            let witness = witness.clone();
+            move || drop(witness)
+        };
+        // SAFETY: the record is free and the box outlives the call.
+        let thread = unsafe { spawn_in(owned.record(), Some(owned_given_back), body, refused) };
+        assert!(thread.is_none());
+        assert_eq!(Arc::strong_count(&witness), 1, "the body was dropped");
+        assert!(
+            owned.record.is_free(),
+            "the record is free as it was handed"
+        );
+        assert_eq!(owned.given().0, 0, "nothing was given back");
+    }
+
+    /// A thread whose record lies in the heap takes one block for it, which its join gives back.
+    /// Turned red by a record that takes no block (laid elsewhere) or one never given back.
+    #[cfg(not(feature = "one-thread"))]
+    #[test]
+    fn a_heap_record_is_one_block_its_last_end_gives_back() {
+        let counted = allocations_and_releases(|| {
+            spawn_fn(|| ()).expect("a host gives a thread").join();
+        });
+        assert_eq!(counted, (1, 1), "one block taken and given back");
     }
 
     /// A body as large as the room reaches its thread whole: every byte it was made with. Turned
@@ -2053,13 +2204,23 @@ mod tests {
 
     /// Every allocation of the calling thread while `run` runs, counted.
     fn allocations(run: impl FnOnce()) -> usize {
+        allocations_and_releases(run).0
+    }
+
+    /// Every allocation and every release of the calling thread while `run` runs, counted.
+    fn allocations_and_releases(run: impl FnOnce()) -> (usize, usize) {
         COUNTING.with(|count| count.set(Some(0)));
+        RELEASING.with(|count| count.set(Some(0)));
         run();
-        COUNTING.with(|count| count.take()).unwrap_or(0)
+        (
+            COUNTING.with(|count| count.take()).unwrap_or(0),
+            RELEASING.with(|count| count.take()).unwrap_or(0),
+        )
     }
 
     std::thread_local! {
         static COUNTING: core::cell::Cell<Option<usize>> = const { core::cell::Cell::new(None) };
+        static RELEASING: core::cell::Cell<Option<usize>> = const { core::cell::Cell::new(None) };
     }
 
     /// The test binary's allocator: the system's, counting on a thread that asked
@@ -2079,6 +2240,11 @@ mod tests {
         }
 
         unsafe fn dealloc(&self, at: *mut u8, layout: std::alloc::Layout) {
+            let _ = RELEASING.try_with(|count| {
+                if let Some(seen) = count.get() {
+                    count.set(Some(seen.saturating_add(1)));
+                }
+            });
             // SAFETY: the caller's.
             unsafe { std::alloc::System.dealloc(at, layout) }
         }
