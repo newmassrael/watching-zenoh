@@ -3952,9 +3952,8 @@ note = "the matching status and listeners"
 [[upstream_switch]]
 original = "zenoh-pico"
 switch = "Z_FEATURE_RX_CACHE"
-class = "always"
-anchor = "crates/wz-session-core/src/pubsub.rs"
-note = "a receive-path memo of which subscriptions a key matched (`MatchMemo`), on by default where upstream's default is off; behaviour-neutral. The limit MATCH_MEMO_SLOTS sizes it (MATCH_MEMO_FIXED_SLOTS for a build of fixed tables), and 0 leaves it out"
+class = "n/a"
+note = "a receive cache of which subscriptions a key matched, which no delivery shows: off by zenoh-pico's default, and a session of the pico library keeps none (its tables are `SessionTables`, which have no such memory). wz's own (`MatchMemo`, of `SubscriberTable`) is a limit's, MATCH_MEMO_SLOTS and MATCH_MEMO_FIXED_SLOTS, not this switch's"
 
 [[upstream_switch]]
 original = "zenoh-pico"

@@ -10947,6 +10947,14 @@ def cmd_selftest() -> int:
             expect(f"the header with no platform states {switch} as the build and {cid} by it alone",
                    f"#define {switch} 1\n" in bare and wz_feature_macro(cid) not in wz_feature_states(bare)
                    and cid in read_config(decl, bare))
+    # What that 0 says is so: the memory of matched keys is the subscriber table's and registry's of
+    # wz-session-core, which the pico library and its engine hold none of.
+    holders = re.compile(r"\bSubscriber(Table|Registry)\b")
+    expect("no source of the pico library or its engine names a table that keeps matched keys",
+           not any(holders.search(path.read_text(encoding="utf-8"))
+                   for crate in ("wz-capi-pico", "wz-capi-coop")
+                   for path in (ROOT / "crates" / crate / "src").rglob("*.rs"))
+           and holders.search((ROOT / "crates/wz-session-core/src/pubsub.rs").read_text(encoding="utf-8")) is not None)
     # A switch no wz header states (`header_unstated`): 0 in the header of every platform and of
     # none, its capability stated by its own macro and read back, while the size reference keeps
     # the switch on wherever zenoh-pico's port has it. The tls/ link's is one: at 1 a program
@@ -11052,6 +11060,8 @@ def cmd_selftest() -> int:
                ("Z_FEATURE_MULTI_THREAD" in flags_on) == ("multi-thread" in enabled)
                and ("Z_FEATURE_UNSTABLE_API" in flags_on) == ("unstable-api" in enabled)
                and "Z_FEATURE_UNSTABLE_API" in flags_on | flags_off)
+        expect(f"the header of the {label} build states no receive cache, as zenoh-pico's default",
+               "Z_FEATURE_RX_CACHE" in flags_off)
         if engine == "default" and not asked:
             # The default build is zenoh-pico's own default arm, which has neither
             # (`vendor/zenoh-pico/cmake/feature_config.cmake` @
