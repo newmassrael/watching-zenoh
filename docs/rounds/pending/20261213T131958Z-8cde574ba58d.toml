@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Measure the shipped library itself at every size verdict, by its Linux build.
+'''
+changes = '''
+- fix(size): Hold the packager by its text in the DLL's selftest.
+- fix(size): Read a symbol's name without its crates' hashes.
+- feat(size): Judge the release's DLL at every landing.
+'''
+verification = '''
+- three selftests; its delta read +8,708 where the Windows library read +9,212, and +144,404 where Windows read +147,088
+'''
+carry = '''
+- absolute sizes differ by 216 to 219 KB between the two systems, so the row judges a change and not a size
+'''
