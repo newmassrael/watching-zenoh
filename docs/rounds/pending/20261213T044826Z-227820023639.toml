@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Classify the zenoh-c static-key-ids feature in the archive arm's manifest list, as shared-key-ids is.
+'''
+changes = '''
+- fix(archive-arm): Classify static-key-ids as a capability.
+'''
+verification = '''
+- zenoh_c_archive_arm selftest 45/45 and --check pass (main failed it); script only
+'''
+carry = '''
+- none
+'''
