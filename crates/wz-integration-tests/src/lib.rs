@@ -8714,7 +8714,7 @@ mod tests {
                 .split("[[fixture]]")
                 .find(|entry| entry.contains(&name))
                 .unwrap_or_else(|| panic!("{arm:?}: no fixture declares {name:?}"));
-            let product = format!("\"crates/{}\"", arm.wz_target_dir());
+            let product = format!("\"{}\"", arm.wz_target_dir());
             assert!(
                 entry.contains(&product),
                 "{arm:?}: its fixture builds no {product}, where the arm reads its library"
