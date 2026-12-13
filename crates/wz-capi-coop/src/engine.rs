@@ -3401,6 +3401,10 @@ pub(crate) struct Takes {
     /// subscriber.
     #[cfg(wz_push_runs)]
     pub(crate) repeats: core::sync::atomic::AtomicUsize,
+    /// The deliveries those repeats were handed in, one for each stretch of them handed with the
+    /// thread's delivery entered once (`repeats`).
+    #[cfg(wz_push_runs)]
+    pub(crate) repeat_deliveries: core::sync::atomic::AtomicUsize,
     /// Set by a test: a link's read keeps no Push, and reads each.
     #[cfg(wz_push_runs)]
     pub(crate) repeats_off: core::sync::atomic::AtomicBool,

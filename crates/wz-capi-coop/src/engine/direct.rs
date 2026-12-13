@@ -1960,29 +1960,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         priority: wz_session_core::qos::Priority,
         may_stop: bool,
     ) -> usize {
-        let mut read = 0usize;
         if !self.reads_repeats() {
-            return read;
+            return 0;
         }
-        while let Some(after) = rest.get(read..) {
-            let handed = self.engine.hand_repeat(
-                self.records.repeats,
-                &mut self.run,
-                after,
-                reliable,
-                priority,
-            );
-            let Some(len) = handed else {
-                break;
-            };
-            #[cfg(all(test, feature = "std", feature = "queryable"))]
-            {
-                *self.records.after_pushes = true;
-            }
-            read = read.saturating_add(len);
-            if may_stop && !self.takes_another() {
-                break;
-            }
+        let engine = self.engine;
+        // As `Self::takes_another` asks of a link, its session's end apart, which the run asks.
+        #[cfg(feature = "interest-answer")]
+        let owes_answer = self.records.owed_answer.is_some();
+        #[cfg(not(feature = "interest-answer"))]
+        let owes_answer = false;
+        #[cfg(feature = "queryable")]
+        let at = self.records.face.at();
+        #[cfg(feature = "queryable")]
+        let no_room = || engine.reads_stop_for_room(at);
+        #[cfg(not(feature = "queryable"))]
+        let no_room = || false;
+        let stops = || may_stop && (owes_answer || no_room());
+        let read = engine.hand_repeats(
+            self.records.repeats,
+            &mut self.run,
+            rest,
+            (reliable, priority),
+            stops,
+        );
+        #[cfg(all(test, feature = "std", feature = "queryable"))]
+        if read != 0 {
+            *self.records.after_pushes = true;
         }
         read
     }
