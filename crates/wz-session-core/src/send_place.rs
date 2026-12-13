@@ -1718,9 +1718,12 @@ impl PlaceState {
                 Err(error) => return Ok(PushOutcome::Refused(error)),
             }
         }
-        self.send_batch(io, may_wait);
-        if !self.room(io, &mut deadline) {
-            return Ok(PushOutcome::Congested);
+        // Nothing is open in front of most messages, so the batch is asked for before the call.
+        if self.len != 0 {
+            self.send_batch(io, may_wait);
+            if !self.room(io, &mut deadline) {
+                return Ok(PushOutcome::Congested);
+            }
         }
         // A frame sent whole, outside a window and with no room its sender holds, leaves in this
         // call: written and handed over in one call of the lender where it has one.

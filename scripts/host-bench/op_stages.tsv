@@ -179,7 +179,6 @@ get	W	request	*engine::Session<*>::passes_until_room
 get	W	request	*engine::Session<*>::behind_waiting_sends
 get	W	request	<wz_session_core::send_place::*
 get	W	request	<wz_capi_coop::engine::GetSend *
-get	W	request	*SessionLinkActions<*>::dispatch_asked
 get	W	request	wz_session_core::lent_layout::*
 get	W	request	<wz_session_core::lent_layout::*
 get	W	request	*RequestWire>::*

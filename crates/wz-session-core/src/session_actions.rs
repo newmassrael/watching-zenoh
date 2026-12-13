@@ -132,7 +132,7 @@ mod take_u32_id_tests {
 use crate::qos::Priority;
 #[cfg(wz_data_send)]
 // `size_hint` is named by its path at each send: its senders' gates differ from this union.
-use crate::transport_tx::{Conduit, SizeHint};
+use crate::transport_tx::Conduit;
 
 // R2763 — the §2.5 entropy port, held by the bundle so the acceptor can draw a
 // fresh cookie nonce per handshake. Unconditional, like the `cookie_nonce`
@@ -2651,14 +2651,16 @@ enum DispatchStage {
 }
 
 /// How a send enters the chokepoint (`SessionLinkActions::dispatch_network_message_in`): its
-/// stage, and whether it may still be deferred (`SessionLinkActions::dispatch_deferrable`). Only a
-/// `Fresh` send may be, and not the one a deferral let through, nor one that continues a send
-/// which passed already. The two travel as one value, as small as the stage.
+/// stage, and whether it is the caller's own send, which may still be deferred
+/// (`SessionLinkActions::dispatch_deferrable`) and asks for room as the session's owner named
+/// (`SessionLinkActions::room_ask`). Only a `Fresh` send is, and not the one a deferral let
+/// through, nor one that continues a send which passed already. The two travel as one value, as
+/// small as the stage.
 #[derive(Debug, Clone, Copy)]
 #[cfg(wz_data_send)]
 struct DispatchPass {
     stage: DispatchStage,
-    deferrable: bool,
+    own: bool,
 }
 
 // Every declaration this session writes from its parts is one value of the one writer a group
@@ -5469,17 +5471,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[inline(never)]
     fn dispatch_deferrable(
         &self,
-        conduit: Conduit,
-        qos: crate::sample::QosLevel,
-        worst_case_payload: SizeHint,
-        count: crate::transport_tx::TxCount,
-        encode_body: &dyn crate::tx_buf::WireWrite,
+        message: &crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
         let sends = &self.deferred_sends;
         if sends.defers_here() {
-            let mut body = Vec::with_capacity(worst_case_payload);
+            let crate::transport_tx::Outbound { conduit, qos, size } = message.outbound;
+            let count = message.count;
+            let mut body = Vec::with_capacity(size);
             crate::tx_buf::over_vec(&mut body, |buf| {
-                encode_body.write_body(&mut crate::tx_buf::TxSink::new(buf))
+                message
+                    .body
+                    .write_body(&mut crate::tx_buf::TxSink::new(buf))
             })?;
             sends.defer(send_deferral::DeferredSend {
                 conduit,
@@ -5495,13 +5497,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 self.dispatch_network_message_in(
                     DispatchPass {
                         stage: DispatchStage::Fresh,
-                        deferrable: false,
+                        own: false,
                     },
-                    conduit,
-                    qos,
-                    worst_case_payload,
-                    count,
-                    encode_body,
+                    message,
                 )
             },
         )
@@ -5535,15 +5533,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = self.dispatch_network_message_in(
             DispatchPass {
                 stage: DispatchStage::Fresh,
-                deferrable: false,
+                own: false,
             },
-            conduit,
-            qos,
-            body.len(),
-            count,
-            as_encoder(&|sink: &mut crate::tx_buf::TxSink<'_>| {
-                sce_forge_runtime::codec::SceSink::write_bytes(sink, &body)
-            }),
+            &crate::transport_tx::OutboundMessage {
+                outbound: crate::transport_tx::Outbound {
+                    conduit,
+                    qos,
+                    size: body.len(),
+                },
+                count,
+                body: as_encoder(&|sink: &mut crate::tx_buf::TxSink<'_>| {
+                    sce_forge_runtime::codec::SceSink::write_bytes(sink, &body)
+                }),
+            },
         );
     }
 
@@ -10807,9 +10809,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// [`Self::dispatch_network_message_in`] for a send at `stage`, a send of the caller's own
-    /// (`Fresh`) the one that may be deferred. Every stage is sent by the one body, handed
-    /// whether the send may be deferred as a value: a body for each answer differed in nothing
-    /// else, and a build that sends at every stage carried both.
+    /// (`Fresh`) the one that may be deferred and asks for room as the session's owner named.
     #[cfg(wz_data_send)]
     #[inline(always)]
     fn dispatch_network_message_at(
@@ -10817,94 +10817,76 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         stage: DispatchStage,
         message: crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
-        let crate::transport_tx::OutboundMessage {
-            outbound:
-                crate::transport_tx::Outbound {
-                    conduit,
-                    qos,
-                    size: worst_case_payload,
-                },
-            count,
-            body: encode_body,
-        } = message;
-        #[cfg(feature = "alloc")]
-        if stage == DispatchStage::Fresh {
-            let ask = self.room_ask();
-            if ask != RoomAsk::Waits {
-                return self.dispatch_asked(
-                    ask,
-                    conduit,
-                    qos,
-                    worst_case_payload,
-                    count,
-                    encode_body,
-                );
-            }
-        }
         self.dispatch_network_message_in(
             DispatchPass {
                 stage,
-                deferrable: stage == DispatchStage::Fresh,
+                own: stage == DispatchStage::Fresh,
             },
-            conduit,
-            qos,
-            worst_case_payload,
-            count,
-            encode_body,
+            &message,
         )
     }
 
-    /// [`Self::dispatch_network_message_at`] for a send of the caller's own on a session whose
-    /// owner named another way to ask for room than [`RoomAsk::Waits`]. A typed sender answers
+    /// Every send of a network message, at the stage `pass` names, through the one copy of
+    /// [`Self::dispatch_pass`].
+    ///
+    /// A send of the caller's own (`DispatchPass::own`) on a session whose owner named another way
+    /// to ask for room than [`RoomAsk::Waits`] is made as that way asks. A typed sender answers
     /// `Ok` for a message that left and maps every pass that did not fail to it, so the probe's
     /// `Dispatched::NoRoom` is answered as the refusal [`SendWireError::NoRoom`] here, where the
-    /// message is still unsent.
-    #[cfg(feature = "alloc")]
+    /// message is still unsent, and a chain the probe met goes round as a send that waits.
     #[cfg(wz_data_send)]
     #[inline(never)]
-    fn dispatch_asked(
+    fn dispatch_network_message_in(
         &self,
-        ask: RoomAsk,
-        conduit: Conduit,
-        qos: crate::sample::QosLevel,
-        worst_case_payload: SizeHint,
-        count: crate::transport_tx::TxCount,
-        encode_body: &dyn crate::tx_buf::WireWrite,
+        pass: DispatchPass,
+        message: &crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
-        let stage = if ask == RoomAsk::Tries {
-            DispatchStage::Probe
-        } else {
-            DispatchStage::Spent
-        };
-        match self.dispatch_network_message_in(
-            DispatchPass {
-                stage,
-                deferrable: false,
-            },
-            conduit,
-            qos,
-            worst_case_payload,
-            count,
-            encode_body,
-        ) {
-            Ok(Dispatched::NoRoom) => {
-                crate::runtime_cell::FlagCell::store(&self.room_refused, true, Ordering::Relaxed);
-                Err(SendWireError::NoRoom)
+        #[cfg(feature = "alloc")]
+        {
+            let mut pass = pass;
+            let ask = if pass.own {
+                self.room_ask()
+            } else {
+                RoomAsk::Waits
+            };
+            let mut asked = ask != RoomAsk::Waits;
+            if asked {
+                pass = DispatchPass {
+                    stage: if ask == RoomAsk::Tries {
+                        DispatchStage::Probe
+                    } else {
+                        DispatchStage::Spent
+                    },
+                    own: false,
+                };
             }
-            #[cfg(feature = "transport-fragmentation")]
-            Ok(Dispatched::Chain) => self.dispatch_network_message_in(
-                DispatchPass {
+            loop {
+                let sent = self.dispatch_pass(pass, message);
+                let again = match sent {
+                    Ok(Dispatched::NoRoom) if asked => {
+                        crate::runtime_cell::FlagCell::store(
+                            &self.room_refused,
+                            true,
+                            Ordering::Relaxed,
+                        );
+                        return Err(SendWireError::NoRoom);
+                    }
+                    #[cfg(feature = "transport-fragmentation")]
+                    Ok(Dispatched::Chain) => asked,
+                    _ => false,
+                };
+                if !again {
+                    return sent;
+                }
+                asked = false;
+                pass = DispatchPass {
                     stage: DispatchStage::Fresh,
-                    deferrable: true,
-                },
-                conduit,
-                qos,
-                worst_case_payload,
-                count,
-                encode_body,
-            ),
-            sent => sent,
+                    own: true,
+                };
+            }
         }
+        #[cfg(not(feature = "alloc"))]
+        self.dispatch_pass(pass, message)
     }
 
     /// Transport-framing chokepoint for every outbound network message —
@@ -10942,43 +10924,50 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// message's background push re-enters here as `Scheduled`
     /// (`Self::run_block_first_job`), which is neither observed again nor
     /// scheduled again; a lend-only build schedules none.
+    // One call, the one in [`Self::dispatch_network_message_in`].
     #[cfg(wz_data_send)]
-    #[inline(never)]
+    #[inline(always)]
     // The encoder is handed over by reference through [`as_encoder`], as a trait object: a
     // closure of its own for each kind of message sent made a copy of this body (some 7 KB on a
     // host build, eight copies; 1.3 KB on the slot profile, three), differing in nothing but the
     // call that writes the message. The stack bound follows the call through the pointer by the
     // rule of `stack_call_contracts.json` that claims its site.
-    fn dispatch_network_message_in(
+    fn dispatch_pass(
         &self,
         pass: DispatchPass,
-        conduit: Conduit,
-        // R2923 — the message's congestion control, off its own ext_qos:
-        // `Drop` may be dropped when its conduit's link is congested, `Block`
-        // waits and closes the session if the link never frees.
-        //
-        // R2952 — the whole `ext_qos`, not only its congestion control: a
-        // `BlockFirst` message's slot is keyed by its own priority.
-        qos: crate::sample::QosLevel,
-        worst_case_payload: SizeHint,
-        // What the counters take of the message once it is pushed.
-        _count: crate::transport_tx::TxCount,
-        encode_body: &dyn crate::tx_buf::WireWrite,
+        message: &crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
-        let DispatchPass { stage, deferrable } = pass;
+        let DispatchPass { stage, own } = pass;
+        let crate::transport_tx::OutboundMessage {
+            outbound:
+                crate::transport_tx::Outbound {
+                    conduit,
+                    // R2923 — the message's congestion control, off its own ext_qos:
+                    // `Drop` may be dropped when its conduit's link is congested, `Block`
+                    // waits and closes the session if the link never frees.
+                    //
+                    // R2952 — the whole `ext_qos`, not only its congestion control: a
+                    // `BlockFirst` message's slot is keyed by its own priority.
+                    qos,
+                    size: worst_case_payload,
+                },
+            // What the counters take of the message once it is pushed.
+            count: _count,
+            body: encode_body,
+        } = *message;
         // A send of its caller's own on a session whose owner defers some of its sends: deferred,
         // or held behind what was, by [`Self::dispatch_deferrable`]. Every other stage continues a
         // send that passed here already (a block-first job, a send under room its sender
         // reserved) or is a probe, which waits for nothing.
         #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
-        if deferrable && self.deferred_sends.engaged() {
-            return self.dispatch_deferrable(conduit, qos, worst_case_payload, _count, encode_body);
+        if own && self.deferred_sends.engaged() {
+            return self.dispatch_deferrable(message);
         }
         #[cfg(not(all(feature = "alloc", not(feature = "tx-lend-only"))))]
-        let _ = deferrable;
+        let _ = own;
         // Nothing of a lend-only build reads it: every frame asks for the batch budget.
         #[cfg(feature = "tx-lend-only")]
-        let SizeHint = worst_case_payload;
+        let crate::transport_tx::SizeHint = worst_case_payload;
         let Conduit {
             priority, reliable, ..
         } = conduit;
