@@ -1273,7 +1273,7 @@ pub(super) fn group_join(batch_size: u16) -> wz_capi_port::group::GroupJoin {
 }
 
 /// A group whose Join states a batch past the zenoh-pico interface's bound
-/// (`PICO_MULTICAST_BATCH_BYTES`), as zenoh's 8192 is past its default, has a receive buffer of
+/// (`PICO_MULTICAST_BATCH_BYTES`), as zenoh's 8192 is past its default, has receive slots of
 /// that batch: each member of the group may send that much. Turned red by a buffer held to the
 /// bound, which drops every datagram between the two.
 #[cfg(feature = "group")]
@@ -1289,12 +1289,13 @@ fn a_groups_buffer_holds_the_batch_its_join_states_past_the_pico_interfaces_boun
         &SessionLimits::defaults(),
     )
     .expect("lays an arena out");
+    let bytes = stated * crate::arena::GROUP_RX_SLOTS;
     #[cfg(not(wz_on_use))]
-    assert_eq!(row(&plan, "link group receive buffers").entry_bytes, stated);
+    assert_eq!(row(&plan, "link group receive buffers").entry_bytes, bytes);
     #[cfg(wz_on_use)]
     assert_eq!(
         plan.transport().groups_sized(),
-        wz_runtime_coop::group_transport::HeapGroups::sized(stated)
+        wz_runtime_coop::group_transport::HeapGroups::sized(bytes)
     );
 }
 
