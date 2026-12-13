@@ -1300,6 +1300,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/facilities.rs` | S3 | |
 | `crates/wz-session-core/src/feature_bits_generated.rs` | S3 | |
 | `crates/wz-session-core/src/filter_verdicts.rs` | S2 | |
+| `crates/wz-session-core/src/filter_verdicts/held.rs` | S2 | |
 | `crates/wz-session-core/src/foreign_version.rs` | S10 | |
 | `crates/wz-session-core/src/fragment_pacing.rs` | S1 | |
 | `crates/wz-session-core/src/frame_encode.rs` | S1 | |
