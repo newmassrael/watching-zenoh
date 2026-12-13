@@ -1509,6 +1509,15 @@ pub mod owned_row;
 // it. Unconditional, no_std and no_alloc.
 pub mod due_word;
 
+// The word a link's promises of room are counted in, owned by the row that holds the link and lent
+// to it, so a permit outlives the link it was promised on. no_alloc.
+#[cfg(all(
+    feature = "storage-profile",
+    feature = "room-promises",
+    target_has_atomic = "ptr"
+))]
+pub mod promise_word;
+
 // The read half of a face's row: when the face is next due, and the marks a walk of many rows
 // reads, each a word written by its fact's one holder and read with no lock. Unconditional,
 // no_std and no_alloc.
@@ -2628,13 +2637,15 @@ pub mod declaration_sync;
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod drive;
 
-// The walk of a group member's datagram and the read of each message's head (`multicast_rx`'s walk
-// of a kept datagram).
+// The walk of a datagram's transport messages and the read of each message's head: a link's
+// receive (`drive`) and a group member's (`multicast_rx`'s walk of a kept datagram).
 #[cfg(all(
     feature = "codec-frame",
     feature = "storage-profile",
-    wz_group_frames,
-    feature = "reassembly"
+    any(
+        feature = "session-unicast",
+        all(wz_group_frames, feature = "reassembly")
+    )
 ))]
 mod unit_walk;
 

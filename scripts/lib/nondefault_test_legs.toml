@@ -941,10 +941,10 @@
 # A publish to all of its faces or none (`atomic-tx`) on a build that listens: the passes of its
 # two phases.
 # A publish to all of its faces or none (`atomic-tx`), carried out on a build that listens: the
-# passes of its two phases (`engine::atomic::`), the refusals of a publish's statements that read
-# it (`engine::link_sets::publish_refusals::`) and a session that admits it beside one that does
-# not (`tests::atomic_tx::`), three legs of one build.
-"wz-capi-coop:engine::atomic:::dcea87c0" = "wz-capi-coop|hook|engine::atomic::|"
+# passes of its two phases (`engine::push::atomic::`), the refusals of a publish's statements that
+# read it (`engine::push::statements::publish_refusals::`) and a session that admits it beside one
+# that does not (`tests::atomic_tx::`), three legs of one build.
+"wz-capi-coop:engine::atomic:::dcea87c0" = "wz-capi-coop|hook|engine::push::atomic::|"
 "wz-capi-coop:engine::atomic:::dcea87c0 atomic-tx" = ""
 "wz-capi-coop:engine::atomic:::dcea87c0 listen" = ""
 
@@ -987,7 +987,7 @@
 
 # A publish addressed to one node (`publish-target`): the reach of an addressed write and of a
 # filter's addressed row (`engine::filter_scope::tests::`), and a target the build sends where a
-# build without it refuses one (`engine::link_sets::target_tests::`). One build for the two.
+# build without it refuses one (`engine::push::statements::target_tests::`). One build for the two.
 "wz-capi-coop:engine::filter_scope::tests:::d050a176" = "wz-capi-coop|hook|engine::filter_scope::tests::|"
 "wz-capi-coop:engine::filter_scope::tests:::d050a176 publish-target" = ""
 
@@ -1008,6 +1008,10 @@
 "wz-capi-coop:engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table:05532f95 group" = ""
 "wz-capi-coop:engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table:05532f95 grow-with-peers" = ""
 
+# The table of the gated publishers beside the write filters' (`link-history-gate`).
+"wz-capi-coop:engine::history_gates:::140143c2" = "wz-capi-coop|hook|engine::history_gates::|"
+"wz-capi-coop:engine::history_gates:::140143c2 link-history-gate" = ""
+
 # The issue's notes with the links numbered (`link-sets`): a face noted by its link's slot.
 "wz-capi-coop:engine::link_report:::303df9f3" = "wz-capi-coop|hook|engine::link_report::|"
 "wz-capi-coop:engine::link_report:::303df9f3 link-report" = ""
@@ -1022,15 +1026,15 @@
 "wz-capi-coop:engine::link_report:::c26276dc listen" = ""
 "wz-capi-coop:engine::link_report:::c26276dc query" = ""
 "wz-capi-coop:engine::link_report:::c26276dc queryable" = ""
-"wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0" = "wz-capi-coop|hook|engine::link_sets::publish_refusals::|"
+"wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0" = "wz-capi-coop|hook|engine::push::statements::publish_refusals::|"
 "wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0 admission-retry" = ""
 "wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0 listen" = ""
 
 # The refusals of a publish's statements that read the all-or-none form (`atomic-tx`), on a build
 # that listens.
 # The refusals of a publish's statements that read `atomic-tx`, in the build of
-# `engine::atomic::`.
-"wz-capi-coop:engine::link_sets::publish_refusals:::dcea87c0" = "wz-capi-coop|hook|engine::link_sets::publish_refusals::|"
+# `engine::push::atomic::`.
+"wz-capi-coop:engine::link_sets::publish_refusals:::dcea87c0" = "wz-capi-coop|hook|engine::push::statements::publish_refusals::|"
 "wz-capi-coop:engine::link_sets::publish_refusals:::dcea87c0 atomic-tx" = ""
 "wz-capi-coop:engine::link_sets::publish_refusals:::dcea87c0 listen" = ""
 
@@ -1041,7 +1045,7 @@
 "wz-capi-coop:engine::link_sets::query_target_refusals::a_report_of_the_links_is_asked_where_the_build_reports_them:c26276dc listen" = ""
 "wz-capi-coop:engine::link_sets::query_target_refusals::a_report_of_the_links_is_asked_where_the_build_reports_them:c26276dc query" = ""
 "wz-capi-coop:engine::link_sets::query_target_refusals::a_report_of_the_links_is_asked_where_the_build_reports_them:c26276dc queryable" = ""
-"wz-capi-coop:engine::link_sets::target_tests:::d050a176" = "wz-capi-coop|hook|engine::link_sets::target_tests::|"
+"wz-capi-coop:engine::link_sets::target_tests:::d050a176" = "wz-capi-coop|hook|engine::push::statements::target_tests::|"
 "wz-capi-coop:engine::link_sets::target_tests:::d050a176 publish-target" = ""
 
 # The process's pool of the threads that own faces, and each session's record of which owner
@@ -1055,6 +1059,18 @@
 "wz-capi-coop:engine::owners:::0eda59a7 queryable" = ""
 "wz-capi-coop:engine::owners:::0eda59a7 read-team" = ""
 "wz-capi-coop:engine::owners:::0eda59a7 wz-session-core/limits-zenoh" = ""
+
+# The same module where a path's links are read by tasks (`link-tasks`), whose owners are marked
+# past the pool's bound (`MARKED`): the form whose table holds those marks, built beside the leg
+# of the several groups under one path.
+"wz-capi-coop:engine::owners:::171274a2" = "wz-capi-coop|hook|engine::owners::|"
+"wz-capi-coop:engine::owners:::171274a2 group-host" = ""
+"wz-capi-coop:engine::owners:::171274a2 link-tasks" = ""
+"wz-capi-coop:engine::owners:::171274a2 listen" = ""
+"wz-capi-coop:engine::owners:::171274a2 multicast-beside-unicast" = ""
+"wz-capi-coop:engine::owners:::171274a2 query" = ""
+"wz-capi-coop:engine::owners:::171274a2 queryable" = ""
+"wz-capi-coop:engine::owners:::171274a2 wz-session-core/limits-zenoh" = ""
 
 # What an open runs of the tasks a path asks (`engine::path_task_admission::`): in the form
 # that runs a receive task (`link-tasks`, beside the listening host's leg) and in one that does
@@ -1163,6 +1179,12 @@
 "wz-capi-coop:host_group:::5b3688d1 group-host" = ""
 "wz-capi-coop:host_group:::5b3688d1 group-shared-port" = ""
 
+# The same module with a read team (`read-team`): a joined group's row goes to a thread of the
+# team, which turns it by its own pass, a form no other leg of the module compiles.
+"wz-capi-coop:host_group:::6f78c9de" = "wz-capi-coop|hook|host_group::|"
+"wz-capi-coop:host_group:::6f78c9de group-host" = ""
+"wz-capi-coop:host_group:::6f78c9de read-team" = ""
+
 # The groups joined on the host's own sockets (`host_group::`, compiled with `group-host`):
 # only a `udp/` endpoint that names a multicast group is joined, and the session's two link
 # policies reach its sockets. The group a real host joins is `#[ignore]`d and Layer M's.
@@ -1216,6 +1238,15 @@
 "wz-capi-coop:link_sets:::cbe86916 queryable" = ""
 "wz-capi-coop:link_sets:::e25902b5" = "wz-capi-coop|hook|link_sets::|"
 "wz-capi-coop:link_sets:::e25902b5 set-reads" = ""
+
+# A listening peer's heap after the open where its links promise room, as the C library's
+# publish to a set of nodes builds them (`publish-targets`, in the shipped `c-library-form`):
+# a face accepted counts its promises in its row's word, so its making takes nothing of the heap
+# (`listener_heap::`).
+"wz-capi-coop:listener_heap:::9e662599" = "wz-capi-coop|hook|listener_heap::|"
+"wz-capi-coop:listener_heap:::9e662599 c-library-form" = ""
+"wz-capi-coop:listener_heap:::9e662599 listen" = ""
+"wz-capi-coop:listener_heap:::9e662599 publish-targets" = ""
 
 # A session's lookup as the first dial of its walk (`lookup-walk`): the look over a platform's
 # sockets in their arena place, opened as it begins and let go of as it ends (`look_up::tests`).
@@ -1423,7 +1454,7 @@
 # A session that admits a publish to all of its faces or none (`atomic-tx`) beside one that does
 # not, on a build that listens.
 # A session that admits a publish to all of its faces or none (`atomic-tx`) beside one that
-# does not, in the build of `engine::atomic::`.
+# does not, in the build of `engine::push::atomic::`.
 "wz-capi-coop:tests::atomic_tx:::dcea87c0" = "wz-capi-coop|hook|tests::atomic_tx::|"
 "wz-capi-coop:tests::atomic_tx:::dcea87c0 atomic-tx" = ""
 "wz-capi-coop:tests::atomic_tx:::dcea87c0 listen" = ""
@@ -1496,7 +1527,8 @@
 # A publish that states a bounded retry (`admission-retry`), carried out where each face's legs
 # are sent apart (`listen` beside the default `threads`, `wz_face_places`): the retried
 # publishes of `tests::congestion::stalled_link::retried::`, and the retry a session carries
-# out passing its statements (`engine::link_sets::publish_refusals::`). One build for the two.
+# out passing its statements (`engine::push::statements::publish_refusals::`). One build for the
+# two.
 "wz-capi-coop:tests::congestion::stalled_link::retried:::966b73c0" = "wz-capi-coop|hook|tests::congestion::stalled_link::retried::|"
 "wz-capi-coop:tests::congestion::stalled_link::retried:::966b73c0 admission-retry" = ""
 "wz-capi-coop:tests::congestion::stalled_link::retried:::966b73c0 listen" = ""
@@ -1880,6 +1912,13 @@
 "wz-capi-coop:tests::handshake_axes:::11e4169d handshake-offer" = ""
 "wz-capi-coop:tests::handshake_axes:::11e4169d listen" = ""
 "wz-capi-coop:tests::handshake_axes:::11e4169d negotiated-axes" = ""
+
+# A publisher gated on each link by its history (`link-history-gate`), in the world: the links
+# that come up after the gate, opened by an answer over the link or by the wait, and a put the
+# history makes while it answers, compiled with `listen`, which dials the links beside the first.
+"wz-capi-coop:tests::history_gate:::15fdd8a2" = "wz-capi-coop|hook|tests::history_gate::|"
+"wz-capi-coop:tests::history_gate:::15fdd8a2 link-history-gate" = ""
+"wz-capi-coop:tests::history_gate:::15fdd8a2 listen" = ""
 
 # A session over the program's transport that joins a group beside its links puts a buffer of
 # shared memory it gave up to a peer that reads it (`tests::host_app::beside_a_group`): the
@@ -3415,6 +3454,11 @@
 "wz-capi-pico:advanced::tests::a_link_gate_is_declared_with_the_history_and_refused_without_it:140143c2" = "wz-capi-pico|hook|advanced::tests::a_link_gate_is_declared_with_the_history_and_refused_without_it|"
 "wz-capi-pico:advanced::tests::a_link_gate_is_declared_with_the_history_and_refused_without_it:140143c2 link-history-gate" = ""
 
+# An advanced publisher whose options gate each new link on its cache (`link-history-gate`): the
+# gate refused without a cache, and two gated publishers declared beside each other.
+"wz-capi-pico:advanced::tests::a_publisher_link_gate_is_declared_with_the_cache_and_refused_without_it:140143c2" = "wz-capi-pico|hook|advanced::tests::a_publisher_link_gate_is_declared_with_the_cache_and_refused_without_it|"
+"wz-capi-pico:advanced::tests::a_publisher_link_gate_is_declared_with_the_cache_and_refused_without_it:140143c2 link-history-gate" = ""
+
 # An advanced publisher and its parts on a session of the simulated world whose table names link
 # sets (`entity-link-table`, `link-set-reads`).
 "wz-capi-pico:advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key:e3d9f989" = "wz-capi-pico|hook|advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key|"
@@ -4217,8 +4261,8 @@
 "wz-capi-pico:handlers::tests:::015a9756 peer" = ""
 "wz-capi-pico:handlers::tests:::015a9756 query" = ""
 
-# The `link_history` member of an advanced subscriber's options (`link-history-gate`): the door's
-# reading of it, the gate and its refusals.
+# The `link_history` member of an advanced subscriber's options and the `link_history_ms` member of
+# an advanced publisher's (`link-history-gate`): the doors' reading of them and their refusals.
 "wz-capi-pico:history_storage::tests:::140143c2" = "wz-capi-pico|hook|history_storage::tests::|"
 "wz-capi-pico:history_storage::tests:::140143c2 link-history-gate" = ""
 
@@ -4913,6 +4957,13 @@
 "wz-ext-pubsub:advanced_publisher::host::tests:::1a15bf12" = "wz-ext-pubsub|hook|advanced_publisher::host::tests::|"
 "wz-ext-pubsub:advanced_publisher::host::tests:::1a15bf12 engine-host" = ""
 "wz-ext-pubsub:advanced_publisher::host::tests:::1a15bf12 publisher-host" = ""
+
+# An advanced publisher's gate of each new link on its cache (`link-history-gate`, hosted by
+# `publisher-host`): refused without a cache, refused by an engine that keeps none with what stood
+# retracted, and stated on no filter for a publisher that writes to no link.
+"wz-ext-pubsub:advanced_publisher::host::tests::link_gates:::bf2bdae0" = "wz-ext-pubsub|hook|advanced_publisher::host::tests::link_gates::|"
+"wz-ext-pubsub:advanced_publisher::host::tests::link_gates:::bf2bdae0 link-history-gate" = ""
+"wz-ext-pubsub:advanced_publisher::host::tests::link_gates:::bf2bdae0 publisher-host" = ""
 
 # The same crate without the sweep, as the zenoh-pico preset builds it (its
 # `advanced-source-retention` off): the hosted subscriber starts no retention job and keeps a
@@ -7085,6 +7136,13 @@
 "wz-session-core:process_limits::snapshot:::bbbe4bea" = "wz-session-core|hook|process_limits::snapshot::|"
 "wz-session-core:process_limits::snapshot:::bbbe4bea process-runtime" = ""
 
+# The word a row counts its links' promises of room in (`room-promises`, on the storage profile
+# the link's trait is built on): counted until each permit drops, nothing held where no word is
+# lent, and a permit that outlives its word caught by a debug build (`promise_word::tests::`).
+"wz-session-core:promise_word::tests:::b94c5a78" = "wz-session-core|hook|promise_word::tests::|"
+"wz-session-core:promise_word::tests:::b94c5a78 room-promises" = ""
+"wz-session-core:promise_word::tests:::b94c5a78 storage-profile" = ""
+
 # A publish addressed to a set of nodes (`publish-targets`): the options carry the set for their
 # call, and no copy kept past it holds one.
 "wz-session-core:publish_options:::a443a241" = "wz-session-core|hook|publish_options::|"
@@ -7886,11 +7944,12 @@
 "wz-session-core:slot_map:::fb0f64a2 heap-tables-refused" = ""
 
 # A build that refuses the growable policy's tables (`heap-tables-refused`, which the C library on
-# the cooperative engine names): where a column's rows lie is one place, with no chunk flag, and
-# the constant a crate of that policy's tables refuses the selector by reads it. With the default
-# `alloc`, so the policy exists and its chunked column is what the selector takes out; on the
-# fixed backing (`bounded-heapless`), so no table of the build's own policy is of the refused one.
-"wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2" = "wz-session-core|hook|slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns|"
+# the cooperative engine names): a table's rows are found by its columns' layout, the growable
+# policy's one place where the build refuses its tables, and the constant a crate of that policy's
+# tables refuses the selector by reads it. With the default `alloc`, so the policy exists and its
+# paged column is what the selector takes out; on the fixed backing (`bounded-heapless`), so no
+# table of the build's own policy is of the refused one.
+"wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2" = "wz-session-core|hook|slot_map::tests::a_tables_rows_are_found_by_its_columns_layout|"
 "wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2 bounded-heapless" = ""
 "wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2 heap-tables-refused" = ""
 
@@ -8500,6 +8559,12 @@
 # without touching this row.
 "zenoh-ext:*:3f76efba" = "zenoh-ext|hook||"
 "zenoh-ext:*:3f76efba unstable" = ""
+
+# The Rust API's gate of each link an advanced publisher's puts go on (`link-history-gate`): the
+# wait's reading, the words of its refusals, and the declaration on a session of the tokio engine,
+# which keeps no gate.
+"zenoh-ext:advanced_publisher::tests::link_gates:::140143c2" = "zenoh-ext|hook|advanced_publisher::tests::link_gates::|"
+"zenoh-ext:advanced_publisher::tests::link_gates:::140143c2 link-history-gate" = ""
 
 # zenoh-ext's group on the cooperative engine (`zenoh_ext::group`, the group the C ABIs join over
 # the session's engine): two peers that join one group see each other, a member that leaves runs

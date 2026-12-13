@@ -1157,7 +1157,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["advanced", "connectivity", "link-peer"]
-help = "Each new link of an advanced subscriber gated on its history (the link_history member of zext_advanced_subscriber_options_t, wz-own): a link that comes up after the declaration has its far node's history asked of that node alone, and its live samples are dropped until that get ends."
+help = "Each new link of an advanced subscriber gated on its history (the link_history member of zext_advanced_subscriber_options_t, wz-own): a link that comes up after the declaration has its far node's history asked of that node alone, and its live samples are dropped until that get ends. And each new link of an advanced publisher gated on its cache (the link_history_ms member of zext_advanced_publisher_options_t, wz-own): a link that comes up after the declaration takes none of its puts until the cache has answered a query of that link's node or the wait has passed."
 
 # The node clock an advanced publisher stamps its samples from (upstream zenoh's HLC, under the
 # `clock-quality-stamping` policy). Off in a build that names nothing, as in the zenoh-pico preset:
@@ -5565,6 +5565,52 @@ with no periodic jobs refuses it.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds them; zenoh-pico holds its runtime's periodic tasks in tables of a build constant, 64 by default (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_RUNTIME_MAX_TASKS 64 CACHE STRING`). Sixteen holds a heartbeat for each of sixteen publishers of a session."
+
+[[limit]]
+id = "MAX_GATED_PUBLISHERS"
+kconfig = "WZ_LIMIT_MAX_GATED_PUBLISHERS"
+kind = "bound"
+driven = "local"
+default = 4
+storage = "capacity"
+scope = "session"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "none"
+help = '''
+The publishers of a session of the C ABI's cooperative engine gated on each
+link by their history at once (link-history-gate): the rows of the table the
+session keeps beside its write filters'. Gating one more is refused, as the
+table being full. A build without link-history-gate keeps no row.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: zenoh's publisher gates no link, and the gate of each new link on a publisher's history is wz's own."
+
+[[limit]]
+id = "MAX_GATED_LINKS"
+kconfig = "WZ_LIMIT_MAX_GATED_LINKS"
+kind = "bound"
+driven = "remote"
+default = 8
+storage = "capacity"
+scope = "session"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "none"
+help = '''
+The links each gated publisher of a session of the C ABI's cooperative
+engine holds closed at once (link-history-gate): the links that came up after
+the gate and whose history has neither answered nor lapsed. The rows of each
+publisher's table are the fewer of this and the face sets the session holds. A
+link that comes up past them is not gated, and takes the publisher's puts at
+once.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: zenoh's publisher gates no link, and the gate of each new link on a publisher's history is wz's own."
 
 [[limit]]
 id = "GROUP_READS_PER_MOVE"

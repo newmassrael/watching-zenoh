@@ -1312,6 +1312,62 @@ fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
     SessionDrive::close(&*member);
 }
 
+/// A run of a group's step's reads lets the session's lock go while it waits in the group's
+/// receive, and takes it again once the wait ends: a put of another thread on the same group,
+/// made while the run waits, is written onto the group and returns, in every form of the
+/// engine's locks, the one-lock form's included, where the put takes the lock the run's hand
+/// holds. No read task runs, so the run is the one this thread makes. Turned red by a wait that
+/// keeps the lock (`AwaitedWalk::await_input`), where the put returns only once the run ends.
+#[cfg(all(feature = "threads", feature = "std"))]
+#[test]
+fn a_put_of_another_thread_reaches_the_group_while_a_run_of_its_reads_waits() {
+    use std::sync::atomic::AtomicBool;
+
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let waits = member.takes.group_run_waits.load(Ordering::Relaxed);
+    let done = AtomicBool::new(false);
+    // The other thread is joined as the scope ends, after the run let go of the lock: a put held
+    // off by a run that keeps it returns then, and the test ends red rather than stalled.
+    let put_in_the_wait = std::thread::scope(|other| {
+        member
+            .waiting_in_a_group_run(|| {
+                other.spawn(|| {
+                    put(&member, "demo/group/waited", b"put-in-the-wait");
+                    done.store(true, Ordering::Release);
+                });
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !done.load(Ordering::Acquire) && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                done.load(Ordering::Acquire)
+            })
+            .expect("the member's group holds its session and no read holds its slot")
+    });
+    assert!(
+        put_in_the_wait,
+        "the put of the other thread returned while the run waited"
+    );
+    assert_eq!(
+        member.takes.group_run_waits.load(Ordering::Relaxed),
+        waits + 1,
+        "the run waited once in the group's receive"
+    );
+    assert!(
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(from, datagram)| *from == 1
+                && datagram
+                    .windows(b"put-in-the-wait".len())
+                    .any(|at| at == b"put-in-the-wait")),
+        "the put was written onto the group"
+    );
+    SessionDrive::close(&*member);
+}
+
 /// A close leaves its group through the group row's send place: the session's stop, whose own
 /// sends end with its Close, waits for whatever holds that place, before the session's lock is
 /// taken, and the Close leaves once that holder lets go of it. Turned red by a leave whose stop's
@@ -5744,6 +5800,65 @@ mod in_place {
         assert!(
             walked <= 2,
             "the walk meets the group's place and at most the dial role's: {walked}"
+        );
+        SessionDrive::close(&*session);
+    }
+
+    /// A read that does not wait in the group's receive steps the group by the run of no wait
+    /// (`group::read_awaited` with no time to wait), whose outcome is the step of a burst: the one
+    /// read takes every datagram the group holds, up to the pump's bound, each a unit of the walk,
+    /// and waits in the group's receive for none. CONTROL: every frame's sample, by the one read.
+    /// Turned red by a run of no wait that waits (`Takes::group_run_waits` moved), that reads
+    /// one datagram of the burst, or that reads none.
+    #[test]
+    fn a_read_that_does_not_wait_takes_the_groups_burst_by_a_run_of_no_wait() {
+        use std::sync::atomic::Ordering::SeqCst;
+        const FRAMES: u64 = 4;
+        let network = Arc::new(Network::default());
+        let session = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+        let heard = subscribe(&session, "demo/no-wait/**");
+        let mut first = beacon(7);
+        first.extend_from_slice(&frame_of_puts(0, &["demo/no-wait/0"]));
+        hand_in(&network, 1, 7, &first);
+        for _ in 0..200 {
+            if !heard.lock().unwrap().is_empty() {
+                break;
+            }
+            SessionDrive::read(&*session, false).expect("the session reads");
+        }
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1,
+            "CONTROL: the member's first put"
+        );
+        for sn in 1..=FRAMES {
+            hand_in(
+                &network,
+                1,
+                7,
+                &frame_of_puts(sn, &[&format!("demo/no-wait/{sn}")]),
+            );
+        }
+        let takes = &session.takes;
+        let (units, waits) = (
+            takes.group_walk_units.load(SeqCst),
+            takes.group_run_waits.load(SeqCst),
+        );
+        SessionDrive::read(&*session, false).expect("the session reads");
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1 + FRAMES as usize,
+            "CONTROL: every frame's sample, by the one read"
+        );
+        assert_eq!(
+            takes.group_walk_units.load(SeqCst) - units,
+            FRAMES as usize,
+            "the burst read by the one run, each datagram a unit of its walk"
+        );
+        assert_eq!(
+            takes.group_run_waits.load(SeqCst),
+            waits,
+            "a run of no wait waits in the group's receive for nothing"
         );
         SessionDrive::close(&*session);
     }

@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The Linux C ABI library with the input sections of each output section laid out by alignment,
+# largest first (`--sort-section=alignment`: SORT_BY_ALIGNMENT on every wildcard of the linker's
+# script). Named on the command line after the configuration that discards the unwind tables, which
+# names GNU ld, with the host's own target, from `crates/`:
+#
+#   cargo build -p wz-capi-pico-lib --no-default-features --features abi/os-host,abi/link-udp \
+#       --profile capi-nostd --config .cargo/capi-nostd.toml \
+#       --config .cargo/capi-discard-unwind-tables.toml --config .cargo/capi-sort-sections.toml \
+#       --target x86_64-unknown-linux-gnu
+#
+# In the order the compiler emits them, a section of a large alignment after one of a small one is
+# padded up to its own, and that order follows the crates' metadata hashes: a change that moves no
+# code moves the library's size by its padding. Largest first, an input section is padded only where
+# its own size is not a multiple of its alignment, so a size no longer follows the order, and the
+# padding between alignments is gone (measured on the pico client without `std`: 64 bytes less of
+# text and read-only data, and the same size under another hash). The code is the same code;
+# where a function lies moves. GNU ld applies the option to its own default script; lld applies it
+# under a linker script alone and mold ignores it, so the size gate holds a library built with it
+# to GNU ld (`scripts/lib/capability_cost_gate.py`, `link_findings`). The run-text script's lines
+# name each function's own section, which no sort moves. A build for any other target reads
+# nothing here.
+[target.'cfg(target_os = "linux")']
+rustflags = ["-C", "link-arg=-Wl,--sort-section=alignment"]

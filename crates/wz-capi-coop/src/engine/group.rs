@@ -92,7 +92,9 @@ use {
     wz_session_core::driver_loop::EventSink,
     wz_session_core::due_word::DueLend,
     wz_session_core::face_read::{FaceRead, FaceRx},
-    wz_session_core::group_step::{GroupChains, GroupHost, OwnSends, StepInput, StepParts},
+    wz_session_core::group_step::{
+        GroupChains, GroupHost, GroupStepReads, OwnSends, StepInput, StepParts,
+    },
     wz_session_core::multicast_reply_sink::{Enqueued, MulticastReply, MulticastReplyEnqueue},
     wz_session_core::multicast_rx::GroupResume,
     wz_session_core::multicast_stats::MulticastStatsRecorder,
@@ -1208,6 +1210,17 @@ impl<G: GroupTransport, R: GroupReceive> GroupTransport for GroupSide<G, R> {
 
     fn input_wait(&self) -> Option<WaitOn> {
         self.rx.input_wait()
+    }
+
+    // The session's step waits in the half's receive between two datagrams of one run
+    // (`read_awaited`), as the read waited in it before the step.
+    fn await_input(
+        &mut self,
+        timeout_us: u64,
+        since_us: u64,
+        now_us: &mut dyn FnMut() -> u64,
+    ) -> bool {
+        self.rx.await_input(timeout_us, since_us, now_us)
     }
 
     #[inline]
@@ -3089,6 +3102,15 @@ impl<T: GroupTransport + ?Sized> wz_session_core::group_step::GroupLink for Step
     fn keep(&mut self) {
         self.0.keep();
     }
+
+    fn await_input(
+        &mut self,
+        timeout_us: u64,
+        since_us: u64,
+        now_us: &mut dyn FnMut() -> u64,
+    ) -> bool {
+        self.0.await_input(timeout_us, since_us, now_us)
+    }
 }
 
 /// What a step of a group's session sends of its own (what the socket refused, the beacon, a batch
@@ -3495,7 +3517,7 @@ impl<T: GroupTransport> GroupPlace<T> {
             Ok(begun) if D::READS => {
                 let mut reads = step.reads(begun, most, parts, stats);
                 reader.walk(&mut reads, now_ms);
-                reader.end(&mut |events| reads.settle(events));
+                reader.end(|events| reads.settle(events));
                 None
             }
             // A reader that reads nothing is handed only the stop's step, which ends at its begin
@@ -3521,11 +3543,12 @@ pub(super) trait StepReader {
     /// asked makes (`GroupStep::begin`), so the step made for it carries no reading.
     const READS: bool = true;
 
-    /// Walk `reads`, the step's reads as a face's receive, at the step's reading `now_ms`.
-    fn walk<X: FaceRx>(&mut self, reads: &mut X, now_ms: u64);
+    /// Walk `reads`, the step's reads as a face's receive, at the step's reading `now_ms`: what
+    /// the socket holds, or a run of datagrams waited for in its receive ([`GroupStepReads`]).
+    fn walk<X: GroupStepReads>(&mut self, reads: &mut X, now_ms: u64);
 
     /// Hand `end` the sink the step's end tells the departures it judges.
-    fn end(&mut self, end: &mut dyn FnMut(&mut dyn EventSink));
+    fn end(&mut self, end: impl FnOnce(&mut dyn EventSink));
 }
 
 /// Walk `reads`, a begun step's reads as a face's receive, at the step's reading `now_ms`, into
@@ -3546,9 +3569,9 @@ pub(super) fn walk_reads<X: FaceRx, H: EventSink>(
 impl StepReader for wz_session_core::driver_loop::Unread {
     const READS: bool = false;
 
-    fn walk<X: FaceRx>(&mut self, _reads: &mut X, _now_ms: u64) {}
+    fn walk<X: GroupStepReads>(&mut self, _reads: &mut X, _now_ms: u64) {}
 
-    fn end(&mut self, end: &mut dyn FnMut(&mut dyn EventSink)) {
+    fn end(&mut self, end: impl FnOnce(&mut dyn EventSink)) {
         end(self);
     }
 }
@@ -3713,7 +3736,8 @@ impl<
 
 /// What a group's pump lends for one step ([`GroupPump::lend`]), each part apart: the step, and
 /// what the read's sink holds while the step runs, the notes its events are noted against and the
-/// records they are handed out with.
+/// records they are handed out with, and the session's clock, which a run of the step's reads in
+/// the group's receive reads after each wait ([`read_awaited`]).
 pub(super) struct GroupLent<
     'a,
     K: ?Sized + DynSink,
@@ -3724,6 +3748,35 @@ pub(super) struct GroupLent<
     pub(super) step: GroupStep<'a, K, C, G, Abi>,
     pub(super) notes: GroupNotes<'a, K, C, G, Abi>,
     pub(super) records: &'a mut GroupRecords<K, C, G, Abi>,
+    pub(super) clock: GroupClock<'a, C>,
+}
+
+/// The session's clock as the read of a group's step reads it between two of its datagrams: its
+/// source, read in microseconds, and the session's epoch, which the step counts milliseconds from.
+pub(super) struct GroupClock<'a, C: ClockSource + 'static> {
+    source: &'a C,
+    epoch: &'a CoopTime<C>,
+}
+
+impl<C: ClockSource + 'static> Clone for GroupClock<'_, C> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C: ClockSource + 'static> Copy for GroupClock<'_, C> {}
+
+impl<C: ClockSource + 'static> GroupClock<'_, C> {
+    /// A reading of the session's clock, in microseconds.
+    pub(super) fn now_us(&self) -> u64 {
+        self.source.now_us()
+    }
+
+    /// The reading `now_us` in the milliseconds of the session's epoch, which the step's reads are
+    /// stamped with.
+    pub(super) fn ms_at(&self, now_us: u64) -> u64 {
+        self.epoch.ms_at(now_us)
+    }
 }
 
 /// One step of a group's session, lent apart from what its read hands the step's records out
@@ -3996,19 +4049,6 @@ impl<
         self.place().receive().is_some_and(|rx| rx.awaits_input())
     }
 
-    /// Wait in the group's receive, for at most `timeout_us` of the session's clock past its
-    /// reading `since_us`, for a member's datagram, kept for the step that follows to read first;
-    /// what the group's own sender sent is dropped inside the wait (`GroupReceive::await_input`).
-    /// Whether one was kept.
-    pub(super) fn await_input(&mut self, timeout_us: u64, since_us: u64) -> bool {
-        let runtime = &self.row.runtime;
-        // SAFETY: as `Self::place_mut`.
-        let Some(rx) = unsafe { self.row.place.as_mut() }.receive_mut() else {
-            return false;
-        };
-        rx.await_input(timeout_us, since_us, &mut || runtime.clock().now_us())
-    }
-
     /// Name the group's input to a wait over the session's links again, after a read waited in
     /// the group's receive (`GroupReceive::rest_input_wait`).
     pub(super) fn rest_input_wait(&mut self) {
@@ -4040,7 +4080,10 @@ impl<
         self.stepped = None;
     }
 
-    /// Whether the last step read as many datagrams as it was bound to.
+    /// Whether the last step read as many datagrams as it was bound to, so the group may hold more:
+    /// asked by a thread of the read team under the row's slot, where the mark the seat's wait reads
+    /// (`GroupFace::took_input`) is the session's, under its lock.
+    #[cfg(wz_owners)]
     pub(super) fn read_to_bound(&self) -> bool {
         self.place().read_to_bound()
     }
@@ -4116,12 +4159,19 @@ impl<
     /// records while the step runs (`Session::step_group`).
     pub(super) fn lend(&mut self) -> GroupLent<'_, K, C, G, Abi> {
         let Self {
-            row: GroupRowPart { clock, place, .. },
+            row:
+                GroupRowPart {
+                    runtime,
+                    clock,
+                    place,
+                    ..
+                },
             join: GroupJoinPart { reads, records },
             pending: _,
             stepped: _,
         } = self;
         let reads = &*reads;
+        let clock = &*clock;
         GroupLent {
             step: GroupStep {
                 clock,
@@ -4131,6 +4181,10 @@ impl<
             },
             notes: GroupNotes { reads },
             records,
+            clock: GroupClock {
+                source: runtime.clock(),
+                epoch: clock,
+            },
         }
     }
 
@@ -4662,59 +4716,74 @@ pub(super) struct GroupPut<'a> {
     pub(super) shm: super::InShm<'a>,
 }
 
-/// What a read that waits in a group's receive does with the group between two turns of its own
-/// ([`read_awaited`]): the group's pump, stepped by the read's engine.
+/// What a read does with a group between two turns of its own ([`read_awaited`]): one step of
+/// the group's pump, stepped by the read's engine, whose reads are the run the read makes in the
+/// group's receive.
 pub(super) trait AwaitedReads {
-    /// Wait in the group's receive for at most `timeout_us` past the reading `since_us`
-    /// ([`GroupPump::await_input`]): whether a member's datagram was kept.
+    /// One step of the group at the reading `now_us`, begun once, whose reads are the run of
+    /// [`run_awaited`] up to `deadline_us` ([`AwaitedRun`]), then ended once: whether its
+    /// session ended.
+    fn step(&mut self, now_us: u64, deadline_us: u64) -> bool;
+}
+
+/// The reads of one begun step of a group's session as a read that waits in the group's receive
+/// makes them ([`read_awaited`]): a wait, then the datagram it kept, again and again.
+pub(super) trait AwaitedRun {
+    /// Wait in the group's receive for at most `timeout_us` past the reading `since_us`, with
+    /// nothing of the session held, for a member's datagram, kept for the read after it
+    /// (`GroupReceive::await_input`): whether one was kept.
     fn await_input(&mut self, timeout_us: u64, since_us: u64) -> bool;
 
     /// A reading of the session's clock.
     fn now_us(&mut self) -> u64;
 
-    /// A step of the group at `now_us`, reading up to `most` datagrams: whether its session
-    /// ended.
-    fn step(&mut self, most: core::num::NonZeroUsize, now_us: u64) -> bool;
-
-    /// Whether the last step read as many datagrams as it was bound to.
-    fn read_to_bound(&self) -> bool;
+    /// Go on at the reading `now_us`, and read where `kept`: after a wait, the datagram it kept;
+    /// in a run with no time to wait, what the receive holds already, up to the step's bound. Its
+    /// records are handed out. Whether the reads may go on past it: it was read whole and the
+    /// read's sink takes another. A wait that kept nothing reads nothing and ends the reads.
+    fn read_on(&mut self, now_us: u64, kept: bool) -> bool;
 
     /// Whether the read owes the session a turn of its own at `now_us` (its bookkeeping, a
-    /// periodic job), which only the read's turn takes.
+    /// periodic job, another row's due, a close), which only the read's turn takes.
     fn owed(&mut self, now_us: u64) -> bool;
 }
 
 /// The reads of a group that is the one input its read waits on, on a receive half whose receive
 /// waits (`GroupFace::awaits`), up to `deadline_us`, the end of the read's wait, from the read's
-/// reading `since_us`: each a wait in the group's receive for what is left of the time, then a
-/// step that reads the datagram the wait kept, as zenoh-pico's read task handles a datagram a
-/// receive (`vendor/zenoh-pico/src/transport/multicast/read.c` @
-/// `ret = _z_transport_message_decode(&t_msg, &zbuf);`). The read's own turn and its wait are so
-/// paid once a deadline and not once a datagram. The reads end at a wait that kept nothing, which
-/// is stepped with `most` as a read with no wait of its own steps, at the session's end, at a step
-/// that read nothing, at the deadline, and where the read owes the session a turn, which the read
-/// then takes: a datagram that wrote the face's tables, or a job that fell due, waits for no later
-/// datagram. Whether the session ended.
-pub(super) fn read_awaited(
-    reads: &mut impl AwaitedReads,
-    most: core::num::NonZeroUsize,
-    deadline_us: u64,
-    since_us: u64,
-) -> bool {
+/// reading `since_us`: one step of the group's session, begun at `since_us` and ended once, whose
+/// reads are a run of waits in the group's receive for what is left of the time, each followed by
+/// the datagram it kept, as zenoh-pico's read task handles a datagram a receive
+/// (`vendor/zenoh-pico/src/transport/multicast/read.c` @
+/// `ret = _z_transport_message_decode(&t_msg, &zbuf);`). The step's beacon, its stop, its carrier
+/// and the leases are so paid once a run, and the read's own turn once a deadline, not once a
+/// datagram. A step with no time to wait, `deadline_us` at `since_us`, which is every step of a
+/// read that does not wait in the group's receive, is the run of no wait: what the receive holds
+/// already read once, up to the step's bound, so the one loop reads both. Whether the session
+/// ended.
+pub(super) fn read_awaited(reads: &mut impl AwaitedReads, deadline_us: u64, since_us: u64) -> bool {
+    reads.step(since_us, deadline_us)
+}
+
+/// The run of one step's reads in a group's receive ([`read_awaited`]). It ends at a wait that
+/// kept nothing, at a datagram after which the reads may not go on (one the read stopped inside, a
+/// sink that takes no other, as a closed session's), at the deadline, and where the read owes the
+/// session a turn: a datagram that wrote the face's tables, a job that fell due or another row's
+/// due waits for no later datagram, however many more the group holds. The deadline is the read's
+/// whole wait, which no row's due lies past, so a group whose datagrams never stop holds the
+/// session's other rows and timers no longer than a quiet one would. A run with no time to wait
+/// reads once, at `since_us`, with no wait and no reading of the clock.
+// In line: its one caller a build makes is the step's reader, which it is the reads of.
+#[inline]
+pub(super) fn run_awaited<R: AwaitedRun + ?Sized>(run: &mut R, deadline_us: u64, since_us: u64) {
+    let waits = deadline_us > since_us;
     let mut now_us = since_us;
     loop {
-        let kept = reads.await_input(deadline_us.saturating_sub(now_us), now_us);
-        now_us = reads.now_us();
-        if !kept {
-            return reads.step(most, now_us);
+        let kept = !waits || run.await_input(deadline_us.saturating_sub(now_us), now_us);
+        if waits {
+            now_us = run.now_us();
         }
-        // One datagram a step: the next is waited for in the receive, where a step's own receive
-        // would find none and cost a system call that answers nothing, when the reader keeps up.
-        if reads.step(core::num::NonZeroUsize::MIN, now_us) {
-            return true;
-        }
-        if !reads.read_to_bound() || now_us >= deadline_us || reads.owed(now_us) {
-            return false;
+        if !run.read_on(now_us, kept) || now_us >= deadline_us || run.owed(now_us) {
+            return;
         }
     }
 }
@@ -5155,54 +5224,78 @@ mod side_tests {
         );
     }
 
-    /// A group whose waits keep what `kept` says in turn, whose clock reads `clock` in turn, whose
-    /// read is owed a turn from the reading `owed_at` on, and whose steps end the session or read
-    /// to their bound as `ends` and `reads` say; each wait and step is noted with what it was asked.
+    /// A group whose waits keep what `kept` says in turn, or keep a datagram every time where
+    /// `endless`, whose clock reads `clock` in turn, or moves `tick` past its last reading once
+    /// `clock` is spent, whose read is owed a turn from the reading `owed_at` on, whose sink
+    /// takes no datagram after the first where `closes` (its session ended), and whose reads stop
+    /// inside the first where `stops`; each step, wait and read is noted with what it was asked.
     struct Script {
         kept: alloc::vec::Vec<bool>,
+        endless: bool,
         clock: alloc::vec::Vec<u64>,
+        tick: u64,
+        last: u64,
         owed_at: u64,
-        ends: bool,
-        reads: bool,
+        closes: bool,
+        stops: bool,
+        begins: alloc::vec::Vec<u64>,
         waits: alloc::vec::Vec<(u64, u64)>,
-        steps: alloc::vec::Vec<(usize, u64)>,
+        reads: alloc::vec::Vec<(u64, bool)>,
     }
 
     impl Script {
         fn new(kept: &[bool], clock: &[u64]) -> Self {
             Self {
                 kept: kept.to_vec(),
+                endless: false,
                 clock: clock.to_vec(),
+                tick: 0,
+                last: 0,
                 owed_at: u64::MAX,
-                ends: false,
-                reads: true,
+                closes: false,
+                stops: false,
+                begins: alloc::vec::Vec::new(),
                 waits: alloc::vec::Vec::new(),
-                steps: alloc::vec::Vec::new(),
+                reads: alloc::vec::Vec::new(),
+            }
+        }
+
+        /// A group whose waits keep a datagram every time, `tick` apart.
+        fn endless(tick: u64) -> Self {
+            Self {
+                endless: true,
+                tick,
+                ..Self::new(&[], &[])
             }
         }
     }
 
     impl AwaitedReads for Script {
+        fn step(&mut self, now_us: u64, deadline_us: u64) -> bool {
+            self.begins.push(now_us);
+            run_awaited(self, deadline_us, now_us);
+            self.closes
+        }
+    }
+
+    impl AwaitedRun for Script {
         fn await_input(&mut self, timeout_us: u64, since_us: u64) -> bool {
             self.waits.push((timeout_us, since_us));
-            !self.kept.is_empty() && self.kept.remove(0)
+            self.endless || (!self.kept.is_empty() && self.kept.remove(0))
         }
 
         fn now_us(&mut self) -> u64 {
-            if self.clock.is_empty() {
-                u64::MAX
+            self.last = if self.clock.is_empty() {
+                self.last.saturating_add(self.tick)
             } else {
                 self.clock.remove(0)
-            }
+            };
+            self.last
         }
 
-        fn step(&mut self, most: core::num::NonZeroUsize, now_us: u64) -> bool {
-            self.steps.push((most.get(), now_us));
-            self.ends
-        }
-
-        fn read_to_bound(&self) -> bool {
-            self.reads
+        fn read_on(&mut self, now_us: u64, kept: bool) -> bool {
+            self.reads.push((now_us, kept));
+            kept && !self.closes && !self.stops
         }
 
         fn owed(&mut self, now_us: u64) -> bool {
@@ -5210,60 +5303,117 @@ mod side_tests {
         }
     }
 
-    /// The bound of a read's steps in these tests.
-    const MOST: core::num::NonZeroUsize = core::num::NonZeroUsize::MIN.saturating_add(7);
-
-    /// A read that waits in a group's receive steps each datagram a wait kept, one a step, at the
-    /// reading taken after its wait, and waits again for what is left of its time, measured from
-    /// that reading; a wait that keeps nothing is stepped with the read's bound, and ends the
-    /// reads. Turned red by reads that return to the read after the first datagram
-    /// (`read_awaited` without its loop), which pays the read's turn once a datagram, or by a
-    /// wait asked for its whole time again.
+    /// A read that waits in a group's receive makes one step of the group, begun at the read's
+    /// reading, whose reads are each datagram a wait kept, read at the reading taken after its
+    /// wait, and waits again for what is left of its time, measured from that reading; a wait
+    /// that keeps nothing is read as nothing, and ends the run. Turned red by a step a datagram
+    /// (`begins` past one), which pays the step's beacon, stop, carrier and leases once a
+    /// datagram, by a wait asked for its whole time again, or by a run that ends at its first
+    /// datagram.
     #[test]
-    fn a_waiting_read_steps_each_kept_datagram_and_waits_on_for_what_is_left() {
+    fn a_waiting_read_reads_each_kept_datagram_in_one_step_and_waits_on_for_what_is_left() {
         let mut script = Script::new(&[true, true, true, false], &[10, 20, 30, 40]);
-        assert!(!read_awaited(&mut script, MOST, 100, 0));
+        assert!(!read_awaited(&mut script, 100, 0));
+        assert_eq!(script.begins, [0], "one step for the whole run");
         assert_eq!(script.waits, [(100, 0), (90, 10), (80, 20), (70, 30)]);
-        assert_eq!(script.steps, [(1, 10), (1, 20), (1, 30), (8, 40)]);
+        assert_eq!(
+            script.reads,
+            [(10, true), (20, true), (30, true), (40, false)]
+        );
     }
 
-    /// The reads end at the deadline, where the read owes the session a turn, at the session's
-    /// end, and at a step that read nothing, each after the step of the datagram kept. Turned red
-    /// by reads that wait past the read's deadline, that leave a turn owed to a later datagram, or
-    /// that wait again on a session that ended or a datagram no step took.
+    /// A step with no time to wait, the step of a read that does not wait in the group's receive,
+    /// is the run of no wait: begun once at the read's reading, it reads once at that reading what
+    /// the receive holds already, waits for nothing, reads no clock, and ends, whatever the
+    /// receive held; a session that ended is answered so. Turned red by a run
+    /// that waits where it has no time to (`waits` not empty), reads a clock of its own, reads
+    /// twice, or reads nothing.
     #[test]
-    fn a_waiting_read_ends_at_its_deadline_a_turn_owed_an_end_and_a_step_that_read_none() {
+    fn a_run_with_no_time_to_wait_reads_what_is_held_once_and_waits_for_nothing() {
+        let mut quiet = Script::new(&[true, true], &[10, 20]);
+        assert!(!read_awaited(&mut quiet, 5, 5));
+        assert_eq!(quiet.begins, [5], "one step, begun at the read's reading");
+        assert!(quiet.waits.is_empty(), "no wait");
+        assert_eq!(quiet.reads, [(5, true)], "one read, at the read's reading");
+        assert_eq!(quiet.kept, [true, true], "no wait asked");
+        assert_eq!(quiet.clock, [10, 20], "no clock read");
+
+        let mut ended = Script::new(&[], &[]);
+        ended.closes = true;
+        assert!(read_awaited(&mut ended, 0, 0), "the session's end answered");
+        assert_eq!(ended.reads, [(0, true)]);
+        assert!(ended.waits.is_empty());
+    }
+
+    /// The run ends at the deadline, where the read owes the session a turn, at the session's
+    /// end, and at a datagram the reads stopped inside, each after the datagram kept is read, and
+    /// each in the one step it began. Turned red by a run that waits past the read's deadline,
+    /// that leaves a turn owed to a later datagram, that waits again on a session that ended or
+    /// past a datagram the read stopped inside, or that answers a session that ended as one
+    /// that runs on.
+    #[test]
+    fn a_waiting_read_ends_at_its_deadline_a_turn_owed_an_end_and_a_datagram_stopped_inside() {
         let mut deadline = Script::new(&[true, true, true], &[50, 100, 150]);
-        assert!(!read_awaited(&mut deadline, MOST, 100, 0));
+        assert!(!read_awaited(&mut deadline, 100, 0));
         assert_eq!(
-            deadline.steps,
-            [(1, 50), (1, 100)],
+            deadline.reads,
+            [(50, true), (100, true)],
             "none past the deadline"
         );
         assert_eq!(deadline.waits, [(100, 0), (50, 50)]);
+        assert_eq!(deadline.begins, [0]);
 
         let mut owed = Script::new(&[true, true, true], &[10, 20, 30]);
         owed.owed_at = 20;
-        assert!(!read_awaited(&mut owed, MOST, 100, 0));
+        assert!(!read_awaited(&mut owed, 100, 0));
         assert_eq!(
-            owed.steps,
-            [(1, 10), (1, 20)],
+            owed.reads,
+            [(10, true), (20, true)],
             "the turn owed is the read's next"
         );
+        assert_eq!(owed.begins, [0]);
 
         let mut ended = Script::new(&[true, true], &[10, 20]);
-        ended.ends = true;
-        assert!(read_awaited(&mut ended, MOST, 100, 0), "the session ended");
-        assert_eq!(ended.steps, [(1, 10)]);
+        ended.closes = true;
+        assert!(read_awaited(&mut ended, 100, 0), "the session ended");
+        assert_eq!(ended.reads, [(10, true)]);
+        assert_eq!(ended.waits, [(100, 0)], "no wait on a session that ended");
+        assert_eq!(ended.begins, [0]);
 
-        let mut none = Script::new(&[true, true], &[10, 20]);
-        none.reads = false;
-        assert!(!read_awaited(&mut none, MOST, 100, 0));
+        let mut inside = Script::new(&[true, true], &[10, 20]);
+        inside.stops = true;
+        assert!(!read_awaited(&mut inside, 100, 0));
         assert_eq!(
-            none.waits,
+            inside.waits,
             [(100, 0)],
-            "no wait again for a datagram no step took"
+            "no wait again past a datagram the read stopped inside"
         );
+        assert_eq!(inside.begins, [0]);
+    }
+
+    /// A group whose datagrams never stop holds the read no longer than its deadline, the read's
+    /// whole wait, which no row's due lies past, and no longer than a turn the read owes the
+    /// session (a job or another row that fell due, which the session's due word says): the run
+    /// ends at the first datagram at or past either, however many more the group holds. The
+    /// CONTROL is the deadline alone, read to its end. Turned red by a run with no end but the
+    /// group's own quiet (`run_awaited` without its deadline or its ask of `owed`).
+    #[test]
+    fn a_run_of_endless_datagrams_ends_at_its_deadline_and_at_a_turn_owed() {
+        let mut busy = Script::endless(10);
+        assert!(!read_awaited(&mut busy, 100, 0));
+        assert_eq!(busy.reads.len(), 10, "CONTROL: read to its deadline");
+        assert_eq!(busy.reads.last(), Some(&(100, true)));
+        assert_eq!(busy.begins, [0]);
+
+        let mut due = Script::endless(10);
+        due.owed_at = 35;
+        assert!(!read_awaited(&mut due, 100, 0));
+        assert_eq!(
+            due.reads,
+            [(10, true), (20, true), (30, true), (40, true)],
+            "the turn owed at 35 is taken after the datagram read at 40"
+        );
+        assert_eq!(due.begins, [0]);
     }
 }
 
@@ -5454,11 +5604,11 @@ mod place_tests {
     }
 
     impl StepReader for SinkHand<'_> {
-        fn walk<X: FaceRx>(&mut self, reads: &mut X, now_ms: u64) {
+        fn walk<X: GroupStepReads>(&mut self, reads: &mut X, now_ms: u64) {
             walk_reads(reads, now_ms, self);
         }
 
-        fn end(&mut self, end: &mut dyn FnMut(&mut dyn EventSink)) {
+        fn end(&mut self, end: impl FnOnce(&mut dyn EventSink)) {
             end(&mut *self.0);
         }
     }

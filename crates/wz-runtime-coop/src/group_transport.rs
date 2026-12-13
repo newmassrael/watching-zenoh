@@ -155,6 +155,21 @@ pub trait GroupTransport {
         None
     }
 
+    /// Wait in the receive itself, for at most `timeout_us` microseconds past `since_us`, the
+    /// caller's last reading of the clock `now_us` reads, for a member's datagram, kept for the
+    /// next [`Self::recv_with`] to lend: the group's half of `GroupReceive::await_input`, which a
+    /// session's step waits in between two datagrams of one run. The provided form waits for
+    /// nothing, for a transport whose receive returns at once.
+    fn await_input(
+        &mut self,
+        timeout_us: u64,
+        since_us: u64,
+        now_us: &mut dyn FnMut() -> u64,
+    ) -> bool {
+        let _ = (timeout_us, since_us, now_us);
+        false
+    }
+
     /// Lend the next inbound datagram and its source address to `f` WHERE THE
     /// TRANSPORT HOLDS IT, and let it go once `f` returns, or, on a transport that
     /// lends until its next receive ([`Self::lends_until_next_receive`]), once it
@@ -774,6 +789,15 @@ impl<T: GroupTransport + ?Sized> GroupTransport for alloc::boxed::Box<T> {
         (**self).input_wait()
     }
 
+    fn await_input(
+        &mut self,
+        timeout_us: u64,
+        since_us: u64,
+        now_us: &mut dyn FnMut() -> u64,
+    ) -> bool {
+        (**self).await_input(timeout_us, since_us, now_us)
+    }
+
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
         (**self).recv_with(f)
     }
@@ -911,6 +935,15 @@ impl<A: GroupTransport, B: GroupTransport> GroupTransport for EitherGroup<A, B> 
     ))]
     fn input_wait(&self) -> Option<crate::session_drive::WaitOn> {
         on_group!(self, group => group.input_wait())
+    }
+
+    fn await_input(
+        &mut self,
+        timeout_us: u64,
+        since_us: u64,
+        now_us: &mut dyn FnMut() -> u64,
+    ) -> bool {
+        on_group!(self, group => group.await_input(timeout_us, since_us, now_us))
     }
 
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {

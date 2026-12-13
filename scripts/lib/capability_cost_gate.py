@@ -92,7 +92,8 @@ the flags beside it, and a library another linker wrote is a finding (below). Th
 configuration has flags for windows-msvc only. What the rule does not remove is the toolchain: a
 host with another C compiler or linker builds other bytes from the same tree, and its reading is
 comparable only to readings made with that toolchain. So every library and every reference is
-linked by the same linker, GNU ld through the C compiler
+linked by the same linker, GNU ld through the C compiler, with its input sections sorted by
+alignment so no reading follows their order
 (`GATE_RUSTFLAGS`, `reference_build`; a host without it is refused by name, `gnu_ld_version`),
 and each pico case prints the linker of both of its libraries as each library's `.comment` names
 it (`linker_of`); a library another linker wrote is a finding (`link_findings`).
@@ -290,12 +291,13 @@ TARGET = artifact("crates/target")
 # directory built it.
 CASE_TARGETS = TARGET / "capability-cost"
 
-# The features every pico build has, read from the one place that states them, the declaration's
-# `[base] pico`, so a feature the crate's default gains (or loses) reaches the cases from there
-# and not from a second copy here; `wz_config --selftest` holds the cases to the empty selection.
-PICO_BASE = ",".join(
-    wz_config.read_decl_toml(wz_config.DECL.read_text(encoding="utf-8"))["base"]["pico"]
-)
+# The features every pico build has, as a case's list names them: the one place that states them is
+# the declaration's `[base] pico`, so a feature the crate's default gains (or loses) reaches the
+# cases from there and not from a second copy here; `wz_config --selftest` holds the cases to the
+# empty selection. `feature_list` puts the features in the word's place, so the declaration is read
+# where a case is built and not where this module is imported, which may be in a tree that has
+# another (`dll_lanes.py`); cargo refuses the word itself as a feature.
+PICO_BASE = "[base] pico"
 
 # The linker of every library this gate builds and of every zenoh-pico reference: GNU ld, driven
 # by the C compiler (`cc -fuse-ld=bfd`), so both arms of a ratio are linked by one linker. The
@@ -304,9 +306,15 @@ PICO_BASE = ",".join(
 # builds here, hosted ubuntu-22.04 included. `gnu_ld_version` refuses a host without it by name
 # before anything is built, and `link_findings` refuses a library another linker wrote.
 GNU_LD = "-fuse-ld=bfd"
+# Every library and every reference is linked with its input sections sorted by alignment
+# (`crates/.cargo/capi-sort-sections.toml`, which a release names as well), so no reading moves by
+# the padding the order of its inputs leaves, an order the crates' metadata hashes set.
+SORT_SECTIONS_LINK = capi_library_build.SORT_SECTIONS_LINK
+SORT_SECTIONS_CONFIG = f".cargo/{capi_library_build.SORT_SECTIONS}.toml"
 # The symbol patterns below read names as v0 mangling demangles them (`nm -C`), so the build pins
 # that mangling: a toolchain whose default moved would otherwise move every name under them.
-GATE_RUSTFLAGS = ["-C", "linker=cc", "-C", f"link-arg={GNU_LD}", "-C", "symbol-mangling-version=v0"]
+GATE_RUSTFLAGS = ["-C", "linker=cc", "-C", f"link-arg={GNU_LD}", "-C", f"link-arg={SORT_SECTIONS_LINK}",
+                  "-C", "symbol-mangling-version=v0"]
 # What `comment_linker` answers for a library whose `.comment` names no linker, as GNU ld's.
 NO_LINKER_NAMED = "no linker named in .comment"
 
@@ -408,9 +416,6 @@ NOSTD_FORM = nostd_form(capi_library_build.HOST_IMAGE)
 # gains reaches both, and a pinning repository's build of its library, which names the same list
 # (`capi_library_build.release_configs`).
 NOSTD_RELEASE_FORM = release_form(capi_library_build.HOST_IMAGE)
-# The C compiler's like of `-C force-unwind-tables=no`: code with no unwind tables, the
-# asynchronous ones GCC writes by default on x86_64 included.
-NO_UNWIND_CFLAGS = capi_library_build.NO_UNWIND_CFLAGS
 # Every library this gate builds is ONE build with its line tables, the shipping entry's
 # (`wz_package.ship_debug_env`), and every figure is read from that build with its debug
 # information taken off (`wz_package.strip_debug`), the file a deployer receives, written apart
@@ -2694,6 +2699,16 @@ def link_findings(subject: str, lib: Measured | Reference,
                             f"build's functions (make it again: scripts/pico-compare.sh run-text) "
                             f"or the linker ({lib.linker}) did not apply the script, and its text "
                             f"lies in the linker's own order.")
+    if GNU_LD in lib.link_args and SORT_SECTIONS_LINK not in lib.link_args:
+        findings.append(f"{subject}: linked by GNU ld without `{SORT_SECTIONS_LINK}`: its input "
+                        f"sections lie in the order the compiler emitted them, which the crates' "
+                        f"metadata hashes set, so its size moves by their padding with no code "
+                        f"moving, and the two arms of a ratio are not linked alike.")
+    elif (SORT_SECTIONS_LINK in lib.link_args and GNU_LD not in lib.link_args and lib.linker
+          and not lib.linker.startswith(NO_LINKER_NAMED)):
+        findings.append(f"{subject}: linked with `{SORT_SECTIONS_LINK}` and its .comment names "
+                        f"{lib.linker}: mold ignores the option and lld applies it under a linker "
+                        f"script alone, so its sections may lie in the order of its inputs.")
     if PACKED_RELOCS_LINK not in lib.link_args:
         return findings
     if not lib.relr:
@@ -3094,12 +3109,21 @@ def profile_features(profile: str) -> str:
         raise wz_config.PresetError(f"profile {profile}: {e}") from e
 
 
+@functools.cache
+def pico_base() -> str:
+    """The features `PICO_BASE` stands for, a comma list: the declaration's `[base] pico`."""
+    return ",".join(wz_config.read_decl_toml(wz_config.DECL.read_text(encoding="utf-8"))["base"]["pico"])
+
+
 def feature_list(case: Case | StatementCase) -> str | None:
     """The features a case is built with, a comma list, or None for its crate's default: its own,
-    or those of the profile it reads them from (`Case.features_from`, `profile_features`)."""
+    the declaration's in the place of `PICO_BASE` (`pico_base`), or those of the profile it reads
+    them from (`Case.features_from`, `profile_features`)."""
     if isinstance(case, Case) and case.features_from is not None:
         return profile_features(case.features_from)
-    return case.features
+    if case.features is None:
+        return None
+    return ",".join(pico_base() if f == PICO_BASE else f for f in case.features.split(","))
 
 
 def case_features(case: Case | StatementCase) -> set[str]:
@@ -3158,19 +3182,22 @@ def reference_key(pin: str, toolchain: str, flags: list[str], env: Mapping[str, 
 def reference_build(link_args: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The linker arguments and the C flags of the zenoh-pico reference of a case whose library
     was linked with `link_args`, so a choice of the build moves both sides of the ratio alike:
-    the linker (`GNU_LD`) and packed relocations as they are, and for a library whose unwind tables are discarded, C
-    compiled without unwind tables (`NO_UNWIND_CFLAGS`) and linked with the same script, for
+    the linker (`GNU_LD`), its sorted sections and packed relocations as they are, and for a library whose
+    unwind tables are discarded, C compiled without unwind tables (`capi_library_build.no_unwind_cflags`) and linked with the same script, for
     what the C runtime's own objects still bring. Its line tables are always asked
     (`LINE_TABLES_CFLAGS`), as its case's are."""
     link: list[str] = []
     cflags: list[str] = list(LINE_TABLES_CFLAGS)
     for arg in link_args:
-        if arg in (GNU_LD, PACKED_RELOCS_LINK):
+        if arg in (GNU_LD, SORT_SECTIONS_LINK, PACKED_RELOCS_LINK):
             if arg not in link:
                 link.append(arg)
         elif discards_unwind_tables((arg,)):
             link.append(f"-Wl,-T,{CRATES / DISCARD_UNWIND_SCRIPT}")
-            cflags += NO_UNWIND_CFLAGS
+            try:
+                cflags += capi_library_build.no_unwind_cflags()
+            except capi_library_build.Refusal as why:
+                raise RuntimeError(str(why)) from why
     return tuple(link), tuple(cflags)
 
 
@@ -4372,8 +4399,32 @@ def cmd_selftest() -> int:
            and "mold 2.30.0" in found[0]
            and link_findings("t", Measured(900, [], 3, link_args=(DISCARD_UNWIND_LINK,))) == []
            and link_findings("t", Measured(900, [], 3, eh_frame=True)) == [])
-    expect("every library the gate builds is linked by GNU ld through cc",
-           link_args(GATE_RUSTFLAGS) == [GNU_LD] and "linker=cc" in GATE_RUSTFLAGS)
+    expect("every library the gate builds is linked by GNU ld through cc, its sections sorted",
+           link_args(GATE_RUSTFLAGS) == [GNU_LD, SORT_SECTIONS_LINK] and "linker=cc" in GATE_RUSTFLAGS)
+    sort_sections = (CRATES / SORT_SECTIONS_CONFIG).read_text(encoding="utf-8")
+    expect("the sort file links a Linux library with its sections sorted and nothing else, and a "
+           "release names it",
+           config_rustflags(sort_sections, "x86_64-unknown-linux-gnu", linux_gnu)
+           == ["-C", f"link-arg={SORT_SECTIONS_LINK}"]
+           and config_rustflags(sort_sections, "x86_64-pc-windows-msvc", windows_msvc) == []
+           and SORT_SECTIONS_CONFIG in by_case["pico-client-coop-nostd"].cargo_configs)
+    sorted_by_gnu_ld = (GNU_LD, SORT_SECTIONS_LINK)
+    expect("a library or a reference linked by GNU ld without its sections sorted is a finding; one "
+           "with them sorted is not",
+           len(found := link_findings("t", Measured(900, [], 3, link_args=(GNU_LD,)))) == 1
+           and SORT_SECTIONS_LINK in found[0]
+           and len(link_findings("t", Reference(text=1, pin="p", toolchain="cc", refused=(),
+                                                link_args=(GNU_LD, PACKED_RELOCS_LINK),
+                                                relr=True, relr_need=True))) == 1
+           and link_findings("t", Measured(900, [], 3, link_args=sorted_by_gnu_ld)) == []
+           and link_findings("t", Reference(text=1, pin="p", toolchain="cc", refused=(),
+                                            link_args=sorted_by_gnu_ld)) == [])
+    expect("one asked to sort its sections by no GNU ld that another linker wrote is a finding",
+           len(found := link_findings("t", Measured(900, [], 3, link_args=(SORT_SECTIONS_LINK,),
+                                                    linker="mold 2.30.0"))) == 1
+           and "mold 2.30.0" in found[0]
+           and link_findings("t", Measured(900, [], 3, link_args=(SORT_SECTIONS_LINK,),
+                                           linker=comment_linker(""))) == [])
     # The plan of a case's build, which the performance matrix builds its arm W by.
     here = build_normalization.Prefixes(str(ROOT), str(TARGET.parents[1]), "/opt/cargo")
     lib_rs = build_normalization.ship_name("wz-capi-pico-lib:src/lib.rs")
@@ -4393,7 +4444,7 @@ def cmd_selftest() -> int:
            and plain.cmd[-3:] == ("--no-default-features", "--features", "abi/a,abi/b")
            and plain.cmd[plain.cmd.index("--target-dir") + 1] == str(CASE_TARGETS / "t")
            and plain.lib == CASE_TARGETS / "t" / "x86_64-unknown-linux-gnu" / SHIP_PROFILE / "libt.so"
-           and plain.link_args == (GNU_LD,)
+           and plain.link_args == (GNU_LD, SORT_SECTIONS_LINK)
            and plain.env == {build_normalization.ENCODED_RUSTFLAGS:
                              "\x1f".join([f"--remap-path-prefix={stands}", *GATE_RUSTFLAGS,
                                          f"@{selftest_ship.args}"]),
@@ -4618,10 +4669,10 @@ def cmd_selftest() -> int:
            and gnu_ld_line("LLD 18.1.3 (compatible with GNU linkers)\n") is None
            and gnu_ld_line("") is None)
     expect("a library asked for GNU ld whose .comment names another linker is a finding",
-           len(found := link_findings("t", Measured(900, [], 3, link_args=(GNU_LD,),
+           len(found := link_findings("t", Measured(900, [], 3, link_args=sorted_by_gnu_ld,
                                                     linker="Linker: LLD 22.1.6"))) == 1
            and "Linker: LLD 22.1.6" in found[0]
-           and link_findings("t", Measured(900, [], 3, link_args=(GNU_LD,),
+           and link_findings("t", Measured(900, [], 3, link_args=sorted_by_gnu_ld,
                                            linker=comment_linker(""))) == []
            and link_findings("t", Measured(900, [], 3, linker="mold 2.30.0")) == [])
     absolute = f"-Wl,-T,{CRATES / DISCARD_UNWIND_SCRIPT}"
@@ -4630,11 +4681,14 @@ def cmd_selftest() -> int:
            and reference_build((PACKED_RELOCS_LINK, "-Wl,-x"))
            == ((PACKED_RELOCS_LINK,), LINE_TABLES_CFLAGS)
            and reference_build((PACKED_RELOCS_LINK, DISCARD_UNWIND_LINK))
-           == ((PACKED_RELOCS_LINK, absolute), LINE_TABLES_CFLAGS + NO_UNWIND_CFLAGS)
+           == ((PACKED_RELOCS_LINK, absolute), LINE_TABLES_CFLAGS + capi_library_build.no_unwind_cflags())
            and reference_build((GNU_LD, PACKED_RELOCS_LINK, GNU_LD))
-           == ((GNU_LD, PACKED_RELOCS_LINK), LINE_TABLES_CFLAGS))
+           == ((GNU_LD, PACKED_RELOCS_LINK), LINE_TABLES_CFLAGS)
+           and reference_build((GNU_LD, SORT_SECTIONS_LINK, SORT_SECTIONS_LINK))
+           == ((GNU_LD, SORT_SECTIONS_LINK), LINE_TABLES_CFLAGS))
     release_link, release_cflags = capi_library_build.reference_form("x86_64-unknown-linux-gnu")
-    gate_link, gate_cflags = reference_build((GNU_LD, PACKED_RELOCS_LINK, DISCARD_UNWIND_LINK, RUN_TEXT_LINK))
+    gate_link, gate_cflags = reference_build((GNU_LD, SORT_SECTIONS_LINK, PACKED_RELOCS_LINK,
+                                              DISCARD_UNWIND_LINK, RUN_TEXT_LINK))
     expect("the reference a pinning repository builds of the release form is the one this gate builds",
            set(release_link) == set(gate_link) and LINE_TABLES_CFLAGS + release_cflags == gate_cflags)
     expect("the discard is read by its path from crates/ and by its absolute path alike",
@@ -4960,6 +5014,10 @@ def cmd_selftest() -> int:
            feature_list(Case("t", "p", "l", "a,b", 1)) == "a,b"
            and feature_list(Case("t", "p", "l", None, 1)) is None
            and feature_list(STATEMENT_CASES[0]) == STATEMENT_CASES[0].features)
+    stated_base = wz_config.load_decl()["base"]["pico"]
+    expect("a case over the pico base is built with the features the declaration gives it",
+           feature_list(Case("t", "p", "l", PICO_BASE + ",link-tcp", 1)) == ",".join((*stated_base, "link-tcp"))
+           and feature_list(by_id["pico-client"]) == ",".join((*stated_base, "link-tcp")))
     if wz_config.kconfiglib_module() is not None:
         like = pico_windows_package.library_features(
             pico_windows_package.resolve_profile(
