@@ -1704,6 +1704,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let up = Self::up_alone(&core.0, leg.put.reach) && !self.told_owes(0);
             #[cfg(wz_told_at_once)]
             let up = Self::up_alone(&core.0, leg.put.reach);
+            #[cfg(feature = "transport-shm")]
+            self.plan_shm_uses(
+                &core.0,
+                put,
+                publication.keyexpr,
+                publication.body.kind,
+                up.then_some(0).into_iter(),
+            );
             let Some(alone) = tx.alone_wire().filter(|_| up) else {
                 return (answer, Ok(0));
             };
