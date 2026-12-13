@@ -3500,7 +3500,7 @@ impl<T: GroupTransport> GroupPlace<T> {
             Ok(begun) if D::READS => {
                 let mut reads = step.reads(begun, most, parts, stats);
                 reader.walk(&mut reads, now_ms);
-                reader.end(&mut |events| reads.settle(events));
+                reader.end(|events| reads.settle(events));
                 None
             }
             // A reader that reads nothing is handed only the stop's step, which ends at its begin
@@ -3531,7 +3531,7 @@ pub(super) trait StepReader {
     fn walk<X: GroupStepReads>(&mut self, reads: &mut X, now_ms: u64);
 
     /// Hand `end` the sink the step's end tells the departures it judges.
-    fn end(&mut self, end: &mut dyn FnMut(&mut dyn EventSink));
+    fn end(&mut self, end: impl FnOnce(&mut dyn EventSink));
 }
 
 /// Walk `reads`, a begun step's reads as a face's receive, at the step's reading `now_ms`, into
@@ -3554,7 +3554,7 @@ impl StepReader for wz_session_core::driver_loop::Unread {
 
     fn walk<X: GroupStepReads>(&mut self, _reads: &mut X, _now_ms: u64) {}
 
-    fn end(&mut self, end: &mut dyn FnMut(&mut dyn EventSink)) {
+    fn end(&mut self, end: impl FnOnce(&mut dyn EventSink)) {
         end(self);
     }
 }
@@ -4691,17 +4691,15 @@ pub(super) struct GroupPut<'a> {
     pub(super) shm: super::InShm<'a>,
 }
 
-/// What a read that waits in a group's receive does with the group between two turns of its own
-/// ([`read_awaited`]): one step of the group's pump, stepped by the read's engine, whose reads
-/// are the run the read makes in the group's receive.
+/// What a read does with a group between two turns of its own ([`read_awaited`]): one step of
+/// the group's pump, stepped by the read's engine, whose reads are the run the read makes in the
+/// group's receive.
 pub(super) trait AwaitedReads {
-    /// One step of the group at the reading `now_us`, begun once, whose reads are what `run` reads
-    /// in it ([`AwaitedRun`]), then ended once: whether its session ended.
-    fn step(&mut self, now_us: u64, run: &mut RunWith<'_>) -> bool;
+    /// One step of the group at the reading `now_us`, begun once, whose reads are the run of
+    /// [`run_awaited`] up to `deadline_us` ([`AwaitedRun`]), then ended once: whether its
+    /// session ended.
+    fn step(&mut self, now_us: u64, deadline_us: u64) -> bool;
 }
-
-/// What makes a step's reads a run of awaited datagrams ([`AwaitedReads::step`]).
-pub(super) type RunWith<'r> = dyn FnMut(&mut dyn AwaitedRun) + 'r;
 
 /// The reads of one begun step of a group's session as a read that waits in the group's receive
 /// makes them ([`read_awaited`]): a wait, then the datagram it kept, again and again.
@@ -4714,10 +4712,10 @@ pub(super) trait AwaitedRun {
     /// A reading of the session's clock.
     fn now_us(&mut self) -> u64;
 
-    /// Go on at the reading `now_us` after a wait, which kept a datagram where `kept`: that
-    /// datagram read and its records handed out. Whether the reads may go on past it: it was read
-    /// whole and the read's sink takes another. A wait that kept nothing reads nothing and ends
-    /// the reads.
+    /// Go on at the reading `now_us`, and read where `kept`: after a wait, the datagram it kept;
+    /// in a run with no time to wait, what the receive holds already, up to the step's bound. Its
+    /// records are handed out. Whether the reads may go on past it: it was read whole and the
+    /// read's sink takes another. A wait that kept nothing reads nothing and ends the reads.
     fn read_on(&mut self, now_us: u64, kept: bool) -> bool;
 
     /// Whether the read owes the session a turn of its own at `now_us` (its bookkeeping, a
@@ -4733,9 +4731,12 @@ pub(super) trait AwaitedRun {
 /// (`vendor/zenoh-pico/src/transport/multicast/read.c` @
 /// `ret = _z_transport_message_decode(&t_msg, &zbuf);`). The step's beacon, its stop, its carrier
 /// and the leases are so paid once a run, and the read's own turn once a deadline, not once a
-/// datagram. Whether the session ended.
+/// datagram. A step with no time to wait, `deadline_us` at `since_us`, which is every step of a
+/// read that does not wait in the group's receive, is the run of no wait: what the receive holds
+/// already read once, up to the step's bound, so the one loop reads both. Whether the session
+/// ended.
 pub(super) fn read_awaited(reads: &mut impl AwaitedReads, deadline_us: u64, since_us: u64) -> bool {
-    reads.step(since_us, &mut |run| run_awaited(run, deadline_us, since_us))
+    reads.step(since_us, deadline_us)
 }
 
 /// The run of one step's reads in a group's receive ([`read_awaited`]). It ends at a wait that
@@ -4744,12 +4745,18 @@ pub(super) fn read_awaited(reads: &mut impl AwaitedReads, deadline_us: u64, sinc
 /// session a turn: a datagram that wrote the face's tables, a job that fell due or another row's
 /// due waits for no later datagram, however many more the group holds. The deadline is the read's
 /// whole wait, which no row's due lies past, so a group whose datagrams never stop holds the
-/// session's other rows and timers no longer than a quiet one would.
-fn run_awaited(run: &mut dyn AwaitedRun, deadline_us: u64, since_us: u64) {
+/// session's other rows and timers no longer than a quiet one would. A run with no time to wait
+/// reads once, at `since_us`, with no wait and no reading of the clock.
+// In line: its one caller a build makes is the step's reader, which it is the reads of.
+#[inline]
+pub(super) fn run_awaited<R: AwaitedRun + ?Sized>(run: &mut R, deadline_us: u64, since_us: u64) {
+    let waits = deadline_us > since_us;
     let mut now_us = since_us;
     loop {
-        let kept = run.await_input(deadline_us.saturating_sub(now_us), now_us);
-        now_us = run.now_us();
+        let kept = !waits || run.await_input(deadline_us.saturating_sub(now_us), now_us);
+        if waits {
+            now_us = run.now_us();
+        }
         if !run.read_on(now_us, kept) || now_us >= deadline_us || run.owed(now_us) {
             return;
         }
@@ -5239,9 +5246,9 @@ mod side_tests {
     }
 
     impl AwaitedReads for Script {
-        fn step(&mut self, now_us: u64, run: &mut RunWith<'_>) -> bool {
+        fn step(&mut self, now_us: u64, deadline_us: u64) -> bool {
             self.begins.push(now_us);
-            run(self);
+            run_awaited(self, deadline_us, now_us);
             self.closes
         }
     }
@@ -5288,6 +5295,29 @@ mod side_tests {
             script.reads,
             [(10, true), (20, true), (30, true), (40, false)]
         );
+    }
+
+    /// A step with no time to wait, the step of a read that does not wait in the group's receive,
+    /// is the run of no wait: begun once at the read's reading, it reads once at that reading what
+    /// the receive holds already, waits for nothing, reads no clock, and ends, whatever the
+    /// receive held; a session that ended is answered so. Turned red by a run
+    /// that waits where it has no time to (`waits` not empty), reads a clock of its own, reads
+    /// twice, or reads nothing.
+    #[test]
+    fn a_run_with_no_time_to_wait_reads_what_is_held_once_and_waits_for_nothing() {
+        let mut quiet = Script::new(&[true, true], &[10, 20]);
+        assert!(!read_awaited(&mut quiet, 5, 5));
+        assert_eq!(quiet.begins, [5], "one step, begun at the read's reading");
+        assert!(quiet.waits.is_empty(), "no wait");
+        assert_eq!(quiet.reads, [(5, true)], "one read, at the read's reading");
+        assert_eq!(quiet.kept, [true, true], "no wait asked");
+        assert_eq!(quiet.clock, [10, 20], "no clock read");
+
+        let mut ended = Script::new(&[], &[]);
+        ended.closes = true;
+        assert!(read_awaited(&mut ended, 0, 0), "the session's end answered");
+        assert_eq!(ended.reads, [(0, true)]);
+        assert!(ended.waits.is_empty());
     }
 
     /// The run ends at the deadline, where the read owes the session a turn, at the session's
@@ -5553,7 +5583,7 @@ mod place_tests {
             walk_reads(reads, now_ms, self);
         }
 
-        fn end(&mut self, end: &mut dyn FnMut(&mut dyn EventSink)) {
+        fn end(&mut self, end: impl FnOnce(&mut dyn EventSink)) {
             end(&mut *self.0);
         }
     }

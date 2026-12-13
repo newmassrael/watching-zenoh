@@ -5804,6 +5804,65 @@ mod in_place {
         SessionDrive::close(&*session);
     }
 
+    /// A read that does not wait in the group's receive steps the group by the run of no wait
+    /// (`group::read_awaited` with no time to wait), whose outcome is the step of a burst: the one
+    /// read takes every datagram the group holds, up to the pump's bound, each a unit of the walk,
+    /// and waits in the group's receive for none. CONTROL: every frame's sample, by the one read.
+    /// Turned red by a run of no wait that waits (`Takes::group_run_waits` moved), that reads
+    /// one datagram of the burst, or that reads none.
+    #[test]
+    fn a_read_that_does_not_wait_takes_the_groups_burst_by_a_run_of_no_wait() {
+        use std::sync::atomic::Ordering::SeqCst;
+        const FRAMES: u64 = 4;
+        let network = Arc::new(Network::default());
+        let session = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+        let heard = subscribe(&session, "demo/no-wait/**");
+        let mut first = beacon(7);
+        first.extend_from_slice(&frame_of_puts(0, &["demo/no-wait/0"]));
+        hand_in(&network, 1, 7, &first);
+        for _ in 0..200 {
+            if !heard.lock().unwrap().is_empty() {
+                break;
+            }
+            SessionDrive::read(&*session, false).expect("the session reads");
+        }
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1,
+            "CONTROL: the member's first put"
+        );
+        for sn in 1..=FRAMES {
+            hand_in(
+                &network,
+                1,
+                7,
+                &frame_of_puts(sn, &[&format!("demo/no-wait/{sn}")]),
+            );
+        }
+        let takes = &session.takes;
+        let (units, waits) = (
+            takes.group_walk_units.load(SeqCst),
+            takes.group_run_waits.load(SeqCst),
+        );
+        SessionDrive::read(&*session, false).expect("the session reads");
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1 + FRAMES as usize,
+            "CONTROL: every frame's sample, by the one read"
+        );
+        assert_eq!(
+            takes.group_walk_units.load(SeqCst) - units,
+            FRAMES as usize,
+            "the burst read by the one run, each datagram a unit of its walk"
+        );
+        assert_eq!(
+            takes.group_run_waits.load(SeqCst),
+            waits,
+            "a run of no wait waits in the group's receive for nothing"
+        );
+        SessionDrive::close(&*session);
+    }
+
     /// A member's datagrams of one sample each, `FRAMES` of them after the member's first, read by
     /// the program's reads: the change `count` reads off the session's counts across them. CONTROL:
     /// every frame's sample is delivered.
