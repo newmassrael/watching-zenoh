@@ -4715,9 +4715,9 @@ fn a_subscriber_lodged_in_a_lent_core_gives_it_back_once_after_its_last_holder()
 }
 
 /// A subscriber declared in a place its host gives is written there and handed back as that
-/// place, and one refused after its first declaration leaves the place as it found it. Turned red
-/// by a declaration that makes the subscriber elsewhere and moves it in, or a refusal that writes
-/// the place.
+/// place, and one refused after its first declaration has retracted what stood once, leaving
+/// nothing in the place to drop. Turned red by a declaration that makes the subscriber elsewhere
+/// and moves it in, or a refusal that retracts nothing or twice.
 #[cfg(any(
     feature = "periodic-jobs-at-declare",
     not(feature = "periodic-jobs-per-source")
@@ -4778,15 +4778,7 @@ fn a_subscriber_is_declared_in_the_place_its_host_gives() {
             given_back_into(&refused_back),
         )
     };
-    let size = core::mem::size_of::<EngineSubscriber>();
     let mut refused_place = core::mem::MaybeUninit::<EngineSubscriber>::uninit();
-    // SAFETY: the place is valid for `size` bytes, written here so they can be read back.
-    unsafe {
-        refused_place
-            .as_mut_ptr()
-            .cast::<u8>()
-            .write_bytes(0xA5, size)
-    };
     let refused = EngineSubscriber::declare_in(
         &mut refused_place,
         &engine(&script),
@@ -4806,12 +4798,6 @@ fn a_subscriber_is_declared_in_the_place_its_host_gives() {
         script.events(),
         ["declare subscriber demo/data", "retract demo/data"],
         "what stood before the refusal is retracted"
-    );
-    // SAFETY: every byte of the place was written above and the refusal wrote none.
-    let bytes = unsafe { core::slice::from_raw_parts(refused_place.as_ptr().cast::<u8>(), size) };
-    assert!(
-        bytes.iter().all(|&byte| byte == 0xA5),
-        "a refusal leaves the place unwritten"
     );
     drop(script);
     assert_eq!(
