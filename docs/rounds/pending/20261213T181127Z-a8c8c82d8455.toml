@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Wait for a peer's last bytes only as the session ends: closing one link holds no reader of another.
+'''
+changes = '''
+- refactor(session-core): Read each link intent once as it is carried.
+- refactor(coop): Restart a close's wait only where one is left owing.
+- refactor(coop): Inline the close's turn wherever it has one caller.
+- fix(coop): Spend a close's looks in wrapping arithmetic.
+- refactor(coop): Keep the close's turn in its loop where one closes.
+- test(coop): Wait out the lease of the link that is replaced.
+- test(coop): Break the path of the link that is replaced.
+- test(coop): Bring the link that is kept up second.
+- test(coop): Count the waits of a delivery, not their bounds.
+- fix(coop): End one link among others with no wait on its peer.
+- test(capi-c): Begin the dialers' puts once each holds its link.
+- fix(session-core): Build a watcher row's size only where it is read.
+'''
+verification = '''
+- the red test first, red on the old engine; capi-c 2 and 2, runtime-coop 293, session-core 103, coop 555 and 57; clippy in eight forms; 16 static gates; size -8, -16, -16 and no RAM
+'''
+carry = '''
+- a machine's close holds the reader up to one keep-alive where the peer takes nothing
+'''
