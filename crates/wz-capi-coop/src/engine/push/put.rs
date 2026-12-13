@@ -102,6 +102,40 @@ pub(in crate::engine) struct PutKey<'p> {
     /// (`wz_capi_port::SessionApi::address_write_filter`), which a put that names no node of its own goes to
     /// alone (`Reach::of_row`): `None` for every node, and for a put no filter names.
     pub(in crate::engine) node: Option<SessionZid>,
+    /// What its publisher's gates read as the put was decided (`link-history-gate`), kept in
+    /// their own table beside the filter's row: `None` for a publisher no gate holds, and for a
+    /// put no filter names.
+    #[cfg(feature = "link-history-gate")]
+    pub(in crate::engine) gate: Option<crate::engine::history_gates::GatedBy>,
+}
+
+impl PutKey<'_> {
+    /// `reach`, the faces and groups a put of this key goes to, narrowed by its publisher's gates.
+    #[inline(always)]
+    pub(in crate::engine) fn reach_of<'k>(&self, reach: Reach<'k>) -> Reach<'k> {
+        #[cfg(feature = "link-history-gate")]
+        {
+            reach.gated(self.gate)
+        }
+        #[cfg(not(feature = "link-history-gate"))]
+        {
+            reach
+        }
+    }
+
+    /// Whether no gate holds a put of this key: a gated publisher's put is sent from no plan,
+    /// which goes to every face. Always in a build that gates none.
+    #[inline(always)]
+    pub(in crate::engine) fn ungated(&self) -> bool {
+        #[cfg(feature = "link-history-gate")]
+        {
+            self.gate.is_none()
+        }
+        #[cfg(not(feature = "link-history-gate"))]
+        {
+            true
+        }
+    }
 }
 
 /// A put's wire form: the caller's, or made of the declaration its filter's row holds.
@@ -217,11 +251,11 @@ impl<'a> PutOn<'a> {
         // a filter addressed to a node or limited to a set keeping no plan.
         let reach = match planned {
             Some(_) => self.reach(self.links(), None, None),
-            None => self.reach(
+            None => key.reach_of(self.reach(
                 statements::of_put(self.links(), key.links),
                 key.matching,
                 key.node,
-            ),
+            )),
         };
         Decided {
             put: Publication {
@@ -1371,10 +1405,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 matching: None,
                 links: RowLinks::ANY,
                 node: None,
+                #[cfg(feature = "link-history-gate")]
+                gate: None,
             }),
-            // SAFETY: the filter stands across its entity's put: its entity's owner, the one that
-            // retracts it, cannot while the put runs (`Self::row_key`).
-            PutNamed::Row(_) => Some(unsafe { Self::row_key(core, row?) }),
+            PutNamed::Row(filter) => {
+                // SAFETY: the filter stands across its entity's put: its entity's owner, the one
+                // that retracts it, cannot while the put runs (`Self::row_key`).
+                let key = unsafe { Self::row_key(core, row?) };
+                Some(Self::gated_key(core, key, filter))
+            }
         }
     }
 
@@ -1411,6 +1450,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             matching: Self::row_match(core, row, keyexpr),
             links: row.links(),
             node: row.node(),
+            // Read by the caller, who holds the filter's id (`Self::gated_key`).
+            #[cfg(feature = "link-history-gate")]
+            gate: None,
+        }
+    }
+
+    /// `key`, read off write filter `filter`'s row under the take `core` is, with what its
+    /// publisher's gates read now, in their own table: as it is in a build that gates none.
+    #[inline(always)]
+    pub(in crate::engine) fn gated_key<'p>(
+        core: &EngineState<L, C, Abi>,
+        key: PutKey<'p>,
+        filter: FilterId,
+    ) -> PutKey<'p> {
+        #[cfg(feature = "link-history-gate")]
+        {
+            PutKey {
+                gate: core
+                    .engine
+                    .history_gates
+                    .gated_by(row_of(filter), || core.engine.now_us()),
+                ..key
+            }
+        }
+        #[cfg(not(feature = "link-history-gate"))]
+        {
+            let _ = (core, filter);
+            key
         }
     }
 
@@ -4036,7 +4103,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let named = match leg.filter() {
                 Some(filter) => Self::filter_row(core, Some(filter)).map(|row| {
                     // SAFETY: the row stands across the send, made under the take that read it.
-                    unsafe { Self::row_key(core, row) }
+                    let key = unsafe { Self::row_key(core, row) };
+                    Self::gated_key(core, key, filter)
                 }),
                 None => Some(PutKey {
                     keyexpr: leg.keyexpr(),
@@ -4044,6 +4112,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     matching: None,
                     links: RowLinks::ANY,
                     node: None,
+                    #[cfg(feature = "link-history-gate")]
+                    gate: None,
                 }),
             };
             if let Some(named) = named {
@@ -4067,15 +4137,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             send,
                             head: None,
                             shm: InShm::default(),
-                            reach: Reach::new(
-                                statements::of_put(
-                                    link_sets::of_set(statements::of_publish(&opts)),
-                                    named.links,
-                                ),
-                                named.matching,
-                            )
-                            .of_row(named.node)
-                            .of_publish(&opts),
+                            reach: named.reach_of(
+                                Reach::new(
+                                    statements::of_put(
+                                        link_sets::of_set(statements::of_publish(&opts)),
+                                        named.links,
+                                    ),
+                                    named.matching,
+                                )
+                                .of_row(named.node)
+                                .of_publish(&opts),
+                            ),
                         },
                     },
                     Some(leg.dropped_on()),
@@ -4490,6 +4562,8 @@ mod put_record_tests {
             matching: None,
             links: RowLinks::ANY,
             node: None,
+            #[cfg(feature = "link-history-gate")]
+            gate: None,
         }
     }
 

@@ -223,6 +223,14 @@ pub struct AdvancedPublisherOptions {
     /// wire. That check already guarded this expression; this field is the
     /// first thing that gives it a subject.
     pub publisher_detection_metadata: Option<String>,
+    /// Gate each link that comes up after the declaration on the publisher's cache: the link
+    /// takes none of the publisher's puts until the cache's queryable has returned from a query
+    /// that came over it, or this many milliseconds have passed since it came up. The links that
+    /// stand at the declaration are not gated. `None` (default) gates nothing, as upstream. Asks
+    /// the cache ([`Self::cache`]) and an engine that keeps such a gate: refused otherwise, as
+    /// [`AdvancedPublisherError::LinkGateWithoutCache`] and [`AdvancedPublisherError::LinkGate`].
+    #[cfg(feature = "link-history-gate")]
+    pub link_history: Option<core::num::NonZeroU32>,
 }
 
 /// R2618 — the five wire knobs an advanced publisher carries, folded onto
@@ -323,7 +331,19 @@ impl Default for AdvancedPublisherOptions {
             congestion_control: CongestionControl::Drop,
             express: false,
             publisher_detection_metadata: None,
+            #[cfg(feature = "link-history-gate")]
+            link_history: None,
         }
+    }
+}
+
+impl AdvancedPublisherOptions {
+    /// Gate each link that comes up after the declaration on the publisher's cache, for at most
+    /// `wait_ms` milliseconds a link ([`Self::link_history`]).
+    #[cfg(feature = "link-history-gate")]
+    pub fn with_link_history(mut self, wait_ms: core::num::NonZeroU32) -> Self {
+        self.link_history = Some(wait_ms);
+        self
     }
 }
 
@@ -437,6 +457,16 @@ pub enum AdvancedPublisherError {
     /// for one. Refused before anything is declared; upstream's cache takes the
     /// heap instead.
     CacheRingUnavailable,
+    /// A gate of each new link ([`AdvancedPublisherOptions::link_history`]) asked of a publisher
+    /// that keeps no cache: the gate opens on the cache's answer, and there is none. Refused
+    /// before anything is declared.
+    #[cfg(feature = "link-history-gate")]
+    LinkGateWithoutCache,
+    /// The session's engine refused the gate of each new link: an engine that keeps no such gate
+    /// (`Refusal::NotHonoured`), a session that is closed, or one whose table of gated publishers
+    /// is full (`Refusal::TableFull`). What stood is retracted.
+    #[cfg(feature = "link-history-gate")]
+    LinkGate(wz_capi_port::Refusal),
 }
 
 /// A chunk of shared memory an advanced publisher puts: its bytes, for a peer that did not
@@ -507,6 +537,12 @@ impl PublisherPlan {
         if options.sequencing == Sequencing::Timestamp && !stamps {
             return Err(AdvancedPublisherError::TimestampingDisabled);
         }
+        // The gate opens on the cache's answer to the node behind the link, so a publisher with
+        // no cache would hold every new link for the whole wait and then open it on nothing.
+        #[cfg(feature = "link-history-gate")]
+        if options.link_history.is_some() && options.cache.is_none() {
+            return Err(AdvancedPublisherError::LinkGateWithoutCache);
+        }
         let qos = WireQos::from_options(&options);
         let plan = Self {
             keyexpr: keyexpr.into(),
@@ -541,6 +577,13 @@ impl PublisherPlan {
     /// Whether the publisher declares its `@adv` liveliness token.
     pub fn detection(&self) -> bool {
         self.options.publisher_detection
+    }
+
+    /// The longest a link that comes up after the declaration waits for the cache before it takes
+    /// the publisher's puts, `None` for no gate ([`AdvancedPublisherOptions::link_history`]).
+    #[cfg(feature = "link-history-gate")]
+    pub fn link_history(&self) -> Option<core::num::NonZeroU32> {
+        self.options.link_history
     }
 
     /// The publisher's `@adv` key once its plain publisher took the entity id `eid`: the key of its

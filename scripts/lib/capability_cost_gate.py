@@ -290,12 +290,13 @@ TARGET = artifact("crates/target")
 # directory built it.
 CASE_TARGETS = TARGET / "capability-cost"
 
-# The features every pico build has, read from the one place that states them, the declaration's
-# `[base] pico`, so a feature the crate's default gains (or loses) reaches the cases from there
-# and not from a second copy here; `wz_config --selftest` holds the cases to the empty selection.
-PICO_BASE = ",".join(
-    wz_config.read_decl_toml(wz_config.DECL.read_text(encoding="utf-8"))["base"]["pico"]
-)
+# The features every pico build has, as a case's list names them: the one place that states them is
+# the declaration's `[base] pico`, so a feature the crate's default gains (or loses) reaches the
+# cases from there and not from a second copy here; `wz_config --selftest` holds the cases to the
+# empty selection. `feature_list` puts the features in the word's place, so the declaration is read
+# where a case is built and not where this module is imported, which may be in a tree that has
+# another (`dll_lanes.py`); cargo refuses the word itself as a feature.
+PICO_BASE = "[base] pico"
 
 # The linker of every library this gate builds and of every zenoh-pico reference: GNU ld, driven
 # by the C compiler (`cc -fuse-ld=bfd`), so both arms of a ratio are linked by one linker. The
@@ -408,9 +409,6 @@ NOSTD_FORM = nostd_form(capi_library_build.HOST_IMAGE)
 # gains reaches both, and a pinning repository's build of its library, which names the same list
 # (`capi_library_build.release_configs`).
 NOSTD_RELEASE_FORM = release_form(capi_library_build.HOST_IMAGE)
-# The C compiler's like of `-C force-unwind-tables=no`: code with no unwind tables, the
-# asynchronous ones GCC writes by default on x86_64 included.
-NO_UNWIND_CFLAGS = capi_library_build.NO_UNWIND_CFLAGS
 # Every library this gate builds is ONE build with its line tables, the shipping entry's
 # (`wz_package.ship_debug_env`), and every figure is read from that build with its debug
 # information taken off (`wz_package.strip_debug`), the file a deployer receives, written apart
@@ -3094,12 +3092,21 @@ def profile_features(profile: str) -> str:
         raise wz_config.PresetError(f"profile {profile}: {e}") from e
 
 
+@functools.cache
+def pico_base() -> str:
+    """The features `PICO_BASE` stands for, a comma list: the declaration's `[base] pico`."""
+    return ",".join(wz_config.read_decl_toml(wz_config.DECL.read_text(encoding="utf-8"))["base"]["pico"])
+
+
 def feature_list(case: Case | StatementCase) -> str | None:
     """The features a case is built with, a comma list, or None for its crate's default: its own,
-    or those of the profile it reads them from (`Case.features_from`, `profile_features`)."""
+    the declaration's in the place of `PICO_BASE` (`pico_base`), or those of the profile it reads
+    them from (`Case.features_from`, `profile_features`)."""
     if isinstance(case, Case) and case.features_from is not None:
         return profile_features(case.features_from)
-    return case.features
+    if case.features is None:
+        return None
+    return ",".join(pico_base() if f == PICO_BASE else f for f in case.features.split(","))
 
 
 def case_features(case: Case | StatementCase) -> set[str]:
@@ -3159,7 +3166,7 @@ def reference_build(link_args: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[
     """The linker arguments and the C flags of the zenoh-pico reference of a case whose library
     was linked with `link_args`, so a choice of the build moves both sides of the ratio alike:
     the linker (`GNU_LD`) and packed relocations as they are, and for a library whose unwind tables are discarded, C
-    compiled without unwind tables (`NO_UNWIND_CFLAGS`) and linked with the same script, for
+    compiled without unwind tables (`capi_library_build.no_unwind_cflags`) and linked with the same script, for
     what the C runtime's own objects still bring. Its line tables are always asked
     (`LINE_TABLES_CFLAGS`), as its case's are."""
     link: list[str] = []
@@ -3170,7 +3177,10 @@ def reference_build(link_args: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[
                 link.append(arg)
         elif discards_unwind_tables((arg,)):
             link.append(f"-Wl,-T,{CRATES / DISCARD_UNWIND_SCRIPT}")
-            cflags += NO_UNWIND_CFLAGS
+            try:
+                cflags += capi_library_build.no_unwind_cflags()
+            except capi_library_build.Refusal as why:
+                raise RuntimeError(str(why)) from why
     return tuple(link), tuple(cflags)
 
 
@@ -4630,7 +4640,7 @@ def cmd_selftest() -> int:
            and reference_build((PACKED_RELOCS_LINK, "-Wl,-x"))
            == ((PACKED_RELOCS_LINK,), LINE_TABLES_CFLAGS)
            and reference_build((PACKED_RELOCS_LINK, DISCARD_UNWIND_LINK))
-           == ((PACKED_RELOCS_LINK, absolute), LINE_TABLES_CFLAGS + NO_UNWIND_CFLAGS)
+           == ((PACKED_RELOCS_LINK, absolute), LINE_TABLES_CFLAGS + capi_library_build.no_unwind_cflags())
            and reference_build((GNU_LD, PACKED_RELOCS_LINK, GNU_LD))
            == ((GNU_LD, PACKED_RELOCS_LINK), LINE_TABLES_CFLAGS))
     release_link, release_cflags = capi_library_build.reference_form("x86_64-unknown-linux-gnu")
@@ -4960,6 +4970,10 @@ def cmd_selftest() -> int:
            feature_list(Case("t", "p", "l", "a,b", 1)) == "a,b"
            and feature_list(Case("t", "p", "l", None, 1)) is None
            and feature_list(STATEMENT_CASES[0]) == STATEMENT_CASES[0].features)
+    stated_base = wz_config.load_decl()["base"]["pico"]
+    expect("a case over the pico base is built with the features the declaration gives it",
+           feature_list(Case("t", "p", "l", PICO_BASE + ",link-tcp", 1)) == ",".join((*stated_base, "link-tcp"))
+           and feature_list(by_id["pico-client"]) == ",".join((*stated_base, "link-tcp")))
     if wz_config.kconfiglib_module() is not None:
         like = pico_windows_package.library_features(
             pico_windows_package.resolve_profile(
