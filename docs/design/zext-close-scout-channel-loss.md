@@ -177,7 +177,7 @@ across a reconnect, read for unicast links only: a group's member reads
 `ZEXT_LINK_LOST_FRAMES_UNREAD` (`crates/wz-capi-core/include/zext/links.h` @
 `/* lost_frames of a link whose count the session could not read: a group's`).
 
-**The mechanism.** One member appended to `zext_link_facts_t` and four to
+**The mechanism.** One member appended to `zext_link_facts_t` and six to
 `zext_session_links_t`:
 
 - `messages_lost_this_life` (both): the network messages the session accepted for the link and
@@ -204,6 +204,14 @@ across a reconnect, read for unicast links only: a group's member reads
   It is an operating observation, not a test's verdict: a test judges link lives by a harness
   that causes them and watches them, and a product that wants a count from its own start
   subtracts the value it read then.
+- `declared_links_lost` (summary only): of those, the links whose peer the session had begun to
+  tell its declarations. A link that went between the end of its handshake and that first telling
+  carried nothing of the session's, and a program that counts the peers it lost does not want it.
+  The engine marks the link where a turn of its declarations is written, a turn with nothing to
+  write included (`crates/wz-capi-coop/src/engine/standing.rs` @
+  `pub(super) fn declare_to(&mut self) {`), and reads the mark where the departure is counted. It
+  saturates in 32 bits, where every value is a count, so whether it was read is said beside it
+  (`declared_links_lost_result`) and not by a mark among the counts.
 
 A link's life is the time from its placing to its departure. On the cooperative engine every link
 the session dials or accepts gets its own transmit half when it is placed, so a link that comes
@@ -229,7 +237,8 @@ its repository.
 **Measured by.**
 - A named test per rule: a frame of n messages dropped by the link's writer moves
   `messages_lost_this_life` by n and `lost_frames` by 1; a chain of fragments lost whole moves it
-  by 1; a link placed again restarts it; a link that goes moves `links_lost` by 1 with no
+  by 1; a batch of declarations and data given up moves `framed_data_lost_this_life` by its data
+  alone, a message dropped for want of room by none; a link placed again restarts it; a link that goes moves `links_lost` by 1 with no
   listener declared, and again when it comes back and goes again; a frame dropped on a group's link is counted in the summary once; a
   program's struct that ends before the new members is written no further than it did.
 - What reading the counts costs: one walk of the session's links under the lock the walk already

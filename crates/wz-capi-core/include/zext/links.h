@@ -840,6 +840,17 @@ typedef struct zext_session_links_t {
                                           before a frame took any of it, and a
                                           declaration, are none; since revision
                                           @abi-revision(session-links-framed-data-lost) */
+  uint32_t declared_links_lost; /* of links_lost, the links whose peer the
+                                   session had begun to tell its declarations
+                                   before they went: its first send of them was
+                                   made ready, or it had none to send and its
+                                   telling ended; a link that went as its
+                                   handshake ended is none; saturating; since
+                                   revision @abi-revision(session-declared-links-lost) */
+  z_result_t declared_links_lost_result; /* Z_OK; ZEXT_ERR_UNSUPPORTED where the
+                                            session's engine keeps no such
+                                            count, declared_links_lost then 0 */
+  uint8_t reserved[3]; /* zero */
 } zext_session_links_t;
 
 #if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1 && \

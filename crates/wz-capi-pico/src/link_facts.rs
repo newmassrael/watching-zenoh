@@ -14,7 +14,9 @@
 //! sent and nothing waits.
 
 use crate::connectivity::{each_link_facts, facts_of_link, z_loaned_link_t};
-use crate::result::{ZResult, ZEXT_ERR_LINK_UNKNOWN, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
+use crate::result::{
+    ZResult, ZEXT_ERR_LINK_UNKNOWN, ZEXT_ERR_UNSUPPORTED, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK,
+};
 use crate::session::{engine_ref, session_handle, z_loaned_session_t, PicoSessionHandle};
 use crate::sized::{Out, SizedOut};
 use wz_capi_port::{LinkFacts, LinkRole, SessionLinkCounts};
@@ -103,6 +105,8 @@ const _: () = {
     assert!(offset_of!(zext_session_links_t, links_lost) == 56);
     #[cfg(target_pointer_width = "64")]
     assert!(offset_of!(zext_session_links_t, framed_data_lost_this_life) == 64);
+    #[cfg(target_pointer_width = "64")]
+    assert!(offset_of!(zext_session_links_t, declared_links_lost) == 72);
     #[cfg(target_pointer_width = "32")]
     assert!(offset_of!(zext_session_links_t, lost_frames) == 24);
     #[cfg(target_pointer_width = "32")]
@@ -111,6 +115,16 @@ const _: () = {
     assert!(offset_of!(zext_session_links_t, links_lost) == 40);
     #[cfg(target_pointer_width = "32")]
     assert!(offset_of!(zext_session_links_t, framed_data_lost_this_life) == 48);
+    #[cfg(target_pointer_width = "32")]
+    assert!(offset_of!(zext_session_links_t, declared_links_lost) == 56);
+    assert!(
+        offset_of!(zext_session_links_t, declared_links_lost_result)
+            == offset_of!(zext_session_links_t, declared_links_lost) + 4
+    );
+    assert!(
+        size_of::<zext_session_links_t>()
+            == offset_of!(zext_session_links_t, declared_links_lost) + 8
+    );
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first. The base is the struct before `lost_frames`, the size
@@ -161,6 +175,16 @@ pub struct zext_session_links_t {
     /// with some of it gone. A message dropped for want of room before a frame took any of it, and
     /// a declaration, are none of them.
     pub framed_data_lost_this_life: u64,
+    /// Of `links_lost`, the links whose peer the session had begun to tell its declarations before
+    /// they went: its first send of them was made ready, or it had none to send and its telling
+    /// ended. A link that went as soon as its handshake ended is none. Saturating, at
+    /// `u32::MAX` a count like any other: `declared_links_lost_result` says whether it was read.
+    pub declared_links_lost: u32,
+    /// `Z_OK`, or `ZEXT_ERR_UNSUPPORTED` where the session's engine keeps no such count, which
+    /// leaves `declared_links_lost` 0.
+    pub declared_links_lost_result: ZResult,
+    /// Zero, as `zext_link_facts_t::reserved` is.
+    pub reserved: [u8; 3],
 }
 
 impl Default for zext_session_links_t {
@@ -177,6 +201,9 @@ impl Default for zext_session_links_t {
             messages_lost_this_life: 0,
             links_lost: 0,
             framed_data_lost_this_life: 0,
+            declared_links_lost: 0,
+            declared_links_lost_result: ZEXT_ERR_UNSUPPORTED,
+            reserved: [0; 3],
         }
     }
 }
@@ -217,6 +244,11 @@ impl zext_session_links_t {
         }
         self.add_framed_data(counts.groups_framed_data_lost_this_life);
         self.links_lost = counts.links_lost.unwrap_or(ZEXT_LINKS_LOST_UNREAD);
+        (self.declared_links_lost, self.declared_links_lost_result) =
+            match counts.declared_links_lost {
+                Some(lost) => (lost, Z_OK),
+                None => (0, ZEXT_ERR_UNSUPPORTED),
+            };
     }
 }
 
@@ -592,6 +624,40 @@ mod tests {
         counts.add_session(SessionLinkCounts::default());
         assert_eq!(counts.links_lost, ZEXT_LINKS_LOST_UNREAD);
         assert_eq!(ZEXT_LINKS_LOST_UNREAD, u64::MAX);
+    }
+
+    /// The links lost whose peer was being told the declarations are the engine's count, its
+    /// ceiling a count too, and a count it does not keep is answered by its result and not as a
+    /// count. The CONTROL is the count of every link lost, which another member of the engine's
+    /// answer moves. Turned red by one count written for the other, or an unkept count that reads
+    /// as none lost.
+    #[test]
+    fn declared_links_lost_are_the_engines_count_or_a_refusal() {
+        let mut counts = zext_session_links_t::default();
+        assert_eq!(counts.declared_links_lost_result, ZEXT_ERR_UNSUPPORTED);
+        for lost in [2, u32::MAX] {
+            counts.add_session(SessionLinkCounts {
+                links_lost: Some(3),
+                declared_links_lost: Some(lost),
+                ..SessionLinkCounts::default()
+            });
+            assert_eq!(
+                (
+                    counts.declared_links_lost_result,
+                    counts.declared_links_lost
+                ),
+                (Z_OK, lost)
+            );
+            assert_eq!(counts.links_lost, 3, "CONTROL: their own count");
+        }
+        counts.add_session(SessionLinkCounts::default());
+        assert_eq!(
+            (
+                counts.declared_links_lost_result,
+                counts.declared_links_lost
+            ),
+            (ZEXT_ERR_UNSUPPORTED, 0)
+        );
     }
 
     /// The sum of the lost frames stays at its ceiling rather than wrapping to a small count.

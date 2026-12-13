@@ -1068,6 +1068,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn started_replay(&mut self, at: usize, now_ms: u64) -> Option<&mut Replay> {
         #[cfg(feature = "router")]
         if !self.engine.speaks_on_faces() {
+            // The router tells the peer what it declares for the session from here on.
+            #[cfg(feature = "link-facts")]
+            if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
+                face.up.facts.declare_to();
+            }
             return None;
         }
         // The peer of a link that comes up holds nothing, and is asked nothing of the session's
@@ -1158,6 +1163,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(budget) = replay.budget(now_ms, pacing) else {
             return out;
         };
+        #[cfg(feature = "link-facts")]
+        face.up.facts.declare_to();
         #[cfg(feature = "interest-answer")]
         let mut asked = asked_by(asks, face.up.facts.get(), held.row);
         let mut told = false;

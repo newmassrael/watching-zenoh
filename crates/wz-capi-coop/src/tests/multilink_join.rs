@@ -446,6 +446,11 @@ fn links_lost_count_a_joined_faces_links_once_each() {
             (Some(1), Some(1)),
             "CONTROL, seed {seed:#x}: the first link went"
         );
+        assert_eq!(
+            SessionApi::session_link_counts(&*listener).declared_links_lost,
+            Some(1),
+            "seed {seed:#x}: of a face whose peer was told"
+        );
         sim.end_stream_at(newest_link(&sim, &endpoint));
         sim.turns_until("the listener to lose the face", || listener.faces_up() == 0);
         sim.turns_to_rest();
@@ -453,6 +458,11 @@ fn links_lost_count_a_joined_faces_links_once_each() {
             lost(&listener),
             Some(2),
             "seed {seed:#x}: the second link once"
+        );
+        assert_eq!(
+            SessionApi::session_link_counts(&*listener).declared_links_lost,
+            Some(2),
+            "seed {seed:#x}: the second too"
         );
     });
 }

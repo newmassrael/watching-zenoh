@@ -89,6 +89,10 @@ pub struct SessionLinkCounts {
     /// or not a watcher of the links was set; no link's life resets it. `None` where the engine
     /// keeps no such count.
     pub links_lost: Option<u64>,
+    /// Of those, the links whose peer the session had begun to tell its declarations before they
+    /// went: its first send of them was made ready, or it had none to send and its telling ended.
+    /// Saturating; `None` where the engine keeps no such count.
+    pub declared_links_lost: Option<u32>,
     /// The messages the links of the groups the session joined lost in their joins' current
     /// lives, each group's link once however many members it has, saturating; `None` where the
     /// engine keeps no such count.

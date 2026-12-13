@@ -66,6 +66,9 @@ fn counts(session: &z_owned_session_t) -> (ZResult, zext_session_links_t) {
         messages_lost_this_life: u64::MAX,
         links_lost: u64::MAX,
         framed_data_lost_this_life: u64::MAX,
+        declared_links_lost: u32::MAX,
+        declared_links_lost_result: i8::MAX,
+        reserved: [u8::MAX; 3],
     };
     // SAFETY: a session of this test's and a local struct.
     let code = unsafe { zext_session_get_links(z_session_loan(session), &mut out) };

@@ -67,6 +67,15 @@ impl HeldFacts {
         self.facts.as_mut()
     }
 
+    /// Keep that the session began to tell the link's peer its declarations
+    /// ([`UpFacts::declared_to`]). Nothing for a face whose link is not up.
+    #[cfg(feature = "link-facts")]
+    pub(super) fn declare_to(&mut self) {
+        if let Some(facts) = self.facts.as_mut() {
+            facts.declared_to = true;
+        }
+    }
+
     /// The facts, while the session they were read off stands.
     pub(super) fn standing(&self) -> Option<&UpFacts> {
         self.facts.as_ref().filter(|_| !self.ended)

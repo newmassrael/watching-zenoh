@@ -413,6 +413,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (groups_messages, groups_framed_data) = (0, 0);
         wz_capi_port::SessionLinkCounts {
             links_lost: Some(self.engine.links_lost),
+            declared_links_lost: Some(self.engine.declared_links_lost),
             groups_messages_lost_this_life: Some(groups_messages),
             groups_framed_data_lost_this_life: Some(groups_framed_data),
         }

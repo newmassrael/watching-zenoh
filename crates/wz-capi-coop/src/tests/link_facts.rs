@@ -110,6 +110,7 @@ fn links_lost_count_each_link_that_came_up_and_went() {
         let sim = Sim::new(seed);
         let listener = listening(&sim, |_| {});
         let lost = || SessionApi::session_link_counts(&*listener).links_lost;
+        let declared = || SessionApi::session_link_counts(&*listener).declared_links_lost;
         for (life, id) in [(1, 0xc1), (2, 0xc3)] {
             let client = dialling(&sim, id, |_| {});
             sim.turns_until("the client's link to come up", || {
@@ -125,8 +126,78 @@ fn links_lost_count_each_link_that_came_up_and_went() {
                 facts(&listener).is_none()
             });
             assert_eq!(lost(), Some(life), "seed {seed:#x}: life {life}");
+            assert_eq!(
+                declared().map(u64::from),
+                Some(life),
+                "seed {seed:#x}: life {life}, whose peer was told the declarations"
+            );
         }
     });
+}
+
+/// A link lost before a turn of the session's declarations was made over it is counted among the
+/// links lost and not among those whose peer was being told: the mark is off as the link comes up
+/// and on once its first turn was made, the session holding no declaration at all, and the loss
+/// reads it. The CONTROL is the first link, marked, which both counts take. No step of a read
+/// leaves a moment between the two for a loss, so the second link is put back to it. Turned red by
+/// a mark set as the handshake ends, or only where a declaration was sent, or a loss that counts
+/// every link.
+#[cfg(feature = "threads")]
+#[test]
+fn declared_links_lost_are_those_whose_peer_was_being_told() {
+    use crate::tests::{config, open_with, until, CatchAll, Command, Router};
+    use crate::EngineHold;
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::{PeerLists, SessionApi};
+
+    let first = Router::start(CatchAll::None);
+    let port = first.port;
+    let engine = open_with(CoopConfig {
+        redial_ms: core::num::NonZeroU64::new(50),
+        open_timeout_ms: 300,
+        ..config(&first)
+    });
+    let lost = || {
+        let counts = SessionApi::session_link_counts(&*engine);
+        (counts.links_lost, counts.declared_links_lost)
+    };
+    let gone = || engine.peer_identities().is_empty();
+    assert_eq!(lost(), (Some(0), Some(0)));
+    let at_once = Arc::new(Mutex::new(None));
+    let session = EngineHold::downgrade(&engine);
+    *engine
+        .takes
+        .after_bring_up
+        .lock()
+        .expect("no test hook panicked") = Some(Box::new({
+        let at_once = at_once.clone();
+        move || {
+            let read = session.upgrade().and_then(|it| it.face_declared_to(0));
+            *at_once.lock().expect("no reader panicked") = read;
+        }
+    }));
+    first.send(Command::Close);
+    drop(first);
+    until(&engine, "the first link to be lost", gone);
+    assert_eq!(
+        lost(),
+        (Some(1), Some(1)),
+        "CONTROL: a link told the session's declarations"
+    );
+    let second = Router::start_on(port, CatchAll::None);
+    until(&engine, "a turn over the second link", || {
+        engine.face_declared_to(0) == Some(true)
+    });
+    assert_eq!(
+        *at_once.lock().expect("no reader panicked"),
+        Some(false),
+        "up, and no turn made over it yet"
+    );
+    engine.forget_declared_to(0);
+    second.send(Command::Close);
+    drop(second);
+    until(&engine, "the second link to be lost", gone);
+    assert_eq!(lost(), (Some(2), Some(1)));
 }
 
 /// Two peers end their declarations with the `DeclareFinal` of the initial interest, so each reads
