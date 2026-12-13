@@ -628,7 +628,7 @@ pub mod link_restriction;
 // The gate a publisher keeps on each link it sends on until the link heard its history
 // (`publisher-link-gate`): pure values, the clock an argument. no_std + no_alloc clean.
 #[cfg(feature = "publisher-link-gate")]
-pub mod link_gate;
+pub mod publisher_link_gate;
 
 // Addressing a query to one node by its identity (policy `targeted-query`): the value's rules
 // and the refusal a build without the policy gives. no_std + no_alloc clean; unconditional.

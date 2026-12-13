@@ -330,8 +330,8 @@ link-peer = []
 # the cooperative engine's `entity-link-rules`.
 entity-link-rules = ["link-sets"]
 
-# `publisher-link-gate`: the gate a publisher keeps on each link it sends on (`link_gate`), closed
-# as the link comes up and opened by the first answer the publisher's history queryable gives a
+# `publisher-link-gate`: the gate a publisher keeps on each link it sends on
+# (`publisher_link_gate`), closed as the link comes up and opened by the first answer the publisher's history queryable gives a
 # query from that link, or by a time past the link's first declarations. Without it the module is
 # not built. Off by default, as zenoh-pico has no such gate; named by the cooperative engine's
 # `publisher-link-gate`.

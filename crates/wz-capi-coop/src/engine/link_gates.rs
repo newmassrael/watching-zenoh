@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The gates of the session's publishers on its unicast links (`publisher-link-gate`), whose
-//! rule is the session core's ([`wz_session_core::link_gate`]): which history queryables the
+//! rule is the session core's ([`wz_session_core::publisher_link_gate`]): which history queryables the
 //! publishers name, each by the number the publisher's filter row keeps ([`HistorySources`]), and
 //! each face's gate of each of them with the face's wait ([`FaceGates`]), kept with the face's
 //! record and renewed as its link comes up. A put reads the gate of its publisher's number on each
@@ -13,14 +13,14 @@ use core::sync::atomic::Ordering;
 
 use wz_capi_port::{GateReport, Refusal, StatementNotHonoured};
 use wz_runtime_coop::faces::FacePlaces;
-use wz_session_core::link_gate::{GateDue, LinkGate};
+use wz_session_core::publisher_link_gate::{GateDue, LinkGate};
 use wz_session_core::session_tables::{DeclaredRow, DeclaredTable, WriteFilterHandle};
 use wz_session_core::wire_id::EntityId;
 
+use super::push::FilterRowOf;
 use super::query::QueryableCall;
 use super::{
-    tables, ClockSource, CoopLinks, EngineCallbacks, EngineState, FaceWires, FilterRowOf, Reach,
-    Session,
+    tables, ClockSource, CoopLinks, EngineCallbacks, EngineState, FaceWires, Reach, Session,
 };
 
 /// The history queryables the session's publishers name at once: publishers that name one share
@@ -213,7 +213,7 @@ pub(super) fn settle<
         return;
     };
     let synced = core.faces.place(at).is_some_and(|place| {
-        place.face.up.facts.as_ref().is_some_and(|facts| {
+        place.face.up.facts.get().is_some_and(|facts| {
             wz_capi_port::LinkFacts::synced(
                 place.face.up.replay.finished(),
                 facts.peer_hat,
@@ -254,7 +254,7 @@ fn tell_query<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Eng
     if face
         .up
         .facts
-        .as_ref()
+        .get()
         .is_none_or(|facts| facts.generation != generation)
     {
         return false;

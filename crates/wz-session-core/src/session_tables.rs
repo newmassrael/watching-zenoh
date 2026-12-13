@@ -7103,7 +7103,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Gate every write of write filter `filter`'s entity (a publisher) by the history the
-    /// engine numbers `gate` (`publisher-link-gate`, [`crate::link_gate`]): the row keeps the
+    /// engine numbers `gate` (`publisher-link-gate`, [`crate::publisher_link_gate`]): the row keeps the
     /// number and no plan from then on, since a plan sends to every link. Whether the tables hold
     /// the filter.
     #[cfg(feature = "publisher-link-gate")]

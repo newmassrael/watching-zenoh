@@ -6806,10 +6806,6 @@
 "wz-session-core:link_admission::book_tests::links_that_both_ran:33cddaa7 link-admission" = ""
 "wz-session-core:link_admission::book_tests::links_that_both_ran:33cddaa7 transport-multilink" = ""
 
-# A publisher's gate on each link until the link heard its history (`publisher-link-gate`).
-"wz-session-core:link_gate:::12b1f90d" = "wz-session-core|hook|link_gate::|"
-"wz-session-core:link_gate:::12b1f90d publisher-link-gate" = ""
-
 # The table of a gate for each link an entity owes a history (`link-history-gate`).
 "wz-session-core:link_gate:::140143c2" = "wz-session-core|hook|link_gate::|"
 "wz-session-core:link_gate:::140143c2 link-history-gate" = ""
@@ -7053,6 +7049,10 @@
 # call, and no copy kept past it holds one.
 "wz-session-core:publish_options:::a443a241" = "wz-session-core|hook|publish_options::|"
 "wz-session-core:publish_options:::a443a241 publish-targets" = ""
+
+# A publisher's gate on each link until the link heard its history (`publisher-link-gate`).
+"wz-session-core:publisher_link_gate:::12b1f90d" = "wz-session-core|hook|publisher_link_gate::|"
+"wz-session-core:publisher_link_gate:::12b1f90d publisher-link-gate" = ""
 
 # The in-place receive that delivers only what it can lend (`rx-lent-only`, a selector): a
 # Push or a Response the lent form cannot carry is refused where it lies and counted, which the
