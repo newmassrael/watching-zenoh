@@ -1624,6 +1624,19 @@ where
 {
 }
 
+impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
+    /// The bytes one declaration watcher takes in every list of watchers the build keeps, one
+    /// list for declarations and one for retractions in each of its tables: what a report of the
+    /// session's memory multiplies its `MAX_DECL_OBSERVERS` by.
+    pub const WATCHER_ROW_BYTES: usize =
+        crate::decl_sink::DeclObserverPair::<K::Declared, K::Undeclared, P>::ROW_BYTES
+            .saturating_mul(
+                (cfg!(feature = "declare-subscriber") as usize)
+                    .saturating_add(cfg!(feature = "declare-queryable") as usize)
+                    .saturating_add(cfg!(feature = "liveliness-token") as usize),
+            );
+}
+
 impl<K: ObserverSinks, P: crate::bounded::Described, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// The description of an observer at `at`, apart from its application tables, which a
     /// description holds by their own type (`SessionTables::places` at the offset of

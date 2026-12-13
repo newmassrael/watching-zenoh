@@ -225,6 +225,13 @@ fn main() {
     if matches!(policy, TablePolicy::OnUse) {
         println!("cargo:rustc-cfg=wz_on_use");
     }
+    // Whether a session keeps the rows its open reserved its arena by, for its report of its memory
+    // (`memory-rows`): where it reserves one, as a session whose tables take their memory on use
+    // counts its rows instead.
+    println!("cargo:rustc-check-cfg=cfg(wz_rows_held)");
+    if matches!(policy, TablePolicy::Region) && set("CARGO_FEATURE_MEMORY_ROWS") {
+        println!("cargo:rustc-cfg=wz_rows_held");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_links_lent)");
     println!("cargo:rustc-check-cfg=cfg(wz_link_pipeline)");
     match link_supply(&policy) {

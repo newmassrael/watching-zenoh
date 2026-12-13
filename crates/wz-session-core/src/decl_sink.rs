@@ -203,6 +203,12 @@ pub struct DeclObserverPair<D: DeclSink, U: UndeclSink, P: Storage = Profile> {
     next_id: u64,
 }
 
+impl<D: DeclSink, U: UndeclSink, P: Storage> DeclObserverPair<D, U, P> {
+    /// The bytes one observer of each of the two lists takes.
+    pub(crate) const ROW_BYTES: usize =
+        core::mem::size_of::<KeyedSink<D>>().saturating_add(core::mem::size_of::<KeyedSink<U>>());
+}
+
 impl<D: DeclSink, U: UndeclSink, P: Storage> Default for DeclObserverPair<D, U, P> {
     fn default() -> Self {
         Self {

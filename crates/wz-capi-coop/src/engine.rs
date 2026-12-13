@@ -370,8 +370,15 @@ use crate::region::StateRegion;
 #[cfg(wz_row_reaches)]
 use filter_scope::FilterMatch;
 use filter_scope::Reach;
+#[cfg(wz_rows_held)]
+pub(crate) use registry::placed::app_table;
 #[cfg(not(wz_on_use))]
 pub(crate) use registry::placed::{app_row_bytes, RegistryRegion};
+/// The bytes a declaration watcher takes in the application's lists of them.
+#[cfg(all(wz_on_use, feature = "memory-rows"))]
+pub(crate) const fn watcher_row_bytes<Abi: EngineCallbacks>() -> usize {
+    App::<Abi>::WATCHER_ROW_BYTES
+}
 // The values the state owns and its tasks reach by handles, as fields of the region.
 mod state_places;
 #[cfg(wz_face_spans)]
@@ -2980,6 +2987,10 @@ pub struct Session<
     /// The bytes the open reserved for the session's arena ([`Self::arena_bytes`]).
     #[cfg(not(wz_on_use))]
     arena_bytes: usize,
+    /// What the open took of memory, part by part ([`Self::memory_rows`]), written by the lend
+    /// (`lend_session`).
+    #[cfg(feature = "memory-rows")]
+    memory: crate::held_memory::HeldMemory,
     /// Beside the lock, the verdict of each of the session's write filters, and (`ways`) where a
     /// dropped put is handed to the next holder each filter's plain way, which every hold that moved
     /// what they are read off writes as it lets go (`Declarations::publish_verdicts`) and every put reads
@@ -15408,6 +15419,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     rows_moved: _,
                 #[cfg(not(wz_on_use))]
                     arena_bytes: _,
+                #[cfg(feature = "memory-rows")]
+                    memory: _,
                 #[cfg(test)]
                     takes: _,
                 #[cfg(any(feature = "engine-rows", test))]
@@ -15565,6 +15578,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             0
         }
+    }
+
+    /// Hand `each` a row for each part of what the session holds of memory, read off the layout its
+    /// open reserved by: the parts of the one block it took, which add up to the block; then, where
+    /// each link over a program's transport takes its queues of the memory apart, those. A session
+    /// whose tables take their memory on use states its block as the state's row, and for the rest
+    /// the most each part takes. The same rows for the engine's whole life, its close included.
+    #[cfg(feature = "memory-rows")]
+    pub fn memory_rows(&self, each: &mut dyn FnMut(wz_session_core::session_memory::MemoryRow)) {
+        self.memory.rows::<Abi>(each);
     }
 
     /// The session's node clock (`CoopConfig::node_clock`), borrowed for as long as the engine is:

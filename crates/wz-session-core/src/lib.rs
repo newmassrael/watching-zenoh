@@ -2398,10 +2398,8 @@ pub mod owed_replies;
 #[cfg(feature = "alloc")]
 pub mod observer;
 
-// The most memory a session's tables can hold, computed from the limits it runs under: the rows a
-// C ABI reports through its door and adds its own to. Over the observer's tables, so gated as the
-// observer is. Documented from inside.
-#[cfg(feature = "alloc")]
+// The rows a report of a session's memory is made of, and their sum: an engine hands its rows out
+// in them, and a C ABI adds its own. Documented from inside.
 pub mod session_memory;
 
 // Fixed-memory step S9a — the observer of the fixed-memory profile: what the

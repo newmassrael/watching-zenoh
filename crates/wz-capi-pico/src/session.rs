@@ -592,31 +592,6 @@ impl z_owned_session_t {
     }
 }
 
-/// What a session's report of its memory is computed from (`crate::session_memory`): `limits`,
-/// the snapshot the open resolved from the config and hands the engine, how many links the session
-/// may hold by what it listens on, whether it dials a peer and how many faces it dials beside its
-/// dial role's (`dialled_besides`), and the numbers its links are opened with from that snapshot,
-/// `tx_queue` and `link_rx` (`pico_link_rx`), and what `pico_unicast_batch` reads. The report is
-/// of the session the program holds, so it is never read from the build's values.
-#[cfg(feature = "session-memory")]
-fn memory_basis(
-    listen: Option<&str>,
-    dials: bool,
-    dialled_besides: usize,
-    tx_queue: &TxQueueConf,
-    link_rx: &LinkRxConf,
-    limits: &SessionLimits,
-) -> crate::session_memory::MemoryBasis {
-    crate::session_memory::MemoryBasis::of(
-        limits,
-        crate::session_memory::links_of(listen, dials, dialled_besides, limits),
-        dials,
-        pico_unicast_batch(limits),
-        tx_queue,
-        link_rx,
-    )
-}
-
 pub(crate) type HeldDrive = wz_capi_coop::CoopDrive<PicoLinks, SessionClockOf, Callbacks>;
 
 /// The callbacks a session's rows hold of the program: this ABI's own set on the cooperative
@@ -778,9 +753,6 @@ pub(crate) struct PicoSessionHandle {
     pub(crate) drive: HeldDrive,
     /// The session's role, clock, connectivity listeners and admin space.
     pub(crate) ext: crate::session_ext::PicoSessionExt,
-    /// What the session's report of its memory is computed from, as its open decided it.
-    #[cfg(feature = "session-memory")]
-    pub(crate) memory: crate::session_memory::MemoryBasis,
     /// The drive thread of a session the application drives (`zext_config_set_drive`); `None` for
     /// one the library drives. After `drive`, so the session is closed before the transport's
     /// binding goes.
@@ -807,7 +779,6 @@ impl PicoSessionHandle {
         at: core::ptr::NonNull<Self>,
         drive: HeldDrive,
         ext: crate::session_ext::ExtParts<'_>,
-        #[cfg(feature = "session-memory")] memory: crate::session_memory::MemoryBasis,
         #[cfg(feature = "multi-thread")] drive_thread: Option<crate::drive_mode::DriveThread>,
     ) -> Result<(), (crate::session_ext::ExtRefused, HeldDrive)> {
         // Every field named, so a field added to the handle and not written here does not compile.
@@ -815,8 +786,6 @@ impl PicoSessionHandle {
             let Self {
                 drive: _,
                 ext: _,
-                #[cfg(feature = "session-memory")]
-                    memory: _,
                 #[cfg(feature = "multi-thread")]
                     drive_thread: _,
                 #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
@@ -836,8 +805,6 @@ impl PicoSessionHandle {
                 return Err((refused, drive));
             }
             core::ptr::addr_of_mut!((*at).drive).write(drive);
-            #[cfg(feature = "session-memory")]
-            core::ptr::addr_of_mut!((*at).memory).write(memory);
             #[cfg(feature = "multi-thread")]
             core::ptr::addr_of_mut!((*at).drive_thread).write(drive_thread);
             #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
@@ -3516,10 +3483,9 @@ const fn as_built(shape: wz_capi_coop::arena::PlanShape) -> wz_capi_coop::arena:
 /// Whether the links this build opens a session over open a stream
 /// (`wz_capi_coop::arena::links_open_streams`): a `tcp/` or `tls/` link, or a stream of the
 /// links composed beside the host's sockets or the program's transport. A build that opens none
-/// holds its links' transmit slots within UDP's link MTU, and its report of a session's memory
-/// reads them so.
-#[cfg(any(feature = "session-memory", test))]
-pub(crate) const LINKS_OPEN_STREAMS: bool = wz_capi_coop::arena::links_open_streams::<PicoLinks>();
+/// holds its links' transmit slots within UDP's link MTU.
+#[cfg(test)]
+const LINKS_OPEN_STREAMS: bool = wz_capi_coop::arena::links_open_streams::<PicoLinks>();
 
 /// How many shapes the build holds for a peer that listens on nothing and dials several endpoints,
 /// each a peer of its own: one where its region dials more than one endpoint. A region that dials
@@ -4939,15 +4905,6 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
         Ok(admitted) => admitted,
         Err(refused) => return Err(purpose.refused(&wz_capi_coop::OpenError::Arena(refused))),
     };
-    #[cfg(feature = "session-memory")]
-    let memory = memory_basis(
-        group.or(listen),
-        dials_stated || request.dial_from.looks_up(),
-        if unicast_listens == 0 { max_faces } else { 0 },
-        &tx_queue,
-        &link_rx,
-        limits,
-    );
     // The clock every timer of the session reads: the time base the config names, or the host's.
     #[cfg(feature = "time-base")]
     let clock = crate::time_base::session_clock(request.time_base.as_ref());
@@ -5280,8 +5237,6 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
                         #[cfg(feature = "admin-space")]
                         transport_endpoint,
                     },
-                    #[cfg(feature = "session-memory")]
-                    memory,
                     #[cfg(feature = "multi-thread")]
                     drive_thread,
                 )
@@ -7272,100 +7227,6 @@ mod build_numbers {
             |limits| limits.select_pico_unicast_batch_bytes(value),
             |limits| {
                 assert_eq!(usize::from(pico_unicast_batch(&limits)), value);
-            },
-        );
-    }
-
-    /// The row of the report named `part`.
-    #[cfg(feature = "session-memory")]
-    fn memory_row(
-        memory: &wz_session_core::session_memory::SessionMemory,
-        part: &core::ffi::CStr,
-    ) -> wz_session_core::session_memory::MemoryRow {
-        *memory
-            .rows()
-            .iter()
-            .find(|row| row.part == part)
-            .expect("the report has the part")
-    }
-
-    /// `PICO_UNICAST_BATCH_BYTES` stated: the report of a session's memory counts each link's
-    /// transmit batches at the stated size, as many as its engine holds for a link opened from
-    /// the same snapshot, and its tables for that snapshot.
-    #[cfg(feature = "session-memory")]
-    #[test]
-    fn session_memory_counts_the_stated_unicast_batch() {
-        let value = another(caps::PICO_UNICAST_BATCH_BYTES);
-        stated(
-            |limits| limits.select_pico_unicast_batch_bytes(value),
-            |limits| {
-                let policy = SessionPolicy::defaults();
-                let (tx_queue, _) = pico_link_policy(&policy, &limits);
-                let link_rx = pico_link_rx(&policy, &limits);
-                let basis = memory_basis(None, true, 0, &tx_queue, &link_rx, &limits);
-                assert_eq!(basis.limits, limits);
-                let memory = basis.report();
-                let queue = memory_row(&memory, c"link transmit queues");
-                assert_eq!(queue.entry_bytes, value);
-                {
-                    assert_eq!(queue.count, Some(wz_capi_coop::arena::LINK_TX_SLOTS));
-                    let receive = memory_row(&memory, c"link receive buffers");
-                    assert_eq!((receive.count, receive.entry_bytes), (Some(1), value));
-                }
-            },
-        );
-    }
-
-    /// `PICO_FRAG_MAX_BYTES` stated: the report counts each link's two reassemblies at the
-    /// stated size, and a snapshot that states no bound leaves the row without a count.
-    #[cfg(feature = "session-memory")]
-    #[test]
-    fn session_memory_counts_the_stated_reassembly() {
-        let tx_queue =
-            |limits: &SessionLimits| pico_link_policy(&SessionPolicy::defaults(), limits).0;
-        let link_rx = |limits: &SessionLimits| pico_link_rx(&SessionPolicy::defaults(), limits);
-        let value = another(caps::PICO_FRAG_MAX_BYTES);
-        stated(
-            |limits| limits.select_pico_frag_max_bytes(Quota::at_most(value)),
-            |limits| {
-                let memory = memory_basis(
-                    None,
-                    true,
-                    0,
-                    &tx_queue(&limits),
-                    &link_rx(&limits),
-                    &limits,
-                )
-                .report();
-                let reassembly = memory_row(&memory, c"link reassembly");
-                let chains = wz_capi_coop::arena::link_buffers(
-                    1,
-                    pico_unicast_batch(&limits),
-                    LINKS_OPEN_STREAMS,
-                    &limits,
-                )
-                .expect("the snapshot's batch")
-                .chains;
-                assert_eq!(
-                    (reassembly.count, reassembly.entry_bytes),
-                    (Some(chains), value)
-                );
-            },
-        );
-        stated(
-            |limits| limits.select_pico_frag_max_bytes(Quota::UNBOUNDED),
-            |limits| {
-                let memory = memory_basis(
-                    None,
-                    true,
-                    0,
-                    &tx_queue(&limits),
-                    &link_rx(&limits),
-                    &limits,
-                )
-                .report();
-                assert_eq!(memory_row(&memory, c"link reassembly").count, None);
-                assert_eq!(memory.total(), None);
             },
         );
     }

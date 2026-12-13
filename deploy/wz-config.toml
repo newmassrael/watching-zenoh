@@ -1359,9 +1359,8 @@ abis = ["core"]
 implies = []
 help = "Record how full each of the node's fixed pools has been and list every pool's occupancy and refusals."
 
-# The most memory a session holds, part by part, computed from the limits it opened under: each
-# table the session keeps to a limit (its entries times the bytes of one, read from the table's own
-# row type) and what the ABI and each link hold, summed. A program reads it once its session is
+# The most memory a session holds, part by part, read off the layout its open reserved by: its
+# state, each table it keeps to a limit, its links' buffers and the ABI's places, summed. A program reads it once its session is
 # open, to know what the limits it chose cost before the session runs. wz's own, with no
 # counterpart in an upstream library, so off in every original; a build without it links none of
 # the computation. The pico ABI's doors are zext_* and part of its unstable surface.
@@ -1373,7 +1372,7 @@ upstream_off = ["zenoh-pico"]
 default = "off"
 abis = ["core", "pico"]
 implies = ["unstable-api"]
-help = "Report the most memory a session holds, part by part, computed from the limits it opened under: its tables, its handle and the queues and buffers of its links (zext_session_get_memory, zext_session_get_memory_row, wz-own doors)."
+help = "Report the most memory a session holds, part by part, read off the layout its open reserved by: its state, its tables, its links' buffers and the places of its objects (zext_session_get_memory, zext_session_get_memory_row, wz-own doors)."
 
 # The report a panic of the C library on a host writes before it ends the process, formatted whole
 # with `core::fmt` (its message's arguments written out), for a debug build. The shipped library
