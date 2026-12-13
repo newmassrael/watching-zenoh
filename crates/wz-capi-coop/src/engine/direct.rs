@@ -15813,6 +15813,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         test,
         feature = "std",
         feature = "threads",
+        feature = "push",
         debug_assertions,
         not(any(feature = "listen", feature = "group")),
         not(wz_one_lock)

@@ -307,7 +307,7 @@ enum Command {
     /// in one batch window, so that one frame carries both, subscriber `.1` on that id of the
     /// RECEIVER's space with no suffix, stamped with the Interest, then the Interest's final. Sent
     /// only by the tests of a routed ping (`tests::routed_ping`), and compiled where they are.
-    #[cfg(all(feature = "threads", feature = "liveliness-get"))]
+    #[cfg(all(feature = "threads", feature = "push", feature = "liveliness-get"))]
     AnswerSubscriberByAlias(u64, u64, wz_session_core::wire_id::ExprId),
     /// Declare the key `.1` under id `.0` in the router's own space, as a peer that names its
     /// keys by alias does.
@@ -1649,7 +1649,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(all(feature = "threads", feature = "push"))]
             Command::AnswerPushes(id) => self.echo.set(Some(id)),
-            #[cfg(all(feature = "threads", feature = "liveliness-get"))]
+            #[cfg(all(feature = "threads", feature = "push", feature = "liveliness-get"))]
             Command::AnswerSubscriberByAlias(interest, id, key) => {
                 let mut subscriber =
                     wz_session_core::declare_build::build_declare_subscriber_nonlocal(
