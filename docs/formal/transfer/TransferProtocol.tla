@@ -472,6 +472,18 @@ TransferEnds == \A m \in Msgs : [](sm = m /\ sst \in Active => <>(outcome[m] # "
 JudgingEnds == [](pst = "Judging" => <>(pst # "Judging"))
 
 -----------------------------------------------------------------------------
+\* Mutants: a step put in place of one of the protocol's by a configuration, to show a check fail
+\* that no part taken out fails (README.md).
+
+\* For GiveUpEnd: the sender that gives its end up counts one ask more than it made.
+GiveUpEndCountsAsk ==
+    /\ sst = "Asking" /\ asks = MaxEnds
+    /\ sst' = "Done"
+    /\ asks' = asks + 1
+    /\ outcome' = [outcome EXCEPT ![sm] = "unconfirmed"]
+    /\ UNCHANGED <<sm, sid, first, sent, offers, quiet, receiver, net>>
+
+-----------------------------------------------------------------------------
 \* What the protocol implements (SCE ADR 0115, D2).
 Service == INSTANCE TransferService WITH
     Msgs <- Msgs,

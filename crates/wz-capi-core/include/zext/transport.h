@@ -162,13 +162,17 @@ typedef uint8_t zext_link_address_family_t;
  * returned, the transport holds the handle no more and the call answers
  * ZEXT_ERR_LINK_UNKNOWN. A program whose receive runs on a thread of its own
  * can meet either while its close runs, and reads both as the end of the link.
- * The session calls no close for a link whose end the program told it first (a
- * CLOSED event, zext_transport_failed, or an open or a send answered CLOSED,
- * FAILED or anything else that ends the link): freeing that link's socket, and
- * whatever else the program holds for it, is the program's part. Every other
- * link is closed exactly once, and so is one whose end the program tells while
- * the session is already letting it go, so a program whose stack can end a link
- * on its own frees the link at whichever comes first.
+ * The session calls close once for every link it lets go, but for a link whose
+ * end it had heard before that: a CLOSED event, zext_transport_failed, or an
+ * open or a send answered CLOSED, FAILED or anything else that ends the link.
+ * The program cannot tell which came first: the session may be letting the
+ * link go while the program tells the end, or before it has heard what a send
+ * answered, and it then calls close all the same. So after the program tells a
+ * link's end, one close of that link may still come, or none, and the program
+ * frees the link's socket, and whatever else it holds for the link, once, at
+ * whichever of the two comes first: it forgets the link under a lock of its
+ * own as it frees it, and a close of a link it does not know does nothing. A
+ * handle is never reused, so such a close names no other link.
  *
  * BUFFERS. The bytes of send are valid only during the call: the program
  * copies what it keeps. The bytes of zext_transport_received are copied

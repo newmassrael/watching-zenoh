@@ -5793,12 +5793,12 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
 
 /// What pico's open answers for a handshake that ended with no Close of this end's, by how. The
 /// link lost before the far end answered is pico's read of the answer that finds the link gone
-/// (`vendor/zenoh-pico/src/transport/common/rx.c:59` @ `return _Z_ERR_TRANSPORT_RX_FAILED;`).
+/// (`vendor/zenoh-pico/src/transport/common/rx.c` @ `return _Z_ERR_TRANSPORT_RX_FAILED;`).
 /// The far end's Close where its answer should come is the Close pico's open reads where it waits
-/// (`vendor/zenoh-pico/src/transport/unicast/transport.c:117` @
+/// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `_Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);`). A far end that held the link and did not answer
 /// by the open's deadline is pico's read that runs out of its time
-/// (`vendor/zenoh-pico/src/transport/common/rx.c:96` @
+/// (`vendor/zenoh-pico/src/transport/common/rx.c` @
 /// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`).
 const fn handshake_code(how: wz_session_core::transport_refusal::HandshakeLoss) -> ZResult {
     use wz_session_core::transport_refusal::HandshakeLoss;
@@ -5818,7 +5818,7 @@ fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
     use wz_session_core::transport_refusal::LinkOpenError;
     match *why {
         // A link the memory had no room for is pico's out of memory, as its open answers a link
-        // it cannot allocate (`vendor/zenoh-pico/src/transport/manager.c:71-73` @
+        // it cannot allocate (`vendor/zenoh-pico/src/transport/manager.c` @
         // `return _Z_ERR_SYSTEM_OUT_OF_MEMORY;`), and its retry ends there
         // (`UnicastLink::end_retry`). A build whose links meet no such refusal holds no arm of it.
         Refusal::Link(LinkOpenError::NoMemory) if wz_capi_coop::LINK_MEMORY_REFUSES => {
@@ -5921,8 +5921,9 @@ mod coop_open_refusal_tests {
 
     /// A link the memory had no room for answers pico's out of memory wherever the open met it,
     /// as pico's open answers a link it cannot allocate
-    /// (`vendor/zenoh-pico/src/transport/manager.c:71-73`); a stack out of sockets stays a
-    /// failed open, which pico retries (`vendor/zenoh-pico/src/transport/manager.c:261-272`), the
+    /// (`vendor/zenoh-pico/src/transport/manager.c` @ `return _Z_ERR_SYSTEM_OUT_OF_MEMORY;`); a
+    /// stack out of sockets stays a failed open, which pico retries
+    /// (`vendor/zenoh-pico/src/transport/manager.c` @ `case _Z_ERR_TRANSPORT_OPEN_FAILED:`), the
     /// CONTROL. A build whose links meet no want of memory (`wz_capi_coop::LINK_MEMORY_REFUSES`)
     /// answers it as the failed open it never meets. Turned red by the arm of a link with no
     /// memory left to the failed open's in a build that meets one.
@@ -5954,10 +5955,12 @@ mod coop_open_refusal_tests {
     }
 
     /// A handshake the far end closed answers pico's unexpected message
-    /// (`vendor/zenoh-pico/src/transport/unicast/transport.c:117`), one whose link was lost
-    /// before an answer pico's failed read (`vendor/zenoh-pico/src/transport/common/rx.c:59`),
-    /// and one unanswered by its deadline pico's read past its time
-    /// (`vendor/zenoh-pico/src/transport/common/rx.c:96`); a dial nothing answered in time stays a
+    /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+    /// `_Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);`), one whose link was lost before an answer
+    /// pico's failed read (`vendor/zenoh-pico/src/transport/common/rx.c` @
+    /// `return _Z_ERR_TRANSPORT_RX_FAILED;`), and one unanswered by its deadline pico's read past
+    /// its time (`vendor/zenoh-pico/src/transport/common/rx.c` @
+    /// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`); a dial nothing answered in time stays a
     /// failed open (the CONTROL). Turned red by any of the three left to the failed open's arm, or
     /// a dial unanswered read as a handshake unanswered.
     #[test]

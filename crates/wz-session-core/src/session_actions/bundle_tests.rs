@@ -2922,6 +2922,47 @@ mod egress_gate {
         assert_eq!(written(&link), before, "and nothing of it is written");
     }
 
+    /// A pass of a put whose Push is a chain of fragments asks its gate once and sends the chain in
+    /// the same call (`PushAsk::Pass`), under a gate that admits one message whole. The CONTROL is
+    /// the same Push offered, which no offer begins: nothing written, the gate asked whole all the
+    /// same. Turned red by a pass that leaves the chain to its caller, or that asks the gate whole
+    /// again for it (refused, nothing written).
+    #[cfg(feature = "transport-fragmentation")]
+    #[test]
+    fn a_pass_of_a_chain_asks_its_gate_once_and_sends_it() {
+        use crate::session_actions::{Probed, PushAsk, PushParts};
+        let (actions, link) = established_bundle();
+        let none = crate::metadata::PushMetadata::default();
+        let value = alloc::vec![7u8; 70_000];
+        let parts = PushParts {
+            kind: crate::sample::SampleKind::Put,
+            value: &value,
+            meta: &none,
+            head: None,
+        };
+        let key = NamedKey::literal("lab/a").expect("a key");
+
+        for (how, answer) in [
+            (PushAsk::Offer(EgressAsk::Admission), Probed::Chain),
+            (PushAsk::Pass, Probed::Sent),
+        ] {
+            let asked_whole = Arc::new(AtomicUsize::new(0));
+            actions.set_egress_gate(Some(one_message(&asked_whole)));
+            let before = written(&link);
+            assert_eq!(
+                actions.push_as(key, parts, SEND, how),
+                Some(Ok(answer)),
+                "{how:?}"
+            );
+            assert_eq!(asked_whole.load(Ordering::SeqCst), 1, "{how:?}: asked once");
+            assert_eq!(
+                written(&link) > before,
+                how == PushAsk::Pass,
+                "{how:?}: written by the pass alone"
+            );
+        }
+    }
+
     /// A Push its sender asks the link's room for is judged as the gate answers it, asked as the
     /// sender names: kept where the gate admits it, `None` where it refuses it, and a Push offered
     /// again (`EgressAsk::Qos`) not asked whether it leaves. The CONTROL is the same Push on the
@@ -13305,9 +13346,8 @@ mod stray_init {
 
 /// A JOIN and a transport OAM, which a unicast session has no use for, as zenoh's established
 /// receive reads them (`io/zenoh-transport/src/unicast/universal/rx.rs` @
-/// `"Transport: {}. Message handling not implemented: {:?}",`): one read whole on an established
-/// session is read past, and one that does not decode, or that reaches the establishment, ends the
-/// link for a framing error.
+/// `Message handling`): one read whole on an established session is read past, and one that does not
+/// decode, or that reaches the establishment, ends the link for a framing error.
 // Asked for no handshake codec: a build that reads none reads these messages by the same rule.
 #[cfg(all(
     wz_frame_admission,

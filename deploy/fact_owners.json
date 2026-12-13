@@ -322,7 +322,9 @@
         "wz-capi-coop::arena::StaticBlocks",
         "wz-runtime-coop::once_rows",
         "wz-capi-coop::engine::reach::RowPlaces",
-        "wz-capi-coop::engine::reach::EngineRows"
+        "wz-capi-coop::engine::reach::EngineRows",
+        "wz-capi-coop::engine::open::OpenHold",
+        "wz-capi-coop::held_memory"
       ],
       "basis": {
         "at": "docs/c-abi-architecture.md:234",
@@ -343,7 +345,8 @@
         "wz-runtime-posix::net",
         "wz-capi-coop::tls",
         "wz-runtime-posix::scouting",
-        "wz-capi-coop::look_up"
+        "wz-capi-coop::look_up",
+        "wz-runtime-posix::multicast::Burst"
       ],
       "basis": {
         "at": "docs/c-abi-architecture.md:245",
@@ -697,16 +700,6 @@
       "sites": [
         "Plan.entries",
         "PlanRoom.plans"
-      ]
-    },
-    {
-      "module": "wz-capi-coop::engine::push::atomic",
-      "fact": "face-send",
-      "to": "docs/c-abi-architecture.md section 5 step 6c",
-      "sites": [
-        "Asked.held",
-        "Asked.rooms",
-        "Verdicts.answered"
       ]
     },
     {
@@ -1149,6 +1142,9 @@
     "wz-capi-coop::engine::ToPublish::DroppedOn.faces",
     "wz-capi-coop::engine::open::region::FormBeside.cells",
     "wz-capi-coop::engine::open::region::StateTables.cache",
+    "wz-capi-coop::engine::push::atomic::Asked.held",
+    "wz-capi-coop::engine::push::atomic::Asked.rooms",
+    "wz-capi-coop::engine::push::atomic::Verdicts.answered",
     "wz-capi-coop::engine::router_role::HostAs::Liveliness.heard",
     "wz-capi-coop::engine::router_role::LocalFace.answering",
     "wz-capi-coop::engine::router_role::LocalFace.hosted",

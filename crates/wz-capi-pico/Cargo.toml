@@ -1004,9 +1004,10 @@ lease-expiry-close = [
 # (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `let msg: TransportMessage = Close {`).
 # Off, as in the zenoh-pico preset, the close writes nothing on its links and the peer reads their
 # end alone, as zenoh-pico's `_z_session_close` does. The rest of the session's wire stays
-# zenoh-pico's (`src/session.rs`, `pico_link_policy`); the Close's writer is the one a lease's
-# expiry uses, so the build links nothing more.
-close-tells-peers = []
+# zenoh-pico's (`src/session.rs`, `pico_link_policy`). The Close's writer is the one a lease's
+# expiry uses, and the engine's feature of the same name has a link of one record write it behind
+# a frame the stream took part of.
+close-tells-peers = ["wz-capi-coop?/close-tells-peers"]
 # `initial-final-every-peer-link`: every link the session meets a peer on, its first transport too,
 # is told the `DeclareFinal` of the initial interest once the session's declarations were told it,
 # as zenoh's peer tells every new face (`zenoh/src/net/routing/hat/peer/mod.rs` @

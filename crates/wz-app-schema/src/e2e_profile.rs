@@ -198,7 +198,7 @@ use crate::refusal;
 // re-exported here, where the profile readers have always named them.
 pub use crate::json_doc::{
     array, at, check_distinct, check_keys, child, key_names, object, optional, read_bool,
-    read_json, read_string, read_uint, required, DocError, Entries, Pointer, Refused,
+    read_json, read_string, read_uint, required, DocError, Entries, Members, Pointer, Refused,
     MAX_JSON_DEPTH,
 };
 
@@ -532,13 +532,13 @@ impl Profile {
     #[inline(never)]
     fn read(root: &Json5Value) -> Result<Self, Refused> {
         let doc = Pointer::text("");
-        let entries = doc.object(root)?;
-        doc.check_keys(
-            entries,
+        let members = doc.members(
+            root,
             "name, fields, crc, length, counter, slot, judge, cell, frame",
         )?;
+        let entries = members.entries();
 
-        let name = read_name(&doc.key("name"), doc.required(entries, "name")?)?;
+        let name = read_own_name(&members)?;
         let mut fields = read_fields(doc.required(entries, "fields")?)?;
         let header_bytes = fields.iter().map(|f| f.bytes).sum();
         let frame = match optional(entries, "frame") {
@@ -766,13 +766,18 @@ impl Profile {
     }
 }
 
-/// The name `path` points at: a profile's, a field's or a part's. Out of
-/// line: every kind of profile reads its names through it.
+/// `name`, which stands at `path` as a string or as a member's key, as a name: a profile's, a
+/// field's or a part's. Out of line: every kind of document reads its names through it.
 #[inline(never)]
-pub(crate) fn read_name(path: &Pointer<'_>, value: &Json5Value) -> Result<String, Refused> {
-    let name = path.read_string(value)?;
+pub(crate) fn read_word(path: &Pointer<'_>, name: &str) -> Result<String, Refused> {
     check_name(name, path)?;
     Ok(String::from(name))
+}
+
+/// The name of the document's object `of`.
+#[inline(never)]
+pub(crate) fn read_own_name(of: &Members<'_>) -> Result<String, Refused> {
+    read_word(&of.key("name"), of.string("name")?)
 }
 
 fn check_name(name: &str, path: &Pointer<'_>) -> Result<(), Refused> {
@@ -804,53 +809,53 @@ fn check_name(name: &str, path: &Pointer<'_>) -> Result<(), Refused> {
     Ok(())
 }
 
-/// The name and the width of the field `entries` describes at `here`, read
+/// The name and the width of the field `field` describes, read
 /// one way for every kind of profile: a name no earlier field has (`named`
 /// answers whether one has it), and 1 to 8 bytes.
 #[inline(never)]
 pub(crate) fn read_field_head(
-    here: &Pointer<'_>,
-    entries: &Entries,
+    field: &Members<'_>,
     named: &dyn Fn(&str) -> bool,
 ) -> Result<(String, usize), Refused> {
-    let name_at = here.key("name");
-    let name = read_name(&name_at, here.required(entries, "name")?)?;
+    Ok((read_new_name(field, named)?, read_width(field)?))
+}
+
+/// How many bytes `field` states it has: 1 to 8.
+#[inline(never)]
+pub(crate) fn read_width(field: &Members<'_>) -> Result<usize, Refused> {
+    let bytes = field.uint("bytes")?;
+    let at = field.key("bytes");
+    at.check_range(bytes, 8, "a field is", " bytes wide")
+        .map(|bytes| bytes as usize)
+}
+
+/// The name of `field`, which no earlier field has: `named` answers whether one has it.
+#[inline(never)]
+pub(crate) fn read_new_name(
+    field: &Members<'_>,
+    named: &dyn Fn(&str) -> bool,
+) -> Result<String, Refused> {
+    let name = read_own_name(field)?;
     if named(&name) {
-        return Err(refusal![name_at, "two fields are called `", name, "`"]);
+        let at = field.key("name");
+        return Err(at.refuse_named("two fields are called `", &name, "`"));
     }
-    let bytes_at = here.key("bytes");
-    let bytes = bytes_at.read_uint(here.required(entries, "bytes")?)?;
-    if !(1..=8).contains(&bytes) {
-        return Err(refusal![
-            bytes_at,
-            "a field is 1 to 8 bytes wide, this one is ",
-            bytes
-        ]);
-    }
-    Ok((name, bytes as usize))
+    Ok(name)
 }
 
 fn read_fields(value: &Json5Value) -> Result<Vec<Field>, Refused> {
     let path = Pointer::text("/fields");
     let items = path.array(value)?;
-    if items.is_empty() || items.len() > MAX_FIELDS {
-        return Err(refusal![
-            path,
-            "a profile has 1 to ",
-            MAX_FIELDS,
-            " fields, this one has ",
-            items.len()
-        ]);
-    }
+    path.check_count(items.len(), MAX_FIELDS, "a profile", "fields")?;
     let mut fields: Vec<Field> = Vec::with_capacity(items.len());
     let mut offset = 0usize;
     for (i, item) in items.iter().enumerate() {
         let here = path.index(i);
-        let entries = here.object(item)?;
-        here.check_keys(entries, "name, bytes, xor, split, derive, max")?;
+        let field = here.members(item, "name, bytes, xor, split, derive, max")?;
+        let entries = field.entries();
 
         let named = |name: &str| fields.iter().any(|f| f.name == name);
-        let (name, bytes) = read_field_head(&here, entries, &named)?;
+        let (name, bytes) = read_field_head(&field, &named)?;
         let bits = (bytes * 8) as u8;
 
         let xor = match optional(entries, "xor") {
@@ -921,37 +926,22 @@ pub(crate) fn read_split(
     keys: &str,
 ) -> Result<Vec<Part>, Refused> {
     let items = path.array(value)?;
-    if items.is_empty() || items.len() > MAX_PARTS {
-        return Err(refusal![
-            path,
-            "a split has 1 to ",
-            MAX_PARTS,
-            " parts, this one has ",
-            items.len()
-        ]);
-    }
+    path.check_count(items.len(), MAX_PARTS, "a split", "parts")?;
     let mut parts: Vec<Part> = Vec::with_capacity(items.len());
     let mut claimed = 0u64;
     for (i, item) in items.iter().enumerate() {
         let here = path.index(i);
-        let entries = here.object(item)?;
-        here.check_keys(entries, keys)?;
+        let part = here.members(item, keys)?;
+        let entries = part.entries();
 
-        let name_at = here.key("name");
-        let name = read_name(&name_at, here.required(entries, "name")?)?;
+        let name = read_own_name(&part)?;
         if parts.iter().any(|p| p.name == name) {
-            return Err(refusal![
-                name_at,
-                "two parts of one field are called `",
-                name,
-                "`"
-            ]);
+            let at = part.key("name");
+            return Err(at.refuse_named("two parts of one field are called `", &name, "`"));
         }
-        let width_at = here.key("width");
-        let lsb = here.key("lsb").read_uint(here.required(entries, "lsb")?)?;
-        let width = width_at.read_uint(here.required(entries, "width")?)?;
+        let (lsb, width) = (part.uint("lsb")?, part.uint("width")?);
         if width == 0 {
-            return Err(width_at.refuse("a part is at least 1 bit wide"));
+            return Err(part.key("width").refuse("a part is at least 1 bit wide"));
         }
         if lsb >= u64::from(bits) || width > u64::from(bits) - lsb {
             return Err(refusal![

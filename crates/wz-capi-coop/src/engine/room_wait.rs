@@ -72,7 +72,7 @@ type Owing = wz_runtime_coop::faces::OwingWaits;
 /// upstream drops a droppable message only once that deadline passes, never at a link's first
 /// want of room. The wait is spent once over the faces it is made for, so the face whose chain
 /// went furthest names the extension. Where one thread runs one link, the link waits in place
-/// within the message's own deadline instead (`Session::on_dial_unheld`).
+/// within the message's own deadline instead (`Session::on_dial`).
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
 pub(super) struct SendWait {
     #[cfg(feature = "push")]
@@ -413,8 +413,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut pass: impl FnMut(bool, Option<&Again>, &mut DroppedOn) -> O,
         to_reader: impl FnOnce(O) -> O,
     ) -> O {
-        #[cfg(test)]
-        self.takes.room_waits.fetch_add(1, Ordering::Relaxed);
         let mut pass = SendPass::new(&mut pass);
         let (mut out, no_room) = match first {
             Some(made) => made,
@@ -426,6 +424,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if no_room.is_empty() {
             return out;
         }
+        #[cfg(test)]
+        self.takes.room_waits.fetch_add(1, Ordering::Relaxed);
         let ended = self.passes_until_room(
             mark,
             wait,
@@ -666,7 +666,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`Self::passes_over`] of a send standing in the faces' lines as `again` says, the face's
     /// link keeping a chain for it where `keeps_chain`, as a test of a stalled link asks it
     /// (`tests::congestion::stalled_link`, built with `tx-held-wait`).
-    #[cfg(all(test, feature = "std", wz_behind_waiters, feature = "tx-held-wait"))]
+    #[cfg(all(test, feature = "std", wz_behind_waiters, wz_held_waits))]
     pub(crate) fn passes_over_as(&self, at: usize, again: &Again, keeps_chain: bool) -> bool {
         self.passes_over(at, Some(again), || keeps_chain)
     }
@@ -841,7 +841,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.rooms.waits().wait(&owing, left_us);
             return;
         }
-        #[cfg(any(feature = "tx-held-wait", wz_behind_waiters))]
+        #[cfg(any(wz_held_waits, wz_behind_waiters))]
         if let Some(on) = self.rooms.wait_of_first(waited) {
             self.rooms.waits().wait(
                 &[wz_runtime_coop::session_drive::LinkWait::input(on)],
@@ -849,7 +849,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             return;
         }
-        #[cfg(not(any(feature = "tx-held-wait", wz_behind_waiters)))]
+        #[cfg(not(any(wz_held_waits, wz_behind_waiters)))]
         let _ = waited;
         sleep_us(wz_runtime_coop::session_drive::LOOK_US);
     }

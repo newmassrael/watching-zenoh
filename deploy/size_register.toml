@@ -2335,10 +2335,13 @@ owner = "ship-caps-1216"
 
 [[step]]
 id = "cap-E"
-title = "a put to a set of nodes sent by the ordinary send: 8,090 B of the release DLL"
+title = "the faces of a promised put walked by one body for its asking and its sending"
 design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
 section = "2"
-status = "not-started"
+status = "branch"
+branch = "ship-caps-e-1217"
+change = "I5f3ed4e89af26c670f7225f0253cb35cee9e62eb"
+measured = ["pico-client-coop-nostd=+0", "pico-api-coop-nostd=+0"]
 after = ["cap-B"]
 families = ["publish-tx"]
 cases = ["*"]
@@ -2519,6 +2522,19 @@ after = ["LR-1"]
 estimate = [250, 1270]
 
 [[step]]
+id = "site-R1"
+title = "each step's sink handed the row the turn found, not finding it again by its place"
+design = "docs/size/steps/face-site-lends.md"
+section = "4"
+status = "branch"
+branch = "row-once-main-1216"
+change = "I79ff0f8eff71fbbb9c00f2071e02f04f94415bb6"
+families = ["read-turn", "inbound", "query"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "cp-f2"
+measured = ["pico-api-coop-nostd=-1088", "pico-client-coop-nostd=+0"]
+
+[[step]]
 id = "left-platform"
 title = "the platform's, the tasks' and the admin's rows no step reaches, counted by body"
 design = "docs/size/steps/step-choice.md"
@@ -2636,7 +2652,7 @@ about = "Codec parity: the codec job at zenoh-pico's bytes"
 
 [[document]]
 path = "docs/size/steps/face-site-lends.md"
-about = "the key's naming and the site's lends read by line, and the waker's take in one body"
+about = "the key's naming and the site's lends read by line, the waker's take in one body, a step's row handed to its sink"
 
 [[document]]
 path = "docs/size/steps/fixed-socket-calls.md"

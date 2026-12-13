@@ -87,6 +87,12 @@ pub(crate) use core::sync::atomic::AtomicU8;
 #[cfg(all(not(target_has_atomic = "8"), feature = "session-unicast"))]
 pub(crate) use portable_atomic::AtomicU8;
 
+// The Close a stream link keeps until its ring has room for it.
+#[cfg(all(target_has_atomic = "16", feature = "close-tells-peers"))]
+pub(crate) use core::sync::atomic::AtomicU16;
+#[cfg(all(not(target_has_atomic = "16"), feature = "close-tells-peers"))]
+pub(crate) use portable_atomic::AtomicU16;
+
 // The count of a value's holders (`crate::kept`), which only the heap forms share by count.
 #[cfg(all(
     target_has_atomic = "ptr",

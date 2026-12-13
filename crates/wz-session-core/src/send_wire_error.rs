@@ -187,11 +187,13 @@ pub enum SendWireError {
     /// downstream crates surface a non-exhaustive-match warning rather
     /// than silently rebind a prior variant.
     Expired,
-    /// The session's owner asks its sends to try for room
-    /// (`SessionLinkActions::set_room_ask`, `RoomAsk::Tries`) and the message's link had none
-    /// now: nothing was emitted, no sequence number was taken, nothing was counted as a drop and
-    /// nothing was closed. The message is its caller's to send again once the link has room. A
-    /// session whose owner names no such way never answers it.
+    /// The send tried for room and the message's link had none now: nothing was emitted, no
+    /// sequence number was taken, nothing was counted as a drop and nothing was closed. The
+    /// message, one that may be dropped too, is its caller's to send again once the link has room.
+    /// A session tries where its owner asks its sends to (`SessionLinkActions::set_room_ask`,
+    /// `RoomAsk::Tries`), and where its owner names no way and its links cannot wait
+    /// (`SessionRuntime::LINKS_WAIT_FOR_ROOM`); one whose links wait, its owner naming no way,
+    /// never answers it.
     ///
     /// Present in every build: a crate that matches this type whole cannot name the feature the
     /// way is behind (`alloc`).

@@ -614,7 +614,9 @@ mod tests {
     }
 
     /// A window's record hands each Hello over once, as the window takes it, in arrival order,
-    /// and leaves out one whose role was not asked for or that names no role.
+    /// and leaves out one whose role was not asked for. One that names no role is no Hello, so the
+    /// window does not take it. Turned red by a record that hands a Hello over twice, that takes a
+    /// Hello of no role, or that hands over a role no one asked for.
     #[test]
     fn a_window_hands_each_hello_over_once_and_only_of_the_roles_asked_for() {
         const PEER: u8 = 0b01;
@@ -628,14 +630,18 @@ mod tests {
         };
         let mut record = Handing::new(2, 7, &mut each, &told);
         for (zid, role) in [(1, PEER), (2, ROUTER), (3, NONE), (4, PEER)] {
-            assert!(
-                record.stage(&hello_bytes(zid, role), false),
-                "Hello {zid} is taken"
-            );
-            record.commit();
+            let taken = record.stage(&hello_bytes(zid, role), false);
+            assert_eq!(taken, role != NONE, "Hello {zid}");
+            if taken {
+                record.commit();
+            }
         }
         assert!(!record.declined());
-        assert_eq!(record.hellos.hellos().len(), 4, "every Hello is recorded");
+        assert_eq!(
+            record.hellos.hellos().len(),
+            3,
+            "every Hello of a role is recorded"
+        );
         drop(record);
         assert_eq!(got, vec![(1, 7), (4, 7)], "once each, and the peers only");
     }

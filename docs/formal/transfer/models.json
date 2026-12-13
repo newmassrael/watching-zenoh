@@ -3,13 +3,13 @@
   "models": [
     {
       "module": "TransferService",
-      "decision": "the transfer endpoint's receiving place and sender, crates/wz-app-frame/src/transfer_endpoint.rs (sources/session/transfer_receiving.scxml, transfer_peer.scxml), the lease contract and the quiet time, 2026-12-11",
+      "decision": "the transfer endpoint's receiving place and sender, crates/wz-app-schema/src/transfer_endpoint.rs (sources/session/transfer_receiving.scxml, transfer_peer.scxml), the lease contract and the quiet time, 2026-12-11",
       "abstract": true,
       "runs": []
     },
     {
       "module": "TransferProtocol",
-      "decision": "the transfer endpoint's receiving place and sender, crates/wz-app-frame/src/transfer_endpoint.rs (sources/session/transfer_receiving.scxml, transfer_peer.scxml), the lease contract and the quiet time, 2026-12-11",
+      "decision": "the transfer endpoint's receiving place and sender, crates/wz-app-schema/src/transfer_endpoint.rs (sources/session/transfer_receiving.scxml, transfer_peer.scxml), the lease contract and the quiet time, 2026-12-11",
       "parts": {
         "RememberLost": "TRUE",
         "QuietTime": "TRUE",
@@ -44,6 +44,43 @@
           "against": "the fairness of LiveSpec",
           "promise": "kept",
           "why": "the promise TransferService states is of safety alone (its Spec has no fairness): a message that never comes to an end leaves none of its clauses"
+        },
+        {
+          "config": "TransferProtocol_live_without_fairness_judging.cfg",
+          "expect": "violates",
+          "property": "JudgingEnds",
+          "against": "the fairness of LiveSpec",
+          "promise": "kept",
+          "why": "the promise TransferService states is of safety alone (its Spec has no fairness): a message judged for ever leaves none of its clauses"
+        },
+        {
+          "config": "TransferProtocol_mutant_asks_past_max.cfg",
+          "expect": "violates",
+          "invariant": "TypeOK",
+          "against": "GiveUpEndCountsAsk in place of GiveUpEnd: a sender that gives its end up counts an ask past the most it makes",
+          "promise": "kept",
+          "why": "the mapping reads no count of asks, and no step reads it once the sender is done: only ReAsk and GiveUpEnd do, while it asks, and AskEnd sets it anew first"
+        },
+        {
+          "config": "TransferProtocol_without_quiet_restart_joined.cfg",
+          "expect": "violates",
+          "invariant": "OneMessage",
+          "without": "QuietRestart",
+          "promise": "broken"
+        },
+        {
+          "config": "TransferProtocol_without_quiet_restart_twice.cfg",
+          "expect": "violates",
+          "invariant": "AtMostOnce",
+          "without": "QuietRestart",
+          "promise": "broken"
+        },
+        {
+          "config": "TransferProtocol_without_quiet_time_held.cfg",
+          "expect": "violates",
+          "invariant": "NotHeldIsNot",
+          "without": "QuietTime",
+          "promise": "broken"
         },
         {
           "config": "TransferProtocol_without_remember_lost.cfg",

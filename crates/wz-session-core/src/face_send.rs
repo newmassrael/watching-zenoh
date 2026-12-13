@@ -218,47 +218,14 @@ impl Holder {
 /// How one face of a fan-out is sent the publish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FaceSend {
-    /// By a send that does not wait for a slot ([`after_probe`]).
+    /// By a send that does not wait for a slot: a face with no room is sent nothing on this pass,
+    /// and the pass's wait is for its room; a chain of fragments is sent as the caller's own send.
     Probe,
     /// By the caller's own send.
     Send,
     /// By a send whose wait was spent before it, with nothing of the session held: its link is
     /// asked for room without a wait, and one with none is the send's congestion past its wait.
     Spent,
-}
-
-/// What a send that does not wait for a slot found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProbeAnswer {
-    /// The face's link has no outbound slot.
-    NoRoom,
-    /// Sent.
-    Sent,
-    /// Refused, which the fan-out reports.
-    Failed,
-    /// The publish would leave as a chain of fragments, which such a send does not begin; or the
-    /// send has no way not to wait.
-    Chain,
-}
-
-/// What follows a send that does not wait for a slot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AfterProbe {
-    /// The face is sent nothing on this pass, and the pass's wait is for its room.
-    WaitForRoom,
-    /// On to the next face.
-    Next,
-    /// Send the face the publish as the caller's own send.
-    SendAsOwn,
-}
-
-/// What follows a send that did not wait for a slot and found `answer`.
-pub const fn after_probe(answer: ProbeAnswer) -> AfterProbe {
-    match answer {
-        ProbeAnswer::NoRoom => AfterProbe::WaitForRoom,
-        ProbeAnswer::Sent | ProbeAnswer::Failed => AfterProbe::Next,
-        ProbeAnswer::Chain => AfterProbe::SendAsOwn,
-    }
 }
 
 #[cfg(test)]
@@ -347,15 +314,5 @@ mod tests {
         }
         assert!(!Holder::Waiting.asks_room(HeldDrop::WaitForRoom));
         assert!(!Holder::Waiting.asks_room(HeldDrop::DropAtOnce));
-    }
-
-    /// No room passes the face by for the pass's wait; a send that went or was refused goes on; a
-    /// chain is sent as the caller's own.
-    #[test]
-    fn a_probe_waits_goes_on_or_sends_as_own() {
-        assert_eq!(after_probe(ProbeAnswer::NoRoom), AfterProbe::WaitForRoom);
-        assert_eq!(after_probe(ProbeAnswer::Sent), AfterProbe::Next);
-        assert_eq!(after_probe(ProbeAnswer::Failed), AfterProbe::Next);
-        assert_eq!(after_probe(ProbeAnswer::Chain), AfterProbe::SendAsOwn);
     }
 }
