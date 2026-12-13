@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Grant no link a narrowed allow cannot judge.
+'''
+changes = '''
+- fix(access-control): Grant no link a narrowed allow cannot judge.
+'''
+verification = '''
+- access-control 12, router-core 7; the new test was red before; clippy; 14 static gates; size 0/0/0
+'''
+carry = '''
+- a group stated without an interface is no longer admitted by an allow narrowed to one; capi-coop rule tests were running at the filing
+'''
