@@ -80,17 +80,21 @@
       <sce:assign target="at" expr="at + 1"/>
     </sce:while>
     <sce:var name="parts" type="bool" init="at &lt; len(a) || at &lt; len(b)"/>
-    <sce:if cond="at &lt; len(a) &amp;&amp; a[at] === 42">
-      <sce:assign target="parts" expr="false"/>
+    <sce:if cond="at &lt; len(a)">
+      <sce:if cond="a[at] === 42">
+        <sce:assign target="parts" expr="false"/>
+      </sce:if>
+      <sce:if cond="at + 1 &lt; len(a) &amp;&amp; a[at + 1] === 42">
+        <sce:assign target="parts" expr="false"/>
+      </sce:if>
     </sce:if>
-    <sce:if cond="at + 1 &lt; len(a) &amp;&amp; a[at + 1] === 42">
-      <sce:assign target="parts" expr="false"/>
-    </sce:if>
-    <sce:if cond="at &lt; len(b) &amp;&amp; b[at] === 42">
-      <sce:assign target="parts" expr="false"/>
-    </sce:if>
-    <sce:if cond="at + 1 &lt; len(b) &amp;&amp; b[at + 1] === 42">
-      <sce:assign target="parts" expr="false"/>
+    <sce:if cond="at &lt; len(b)">
+      <sce:if cond="b[at] === 42">
+        <sce:assign target="parts" expr="false"/>
+      </sce:if>
+      <sce:if cond="at + 1 &lt; len(b) &amp;&amp; b[at + 1] === 42">
+        <sce:assign target="parts" expr="false"/>
+      </sce:if>
     </sce:if>
     <sce:if cond="parts">
       <sce:return expr="false"/>
