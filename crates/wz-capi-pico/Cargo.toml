@@ -1820,6 +1820,12 @@ required-features = [
 
 # The memory a program provides for an area of the library: a process of its own, as the areas are
 # the process's.
+# Listeners over the program's transport at the build's limits, opened at once: what their opens
+# reserve of the host, read from the process alone, so a binary of its own.
+[[test]]
+name = "app_transport_reserve"
+required-features = ["app-transport", "peer"]
+
 [[test]]
 name = "memory_provider_doors"
 required-features = ["memory-provider", "object-pool"]
