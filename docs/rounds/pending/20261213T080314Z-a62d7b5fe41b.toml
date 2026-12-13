@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Say the budget table a tool reads where the selftests are chosen, not in a module an install runs.
+'''
+changes = '''
+- fix(tool-memory): Say what the tools read outside the module.
+'''
+verification = '''
+- tool_install_inputs_gate and tool_memory_gate --selftest pass on the merge; changed_gate_selftests --selftest and --check
+'''
+carry = '''
+- none
+'''
