@@ -3404,10 +3404,10 @@ impl<T: GroupTransport> GroupPlace<T> {
 
     /// One step of the session the place holds, its members' chains staged in `chains`, the
     /// Router of the group's face or the members' own buffers: a JOIN the face asked is made due,
-    /// the step taken, and a session that runs on says when it is next due. `Some(outcome)` once
-    /// the session ended, left in the join's cells for the face to read; a place that holds none
-    /// steps nothing and answers [`MulticastOutcome::Stopped`], which no join's cells take. A stop
-    /// the session's close asked in the join's cells is made instead of the step ([`Self::stop`]).
+    /// the step taken, and a session that runs on says when it is next due. Whether the session
+    /// ended, how left in the join's cells for the face to read; a place that holds none steps
+    /// nothing and answers an end no join's cells take. A stop the session's close asked in the
+    /// join's cells is made instead of the step ([`Self::stop`]).
     ///
     /// The chains are the group's across its joins, and a member's chains are keyed by its
     /// row in the dispatcher, which the next session gives again: a session's first step ends
@@ -3429,21 +3429,22 @@ impl<T: GroupTransport> GroupPlace<T> {
         host: &mut H,
         chains: &mut X,
         reader: &mut D,
-    ) -> Option<MulticastOutcome>
+    ) -> bool
     where
         X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
         H: for<'l> GroupHost<StepLink<'l, T>>,
         D: RunReader,
     {
         if self.opened().is_some_and(|run| run.shared.stop.get()) {
-            return Some(self.stop(host, chains));
+            self.stop(host, chains);
+            return true;
         }
         let Self { table, run } = self;
         let Some(run) = run.as_mut() else {
-            return Some(MulticastOutcome::Stopped);
+            return true;
         };
         let Some(step) = run.step.as_mut() else {
-            return Some(MulticastOutcome::Stopped);
+            return true;
         };
         // SAFETY: the member table lies in the group's row, which outlives the place; every reader
         // of the table reads it under the session's lock, which the hand of `reader` the step's
@@ -3451,7 +3452,7 @@ impl<T: GroupTransport> GroupPlace<T> {
         let Some(mut dispatcher) = (*table).and_then(|table| unsafe { table.as_ref().handle() })
         else {
             run.shared.write_end(MulticastOutcome::Stopped);
-            return Some(MulticastOutcome::Stopped);
+            return true;
         };
         if core::mem::take(&mut run.fresh) {
             chains.let_go_every();
@@ -3492,36 +3493,36 @@ impl<T: GroupTransport> GroupPlace<T> {
         let begun = step.begin(&run.params, clock.ms_at(now_us), &mut parts, stats, held);
         match begun {
             Ok(begun) => {
-                let mut reads = step.reads(begun, most, parts, stats);
+                let mut reads = step.reads(begun, most, &mut parts, stats);
                 reads.run(reader, now_us, deadline_us);
                 reads.settle(reader.hand());
-                None
+                false
             }
             Err(outcome) => {
                 chains.let_go_every();
-                run.shared.write_end(outcome.clone());
-                Some(outcome)
+                run.shared.write_end(outcome);
+                true
             }
         }
     }
 
     /// Stop the session the place holds (`wz_session_core::group_step::GroupStep::stop`): what
     /// the stage holds back and the Close leave through `host`, the members' chains in `chains`
-    /// end, and the end is left in the join's cells for the face to read, which is what it answers.
-    /// A place that holds no session stops nothing.
+    /// end, and the end is left in the join's cells for the face to read. A place that holds no
+    /// session stops nothing.
     // Out of line: the leave of the group and a step that finds the stop asked are this one body.
     #[inline(never)]
-    fn stop<X, H>(&mut self, host: &mut H, chains: &mut X) -> MulticastOutcome
+    fn stop<X, H>(&mut self, host: &mut H, chains: &mut X)
     where
         X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
         H: for<'l> GroupHost<StepLink<'l, T>>,
     {
         let Self { table, run } = self;
         let Some(run) = run.as_mut() else {
-            return MulticastOutcome::Stopped;
+            return;
         };
         let Some(step) = run.step.as_mut() else {
-            return MulticastOutcome::Stopped;
+            return;
         };
         // SAFETY: as [`Self::step`]'s; a stop reads nothing, so nothing is handed out under it.
         let dispatcher = (*table).and_then(|table| unsafe { table.as_ref().handle() });
@@ -3543,8 +3544,7 @@ impl<T: GroupTransport> GroupPlace<T> {
             step.stop(&mut parts, stats, unsafe { Hold::assume() })
         });
         chains.let_go_every();
-        run.shared.write_end(outcome.clone());
-        outcome
+        run.shared.write_end(outcome);
     }
 }
 
@@ -3813,7 +3813,7 @@ impl<
             place.step(clock, most, now_us, deadline_us, &mut host, rejoin, reader)
         };
         // An ended session's step left its end in the join's cells for the face to read.
-        if ended.is_some() {
+        if ended {
             return true;
         }
         reads.cells().took.set(place.read_to_bound());
@@ -4168,24 +4168,24 @@ impl<
         // SAFETY: as `Self::place_mut`; the stop borrows the slot's other fields alone.
         let place = unsafe { self.row.place.as_mut() };
         let mut rejoin = self.row.slot.member_rejoin();
-        // The end the stop answers is not read here: it left it in the join's cells, where the
-        // face takes it (`GroupFace::take_outcome`).
+        // The stop leaves the end in the join's cells, where the face takes it
+        // (`GroupFace::take_outcome`).
         #[cfg(feature = "reassembly-router")]
-        let _ = {
+        {
             let mut chains = match reasm {
                 Some(reasm) => ChosenChains::Router(reasm),
                 // SAFETY: as `GroupStep::run`'s, the buffers apart from the place in the group's
                 // row.
                 None => ChosenChains::Own(unsafe { rejoin.as_mut() }),
             };
-            place.stop(&mut host, &mut chains)
-        };
+            place.stop(&mut host, &mut chains);
+        }
         #[cfg(not(feature = "reassembly-router"))]
-        let _ = {
+        {
             // SAFETY: as `GroupStep::run`'s, the buffers apart from the place in the group's row.
             let rejoin = unsafe { rejoin.as_mut() };
-            place.stop(&mut host, rejoin)
-        };
+            place.stop(&mut host, rejoin);
+        }
         self.take_due_back();
     }
 }
@@ -5755,7 +5755,9 @@ mod place_tests {
             self.step_over(place, &mut *self.router.borrow_mut(), events)
         }
 
-        /// A step of `place` whose members' chains are `chains`, its events handed `events`.
+        /// A step of `place` whose members' chains are `chains`, its events handed `events`: how
+        /// the session ended, as the step left it in the join's cells, once it did, and a stop for
+        /// a place that held none.
         fn step_over<X>(
             &self,
             place: &mut GroupPlace<Socket>,
@@ -5765,7 +5767,7 @@ mod place_tests {
         where
             X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
         {
-            place.step(
+            let ended = place.step(
                 &self.clock,
                 core::num::NonZeroUsize::MIN,
                 self.now_us.get(),
@@ -5773,7 +5775,11 @@ mod place_tests {
                 &mut Beacon,
                 chains,
                 &mut SinkHand(events),
-            )
+            );
+            ended.then(|| match place.run.as_ref() {
+                Some(run) => run.shared.end().expect("an ended session left its end"),
+                None => MulticastOutcome::Stopped,
+            })
         }
 
         /// A chain of the member at row `member` of the dispatcher begun in the face's Router, as
@@ -5949,7 +5955,7 @@ mod place_tests {
     /// The end a session's step reaches is left in the join's cells, kept there across the leave
     /// of the session's run, which a join comes after, and taken once; an empty place's step leaves
     /// none. The CONTROL is a step of a session that runs on, which leaves no end. Turned red by a
-    /// step that leaves no end or one other than it answers (`GroupPlace::step`), a leave that
+    /// step that leaves no end or another's (`GroupPlace::step`), a leave that
     /// clears it (`GroupPlace::leave`), or a join that lands on it (`GroupPlace::vacant`).
     #[test]
     fn a_sessions_end_is_kept_in_its_cells_across_its_leave_and_taken_once() {
@@ -6078,13 +6084,13 @@ mod place_tests {
         let shared = join_cells();
         let mut place = GroupPlace::empty();
         let stop = |place: &mut GroupPlace<Socket>| {
-            place.stop(&mut Beacon, &mut *shell.router.borrow_mut())
+            place.stop(&mut Beacon, &mut *shell.router.borrow_mut());
         };
-        assert_eq!(stop(&mut place), MulticastOutcome::Stopped);
+        stop(&mut place);
         assert_eq!(shared.end(), None, "CONTROL: an empty place leaves no end");
 
         build(&mut place, seed(&wire, &shared));
-        assert_eq!(stop(&mut place), MulticastOutcome::Stopped);
+        stop(&mut place);
         assert_eq!(taken(&wire), ["close"]);
         assert!(wire.borrow().closed, "the stop released the link");
         assert_eq!(shared.end(), Some(MulticastOutcome::Stopped));
