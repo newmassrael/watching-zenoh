@@ -664,8 +664,7 @@ mod tests {
     }
 
     /// Two texts answer by the byte they part at where no wildcard opens there, and are read on
-    /// where one does: a `/` before a `**`, which covers no chunk, a `$*` and a `*`; a pair that
-    /// parts at another byte below `0` is read on too, and shares no key all the same. The answers
+    /// where one does: a `/` before a `**`, which covers no chunk, a `$*` and a `*`. The answers
     /// are asked on both backings and of both sides. Turned red by a relation that answers no at a
     /// `/` whose `**` takes nothing, at a `$` that opens a `$*`, or at a `*` against a literal,
     /// and by one that answers yes for a text its reader ran out of before the other ended.
