@@ -1961,6 +1961,26 @@
 "wz-capi-coop:tests::group_congested:::cdabcb8c std" = ""
 "wz-capi-coop:tests::group_congested:::cdabcb8c threads" = ""
 
+# A put that states an admission retry on a session whose one transport is its group, where its
+# faces share one send place: under the session's send lock, and in a build of one thread. Rows of
+# their own, as each near leg builds without `listen`, the form its tests are there to hold.
+# NOT YET MEASURED.
+"wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:3cf89ccd" = "wz-capi-coop|hook|tests::group_congested::a_put_that_states_a_retry|"
+"wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:3cf89ccd -default" = ""
+"wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:3cf89ccd admission-retry" = ""
+"wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:3cf89ccd app-transport" = ""
+"wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:3cf89ccd group" = ""
+"wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:3cf89ccd listen" = ""
+"wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:3cf89ccd std" = ""
+"wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:3cf89ccd threads" = ""
+"wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:572ab824" = "wz-capi-coop|hook|tests::group_congested::a_put_that_states_a_retry|"
+"wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:572ab824 -default" = ""
+"wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:572ab824 admission-retry" = ""
+"wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:572ab824 app-transport" = ""
+"wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:572ab824 group" = ""
+"wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:572ab824 listen" = ""
+"wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:572ab824 std" = ""
+
 # A reply a group's full socket had no room for is dropped and charged to the transport's
 # `tx.n_dropped`, as the tokio engine's group counts it. The test is a full group's socket's
 # (`tests::group_congested::`), a module beside `tests::group::` that the rows above do not
@@ -2015,10 +2035,12 @@
 "wz-capi-coop:tests::host_app::beside_a_group:::0755ec76 transport-shm" = ""
 
 # A publisher that joins a group and listens, its faces and groups under one send lock, sends its
-# puts as kept for the groups while no peer is up, and takes each put once one is
+# puts as kept for the groups while no peer is up, and takes each put once one is; a put that
+# states an admission retry is sent to the groups on its first pass alone
 # (`tests::host_app::puts_beside_a_group`).
 "wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790" = "wz-capi-coop|hook|tests::host_app::puts_beside_a_group::|"
 "wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 -default" = ""
+"wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 admission-retry" = ""
 "wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 app-transport" = ""
 "wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 group" = ""
 "wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 listen" = ""

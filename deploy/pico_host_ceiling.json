@@ -228,7 +228,7 @@
       },
       "landing": {
         "commit": "4670bc5540",
-        "why": "serialize-quota entered the catalogue on in the release profiles (host-peer-ext-admin among them): the build compiles one capability more, +9,212 B of text; read by Platform run 48194602401 at bdb818ed19"
+        "why": "serialize-quota entered the catalogue on in the release profiles (host-peer-ext-admin among them): the build compiles one capability more, and its text read +9,212 B over the reading at 04501dcc43; the same two commits linked on a Linux host (scripts/size-verdict.sh, ship) read +8,708, of which serialize-quota is 584 and the growth of the capabilities both had 8,124; read by Platform run 48194602401 at bdb818ed19"
       },
       "owes": [
         "WR-1",
@@ -250,7 +250,7 @@
       },
       "landing": {
         "commit": "4670bc5540",
-        "why": "serialize-quota entered the catalogue on in the release profiles (host-peer-ext-admin among them): the build compiles one capability more, +6,448 B of text; read by Platform run 48194602401 at bdb818ed19"
+        "why": "serialize-quota entered the catalogue on in the release profiles (host-peer-ext-admin among them): the build compiles one capability more, and its text read +6,448 B over the reading at 04501dcc43; how much of that is serialize-quota's was not measured at this width; read by Platform run 48194602401 at bdb818ed19"
       },
       "owes": [
         "WR-1",
