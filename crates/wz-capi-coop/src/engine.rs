@@ -71,12 +71,12 @@ use wz_session_core::face_table::FaceKind;
 use wz_session_core::filter_verdicts::FilterWays;
 /// The put each write filter's plan prepared, the faces it goes to a set of the session's places:
 /// read by a put under its face's own place alone.
-#[cfg(wz_face_places)]
+#[cfg(all(wz_prepared_puts, wz_face_places))]
 type PreparedPuts =
     wz_session_core::filter_verdicts::PreparedPuts<{ crate::arena::FACE_SLOT_WORDS }>;
 /// The put each write filter's plan prepared, as above, where every send is made under the
 /// session's send lock: kept and read under it.
-#[cfg(wz_send_lock)]
+#[cfg(all(wz_prepared_puts, wz_send_lock))]
 type PreparedPuts = wz_session_core::filter_verdicts::HeldPuts<{ crate::arena::FACE_SLOT_WORDS }>;
 /// One of them, as a put reads it.
 #[cfg(wz_prepared_puts)]
