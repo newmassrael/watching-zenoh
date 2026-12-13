@@ -7141,6 +7141,19 @@ mod group_rules;
 mod held_keys;
 #[cfg(feature = "group-host")]
 mod host_group;
+// A session over the host's links driven as a program of its build drives it (`Driven`).
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "quic",
+        all(
+            any(feature = "serial-host", feature = "unixpipe-host"),
+            target_os = "linux"
+        )
+    )
+))]
+mod driven;
 // Two sessions over a QUIC connection of the host's loopback, streamed and of datagrams alone.
 #[cfg(all(feature = "push", all(feature = "quic", feature = "listen")))]
 mod host_quic;
