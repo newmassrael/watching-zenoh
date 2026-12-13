@@ -262,7 +262,7 @@ The boundary:
 What is to be read before the code: CP-M1's reading of the copies of these arms inlined into the
 hot bodies text.md S4 names (`DirectSink::event` 2,250, `link_turn` 2,284, `drive_link` 2,729),
 which decides the order of the arms; and whether the group's reads hand the same arms through a
-second copy (`StepReader for DirectSink`), which one entry removes.
+second copy, which one entry removes (since read: they are walked into `DirectSink` itself).
 
 ## 4. Steps
 

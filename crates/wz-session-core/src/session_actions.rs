@@ -6532,12 +6532,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// A link over a TCP connection is capped as well by the MTU the session's
     /// rule gives the connection ([`crate::session_init_params::TcpLinkMtu`]),
     /// which zenoh's TCP and TLS links take as their MTU when they are made:
-    /// the link answers the connection, and the ABI the rule.
+    /// the link answers the connection, and the ABI the rule. A build with no
+    /// such rule (no `tcp-mss-batch`) asks for no connection. Out of line: both
+    /// ends' Inits, the check of the peer's and the batch of an established link
+    /// read it, and none on a send's way (`TxLimits` is what a send reads).
+    #[inline(never)]
     pub fn own_batch_advertisement(&self) -> u16 {
         let facts = self.link.tx.facts();
-        let rx = facts.rx_capacity();
-        let link = facts.tcp_connection().map_or(rx, |connection| {
-            rx.min(
+        let link = facts.rx_capacity();
+        #[cfg(feature = "tcp-mss-batch")]
+        let link = facts.tcp_connection().map_or(link, |connection| {
+            link.min(
                 self.params
                     .link_rx
                     .tcp_mtu

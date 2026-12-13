@@ -3215,10 +3215,13 @@ pub mod group_hold;
 #[cfg(feature = "session-multicast")]
 mod multicast_peer_rows;
 
-// Whether a table whose rows a remote peer adds (a group's members, their fragments' buffers, a
-// face's peers) grows past its fixed rows: types alone, so ungated, and an image that names no
-// growth links nothing of it.
+// Whether a table whose rows a remote peer adds (a group's members, a face's peers) grows past its
+// fixed rows: types alone, so ungated, and an image that names no growth links nothing of it.
 pub mod table_growth;
+
+// What a row of a group's member table holds past the table's own columns: its member's gates and
+// its member's chains. Types alone, so ungated, as the buffers a row may hold are.
+pub mod member_row;
 
 // The hasher of a session's tables whose keys a remote chooses, seeded from the session's entropy
 // source and not the process's. Only an allocator holds a hashed table.

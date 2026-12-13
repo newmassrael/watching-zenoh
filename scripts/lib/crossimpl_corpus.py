@@ -529,7 +529,13 @@ def strip_code(src: str) -> str:
     return "".join(out)
 
 
-def _helper_chunks() -> dict[str, str]:
+# A constant of the harness module, its name and what it is made of. A helper reaches a root through
+# one that holds the resolver as a value (a leg's run names the binary it spawns in a field of it),
+# so it is a helper of its own name, its text no part of the `fn` written before it.
+_HELPER_CONST_RE = re.compile(r"\n    (?:pub )?(?:const|static) ([A-Z][A-Za-z0-9_]*)\s*:([\s\S]*?;)(?=\n)")
+
+
+def _helper_chunks(src: str | None = None) -> dict[str, str]:
     """Every `common::*` helper, mapped to its source text.
 
     Extracted from [`helper_classes`] at R2325 so the SECOND question asked of
@@ -538,10 +544,12 @@ def _helper_chunks() -> dict[str, str]:
     of the fn-indent split. The module header's warning about C0 and A4 growing
     two greps of one question applies to this parse just as much: it is the
     single place that knows a helper is `fn` at one indent inside
-    `pub mod common { .. }`.
+    `pub mod common { .. }`. `src` is a harness text for the selftest, stripped.
     """
-    src = strip_code(LIB_RS.read_text())
-    chunks: dict[str, str] = {}
+    if src is None:
+        src = strip_code(LIB_RS.read_text())
+    chunks: dict[str, str] = {m.group(1): m.group(2) for m in _HELPER_CONST_RE.finditer(src)}
+    src = _HELPER_CONST_RE.sub("", src)
     # An item at the module's indent starts a piece: a `fn` is a helper of its own
     # name, and an `impl` block is a helper of its TYPE's name. The type is the unit
     # a call through a value reaches: `arm.wz_cdylib()` names `PicoHeaderArm` in its
@@ -1329,6 +1337,19 @@ fn a_local_named_like_a_method() { let console = "line"; read(console); }
 #[test]
 fn the_method_itself() { let node = Node; node.console(); }
 '''
+_SELFTEST_CONST = '''\
+pub mod common {
+    pub fn demo() -> PathBuf { root() }
+
+    fn before() -> u8 { 0 }
+
+    pub const RUN: Run = Run {
+        demo: demo,
+        args: [0; 2],
+    };
+    const SIZES: [u8; 2] = [1; 2];
+}
+'''
 _SELFTEST_IMPORTER = '''\
 use super::sib::{dialling as dial, quiet, Rig, BUDGET};
 
@@ -1400,6 +1421,14 @@ def selftest() -> bool:
             print("SELFTEST CONTROL sibling imports: the importing file reaches %s by "
                   "itself, so the fixture no longer covers the defect"
                   % sorted(alone.classes), file=sys.stderr)
+
+    # Red if a resolver a constant holds is reached by nothing that names the constant, or is
+    # credited to the function written before it: the runs of the demo's two engines hold theirs so.
+    chunks = _helper_chunks(strip_code(_SELFTEST_CONST))
+    if (sorted(chunks) != ["RUN", "SIZES", "before", "demo"] or "demo" not in chunks["RUN"]
+            or "RUN" in chunks["before"] or "demo" in chunks["before"]):
+        ok = False
+        print("SELFTEST a constant that holds a resolver: %s" % chunks, file=sys.stderr)
 
     # The CONTROL. A line-oriented reader over the same fixture must still be
     # blind to exactly the continued shapes; if it is not, this fixture has

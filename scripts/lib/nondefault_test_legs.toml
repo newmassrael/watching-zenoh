@@ -2282,6 +2282,14 @@
 "wz-capi-coop:tests::local_query::a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer:b3ceb5d2 local-queryable" = ""
 "wz-capi-coop:tests::local_query::a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer:b3ceb5d2 transport-shm" = ""
 
+# The same in a build whose reads are a team's (`read-team`): what a link's read kept of the
+# peer's naming is forgotten once a second link joined the face, though it went again.
+"wz-capi-coop:tests::multilink_join:::366ac4a4" = "wz-capi-coop|hook|tests::multilink_join::|"
+"wz-capi-coop:tests::multilink_join:::366ac4a4 connectivity" = ""
+"wz-capi-coop:tests::multilink_join:::366ac4a4 listen" = ""
+"wz-capi-coop:tests::multilink_join:::366ac4a4 read-team" = ""
+"wz-capi-coop:tests::multilink_join:::366ac4a4 transport-multilink" = ""
+
 # A second link to a peer a face is up to joins that face, or is refused with why.
 "wz-capi-coop:tests::multilink_join:::38d3bbf4" = "wz-capi-coop|hook|tests::multilink_join::|"
 "wz-capi-coop:tests::multilink_join:::38d3bbf4 connectivity" = ""
@@ -7675,6 +7683,35 @@
 "wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:c7e2969a declare-token" = ""
 "wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:c7e2969a rx-in-place" = ""
 "wz-session-core:session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate:c7e2969a session-unicast" = ""
+
+# The same build form as the rows of `c2f259c3` below, which has no `tcp-mss-batch` (a default
+# left out with the others): the batch a TCP link is advertised with is the configured one, as
+# zenoh-pico's is.
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7" = "wz-session-core|hook|session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule|"
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 -default" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 alloc" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 codec-close" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 codec-frame" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 codec-keep-alive" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 codec-open-body" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 interest-answer" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 keyexpr-dollar-star" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 keyexpr-includes" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 keyexpr-wildcard-double" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 keyexpr-wildcard-single" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 log" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 policy-selection" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 pubsub-put" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 request-put-del" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 session-unicast-accept" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 session-unicast-open" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 south-subregions" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 transport-fragmentation" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 transport-keepalive" = ""
+"wz-session-core:session_actions::bundle_tests::a_tcp_link_bounds_no_batch_in_a_build_without_the_rule:f414d3d7 tx-lend-only" = ""
 
 # Three switches of the session core that no row above turned on, which the feature-legs gate
 # (`nondefault_feature_legs_gate.py`) refuses; each row runs tests that read its switch.

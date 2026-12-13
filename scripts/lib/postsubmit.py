@@ -124,18 +124,27 @@ after another (`schedule-ready`, which reads the sheriff's records of main's fir
 0 then); only after it says so does the workflow leave the push for a daily run at 00:00 UTC and a
 manual one. Asked in another clone it answers nothing, as those records are not the sheriff's.
 
+## Some units of the newest tip
+
+`scripts/postsubmit.sh --only <unit>[,<unit>...]` judges the units named and no other: a parted
+lane's id names every part of it. They are planned, run, confirmed, recorded and searched for
+their culprit as a tip's run does it, so a later run of the whole tip inherits their receipts.
+`close --only` says each one's outcome, a pass too, and writes no record of the tip, since a tip
+is judged when every lane of it is: no row, ceiling or test record is kept from it. A name that
+is no unit of the tip is refused, so a misspelt one never reads as green.
+
 ## What it does not do
 
 It moves no branch and reverts nothing: a red on main is a debt paid in a round of its own (RFC
 0001, section 7). It admits nothing either: the queue's admission never reads a receipt.
 
 Usage:
-    python3 scripts/lib/postsubmit.py plan --head <tip> [--ids-out <file>]
+    python3 scripts/lib/postsubmit.py plan --head <tip> [--only <ids>] [--ids-out <file>]
     python3 scripts/lib/postsubmit.py units --head <commit> --ids <ids>
     python3 scripts/lib/postsubmit.py record --head <commit> --mode postsubmit|confirm|bisect \\
         --results <results.jsonl> --ids <ids> [--log <file>] [--started <time>]
     python3 scripts/lib/postsubmit.py retry --head <tip> --ids <ids> --results <file> --out <file>
-    python3 scripts/lib/postsubmit.py close --head <tip> [--red-out <file>]
+    python3 scripts/lib/postsubmit.py close --head <tip> [--only <ids>] [--red-out <file>]
     python3 scripts/lib/postsubmit.py show --head <tip>
     python3 scripts/lib/postsubmit.py culprit --lane <id> --tip <tip> [--depth N] [--next-out <file>]
     python3 scripts/lib/postsubmit.py rows --head <tip> --write <file>
@@ -147,12 +156,14 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import json
 import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gate_ledger as ledger  # noqa: E402
@@ -492,21 +503,41 @@ def receipt_id(receipt: dict) -> str:
     return hashlib.sha256(ledger.encode(receipt)).hexdigest()
 
 
-def lane_facts(root: Path, provider, head_sha: str) -> list[tuple[dict, str, list[dict]]]:
-    """(lane, D(L, head), its receipts) for every lane of G(head); an S lane's receipts are its
-    samples."""
+def chosen(lane_ids: list[str], only: list[str] | None) -> list[str]:
+    """The units of `lane_ids` that `only` names, in their order: one by its id, every part of a
+    parted lane by the lane's; all of them when `only` is None. LedgerError for a name that is
+    none of them."""
+    if only is None:
+        return lane_ids
+    named: set[str] = set()
+    for name in only:
+        units_named = {i for i in lane_ids if name in (i, ledger.split_id(i)[0])}
+        if not units_named:
+            raise ledger.LedgerError(f"`{name}` names no unit of the tip's lane set")
+        named |= units_named
+    if not named:
+        raise ledger.LedgerError("no unit is named")
+    return [i for i in lane_ids if i in named]
+
+
+def lane_facts(root: Path, provider, head_sha: str,
+               only: list[str] | None = None) -> list[tuple[dict, str, list[dict]]]:
+    """(lane, D(L, head), its receipts) for every lane of G(head), or those `only` names
+    (`chosen`); an S lane's receipts are its samples."""
     out = []
-    for lane_id, lane in sorted(ledger.lane_table(provider, head_sha).items()):
+    table = ledger.lane_table(provider, head_sha)
+    for lane_id in chosen(sorted(table), only):
+        lane = table[lane_id]
         digest = provider.digest(head_sha, lane_id)
         out.append((lane, digest, ledger.receipts(root, lane_id, digest)))
     return out
 
 
-def plan(root: Path, provider, head: str, ids_out: Path | None) -> int:
+def plan(root: Path, provider, head: str, ids_out: Path | None, only: list[str] | None = None) -> int:
     head_sha = ledger.resolve(root, head)
     rows = [(lane["id"], plan_state(lane["class"], ledger.verdicts_of(recs), sampled_here(recs, head_sha)),
              digest, recs)
-            for lane, digest, recs in lane_facts(root, provider, head_sha)]
+            for lane, digest, recs in lane_facts(root, provider, head_sha, only)]
     counts: dict[str, int] = {}
     for _, state, _, _ in rows:
         counts[state] = counts.get(state, 0) + 1
@@ -1094,12 +1125,23 @@ def quarantined(outcome_word: str, entry: dict | None) -> str:
     return "quarantined" if entry is not None and outcome_word in ("red", "flaky") else outcome_word
 
 
-def close(root: Path, provider, head: str, red_out: Path | None = None) -> int:
+class Clock(NamedTuple):
+    """What `close` reads of the time: the date a quarantine row is held to, and a record's time and
+    order. `main` hands the ledger's, the selftest a time of its own."""
+    today: Callable[[], datetime.date]
+    now: Callable[[], str]
+    recorded_ns: Callable[[], int]
+
+
+def close(root: Path, provider, head: str, clock: Clock, red_out: Path | None = None,
+          only: list[str] | None = None) -> int:
+    """Each lane's outcome at the tip, said and written as the tip's record; of the units `only`
+    names, said alone, as a tip is judged when every lane of it is."""
     head_sha = ledger.resolve(root, head)
     entries = ledger.quarantine_at(root, head_sha)
-    today = ledger.today_utc()
+    today = clock.today()
     lanes: dict[str, dict] = {}
-    for lane, digest, recs in lane_facts(root, provider, head_sha):
+    for lane, digest, recs in lane_facts(root, provider, head_sha, only):
         lanes[lane["id"]] = {
             "class": lane["class"],
             "digest": digest,
@@ -1121,12 +1163,16 @@ def close(root: Path, provider, head: str, red_out: Path | None = None) -> int:
         if said != lanes[lane["id"]]["outcome"]:
             lanes[lane["id"]].update(outcome=said, observed=lanes[lane["id"]]["outcome"],
                                      held=ledger.held_line(entry) if entry else None)
-    rec = tip_record(head_sha, lanes, ledger.now(), ledger.recorded_ns())
-    rec["turned"] = turned(judged_before(root, head_sha), rec, rowed_at(root, head_sha))
-    data = ledger.encode(rec)
-    ledger.publish(tips_dir(root, head_sha) / (hashlib.sha256(data).hexdigest() + ".json"), data)
+    rec = tip_record(head_sha, lanes, clock.now(), clock.recorded_ns())
+    if only is None:
+        rec["turned"] = turned(judged_before(root, head_sha), rec, rowed_at(root, head_sha))
+        data = ledger.encode(rec)
+        ledger.publish(tips_dir(root, head_sha) / (hashlib.sha256(data).hexdigest() + ".json"), data)
     for line in tip_lines(rec):
         print(line)
+    if only is not None:
+        for lane_id in sorted(i for i, lane in lanes.items() if lane["outcome"] == "pass"):
+            print(f"  pass       {lane_id}  digest {lanes[lane_id]['digest'][:12]}")
     if red_out is not None:
         red_out.write_text(",".join(i for i in rec["red"] if lanes[i].get("outcome") == "red"),
                            encoding="utf-8")
@@ -1558,6 +1604,64 @@ def selftest() -> int:
                quiet(lambda: (rowed_at(root, c3), rowed_at(root, c4), rowed_at(root, c1)))
                == ({"A"}, set(), set()), quiet(lambda: (rowed_at(root, c3), rowed_at(root, c4))))
 
+    # Red when a part's failure is said of another part, a run over some units writes the tip's
+    # record (the tip would read as judged), a name that is no unit reads as green, or a lane's
+    # id misses a part of it. `Vasan:a.x` failed twice, `Vasan:b.y` passed, `Other` has no run.
+    parts_set = ["Other", "Vasan:a.x", "Vasan:b.y"]
+
+    class Parts:
+        def lanes(self, rev: str, decls_from: str | None = None, judged: bool = True) -> list[dict]:
+            return [{"id": i, "class": "D", "unit": {"name": i, "argv": ["run", i]}} for i in parts_set]
+
+        def digest(self, rev: str, lane_id: str, decls_from: str | None = None) -> str:
+            return hashlib.sha256(lane_id.encode()).hexdigest()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root, provider = Path(tmp), Parts()
+        ledger.git(root, "init", "-q", "-b", "main")
+        ledger.git(root, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                   "-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty", "-m", "c")
+        tip = ledger.resolve(root, "HEAD")
+        for n, (lane_id, verdict) in enumerate((("Vasan:a.x", "fail"), ("Vasan:a.x", "fail"), ("Vasan:b.y", "pass"))):
+            ledger.write_receipt(root, {
+                "schema": ledger.SCHEMA, "lane": "Vasan", "lane_id": lane_id, "part_or_leg": lane_id[6:],
+                "class": "D", "digest": provider.digest(tip, lane_id), "verdict": verdict, "commit": tip,
+                "host": f"h{n}", "ended": f"t{n}", "recorded_ns": n + 1, "mode": "postsubmit"})
+        red_out = root / "red"
+        clock = Clock(lambda: datetime.date(2026, 1, 2), lambda: "2026-01-02T00:00:00Z", lambda: 9)
+
+        def told(fn) -> tuple[object, str]:
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+                try:
+                    got = fn()
+                except ledger.LedgerError as exc:
+                    got = str(exc)
+            return got, said.getvalue()
+
+        code, said = told(lambda: close(root, provider, tip, clock, red_out, ["Vasan"]))
+        expect("a lane's id judges every part of it: the red one is red and the other says its pass",
+               code == RED and red_out.read_text(encoding="utf-8") == "Vasan:a.x"
+               and any(ln.split()[:2] == ["red", "Vasan:a.x"] for ln in said.splitlines())
+               and any(ln.split()[:2] == ["pass", "Vasan:b.y"] for ln in said.splitlines())
+               and "Other" not in said, (code, said))
+        code, said = told(lambda: close(root, provider, tip, clock, red_out, ["Vasan:b.y"]))
+        expect("a red part keeps no other part from green", code == GREEN and not red_out.read_text(encoding="utf-8")
+               and "Vasan:a.x" not in said, (code, said))
+        expect("a run over some units leaves the tip without a record", newest_record(root, tip) is None)
+        ids = root / "ids"
+        code, said = told(lambda: plan(root, provider, tip, ids, ["Other", "Vasan:a.x"]))
+        expect("a plan over some units runs the one without a verdict alone",
+               code == 1 and ids.read_text(encoding="utf-8") == "Other" and "Vasan:b.y" not in said, (code, said))
+        for bad in (["Vasan:a"], ["Other", "Nope"], []):
+            got = [told(lambda: plan(root, provider, tip, None, bad))[0],
+                   told(lambda: close(root, provider, tip, clock, None, bad))[0]]
+            expect(f"{bad} names no unit and is refused", all(isinstance(g, str) for g in got), got)
+        code, _ = told(lambda: close(root, provider, tip, clock))
+        rec = newest_record(root, tip)
+        expect("a run over every lane writes the record", code == RED and rec is not None
+               and sorted(rec["lanes"]) == parts_set and rec["recorded_ns"] == 9, rec)
+
     print(f"postsubmit selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0
 
@@ -1574,6 +1678,7 @@ def main() -> int:
     p = sub.add_parser("plan")
     p.add_argument("--head", default="HEAD")
     p.add_argument("--ids-out", type=Path, help="write the ids of the lanes to run here, comma-separated")
+    p.add_argument("--only", help="the units to plan, comma-separated; a parted lane's id is every part of it")
     p = sub.add_parser("units")
     p.add_argument("--head", default="HEAD")
     p.add_argument("--ids", required=True)
@@ -1587,6 +1692,7 @@ def main() -> int:
     p = sub.add_parser("close")
     p.add_argument("--head", default="HEAD")
     p.add_argument("--red-out", type=Path, help="write the ids of the red lanes here, comma-separated")
+    p.add_argument("--only", help="the units to say the outcomes of, as `plan` takes them; writes no record")
     p = sub.add_parser("retry")
     p.add_argument("--head", default="HEAD")
     p.add_argument("--ids", required=True)
@@ -1628,8 +1734,10 @@ def main() -> int:
         if args.cmd == "schedule-ready":
             return schedule_ready(REPO_ROOT, args.head, args.count)
         provider = ledger.LaneDigest(REPO_ROOT)
+        named = getattr(args, "only", None)
+        only = None if named is None else [i for i in named.split(",") if i]
         if args.cmd == "plan":
-            return plan(REPO_ROOT, provider, args.head, args.ids_out)
+            return plan(REPO_ROOT, provider, args.head, args.ids_out, only)
         if args.cmd == "units":
             for unit in units(REPO_ROOT, provider, args.head, [i for i in args.ids.split(",") if i]):
                 print(json.dumps(unit, separators=(",", ":")))
@@ -1643,7 +1751,8 @@ def main() -> int:
                          args.results, args.out)
         if args.cmd == "culprit":
             return culprit(REPO_ROOT, provider, args.lane, args.tip, args.depth, args.next_out)
-        return close(REPO_ROOT, provider, args.head, args.red_out)
+        clock = Clock(ledger.today_utc, ledger.now, ledger.recorded_ns)
+        return close(REPO_ROOT, provider, args.head, clock, args.red_out, only)
     except ledger.LedgerError as exc:
         print(f"postsubmit: {exc}", file=sys.stderr)
         return USAGE

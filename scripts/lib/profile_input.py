@@ -139,6 +139,13 @@ def kept_outside(path: pathlib.Path) -> Profile:
     return Profile(path.stem, path, path.read_bytes(), False)
 
 
+def option_of(value: str) -> str:
+    """The option of `OPTIONS` the value of an option that takes a profile either way stands for: a
+    file's name ends in `.conf`, which no registered profile's can (`PROFILE_ID_RE`), so one value
+    never says both."""
+    return FILE if value.endswith(".conf") else REGISTERED
+
+
 def given(option: str, value: str) -> Profile:
     """The profile the option `option` (`OPTIONS`) names with `value`."""
     if option == REGISTERED:
@@ -217,6 +224,10 @@ def selftest() -> int:
             lambda: given(REGISTERED, f"../profiles/{release.stem}"))
     refused("a preset's word", "preset package", lambda: given(REGISTERED, preset_word(PRESETS[0])))
     refused("an option that names no profile", "names no profile", lambda: given("--preset", PRESETS[0]))
+    expect("an option that takes either reads a name as a registered profile and `<ID>.conf` as a file",
+           [option_of(value) for value in (release.stem, f"{release.stem}.conf", "profile-input/a.conf", "a/b")]
+           == [REGISTERED, FILE, FILE, REGISTERED]
+           and [p.stem for p in wz_config.PROFILES.glob("*.conf") if option_of(p.stem) != REGISTERED] == [])
 
     with tempfile.TemporaryDirectory(prefix="wz-profile-input-") as tmp:
         outside = pathlib.Path(tmp) / "outside"
