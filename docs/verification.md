@@ -120,6 +120,12 @@ built without a sanitizer, so the run sees none of the lane's flags: a program's
 misaligned, null or out-of-bounds access through a pointer the library handed it, or a shift past
 its width, ends the run with its report.
 
+The gate judges it in parts, each with a verdict and a key of its own: every unit by
+`<unit>.<crate>`, and the legs `programs` and `upstream` (`python3 scripts/lib/verify_plan.py
+--parts asan`). A unit's key holds what a test build of its crate reads, so a change runs the parts
+it moved and a red part hides no other's green. `bash scripts/postsubmit.sh --only Vasan` judges
+them on the fleet at the newest tip of main, and `--only Vasan:kit-pico.wz-session-core` one.
+
 Proves: no out-of-bounds access, use after free, double free or use after return on the paths the
 runs took, in Rust code, in std where wz handed it memory, and in the C programs; the same on every
 path an allocation failed at, of the calls the memory instruments sweep; and no undefined behaviour

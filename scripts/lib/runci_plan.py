@@ -221,6 +221,15 @@ lays and the lister reads (`formal_units.py parts`). A part's key holds the file
 and the unit's own line of the product, so a change to one model runs that model's units again,
 and a receipt of a unit no change moved is taken at any commit.
 
+Layer Vasan is parted by its builds (`VERIFY_PARTED`): a part is one unit of
+`scripts/lib/verify_plan.py` (`<unit>.<crate>`, one crate's tests in one feature set) or one of
+the two legs that run programs against the C library (`programs`, `upstream`). Run whole it is
+one verdict, which one red unit keeps from every other and any change of any of their sources
+takes again. A unit's key holds what a test build of its crate reads, and a leg's
+what the lane's declared packages read; each also holds every manifest and what the lane itself
+reads outside the packages. `scripts/postsubmit.sh --only Vasan:<part>` judges the parts named
+at the newest tip of main.
+
 ## A lane a schedule runs
 
 A lane is wired when a step of a hosted workflow runs it, and the hosted workflows are
@@ -516,6 +525,7 @@ PARTED_LANES: dict[str, tuple[str, list[str]]] = {
     "FM": ("WZ_FM_PART", ["python3", "scripts/lib/formal_units.py", "parts"]),
     "C1bnl": ("WZ_C1BNL_PART", ["python3", "scripts/lib/nondefault_legs.py", "parts",
                                 "--table", "scripts/lib/nondefault_test_legs.toml"]),
+    "Vasan": ("WZ_VASAN_PART", ["python3", "scripts/lib/verify_plan.py", "--parts", "asan"]),
 }
 #: What a lister may not run: a plan runs confined, on a tree it cannot write (bx docs/rfc/0066), so a
 #: lister reads its parts and builds nothing, and `scripts/wz-verify.sh` builds its gate on every call.
@@ -540,10 +550,11 @@ LEG_PARTED = ("C0", "C1ay", "C1mc")
 #: The parted lanes whose part reads less of the tree than the lane run whole: a part of one is a
 #: crate and a feature (`<crate>.<feature>`), and its digest reads the crate's closure and, of the
 #: crate's own sources, those `doc_part_sources.py` selects for the feature (`lane_digest._narrow`).
-INPUT_PARTED = ("C1bzr", "C1bz", "C1ef", "C1bnl", "FM")
+INPUT_PARTED = ("C1bzr", "C1bz", "C1ef", "C1bnl", "FM", "Vasan")
 #: What parts a crate from its feature in a part of `INPUT_PARTED` of neither `LEG_TABLE_PARTED` nor
-#: `PRODUCT_PARTED`: a unit carries it (`UNIT_NAME`),
-#: a crate's name never holds it and a feature's name holds it only after the crate's.
+#: `PRODUCT_PARTED`, and a verification unit from its crate in a part of `VERIFY_PARTED`: a unit
+#: carries it (`UNIT_NAME`), neither a crate's name nor a verification unit's ever holds it, and a
+#: feature's name holds it only after the crate's.
 FEATURE_PART_SEP = "."
 #: The lanes of `INPUT_PARTED` whose part is a member alone (`<crate>`): it documents the crate in
 #: every set it declares, so its digest reads the crate's closure and every source of the crate.
@@ -556,6 +567,10 @@ LEG_TABLE_PARTED = ("C1bnl",)
 #: by the action that makes it: the plan lays the product (`plan_uses`) and the lister reads it, and
 #: a part's key reads what the product says its unit reads (`lane_digest._unit_narrow`).
 PRODUCT_PARTED: dict[str, str] = {"FM": "formal-units"}
+#: The lanes of `INPUT_PARTED` whose parts are the units of `verify_plan.py` (`<unit>.<crate>`) and
+#: the lane's legs of programs: a unit's key reads a test build of its crate, a leg's the packages
+#: the lane's entry declares (`lane_digest._verify_narrow`).
+VERIFY_PARTED = ("Vasan",)
 #: What a leg-parted lane's function reads its part's legs from, after its part key.
 PART_LEGS_SUFFIX = "_LEGS"
 #: The suffix of a lane's part key that names the key of its narrowing (`tests_key`).
@@ -1699,6 +1714,13 @@ def selftest() -> int:
     # table), or is parted by member too (its part names a leg, not a crate).
     assert set(LEG_TABLE_PARTED) <= set(INPUT_PARTED) and not set(LEG_TABLE_PARTED) & set(CRATE_PARTED), \
         LEG_TABLE_PARTED
+    cases += 1
+    # Red if a lane parted by its builds is not parted by what it reads (a red unit would be judged
+    # again with every other one's change), or is parted another way too (`_narrow` reads one).
+    assert PARTED_LANES["Vasan"] == ("WZ_VASAN_PART", ["python3", "scripts/lib/verify_plan.py", "--parts", "asan"]), \
+        PARTED_LANES["Vasan"]
+    assert set(VERIFY_PARTED) <= set(INPUT_PARTED), VERIFY_PARTED
+    assert not set(VERIFY_PARTED) & {*CRATE_PARTED, *LEG_TABLE_PARTED, *PRODUCT_PARTED}, VERIFY_PARTED
     cases += 1
     # Red if a lister runs a build: the confined plan cannot write, and one such lister refuses
     # the plan of every lane.
