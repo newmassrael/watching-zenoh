@@ -170,11 +170,10 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     /// the ports go for the next. A client's ports are held for its whole life: its listener is
     /// bound and serves nobody, as zenoh's client routes over the one face it dialled
     /// (`zenoh/src/net/routing/hat/client/mod.rs` @
-    /// `debug_assert_eq!(self.owned_faces(ctx.tables).count(), 1);`). Whether the ports are held.
+    /// `debug_assert_eq!(self.owned_faces(ctx.tables).count(), 1);`).
     ///
-    /// Out of line: every wait asks it, and a turn and a read's wait each took a copy of its walk
-    /// of the faces.
-    fn hold_ports_while_handshaking(&mut self) -> bool;
+    /// Out of line: every wait asks it, and a turn and a read's wait each took a copy of it.
+    fn hold_ports_while_handshaking(&mut self);
 
     /// Whether the table holds as many faces as `max_faces` admits beside the dial role's, a place
     /// kept for a departed face counted among them (`EngineHalf::keep_departed`): it is not given up, so
@@ -305,6 +304,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         self.engine.transport.links.advance_face_id();
         let at = held.at();
+        // The bound its first dial is given where that endpoint states one; the walk's later dials
+        // are given theirs by the look (`FaceIo::dial_bound_ms`).
+        #[cfg(feature = "link-settings")]
+        let bound = {
+            let transport = &self.engine.transport;
+            match &dial {
+                Beside::Row { row, .. } => transport.handshake_bound_ms(
+                    transport.endpoints.dial_text(*row),
+                    dialled_for(Some(&DialEndpoint::Listed(*row)), self.engine.found_node())
+                        .as_ref(),
+                ),
+                Beside::Named { named, node } => {
+                    transport.handshake_bound_ms(named.as_str(), node.as_ref())
+                }
+            }
+        };
         // Its life walks the session's endpoints from its row while the retry lasts, or the one
         // endpoint named apart once.
         let life = match &dial {
@@ -348,8 +363,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(place) = self.faces.get_mut(at) {
             // The life dials its endpoint at its open, the dial begun above; a refusal waits at
             // the retry's pace, the read looking at the life once it is due.
-            let _ = place.row.life.input(LinkInput::Open, now_us);
-            let _ = place.row.life.input(answer, now_us);
+            let lives = &mut self.engine.lives;
+            let _ = place.row.life.input(LinkInput::Open, now_us, lives);
+            #[cfg(feature = "link-settings")]
+            place.row.life.bound_dial(bound);
+            let _ = place.row.life.input(answer, now_us, lives);
         }
         Ok(id)
     }
@@ -374,7 +392,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         self.engine.transport.links.advance_face_id();
         let at = held.at();
-        let life = (self.link_times(), LinkRole::Taken, 0);
+        let times = self.link_times();
+        // A link taken on a port whose endpoint states its own handshake bound is held to it.
+        #[cfg(feature = "link-settings")]
+        let times = {
+            let transport = &self.engine.transport;
+            LinkTimes {
+                accept_timeout_ms: transport
+                    .handshake_bound_ms(transport.endpoints.listen_text(port), None)
+                    .unwrap_or(times.accept_timeout_ms),
+                ..times
+            }
+        };
+        let life = (times, LinkRole::Taken, 0);
         if self.push_face(held, life, super::link_sets::taken(port)) {
             Ok(at)
         } else {
@@ -383,23 +413,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     fn handshakes_full(&self) -> bool {
-        let pending = self
-            .faces
-            .placed()
-            .filter(|(_, place)| {
-                place.row.id != DIAL_FACE
-                    && matches!(place.row.life.phase(), LinkPhase::Handshaking { .. })
-            })
-            .count();
+        let pending = self.engine.lives.handshakes();
+        // A test build holds the census to the faces it counts at each read.
+        debug_assert_eq!(
+            pending,
+            self.faces
+                .placed()
+                .filter(|(_, place)| {
+                    place.row.id != DIAL_FACE
+                        && matches!(place.row.life.phase(), LinkPhase::Handshaking { .. })
+                })
+                .count(),
+            "the census counts each handshake of a face beside the dial role's"
+        );
         pending >= self.engine.config.accept_pending
     }
 
     #[inline(never)]
-    fn hold_ports_while_handshaking(&mut self) -> bool {
+    fn hold_ports_while_handshaking(&mut self) {
         let held = self.engine.config.whatami == WhatAmI::Client
             || (self.handshakes_full() && !self.engine.policy.accept_pending_close());
         self.engine.transport.links.hold_ports(held);
-        held
     }
 
     fn faces_full(&mut self) -> bool {

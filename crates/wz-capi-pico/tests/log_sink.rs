@@ -325,7 +325,7 @@ fn an_open_refused_by_its_endpoint_tells_the_sink_why() {
     let link = kept.of("link");
     assert!(
         link.iter()
-            .any(|seen| seen.level == ZEXT_LOG_LEVEL_WARN && seen.message.contains("to dial: ")),
+            .any(|seen| seen.level == ZEXT_LOG_LEVEL_WARN && seen.message.starts_with("dial 0: ")),
         "the refusal reached the sink by the open's return: {link:?}"
     );
     unset();

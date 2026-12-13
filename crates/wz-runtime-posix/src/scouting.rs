@@ -28,11 +28,12 @@
 use core::ffi::c_int;
 use core::net::{IpAddr, SocketAddr};
 
-use wz_runtime_coop::udp_link::DatagramSocket;
+use wz_runtime_coop::udp_link::{DatagramSocket, ReadDatagram};
 use wz_session_core::bounded::{BoundedVec, Static};
 use wz_session_core::caps::MAX_SCOUT_INTERFACES;
+use wz_session_core::text_out::AddrText;
 
-use crate::group::{Arrival, MulticastSocket};
+use crate::group::{Arrival, CallFailure, CallText, MulticastSocket};
 #[cfg(feature = "scout-group-socket")]
 use crate::multicast::{bind_scout_group, ScoutGroupSocket};
 use crate::multicast::{AskAddress, Destinations};
@@ -83,7 +84,7 @@ impl<S> ScoutMember<S> {
 
 /// A host socket a window waits on among its other members for a datagram: an entry of a set made
 /// once with the window's members, so a wait collects nothing.
-pub trait ReadableAmong: DatagramSocket {
+pub trait ReadableAmong: DatagramSocket<Error: CallFailure> {
     /// The socket as an entry of the set: the system's poll entry for it.
     type Entry;
     /// The socket's entry, made when it joins the set.
@@ -307,8 +308,9 @@ impl<S: ReadableAmong> ScoutMembers<S> {
                 Ok(()) => sent = true,
                 Err(error) => {
                     wz_session_core::diag_debug!(
-                        "scout: a Scout did not leave by {}: {error:?}",
-                        member.peer
+                        "scout: a Scout did not leave by {}: {}",
+                        AddrText(member.peer),
+                        CallText(error)
                     )
                 }
             }
@@ -325,18 +327,22 @@ impl<S: ReadableAmong> ScoutMembers<S> {
     /// whose read fails is read no more ([`ReadableAmong::ignore_entry`]), and the others keep
     /// their places.
     pub fn drain(&mut self, buffer: &mut [u8], mut on_datagram: impl FnMut(&[u8])) -> bool {
-        self.drain_while(buffer, |datagram| {
-            on_datagram(datagram);
+        self.drain_while(buffer, |read| {
+            // A datagram longer than the buffer is no answer the scout can read: none of it is.
+            if let ReadDatagram::Whole(datagram) = read {
+                on_datagram(datagram);
+            }
             true
         })
     }
 
-    /// [`Self::drain`], the round ended at the datagram `on_datagram` answers `false` to, which
-    /// `buffer` is left as it was read.
+    /// [`Self::drain`], each datagram longer than `buffer` handed on as the head of it the
+    /// buffer took, told cut, and the round ended at the read `on_datagram` answers `false` to,
+    /// which `buffer` is left as it was read.
     pub fn drain_while(
         &mut self,
         buffer: &mut [u8],
-        mut on_datagram: impl FnMut(&[u8]) -> bool,
+        mut on_datagram: impl FnMut(ReadDatagram<'_>) -> bool,
     ) -> bool {
         let mut any = false;
         for (member, entry) in self.members.iter_mut().zip(self.readable.iter_mut()) {
@@ -352,17 +358,19 @@ impl<S: ReadableAmong> ScoutMembers<S> {
                 // A datagram sent to no group the member keeps, which a socket bound to the
                 // wildcard is handed: read past, and the window reads on.
                 Ok(Some(None)) => any = true,
-                // A datagram longer than the buffer is no answer the scout can read: none of it is.
-                // It was read all the same, so the window reads on.
-                Ok(Some(Some(got))) if got.cut => {
-                    any = true;
-                    wz_session_core::diag_debug!("scout: a datagram longer than the buffer");
-                }
                 // A read that says it wrote more than the buffer holds failed.
                 Ok(Some(Some(got))) => match buffer.get(..got.len) {
-                    Some(datagram) => {
+                    Some(bytes) => {
                         any = true;
-                        if !on_datagram(datagram) {
+                        let read = if got.cut {
+                            wz_session_core::diag_debug!(
+                                "scout: a datagram longer than the buffer"
+                            );
+                            ReadDatagram::Cut(bytes)
+                        } else {
+                            ReadDatagram::Whole(bytes)
+                        };
+                        if !on_datagram(read) {
                             break;
                         }
                     }
@@ -373,7 +381,7 @@ impl<S: ReadableAmong> ScoutMembers<S> {
                     }
                 },
                 Err(error) => {
-                    wz_session_core::diag_debug!("scout: a member was lost: {error:?}");
+                    wz_session_core::diag_debug!("scout: a member was lost: {}", CallText(error));
                     member.lost = true;
                     S::ignore_entry(entry);
                 }
@@ -649,7 +657,7 @@ mod tests {
     }
 
     impl DatagramSocket for Scripted {
-        type Error = ();
+        type Error = Broken;
 
         wz_runtime_coop::with_heap_link_seams! {
             type Waits = wz_runtime_coop::session_drive::NoWaits;
@@ -657,15 +665,15 @@ mod tests {
 
         type Net = ();
 
-        fn bind(_net: &(), _at: SocketAddr) -> Result<Self, ()> {
-            Err(())
+        fn bind(_net: &(), _at: SocketAddr) -> Result<Self, Broken> {
+            Err(Broken)
         }
 
         fn local(&self) -> SocketAddr {
             SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
         }
 
-        fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), ()> {
+        fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), Broken> {
             Ok(())
         }
 
@@ -675,13 +683,13 @@ mod tests {
             false
         }
 
-        fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
+        fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, Broken> {
             self.try_recv(buf)
         }
 
-        fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
+        fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Broken> {
             if self.broken.get() {
-                return Err(());
+                return Err(Broken);
             }
             let Some(datagram) = self.queued.borrow_mut().pop() else {
                 return Ok(None);
@@ -693,6 +701,20 @@ mod tests {
                 return Ok(Some(Received::whole(buf.len() + 1, self.local())));
             }
             Ok(Some(Received::copied(bytes.len(), buf.len(), self.local())))
+        }
+    }
+
+    /// The failure of every call of a broken `Scripted` socket: a read, with no code.
+    #[derive(Debug, Clone, Copy)]
+    struct Broken;
+
+    impl CallFailure for Broken {
+        fn call(&self) -> &'static str {
+            "Recv"
+        }
+
+        fn code(&self) -> Option<i32> {
+            None
         }
     }
 

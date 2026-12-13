@@ -104,6 +104,18 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
+        needles: &["scripts/lib/merge_drivers.py --check --clone"],
+        seconds: "not timed in the hook; --check alone, the tree's reads, took 0.35 s over this \
+                  repository (2026-12-13), and --clone adds two attribute reads and one config read",
+        why: "a merge driver is a name .gitattributes gives a path and a command each clone \
+              registered by hand, and git merges a path whose driver the clone lacks as text, \
+              silently; nothing read whether a session's clone or the landing queue integrator's \
+              held the drivers bx.toml declares; this refuses a push whose tree names a merge or \
+              a path otherwise than bx.toml, or from a clone that does not merge a declared path \
+              by the declared command",
+        judges: true,
+    },
+    Required {
         needles: &["scripts/lib/red_lanes.py --judge"],
         seconds: "0.39 (origin/main~5..origin/main, no row on main; a row adds lane_digest's \
                   digest of that unit at both ends)",
@@ -193,7 +205,8 @@ const REQUIRED: &[Required] = &[
         needles: &["scripts/lib/capi_library_build.py --check"],
         seconds: "0.5 (the checkout's manifest, 2026-12-11; the hook's read adds one git show)",
         why: "a repository that pins wz is refused every pico C library it builds while the ABI \
-              crate's \x60pinning-lock\x60 misses a feature of the crate, and no build of wz's \
+              crate's lock (\x60crates/wz-capi-pico/Cargo.toml\x60 @ \x60pinning-lock = [\x60) misses a \
+              feature of the crate, and no build of wz's \
               own reads the list; Layer C0 alone read it, after the landing, and named a missed \
               feature among two dozen other red legs; pre-commit refuses the commit that leaves \
               one out, and a landing's merge runs no commit hook; this refuses a landing to main \
@@ -1040,7 +1053,7 @@ mod tests {
         );
         assert_eq!(
             lines[1 + REQUIRED.len() + DEFERRED.len()],
-            "hook-default-region: OK -- 12 check(s) run on every push through .githooks/pre-push, \
+            "hook-default-region: OK -- 14 check(s) run on every push through .githooks/pre-push, \
              10 deferral(s) are still deferred, 12 check(s) left to hosted lanes run there"
         );
         let refused = check(

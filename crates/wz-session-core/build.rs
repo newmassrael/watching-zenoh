@@ -321,4 +321,23 @@ fn main() {
     if egress_gate && on("CARGO_FEATURE_EGRESS_QOS_OVERWRITE") {
         println!("cargo:rustc-cfg=wz_egress_qos");
     }
+
+    // The table of key ids the build is made with (`static-key-ids`, `src/static_key_ids.rs`): the
+    // one `WZ_STATIC_KEY_IDS` names, which `scripts/lib/wz_config.py --static-key-ids` writes, or
+    // the table of no key where it names none, handed to the crate as `WZ_STATIC_KEY_TABLE`. A
+    // relative path is read from this crate's directory and handed on whole, since the compiler
+    // reads the file from a directory of its own: so a test leg, whose environment cannot name a
+    // checkout's absolute path, builds with a table of the tree (the crate's own fixture).
+    println!("cargo:rerun-if-env-changed=WZ_STATIC_KEY_IDS");
+    if on("CARGO_FEATURE_STATIC_KEY_IDS") {
+        let crate_dir =
+            std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
+        let table = match std::env::var_os("WZ_STATIC_KEY_IDS") {
+            // `join` keeps an absolute path as it is.
+            Some(named) => crate_dir.join(named),
+            None => crate_dir.join("src/static_key_ids/none_generated.rs"),
+        };
+        println!("cargo:rerun-if-changed={}", table.display());
+        println!("cargo:rustc-env=WZ_STATIC_KEY_TABLE={}", table.display());
+    }
 }

@@ -369,7 +369,8 @@ wz_home_path_pending 'pre-commit' ':' || exit 1
 # commit whose parent is a merge asks every lock, whether it stages a subject or not.
 # That second half also covers the merge git concludes by itself, which runs no
 # pre-commit at all: conformance/differential-coop/Cargo.lock went stale on main that
-# way the same day, through merges nothing here ever saw.
+# way the same day, through merges nothing here ever saw. Every check whose subject a
+# merge of two sides moves out of step settles it through the one rule (`_merge_owes`).
 
 # The package name of a manifest, from the checkout, or from HEAD when the commit deletes
 # it; empty for a virtual workspace root.
@@ -399,16 +400,30 @@ _lock_resolves_any() {
         END { judge(); exit (found ? 0 : 1) }' "$1"
 }
 
-staged_lock_subject=$(_staged_matching '(^vendor/sce$|(^|/)Cargo\.(toml|lock)$)') || exit 1
-lock_concludes_merge=0
+# Where this commit stands to a merge: it concludes one (MERGE_HEAD), or its parent is one.
+merge_concludes=0
 if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
-    lock_concludes_merge=1
+    merge_concludes=1
 fi
-lock_follows_merge=0
-if (( ! lock_concludes_merge )) && git rev-parse -q --verify 'HEAD^2' >/dev/null 2>&1; then
-    lock_follows_merge=1
+merge_follows=0
+if (( ! merge_concludes )) && git rev-parse -q --verify 'HEAD^2' >/dev/null 2>&1; then
+    merge_follows=1
 fi
-if [[ -n "$staged_lock_subject" ]] || (( lock_follows_merge )); then
+
+# 0 when a check that found <1> out of step lets this commit through, having named the
+# debt: the commit concludes a merge, which carries its conflict resolution and nothing
+# else. The commit after it asks the check whatever it stages, and is refused until the
+# repair, a commit of its own, is made. 1 otherwise: the check refuses as it would.
+_merge_owes() {
+    (( merge_concludes )) || return 1
+    echo "  A merge carries its conflict resolution and nothing else, so it goes through" >&2
+    echo "  WITHOUT $1. The next commit owes it, as a commit of its own, and is" >&2
+    echo "  refused here until it holds:" >&2
+    return 0
+}
+
+staged_lock_subject=$(_staged_matching '(^vendor/sce$|(^|/)Cargo\.(toml|lock)$)') || exit 1
+if [[ -n "$staged_lock_subject" ]] || (( merge_follows )); then
     lock_names=""
     lock_direct=""
     while IFS= read -r subject; do
@@ -449,7 +464,7 @@ if [[ -n "$staged_lock_subject" ]] || (( lock_follows_merge )); then
     asked_locks=""
     while IFS= read -r lock; do
         [[ -n "$lock" && -f "$lock" ]] || continue
-        if (( lock_follows_merge )) \
+        if (( merge_follows )) \
             || [[ $'\n'"$lock_direct" == *$'\n'"$lock"$'\n'* ]] \
             || { [[ -n "${lock_names//$'\n'/}" ]] && _lock_resolves_any "$lock" "$lock_names"; }; then
             asked_locks+="$lock"$'\n'
@@ -474,10 +489,10 @@ if [[ -n "$staged_lock_subject" ]] || (( lock_follows_merge )); then
     lock_stale="$WZ_LOCK_STALE"
 
     if [[ -n "$lock_stale" ]]; then
-        if (( lock_concludes_merge )); then
+        if (( merge_concludes )); then
             echo "pre-commit: this commit concludes a merge, and these committed locks no" >&2
             echo "  longer resolve against the merged manifests (cargo metadata --locked):" >&2
-        elif (( lock_follows_merge )); then
+        elif (( merge_follows )); then
             echo "pre-commit: the commit before this one is a merge, and these committed locks" >&2
             echo "  no longer resolve against their manifests (cargo metadata --locked):" >&2
         else
@@ -489,10 +504,7 @@ if [[ -n "$staged_lock_subject" ]] || (( lock_follows_merge )); then
                 echo "    $lock" >&2
             fi
         done <<<"$lock_stale"
-        if (( lock_concludes_merge )); then
-            echo "  A merge carries its conflict resolution and nothing else, so it goes through" >&2
-            echo "  WITHOUT them. The next commit owes each, as a commit of its own, and is" >&2
-            echo "  refused here until every lock resolves:" >&2
+        if _merge_owes 'these locks'; then
             echo "    (cd <dir> && cargo update --workspace) && git add <dir>/Cargo.lock" >&2
         else
             echo "  Refresh each in its own directory, with no version moved, and stage it:" >&2
@@ -596,12 +608,18 @@ fi
 # stages a script, a workflow, a hook or a record. It also holds the census's
 # count of jobs to its record and legs, so a change of the legs is read too.
 staged_test_sets=$(_staged_matching '^(scripts/[^/]+\.sh|scripts/lib/[^/]+\.(py|sh)|scripts/lib/nondefault_test_legs\.toml|scripts/lib/c1cn_census_weights\.tsv|\.github/workflows/|\.githooks/|deploy/test-sets/)') || exit 1
-if [[ -n "$staged_test_sets" ]]; then
+# A merge of two sides that each moved the legs or the record derives a census count
+# neither side states, and only a commit of its own may state it (`_merge_owes`).
+if [[ -n "$staged_test_sets" ]] || (( merge_follows )); then
     test_sets_rc=0
     python3 -I scripts/lib/test_sets.py --check --tree ':' || test_sets_rc=$?
     if (( test_sets_rc )); then
-        echo "  Run the command through _runci_guarded_test, or put the record row in its form." >&2
-        exit 1
+        if _merge_owes 'the records and counts named above'; then
+            echo "    each repair the check names above" >&2
+        else
+            echo "  Run the command through _runci_guarded_test, or put the record row in its form." >&2
+            exit 1
+        fi
     fi
 fi
 

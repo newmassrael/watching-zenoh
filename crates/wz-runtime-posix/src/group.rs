@@ -22,6 +22,7 @@
 //! A member leaves the group by closing its receiver: the system drops the membership with the
 //! socket on this host, where Zephyr's interface holds it.
 
+use core::fmt;
 use core::net::{IpAddr, SocketAddr};
 
 use wz_runtime_coop::group_transport::{GroupInterface, GroupTransport};
@@ -38,11 +39,40 @@ use crate::net::{PosixNetError, PosixUdpSocket};
 #[cfg(feature = "host-multicast")]
 pub(crate) use wz_dgram_dest::Arrival;
 
+/// A failed socket call as a log tells it: the call by its name and the code the system left, both
+/// read from the error and none of it formatted until [`CallText`] writes it, so a build that logs
+/// a host's socket errors carries one writer of them and no derived `Debug` form.
+pub trait CallFailure: Copy {
+    /// The call that failed, as the error's variant names it.
+    fn call(&self) -> &'static str;
+    /// The code the system left, where the call left one.
+    fn code(&self) -> Option<i32>;
+}
+
+/// The one text of a [`CallFailure`]: its call, then its code in parentheses where it has one
+/// (`Bind(10048)`, `NoPortChosen`).
+#[derive(Clone, Copy)]
+pub struct CallText<E>(pub E);
+
+impl<E: CallFailure> fmt::Display for CallText<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0.call())?;
+        match self.0.code() {
+            Some(code) => {
+                f.write_str("(")?;
+                fmt::Display::fmt(&code, f)?;
+                f.write_str(")")
+            }
+            None => Ok(()),
+        }
+    }
+}
+
 /// A host's datagram socket that can be a member of a multicast group: what [`GroupSockets`]
 /// asks of it beyond the link's own seam. Each host answers with its own calls; the rules of the
 /// two sockets and of the join are [`GroupSockets`]'s, written once. A member is opened by its
 /// host's own calls, as [`MulticastSocket::bind_shared`] is, so its network is the host's (`()`).
-pub trait MulticastSocket: DatagramSocket<Net = ()> {
+pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     /// A socket bound to `at` that other sockets of this host may bind too, as every member of a
     /// group does.
     fn bind_shared(at: SocketAddr) -> Result<Self, Self::Error>;
@@ -545,6 +575,63 @@ mod tests {
         };
         assert_eq!(rc, 0);
         value
+    }
+
+    /// A socket call's failure is written by its call and its code, the text the derived `Debug`
+    /// writes of an error of one code, and by its call alone where it left none: every variant's
+    /// call is the name `Debug` gives it. Turned red by a call named otherwise than its variant,
+    /// a code dropped or one written of a variant that left none.
+    #[test]
+    fn a_failed_call_is_written_by_its_call_and_its_code() {
+        let every = [
+            PosixNetError::Socket(1),
+            PosixNetError::ReceiveTimeout(1),
+            PosixNetError::Bind(1),
+            PosixNetError::NonBlocking(1),
+            PosixNetError::ReuseAddr(1),
+            PosixNetError::ReusePort(1),
+            PosixNetError::Membership(1),
+            PosixNetError::InterfaceFamily,
+            PosixNetError::MulticastOption(1),
+            PosixNetError::Listen(1),
+            PosixNetError::SockName(1),
+            PosixNetError::NoPortChosen,
+            PosixNetError::Send(-1, 2),
+            PosixNetError::Poll(1),
+            PosixNetError::Recv(1),
+            PosixNetError::Connect(1),
+            PosixNetError::NoDelay(1),
+            PosixNetError::PeerName(1),
+            PosixNetError::Write(1),
+            PosixNetError::Buffer(1),
+        ];
+        for failure in every {
+            let debug = std::format!("{failure:?}");
+            let text = std::format!("{}", CallText(failure));
+            assert!(
+                debug.starts_with(failure.call()),
+                "{debug} named {}",
+                failure.call()
+            );
+            let rest = &debug[failure.call().len()..];
+            assert!(rest.is_empty() || rest.starts_with('('), "{debug}");
+            match failure.code() {
+                Some(code) => assert_eq!(text, std::format!("{}({code})", failure.call())),
+                None => assert_eq!(text, failure.call()),
+            }
+        }
+        assert_eq!(
+            std::format!("{}", CallText(PosixNetError::Bind(98))),
+            "Bind(98)"
+        );
+        assert_eq!(
+            std::format!("{}", CallText(PosixNetError::Send(-1, 7))),
+            "Send(7)"
+        );
+        assert_eq!(
+            std::format!("{}", CallText(PosixNetError::NoPortChosen)),
+            "NoPortChosen"
+        );
     }
 
     #[test]

@@ -64,6 +64,20 @@ pub enum EndpointAt {
     Named,
 }
 
+impl EndpointAt {
+    /// The list of the config the endpoint is a row of, in the word a log names it with, and the
+    /// row: `("dial", 2)`; an endpoint of no row is `("named", 0)`, and none `("none", 0)`.
+    pub const fn row(self) -> (&'static str, usize) {
+        match self {
+            EndpointAt::Unnamed => ("none", 0),
+            EndpointAt::Dial(row) => ("dial", row),
+            EndpointAt::Listen(row) => ("listen", row),
+            EndpointAt::Group(row) => ("group", row),
+            EndpointAt::Named => ("named", 0),
+        }
+    }
+}
+
 /// A refusal read with its endpoint's text ([`EndpointRefusal::reads_as`]), as a program prints
 /// it: the text, then why; why alone where the text is empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +132,33 @@ pub enum Refusal {
     // Named and not counted: the cap is the config's, which the refusal is read beside, and the
     // rows the build's, so the refusal stays a value of a few bytes in every build that moves one.
     GroupCapBeyondTable,
+}
+
+impl Refusal {
+    /// The refusal as its cause, one word a log names it with and no text written: the word of
+    /// the cause a refusal carries where it carries one. A refusal's text is written once, by the
+    /// door that hands it to a program (`Display`); a log of the core writes this.
+    pub const fn cause(self) -> &'static str {
+        match self {
+            Refusal::Locator(why) => why.as_str(),
+            Refusal::Link(why) => why.as_str(),
+            Refusal::HandshakeClosed(reason) => reason.as_str(),
+            Refusal::HandshakeEnded => "handshake_ended",
+            Refusal::NoAnswerInTime => "no_answer_in_time",
+            Refusal::NoNodeFound => "no_node_found",
+            Refusal::LinkLost => "link_lost",
+            Refusal::ListeningNotBuilt => "listening_not_built",
+            Refusal::GroupsNotBuilt => "groups_not_built",
+            Refusal::GroupLinkDidNotOpen => "group_link_did_not_open",
+            Refusal::GroupBesideLinks => "group_beside_links",
+            Refusal::SecondGroup => "second_group",
+            Refusal::SessionClosed => "session_closed",
+            Refusal::FacesFull => "faces_full",
+            Refusal::TextTooLong => "text_too_long",
+            Refusal::GroupEndpoint(why) => why.as_str(),
+            Refusal::GroupCapBeyondTable => "group_cap_beyond_table",
+        }
+    }
 }
 
 /// The refusal with its endpoint named by its row ([`EndpointAt`]); [`EndpointRefusal::reads_as`]
@@ -295,6 +336,19 @@ pub enum LinkOpenError {
     GroupPortShared,
 }
 
+impl LinkOpenError {
+    /// The cause in the word a log names it with ([`Refusal::cause`]).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            LinkOpenError::Exhausted => "link_exhausted",
+            LinkOpenError::Unsupported => "link_unsupported",
+            LinkOpenError::Refused => "link_refused",
+            LinkOpenError::AddressInUse => "address_in_use",
+            LinkOpenError::GroupPortShared => "group_port_shared",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -376,6 +430,95 @@ mod tests {
             EndpointRefusal::new(EndpointAt::Dial(0), Refusal::NoNodeFound).to_string(),
             "endpoint 0 to dial: no node answered the scouting in time"
         );
+    }
+
+    /// A refusal is told by its cause in one word, the word of the cause it carries where it
+    /// carries one, and no two causes share a word: a log of the core writes the cause and never
+    /// the text. An endpoint is told by its list and its row. Turned red by a word two causes
+    /// share, one a log would have to quote, or a row told in another list's word.
+    #[test]
+    fn a_refusal_is_told_by_its_cause_in_one_word() {
+        let mut causes = std::vec![
+            Refusal::HandshakeEnded,
+            Refusal::NoAnswerInTime,
+            Refusal::NoNodeFound,
+            Refusal::LinkLost,
+            Refusal::ListeningNotBuilt,
+            Refusal::GroupsNotBuilt,
+            Refusal::GroupLinkDidNotOpen,
+            Refusal::GroupBesideLinks,
+            Refusal::SecondGroup,
+            Refusal::SessionClosed,
+            Refusal::FacesFull,
+            Refusal::TextTooLong,
+            Refusal::GroupCapBeyondTable,
+            Refusal::GroupEndpoint(GroupLocatorError::TooLong),
+            Refusal::GroupEndpoint(GroupLocatorError::NotAGroup),
+            Refusal::GroupEndpoint(GroupLocatorError::BadValue("ttl")),
+            Refusal::GroupEndpoint(GroupLocatorError::MetadataNotKept),
+        ];
+        #[cfg(not(feature = "multicast-locator-keys"))]
+        causes.push(Refusal::GroupEndpoint(GroupLocatorError::KeyNotCarried(
+            "ttl",
+        )));
+        causes.extend(
+            [
+                DialRefused::Unsupported,
+                DialRefused::BadAddress,
+                DialRefused::MultiLinkGroup,
+                DialRefused::SnResolution,
+                DialRefused::NoResolver,
+                DialRefused::PeerNamedByAddress,
+            ]
+            .map(Refusal::Locator),
+        );
+        causes.extend(
+            [
+                LinkOpenError::Exhausted,
+                LinkOpenError::Unsupported,
+                LinkOpenError::Refused,
+                LinkOpenError::AddressInUse,
+                LinkOpenError::GroupPortShared,
+            ]
+            .map(Refusal::Link),
+        );
+        causes.extend(
+            [
+                CloseReason::Generic,
+                CloseReason::Unsupported,
+                CloseReason::Invalid,
+                CloseReason::MaxSessions,
+                CloseReason::MaxLinks,
+                CloseReason::Expired,
+                CloseReason::Unresponsive,
+                CloseReason::ConnectionToSelf,
+            ]
+            .map(Refusal::HandshakeClosed),
+        );
+        let words: std::vec::Vec<&str> = causes.iter().map(|why| why.cause()).collect();
+        for word in &words {
+            assert!(
+                !word.is_empty()
+                    && word
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte == b'_'),
+                "{word}"
+            );
+        }
+        let mut distinct = words.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), words.len(), "{words:?}");
+        assert_eq!(
+            Refusal::Locator(DialRefused::BadAddress).cause(),
+            DialRefused::BadAddress.as_str(),
+            "a dial's refusal is told as status/connect tells it"
+        );
+        assert_eq!(EndpointAt::Dial(2).row(), ("dial", 2));
+        assert_eq!(EndpointAt::Listen(1).row(), ("listen", 1));
+        assert_eq!(EndpointAt::Group(0).row(), ("group", 0));
+        assert_eq!(EndpointAt::Named.row(), ("named", 0));
+        assert_eq!(EndpointAt::Unnamed.row(), ("none", 0));
     }
 
     /// A group refused for its cap names the key and the build's rows, and the refusal widens no

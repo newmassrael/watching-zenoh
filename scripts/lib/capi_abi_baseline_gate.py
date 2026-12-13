@@ -91,7 +91,14 @@ arm and target at once and the records of one landing together:
     macro the landing generates;
   - a record of change = "break" needs a break, or a capability it retires;
   - a record of change = "meaning" changes what a door does as its documentation states it, which
-    no probe reads: it needs no change of the surface and covers none.
+    no probe reads: it needs no change of the surface and covers none;
+  - a capability macro an arm turns on (ZEXT_FEATURE_*, or a zenoh-pico switch a capability's
+    `maps` rows or pico_flags_all give it) needs a record of change = "addition" or "break" that
+    names that capability, or one that implies it, in adds (a capability it numbers) or turns_on
+    (one the register numbers already, which a profile turns on): a record of another change
+    does not cover it, so a profile that turns a door on lands with the record that tells a
+    reader so, and a filing never writes it into the revision of an unrelated record
+    (unnamed_turn_ons). A macro no capability states is held by the kinds alone.
 The default build of the pico C library, the one a build that names nothing makes, is a surface
 too: abi_stamp_gate.py pins its stamp (EXPECTED, the one list of what each family's default build
 states), and each baseline records the stamp pinned when it was written (its key `stamp`), so the
@@ -243,14 +250,17 @@ REQUIRED = bool(os.environ.get("WZ_C0_REQUIRE")) or os.environ.get("WZ_KCONFIG_R
 # The Windows target is laid out by the x86_64-w64-windows-gnu ABI (LLP64, MSVC's struct and
 # bit-field layout, which clang's MinGW target follows), written as an ELF object: zig emits
 # CodeView for a COFF object and the probe reads DWARF. The object format is the container only.
+# Each target names the Rust triple of the library a program on it links: the declared platform the
+# arm's header is rendered for is found from it as the package script finds its own
+# (`platform_of`), so the header the gate reads is the header the build ships.
 TARGETS = {
     "x86_64-linux-gnu": {"flags": ["-target", "x86_64-linux-gnu"], "platform": "ZENOH_LINUX",
-                         "catalogue": "linux-x86_64-glibc"},
+                         "triple": "x86_64-unknown-linux-gnu"},
     "aarch64-linux-gnu": {"flags": ["-target", "aarch64-linux-gnu"], "platform": "ZENOH_LINUX",
-                          "catalogue": "linux-aarch64-glibc"},
+                          "triple": "aarch64-unknown-linux-gnu"},
     "x86_64-windows": {"flags": ["-target", "x86_64-windows-gnu", "-Xclang", "-triple",
                                  "-Xclang", "x86_64-w64-windows-gnu-elf"],
-                       "platform": "ZENOH_WINDOWS", "catalogue": "windows-x86_64-msvc",
+                       "platform": "ZENOH_WINDOWS", "triple": "x86_64-pc-windows-msvc",
                        # MSVC, the compiler the Windows package is for, reads __asm__ as an
                        # identifier, and zenoh-pico's platform/windows.h defines a function of that
                        # name; clang reads it as a keyword, as the MinGW headers use it. So the
@@ -266,7 +276,7 @@ TARGETS = {
 TARGETS["x86-windows"] = dict(TARGETS["x86_64-windows"],
                               flags=["-target", "x86-windows-gnu", "-Xclang", "-triple",
                                      "-Xclang", "i686-w64-windows-gnu-elf"],
-                              catalogue="windows-x86-msvc")
+                              triple="i686-pc-windows-msvc")
 
 # The enums that may gain a value without breaking a program: every enum the shipped headers
 # declare. Each is a domain of the zenoh protocol or of zenoh-pico's API, which upstream has
@@ -356,12 +366,24 @@ def arms() -> dict[str, dict]:
         try:
             build = pk.resolve_build(decl, option, name)
             out[name] = {"headers": {target: pk.arm_header(decl, build["features"], build["env"],
-                                                           spec["catalogue"])
-                                     for target, spec in TARGETS.items()},
+                                                           platform_of(decl, target))
+                                     for target in TARGETS},
                          "on": set(build["features"]) & set(decl["caps"])}
         except pk.Refusal as err:
             raise Refusal(f"arm {name} does not resolve: {err}") from err
     return out
+
+
+def platform_of(decl: dict, target: str) -> str:
+    """The declared platform of 'target': the one whose triple is the target's, found by
+    `wz_config.platform_of_triple`, as `pico_windows_package.package_header` finds the platform a
+    package's header is rendered for. A triple no platform declares is refused."""
+    import wz_config
+
+    try:
+        return wz_config.platform_of_triple(decl, TARGETS[target]["triple"])
+    except ValueError as err:
+        raise Refusal(f"target {target}: {err}") from err
 
 
 def held_on(on: set[str], target: str) -> tuple[bool | None, str]:
@@ -371,9 +393,13 @@ def held_on(on: set[str], target: str) -> tuple[bool | None, str]:
     a pass."""
     import wz_config
 
-    platform = TARGETS[target]["catalogue"]
+    decl = wz_config.load_decl()
     try:
-        gaps = wz_config.platform_gaps(wz_config.load_decl(), platform, on)
+        platform = platform_of(decl, target)
+    except Refusal as err:
+        return None, str(err)
+    try:
+        gaps = wz_config.platform_gaps(decl, platform, on)
     except KeyError:
         return None, f"the platform catalogue declares no platform {platform}"
     if gaps is None:
@@ -1583,6 +1609,57 @@ def capability_turned_on(kind: str, name: str, old: str, new: str) -> bool:
     return bool(o and n) and int(o.group(1)) == 0 and int(n.group(1)) == 1
 
 
+#: A line of classify's for a capability macro turned on (capability_turned_on), its macro group 1.
+TURNED_ON_RE = re.compile(r"macro ((?:ZEXT|Z)_FEATURE_\w+): = 0 -> = 1$")
+
+
+@dataclasses.dataclass(frozen=True)
+class Statements:
+    """Which capabilities of the catalog state each capability macro of an arm's header (`states`:
+    a capability's ZEXT_FEATURE_* macro, and the zenoh-pico switches its `maps` rows or its
+    pico_flags_all give it, `wz_config.pico_switches`), and what each capability implies
+    (`implies`): how a turned-on macro is named by a record (section Declared changes)."""
+    states: dict[str, frozenset[str]]
+    implies: dict[str, frozenset[str]]
+
+
+def statements(decl: dict) -> Statements:
+    """The Statements of the declaration 'decl' (`wz_config.load_decl`), over its pico capabilities."""
+    import wz_config
+
+    states: dict[str, set[str]] = {}
+    for cid, cap in decl["caps"].items():
+        if "pico" not in cap["abis"]:
+            continue
+        for macro in (wz_config.wz_feature_macro(cid), *wz_config.pico_switches(decl, cid)[0]):
+            states.setdefault(macro, set()).add(cid)
+    return Statements({macro: frozenset(cids) for macro, cids in states.items()},
+                      {cid: frozenset(cap["implies"]) for cid, cap in decl["caps"].items()})
+
+
+def unnamed_turn_ons(adds: list[str], records: list[dict], said: Statements) -> list[str]:
+    """Each capability macro 'adds' turns on (classify's lines over every arm and target) that a
+    capability states and no record of change = "addition" or "break" names, by adds or turns_on,
+    itself or through what a named capability implies (section Declared changes)."""
+    named: set[str] = set()
+    stack = [cid for record in records if record["change"] in ("addition", "break")
+             for cid in (*record["adds"], *record["turns_on"])]
+    while stack:
+        cid = stack.pop()
+        if cid not in named:
+            named.add(cid)
+            stack.extend(said.implies.get(cid, ()))
+    unnamed: dict[str, list[str]] = {}
+    for line in adds:
+        turned = TURNED_ON_RE.search(line)
+        stating = said.states.get(turned.group(1), frozenset()) if turned else frozenset()
+        if stating and not stating & named:
+            unnamed.setdefault(turned.group(1), []).append(line)
+    return [f"{macro} turned on in {len(lines)} baseline(s), and no pending record names "
+            f"{' or '.join(sorted(said.states[macro]))} in adds or turns_on; first: {lines[0]}"
+            for macro, lines in sorted(unnamed.items())]
+
+
 # The numbers a landing writes from the register, and the interface minor that moves with an
 # addition: no change a record declares (section Declared changes).
 NUMBER_LINE_RE = re.compile(r"(?:^|: )macro (?:ZEXT_ABI_REVISION|ZEXT_ABI_MAJOR|ZEXT_INTERFACE_MINOR)[ :]")
@@ -1598,9 +1675,11 @@ def declared() -> list[dict]:
         raise Refusal(f"a pending record does not read: {err}") from err
 
 
-def kind_findings(adds: list[str], breaks: list[str], records: list[dict]) -> list[str]:
+def kind_findings(adds: list[str], breaks: list[str], records: list[dict],
+                  said: Statements | None = None) -> list[str]:
     """What keeps the change the headers show ('adds' and 'breaks', classify's lines over every arm
-    and target) from being the one 'records' declare (section Declared changes)."""
+    and target) from being the one 'records' declare (section Declared changes); with 'said', the
+    capability macros turned on that no record names (unnamed_turn_ons)."""
     kinds = {record["change"] for record in records}
 
     def named(kind: str) -> str:
@@ -1626,6 +1705,8 @@ def kind_findings(adds: list[str], breaks: list[str], records: list[dict]) -> li
         found.append(f'{named("break")}: change = "break", and no signature, value or layout '
                      "changed, the default build's stamp lost nothing and the record retires no "
                      'capability: a change of what a door does is change = "meaning"')
+    if said is not None:
+        found += unnamed_turn_ons(adds, records, said)
     return found
 
 
@@ -1827,6 +1908,13 @@ def type_name(key: str) -> str:
 def public_type(key: str) -> bool:
     """Whether a type's key names a public type: its name (type_name) has a public prefix."""
     return type_name(key).startswith(FN_PREFIXES)
+
+
+def declared_statements() -> Statements:
+    """The Statements of the checkout's declaration (deploy/wz-config.toml)."""
+    import wz_config
+
+    return statements(wz_config.load_decl())
 
 
 def erratum_of(breaks: list[str], reason: str | None,
@@ -2090,7 +2178,8 @@ def cmd_check(against: str | None) -> int:
                             "the headers lands with one (docs/abi/pending/)")
     stamp_adds, stamp_breaks = stamp_against(stamps, pinned_stamp())
     if records and facts:
-        findings += kind_findings(seen_adds + stamp_adds, seen_breaks + stamp_breaks, records)
+        findings += kind_findings(seen_adds + stamp_adds, seen_breaks + stamp_breaks, records,
+                                  declared_statements())
     if not records:
         findings += [f'{line}, which the baselines do not record, and no pending record declares '
                      'change = "break"' for line in stamp_breaks]
@@ -2282,7 +2371,8 @@ def cmd_write(reason: str | None) -> int:
                 seen_adds += [f"{path.name}: {line}" for line in adds]
                 seen_breaks += [f"{path.name}: {line}" for line in breaks]
         stamp_adds, stamp_breaks = stamp_against(recorded.values(), pinned)
-        undeclared = kind_findings(seen_adds + stamp_adds, seen_breaks + stamp_breaks, declared())
+        undeclared = kind_findings(seen_adds + stamp_adds, seen_breaks + stamp_breaks, declared(),
+                                   declared_statements())
         for line in undeclared:
             print(f"capi_abi_baseline_gate: NOT WRITTEN {line}")
         if undeclared:
@@ -2621,6 +2711,115 @@ def kind_arms(expect) -> None:
            kind_findings(numbers, stamp_against([on_record], off)[1], [broke]) == [])
 
 
+def turned_on_arms(expect) -> None:
+    """The rule of section Declared changes on a capability macro turned on, which needs no
+    compiler: named by adds or turns_on, itself or through what a named capability implies."""
+    said = Statements({"ZEXT_FEATURE_DOOR": frozenset({"door"}), "ZEXT_FEATURE_BASE": frozenset({"base"}),
+                       "Z_FEATURE_PLANE": frozenset({"plane", "wide"})},
+                      {"door": frozenset({"base"}), "base": frozenset(), "plane": frozenset(),
+                       "wide": frozenset(), "other": frozenset()})
+    door = ["a.json: macro ZEXT_FEATURE_DOOR: = 0 -> = 1", "b.json: macro ZEXT_FEATURE_DOOR: = 0 -> = 1"]
+    base = ["a.json: macro ZEXT_FEATURE_BASE: = 0 -> = 1"]
+    plane = ["a.json: macro Z_FEATURE_PLANE: = 0 -> = 1"]
+    loose = ["a.json: macro ZEXT_FEATURE_LOOSE: = 0 -> = 1"]
+
+    def record(change: str = "addition", adds: tuple = (), turns_on: tuple = ()) -> dict:
+        return {"name": "r", "change": change, "adds": list(adds), "retires": [],
+                "turns_on": list(turns_on)}
+
+    found = kind_findings(door, [], [record(adds=("other",))], said)
+    # Red if a record of one capability covers another's turn-on, as a filing once wrote four
+    # capabilities a profile turned on into the revision of an unrelated record.
+    expect("turned on: a capability no record names is refused though a record of another adds one",
+           len(found) == 1 and found[0].startswith("ZEXT_FEATURE_DOOR turned on in 2 baseline(s)")
+           and "names door in adds or turns_on" in found[0])
+    expect("turned on: one a record turns on passes, with what it implies",
+           kind_findings(door + base, [], [record(turns_on=("door",))], said) == [])
+    expect("turned on: one a record adds passes",
+           kind_findings(door, [], [record(adds=("door",))], said) == [])
+    expect("turned on: a capability a named one implies does not name what implies it",
+           len(kind_findings(door + base, [], [record(turns_on=("base",))], said)) == 1)
+    expect("turned on: a zenoh-pico switch is named by any capability that states it",
+           kind_findings(plane, [], [record(turns_on=("wide",))], said) == []
+           and len(kind_findings(plane, [], [record(turns_on=("door",))], said)) == 1)
+    expect("turned on: a macro no capability states is held by the kinds alone",
+           kind_findings(loose, [], [record(adds=("other",))], said) == []
+           and kind_findings(loose, [], [], said) != [])
+    meant = kind_findings(door, [], [record("meaning", turns_on=("door",))], said)
+    expect("turned on: a record of a meaning names no turn-on",
+           any(found.startswith("ZEXT_FEATURE_DOOR") for found in meant))
+    expect("turned on: without the statements, the kinds alone judge",
+           kind_findings(door, [], [record(adds=("other",))]) == [])
+
+
+# The capability the profile arms turn on (selftest_profile_arms): a door of the pico ABI the
+# zenoh-pico preset has off.
+SELFTEST_TURNED_ON = "peer-slots"
+
+
+def selftest_profile_arms(expect) -> None:
+    """A profile read as the package script reads one kept outside the tree (`--profile-file`),
+    once with SELFTEST_TURNED_ON and once without: the header the gate reads of its arm is the
+    package's of each Windows arch, it states the capability exactly as the profile does, and a
+    baseline that records it off sees the profile turning it on as a change only a record that
+    names it covers. Needs the pinned Kconfig interpreter; without it the arms are deferred."""
+    import pico_windows_package as pk
+    import wz_config
+
+    no_arms = interpreter()
+    if no_arms:
+        expect(f"the profile arms are read where the gate is required to be: {no_arms}", not REQUIRED)
+        print(f"capi_abi_baseline_gate selftest: DEFERRED the profile arms: {no_arms} (not a pass)")
+        return
+    decl = wz_config.load_decl()
+    head = f"# wz-preset: 1\n# catalog: {decl['catalog_version']}\n# base: zenoh-pico\n"
+    line = f"CONFIG_{decl['caps'][SELFTEST_TURNED_ON]['kconfig']}=y\n"
+    macro = wz_config.wz_feature_macro(SELFTEST_TURNED_ON)
+    with tempfile.TemporaryDirectory() as tmp:
+        builds = {}
+        for name, text in (("abi-selftest-off", head), ("abi-selftest-on", head + line)):
+            path = pathlib.Path(tmp) / f"{name}.conf"
+            path.write_text(text, encoding="utf-8")
+            builds[name] = pk.resolve_profile_file(decl, path)
+    headers = {name: pk.arm_header(decl, build["features"], build["env"],
+                                   platform_of(decl, "x86_64-linux-gnu"))
+               for name, build in builds.items()}
+    by_triple = {spec["triple"]: target for target, spec in TARGETS.items()}
+    expect("every arch the package script ships is a target the gate holds, by its triple",
+           all(triple in by_triple for triple, _ in pk.ARCHES.values()))
+    # Red if the gate renders an arm's header for another platform than the package's of that arch.
+    expect("the gate's header of an arm on a package's target is the header that package ships",
+           all(pk.arm_header(decl, build["features"], build["env"], platform_of(decl, by_triple[triple]))
+               == pk.package_header(decl, build["features"], build["env"], arch)
+               for build in builds.values() for arch, (triple, _) in pk.ARCHES.items()
+               if triple in by_triple))
+    states = {name: wz_config.wz_feature_states(header) for name, header in headers.items()}
+    expect(f"an arm's header states {macro} as its profile does",
+           states["abi-selftest-off"].get(macro) == 0 and states["abi-selftest-on"].get(macro) == 1)
+    off, on = (selftest_facts(headers[name])["macros"] for name in ("abi-selftest-off", "abi-selftest-on"))
+    adds, breaks = classify({"macros": off}, {"macros": on}, set())
+    lines = [f"abi-selftest--x86_64-linux-gnu.json: {line}" for line in adds]
+    said = declared_statements()
+
+    def record(change: str = "addition", adds: tuple = (), turns_on: tuple = ()) -> dict:
+        return {"name": "r", "change": change, "adds": list(adds), "retires": [],
+                "turns_on": list(turns_on)}
+
+    other = next(cid for cid in decl["order"] if "pico" in decl["caps"][cid]["abis"]
+                 and cid not in wz_config.closure(decl["caps"], {SELFTEST_TURNED_ON})
+                 and SELFTEST_TURNED_ON not in wz_config.closure(decl["caps"], {cid}))
+    expect(f"a profile that turns on {macro}, which its baseline records 0, is an addition and no break",
+           f"macro {macro}: = 0 -> = 1" in adds and breaks == [])
+    # Red if a profile's turn-on passes --check with no pending record.
+    expect("a profile that turns on a capability its baseline records off fails with no record",
+           kind_findings(lines, breaks, [], said) != [])
+    # Red if a record of another capability covers the turn-on (unnamed_turn_ons).
+    expect("a profile's turn-on is not covered by a record that names another capability",
+           any(macro in found for found in kind_findings(lines, breaks, [record(adds=(other,))], said)))
+    expect("a profile's turn-on is covered by a record that turns it on, what it implies with it",
+           kind_findings(lines, breaks, [record(turns_on=(SELFTEST_TURNED_ON,))], said) == [])
+
+
 def cmd_selftest() -> int:
     failures = []
     # The fixtures' major 1 has shipped, so a break of it moves the major or is an erratum.
@@ -2700,6 +2899,8 @@ def cmd_selftest() -> int:
            and len(document_findings(dict(recorded, frozen=True), 2, 3)) == 1
            and len(document_findings(unrecorded, 1, 3)) == 1)
     kind_arms(expect)
+    turned_on_arms(expect)
+    selftest_profile_arms(expect)
     expect("one dump filter reaches every prefix: their common text, or each prefix alone",
            ast_filters(FN_PREFIXES) == ("z",) and ast_filters(("qx_",)) == ("qx_",)
            and ast_filters(("qx_", "qxp_")) == ("qx",) and ast_filters(("ab_", "cd")) == ("ab_", "cd"))

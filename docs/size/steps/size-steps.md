@@ -230,16 +230,26 @@ summed from the two runs' PDBs (`S_*PROC32` code size, names with their generic 
 numbers removed, so a moved body nets out); the DLL text adds the read-only data and unwind entries
 beside them.
 
-| step | landing | x64 | x86 | bodies | what takes it back |
-|---|---|---:|---:|---|---|
-| (relocked) | `a724fba5e0`, the three doors | +29,110 | +23,342 | `SessionE2e::make` 7,300, the send and receive rows' sort 4,376, `session_groups` 3,971, `read_groups` 2,846, the group bodies the doors bring into the DLL | the doors' own budgets (`docs/c-abi-migration/arch-win-ext.md` 7) |
-| WR-1 | `4280b1c118` (merge `1d5fa36a80`), interfaces | +16,656 | +14,358 | `apply_document` +3,498, `open_on_coop` +2,409, `open_request` +2,377, `DocumentRows::read` +1,818, an address's text form +1,779, `IpLinks::open_group` +1,407, two `Debug` forms 2,438 | the interface rows read by one reader in place of three, the address and the error written as numbers where only a log reads them |
-| WR-2 | `dd482188e4` (merge `0b883272ad`), refusals | +2,000 | +1,618 | `TransportRefusal`'s text form 899, `diag` 1,101 | a refusal as a cause and one text writer at the door (`docs/c-abi-migration/arch-win-ext.md` D3) |
-| WR-3 | `ceb534f30a`, `edda12d00a`, `ddb5c7d86d`, `bc24e9935b`, the engine moved into its modules | +6,428 | +7,014 | `OpenHold::face_slots` and `group_table` 2,051, `SessionState::look` +1,060, `end_links` +33, `next_group_member` +1,059 | the open plan read in place (control-plane-one-body CP-7 holds the open; this row is held to its reading until then) |
-| WR-4 | the rest of the 43 landings | +16,098 | +9,803 | `message_catalog` moved to `wz-app-frame` (+879 net), drop glue +1,652, text forms and small bodies | read again on the next run; each body over 500 B named to its landing |
+The three doors `a724fba5e0` turned on are the release's own work and were locked into the rows
+(+29,110 B on x64, +23,342 on x86: `SessionE2e::make` 7,300, the send and receive rows' sort 4,376,
+`session_groups` 3,971, `read_groups` 2,846, the group bodies the doors bring into the DLL), held
+by the doors' own budgets (`docs/c-abi-migration/arch-win-ext.md` 7). The steps below are growth
+the rows owe. Their bytes at each width, their landing and the lane that takes each back are written
+in one place, the table-level `owed` of `deploy/pico_host_ceiling.json` (schema 2, read through
+`scripts/lib/pico_host_ceiling.py --view --json`), and each release row names the steps it owes by
+id in its `owes`; this table names the bodies.
 
-Each step lands with the release row read lower by its bytes at the same statement. The x64 and x86
-figures are the same bodies compiled for each width.
+| step | bodies |
+|---|---|
+| WR-1 | `apply_document` +3,498, `open_on_coop` +2,409, `open_request` +2,377, `DocumentRows::read` +1,818, an address's text form +1,779, `IpLinks::open_group` +1,407, two `Debug` forms 2,438 |
+| WR-2 | `TransportRefusal`'s text form 899, `diag` 1,101 |
+| WR-3 | `OpenHold::face_slots` and `group_table` 2,051, `SessionState::look` +1,060, `end_links` +33, `next_group_member` +1,059 |
+| WR-4 | `message_catalog` moved to `wz-app-frame` (+879 net), drop glue +1,652, text forms and small bodies |
+
+Each step lands with the release rows locked again lower from a reading of the same statement and
+its id taken out of `owed` and of the rows' `owes`; until then the rows' grade prints, beside the bound, the ratio each
+reads once every item is taken back. The x64 and x86 bytes are the same bodies compiled for each
+width.
 
 ## 8. Order, and what needs no other lane
 

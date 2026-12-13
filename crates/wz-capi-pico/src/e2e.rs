@@ -84,8 +84,30 @@ pub(crate) unsafe fn behind<'a, T>(handle: *const *mut c_void) -> Option<&'a Mut
 }
 
 /// Box `value` behind a handle word.
+#[cfg(any(
+    feature = "e2e-sender",
+    feature = "e2e-receiver",
+    feature = "instance-key",
+    feature = "message-payload"
+))]
 pub(crate) fn adopt<T>(value: T) -> *mut c_void {
     Box::into_raw(Box::new(Mutex::new(value))).cast::<c_void>()
+}
+
+/// Box a value behind a handle word, made where it stays: `make` writes it in the place it is
+/// handed, part by part, so a value of many parts is never whole in a frame on its way into the
+/// box. The handle is the one [`release`] frees, as an adopted value's is.
+///
+/// # Safety
+/// `make` writes a whole `T` at the place it is handed before it returns.
+#[cfg(feature = "transfer-endpoint")]
+pub(crate) unsafe fn adopt_in<T>(make: impl FnOnce(*mut T)) -> *mut c_void {
+    let at = core::ptr::NonNull::from(Box::leak(Box::<Mutex<T>>::new_uninit())).cast::<Mutex<T>>();
+    // SAFETY: `at` is a box of its own, valid for writes of a `Mutex<T>` and aligned for it, and
+    // nothing else reaches it; its value is written by `make` (the caller's contract) before the
+    // handle is handed out.
+    unsafe { make(Mutex::init_lock_at(at).as_ptr()) };
+    at.as_ptr().cast::<c_void>()
 }
 
 /// Release what a handle word holds and leave it null.

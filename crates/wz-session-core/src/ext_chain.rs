@@ -103,6 +103,14 @@ pub(crate) enum StagedExt {
         any(feature = "session-unicast-open", feature = "session-unicast-accept")
     ))]
     RemoteBound,
+    /// The digest of the build's key table (id 0xF, wz's own, `crate::extkeytable`), on both Init
+    /// roles. Staged by the fixed chain alone: the growable chain is built holding it.
+    #[cfg(all(
+        feature = "static-key-ids",
+        feature = "codec-init-body",
+        feature = "session-fixed-storage"
+    ))]
+    KeyTable,
 }
 
 #[cfg(all(
@@ -182,6 +190,12 @@ impl StagedExt {
             Self::RemoteBound => {
                 crate::ext_header::ext_id(crate::extbound::REMOTE_BOUND_EXT_HEADER)
             }
+            #[cfg(all(
+                feature = "static-key-ids",
+                feature = "codec-init-body",
+                feature = "session-fixed-storage"
+            ))]
+            Self::KeyTable => crate::ext_header::establishment_ext_id::KEY_TABLE,
         }
     }
 }
@@ -254,6 +268,9 @@ pub struct ExtChainBuf {
     compression: Option<ExtEntryOwned>,
     /// The patch level or the remote bound, which share id 0x7.
     patch_or_bound: Option<ExtEntryOwned>,
+    /// The digest of the build's key table (id 0xF).
+    #[cfg(all(feature = "static-key-ids", feature = "codec-init-body"))]
+    key_table: Option<ExtEntryOwned>,
 }
 
 /// The most entries a handshake chain a session stages holds: one per place of the staged chain,
@@ -262,8 +279,8 @@ pub struct ExtChainBuf {
 /// an Init, the bound on an Open), and is counted once; each other place counts where the gate of
 /// its field in the fixed `ExtChainBuf` holds, and by that gate. The growable chain keeps the
 /// same places, an id's entry replacing the one before it (`stage`). A build that stages no
-/// handshake extension holds no chain and writes the one entry of id 0x7 from its parameters, so
-/// one is its bound too.
+/// handshake extension holds no chain and writes the one entry of id 0x7 from its parameters, and
+/// the key table's after it where the build has one, so those are its bound too.
 ///
 /// Counted from the gates rather than read off the type because the heap profile's chain is a
 /// `Vec`; where the fixed chain is compiled, the assertion below it holds the two to one number,
@@ -317,7 +334,8 @@ pub const STAGED_CHAIN_MAX: usize = 1
             feature = "session-unicast-open",
             feature = "session-unicast-accept"
         )
-    )) as usize;
+    )) as usize
+    + cfg!(all(feature = "static-key-ids", feature = "codec-init-body")) as usize;
 
 // The fixed chain is exactly `STAGED_CHAIN_MAX` places: laid out as it is declared (`repr(C)`),
 // with every field one place, it is the size of an array of that many places and of no other
@@ -384,6 +402,8 @@ impl ExtChainBuf {
                 any(feature = "session-unicast-open", feature = "session-unicast-accept")
             ))]
             StagedExt::RemoteBound => &mut self.patch_or_bound,
+            #[cfg(all(feature = "static-key-ids", feature = "codec-init-body"))]
+            StagedExt::KeyTable => &mut self.key_table,
         }
     }
 
@@ -428,6 +448,8 @@ impl ExtChainBuf {
             ))]
             ids::COMPRESSION => self.compression.as_ref(),
             ids::PATCH => self.patch_or_bound.as_ref(),
+            #[cfg(all(feature = "static-key-ids", feature = "codec-init-body"))]
+            ids::KEY_TABLE => self.key_table.as_ref(),
             _ => None,
         }
     }
@@ -474,8 +496,14 @@ impl<'a> Iterator for StagedIter<'a> {
     type Item = &'a ExtEntryOwned;
 
     fn next(&mut self) -> Option<&'a ExtEntryOwned> {
-        // The ids a chain stages run from 0x1 to the patch level's, 0x7.
-        while self.next_id <= crate::ext_header::establishment_ext_id::PATCH {
+        // The ids a chain stages run from 0x1 to the patch level's, 0x7, and to the key table's,
+        // 0xF, where the build stages it.
+        const LAST: u8 = if cfg!(all(feature = "static-key-ids", feature = "codec-init-body")) {
+            crate::ext_header::establishment_ext_id::KEY_TABLE
+        } else {
+            crate::ext_header::establishment_ext_id::PATCH
+        };
+        while self.next_id <= LAST {
             let id = self.next_id;
             self.next_id = id.wrapping_add(1);
             if let Some(entry) = self.chain.staged(id) {
@@ -806,13 +834,15 @@ impl ChainHeaders for Vec<ExtEntryOwned> {
 /// The extensions a `session-slot` build reads off a received handshake message, each as the
 /// identity a reader tells it by (`crate::ext_header::ext_eid`, upstream's `iext::eid`) and
 /// whether this build reads it: the patch level, the remote bound and the region name always,
-/// the others where a feature of the build reads them or the passive tracker is built.
+/// the others where a feature of the build reads them or the passive tracker is built, and the
+/// digest of the key table where the build was made with one.
 ///
 /// A row is an extension, not a place: the patch level (`init::ext::Patch`) and the remote
 /// bound (`open::ext::RemoteBound`) are two extensions of one identity, `zextz64!(0x7, false)`,
 /// and the keeper holds one entry per identity ([`RECEIVED_EXT_KINDS`]).
 #[cfg(feature = "session-slot")]
-const RECEIVED_EXTENSIONS: [(u8, bool); 12] = {
+const RECEIVED_EXTENSIONS: [(u8, bool);
+    12 + cfg!(all(feature = "static-key-ids", feature = "codec-init-body")) as usize] = {
     use crate::ext_header::establishment_ext_id as id;
     use crate::ext_header::{ext_identity, EXT_ENC_UNIT, EXT_ENC_Z64, EXT_ENC_ZBUF};
     let qos = cfg!(feature = "transport-qos") || PASSIVE_READS_EVERY_OFFER;
@@ -853,6 +883,10 @@ const RECEIVED_EXTENSIONS: [(u8, bool); 12] = {
             ext_identity(id::COMPRESSION, false, EXT_ENC_UNIT),
             compression,
         ),
+        // wz's own digest of the key table, a z64 at 0xF (`crate::extkeytable`), read by a build
+        // made with one.
+        #[cfg(all(feature = "static-key-ids", feature = "codec-init-body"))]
+        (ext_identity(id::KEY_TABLE, false, EXT_ENC_Z64), true),
     ]
 };
 

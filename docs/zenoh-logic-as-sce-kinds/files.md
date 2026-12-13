@@ -34,6 +34,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ap-demo/src/advanced_lines.rs` | S10 | |
 | `crates/wz-ap-demo/src/args.rs` | S10 | |
 | `crates/wz-ap-demo/src/coop_demo.rs` | S10 | |
+| `crates/wz-ap-demo/src/coop_mesh.rs` | S10 | |
 | `crates/wz-ap-demo/src/coop_storage_host.rs` | S10 | |
 | `crates/wz-ap-demo/src/flags.rs` | S10 | |
 | `crates/wz-ap-demo/src/main.rs` | S10 | |
@@ -222,9 +223,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/endpoint_tails.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/aggregation.rs` | S7 | |
-| `crates/wz-capi-coop/src/engine/atomic.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/column.rs` | S7 | |
-| `crates/wz-capi-coop/src/engine/deciding.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/decl_watch.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/deliveries.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct.rs` | S7 | |
@@ -242,6 +241,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/group.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/hold.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/ingress.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/keep_alive_judge.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/leader_seat.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/lease_task.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/lease_turn.rs` | S7 | |
@@ -254,10 +254,19 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/open/region.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/owed.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/parked.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/path_tasks.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/path_tasks/dispatch.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/path_tasks/reads.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/owners.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/pinned.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/plan.rs` | S7 | |
-| `crates/wz-capi-coop/src/engine/published.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/push.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/push/atomic.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/push/deciding.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/push/published.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/push/put.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/push/receive.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/push/repeats.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/queries.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/query.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/query/answering.rs` | S7 | |
@@ -270,11 +279,11 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/replay.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/replay/at_once.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/replies.rs` | S7 | |
-| `crates/wz-capi-coop/src/engine/repeats.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/room_wait.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/router_role.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/runtime_variable.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/seat.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/standing.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/state_places.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/told.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/transport.rs` | S7 | |
@@ -308,7 +317,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/access_rules_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/crossing_links.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/declared_put.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/entity_change.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/handshake_axes.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/path_lease.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/south_bound.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/stats_registry.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/traffic_rules.rs` | excluded: test | Test-only file by its name. |
@@ -371,6 +382,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/in_place.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/joins_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/key_set.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/key_table.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/lease_turn.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/let_go.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/link_accessors.rs` | excluded: test | Test-only file by its name. |
@@ -500,6 +512,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/e2e_receiver.rs` | S12 | |
 | `crates/wz-capi-pico/src/e2e_verdict.rs` | S12 | |
 | `crates/wz-capi-pico/src/e2e_sender.rs` | S12 | |
+| `crates/wz-capi-pico/src/entity_settings.rs` | S7 | |
 | `crates/wz-capi-pico/src/entropy.rs` | S12 | |
 | `crates/wz-capi-pico/src/encoding.rs` | S7 | |
 | `crates/wz-capi-pico/src/encoding_parts.rs` | S7 | |
@@ -643,6 +656,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-cdylib-runtime/src/lib.rs` | S7 | |
 | `crates/wz-codecs/src/encoding_ids.rs` | S9 | |
 | `crates/wz-codecs/src/lib.rs` | S9 | |
+| `crates/wz-codecs/src/packed_names.rs` | S9 | |
 | `crates/wz-codecs/src/vle.rs` | S9 | |
 | `crates/wz-codecs/src/whatami.rs` | S9 | |
 | `crates/wz-command-seal/src/cbor.rs` | S6 | |
@@ -684,6 +698,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/advanced_publisher/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/held.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/host.rs` | S6 | |
+| `crates/wz-ext-pubsub/src/advanced_subscriber/host/links.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/host/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/miss_listeners.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/mod.rs` | S10 | |
@@ -1157,6 +1172,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/admission_retry.rs` | S1 | |
 | `crates/wz-session-core/src/app_link_table.rs` | S12 | |
 | `crates/wz-session-core/src/app_link_table/remainder.rs` | S12 | |
+| `crates/wz-session-core/src/app_link_table/rows.rs` | S12 | |
 | `crates/wz-session-core/src/app_transport.rs` | S12 | |
 | `crates/wz-session-core/src/ascii_split.rs` | S2 | |
 | `crates/wz-session-core/src/atomic.rs` | excluded: test | The crate's names for the atomics its modules share across threads: `core`'s, or `portable-atomic`'s `AtomicU32` on a core with no compare-and-swap, re-exported, and the model checker's (`wz-host-sync`) in a test build with `model`; no logic of its own. |
@@ -1247,6 +1263,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/extbound.rs` | S1 | |
 | `crates/wz-session-core/src/extcompression.rs` | S1 | |
 | `crates/wz-session-core/src/extfragment.rs` | S1 | |
+| `crates/wz-session-core/src/extkeytable.rs` | S12 | |
 | `crates/wz-session-core/src/extlowlatency.rs` | S1 | |
 | `crates/wz-session-core/src/extmultilink.rs` | S1 | |
 | `crates/wz-session-core/src/extpatch.rs` | S1 | |
@@ -1335,6 +1352,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/link_admission.rs` | S1 | |
 | `crates/wz-session-core/src/link_class.rs` | S1 | |
 | `crates/wz-session-core/src/link_facts.rs` | S1 | |
+| `crates/wz-session-core/src/link_gate.rs` | S1 | |
 | `crates/wz-session-core/src/link_intent.rs` | S1 | |
 | `crates/wz-session-core/src/link_life.rs` | S1 | |
 | `crates/wz-session-core/src/link_report.rs` | S1 | |
@@ -1498,11 +1516,14 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/session_slot.rs` | S1 | |
 | `crates/wz-session-core/src/session_state.rs` | S2 | |
 | `crates/wz-session-core/src/session_tables.rs` | S2 | |
+| `crates/wz-session-core/src/session_tables/change.rs` | S7 | |
 | `crates/wz-session-core/src/session_tables/own_key.rs` | S2 | |
 | `crates/wz-session-core/src/session_tables/plans.rs` | S2 | |
+| `crates/wz-session-core/src/session_tables/row_fact.rs` | S7 | |
 | `crates/wz-session-core/src/session_tables/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/session_tables/told.rs` | S7 | |
 | `crates/wz-session-core/src/session_tables/told/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-session-core/src/session_tables/told/tests/entity_change.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/session_timeouts.rs` | S1 | |
 | `crates/wz-session-core/src/session_timers.rs` | S1 | |
 | `crates/wz-session-core/src/session_zid.rs` | S10 | |
@@ -1517,6 +1538,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/sn.rs` | S1 | |
 | `crates/wz-session-core/src/sorted_chunks.rs` | S2 | |
 | `crates/wz-session-core/src/source_info_ext.rs` | S2 | |
+| `crates/wz-session-core/src/static_key_ids.rs` | S12 | |
+| `crates/wz-session-core/src/static_key_ids/fixture_generated.rs` | excluded: generated | The table of the crate's test fixture `static_key_ids/fixture.json`, written by `scripts/lib/wz_config.py`; included by `static_key_ids.rs` in the crate's tests. |
+| `crates/wz-session-core/src/static_key_ids/none_generated.rs` | excluded: generated | The empty table a build given no list holds, written by `scripts/lib/wz_config.py`; included by `static_key_ids.rs` through `build.rs`. |
 | `crates/wz-session-core/src/stats.rs` | S3 | |
 | `crates/wz-session-core/src/stats_registry.rs` | S3 | |
 | `crates/wz-session-core/src/stats_registry/tests.rs` | excluded: test | Test-only file by its name. |
@@ -1531,6 +1555,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/test_axes.rs` | excluded: test | The values a unit test walks of an axis, fewer of them under Miri; compiled only under `#[cfg(all(test, ...))]` (`lib.rs`). |
 | `crates/wz-session-core/src/test_heap.rs` | excluded: test | The allocator of the unit tests, which refuses every allocation of a thread that asks it to; compiled only under `#[cfg(all(test, feature = "alloc"))]` (`lib.rs`). |
 | `crates/wz-session-core/src/text_out.rs` | S3 | |
+| `crates/wz-session-core/src/thin_call.rs` | S2 | |
 | `crates/wz-session-core/src/time_range.rs` | S10 | |
 | `crates/wz-session-core/src/timestamp_visibility.rs` | S2 | |
 | `crates/wz-session-core/src/transfer_procedure.rs` | S11 | |

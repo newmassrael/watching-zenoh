@@ -1,0 +1,640 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The tasks of a session's paths (`link-tasks`, `docs/design/link-paths.md` section 4): each
+//! a thread of its own, named after its path, run as the session's read task is: on a thread the
+//! library makes at the read task's start, or armed for a thread the program makes and run there
+//! ([`Session::arm_path_task`], [`Session::run_path_task`]), ended by the read task's stop and
+//! by the close. The session's task doors list them after the read task: the receive tasks, then
+//! the lease tasks, then the dispatch tasks (`dispatch`).
+//!
+//! A path's receive task (`reads`) reads every link standing at an endpoint the path bundles,
+//! while no other reader of the session reads them: a link that floods, or a callback that blocks
+//! on one, delays no link outside the path, and a link outside the path delays none of the path's,
+//! as upstream gives each link a receive task of its own
+//! (`io/zenoh-transport/src/unicast/universal/link.rs` @
+//! `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`).
+//!
+//! A path's lease task (`<path>/lease`) sends the keep-alives of the path's links apart from
+//! whatever reads them, as upstream writes a link's KeepAlive from the link's transmit task, a
+//! task apart from its receive (`io/zenoh-transport/src/unicast/universal/link.rs` @
+//! `let message: TransportMessage = KeepAlive.into();`): a callback that blocks a read of the
+//! path leaves its links' keep-alives going, so their peers keep the session. It judges each link
+//! through the link's send place, under the session's lock, as a publish from another thread does
+//! (`keep_alive_judge`), and takes nothing a read holds. The peers' leases stay the read's to
+//! judge, as upstream judges them in the receive task (`read_loop` @
+//! `_ = lease_tracker.wait_if(`): what a peer sent while a callback blocked waits in the link
+//! until the read reads it, and a lease judged apart from the read would end a link whose peer
+//! spoke.
+
+use alloc::ffi::CString;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::ffi::CStr;
+
+use wz_platform::os::{self, JoinHandle};
+use wz_session_core::link_settings::{LinkPath, LinkStatements};
+
+use super::keep_alive_judge::OnLease;
+use super::{
+    lock, ClockSource, CoopLinks, EngineCallbacks, FaceWires, ProgramTaskRefused, Session, Timing,
+};
+use crate::arena::MAX_FACE_SETS;
+use crate::atomic::{AtomicU8, AtomicUsize, Ordering};
+
+// A path's receive task owns the faces of its links, which only a build whose threads own faces
+// gives.
+#[cfg(wz_owners)]
+mod reads;
+#[cfg(wz_owners)]
+use reads::ReadHeld;
+
+// A path's dispatch task holds back its receive task's read, so it runs where that runs.
+#[cfg(feature = "link-dispatch")]
+mod dispatch;
+#[cfg(feature = "link-dispatch")]
+pub(super) use dispatch::{Came, DispatchLanes};
+#[cfg(feature = "link-dispatch")]
+use dispatch::{DispatchHeld, DISPATCH_TASK};
+
+/// The most paths of one session that ask tasks of their own: a row names its path in a byte, and
+/// each path's receive task owns rows under a mark of its own past the pool's places (`owners`),
+/// which a row's mark holds in a byte.
+pub(crate) const MOST_PATH_TASKS: usize = 8;
+
+/// A row whose link stands at no endpoint of a path that asks a task.
+const NO_PATH: u8 = u8::MAX;
+
+/// The name of a path's lease task below the path's own.
+const LEASE_TASK: &str = "lease";
+
+/// The paths of `statements` that ask tasks of their own, of which a session runs the first
+/// [`MOST_PATH_TASKS`], in the order the statements bundle them.
+fn asking(statements: &LinkStatements) -> impl Iterator<Item = &LinkPath> {
+    statements
+        .paths()
+        .filter(|path| path.tasks().any())
+        .take(MOST_PATH_TASKS)
+}
+
+/// The tasks of a session's paths and the path each row's link stands at.
+pub(super) struct PathTasks {
+    /// The receive tasks, in the order the statements bundle their paths, then the lease tasks in
+    /// the same order, then the dispatch tasks.
+    tasks: Vec<PathTask>,
+    /// How many of [`Self::tasks`] are receive tasks: none in a build whose threads own no faces.
+    reads: usize,
+    /// How many of [`Self::tasks`] are dispatch tasks, the last ones.
+    #[cfg(feature = "link-dispatch")]
+    dispatches: usize,
+    /// The endpoints each path that asks a task bundles, as the config writes them, in the order
+    /// the statements bundle the paths: what a link's path is found by.
+    members: Vec<Vec<String>>,
+    /// The path the link in each row stands at, its place in [`Self::members`], [`NO_PATH`] for
+    /// none: written as a link is placed in the row, read as the row's face is given and as a
+    /// lease task chooses its links.
+    of_row: [AtomicU8; MAX_FACE_SETS],
+}
+
+/// One task of a path: named by the hand of a Push for a dispatch task's lane (`dispatch`).
+pub(super) struct PathTask {
+    /// The task's name: its path's for a receive task, `<path>/lease` for a lease task.
+    name: CString,
+    /// The path the task is of: its place in [`PathTasks::members`].
+    path: u8,
+    /// The word of the thread the task's body runs on while it runs, `0` while none does: what
+    /// tells a stop or a start from a callback of the task's turn, with no lock taken.
+    on: AtomicUsize,
+    held: os::Mutex<PathHeld>,
+    /// Notified, under `held`, when a run of the task on the program's thread returns or its arm
+    /// is withdrawn: what a stop waits on, as it joins the library's thread.
+    ended: os::Condvar,
+    /// Notified, under `held`, when a lease task is rung ([`PathHeld::rung`]), and when a sample
+    /// comes into a dispatch task's lane.
+    woken: os::Condvar,
+    /// Notified, under `held`, when a dispatch task took a sample out of its lane, or ended: what
+    /// the path's receive task waits on while samples wait outside the lane.
+    #[cfg(feature = "link-dispatch")]
+    drained: os::Condvar,
+}
+
+impl PathTask {
+    /// The task `below` the path `path_name`, the path's own with `None`, of the path `path`.
+    fn new(path_name: &str, below: Option<&str>, path: u8) -> Self {
+        // A path's name holds no NUL (`LinkStatements::state_path`), nor does a name below it.
+        let name = match below {
+            Some(below) => CString::new(alloc::format!("{path_name}/{below}")),
+            None => CString::new(path_name),
+        }
+        .unwrap_or_default();
+        Self {
+            name,
+            path,
+            on: AtomicUsize::new(0),
+            held: os::Mutex::new(PathHeld::default()),
+            ended: os::Condvar::new(),
+            woken: os::Condvar::new(),
+            #[cfg(feature = "link-dispatch")]
+            drained: os::Condvar::new(),
+        }
+    }
+}
+
+/// What a path's task holds under its lock.
+#[derive(Default)]
+struct PathHeld {
+    run: Option<PathRun>,
+    /// A lease task's turn is owed before its wait's bound: a link of its path came up, or a stop
+    /// or the close has it read its run over. Lowered by the task before its next turn.
+    rung: bool,
+    /// What a receive task holds of the faces it reads.
+    #[cfg(wz_owners)]
+    read: ReadHeld,
+    /// A dispatch task's lane.
+    #[cfg(feature = "link-dispatch")]
+    dispatch: Option<DispatchHeld>,
+}
+
+/// Who runs a path's task, in which run of read tasks.
+enum PathRun {
+    /// A thread the library made, joined by a stop.
+    Own(JoinHandle),
+    /// Armed for a thread the program makes, in the run current when it was armed.
+    Armed { run: usize },
+    /// Running on a thread of the program's.
+    Running { run: usize },
+}
+
+impl PathRun {
+    /// The run of the program's task, armed or running.
+    fn program_run(&self) -> Option<usize> {
+        match self {
+            Self::Armed { run } | Self::Running { run } => Some(*run),
+            Self::Own(_) => None,
+        }
+    }
+}
+
+impl PathTasks {
+    /// The tasks the paths of `statements` ask, of at most [`MOST_PATH_TASKS`] paths, which the
+    /// open judged (`admit_path_tasks`): a receive task for each that asks its links read apart
+    /// (`receive`) where the build's threads own faces, a lease task for each that asks its
+    /// keep-alives sent apart (`lease_apart`), and a dispatch task over its lane of `lanes` for
+    /// each that asks its callbacks run apart (`dispatch_bytes`).
+    pub(super) fn of(
+        statements: &LinkStatements,
+        #[cfg(feature = "link-dispatch")] lanes: DispatchLanes,
+    ) -> Self {
+        let mut reads = Vec::new();
+        let mut leases = Vec::new();
+        #[cfg(feature = "link-dispatch")]
+        let (mut dispatches, mut lanes) = (Vec::new(), lanes.into_lanes());
+        let mut members = Vec::new();
+        for path in asking(statements) {
+            let Ok(at) = u8::try_from(members.len()) else {
+                break;
+            };
+            let tasks = path.tasks();
+            if tasks.receive && cfg!(wz_owners) {
+                reads.push(PathTask::new(path.name(), None, at));
+            }
+            if tasks.lease_apart {
+                leases.push(PathTask::new(path.name(), Some(LEASE_TASK), at));
+            }
+            // The open made a lane for each path that asks the task, in this order.
+            #[cfg(feature = "link-dispatch")]
+            if let Some(lane) = tasks.dispatch_bytes.and_then(|_| lanes.next()) {
+                let task = PathTask::new(path.name(), Some(DISPATCH_TASK), at);
+                lock(&task.held).dispatch = Some(DispatchHeld::new(lane));
+                dispatches.push(task);
+            }
+            members.push(path.members().map(String::from).collect());
+        }
+        let read_count = reads.len();
+        reads.append(&mut leases);
+        #[cfg(feature = "link-dispatch")]
+        let dispatch_count = dispatches.len();
+        #[cfg(feature = "link-dispatch")]
+        reads.append(&mut dispatches);
+        Self {
+            tasks: reads,
+            reads: read_count,
+            #[cfg(feature = "link-dispatch")]
+            dispatches: dispatch_count,
+            members,
+            of_row: core::array::from_fn(|_| AtomicU8::new(NO_PATH)),
+        }
+    }
+
+    /// The path that bundles `endpoint`, as the config writes it, where it asks a task.
+    fn path_of(&self, endpoint: &str) -> Option<u8> {
+        let path = self
+            .members
+            .iter()
+            .position(|members| members.iter().any(|member| member == endpoint))?;
+        u8::try_from(path).ok()
+    }
+
+    /// The link placed in row `at` stands at `endpoint`, none known with `None`: its face goes
+    /// to the tasks of the path that bundles it, where one asks them.
+    pub(super) fn place(&self, at: usize, endpoint: Option<&str>) {
+        let path = endpoint
+            .and_then(|endpoint| self.path_of(endpoint))
+            .unwrap_or(NO_PATH);
+        if let Some(row) = self.of_row.get(at) {
+            row.store(path, Ordering::Release);
+        }
+    }
+
+    /// The path the link in row `at` stands at, where it asks a task.
+    fn of_row(&self, at: usize) -> Option<u8> {
+        let path = self.of_row.get(at)?.load(Ordering::Acquire);
+        (path != NO_PATH).then_some(path)
+    }
+
+    /// Where in [`Self::tasks`] the lease tasks end, and the dispatch tasks begin.
+    fn leases_end(&self) -> usize {
+        #[cfg(feature = "link-dispatch")]
+        let dispatches = self.dispatches;
+        #[cfg(not(feature = "link-dispatch"))]
+        let dispatches = 0;
+        self.tasks.len().saturating_sub(dispatches)
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Session<L, C, Abi>
+{
+    /// How many receive tasks of its paths the session runs: none where its stack makes no
+    /// readiness sets, whose read reads every link, or where it has one reader (its
+    /// `concurrent-reads` policy off, which the open refused for a path that asks one).
+    fn reads_run(&self) -> usize {
+        #[cfg(wz_owners)]
+        if !self.sole_reader && self.makes_owner_sets() {
+            return self.paths.reads;
+        }
+        0
+    }
+
+    /// The place in the session's tasks of the path task its task doors count as `door`: the
+    /// receive tasks it runs, then the lease tasks, then the dispatch tasks it runs.
+    fn task_at(&self, door: usize) -> Option<usize> {
+        let (reads, leases_end) = (self.reads_run(), self.paths.leases_end());
+        let index = match door.checked_sub(reads) {
+            None => door,
+            Some(past) => past.checked_add(self.paths.reads)?,
+        };
+        let runs = leases_end.saturating_add(self.dispatches_counted());
+        (index < runs.min(self.paths.tasks.len())).then_some(index)
+    }
+
+    /// How many dispatch tasks of its paths the session runs, none in a build without them.
+    fn dispatches_counted(&self) -> usize {
+        #[cfg(feature = "link-dispatch")]
+        {
+            self.dispatches_run()
+        }
+        #[cfg(not(feature = "link-dispatch"))]
+        {
+            0
+        }
+    }
+
+    /// How many tasks of its paths the session runs: the receive tasks it runs, every lease
+    /// task, and the dispatch tasks it runs.
+    pub(crate) fn path_task_count(&self) -> usize {
+        let leases = self.paths.leases_end().saturating_sub(self.paths.reads);
+        self.reads_run()
+            .saturating_add(leases)
+            .saturating_add(self.dispatches_counted())
+    }
+
+    /// The name of the session's path task `door`.
+    pub(crate) fn path_task_name(&self, door: usize) -> Option<&CStr> {
+        self.task_at(door)
+            .and_then(|index| self.paths.tasks.get(index))
+            .map(|task| task.name.as_c_str())
+    }
+
+    /// End the wait of the session's path task `index`: what ends its turns (a stop, the close)
+    /// is read by it once its wait ends.
+    fn wake_task(&self, index: usize) {
+        let Some(task) = self.paths.tasks.get(index) else {
+            return;
+        };
+        let mut held = lock(&task.held);
+        #[cfg(wz_owners)]
+        if index < self.paths.reads {
+            if let Some(set) = held.read.set.as_ref() {
+                set.wake();
+            }
+            return;
+        }
+        held.rung = true;
+        task.woken.notify_all();
+        #[cfg(feature = "link-dispatch")]
+        task.drained.notify_all();
+    }
+
+    /// End the waits of every path task of the session.
+    pub(super) fn wake_path_tasks(&self) {
+        for index in 0..self.paths.tasks.len() {
+            self.wake_task(index);
+        }
+    }
+
+    /// The link in row `at` came up: the lease task of its path, where one runs, owes it a turn
+    /// before its first tick ends, which may be shorter than the wait the task is in.
+    pub(super) fn ring_path_leases(&self, at: usize) {
+        let Some(path) = self.paths.of_row(at) else {
+            return;
+        };
+        for index in self.paths.reads..self.paths.leases_end() {
+            if self
+                .paths
+                .tasks
+                .get(index)
+                .is_some_and(|task| task.path == path)
+            {
+                self.wake_task(index);
+            }
+        }
+    }
+
+    /// Make the library's threads of the path tasks of the run `run` that no thread of the
+    /// program's is armed for: `false` where the host gave no thread to one, the threads made
+    /// already left to the stop the caller makes.
+    pub(super) fn start_path_tasks(&self, run: usize) -> bool {
+        for door in 0..self.path_task_count() {
+            let Some((index, task)) = self
+                .task_at(door)
+                .and_then(|index| Some((index, self.paths.tasks.get(index)?)))
+            else {
+                continue;
+            };
+            let mut held = lock(&task.held);
+            if held.run.is_some() {
+                continue;
+            }
+            #[cfg(wz_owners)]
+            if index < self.paths.reads && self.path_set(&mut held.read).is_none() {
+                return false;
+            }
+            let Some(engine) = self.hold() else {
+                return true;
+            };
+            // The task runs in the tracing span current where the read task is started, as the
+            // read task's threads do.
+            let caller = wz_platform::caller_span::CallerSpan::current();
+            let Some((thread, _)) =
+                os::spawn(move || caller.in_scope(|| engine.run_task(index, run)))
+            else {
+                return false;
+            };
+            held.run = Some(PathRun::Own(thread));
+        }
+        true
+    }
+
+    /// Stop the path tasks of the run `stopped`, which the caller ended, of every run with
+    /// `None` (the close): the library's threads are joined, and a run of the program's is waited
+    /// for until it returns or is withdrawn. The task whose turn the caller is in (a close from
+    /// its callback) is waited for by none: its faces are let go of here, the turn that holds
+    /// them below on this stack, and the task ends as that turn returns to it.
+    pub(super) fn stop_path_tasks(&self, stopped: Option<usize>) {
+        self.wake_path_tasks();
+        let here = os::current_word();
+        for index in 0..self.paths.tasks.len() {
+            let Some(task) = self.paths.tasks.get(index) else {
+                continue;
+            };
+            if task.on.load(Ordering::Acquire) == here {
+                // A lease task calls nothing of the program's, so the caller is in a receive
+                // task's turn or a dispatch task's, which holds no face and ends as its callback
+                // returns, reading the session ended.
+                #[cfg(wz_owners)]
+                if index < self.paths.reads {
+                    self.let_go_here(index, task);
+                }
+                continue;
+            }
+            let mut held = lock(&task.held);
+            match held.run.take() {
+                Some(PathRun::Own(thread)) => {
+                    drop(held);
+                    thread.join();
+                }
+                program => {
+                    held.run = program;
+                    while held
+                        .run
+                        .as_ref()
+                        .and_then(PathRun::program_run)
+                        .is_some_and(|run| stopped.is_none_or(|stopped| stopped == run))
+                    {
+                        held = task.ended.wait(held);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Arm the path task `door` for a thread the program makes ([`Self::run_path_task`]): from
+    /// here a stop and a close wait for its run to return, or for it to be withdrawn
+    /// ([`Self::cancel_path_task`]). [`ProgramTaskRefused::TaskRuns`] while the task runs on a
+    /// thread of the library's or is armed; [`ProgramTaskRefused::Closed`] for a closed session.
+    pub(crate) fn arm_path_task(&self, door: usize) -> Result<(), ProgramTaskRefused> {
+        if Session::is_closed(self) {
+            return Err(ProgramTaskRefused::Closed);
+        }
+        let Some(task) = self
+            .task_at(door)
+            .and_then(|index| self.paths.tasks.get(index))
+        else {
+            return Err(ProgramTaskRefused::NotArmed);
+        };
+        // Read under the reader's lock, which every stop moves the run under too.
+        let reader = lock(&self.reader);
+        let run = self.reader_run.load(Ordering::Acquire);
+        let mut held = lock(&task.held);
+        drop(reader);
+        if held.run.is_some() {
+            return Err(ProgramTaskRefused::TaskRuns);
+        }
+        held.run = Some(PathRun::Armed { run });
+        Ok(())
+    }
+
+    /// Run the armed path task `door` on the calling thread until it is told to stop or the
+    /// session ends. [`ProgramTaskRefused::NotArmed`] for a task not armed, or whose run began;
+    /// [`ProgramTaskRefused::NotStarted`] for a session prepared and not started, the task still
+    /// armed; [`ProgramTaskRefused::Stopped`] for one stopped, or a session that ended, before its
+    /// run began, which runs nothing.
+    pub(crate) fn run_path_task(&self, door: usize) -> Result<(), ProgramTaskRefused> {
+        let Some((index, task)) = self
+            .task_at(door)
+            .and_then(|index| Some((index, self.paths.tasks.get(index)?)))
+        else {
+            return Err(ProgramTaskRefused::NotArmed);
+        };
+        let run = {
+            let mut held = lock(&task.held);
+            let Some(PathRun::Armed { run }) = held.run.as_ref() else {
+                return Err(ProgramTaskRefused::NotArmed);
+            };
+            // A prepared session runs no reader before its start: the task stays armed.
+            if self.waits_for_start() {
+                return Err(ProgramTaskRefused::NotStarted);
+            }
+            let run = *run;
+            #[cfg(wz_owners)]
+            if index < self.paths.reads && self.path_set(&mut held.read).is_none() {
+                held.run = None;
+                task.ended.notify_all();
+                return Err(ProgramTaskRefused::Stopped);
+            }
+            held.run = Some(PathRun::Running { run });
+            run
+        };
+        let ran = match self.hold() {
+            Some(engine) if self.reader_run.load(Ordering::Acquire) == run => {
+                engine.run_task(index, run);
+                Ok(())
+            }
+            _ => Err(ProgramTaskRefused::Stopped),
+        };
+        let mut held = lock(&task.held);
+        if held.run.as_ref().and_then(PathRun::program_run) == Some(run) {
+            held.run = None;
+        }
+        task.ended.notify_all();
+        ran
+    }
+
+    /// Withdraw the armed path task `door`, which no thread of the program's will run: a stop
+    /// waiting for it returns. [`ProgramTaskRefused::Begun`] once its run has begun;
+    /// [`ProgramTaskRefused::NotArmed`] for none armed.
+    pub(crate) fn cancel_path_task(&self, door: usize) -> Result<(), ProgramTaskRefused> {
+        let Some(task) = self
+            .task_at(door)
+            .and_then(|index| self.paths.tasks.get(index))
+        else {
+            return Err(ProgramTaskRefused::NotArmed);
+        };
+        let mut held = lock(&task.held);
+        match held.run.as_ref() {
+            Some(PathRun::Armed { .. }) => {
+                held.run = None;
+                task.ended.notify_all();
+                Ok(())
+            }
+            Some(PathRun::Running { .. }) => Err(ProgramTaskRefused::Begun),
+            _ => Err(ProgramTaskRefused::NotArmed),
+        }
+    }
+
+    /// The body of the session's path task `index` in the run `run`.
+    fn run_task(&self, index: usize, run: usize) {
+        #[cfg(wz_owners)]
+        if index < self.paths.reads {
+            self.run_path(index, run);
+            return;
+        }
+        #[cfg(feature = "link-dispatch")]
+        if index >= self.paths.leases_end() {
+            self.run_dispatch(index, run);
+            return;
+        }
+        self.run_lease(index, run);
+    }
+
+    /// Whether a task of the run `run` turns on: the run is current and the session open.
+    fn runs_in(&self, run: usize) -> bool {
+        self.reader_run.load(Ordering::Acquire) == run && !self.closed.load(Ordering::Acquire)
+    }
+
+    /// The body of the lease task `index` in the run `run`: a turn of its path's keep-alives
+    /// ([`Self::path_lease_turn`]), then a wait until the next is owed or the task is rung, until
+    /// the run is over or the session ended.
+    fn run_lease(&self, index: usize, run: usize) {
+        let Some(task) = self.paths.tasks.get(index) else {
+            return;
+        };
+        task.on.store(os::current_word(), Ordering::Release);
+        while let Some(next_in_ms) = self
+            .runs_in(run)
+            .then(|| self.path_lease_turn(task.path))
+            .flatten()
+        {
+            let mut held = lock(&task.held);
+            // Read under the lock a ring is raised under, so one raised since the turn is not
+            // lost to the wait.
+            if !held.rung && self.runs_in(run) {
+                held = task.woken.wait_timeout_ms(held, next_in_ms).0;
+            }
+            held.rung = false;
+        }
+        task.on.store(0, Ordering::Release);
+    }
+
+    /// Judge the keep-alive of every link of the path `path` that is established, apart from
+    /// the read, each link its own: a KeepAlive on each whose tick ended silent, through the
+    /// link's send place. Answers how long until the next tick of one of them ends, at most one
+    /// tick of the session's lease; `None` once the session is closed.
+    pub(crate) fn path_lease_turn(&self, path: u8) -> Option<u64> {
+        let lease = OnLease::new();
+        let tick_ms = self.planned_with(Some(&lease), |core, legs| {
+            let config = &core.engine.config;
+            let tick_ms = config
+                .keep_alive
+                .interval_ms(config.lease_ms, config.lease_ms);
+            lease.judge_at(core.engine.session_time.ms_at(core.now_us()));
+            let mut entry = None;
+            for (at, wire) in core.established_wires_at() {
+                if self.paths.of_row(at) == Some(path) {
+                    let _ = legs.own(at, &wire, &mut entry);
+                }
+            }
+            tick_ms
+        })?;
+        #[cfg(test)]
+        self.takes
+            .keep_alives
+            .fetch_add(lease.sent(), Ordering::Relaxed);
+        Some(lease.next_in_ms(tick_ms))
+    }
+}
+
+// Read by the tests of the paths' lease tasks (`tests::path_lease`).
+#[cfg(test)]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Session<L, C, Abi>
+{
+    /// [`Self::path_lease_turn`] of the path of the session's path task `door`.
+    pub(crate) fn path_lease_turn_on(&self, door: usize) -> Option<u64> {
+        let task = self.paths.tasks.get(self.task_at(door)?)?;
+        self.path_lease_turn(task.path)
+    }
+}
+
+// Read by the listening host's tests alone (`tests::listen_host`), built where they are.
+#[cfg(all(
+    test,
+    wz_owners,
+    feature = "listen",
+    feature = "query",
+    feature = "queryable"
+))]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Session<L, C, Abi>
+{
+    /// The word of the thread the path task `door`'s body runs on, `0` while none does.
+    pub(crate) fn path_task_thread(&self, door: usize) -> usize {
+        self.task_at(door)
+            .and_then(|index| self.paths.tasks.get(index))
+            .map_or(0, |task| task.on.load(Ordering::Acquire))
+    }
+}
+
+// A path's task names its path in a byte, past which none is.
+const _: () = assert!(MOST_PATH_TASKS < NO_PATH as usize);

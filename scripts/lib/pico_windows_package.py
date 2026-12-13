@@ -386,6 +386,42 @@ import capi_headers  # noqa: E402  (a header as a package ships it, each note's 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
+# What `--selftest` reads of the tree beside the modules it imports (scripts/lib/
+# changed_gate_selftests.py, whose `--check` measures it): the declaration, its Kconfig sources and
+# the profiles a build is resolved from, the manifests, and the files of the library a package ships
+# that the checks of a package read. A change to one of them runs the selftest before it lands.
+ARM_READS = {
+    "--selftest": (
+        "deploy/wz-config.toml",
+        "deploy/Kconfig",
+        "deploy/Kconfig.*",
+        "configs/**",
+        "bx.toml",
+        "scripts/requirements-*.txt",
+        "crates/**/Cargo.toml",
+        "crates/.cargo/*.toml",
+        ".github/actions/pico-windows-package/action.yml",
+        "crates/wz-capi-c/src/lib.rs",
+        "crates/wz-capi-core/src/lib.rs",
+        "crates/wz-capi-pico/examples/c/*.c",
+        "crates/wz-capi-pico/link/*",
+        "crates/wz-capi-pico/package/**",
+        "crates/wz-capi-pico/src/lib.rs",
+        "crates/wz-capi-pico/src/session.rs",
+        "crates/wz-capi-pico/src/revision_generated.rs",
+        "crates/wz-capi-pico/tests/c/*.c",
+        "crates/wz-cdylib-build/no-unwind.cflags",
+        "crates/wz-cdylib-build/src/*.rs",
+        "crates/wz-msvc-runtime/src/symbols.rs",
+        "crates/wz-tls-mbedtls/build.rs",
+        "crates/wz-zenoh/DEFAULT_CONFIG.json5",
+        "deploy/pico_host_ceiling.json",
+        "docs/abi/capi-pico/register.toml",
+        "scripts/host-bench/windows/size_ceiling.ps1",
+        "scripts/lib/ucrt_apiset_exports.json",
+        "vendor/zenoh-pico",
+    ),
+}
 # The list a package's code is laid out by when `--run-text` names none: wz's own, which its Linux
 # library is linked by.
 RUN_TEXT_LIST = run_text.RUN_TEXT_SCRIPT
@@ -590,13 +626,13 @@ RELEASE_DOORS = (
     "declarations-synced-event", "device-requires",
     "e2e-receiver", "e2e-sender", "e2e-sender-demux", "e2e-supervision", "encoding-parts",
     "entity-link-table", "entropy-source", "event-ring", "get-options", "get-to-peer", "instance-key",
-    "key-set-closed", "key-wire-forms", "keyexpr-on-links", "link-event-cause", "link-facts", "link-peer",
-    "link-set-reads", "link-settings", "locality-check", "log-sink", "matching-links",
+    "key-set-closed", "key-wire-forms", "keyexpr-on-links", "link-event-cause", "link-facts",
+    "link-history-gate", "link-peer", "link-report", "link-set-reads", "link-settings", "locality-check", "log-sink", "matching-links",
     "message-catalog", "message-payload", "multicast-beside-unicast", "multicast-locator-keys",
     "object-pool", "object-pool-region",
-    "open-declared", "placed-channels",
-    "proto-text", "publication-options", "publish-retry", "publisher-metadata", "publisher-settings",
-    "redeclare",
+    "open-declared", "peer-slots", "placed-channels",
+    "proto-text", "publication-options", "publication-targets", "publish-retry", "publisher-metadata", "publisher-settings",
+    "query-request-id", "redeclare",
     "remote-declaration-watch", "replay-cache", "resource-snapshot", "segment-sender",
     "serialize-quota", "session-groups", "session-memory", "session-step", "shared-key-ids", "supervision", "switch-doors", "time-base",
     "tls-mbedtls", "token-state", "transfer-endpoint", "transfer-receiver", "transfer-sender",
@@ -3249,8 +3285,14 @@ def size_findings(facts: dict, wz_image: bytes, pico_image: bytes, header: str,
 # ---------------------------------------------------------------------------
 
 
+def trace(cmd: list[str]) -> None:
+    """The command about to run, on standard error as a shell's trace is: a diagnostic, never part of
+    what a caller reads from standard output (`pico_upstream_programs.py --list`'s ids)."""
+    print("+ " + " ".join(cmd), file=sys.stderr, flush=True)
+
+
 def run(cmd: list[str], cwd: pathlib.Path, env: dict[str, str] | None = None) -> str:
-    print("+ " + " ".join(cmd), flush=True)
+    trace(cmd)
     # The tools read here (cargo, git) write UTF-8; without `encoding` Python decodes a pipe with the
     # host's code page (cp1252 on a hosted Windows runner) and a single byte of another script ends
     # the build (2026-11-21: `cargo metadata`, byte 0x81).
@@ -3258,6 +3300,13 @@ def run(cmd: list[str], cwd: pathlib.Path, env: dict[str, str] | None = None) ->
     if proc.returncode != 0:
         raise Refusal(f"`{' '.join(cmd[:3])}` failed with exit status {proc.returncode}")
     return proc.stdout
+
+
+def members_metadata_command(manifest: pathlib.Path) -> list[str]:
+    """The `cargo metadata` of the members of the workspace of `manifest` alone, held to the
+    workspace's lock as the package's builds are: a stale lock fails the reading and is not written
+    into the tree. The graph's readings are the ship rule's (`build_normalization.metadata_command`)."""
+    return ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked", "--manifest-path", str(manifest)]
 
 
 def profile_name_refusal(profile: str) -> str | None:
@@ -4094,8 +4143,7 @@ def type_check(profiles: list[str], arches: list[str], forms: list[str]) -> int:
                       "alone, so unset them")
     decl = wz_config.load_decl()
     table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
-    metadata = json.loads(run(["cargo", "metadata", "--format-version", "1", "--no-deps",
-                               "--manifest-path", str(CRATES / "Cargo.toml")], CRATES))
+    metadata = json.loads(run(members_metadata_command(CRATES / "Cargo.toml"), CRATES))
     ext = next((p for p in metadata["packages"] if p["name"] == EXT_CRATE), None)
     if ext is None:
         raise Refusal(f"{EXT_CRATE} is no package of the crates workspace")
@@ -4109,7 +4157,7 @@ def type_check(profiles: list[str], arches: list[str], forms: list[str]) -> int:
             for form in forms:
                 for what, cmd, env in type_check_commands(features, plan["env"], plan["ext_env"], declared,
                                                           ARCHES[arch][0], form, target_root):
-                    print("+ " + " ".join(cmd), flush=True)
+                    trace(cmd)
                     code = subprocess.run(cmd, cwd=CRATES, env={**os.environ, **env}).returncode
                     failed += code != 0
                     say(f"pico-type-check: {name} {arch} {form}: {what}: {'OK' if code == 0 else 'FAIL'}")
@@ -4278,8 +4326,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     # Its workspace's members are the core's own crates, which the notices leave out (`notice_rows`).
     own_workspace = workspace.resolve() == CRATES.resolve()
     ext_metadata = metadata if own_workspace else json.loads(run(
-        ["cargo", "metadata", "--format-version", "1", "--all-features", "--filter-platform", target,
-         "--manifest-path", str(CRATES / "Cargo.toml")], CRATES))
+        build_normalization.metadata_command(CRATES / "Cargo.toml", target), CRATES))
     first_party = frozenset((p["name"], p["version"]) for p in ext_metadata["packages"]
                             if p["id"] in ext_metadata["workspace_members"])
     ext = next((p for p in ext_metadata["packages"]
@@ -4677,7 +4724,8 @@ def ceiling_grade(case: str, point: dict, where: str, remeasure: str) -> tuple[l
     """The findings and the notes of the reading `point` of `case` against its row of the ceiling
     table, the row the reading sets printed first; a case with no row, or with a malformed one, is a
     finding. `remeasure` names the command that prints the row again."""
-    row = ceiling.ceiling_rows(ceiling.load_ceiling()).get(case)
+    table = ceiling.load_ceiling()
+    row = ceiling.ceiling_rows(table).get(case)
     debt = row.get("debt") if isinstance(row, dict) else None
     budget = row.get("budget") if isinstance(row, dict) else None
     target = CASE_TARGETS[case]
@@ -4685,15 +4733,16 @@ def ceiling_grade(case: str, point: dict, where: str, remeasure: str) -> tuple[l
     # A reading of the row's own build keeps the row's landing; one of another has it unnamed.
     landing = (row.get(ceiling.LANDING) if isinstance(then, dict) and
                then.get(ceiling.BUILD_DIGEST) == point.get(ceiling.BUILD_DIGEST) else None)
+    owes = row.get(ceiling.OWES) if isinstance(row, dict) else None
     sets = ceiling.ceiling_row(point, debt if isinstance(debt, str) else None, target,
-                               budget if type(budget) is int else None, landing)
+                               budget if type(budget) is int else None, landing, owes if isinstance(owes, list) else None)
     say(f"{where}: the row this reading sets: {ceiling.format_row(case, sets)}")
     if row is None:
         return [f"{case} has no row in {ceiling.HOST_CEILING.relative_to(ROOT).as_posix()}"], []
     shape = ceiling.row_findings(case, row, target)
     if shape:
         return shape, []
-    return ceiling.grade_ceiling(case, row, point, remeasure)
+    return ceiling.grade_ceiling(case, row, point, remeasure, owed=ceiling.table_owed(table))
 
 
 def size_judge(package: pathlib.Path, reading_dir: pathlib.Path) -> int:
@@ -4786,8 +4835,7 @@ def size_features(reading_dir: pathlib.Path) -> int:
     # Built as the package's release DLL is, in its target directory, so what the package's build
     # compiled of the crates beneath is not compiled again.
     target = ARCHES[arch][0]
-    metadata = json.loads(run(["cargo", "metadata", "--format-version", "1", "--all-features", "--filter-platform",
-                               target], CRATES))
+    metadata = json.loads(run(build_normalization.metadata_command(CRATES / "Cargo.toml", target), CRATES))
     target_dir = pathlib.Path(metadata["target_directory"]) / NOSTD_DIR
     release_dirs = [profile_dir(dict(NOSTD_BUILDS)["release"])]
     env = {**os.environ, **like_plan["env"], **DEBUG_INFO_ENV, **toolset_env(instances)}
@@ -5243,9 +5291,8 @@ def test(archive: pathlib.Path, sanitizer: str | None = None) -> int:
         # repository's own): no internal name, no path of a build (the build host's own paths are
         # its build's to refuse, `build`).
         built_by, workspace_manifest = manifest_crate(manifest)
-        metadata = json.loads(run(["cargo", "metadata", "--format-version", "1", "--all-features",
-                                   "--filter-platform", ARCHES[arch][0], "--manifest-path",
-                                   str(workspace_manifest)], workspace_manifest.parent))
+        metadata = json.loads(run(build_normalization.metadata_command(workspace_manifest, ARCHES[arch][0]),
+                                  workspace_manifest.parent))
         crates = (built_by,) + ((EXT_CRATE,) if form_of(manifest) == "split" else ())
         check = shipped_names.Rule(
             internal=tuple(sorted({found for crate_name in crates
@@ -7858,7 +7905,9 @@ def selftest() -> int:
     expect("a value switch pico built at the number asked is no note",
            size_findings(valued, wz_dll, pico_dll, built + "#define Z_BATCH_UNICAST_SIZE 65535\n", asked_cache)
            == ([], []))
-    committed_rows = ceiling.ceiling_rows(ceiling.load_ceiling())
+    committed_table = ceiling.load_ceiling()
+    committed_rows = ceiling.ceiling_rows(committed_table)
+    committed_owed = ceiling.table_owed(committed_table)
     expect("the committed ceiling table has a well-formed row for the release DLL of each arm and width",
            all(case in committed_rows
                and ceiling.row_findings(case, committed_rows[case], CASE_TARGETS[case]) == []
@@ -7995,7 +8044,7 @@ def selftest() -> int:
                and ceiling.landing_findings(ceiling_case(arch, True), committed_rows[ceiling_case(arch, True)]) == []
                for arch in ARCHES))
     moved_build, _ = ceiling.grade_ceiling(release_case, release_row,
-                                           release_reading(then["wz_text"], "sha256:" + "f" * 64))
+                                           release_reading(then["wz_text"], "sha256:" + "f" * 64), owed=committed_owed)
     expect("a release DLL of another build is not graded by its size: its row is to be locked again "
            "from it",
            len(moved_build) == 1 and "another product" in moved_build[0])
@@ -8003,16 +8052,26 @@ def selftest() -> int:
     expect("the release DLL's row states no debt and is held to no WIN",
            release_row.get("target") == ceiling.TARGET_RATCHET
            and "debt" not in release_row and "verdict" not in release_row)
-    expect("a release DLL over zenoh-pico at its ratchet passes with no note",
-           then["wz_text"] > then["pico_text"]
-           and ceiling.grade_ceiling(release_case, release_row, release_reading(then["wz_text"])) == ([], []))
-    grown, _ = ceiling.grade_ceiling(release_case, release_row, release_reading(then["wz_text"] * 103 // 100))
+    owes = ceiling.owed_target(release_case, release_row, committed_owed)
+    at_ratchet, at_ratchet_said = ceiling.grade_ceiling(release_case, release_row, release_reading(then["wz_text"]),
+                                                        owed=committed_owed)
+    expect("a release DLL over zenoh-pico at its ratchet passes, its one note, where its row owes growth, the "
+           "ratio it reads once that is taken back",
+           then["wz_text"] > then["pico_text"] and at_ratchet == []
+           and len(at_ratchet_said) == (0 if owes is None else 1)
+           and all(f"taken back is {owes}" in note for note in at_ratchet_said))
+    grown, _ = ceiling.grade_ceiling(release_case, release_row, release_reading(then["wz_text"] * 103 // 100),
+                                     owed=committed_owed)
     expect("a release DLL that grew past its ratchet fails, saying the row refuses growth",
            len(grown) == 1 and "refuses growth" in grown[0])
-    won, tighter = ceiling.grade_ceiling(release_case, release_row, release_reading(then["pico_text"] - 1))
-    expect("a release DLL that reads WIN passes, asked only to commit the tighter ratchet",
-           won == [] and len(tighter) == 1 and '"target": "ratchet"' in tighter[0]
-           and "verdict" not in tighter[0])
+    won, tighter = ceiling.grade_ceiling(release_case, release_row, release_reading(then["pico_text"] - 1),
+                                         owed=committed_owed)
+    asked = [note for note in tighter if "taken back is" not in note]
+    expect("a release DLL that reads WIN passes, asked only to commit the tighter ratchet, which keeps what "
+           "its row owes",
+           won == [] and len(asked) == 1 and '"target": "ratchet"' in asked[0] and "verdict" not in asked[0]
+           and len(tighter) == (1 if owes is None else 2)
+           and (owes is None or json.dumps(release_row[ceiling.OWES]) in asked[0]))
     expect("a release DLL row held to WIN, or a like-for-like row held to no WIN, is a finding",
            ceiling.row_findings(release_case, {k: v for k, v in release_row.items() if k != "target"},
                                 CASE_TARGETS[release_case]) != []
@@ -8117,11 +8176,13 @@ def selftest() -> int:
         # that switch and what it implies alone, the policies not at all, and the limits only where
         # a value switch of zenoh-pico's is anchored, whose numbers its reference is built at, or
         # where a limit is derived from those alone (`[limit.derived]`), whose number the resolver
-        # computes from them and no profile states.
+        # computes from them and no profile states, or takes one of their numbers as its default
+        # (`default_from`), which it follows where no profile states it.
         symbols = {lim["id"]: lim["kconfig"] for lim in twin_decl["limits"]}
         value_ids = {lid for _, lid in wz_config.limit_rows(twin_decl)}
         value_ids |= {lim["id"] for lim in twin_decl["limits"]
                       if "derived" in lim and set(lim["derived"]["max_of"]) <= value_ids}
+        value_ids |= {lim["id"] for lim in twin_decl["limits"] if lim.get("default_from") in value_ids}
         value_symbols = {symbols[lid] for lid in value_ids}
         arm_values = {}
         for arm, (base_profile, switch) in LAYOUT_ARMS.items():
@@ -8591,8 +8652,12 @@ def selftest() -> int:
            exported is not None and 0 <= builds_at and exported.start() < builds_at)
     # The workspace's own crates, read by cargo as a build reads them (a target's build
     # dependencies included), and judged by the rule the build's own graph is.
-    members = json.loads(run(["cargo", "metadata", "--format-version", "1", "--no-deps",
-                              "--manifest-path", str(CRATES / "Cargo.toml")], CRATES))
+    expect("every reading of a workspace is held to its lock, so a stale lock fails it and is not written",
+           members_metadata_command(pathlib.Path("/w/Cargo.toml"))
+           == ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked", "--manifest-path",
+               str(pathlib.Path("/w/Cargo.toml"))]
+           and "--locked" in build_normalization.metadata_command(pathlib.Path("/w/Cargo.toml"), ARCHES["x64"][0]))
+    members = json.loads(run(members_metadata_command(CRATES / "Cargo.toml"), CRATES))
     builders = cmake_builders({(p["name"], p["version"]) for p in members["packages"]}, members)
     expect(f"the crates of the workspace whose build scripts drive CMake are found ({builders})",
            "wz-tls-mbedtls" in builders)

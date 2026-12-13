@@ -46,7 +46,7 @@ whole leaves it to the general path.
 | R1 | a link's reader keeps the last four Pushes it handed on: the bytes of each up to its payload's length (`RepeatedPush`), the row it reached, and the count of the rows' moves (`RowsMoved`); a record that begins with one's bytes at that count is that row's | 1,600 | 1,050 |
 | R2 | a run: the call on the row is begun once for the records that hit one after another, so the session's lock, the pin and the let-go are the run's and not the message's; an undeclaration moves the count and waits for the call as it does now, so it waits for one callback at most | 550 | 500 |
 
-The two are one piece of code (`engine/repeats.rs`, the cfg `wz_push_runs`): the walk of a frame's
+The two are one piece of code (`engine/push/repeats.rs`, the cfg `wz_push_runs`): the walk of a frame's
 records asks its host what it knows of the bytes it stands at before it reads a record
 (`walk_lent_repeats`, `RepeatSink::take_repeats`), so a hit runs none of the reader; the walk of
 every other host is the one beside it, which asks nothing. Built where a read task beside the

@@ -47,7 +47,7 @@ The profile turns on `concurrent-reads`, so its read runs the leader's form (`wz
 | L5 the call | `wz-capi-pico/src/pubsub.rs:947` `marshal_sample` -> the C callback | a subscriber |
 
 zenoh-pico's counterpart: `_zp_unicast_read` -> `_z_unicast_process_messages`
-(`vendor/zenoh-pico/src/transport/unicast/read.c`) -> `_z_trigger_push` (`session/push.c:43`) ->
+(`vendor/zenoh-pico/src/transport/unicast/read.c` @ `static z_result_t _z_unicast_process_messages(`) -> `_z_trigger_push` (`session/push.c:43`) ->
 `_z_trigger_subscriptions_impl` (`session/subscription.c:266`): one lock, one lookup of the
 subscribers by key, one call.
 
@@ -111,7 +111,7 @@ Two causes are structural:
   `subscriber_epoch`) serves only the dispatch path (`pubsub/in_place.rs:705`), not the pinned
   hand the engine takes (`registry.rs:2350` -> `pinned.rs:210`). The reference build makes the
   route when the key is declared and keeps no receive cache: zenoh-pico's own
-  (`Z_FEATURE_RX_CACHE`, `vendor/zenoh-pico/src/session/subscription.c:239`) is linked into it and
+  (`Z_FEATURE_RX_CACHE`, `vendor/zenoh-pico/src/session/subscription.c` @ `cache_entry = _z_subscription_lru_cache_get(&zn->_subscription_cache, out);`) is linked into it and
   never called.
 - **The extension chain is walked as a general chain** (`ext_admit.rs:937` `ChainAdmission`, through
   `sce_forge_runtime::chain::walk_chain_with`) for a record whose one extension is the QoS one.

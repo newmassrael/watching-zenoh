@@ -49,6 +49,16 @@ typedef uint8_t zext_link_carrier_t;
 #define ZEXT_LINK_CARRIER_PROGRAM ((zext_link_carrier_t)2) /* the program's
                                                               transport */
 
+/* How a second link to a link's node, gone the other way, is judged against
+ * it (zext_link_settings_t). */
+typedef uint8_t zext_link_crossing_t;
+#define ZEXT_LINK_CROSSING_SESSION ((zext_link_crossing_t)0)    /* the
+                                       session's: its crossing-links */
+#define ZEXT_LINK_CROSSING_TIE_BY_ZID ((zext_link_crossing_t)1) /* the link
+                                       the lower zid dialled is kept */
+#define ZEXT_LINK_CROSSING_KEEP_EACH ((zext_link_crossing_t)2)  /* each link
+                                       is a peer of its own */
+
 /* The loopback of a group's sockets (zext_group_options_t). */
 typedef uint8_t zext_group_loopback_t;
 #define ZEXT_GROUP_LOOPBACK_SESSION ((zext_group_loopback_t)0)    /* the
@@ -118,6 +128,32 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
  * object NULL; each refusal declares and sends nothing. A publisher's set is
  * kept by the session with the publisher, and every put and delete of it
  * goes by it. */
+
+/* ================================================ how an entity's set is read
+ *
+ * The link_rule member of the options of zext_declare_subscriber,
+ * zext_declare_queryable, zext_declare_querier and zext_declare_publisher
+ * says how the entity's set is read; zero, the member's default and what a
+ * struct_size ending before it states, reads it as before: a face is on the
+ * set where the link it came through, or the slot a table of peers
+ * (zext_config_set_peer_slots) gives the node at its end, is named.
+ * PATH_AND_PEERS makes them two conditions that must both hold: the link of
+ * the set, and a peer the table names on the set's links or one it does not
+ * name at all. REGISTERED_ONLY, with PATH_AND_PEERS alone, admits only the
+ * peers the table names. HEAR_ALL, a subscriber's alone, declares it to the
+ * links of its set but hears a sample from every link. The rule is fixed at
+ * the declaration, against the table as it stands then.
+ *
+ * A bit no rule names, and any rule in a build without entity-link-rules, is
+ * ZEXT_ERR_UNSUPPORTED; REGISTERED_ONLY without PATH_AND_PEERS, and HEAR_ALL
+ * of an entity other than a subscriber, are Z_EINVAL; both before the session
+ * is read. A rule is then admitted as a set is (ZEXT_ERR_NULL,
+ * ZEXT_ERR_POLICY_OFF), whatever set it reads. A reserved_rule byte that is
+ * not zero is ZEXT_ERR_UNSUPPORTED.
+ * Requires: entity-link-rules. Experimental. */
+#define ZEXT_LINK_RULE_PATH_AND_PEERS ((uint8_t)1u)
+#define ZEXT_LINK_RULE_REGISTERED_ONLY ((uint8_t)2u)
+#define ZEXT_LINK_RULE_HEAR_ALL ((uint8_t)4u)
 
 /* ================================================ a write filter answered link by link
  *
@@ -332,7 +368,18 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * keep_alive the keepalives a link sends in one lease. join_interval_ms is
  * how often the session beacons on a group, and max_members how many members
  * it holds there, at most the group's own cap: a group's alone. A program
- * built before them hands a struct that ends at initial_sn. */
+ * built before them hands a struct that ends at initial_sn.
+ *
+ * Since revision @abi-revision(link-handshake-crossing), a link's alone:
+ * handshake_ms bounds the dial of a link to the endpoint and its handshake
+ * together, as zenoh's transport/unicast/open_timeout bounds an open, and the
+ * handshake of a link taken on it, as accept_timeout does; 0 for the
+ * session's. crossing names how a second link to the link's node, gone the
+ * other way, is judged against it: ZEXT_LINK_CROSSING_SESSION for the
+ * session's crossing-links policy. Two such links are judged against each
+ * other only where each is judged by its node, its own statement or the
+ * session's, so both ends of a pair state alike. A program built before them
+ * hands a struct that ends at reserved_group. */
 typedef struct zext_link_settings_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -350,6 +397,10 @@ typedef struct zext_link_settings_t {
   uint64_t join_interval_ms; /* 0: the group's; a group's alone */
   uint32_t max_members;     /* 0: the group's; a group's alone */
   uint32_t reserved_group;  /* zero */
+  uint64_t handshake_ms;    /* 0: the session's; a link's alone */
+  zext_link_crossing_t crossing; /* ZEXT_LINK_CROSSING_SESSION: the session's;
+                                    a link's alone */
+  uint8_t reserved_link[7]; /* zero */
 } zext_link_settings_t;
 
 /* Fill in the default statement, no further than its struct_size: the
@@ -367,10 +418,11 @@ zext_link_settings_default(zext_link_settings_t *settings);
  * struct_size under the struct; ZEXT_ERR_UNSUPPORTED for a longer one with a
  * byte set past this library's, and for ZEXT_LINK_CARRIER_PROGRAM in a build
  * without the app-transport capability; Z_EINVAL for a locator that is
- * empty or not UTF-8, a width or carrier code no constant names, an
+ * empty or not UTF-8, a width, carrier or crossing code no constant names, an
  * initial_sn_stated byte other than false or true, a reserved byte set, and
  * an origin past the ring of the width the same statement states;
- * ZEXT_ERR_POLICY_OFF for a width the build's sn-resolution domain leaves out;
+ * ZEXT_ERR_POLICY_OFF for a width the build's sn-resolution domain leaves out,
+ * and a crossing its crossing-links domain leaves out;
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room for a new endpoint.
  * A refused call leaves the config as it was, the earlier statement included.
  *
@@ -379,8 +431,8 @@ zext_link_settings_default(zext_link_settings_t *settings);
  * dials nor listens on, an origin past the ring of the session's width (a
  * group's: its own) when the statement leaves the width to it, a batch past
  * the session's (a group's: its own), a member cap past the group's, a
- * keep_alive stated for a group or a join_interval_ms or max_members for a
- * link, and the program's transport stated for a link of a config handed
+ * keep_alive, handshake_ms or crossing stated for a group or a
+ * join_interval_ms or max_members for a link, and the program's transport stated for a link of a config handed
  * none; a link a statement moves to the system's sockets or to the program's
  * transport is judged as the same locator over that stack is. ZEXT_ERR_UNSUPPORTED from z_open on the tokio
  * engine for any statement. The cooperative engine opens a session whose
@@ -389,6 +441,90 @@ zext_link_settings_default(zext_link_settings_t *settings);
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_link_settings(z_loaned_config_t *config, const char *locator,
                               const zext_link_settings_t *settings);
+
+/* Since revision @abi-revision(node-link-settings): state what every link to
+ * the node zid reads once it names that node, in place of whatever was stated
+ * for the node before, whole. A link dialled for the node (the node a lookup
+ * found at the endpoint) reads it before its handshake, inside its endpoint's
+ * statement, its width and batch no wider than the endpoint's. A link taken
+ * on a listener answers the node its InitSyn names by it, over its listener's
+ * statement: the node's width and batch bound what its InitAck answers, and
+ * its lease_ms, keep_alive, initial_sn and crossing are read in place of the
+ * listener's; the taken link's handshake keeps its listener's handshake_ms,
+ * the node being named after it began. A node's statement names no carrier,
+ * the stack being chosen before the node is known, and no join_interval_ms or
+ * max_members.
+ *
+ * Z_OK; ZEXT_ERR_NULL for a NULL config, zid or settings; Z_EINVAL for a zid
+ * of zeros, a carrier, join_interval_ms or max_members stated, and every
+ * refusal zext_config_set_link_settings answers for the statement itself;
+ * ZEXT_ERR_POLICY_OFF as it answers; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the
+ * heap has no room for a new node. A refused call leaves the config as it
+ * was, the earlier statement of the node included. z_open then refuses with
+ * ZEXT_ERR_CONFIG_INVALID_VALUE a batch past the session's and an origin past
+ * the ring of the session's width when the statement leaves the width to it.
+ * Requires: link-settings. Experimental. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_config_set_node_settings(z_loaned_config_t *config, const z_id_t *zid,
+                              const zext_link_settings_t *settings);
+#endif
+
+/* Since revision @abi-revision(link-paths): the tasks a path asks to run apart
+ * from the session's read. Sized as zext_link_settings_t is, and zero is every
+ * member's default: no task of the path's own. receive: the path's links are
+ * read by a task named as the path is and by no other reader of the session;
+ * lease_apart: their keep-alives are sent by a task <path>/lease apart from
+ * whatever reads them, their peers' leases judged by the read; dispatch_bytes: what they deliver
+ * is copied into a lane of this many bytes for a task <path>/dispatch that
+ * runs the callbacks in order, the path's links not read once the bytes
+ * waiting reach it and nothing lost, a sample larger than the lane handed
+ * alone; it asks receive too; 0 runs them where the links are read. */
+typedef struct zext_path_tasks_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  bool receive;
+  bool lease_apart;
+  uint8_t reserved[6]; /* zero */
+  uint64_t dispatch_bytes;
+} zext_path_tasks_t;
+
+#if defined(ZEXT_FEATURE_LINK_SETTINGS) && ZEXT_FEATURE_LINK_SETTINGS == 1
+/* Since revision @abi-revision(link-paths): bundle the count endpoints
+ * endpoints names under the path name, in place of the path stated under name
+ * before, whole. The path's links read settings as the layer between the
+ * session's statement and their endpoint's own (an endpoint's member wins over
+ * the path's, the path's over the session's), and tasks names the tasks the
+ * path runs. A NULL settings states nothing of the path's own; a NULL tasks
+ * asks none. An endpoint belongs to one path at most.
+ *
+ * Z_OK; ZEXT_ERR_NULL for a NULL config or name, a NULL endpoints with a
+ * count, or a NULL endpoint among them; Z_EINVAL for a name that is empty,
+ * longer than 32 bytes, not UTF-8, holds a '/' or is "read" (the session's
+ * own read task), a count of 0, an endpoint that is empty, not UTF-8, named
+ * twice or bundled by another path, a struct_size under either struct, a
+ * reserved byte set, a dispatch_bytes without receive, and every refusal
+ * zext_config_set_link_settings answers for settings; ZEXT_ERR_POLICY_OFF as
+ * it answers; ZEXT_ERR_UNSUPPORTED for a dispatch task in a build without
+ * link-dispatch, and a receive or a lease task in a build without link-tasks;
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room for the path. A
+ * refused call leaves the config as it was, the earlier path of the name
+ * included. z_open then refuses with ZEXT_ERR_CONFIG_INVALID_VALUE a path
+ * that bundles an endpoint the config neither dials nor listens on, and
+ * judges each endpoint's statement, read inside its path's, as it judges one
+ * stated alone; it refuses a receive task with ZEXT_ERR_UNSUPPORTED on a
+ * host whose threads own no links and with ZEXT_ERR_CONFIG_INVALID_VALUE on
+ * a session whose concurrent-reads policy is off, and past 8 paths that ask
+ * a task with ZEXT_ERR_CONFIG_INVALID_VALUE, as it refuses a dispatch task
+ * with its receive task; it refuses with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY a
+ * dispatch task whose lane the heap has no room for. Requires: link-settings.
+ * Experimental. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_config_set_path(z_loaned_config_t *config, const char *name,
+                     const char *const *endpoints, size_t count,
+                     const zext_link_settings_t *settings,
+                     const zext_path_tasks_t *tasks);
 #endif
 
 /* ================================================ several groups
@@ -697,6 +833,13 @@ typedef void (ZEXT_CALL *zext_pfn_link_settings_default_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_link_settings_t)(
     z_loaned_config_t *config, const char *locator,
     const zext_link_settings_t *settings);
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_node_settings_t)(
+    z_loaned_config_t *config, const z_id_t *zid,
+    const zext_link_settings_t *settings);
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_path_t)(
+    z_loaned_config_t *config, const char *name, const char *const *endpoints,
+    size_t count, const zext_link_settings_t *settings,
+    const zext_path_tasks_t *tasks);
 typedef void (ZEXT_CALL *zext_pfn_group_options_default_t)(
     zext_group_options_t *options);
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_group_t)(

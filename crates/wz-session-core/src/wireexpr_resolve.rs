@@ -371,6 +371,11 @@ struct PeerHalf<'a, P: Storage> {
     /// hold.
     #[cfg(feature = "shared-key-ids")]
     shared: Option<&'a crate::shared_key_ids::KeyIds>,
+    /// Whether the build's key table is read beside the spaces ([`MappingSpaces::with_key_table`]):
+    /// on a link whose peer announced the same table, for an id the space its `M` bit names does
+    /// not hold. Not read otherwise, so an id a peer never declared reads as nothing.
+    #[cfg(feature = "static-key-ids")]
+    key_table: bool,
 }
 
 impl<P: Storage> Clone for PeerHalf<'_, P> {
@@ -388,17 +393,45 @@ impl<'a, P: Storage> PeerHalf<'a, P> {
             peer,
             #[cfg(feature = "shared-key-ids")]
             shared: None,
+            #[cfg(feature = "static-key-ids")]
+            key_table: false,
         }
     }
 
     /// The key the shared dictionary names `id`, when the half holds one that does.
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(all(feature = "shared-key-ids", not(feature = "static-key-ids")))]
     fn shared_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
         self.shared.and_then(|ids| ids.key_of(id))
     }
 
-    /// No dictionary in a build without the shared key ids.
-    #[cfg(not(feature = "shared-key-ids"))]
+    /// The key the ids every node of the deployment holds name `id`: the dictionary the half
+    /// holds, then the build's key table where the half reads it. The two agree where both name
+    /// an id (`crate::shared_key_ids::KeyIds::new` refuses an entry that contradicts the table).
+    #[cfg(all(feature = "shared-key-ids", feature = "static-key-ids"))]
+    fn shared_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
+        self.shared
+            .and_then(|ids| ids.key_of(id))
+            .or_else(|| self.table_literal(id))
+    }
+
+    /// The key the build's key table names `id`, where the half reads it: a build without the
+    /// shared key ids holds no other dictionary, and needs no allocator to read this one.
+    #[cfg(all(not(feature = "shared-key-ids"), feature = "static-key-ids"))]
+    fn shared_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
+        self.table_literal(id)
+    }
+
+    /// The key the build's key table names `id`, `None` where the half does not read the table.
+    #[cfg(feature = "static-key-ids")]
+    fn table_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
+        if !self.key_table {
+            return None;
+        }
+        crate::static_key_ids::BUILT.key_of(id)
+    }
+
+    /// No dictionary in a build without the shared key ids or a table of its own.
+    #[cfg(not(any(feature = "shared-key-ids", feature = "static-key-ids")))]
     #[inline(always)]
     fn shared_literal(&self, _id: crate::wire_id::ExprId) -> Option<&'a str> {
         None
@@ -760,7 +793,38 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
         })
     }
 
-    /// The key the shared dictionary names `id`, when the pair holds one that does.
+    /// This pair with the build's key table read beside it where `reads`: for a link whose peer
+    /// announced the same table (`crate::extkeytable`), an id neither declared space holds is read
+    /// in the table. Without, the table is not read, whatever the build holds.
+    #[cfg(feature = "static-key-ids")]
+    pub fn with_key_table(self, reads: bool) -> Self {
+        Self(PairRows {
+            half: PeerHalf {
+                key_table: reads,
+                ..self.0.half
+            },
+            ..self.0
+        })
+    }
+
+    /// This pair read as `reading` says of the build's key table ([`Self::with_key_table`]): for
+    /// a reader that holds the link's reading as its receive told it. A build without the table
+    /// reads none, whatever it holds.
+    #[cfg(feature = "static-key-ids")]
+    pub fn reading_key_table(self, reading: crate::driver_loop::KeyTableReading) -> Self {
+        self.with_key_table(reading.reads_table())
+    }
+
+    /// No table in this build: the pair as it is.
+    #[cfg(not(feature = "static-key-ids"))]
+    #[inline(always)]
+    pub fn reading_key_table(self, _reading: crate::driver_loop::KeyTableReading) -> Self {
+        self
+    }
+
+    /// The key the shared dictionary names `id`, when the pair holds one that does: read by the
+    /// resolvers that compose a key on the heap, the only ones that ask the pair and not its half.
+    #[cfg(feature = "alloc")]
     fn shared_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
         self.0.half.shared_literal(id)
     }
@@ -2044,6 +2108,64 @@ mod bounded_space_tests {
         assert_eq!(
             resolve_wireexpr_into(&receiver_mapped(7, Some("/in")), spaces, &mut out),
             Ok(Some("ours/space/temp/in"))
+        );
+    }
+
+    /// An id of the build's table that neither space holds is read in the table where the pair
+    /// reads it (a link whose peer announced the same table), named in the sender's space or in
+    /// ours, with its suffix composed after it, and with no allocator: these spaces are the fixed
+    /// policy's. A pair that does not read it, the pair of a link whose peer announced another
+    /// table or none, reads the id as nothing. A declaration of the id in the space its `M` bit
+    /// names is read before the table. Turned red by a resolver that reads the table for a link
+    /// that did not agree it, before the declared space, or not at all.
+    #[cfg(feature = "static-key-ids")]
+    #[test]
+    fn an_id_of_the_builds_table_is_read_there_when_no_space_holds_it() {
+        let (id, key) = crate::static_key_ids::BUILT
+            .iter()
+            .next()
+            .expect("the crate's tests are built with the fixture's keys");
+        let (peer, ours): (PeerAliases<Static>, PeerAliases<Static>) =
+            (Static::ids(), Static::ids());
+        let own = MappingSpaces::from(&ours).peer();
+        let unagreed = MappingSpaces::from(&peer).with_own_space(&own);
+        let mut out = KeyexprBuf::new();
+        for spaces in [unagreed, unagreed.with_key_table(false)] {
+            assert_eq!(
+                resolve_wireexpr_into(&sender_mapped(id, None), spaces, &mut out),
+                Ok(None),
+                "a link that did not agree the table"
+            );
+            assert_eq!(
+                resolve_wireexpr_into(&receiver_mapped(id, None), spaces, &mut out),
+                Ok(None),
+                "a link that did not agree the table"
+            );
+        }
+        let spaces = unagreed.with_key_table(true);
+        assert_eq!(
+            resolve_wireexpr_into(&sender_mapped(id, None), spaces, &mut out),
+            Ok(Some(key))
+        );
+        assert_eq!(
+            resolve_wireexpr_into(&receiver_mapped(id, None), spaces, &mut out),
+            Ok(Some(key))
+        );
+        let composed = std::format!("{key}/in");
+        assert_eq!(
+            resolve_wireexpr_into(&sender_mapped(id, Some("/in")), spaces, &mut out),
+            Ok(Some(composed.as_str()))
+        );
+        let mut declared: PeerAliases<Static> = Static::ids();
+        let text = key_text_as::<Static>(&InlineKeys, "peers/own").expect("the key fits a row");
+        declared
+            .bind(crate::wire_id::peer_key(id), text)
+            .expect("the table has room");
+        let spaces = MappingSpaces::from(&declared).with_key_table(true);
+        assert_eq!(
+            resolve_wireexpr_into(&sender_mapped(id, None), spaces, &mut out),
+            Ok(Some("peers/own")),
+            "the peer's own declaration of the id goes before the table"
         );
     }
 

@@ -2,4 +2,4 @@
 # (scripts/lib/test_sets.py, "The census's jobs"). Written by the landing queue's
 # test-sets action; the workflow's census job states the same count.
 
-"hosted-ubuntu22" = "41"
+"hosted-ubuntu22" = "43"

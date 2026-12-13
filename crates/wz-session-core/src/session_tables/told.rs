@@ -1086,7 +1086,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.links_of(row).admits(link)
             && self
                 .entity_row(row)
-                .is_none_or(|found| found.origin.allows_remote())
+                .is_none_or(|found| found.origin.get().allows_remote())
     }
 
     /// What the face at `at`, whose link is `link`, is owed first, in the order a writer tells it:
@@ -1096,9 +1096,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// the replay's order, the key expressions first, since an entity or an Interest may name one,
     /// then the entities, then the write filters' Interests. A retraction is owed where a row the
     /// face was told went; a declaration where its row stands, its links admit the face and the
-    /// face was not told it. With it is what it tells the face, in the caller's form of it
-    /// ([`OwedAs`]): `None` for a kind the build declares to no peer, which the face takes as told.
-    /// `None` where the face is owed nothing.
+    /// face was not told it. What it tells the face, in the caller's form of it ([`OwedAs`]), is
+    /// written into `said`, the writer's own place for it, where it is made: a change is carried
+    /// through no step's return. `said` is `None` for a kind the build declares to no peer, which
+    /// the face takes as told, and where the face is owed nothing, which returns `None`.
     ///
     /// `from` is where one write of the face reads on from: `0` before it was handed anything
     /// but retractions, moved past each declaration handed. No row goes and none is marked owed
@@ -1110,9 +1111,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         at: usize,
         link: FaceLink,
         from: &mut usize,
-    ) -> Option<(Owed, Option<X>)> {
+        said: &mut Option<X>,
+    ) -> Option<Owed> {
         type T<F, P> = <F as RowCallbacks>::Told<<P as Storage>::Key>;
         let has = |faces: &FacesOf<F, P>| <T<F, P> as ToldState<P::Key>>::has(faces, at);
+        *said = None;
         if !Self::TOLD_KEPT {
             return None;
         }
@@ -1123,15 +1126,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     table: gone.table,
                     row: RawHandle::at(place, generation)?.to_bits(),
                 };
-                return Some((Owed::Retraction(row), Self::gone_as(gone)));
+                *said = Self::gone_as(gone);
+                return Some(Owed::Retraction(row));
+            }
+            #[cfg(feature = "entity-change")]
+            if let Some(withdrawn) = self.first_withdrawn(at, said) {
+                return Some(withdrawn);
             }
         }
         let told = |table: ToldTable, handle: RawHandle| {
             has(&self.told.told(table, handle.place(), handle.generation()))
         };
         *from = self.told.owed_from(*from)?;
-        self.next_declared(from, link, |table, handle| !told(table, handle))
-            .map(|(row, what)| (Owed::Declared(row), what))
+        self.next_declared(from, link, |table, handle| !told(table, handle), said)
+            .map(Owed::Declared)
     }
 
     /// The place of the row `row` names in the order a face is told the rows that stand
@@ -1142,18 +1150,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// The first row at or after place `from` that stands, is told to a face whose link is `link`
-    /// and is `wanted`, with what its declaration tells, `from` moved past it. The places are the
-    /// key expressions' first, since an entity or an Interest may name one, then the entities',
-    /// then the write filters': the one walk of what a face is told of the rows that stand,
-    /// whether it is told each again or the one that was declared. `None` past the last.
+    /// and is `wanted`, what its declaration tells written into `said`, `from` moved past it. The
+    /// places are the key expressions' first, since an entity or an Interest may name one, then the
+    /// entities', then the write filters': the one walk of what a face is told of the rows that stand,
+    /// whether it is told each again or the one that was declared. `None` past the last, with
+    /// `said` emptied.
     pub fn next_declared<'t, X: OwedAs<'t>>(
         &'t self,
         from: &mut usize,
         link: FaceLink,
         wanted: impl Fn(ToldTable, RawHandle) -> bool,
-    ) -> Option<(DeclaredRow, Option<X>)> {
+        said: &mut Option<X>,
+    ) -> Option<DeclaredRow> {
         const ENTITIES: usize = places_before(ToldTable::Entities);
         const FILTERS: usize = places_before(ToldTable::Filters);
+        *said = None;
         while *from < ENTITIES {
             let Some((handle, row)) = self.keyexprs.next_from_in(self.keyexprs_lend(), from) else {
                 *from = ENTITIES;
@@ -1161,8 +1172,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             };
             if row.told() && row.links().admits(link) && wanted(ToldTable::Keyexprs, handle.erase())
             {
-                let what = X::keyexpr(row.id(), row.key());
-                return Some((DeclaredRow::of(handle), Some(what)));
+                *said = Some(X::keyexpr(row.id(), row.key()));
+                return Some(DeclaredRow::of(handle));
             }
         }
         while *from < FILTERS {
@@ -1173,7 +1184,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 break;
             };
             let kind = row.callback().kind();
-            if told_entity(kind, row.origin, untold_entity(row))
+            if told_entity(kind, row.origin.get(), untold_entity(row))
                 && row.links.admits(link)
                 && wanted(ToldTable::Entities, handle.erase())
             {
@@ -1182,7 +1193,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     table,
                     row: handle.to_bits(),
                 };
-                return Some((row_named, self.entity_as(table, row)));
+                *said = self.entity_as(table, row);
+                return Some(row_named);
             }
         }
         let filters = self.kept_write_filters()?;
@@ -1192,9 +1204,128 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             *from = FILTERS.saturating_add(at);
             if let Some(interest) = row.interest() {
                 if row.links().admits(link) && wanted(ToldTable::Filters, handle.erase()) {
-                    return Some((DeclaredRow::of(handle), Some(X::interest(interest))));
+                    *said = Some(X::interest(interest));
+                    return Some(DeclaredRow::of(handle));
                 }
             }
+        }
+    }
+
+    /// What the declaration the row `row` names tells a peer, in the caller's form of it
+    /// ([`OwedAs`]), read as the walk of what a face is owed reads each row it hands
+    /// ([`Self::next_declared`]): a key expression the peers are told, an entity told to them
+    /// (`told_entity`), or the Interest a write filter holds. `None` for a row that stands no more,
+    /// for one told to no peer, and for a kind the build declares to no peer. A destination other
+    /// than a face (a group, an Interest's answer) is told a declaration by this one reader.
+    pub fn declared_as<'t, X: OwedAs<'t>>(&'t self, row: DeclaredRow) -> Option<X> {
+        match ToldTable::of(row.table)? {
+            ToldTable::Keyexprs => {
+                let found = self.keyexpr(super::KeyexprHandle::from_bits(row.row)?)?;
+                found.told().then(|| X::keyexpr(found.id(), found.key()))
+            }
+            ToldTable::Entities => {
+                let found = self.subscriber(super::SubscriberHandle::from_bits(row.row)?)?;
+                let kind = found.callback().kind();
+                if !told_entity(kind, found.origin.get(), untold_entity(found)) {
+                    return None;
+                }
+                self.entity_as(DeclaredTable::of_listener(kind), found)
+            }
+            ToldTable::Filters => {
+                let filters = self.kept_write_filters()?;
+                let found = filters.get(super::WriteFilterHandle::from_bits(row.row)?)?;
+                found.interest().map(X::interest)
+            }
+        }
+    }
+
+    /// The first entity told to the face at `at` whose row stands and is told no more, a change of
+    /// it having withdrawn it from the peers (`ToldChange::Withdrawn`): its retraction is owed as
+    /// a gone row's is, what it says read off the row that stands and written into `said`. `None`
+    /// where there is none, `said` left as it was.
+    #[cfg(feature = "entity-change")]
+    fn first_withdrawn<'t, X: OwedAs<'t>>(
+        &'t self,
+        at: usize,
+        said: &mut Option<X>,
+    ) -> Option<Owed> {
+        type T<F, P> = <F as RowCallbacks>::Told<<P as Storage>::Key>;
+        let named = self.told.named();
+        for place in named.places_of(ToldTable::Entities) {
+            let generation = self.told.generation(ToldTable::Entities, place);
+            let faces = self.told.told(ToldTable::Entities, place, generation);
+            // A row that went is owed its retraction as such (`first_gone`).
+            if !<T<F, P> as ToldState<P::Key>>::has(&faces, at)
+                || self
+                    .told
+                    .gone(ToldTable::Entities, place, generation)
+                    .is_some()
+            {
+                continue;
+            }
+            let Some(handle) = RawHandle::at(place, generation) else {
+                continue;
+            };
+            let Some(row) = super::SubscriberHandle::from_bits(handle.to_bits())
+                .and_then(|row| self.subscriber(row))
+            else {
+                continue;
+            };
+            let kind = row.callback().kind();
+            if told_entity(kind, row.origin.get(), untold_entity(row)) {
+                continue;
+            }
+            let table = DeclaredTable::of_listener(kind);
+            let named = DeclaredRow {
+                table,
+                row: handle.to_bits(),
+            };
+            *said = self.withdrawn_as(table, row);
+            return Some(Owed::Retraction(named));
+        }
+        None
+    }
+
+    /// What the retraction of the entity `row`, of `table`, which stands, tells a face.
+    #[cfg(feature = "entity-change")]
+    fn withdrawn_as<'t, X: OwedAs<'t>>(
+        &'t self,
+        table: DeclaredTable,
+        row: &'t Subscriber<F, P>,
+    ) -> Option<X> {
+        #[cfg(any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        ))]
+        {
+            let key = super::text(&row.key.key);
+            let (_, names) = super::retraction_names::<P>(self.keyexprs(), &row.key);
+            Some(X::entity_gone(
+                declared_kind(table)?,
+                row.id,
+                names.map(|names| names.names(key)),
+                Some(key),
+            ))
+        }
+        #[cfg(not(any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        )))]
+        {
+            let _ = (table, row);
+            None
+        }
+    }
+
+    /// A change withdrew an entity from the peers while its row stands (`ToldChange::Withdrawn`):
+    /// each face that is up may be owed its retraction, which a write of what the face is owed
+    /// finds before any declaration.
+    #[cfg(feature = "entity-change")]
+    pub fn owe_withdrawals(&mut self) {
+        if Self::TOLD_KEPT {
+            self.told.owe_every();
         }
     }
 
@@ -1226,6 +1357,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// What the declaration of the entity `row`, of `table`, tells a face.
+    // Out of line where a group or an Interest's answer is told a declaration too
+    // (`Self::declared_as`): the walk of what a face is owed and that reader share this one body.
+    // Elsewhere the walk is its one caller, which inlines it.
+    #[cfg_attr(
+        any(feature = "group-role", feature = "interest-answer"),
+        inline(never)
+    )]
     fn entity_as<'t, X: OwedAs<'t>>(
         &'t self,
         table: DeclaredTable,
@@ -1254,8 +1392,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             declared_kind(table)?,
             row.id,
             self.named(&row.key),
-            row.complete,
-            row.origin,
+            row.complete.get(),
+            row.origin.get(),
         ))
     }
 
@@ -1545,12 +1683,12 @@ fn declared_kind(table: DeclaredTable) -> Option<DeclaredKind> {
 /// listener never, a subscriber under an aggregate (`untold`) as the aggregate's row alone, and
 /// one that takes the session's own traffic alone never, as upstream declares no such entity
 /// (`vendor/zenoh-pico/src/net/primitives.c` @ `if (_z_locality_allows_remote(allowed_origin)) {`).
-fn told_entity(kind: ListenerKind, origin: Locality, untold: bool) -> bool {
+pub(super) fn told_entity(kind: ListenerKind, origin: Locality, untold: bool) -> bool {
     !matches!(kind, ListenerKind::Matching) && !untold && origin.allows_remote()
 }
 
 /// Whether the entity `row` is told as an aggregate's row and not as itself.
-fn untold_entity<Key, Cb>(row: &SubscriberRow<Key, Cb>) -> bool {
+pub(super) fn untold_entity<Key, Cb>(row: &SubscriberRow<Key, Cb>) -> bool {
     #[cfg(feature = "declaration-aggregation")]
     return row.untold();
     #[cfg(not(feature = "declaration-aggregation"))]

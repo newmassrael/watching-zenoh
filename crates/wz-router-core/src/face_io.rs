@@ -139,6 +139,12 @@ pub trait FaceIo: Clone + Send + Sync + 'static {
     #[cfg(feature = "shared-key-ids")]
     fn link_keys(&self) -> Option<wz_session_core::shared_key_ids::LinkKeys>;
 
+    /// How the face's peer's ids of the build's key table are read, as its link's handshake left
+    /// it (`SessionLinkActions::key_table_reading`): the router holds a face only once its
+    /// handshake is done, so it reads it once, as the face registers. Ungated: a router built
+    /// beside a session core given the table announces it on every face, and reads what it agreed.
+    fn key_table_reading(&self) -> wz_session_core::driver_loop::KeyTableReading;
+
     /// Whether the session negotiated shared memory.
     #[cfg(feature = "transport-shm")]
     fn is_shm(&self) -> bool;

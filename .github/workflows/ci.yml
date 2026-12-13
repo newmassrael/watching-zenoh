@@ -2364,6 +2364,12 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('capability-cost/C1tw/{0}', matrix.shard)) }}
         run: bash scripts/run-ci.sh --layer C1tw
 
+      - name: Layer C1uw — the release library's frames, read by a debugger from its debug file
+        # A probe library of the release form, packaged as the C library is, walked by GDB (the
+        # apt list of this job): seconds, so each shard runs it, as each runs C1tw.
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('capability-cost/C1uw/{0}', matrix.shard)) }}
+        run: bash scripts/run-ci.sh --layer C1uw
+
       - name: Budget margin — this job's own clock
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1200 90 20 '${{ job.status }}'
@@ -3330,6 +3336,11 @@ jobs:
           retention-days: 1
           overwrite: true
           if-no-files-found: error
+
+      # The arms' build options are the build configuration reader's (`wz_config.py
+      # --pico-arm-options`), whose profile resolution needs the pinned Kconfig interpreter.
+      - name: The pinned Kconfig interpreter
+        uses: ./.github/actions/kconfig-interpreter
 
       - name: Build zenoh-pico CLI binaries
         run: bash scripts/build-zenoh-pico-cli.sh

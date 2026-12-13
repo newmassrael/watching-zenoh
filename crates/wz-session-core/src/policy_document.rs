@@ -26,7 +26,8 @@
 //! the layer over it. No profile states a limit. A limit is selected into the snapshot that holds
 //! it, [`SessionLimits`] or [`RuntimeLimits`], through its field's `select_*`, which refuses a
 //! value the build's domain leaves out, and a bound stated as `0`, which would admit nothing, is
-//! refused too. A limit only the build sizes (a capacity alone) is refused by name, as is a limit
+//! refused too. A limit only the build decides (a capacity alone, or a constant of the build) is
+//! refused by name, as is a limit
 //! whose machines still read the build's value rather than the snapshot
 //! ([`LimitEntry::read_from_snapshot`]): its value would be taken and never read. A limit of a
 //! runtime is refused to a creator that holds a session's limits alone ([`Base`]). The policies
@@ -69,8 +70,8 @@ use core::ops::ControlFlow;
 use crate::keyexpr_canon::KeyexprRefusal;
 use crate::limit_binding::{write_outside, LimitEntry, LimitIds, LimitValue, Outside, UNBOUNDED};
 use crate::limits::{
-    RuntimeLimits, SessionLimits, CAPACITY_LIMITS, RUNTIME_LIMITS, RUNTIME_LIMIT_COUNT,
-    SESSION_LIMITS, SESSION_LIMIT_COUNT,
+    RuntimeLimits, SessionLimits, BUILD_CONSTANT_LIMITS, CAPACITY_LIMITS, RUNTIME_LIMITS,
+    RUNTIME_LIMIT_COUNT, SESSION_LIMITS, SESSION_LIMIT_COUNT,
 };
 use crate::policy::{KeyWireForm, Original, SessionPolicy, POLICIES, POLICY_COUNT, PROFILES};
 use crate::policy_binding::{
@@ -724,7 +725,7 @@ impl LimitProvenance {
         match FoundLimit::find(limit)? {
             FoundLimit::Session(index, _) => self.session.get(index).map(|held| held.origin()),
             FoundLimit::Runtime(index, _) => self.runtime.get(index).map(|held| held.origin()),
-            FoundLimit::Capacity(_) => None,
+            FoundLimit::Capacity(_) | FoundLimit::Constant(_) => None,
         }
     }
 
@@ -862,6 +863,12 @@ pub enum Reason<'a> {
     /// The limit is a capacity alone: the build sizes storage by it, and no later stage decides
     /// it.
     LimitBuildOnly {
+        /// The limit.
+        limit: &'static str,
+    },
+    /// The limit is a constant of the build: the code runs with the build's value, which sizes
+    /// nothing, and no later stage decides it.
+    LimitBuildConstant {
         /// The limit.
         limit: &'static str,
     },
@@ -1239,6 +1246,11 @@ impl fmt::Display for Refusal<'_> {
                 "{layer} states the limit `{limit}`, and only the build decides `{limit}`: it \
                  sizes storage by it"
             ),
+            Reason::LimitBuildConstant { limit } => write!(
+                f,
+                "{layer} states the limit `{limit}`, and only the build decides `{limit}`: the \
+                 code runs with the build's value"
+            ),
             Reason::LimitNotRead { limit } => write!(
                 f,
                 "{layer} states the limit `{limit}`, and the machines of this build do not read \
@@ -1492,12 +1504,14 @@ fn select_at<'a>(
 }
 
 /// Where a limit's id is found: a field of one of the two snapshots, by its place in that
-/// snapshot's table and the entry there, or a capacity alone, which neither holds.
+/// snapshot's table and the entry there, or a capacity alone or a constant of the build, which
+/// neither holds.
 #[derive(Clone, Copy)]
 enum FoundLimit {
     Session(usize, &'static LimitEntry<SessionLimits>),
     Runtime(usize, &'static LimitEntry<RuntimeLimits>),
     Capacity(&'static str),
+    Constant(&'static str),
 }
 
 impl FoundLimit {
@@ -1519,9 +1533,14 @@ impl FoundLimit {
         }
         CAPACITY_LIMITS
             .iter()
-            .copied()
             .find(|capacity| *capacity == id)
             .map(Self::Capacity)
+            .or_else(|| {
+                BUILD_CONSTANT_LIMITS
+                    .iter()
+                    .find(|constant| *constant == id)
+                    .map(Self::Constant)
+            })
     }
 
     /// The limit's id, as the declaration spells it.
@@ -1529,17 +1548,17 @@ impl FoundLimit {
         match self {
             Self::Session(_, entry) => entry.id(),
             Self::Runtime(_, entry) => entry.id(),
-            Self::Capacity(id) => id,
+            Self::Capacity(id) | Self::Constant(id) => id,
         }
     }
 
-    /// Whether the machines of the limit's scope read it from the snapshot. A capacity alone is
-    /// in no snapshot, so it is read from the build.
+    /// Whether the machines of the limit's scope read it from the snapshot. A capacity alone or a
+    /// constant of the build is in no snapshot, so it is read from the build.
     fn is_read(self) -> bool {
         match self {
             Self::Session(_, entry) => entry.read_from_snapshot(),
             Self::Runtime(_, entry) => entry.read_from_snapshot(),
-            Self::Capacity(_) => false,
+            Self::Capacity(_) | Self::Constant(_) => false,
         }
     }
 }
@@ -1575,9 +1594,9 @@ fn compose_limits<'a>(
                         *held = origin;
                     }
                 }
-                // A capacity is refused before anything is selected, so it is never what was
-                // selected.
-                Ok(FoundLimit::Capacity(_)) => {}
+                // A capacity or a constant of the build is refused before anything is selected,
+                // so it is never what was selected.
+                Ok(FoundLimit::Capacity(_) | FoundLimit::Constant(_)) => {}
                 Err(reason) => refusals.push(Refusal {
                     layer: origin.origin(),
                     reason,
@@ -1656,6 +1675,7 @@ fn select_found<'a>(
     let id = found.id();
     match found {
         FoundLimit::Capacity(_) => return Err(Reason::LimitBuildOnly { limit: id }),
+        FoundLimit::Constant(_) => return Err(Reason::LimitBuildConstant { limit: id }),
         // Before the scope and the value: a limit no machine reads is refused whatever is stated.
         _ if !found.is_read() => return Err(Reason::LimitNotRead { limit: id }),
         FoundLimit::Session(_, entry) => select_limit(entry, session, value)?,
@@ -2432,7 +2452,7 @@ mod tests {
     use crate::limits::MaxSubscriptions;
     use crate::policy::{EventRingFull, KeySet, SubscriberOverload};
     use crate::policy_binding::{
-        Bound, Domain, Mutability, OutsideDomain, PolicyField, PolicyValue, Scope, Wire,
+        Bound, Domain, FieldAt, Mutability, OutsideDomain, PolicyField, PolicyValue, Scope, Wire,
     };
     use std::format;
     use std::string::String;
@@ -2467,6 +2487,8 @@ mod tests {
     /// No field of the snapshot holds it, so it is selected into a `Bound` of its own, which
     /// refuses what its domain leaves out as a field's `select_*` does.
     impl PolicyField for Pinned {
+        const FIELD: FieldAt = FieldAt::fixture::<Self>();
+
         fn select_in(_policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
             Bound::<Self, 1>::select(value).map(|_| ())
         }
@@ -2502,6 +2524,8 @@ mod tests {
     }
 
     impl PolicyField for BuildOnly {
+        const FIELD: FieldAt = FieldAt::fixture::<Self>();
+
         fn select_in(_policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
             Bound::<Self, 1>::select(value).map(|_| ())
         }
@@ -3170,6 +3194,8 @@ mod tests {
         }
 
         impl PolicyField for Nothing {
+            const FIELD: FieldAt = FieldAt::fixture::<Self>();
+
             fn select_in(
                 _policy: &mut SessionPolicy,
                 value: Self,
@@ -3584,8 +3610,8 @@ mod tests {
     /// name, whatever creator resolves it.
     #[test]
     fn a_capacity_alone_is_in_neither_snapshot_and_is_refused_by_name() {
-        assert!(CAPACITY_LIMITS.contains(&"MAX_TASKS"));
-        for capacity in CAPACITY_LIMITS.iter().copied() {
+        assert!(CAPACITY_LIMITS.contains("MAX_TASKS"));
+        for capacity in CAPACITY_LIMITS.iter() {
             assert!(
                 SESSION_LIMITS.iter().all(|entry| entry.id() != capacity),
                 "{capacity}"
@@ -3601,6 +3627,40 @@ mod tests {
             assert_eq!(
                 only(&refusals).reason,
                 Reason::LimitBuildOnly { limit: capacity }
+            );
+        }
+    }
+
+    /// Every constant of the build is in neither snapshot and is no capacity, and a layer that
+    /// states one is refused by name, as a constant: its text says the code runs with the build's
+    /// value and nothing of storage. Turned red by a constant held in a snapshot, counted with the
+    /// capacities, taken from a layer, or refused as a capacity or a limit the build lacks.
+    #[test]
+    fn a_build_constant_is_in_neither_snapshot_and_is_refused_by_name() {
+        assert!(BUILD_CONSTANT_LIMITS.contains("LINK_CLOSE_LINGER_US"));
+        for constant in BUILD_CONSTANT_LIMITS.iter() {
+            assert!(!CAPACITY_LIMITS.contains(constant), "{constant}");
+            assert!(
+                SESSION_LIMITS.iter().all(|entry| entry.id() != constant),
+                "{constant}"
+            );
+            assert!(
+                RUNTIME_LIMITS.iter().all(|entry| entry.id() != constant),
+                "{constant}"
+            );
+            let stated = [LimitStatement::new(constant, LimitValue::Integer(1))];
+            let refusals =
+                resolve_under(Base::node(SessionPolicy::defaults()), limits_alone(&stated))
+                    .unwrap_err();
+            let refusal = only(&refusals);
+            assert_eq!(
+                refusal.reason,
+                Reason::LimitBuildConstant { limit: constant }
+            );
+            let text = format!("{refusal}");
+            assert!(
+                text.contains("the code runs with the build's value") && !text.contains("storage"),
+                "{text}"
             );
         }
     }

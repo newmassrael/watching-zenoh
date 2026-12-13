@@ -6661,6 +6661,9 @@ mod ended_session;
 // The keep-alives of a session sent beside its read.
 #[cfg(feature = "lease-beside-read")]
 mod lease_turn;
+// The keep-alives of a path's links sent by its lease task.
+#[cfg(feature = "link-tasks")]
+mod path_lease;
 // How a session holds the endpoints it dials: each a peer of its own is a build that listens.
 #[cfg(feature = "listen")]
 mod dial_set;
@@ -6670,6 +6673,9 @@ mod open_walk_time;
 // The runtime of a build whose read steps every face and every group itself, which runs no task.
 mod direct_runtime;
 mod entity_tables;
+// A standing entity's origin and completeness changed in place, as the router is told them.
+#[cfg(feature = "entity-change")]
+mod entity_change;
 // What a session of one face and one thread tells its peer, which keeps nothing of it.
 #[cfg(wz_told_at_once)]
 mod told_at_once;
@@ -6990,6 +6996,9 @@ mod owed_placement;
 // What a hold's let-go writes, counted through the engine's test seam.
 #[cfg(feature = "std")]
 mod let_go;
+// A put's key named by the id of the build's key table, where the link agreed the table.
+#[cfg(feature = "static-key-ids")]
+mod key_table;
 mod plain_put;
 // The Pushes of one publisher a link's read hands as a run.
 mod program_clock;

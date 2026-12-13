@@ -1,7 +1,4 @@
-Five stores read for this design keep that rule: the name is a digest of every input and the bytes
-are a function of them (`texts` 2317, `context` 5215, `parts` 7828, `programs` 8493; `rust-scan` by
-blob id, `scripts/lib/lane_graph.py:1776`). Four do not: # Verdicts are content-addressed actions:
-bx keys, keeps and reuses them; wz says what a pass means
+# Verdicts are content-addressed actions: bx keys, keeps and reuses them; wz says what a pass means
 
 Status: design, 2026-12-12, branch `verdict-cas-1212`. Owner direction of 2026-12-12, given through
 the coordinator: build the machinery that records verdicts in the structure that is the most correct
@@ -216,6 +213,40 @@ and index, and as bx RFC 0105 4.5 splits products from the realisation records t
 A selftest holds the rule: two processes that plan different commits into one store leave no name
 with two contents, and the record tree holds no file that is not a record.
 
+**Built (stage 0.4).** One thing the plan above left open was settled by reading bx: a command's
+writes to its slot's git directory come back to the tree it was sent from file by file, on
+condition, and only git's locks (`<name>.lock`) are left out (bx `crates/bx-agent/src/history.rs`,
+`own_means`, `is_lock_path`; bx RFC 0029 4.3). An index or a count kept anywhere in the clone's git
+directory would meet another checkout's of one name and other bytes, which is the refusal measured
+above. So:
+
+- records stay in the clone's store, one name a content: `analyses` and `program-keys` by their
+  slot and the commit, `digests` and `explanations` one record a lane, `commit-verdict/prints` one
+  a unit, `preflight-shapes/readings` by the facts a reading read; `verdict-ledger/leg-logs` is
+  named by the job and the code that picks its lines;
+- indexes (a slot's latest commits, the readings' latest, the reader's stat memo) are ONE
+  CHECKOUT's, under its products (`target/wz-plan-store/.index`), where no transfer carries them;
+  the record of the commit asked is found by its name whether or not an index names it, so a new
+  checkout loses only the carry search;
+- the trim lock stays beside the records it guards (`.books/<store>/trim.lock`), and the size a
+  trim counted is the checkout's (`.books` under its products); a record's modification time
+  stays its LRU order, which is no content.
+
+The selftest of `lane_digest.py` runs six processes over one store (plans of other changes, other
+lanes of one commit, the same in another order) and is red on any name with two contents and on
+any file of the shared store that is neither a record nor a lock. An older commit's own reader
+(stage 0.2, `dll_lanes.own_digests`) still writes its own layout under its own version.
+
+**Moved out of the git directory.** A judging run on another machine wrote 25,514 records into its
+slot's git directory, and bx, which carries a git directory's files back on condition (bx RFC 0029
+4.3), refused them all where they met the tree's own, so the run ended 2 though its verdict was
+made. A record is a cache entry, and a cache is no effect of a run (RFC 0029 4.1: a directory
+with a `CACHEDIR.TAG`, and the user cache), so the records are now the machine's: under the user
+cache (`$XDG_CACHE_HOME`, else `~/.cache`, `watching-zenoh/plan-store`), tagged, shared by
+every checkout of the machine and, through `[view] shared` in `bx.toml` (bx RFC 0035), by every
+run of the repository there. Products (`target/`) were the other place a cache is not carried;
+they are one checkout's, and would start each worktree, and each slot, with no record.
+
 ## 5. The mapping onto bx action keys
 
 ### 5.1 The observation O(u, C): a check unit of `[checks.ci]`, kept by its read record
@@ -350,8 +381,8 @@ bx RFC 0075 (two weeks, with no "would have answered" whose real run was not a p
 | Stage | What moves | Why no input is omitted | Needs |
 |---|---|---|---|
 | 0.1 | wz only, now. Receipts become observations: the verdict of a receipt is J (`test_sets.unread_tests` and the layer's guarded legs) evaluated when it is read, over its kept log and the record at its commit; nothing derived is kept. `RECEIPT_SCHEMA`, `tests_unread` and `stale_schema` go; a receipt's format is a word no earlier reader takes as judged. A pass whose tests J cannot read is "to judge" (it runs; the pick's hold now keys on that reading, `REJUDGE`, not on a schema); a pass whose log was kept is judged again in seconds | the judging code is now an input of every verdict read, by being the code that reads (its digest is the code that runs); a log is content-addressed by its SHA-256 (`keep_log`, `scripts/lib/gate_ledger.py:487`) | - |
-| 0.2 | wz only, now. A reader that needs a unit's digest at another commit computes it with that commit's own `lane_digest` (run in its projection, as `own_verdict` runs its reader, and kept by that reader's tree), never the running one | the writer's key function finds the writer's receipts; a mismatch is no longer read as "not run" | - |
-| 0.3 | wz only, now. The pick counts every commit by J_R (0.1) and holds while the pinned commit has a unit J_R cannot judge | one judgment for both sides | 0.1 |
+| 0.2 | wz only, now. A reader that looks up receipts at another commit keys them by that commit's own `lane_digest`, run over the clone in a copy of the commit's `scripts` (`dll_lanes.own_digests`; its analyses and digests kept in the plan store by that reader's version), never by the running one: the DLL reds and pick (`provider_of`) and the culprit search's lookups (`postsubmit.Digests.own`). A comparison of commits (the culprit search's moved landings) stays one reader's, and a digest kept for it is keyed by that reader's version | the writer's key function finds the writer's receipts; a mismatch is no longer read as "not run"; a kept comparison digest names its function | - |
+| 0.3 | wz only, now. The pick counts every commit by J_R alone (0.1) and holds while the pinned commit has a pass J_R cannot read. Each commit's own J (its `gate_ledger`, run over the clone's receipts in a copy of its `scripts`, `dll_lanes.own_standings`) is read beside the count and never counted: a line's `"meaning"` names the units it reads otherwise, `"pin_meaning"` the pinned commit's, so a person sees where a change of meaning, not of the code judged, moved a pin | one judgment counts both sides; the other is said, not used | 0.1, 0.2 |
 | 0.4 | wz only, now. The planner's store is split into records, indexes and bookkeeping (4.4) | a record's name holds every input of its bytes, so one name has one content; nothing is read under a slot's name as content | - |
 | 1 | `[checks.ci]` records in shadow; wz compares bx's "would have answered" with its own plan's inherited and unchanged rows | nothing answers from bx | B9 (or B1's shadow if bx records non-`cache` units) |
 | 2 | `[checks.ci]` `cache = true`, answered by records; lanes write their report as a product; verify-once becomes the bx call and J; V1 is written beside it for one window, then V1, V2, V3 and V5 retire | format 4 holds every file the run read (a superset of D's inputs), the tools by content, the home oracles checked on the machine, and the keep rule's version | B1, B5, B6, B7, B2 |

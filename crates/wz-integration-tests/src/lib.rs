@@ -4290,7 +4290,8 @@ pub mod common {
     const T_MID_FRAME_LOCAL: u8 = 0x05;
     /// `INIT` is `0x01` and `OPEN` is `0x02` — `wz_codecs::wire_const::T_MID_INIT` and
     /// `T_MID_OPEN`, zenoh `id::INIT` and `id::OPEN`
-    /// (`commons/zenoh-protocol/src/transport/mod.rs`). Spelled locally for the reason the block
+    /// (`commons/zenoh-protocol/src/transport/mod.rs` @ `pub const INIT: u8 = 0x01;`). Spelled
+    /// locally for the reason the block
     /// above gives. The handshake they open goes before a batch size is agreed, so what a leg
     /// holds to the negotiated size is read past them ([`CountingRelay::session_batch_lengths`]).
     const T_MID_INIT_LOCAL: u8 = 0x01;

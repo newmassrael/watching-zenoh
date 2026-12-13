@@ -39,8 +39,10 @@ use alloc::sync::Arc;
 use core::task::Waker;
 
 pub use crate::app_link_table::DriveRefused;
+#[cfg(target_has_atomic = "ptr")]
+use crate::app_link_table::LentQueues;
 use crate::app_link_table::{
-    AppLinkKind, AppLinkTable, DatagramFacts, DatagramMeta, Due, Effects, InboundRefusal,
+    AppLinkKind, AppLinkTable, DatagramFacts, DatagramMeta, Due, Effects, InboundRefusal, Lender,
     LinkHandle, LinkInterest, ProgramEvent, ProgramOpen, ProgramSend,
 };
 use crate::limit_binding::Quota;
@@ -396,6 +398,30 @@ impl AppTransport {
             table.aim_group(handle, locator);
             handle
         });
+        self.ask_open(handle, kind, locator)
+    }
+
+    /// [`Self::begin_open`] of a link of the session that lent the table rows as `lender`
+    /// ([`AppLinkTable::reserve_open_lent`]): `None`, with the program not asked, when every one
+    /// of its rows holds a link.
+    pub fn begin_open_lent(
+        &self,
+        kind: AppLinkKind,
+        locator: &str,
+        queue: Quota,
+        lender: Lender,
+    ) -> Option<LinkHandle> {
+        let handle = self.with(|table| {
+            let handle = table.reserve_open_lent(kind, queue, lender)?;
+            table.aim_group(handle, locator);
+            Some(handle)
+        })?;
+        Some(self.ask_open(handle, kind, locator))
+    }
+
+    /// Ask the program to open `handle`, reserved for a link of `kind` to `locator`, and hand
+    /// the table what it answered.
+    fn ask_open(&self, handle: LinkHandle, kind: AppLinkKind, locator: &str) -> LinkHandle {
         let answer = if locator.len() > kind.longest_locator() {
             ProgramOpen::Refused
         } else if self.may_call() {
@@ -425,6 +451,27 @@ pub struct SessionTransport {
     pub transport: Arc<AppTransport>,
     /// The bound of each link the session opens over it.
     pub queue: Quota,
+    /// The session's lend of rows to the transport's table ([`Self::lend_rows`]), which every
+    /// link it opens takes a row of; `None` while it lent none, when each link takes a row of the
+    /// heap.
+    pub rows: Option<Lender>,
+}
+
+/// A session's lend of rows to its transport's table ([`SessionTransport::lend_rows`]), given
+/// back when it drops ([`AppLinkTable::withdraw`]): held by what holds the session's links, so the
+/// rows go back with them and before the storage they lie in.
+#[cfg(target_has_atomic = "ptr")]
+pub struct RowsLease {
+    transport: Arc<AppTransport>,
+    lender: Lender,
+}
+
+#[cfg(target_has_atomic = "ptr")]
+impl Drop for RowsLease {
+    fn drop(&mut self) {
+        let lender = self.lender;
+        self.transport.with(|table| table.withdraw(lender));
+    }
 }
 
 #[cfg(target_has_atomic = "ptr")]
@@ -434,6 +481,7 @@ impl SessionTransport {
         Self {
             transport,
             queue: limits.app_link_queue_bytes(),
+            rows: None,
         }
     }
 
@@ -443,23 +491,47 @@ impl SessionTransport {
         self.transport.with(|table| table.count_rows(links, ports));
     }
 
-    /// Take now, in the transport's table, the rows of the session's `links` links, each with the
-    /// storage of the session's bound ([`AppLinkTable::provision`]): a link the session opens or
-    /// the program accepts later then allocates nothing.
-    pub fn provision(&self, links: usize) {
-        let queue = self.queue;
-        self.transport.with(|table| table.provision(links, queue));
+    /// Lend the transport's table `queues`, storage of the session's, as the rows of its links
+    /// ([`AppLinkTable::lend_rows`]): every link the session opens from now on, and every one the
+    /// program accepts on its listeners, takes one of them and none past them. Storage of no row,
+    /// or rows held to a bound narrower than the session's, is lent nothing, and the session's
+    /// links take rows of the heap. The lease gives the rows back when it drops.
+    pub fn lend_rows(&mut self, queues: LentQueues) -> Option<RowsLease> {
+        debug_assert_eq!(
+            queues.queue(),
+            self.queue,
+            "the session's rows are laid out to its own bound"
+        );
+        if queues.rows() == 0
+            || LentQueues::row_bytes(queues.queue()) < LentQueues::row_bytes(self.queue)
+        {
+            return None;
+        }
+        let lender = self.transport.with(|table| table.lend_rows(queues));
+        self.rows = Some(lender);
+        Some(RowsLease {
+            transport: Arc::clone(&self.transport),
+            lender,
+        })
     }
 
-    /// [`AppTransport::begin_open`] of a link held to the session's bound.
-    pub fn begin_open(&self, kind: AppLinkKind, locator: &str) -> LinkHandle {
-        self.transport.begin_open(kind, locator, self.queue)
+    /// [`AppTransport::begin_open`] of a link held to the session's bound, in a row of the
+    /// session's where it lent the table some ([`AppTransport::begin_open_lent`]): `None`, the
+    /// program not asked, when every one of them holds a link.
+    pub fn begin_open(&self, kind: AppLinkKind, locator: &str) -> Option<LinkHandle> {
+        match self.rows {
+            Some(lender) => self
+                .transport
+                .begin_open_lent(kind, locator, self.queue, lender),
+            None => Some(self.transport.begin_open(kind, locator, self.queue)),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_link_table::TestSpan;
     use alloc::string::String;
     use alloc::sync::Arc;
     use alloc::vec::Vec;
@@ -533,6 +605,146 @@ mod tests {
             "tcp/192.0.2.1:7447",
             Quota::at_most(64),
         )
+    }
+
+    /// A session that lent its transport rows opens its links in them alone: once every one holds
+    /// a link, an open is refused with the port never asked. Its lease gives the rows back when it
+    /// drops, and a link still in one then refuses what the program hands in. Turned red by an
+    /// open of a lent session that takes a row of the heap, or a lease whose drop leaves the rows
+    /// over storage that went back.
+    #[test]
+    fn a_session_opens_in_the_rows_it_lent_and_its_lease_gives_them_back() {
+        let queue = Quota::at_most(64);
+        let (storage, queues) = TestSpan::lend(1, 0, queue);
+        let (calls, transport) = transport();
+        let mut session = SessionTransport {
+            transport: Arc::new(transport),
+            queue,
+            rows: None,
+        };
+        let lease = session.lend_rows(queues).expect("one row lent");
+        assert!(session.rows.is_some());
+        let link = session
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
+            .expect("the lent row");
+        assert_eq!(
+            session.begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.2:7447"),
+            None,
+            "no row left"
+        );
+        assert_eq!(
+            calls.opens.lock().unwrap().as_slice(),
+            [link],
+            "the refused open never reached the port"
+        );
+        assert!(session
+            .transport
+            .with(|table| table.received(link, b"abc", None))
+            .is_ok());
+        assert_eq!(
+            storage.queues().get(..3),
+            Some(&b"abc"[..]),
+            "the bytes lie in the lent row"
+        );
+        drop(lease);
+        assert_eq!(
+            session
+                .transport
+                .with(|table| table.received(link, b"d", None)),
+            Err(InboundRefusal::TooLarge),
+            "the row went back with the lease"
+        );
+    }
+
+    /// Two sessions over one transport each open in the rows of their own storage, and the one
+    /// that closes first takes its rows back alone: its link refuses what the program hands in
+    /// and no link of the table, the other session's or a session's on the heap, writes into the
+    /// storage that went back, while the other session's link still lands in its own. Turned red
+    /// by a withdraw that keeps the closed session's rows under another session's links, gives the
+    /// other session's rows back with it, or lets a later link take a row over the storage that
+    /// went back.
+    #[test]
+    fn a_session_that_closes_takes_back_its_rows_alone_from_a_shared_transport() {
+        let queue = Quota::at_most(64);
+        let (mut first_storage, first_queues) = TestSpan::lend(1, 0, queue);
+        let (second_storage, second_queues) = TestSpan::lend(1, 0, queue);
+        let (_calls, transport) = transport();
+        let transport = Arc::new(transport);
+        let session = || SessionTransport {
+            transport: Arc::clone(&transport),
+            queue,
+            rows: None,
+        };
+        let (mut first, mut second, heap) = (session(), session(), session());
+        let first_lease = first.lend_rows(first_queues).expect("lent");
+        let second_lease = second.lend_rows(second_queues).expect("lent");
+        assert_ne!(
+            first.rows, second.rows,
+            "each session lends under its own name"
+        );
+        let gone = first
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
+            .expect("the first session's row");
+        let kept = second
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.2:7447")
+            .expect("the second session's row");
+        drop(first_lease);
+        // Whatever the table still wrote into the storage that went back would show here.
+        first_storage.fill(0xa5);
+        assert_eq!(
+            transport.with(|table| table.received(gone, b"x", None)),
+            Err(InboundRefusal::TooLarge),
+            "the closed session's link holds no row"
+        );
+        assert!(transport
+            .with(|table| table.received(kept, b"abc", None))
+            .is_ok());
+        assert_eq!(
+            second_storage.queues().get(..3),
+            Some(&b"abc"[..]),
+            "the other session's row stays"
+        );
+        assert_eq!(
+            second.begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.3:7447"),
+            None,
+            "the closed session's row is not the other session's to take"
+        );
+        let later = heap
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.4:7447")
+            .expect("a row of the heap");
+        assert!(transport
+            .with(|table| table.received(later, b"def", None))
+            .is_ok());
+        assert!(
+            first_storage.all(0xa5),
+            "nothing writes into the storage that went back, its rows included"
+        );
+        drop(second_lease);
+        assert_eq!(
+            transport.with(|table| table.received(kept, b"g", None)),
+            Err(InboundRefusal::TooLarge),
+            "CONTROL: the other session's rows go back with its own lease"
+        );
+    }
+
+    /// Storage of no row is lent nothing: the session's links take rows of the heap. Turned red
+    /// by a lend of no row that makes every open of the session refused.
+    #[test]
+    fn a_lend_of_no_row_leaves_the_session_on_the_heap() {
+        let (_calls, transport) = transport();
+        let queue = Quota::at_most(64);
+        let mut session = SessionTransport {
+            transport: Arc::new(transport),
+            queue,
+            rows: None,
+        };
+        // SAFETY: no row: nothing is reached through the pointer.
+        let none = unsafe { LentQueues::over(core::ptr::NonNull::dangling(), 0, 0, queue) };
+        assert!(session.lend_rows(none).is_none());
+        assert_eq!(session.rows, None);
+        assert!(session
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
+            .is_some());
     }
 
     /// A locator past the build's `MAX_LOCATOR_LEN` is refused at the transport, the port never

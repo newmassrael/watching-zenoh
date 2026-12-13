@@ -477,10 +477,10 @@ mod under_way {
     /// as zenoh adds such a listener; under the policy off, as zenoh-pico's open, an open that
     /// tries nothing again fails with nothing left to open. The CONTROL is the step before the
     /// first wait is over, which asks the program nothing. Turned red by an open that does not
-    /// read the policy (`LinkPlan::listen_behind` not asked), by a port it could not listen on that
-    /// fails the open under the policy (`LinkPlan::goes_on_without`), and by a refused port that is
-    /// not listened on again (`LinkSupervisor::port_refused` keeping no port that never
-    /// listened, or `LinkSupervisor::port_due_again` not reading it).
+    /// read the policy (`LinkPlan::open_ports` retrying such a port in the call), by a port it
+    /// could not listen on that fails the open under the policy (`LinkPlan::goes_on_without`),
+    /// and by a refused port that is not listened on again (`LinkSupervisor::port_refused`
+    /// keeping no port that never listened, or `LinkSupervisor::port_due_again` not reading it).
     #[cfg(feature = "listen-in-background")]
     #[test]
     fn a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy() {
@@ -938,11 +938,10 @@ mod under_way {
     /// again joined. A retry whose bound passes ends the session that required the group. Nothing
     /// is ever sent on a refused join. The CONTROL is the step before the first wait is over,
     /// which asks the program nothing. Turned red by a refused join judged at once whatever the
-    /// persistence (`Groups::group_refused` not reading `OpenPersistence::listen`), by one joined
-    /// again at the redial (`Groups::upkeep_group` not taking `GroupFace::take_open_again`), by a
-    /// pace counted anew at each refusal (`GroupOpening::after` not carrying it), whose
-    /// bound would never pass, and by one never joined again (`GroupPump::seat` holding back a
-    /// refused join as one under way).
+    /// persistence (`group_link_times` not reading `OpenPersistence::listen`), by one joined
+    /// again at the redial (the row's life given `LinkRole::Taken`, or a refusal read as a loss),
+    /// by a pace counted anew at each refusal, whose bound would never pass, and by one never
+    /// joined again (`GroupFace::life_input` holding back a refused join as one under way).
     #[cfg(feature = "group")]
     #[test]
     fn a_group_join_refused_after_the_open_is_joined_again_at_the_opens_pace() {
@@ -1009,6 +1008,143 @@ mod under_way {
         transport.release_drive(word);
     }
 
+    /// A group whose join the program leaves under way past the open's timeout
+    /// (`CoopConfig::open_timeout_ms`, the deadline of the dial of the group's row) is given up
+    /// and judged as a join the program refused: joined again at the pace of the open's
+    /// persistence, the join given up holding nothing of the session's, so a report of it that
+    /// comes late builds nothing and is sent nothing. The CONTROL is the step just before the
+    /// deadline, which asks the program nothing. Turned red by a join under way waited on with no
+    /// deadline (`group_link_times` or the dial's deadline not read for a group), by one given up
+    /// and never joined again (`DirectIo::give_up_dial` with no group arm, whose answer the
+    /// life keeps waiting on), and by a late report built into a session (`GroupPump::give_up`
+    /// keeping the join).
+    #[cfg(feature = "group")]
+    #[test]
+    fn a_group_join_under_way_past_the_open_timeout_is_joined_again_at_the_opens_pace() {
+        let group_at = crate::tests::group_stack::GROUP;
+        let sim = Sim::new(SEED);
+        let (transport, asked, word) = bound_transport();
+        let retried = OpenPersistence {
+            listen: OpenRetry::For { ms: 60_000 },
+            ..OpenPersistence::default()
+        };
+        let engine = open_joining(&sim, &transport, retried, Vec::new());
+        let given_up = asked.port(group_at);
+        sim.advance_ms(4_999);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert_eq!(
+            asked.opens(group_at),
+            1,
+            "CONTROL: waited on before its deadline"
+        );
+        sim.advance_ms(1);
+        assert_eq!(
+            SessionDrive::step_once(&*engine, 0),
+            Ok(()),
+            "the session goes on"
+        );
+        assert_eq!(asked.opens(group_at), 1, "given up, the first wait to come");
+        sim.advance_ms(100);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert_eq!(
+            asked.opens(group_at),
+            2,
+            "joined again after the first wait"
+        );
+        let again = asked.port(group_at);
+        let _ = transport.event(given_up, ProgramEvent::Connected);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert!(!asked.sent_on(given_up), "nothing on the join given up");
+        assert!(!engine.has_transport(), "a late report builds nothing");
+        transport.event(again, ProgramEvent::Connected).unwrap();
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert!(asked.sent_on(again), "the join again's first JOIN");
+        assert!(engine.has_transport(), "the join again is a transport");
+        drop(engine);
+        transport.release_drive(word);
+    }
+
+    /// A group whose join the program leaves under way, under an open's timeout without end, is
+    /// waited on whatever the time, and joined once the program reports it: a preset that waits
+    /// for its stack without end states it in its setting. The CONTROL is the report, which the
+    /// next step sends the join's first JOIN on. Turned red by a deadline that overflows the
+    /// session's clock (the dial's deadline not saturated), which gives the join up at once.
+    #[cfg(feature = "group")]
+    #[test]
+    fn a_group_join_under_way_with_no_open_timeout_is_waited_on() {
+        let group_at = crate::tests::group_stack::GROUP;
+        let sim = Sim::new(SEED);
+        let (transport, asked, word) = bound_transport();
+        let config = CoopConfig {
+            redial_ms: core::num::NonZeroU64::new(1_000),
+            open_timeout_ms: u64::MAX,
+            persistence: OpenPersistence {
+                listen: OpenRetry::For { ms: 60_000 },
+                ..OpenPersistence::default()
+            },
+            ..crate::tests::group_stack::member_config(1, group_at)
+        };
+        let engine = match open_with(&sim, &transport, config) {
+            Ok(engine) => engine,
+            Err(refused) => panic!("a join under way refused the open: {refused:?}"),
+        };
+        let group = asked.port(group_at);
+        for _ in 0..3 {
+            sim.advance_ms(600_000);
+            assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        }
+        assert_eq!(asked.opens(group_at), 1, "the join is waited on");
+        assert!(!engine.has_transport(), "a group under way is no transport");
+        transport.event(group, ProgramEvent::Connected).unwrap();
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert!(asked.sent_on(group), "CONTROL: the join's first JOIN");
+        assert!(engine.has_transport(), "the group joined is a transport");
+        drop(engine);
+        transport.release_drive(word);
+    }
+
+    /// A group lost once joined, where the session joins nothing again (no redial), rests and is
+    /// passed over: it is never joined again, and no longer counts as joined, so the session holds
+    /// no transport on it. The CONTROL is the group before its loss, which the session holds as a
+    /// transport. Turned red by a rest passed over only for a group never joined
+    /// (`Groups::group_rested` reading `GroupFace::was_joined`), which counts the group as
+    /// joined for good.
+    #[cfg(feature = "group")]
+    #[test]
+    fn a_group_lost_where_the_session_joins_nothing_again_is_passed_over() {
+        let group_at = crate::tests::group_stack::GROUP;
+        let sim = Sim::new(SEED);
+        let (transport, asked, word) = bound_transport();
+        asked.answer_joins([Join::Up]);
+        let config = CoopConfig {
+            redial_ms: None,
+            ..crate::tests::group_stack::member_config(1, group_at)
+        };
+        let engine = match open_with(&sim, &transport, config) {
+            Ok(engine) => engine,
+            Err(refused) => panic!("the group's join refused the open: {refused:?}"),
+        };
+        assert!(
+            engine.has_transport(),
+            "CONTROL: the group joined is a transport"
+        );
+        transport
+            .event(asked.port(group_at), ProgramEvent::Closed)
+            .unwrap();
+        for _ in 0..2 {
+            assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        }
+        assert!(
+            !engine.has_transport(),
+            "a group lost for good is no transport"
+        );
+        sim.advance_ms(60_000);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert_eq!(asked.opens(group_at), 1, "never joined again");
+        drop(engine);
+        transport.release_drive(word);
+    }
+
     /// A group the stack joins whose link goes before the session's first step on it, none of its
     /// joins joined yet, is judged as a join the stack refused, the open's join and each join of
     /// it again alike: joined again at the pace of the open's persistence, counted from its first
@@ -1017,10 +1153,9 @@ mod under_way {
     /// link goes at the seam where the session read the stack's answer that it joined
     /// (`seams::group_join_answered`), once for each join and for nothing else. The CONTROL is a
     /// join whose link stays, which the session holds as a transport from the open. Turned red by
-    /// a join again whose link did not open read as a lost group (`Session::group_turn` not
-    /// asking `Groups::group_link_judged`, or `GroupFace::seated` ending the group's open when
-    /// the session is built), whose next join waits a second, and by a join counted as a transport before its
-    /// first step (`GroupFace::joined`).
+    /// a join again whose link did not open read as a lost group (`GroupFace::life_input` telling
+    /// the life the join went on when the session is built), whose next join waits a second, and
+    /// by a join counted as a transport before its first step (`GroupFace::joined`).
     #[cfg(feature = "group")]
     #[test]
     fn a_group_whose_link_goes_before_its_first_step_is_joined_again_at_the_opens_pace() {
@@ -1249,9 +1384,10 @@ mod under_way {
     /// it, and so does one not required that leaves the session nothing else; one not required
     /// beside a port that listens is passed over, never joined again, while the session goes on
     /// listening. The CONTROL is the step before the report. Turned red by a refused join read
-    /// as a lost group whatever the persistence (`Groups::group_join_judged` letting it be), by a
+    /// as a lost group whatever the persistence (`Groups::judge_group` letting it be), by a
     /// requirement read without what else the session holds (`LinkPlan::holds_else`), and by a
-    /// group passed over that is joined again at the redial (`GroupFace::rejoins` not read).
+    /// group passed over that is joined again at the redial (`Groups::group_rested` not passing
+    /// it over).
     #[cfg(feature = "group")]
     #[test]
     fn a_group_join_refused_after_the_open_with_nothing_to_retry_is_judged_at_once() {

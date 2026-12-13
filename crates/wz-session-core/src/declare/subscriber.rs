@@ -259,6 +259,8 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteSubscribers<P>> {
     /// currently-declared peer subscriber's keyexpr intersects `publish_keyexpr` under
     /// [`crate::keyexpr_match::keyexpr_intersects`], i.e. some literal keyexpr both sides
     /// match (literal against literal, one side's wildcard, or two patterns' overlap).
+    /// Rows that miss a declaration of the peer's (`RemoteDeclPeer::misses`) answer yes for
+    /// every key, so a write is not held back for an entity they could not hold.
     #[cfg(feature = "storage-profile")]
     pub fn has_matching(self, publish_keyexpr: &str) -> bool {
         let (table, keys) = self.parts();
@@ -433,6 +435,8 @@ impl<P: Storage> RemoteSubscribers<P> {
     /// currently-declared peer subscriber's keyexpr intersects `publish_keyexpr` under
     /// [`crate::keyexpr_match::keyexpr_intersects`], i.e. some literal keyexpr both sides
     /// match (literal against literal, one side's wildcard, or two patterns' overlap).
+    /// Rows that miss a declaration of the peer's (`RemoteDeclPeer::misses`) answer yes for
+    /// every key, so a write is not held back for an entity they could not hold.
     #[cfg(feature = "storage-profile")]
     pub(crate) fn has_matching(&self, keys: &P::Keys, publish_keyexpr: &str) -> bool {
         self.0.reaches(
@@ -804,7 +808,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteSubscriberRegistry<D, U, P> {
             record,
             peer_keyexpr_table,
             &|_| false,
-            &|_| true,
+            crate::declare::remote::KeyMeets::new(&|_| true),
         );
     }
 }
@@ -1148,7 +1152,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: &dyn Fn(&Criterion) -> bool,
-        meets: &dyn Fn(&str) -> bool,
+        meets: crate::declare::remote::KeyMeets<'_>,
     ) -> crate::declare::remote::Told {
         let (peer, lent) = peer.into_lent();
         let keys = lent.keys();

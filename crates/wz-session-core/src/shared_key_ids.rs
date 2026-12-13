@@ -279,6 +279,21 @@ pub(crate) fn dictionary_faults<'a>(
             report(Fault::DuplicateKey { key });
         }
     }
+    // The build's key table is read beside the dictionary on a link whose peer holds it too
+    // (`crate::extkeytable`), so an entry is checked against it as against another entry: the
+    // table's own entry again is no fault, and one that names a listed id under another key, or a
+    // listed key under another id, would give one wire name two meanings on such a link. Reported
+    // in the order the entries were given.
+    #[cfg(feature = "static-key-ids")]
+    for &(_, id, key) in entries {
+        let built = &crate::static_key_ids::BUILT;
+        if built.key_of(id).is_some_and(|listed| listed != key) {
+            report(Fault::DuplicateId { id });
+        }
+        if built.id_of(key).is_some_and(|listed| listed != id) {
+            report(Fault::DuplicateKey { key });
+        }
+    }
 }
 
 /// The places `0..len` in the order `order` puts them in: every ordering of a dictionary's
@@ -1703,6 +1718,37 @@ mod tests {
             "CONTROL: as many entries as the quota is not too many"
         );
         assert_eq!(three.within(Quota::UNBOUNDED), Ok(()));
+    }
+
+    /// With the build's key table, a dictionary agrees with it and does not read it: an entry of
+    /// the table given again is taken, one that names a listed id under another key or a listed
+    /// key under another id is refused by name, and an id or a key only the table holds is not
+    /// the dictionary's, so a link that names keys by the dictionary never names one by the table
+    /// to a peer that did not announce it. Turned red by a dictionary that reads the table, or
+    /// takes an entry that contradicts it.
+    #[cfg(feature = "static-key-ids")]
+    #[test]
+    fn a_dictionary_agrees_with_the_builds_table_and_does_not_read_it() {
+        // `static_key_ids/fixture.json`, the build's table in the crate's tests.
+        let ids = KeyIds::new([(60_995, "built/rig/alpha"), (5, "lab/a")]).expect("agrees");
+        assert_eq!(ids.len(), 2, "the dictionary's own entries");
+        assert_eq!(ids.key_of(60_995), Some("built/rig/alpha"));
+        assert_eq!(ids.key_of(5), Some("lab/a"));
+        let none = KeyIds::new([] as [(ExprId, &str); 0]).expect("no entry");
+        for dictionary in [&ids, &none] {
+            assert_eq!(dictionary.key_of(60_996), None, "the table's alone");
+            assert_eq!(dictionary.id_of("built/rig"), None, "the table's alone");
+        }
+        assert_eq!(
+            KeyIds::new([(60_995, "lab/a")]),
+            Err(KeyIdsRefused::DuplicateId { id: 60_995 })
+        );
+        assert_eq!(
+            KeyIds::new([(7, "built/rig")]),
+            Err(KeyIdsRefused::DuplicateKey {
+                key: "built/rig".to_string()
+            })
+        );
     }
 
     #[test]

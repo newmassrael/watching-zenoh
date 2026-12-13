@@ -409,67 +409,76 @@ only setter). A receiver takes a declaration of an id it holds as the same entit
 information: zenoh's peer keeps the id and replaces the queryable's info
 (`zenoh/src/net/routing/hat/peer/queries.rs` @ `.and_modify(|(_, old_info)| *old_info = *info)`).
 
-**The doors.**
+**The doors.** Declared in `zext/routing.h` beside the doors that tell an entity's declaration
+again, in a build with the `entity-settings` capability (off by default):
 
 ```c
-#define ZEXT_ENTITY_COMPLETE ((uint32_t)1u << 0)
-#define ZEXT_ENTITY_ORIGIN ((uint32_t)1u << 1)
+#define ZEXT_ENTITY_SETTINGS_COMPLETE ((uint32_t)1u << 0)
+#define ZEXT_ENTITY_SETTINGS_ORIGIN ((uint32_t)1u << 1)
 
 typedef struct zext_entity_settings_t {
   size_t struct_size;
-  uint32_t stated;               /* ZEXT_ENTITY_* of the members it holds */
-  bool complete;                 /* a queryable's */
-  z_locality_t allowed_origin;
+  uint32_t stated;        /* ZEXT_ENTITY_SETTINGS_* of the members it holds */
+  uint8_t complete;       /* a queryable's */
+  uint8_t allowed_origin; /* a z_locality_t value */
+  uint8_t reserved[2];
 } zext_entity_settings_t;
 
-z_result_t zext_subscriber_settings(const z_loaned_subscriber_t *subscriber,
-                                    zext_entity_settings_t *out);
+z_result_t zext_subscriber_get_settings(const z_loaned_subscriber_t *subscriber,
+                                        zext_entity_settings_t *out);
 z_result_t zext_subscriber_set_settings(const z_loaned_subscriber_t *subscriber,
                                         const zext_entity_settings_t *settings);
-z_result_t zext_queryable_settings(const z_loaned_queryable_t *queryable,
-                                   zext_entity_settings_t *out);
+z_result_t zext_queryable_get_settings(const z_loaned_queryable_t *queryable,
+                                       zext_entity_settings_t *out);
 z_result_t zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
                                        const zext_entity_settings_t *settings);
 ```
 
-A subscriber has no completeness: `ZEXT_ENTITY_COMPLETE` stated on one is `Z_EINVAL`. A change keeps
-the entity's id, its callback and its row; a completeness that changes is told to every peer the
-queryable was declared to by its declaration again, under the same id; an origin that stops admitting
-remote samples retracts the declaration from the peers (the entity then hears its session alone), and
-one that admits them again declares it under the same id. In a build without `local-subscriber`
-(subscriber) or `local-queryable` (queryable) an origin other than remote is `ZEXT_ERR_UNSUPPORTED`,
-as the field is absent from the upstream options there.
+The bits take the `ZEXT_ENTITY_SETTINGS_` prefix because `ZEXT_ENTITY_*` already names the kinds
+of entity (`zext_entity_kind_t`). The members are bytes, as `zext_publisher_settings_t`'s are, so
+the struct has the same layout on every target and no padding. A read states every member the
+kind has: a subscriber's origin alone, a queryable's completeness and origin. A subscriber has no
+completeness: `ZEXT_ENTITY_SETTINGS_COMPLETE` stated on one is `Z_EINVAL`, and so is any change
+of a liveliness subscriber. A change keeps the entity's id, its callback and its row; a
+completeness that changes is told to every peer the queryable was declared to by its declaration
+again, under the same id; an origin that stops admitting remote traffic retracts the declaration
+from the peers, under its id, the entity then hearing its session alone (zenoh-pico declares such
+an entity to no peer: `vendor/zenoh-pico/src/net/primitives.c` @
+`if (_z_locality_allows_remote(allowed_origin)) {`), and one that admits them again declares it
+under the same id. In a build without `local-subscriber` (subscriber) or `local-queryable`
+(queryable) an origin admitting the session's own traffic is `ZEXT_ERR_UNSUPPORTED`, as the field
+is absent from the upstream options there.
 
-**Engines.** Both engines keep the completeness and the origin in the entity's row
-(`EntityOrder`, `crates/wz-capi-port/src/declare_request.rs`) and announce a row by them; the change is
-a port operation (`SessionEngine::change_entity`) each engine carries out on its row and its faces
-under the lock its declarations take, refused with `Refusal::NotBuilt` by an engine without it
-(`ZEXT_ERR_UNSUPPORTED`). No heap: the row is changed in place and the declaration re-sent from it.
+**The engine.** The cooperative engine carries the change out
+(`wz_capi_port::SessionApi::change_entity`, `wz-capi-coop`'s `entity-change`); an engine
+without it answers `ChangeRefusal::Unsupported`, which the doors return as
+`ZEXT_ERR_UNSUPPORTED`. Under the lock its declarations take:
+
+- The row's origin and completeness (and, with an aggregation plan, whether the subscriber stands
+  on an aggregate) are bytes the row's readers read with no lock
+  (`wz_session_core::session_tables::row_fact`), since the published rows a delivery reads are
+  read outside the lock; a change writes them, and moves the subscribers' and the declarations'
+  epochs.
+- `SessionTables::change_entity` judges, against what the faces were told, whether the change
+  owes nothing, the declaration again under the same id, or the retraction, named by the origin
+  the entity was told by. A face owed a withdrawn entity is handed its retraction before any
+  declaration while the row stands (`first_withdrawn`); a face whose replay has not reached the
+  row reads the new facts in its turn. Each group the session's links reach is told the same, and
+  in a router build the router hosts the entity by its new facts.
+- A subscriber moved off every origin a peer's traffic comes from leaves the aggregate it stood on,
+  and one moved back stands on the aggregate its key falls under, made where none stands, as its
+  undeclaration and its declaration would.
+- The matching listeners that count the session's own entities are told a verdict the change
+  moved, after the lock.
+
+No heap: the row is changed in place and the declaration re-sent from it.
 
 **Why this shape.** One struct for both kinds, since the members a later kind of entity adds (a
 liveliness subscriber's history, a querier's target) are members past the base that the kinds without
 them refuse, and the doors stay one pair per kind. A change re-sent under the entity's own id is what
-every receiver already takes as an update, so the doors need no new message.
-
-**Status: not built in this lane.** The doors above are not exported and `zext.h` declares none of
-them; no capability names them. What stands between them and a build that keeps the promises above:
-
-- The rows are read in place by the calls of their callbacks, which run outside the session's lock
-  (the one table of entities, `wz-session-core`'s `SubscriberRow`, whose `history_complete` is a
-  `Cell` for that reason). The origin and the completeness are plain fields read by every delivery
-  and every query; changing them while a call holds the row needs them read and written as
-  `history_complete` is, a change to the table every engine shares, not to one engine.
-- The cooperative engine tells a changed completeness under the same id to each face whose replay
-  has passed the row and to each group its links reach, without moving any replay's cursor (a face
-  not yet told reads the new value in its turn), and a changed origin moves the subscribers' epoch
-  and re-reads the matching listeners that count the session's own entities. None of these steps
-  exists apart from a declaration or an undeclaration.
-- The tokio engine keeps the origin and the completeness twice (the registry's entry and the
-  node's half's row) and holds one announcement per face; telling a face again under the same id
-  needs a re-announcement the runtime's session does not offer.
-
-A door that refused every change until those land would freeze a promise no build keeps, so the
-item is carried to its own lane (section 6) rather than shipped as a refusal.
+every receiver already takes as an update, so the doors need no new message: a change costs one
+declaration or one retraction, where an undeclaration and a declaration cost two and give the
+entity a new id.
 
 ## 4. A locality's reach, exported
 
@@ -583,10 +592,11 @@ the same bytes and reads the same way, as zenoh-pico itself cannot tell the two 
   reach it read, through the two halves of the filter's published word. The node a publisher was
   declared for has no member and moves with no change; a locality admitting the session's own
   subscribers is refused such a publisher with `Z_EINVAL`.
-- **A subscriber's and a queryable's settings (section 3).** Carried to a lane of its own: the
-  entity row's origin and completeness read and written as a call's shared row allows, a re-telling
-  under the same id in both engines, and the matching listeners re-read. The C surface of section 3
-  is the one that lane builds.
+- **A subscriber's and a queryable's settings (section 3).** Built on the cooperative engine: the
+  row's origin and completeness read and written as bytes the row's lock-free readers read, a
+  re-telling under the same id to faces, groups and the router, and the matching listeners
+  re-read. The C surface is the one section 3 designed, its bits named
+  `ZEXT_ENTITY_SETTINGS_*` and its reading doors `_get_settings`, as the publisher's are.
 - **The plain form of a publisher whose settings changed (section 2).** Withdrawn, not stated again;
   a port call that replaces the plain form's QoS alone is left for a measurement that shows its
   gain.
@@ -615,6 +625,12 @@ for one of two nodes that dialled its session writes to that node and not to the
 a plain put made after it; its matching status reads nothing on a key only the other node
 subscribes to, and its put there reports `ZEXT_SEND_HELD_BACK`, while a plain publisher on that key
 matches; a session whose `targeted-publication` is off declares none, and leaves the block null.
+A subscriber's origin changed while it stands is retracted from the router under its id and
+declared again under the same id when it admits a peer's traffic again; a queryable's completeness
+changed is declared again under its id and read back changed; a completeness stated of a subscriber,
+an origin the build cannot give, a short struct and a closed session are each refused with their
+code (`wz-capi-pico`'s `entity_settings::tests`, `wz-capi-coop`'s `tests::entity_change`,
+`wz-session-core`'s `session_tables::told::tests::entity_change`).
 
 ## 8. One write to a set of nodes
 

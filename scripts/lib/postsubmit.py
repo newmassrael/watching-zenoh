@@ -591,23 +591,29 @@ def first_parents(root: Path, tip: str, depth: int) -> list[str]:
     return ledger.git(root, "rev-list", "--first-parent", f"--max-count={depth + 1}", tip).split()
 
 
-def cache_key(lane_id: str, tree: str, decls_tree: str, tip_digest: str) -> str:
+def cache_key(lane_id: str, tree: str, decls_tree: str, tip_digest: str, reader: str) -> str:
     """The key a lane's digest at a commit is kept under between runs: the lane, the commit's tree,
-    the tree whose declaration reads it and the lane's digest at the tip computed in this run, which
-    holds the machine's toolchain, so a new toolchain misses every key kept before it."""
-    return hashlib.sha256(f"{lane_id}\0{tree}\0{decls_tree}\0{tip_digest}".encode()).hexdigest()
+    the tree whose declaration reads it, the lane's digest at the tip computed in this run, which
+    holds the machine's toolchain, so a new toolchain misses every key kept before it, and the
+    version of the reader that computes it, so a digest one reader made is never compared with
+    another's."""
+    return hashlib.sha256(f"{lane_id}\0{tree}\0{decls_tree}\0{tip_digest}\0{reader}".encode()).hexdigest()
 
 
 class Digests:
-    """D(L, c) for the commits a culprit search reads, read with the tip's declaration, kept in
-    the store under `cache_key`: each step of a search is its own process and walks the same
-    landings, and a digest costs a read of the commit's tree."""
+    """D(L, c) for the commits a culprit search reads, read with the tip's declaration by this
+    reader, kept in the store under `cache_key`: each step of a search is its own process and walks
+    the same landings, and a digest costs a read of the commit's tree. These say which landings
+    moved the lane's inputs, one reader comparing every commit; the receipts of a run at a commit are
+    read by the digest that commit's own reader made (`own`), the key they were written under."""
 
     def __init__(self, root: Path, provider, lane_id: str, tip: str) -> None:
         self.root, self.provider, self.lane_id, self.tip = root, provider, lane_id, tip
         self.tip_digest = provider.digest(tip, lane_id, decls_from=tip)
         self.decls_tree = self.tree(tip)
+        self.reader = provider.reader_version()
         self.dir = ledger.store_root(root) / TIPS_DIR / DIGESTS_DIR / ledger.safe(lane_id)
+        self._own: dict[str, str] = {}
 
     def tree(self, commit: str) -> str:
         return ledger.git(self.root, "rev-parse", f"{commit}^{{tree}}").strip()
@@ -616,7 +622,7 @@ class Digests:
         if commit == self.tip:
             return self.tip_digest
         path = self.dir / (cache_key(self.lane_id, self.tree(commit), self.decls_tree,
-                                     self.tip_digest) + ".txt")
+                                     self.tip_digest, self.reader) + ".txt")
         if path.is_file():
             kept = path.read_text(encoding="utf-8").strip()
             if re.fullmatch(r"[0-9a-f]{64}", kept):
@@ -624,6 +630,22 @@ class Digests:
         digest = self.provider.digest(commit, self.lane_id, decls_from=self.tip)
         ledger.publish(path, (digest + "\n").encode())
         return digest
+
+    def own(self, commit: str) -> str:
+        """The digest `commit`'s own reader makes of the lane with its own declaration
+        (`dll_lanes.own_digests`): the key the receipts of a run at `commit` were written under."""
+        if commit not in self._own:
+            import dll_lanes  # noqa: PLC0415 -- read on use, as it imports this module
+
+            try:
+                got = dll_lanes.own_digests(self.root, commit, [self.lane_id]).get(self.lane_id)
+            except dll_lanes.Refusal as exc:
+                raise ledger.LedgerError(str(exc)) from exc
+            if not isinstance(got, str):
+                why = got.get("error") if isinstance(got, dict) else "it names no such unit"
+                raise ledger.LedgerError(f"{commit[:12]}'s own reader cannot digest {self.lane_id}: {why}")
+            self._own[commit] = got
+        return self._own[commit]
 
 
 def search_verdict(verdicts: list[str]) -> str | None:
@@ -633,9 +655,10 @@ def search_verdict(verdicts: list[str]) -> str | None:
 
 
 def lane_at(root: Path, digests: Digests, commit: str) -> tuple[str, str | None]:
-    """D(L, commit) and what the receipts there say, as `search_verdict` reads them."""
+    """D(L, commit) as the search compares it, and what the receipts of the commit's own key say
+    (`Digests.own`), as `search_verdict` reads them."""
     digest = digests(commit)
-    return digest, search_verdict(ledger.verdicts_of(ledger.receipts(root, digests.lane_id, digest)))
+    return digest, search_verdict(ledger.verdicts_of(ledger.receipts(root, digests.lane_id, digests.own(commit))))
 
 
 def culprit(root: Path, provider, lane_id: str, tip: str, depth: int, next_out: Path | None) -> int:
@@ -1199,12 +1222,38 @@ def selftest() -> int:
            "bisecting the 2 landings" in texts["decision.txt"] and "at 1 of them" in texts["decision.txt"],
            texts["decision.txt"])
 
-    # Red when a kept digest outlives a new toolchain, or two lanes or trees share a key.
-    key = cache_key("A", "t" * 40, "u" * 40, "1" * 64)
-    expect("a kept digest is keyed by lane, tree, declaring tree and the tip's digest",
-           len({key, cache_key("B", "t" * 40, "u" * 40, "1" * 64), cache_key("A", "s" * 40, "u" * 40, "1" * 64),
-                cache_key("A", "t" * 40, "v" * 40, "1" * 64), cache_key("A", "t" * 40, "u" * 40, "2" * 64)}) == 5
-           and key == cache_key("A", "t" * 40, "u" * 40, "1" * 64))
+    # Red when a kept digest outlives a new toolchain or a new reader, or two lanes or trees share a key.
+    key = cache_key("A", "t" * 40, "u" * 40, "1" * 64, "r")
+    expect("a kept digest is keyed by lane, tree, declaring tree, the tip's digest and the reader",
+           len({key, cache_key("B", "t" * 40, "u" * 40, "1" * 64, "r"), cache_key("A", "s" * 40, "u" * 40, "1" * 64, "r"),
+                cache_key("A", "t" * 40, "v" * 40, "1" * 64, "r"), cache_key("A", "t" * 40, "u" * 40, "2" * 64, "r"),
+                cache_key("A", "t" * 40, "u" * 40, "1" * 64, "q")}) == 6
+           and key == cache_key("A", "t" * 40, "u" * 40, "1" * 64, "r"))
+
+    # Red when the culprit search reads a commit's receipts by the digest it compares commits with
+    # and not by the one the commit's own reader made, the key a run there wrote them under.
+    import git_tree  # noqa: PLC0415
+
+    fake = ("def digest(root, rev, unit):\n    return 'own-' + unit + '-' + rev[:7]\n")
+
+    class Running:
+        def digest(self, commit: str, lane_id: str, *, decls_from: str | None = None) -> str:
+            return hashlib.sha256(f"running {commit} {lane_id}".encode()).hexdigest()
+
+        def reader_version(self) -> str:
+            return "r"
+
+    with git_tree.Fixture() as fx:
+        before = fx.commit({"scripts/lib/lane_digest.py": fake})
+        after = fx.commit({"scripts/lib/lane_digest.py": fake.replace("'own-'", "'mine-'")})
+        searched = Digests(fx.root, Running(), "L", after)
+        base = {"lane": "L", "lane_id": "L", "class": "D", "exit": 0, "commit": before}
+        ledger.write_receipt(fx.root, {**base, "digest": searched.own(before), "verdict": "pass"})
+        ledger.write_receipt(fx.root, {**base, "digest": searched(before), "verdict": "fail", "exit": 1})
+        got = lane_at(fx.root, searched, before)
+        expect("a commit's receipts are read by its own reader's digest, compared by this reader's",
+               got == (searched(before), "pass") and searched.own(before) == f"own-L-{before[:7]}"
+               and searched.own(after) == f"mine-L-{after[:7]}", (got, searched.own(before)))
 
     # Red when a receipt's name in the tip record is not the name the store gives it.
     r = receipt("pass")

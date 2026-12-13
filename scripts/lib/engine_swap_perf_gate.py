@@ -45,7 +45,8 @@ builds it moves and the cells it is read on.
                                                "boots": {"tokio": <n>, "coop": <n>} | null,
                                                "run": "<the run both were read in>" | null,
                                                "loses": {"why": ..., "paid_by": "<debt>"},
-                                               "unread": {"why": ...}}}}}}
+                                               "unread": {"why": ...},
+                                               "unmeasured": {"why": ...}}}}}}
 
 `loses` is optional: the mark of a cell the cooperative engine is known not to win, before or
 after it is read, with why and the debt it is filed under: an open debt of the store's inventory,
@@ -62,6 +63,12 @@ measured, so such a cell does not hold its swap back, and it is not won either: 
 its swap's state by name, and a swap that has one is never WINNING. The mark goes when the cell is
 read: a filled cell that still has it is malformed. So is a cell marked `loses` as well, since a
 cell known to lose is not one whose outcome is unknown.
+
+`unmeasured` is the mark of a cell a machine can hold and no run has read yet, with why: it holds
+its swap back as any cell not measured does, and is printed with its swap's state. A cell with no
+figures holds exactly one of `unread` and `unmeasured`, so no cell is in the table with neither a
+figure nor a reason; the mark goes when the cell is read, and a filled cell that still has it is
+malformed. `loses` may stand beside `unmeasured`, a cell known to lose before it is read.
 
 A measured cell holds the run's own row of it (`kit_compare.py --format rows`, the cooperative
 build as the image and the tokio one as the reference: `image_value`, `reference_value`,
@@ -86,7 +93,7 @@ until the swap is WINNING: then the default can move, and the twin is either the
 replaces its partner or nothing.
 
 A cell is measured when its figures and the run they were read in are filled, and unmeasured when
-none is; a cell half filled is malformed. A measured cell's ratio is its two medians' (to the four
+none is (marked `unread` or `unmeasured`); a cell half filled is malformed. A measured cell's ratio is its two medians' (to the four
 places a row rounds it to), its interval two positive figures, the low one first, and each engine
 was booted at least twice, the fewest an interval is drawn from (`kit_compare.cells`).
 
@@ -110,6 +117,8 @@ turns on activates it. Otherwise it is on the cooperative engine.
     a beside build in a swap that is WINNING                       FAIL
     a cell marked `loses` that the reading wins (a stale mark)     FAIL
     a build that names no size case or no workspace package        FAIL
+    a cell with no figures marked neither `unread` nor
+    `unmeasured`, or both                                         FAIL
     a malformed table                                              FAIL
     a swap whose builds are all still on the tokio engine          its state printed: WINNING
                                                                    (every cell won), LOSING (the
@@ -172,6 +181,9 @@ LOSES_KEYS = {"why", "paid_by"}
 # The optional mark of a cell no machine can read, and the key it holds.
 UNREAD = "unread"
 UNREAD_KEYS = {"why"}
+# The mark of a cell a machine can read and no run has read yet, and the key it holds.
+UNMEASURED = "unmeasured"
+UNMEASURED_KEYS = {"why"}
 BETTER = ("higher", "lower")
 # The size cases of the zenoh-c ABI, each of which some swap moves.
 ZENOH_C_CASE = "capic-"
@@ -228,10 +240,11 @@ def parse_table(text: str) -> dict:
                             "cell would read as held")
         for cell, row in cells.items():
             where = f"swap {name}, cell {cell}"
-            if not isinstance(row, dict) or set(row) - {LOSES, UNREAD} != CELL_KEYS:
-                raise Malformed(f"{where}: its keys are not {sorted(CELL_KEYS)}, and {LOSES!r} "
-                                f"or {UNREAD!r} at most beside them")
-            for mark, keys in ((LOSES, LOSES_KEYS), (UNREAD, UNREAD_KEYS)):
+            if not isinstance(row, dict) or set(row) - {LOSES, UNREAD, UNMEASURED} != CELL_KEYS:
+                raise Malformed(f"{where}: its keys are not {sorted(CELL_KEYS)}, and {LOSES!r}, "
+                                f"{UNREAD!r} or {UNMEASURED!r} at most beside them")
+            for mark, keys in ((LOSES, LOSES_KEYS), (UNREAD, UNREAD_KEYS),
+                               (UNMEASURED, UNMEASURED_KEYS)):
                 held = row.get(mark)
                 if mark in row and not (isinstance(held, dict) and set(held) == keys
                                         and all(isinstance(v, str) and v
@@ -256,9 +269,14 @@ def parse_table(text: str) -> dict:
                 raise Malformed(f"{where}: half filled; a cell is read on both engines in one run, "
                                 f"with all of {list(CELL_FIGURES)}")
             if all(filled):
-                if UNREAD in row:
-                    raise Malformed(f"{where}: it is read and still marked {UNREAD!r}")
+                for mark in (UNREAD, UNMEASURED):
+                    if mark in row:
+                        raise Malformed(f"{where}: it is read and still marked {mark!r}")
                 measured_cell(where, row)
+            elif (UNREAD in row) == (UNMEASURED in row):
+                raise Malformed(f"{where}: a cell with no figures is marked {UNREAD!r} (no machine "
+                                f"can read it) or {UNMEASURED!r} (no run has yet), with why, and "
+                                "not both")
     return table
 
 
@@ -355,6 +373,8 @@ def judge(table: dict, cases: Mapping[str, Build], packages: set[str],
                          for cell in unread)
         state += "".join(f"; marked losing, paid by {paid_by} ({why}): {', '.join(cells)}"
                          for (paid_by, why), cells in marks_by_payer(marked))
+        state += "".join(f"; not measured yet ({why}): {', '.join(cells)}"
+                         for why, cells in whys_of(swap["cells"], unmeasured))
         where = "on the cooperative engine" if on_coop else "on the tokio engine"
         if twins:
             where += f" ({', '.join(twins)})"
@@ -365,6 +385,14 @@ def judge(table: dict, cases: Mapping[str, Build], packages: set[str],
             fails.append(f"FAIL {case} is a build of {len(rows)} swaps ({', '.join(rows)}), "
                          "not of one")
     return fails, notes
+
+
+def whys_of(cells: Mapping[str, Mapping], names: list[str]) -> list[tuple[str, list[str]]]:
+    """The cells `names` grouped by the why of their `unmeasured` mark, in name order."""
+    groups: dict[str, list[str]] = {}
+    for cell in names:
+        groups.setdefault(cells[cell][UNMEASURED]["why"], []).append(cell)
+    return sorted(groups.items())
 
 
 def marks_by_payer(marked: Mapping[str, Mapping]) -> list[tuple[tuple[str, str], list[str]]]:
@@ -414,8 +442,9 @@ def read_record(run: Path) -> dict[str, str]:
 
 
 def read_cell(spec: Mapping, **figures: object) -> dict:
-    """The table's cell `spec` with the `figures` a run read of it, so no longer one unread."""
-    return {**{k: v for k, v in spec.items() if k != UNREAD}, **figures}
+    """The table's cell `spec` with the `figures` a run read of it, so no longer one unread or
+    unmeasured."""
+    return {**{k: v for k, v in spec.items() if k not in (UNREAD, UNMEASURED)}, **figures}
 
 
 def cells_of_run(table: dict, run: Path) -> tuple[dict, list[str]]:
@@ -533,7 +562,15 @@ def _cell(better: str = "higher", tokio: float | None = None, coop: float | None
             "ratio": round(coop / tokio, RATIO_PLACES) if measured else None,
             "interval": list(interval) if measured else None,
             "boots": {"tokio": 24, "coop": 24} if measured else None,
-            "run": "run-1" if measured else None}
+            "run": "run-1" if measured else None,
+            **({} if measured else {UNMEASURED: {"why": "no run yet"}})}
+
+
+def _unread(cell: dict, mark: object = None) -> dict:
+    """`cell`, with no figures, marked unread (`mark`, a why by default) in place of unmeasured."""
+    out = {k: v for k, v in cell.items() if k != UNMEASURED}
+    out[UNREAD] = {"why": "no machine has the cores"} if mark is None else mark
+    return out
 
 
 def _marked(cell: dict, why: str = "one engine thread", paid_by: str = "T8") -> dict:
@@ -674,7 +711,7 @@ def selftest() -> int:
            fails == [] and any("LOSING thr; marked losing" in n for n in notes))
     # A cell no machine can read: it holds no swap back, and no swap is won with it.
     no_machine = _table({"thr": _cell("higher", 100.0, 110.0, (1.05, 1.15)),
-                         "wide": dict(_cell(), unread={"why": "no machine has the cores"})},
+                         "wide": _unread(_cell())},
                         {"fan-out": _cell()})
     fails, notes = run(no_machine, coop=moved)
     expect("a moved build whose other cells are won is not failed on a cell marked unread, which "
@@ -683,7 +720,7 @@ def selftest() -> int:
                                "lost: wide (no machine has the cores)" in n
                                and "WINNING" not in n for n in notes))
     lost_beside = _table({"thr": _cell("higher", 100.0, 90.0, (0.88, 0.92)),
-                          "wide": dict(_cell(), unread={"why": "no machine has the cores"})},
+                          "wide": _unread(_cell())},
                          {"fan-out": _cell()})
     fails, notes = run(lost_beside, coop=moved)
     expect("a cell marked unread excuses no cell that is lost, and is printed beside it",
@@ -691,7 +728,7 @@ def selftest() -> int:
            and not any("wide" in f for f in fails)
            and any("LOSING thr; unread, so neither won nor lost: wide" in n for n in notes))
     unmeasured_beside = _table({"thr": _cell(),
-                                "wide": dict(_cell(), unread={"why": "no machine"})},
+                                "wide": _unread(_cell(), {"why": "no machine"})},
                                {"fan-out": _cell()})
     fails, _ = run(unmeasured_beside, coop={"wz-capi-c:"})
     expect("a cell marked unread excuses no other cell not measured",
@@ -820,11 +857,31 @@ def selftest() -> int:
         expect(f"a mark that is not a why and a payer, both named, is refused ({mark!r})",
                refused(bad))
     for mark in ({}, {"why": ""}, "pc", {"why": "x", "until": "later"}):
-        bad = _table({"thr": dict(_cell(), unread=mark)}, {"fan-out": _cell()})
+        bad = _table({"thr": _unread(_cell(), mark)}, {"fan-out": _cell()})
         expect(f"an unread mark that is not a why is refused ({mark!r})", refused(bad))
+        bad = _table({"thr": dict(_cell(), unmeasured=mark)}, {"fan-out": _cell()})
+        expect(f"an unmeasured mark that is not a why is refused ({mark!r})", refused(bad))
     expect("a cell read and still marked unread is refused", refused_cell(unread={"why": "x"}))
-    bad = _table({"thr": dict(_marked(_cell()), unread={"why": "x"})}, {"fan-out": _cell()})
+    expect("a cell read and still marked unmeasured is refused",
+           refused_cell(unmeasured={"why": "x"}))
+    bad = _table({"thr": _unread(_marked(_cell()), {"why": "x"})}, {"fan-out": _cell()})
     expect("a cell known to lose is not marked unread", refused(bad))
+    expect("a cell known to lose before it is read stands, marked unmeasured",
+           not refused(_table({"thr": _marked(_cell())}, {"fan-out": _cell()})))
+    bare = {k: v for k, v in _cell().items() if k != UNMEASURED}
+    expect("a cell with no figures and no mark is refused: no reason stands for it",
+           refused(_table({"thr": bare}, {"fan-out": _cell()})))
+    expect("a cell with no figures marked both unread and unmeasured is refused",
+           refused(_table({"thr": dict(_unread(_cell()), unmeasured={"why": "x"})},
+                          {"fan-out": _cell()})))
+    expect("a cell with no figures marked unread alone stands",
+           not refused(_table({"thr": _unread(_cell())}, {"fan-out": _cell()})))
+    _, notes = run(_table({"thr": dict(_cell(), unmeasured={"why": "the run waits"}),
+                           "rtt": dict(_cell("lower"), unmeasured={"why": "the run waits"})},
+                          {"fan-out": _cell()}))
+    expect("the cells not measured yet are printed with why, grouped",
+           any("swap client" in n and "NOT-MEASURED rtt, thr; not measured yet (the run waits): "
+               "rtt, thr" in n for n in notes))
     bad = _table({"thr": _cell()}, {"fan-out": _cell()})
     bad["swaps"]["client"]["cells"]["thr"]["held"] = True
     expect("a cell key beside the mark is refused", refused(bad))
@@ -859,7 +916,8 @@ def selftest() -> int:
     read = _table({"thr": _cell("higher"), "rtt": _cell("lower"), "other": _cell()},
                   {"fan-out": _cell()})
     read["swaps"]["client"]["cells"]["thr"]["row"] = {"family": "c-engines", "metric": "thr_m"}
-    read["swaps"]["client"]["cells"]["thr"]["unread"] = {"why": "no machine had the cores"}
+    read["swaps"]["client"]["cells"]["thr"] = _unread(read["swaps"]["client"]["cells"]["thr"],
+                                                      {"why": "no machine had the cores"})
     read["swaps"]["client"]["cells"]["rtt"]["row"] = {"family": "c-engines", "metric": "rtt_m"}
     read["swaps"]["router"]["cells"]["fan-out"]["row"] = {"family": "router", "metric": "thr_m"}
     read = parse_table(json.dumps(read))
@@ -894,6 +952,8 @@ def selftest() -> int:
                and thr["run"] == f"{good.name} (h1, tree 0123456789, alternating boots)"
                and thr["unit"] == "messages/s" and unread == [])
         expect("a run that reads a cell marked unread takes the mark off it", "unread" not in thr)
+        expect("a run that reads a cell marked unmeasured takes the mark off it",
+               UNMEASURED not in cells["swaps"]["client"]["rtt"])
         text = table_text(read)
         filled = parse_table(fill_table(text, cells))
         expect("--fill puts the run's cells in the table, and leaves the others as they were",

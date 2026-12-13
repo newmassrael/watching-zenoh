@@ -181,6 +181,10 @@ where
         Some(self.0.link_keys())
     }
 
+    fn key_table_reading(&self) -> wz_session_core::driver_loop::KeyTableReading {
+        self.0.key_table_reading()
+    }
+
     #[cfg(feature = "transport-shm")]
     fn is_shm(&self) -> bool {
         self.0.is_shm()

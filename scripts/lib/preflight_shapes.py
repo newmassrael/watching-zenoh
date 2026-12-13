@@ -3033,7 +3033,7 @@ def _reading_of(lane: str, doc: dict) -> Reading:
 READER_MODULES = ("preflight_shapes.py", "runci_plan.py", "lane_digest.py")
 #: Where the readings are kept, in the clone's plan store (`plan_store.py`).
 READINGS_STORE = "preflight-shapes/readings"
-#: How many readings of one lane under one key are kept, newest first.
+#: How many readings of one lane under one key its index names, newest first.
 KEPT_VARIANTS = 4
 
 
@@ -3041,7 +3041,9 @@ class ReadingStore:
     """The readings of the lanes, kept by what each read: a lane's reading under a key (the lane,
     the dispatch text, what it is given) holds the facts it read with their values, and is read
     back where every fact still has its value. A reading is a function of what it reads, so one
-    whose facts all hold is the reading a new one would make."""
+    whose facts all hold is the reading a new one would make. Each reading is a record named by
+    the lane, the key and its facts, so one name has one content; the store's index of (lane, key)
+    names the latest, and a directory `plan_store.store` did not name has no index and keeps none."""
 
     def __init__(self, directory: Path | None, clock: Callable[[], float] = time.monotonic) -> None:
         self.directory = directory
@@ -3064,23 +3066,42 @@ class ReadingStore:
     def key(self, lane: str, text: str, given: object) -> str:
         return _mark(json.dumps([lane, _mark(text), repr(given)]))
 
-    def _file(self, lane: str, key: str) -> Path | None:
-        if self.directory is None:
+    def _index(self, lane: str, key: str) -> Path | None:
+        """The index of a lane's readings under `key`: the names of the latest, newest first."""
+        index = plan_store.index(self.directory)
+        if index is None:
             return None
-        return self.directory / self.reader()[:16] / re.sub(r"[^A-Za-z0-9._-]", "_", lane) / f"{key[:32]}.json"
+        return index / self.reader()[:16] / re.sub(r"[^A-Za-z0-9._-]", "_", lane) / f"{key[:32]}.json"
 
-    def _variants(self, path: Path | None) -> list:
+    def _record(self, name: str) -> Path:
+        assert self.directory is not None
+        return self.directory / self.reader()[:16] / name[:2] / f"{name}.json"
+
+    def _names(self, lane: str, key: str) -> list[str]:
+        path = self._index(lane, key)
         if path is None:
             return []
         try:
             doc = json.loads(plan_store.read_text(path))
         except (OSError, ValueError):
             return []
-        got = doc.get("variants") if isinstance(doc, dict) else None
-        return got if isinstance(got, list) else []
+        return [n for n in doc if isinstance(n, str) and re.fullmatch(r"[0-9a-f]{64}", n)] if isinstance(doc, list) else []
+
+    def variants(self, lane: str, key: str) -> list:
+        """The readings of a lane kept under `key`, newest first, each with the facts it read: the
+        records its index names that are still kept."""
+        out = []
+        for name in self._names(lane, key):
+            try:
+                doc = json.loads(plan_store.read_text(self._record(name)))
+            except (OSError, ValueError):
+                continue
+            if isinstance(doc, dict) and doc.get("lane") == lane and doc.get("key") == key:
+                out.append(doc)
+        return out
 
     def lookup(self, lane: str, key: str, tree: Tree, query, marks: dict[str, str]) -> Reading | None:
-        for v in self._variants(self._file(lane, key)):
+        for v in self.variants(lane, key):
             try:
                 facts = v["facts"]
                 if all(self._fact(kind, name, tree, query, marks) == value for kind, name, value in facts):
@@ -3106,14 +3127,18 @@ class ReadingStore:
         return self._now[(kind, name)]
 
     def save(self, lane: str, key: str, facts: Facts, reading: Reading) -> None:
-        path = self._file(lane, key)
-        if path is None:
+        """Keeps the reading as a record named by what it is a function of (the lane, its key and
+        the facts it read with their values), and names it first in the index of (lane, key)."""
+        index = self._index(lane, key)
+        if index is None:
             return
-        entry = {"facts": [[kind, name, value] for (kind, name), value in facts.items()],
-                 "reading": _reading_doc(reading)}
-        variants = [entry] + [v for v in self._variants(path) if v.get("facts") != entry["facts"]]
+        read = [[kind, name, value] for (kind, name), value in sorted(facts.items())]
+        name = _mark(json.dumps([lane, key, read], sort_keys=True))
         try:
-            plan_store.write_text(path, json.dumps({"variants": variants[:KEPT_VARIANTS]}))
+            plan_store.write_text(self._record(name), json.dumps(
+                {"lane": lane, "key": key, "facts": read, "reading": _reading_doc(reading)}, sort_keys=True))
+            plan_store.write_text(index, json.dumps([name, *(n for n in self._names(lane, key) if n != name)]
+                                                    [:KEPT_VARIANTS]))
         except OSError:
             return
         self.made += 1
@@ -4226,9 +4251,11 @@ def selftest() -> int:
     readings, top = read_lanes(_FIXTURE_RUNCI, tree, clock=still, names=names, providers={}, query=query)
     # Red when a lane is read back where something it read moved, or read again where nothing did.
     with tempfile.TemporaryDirectory(prefix="wz-readings-") as kept_dir:
-        first_store = ReadingStore(Path(kept_dir), still)
+        first_store = ReadingStore(plan_store.store(READINGS_STORE, {plan_store.ENV: kept_dir, "WZ_ARTIFACT_ROOT": kept_dir}), still)
         first, _ = read_lanes(_FIXTURE_RUNCI, tree, clock=still, names=names, providers={}, query=query, store=first_store)
-        again = ReadingStore(Path(kept_dir), still)
+        records = Path(kept_dir) / READINGS_STORE
+        first_records = {p: p.read_bytes() for p in records.rglob("*") if p.is_file()}
+        again = ReadingStore(plan_store.store(READINGS_STORE, {plan_store.ENV: kept_dir, "WZ_ARTIFACT_ROOT": kept_dir}), still)
         second, _ = read_lanes(_FIXTURE_RUNCI, tree, clock=still, names=names, providers={}, query=query, store=again)
         expect("every lane read again with nothing moved is read back, the same reading",
                first_store.made == len(first) and again.kept == len(first) and again.made == 0
@@ -4236,19 +4263,19 @@ def selftest() -> int:
 
         def read_of(lane: str) -> set[str]:
             key = again.key(lane, _FIXTURE_RUNCI, [[None], [], sorted(names)])
-            facts = again._variants(again._file(lane, key))[0]["facts"]
+            facts = again.variants(lane, key)[0]["facts"]
             return {name for kind, name, _ in facts if kind == "text"}
 
         only_e = sorted(read_of("E") - read_of("D"))
         moved_tree = DictTree({**_FIXTURE_FILES, RUNCI: _FIXTURE_RUNCI,
                                only_e[0]: (tree.text(only_e[0]) or "") + "\n# moved\n"})
-        third = ReadingStore(Path(kept_dir), still)
+        third = ReadingStore(plan_store.store(READINGS_STORE, {plan_store.ENV: kept_dir, "WZ_ARTIFACT_ROOT": kept_dir}), still)
         third_got, _ = read_lanes(_FIXTURE_RUNCI, moved_tree, clock=still, names=names, providers={}, query=query,
                                   store=third)
         expect("a file one lane read moves that lane alone", bool(only_e) and third.made == 1
                and third.kept == len(first) - 1 and third_got["D"] == first["D"],
                (only_e, third.made, third.kept))
-        fourth = ReadingStore(Path(kept_dir), still)
+        fourth = ReadingStore(plan_store.store(READINGS_STORE, {plan_store.ENV: kept_dir, "WZ_ARTIFACT_ROOT": kept_dir}), still)
         read_lanes(_FIXTURE_RUNCI, tree, clock=still, names=frozenset({"WZ_PORT"}), providers={}, query=query, store=fourth)
         expect("what every lane is given moves every lane", fourth.kept == 0 and fourth.made == len(first),
                (fourth.kept, fourth.made))
@@ -4257,10 +4284,19 @@ def selftest() -> int:
             got = query(cwd, env, argv, path)
             return got + "WZ_LIMIT_X=9\n" if isinstance(got, str) and "WZ_LIMIT_X=4" in got else got
 
-        fifth = ReadingStore(Path(kept_dir), still)
+        fifth = ReadingStore(plan_store.store(READINGS_STORE, {plan_store.ENV: kept_dir, "WZ_ARTIFACT_ROOT": kept_dir}), still)
         fifth_got, _ = read_lanes(_FIXTURE_RUNCI, tree, clock=still, names=names, providers={}, query=other_query, store=fifth)
         expect("a program's new answer moves the lanes that asked it", 0 < fifth.made < len(first)
                and fifth_got["E"] != first["E"], (fifth.made, fifth.kept))
+        # Red if a reading's record is written again with other bytes, or the index lives among
+        # the records: a record's name holds the lane, its key and its facts, so a reading of other
+        # facts is another record, and the index of the lane alone moves.
+        now_records = {p: p.read_bytes() for p in records.rglob("*") if p.is_file()}
+        expect("a kept reading's name holds one content, and the records' tree holds records alone",
+               first_records and set(first_records) < set(now_records)
+               and all(now_records[p] == b for p, b in first_records.items())
+               and all(set(json.loads(b)) == {"lane", "key", "facts", "reading"} for b in now_records.values()),
+               sorted(str(p) for p, b in first_records.items() if now_records.get(p) != b))
         expect("no store keeps nothing", ReadingStore(None, still).lookup("E", "k", tree, query, {}) is None)
         counted: list[str] = []
 

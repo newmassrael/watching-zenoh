@@ -49,6 +49,14 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
                                   wz's build of each of zenoh-pico's header arms
                                   (scripts/lib/pico_header_arms.toml), from the config.h
                                   zenoh-pico's CMake renders from the arm's options
+    --static-key-ids LIST         print the table of key ids a build is made with
+                                  (crates/wz-session-core/src/static_key_ids.rs, the
+                                  `static-key-ids` capability) from LIST, a JSON object
+                                  {"dictionary": [{"id": N, "key": "K"}, ...]}, the shape of a
+                                  configuration document's zext/key-ids member: a build that
+                                  writes it to a file and names the file's absolute path as
+                                  WZ_STATIC_KEY_IDS is built with those keys. --write writes the
+                                  tree's two: the table of no list and the module's fixture
     --write                       write every one of them
     --features ABI CONFIG         turn a Kconfig result (or a pico config.h) into the cargo arguments
     --features pico --engine coop CONFIG
@@ -731,6 +739,7 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
     out += validate_limit_no_os(data)
     out += validate_limit_crates(data)
     out += validate_limit_derivations(data)
+    out += validate_limit_default_from(data)
     out += validate_limit_openings(data)
     out += validate_open_counts(data)
     out += validate_limit_readers(data)
@@ -2194,7 +2203,14 @@ BINDINGS = ("build", "open", "live")
 BUILD_BINDING = "build"
 MUTABILITIES = ("fixed", "quiescent", "hot")
 WIRES = ("none", "timing", "visible", "negotiated")
-LIMIT_STORAGES = ("capacity", "quota", "both")
+LIMIT_STORAGES = ("capacity", "quota", "both", "build-constant")
+# A number the code runs with that sizes no storage and that only the build decides
+# (deploy/wz-config.toml, "Limits"): a constant of the build, as a capacity is, that no snapshot
+# holds and no document states, but that sizes nothing, so no reading of what the build reserves
+# counts it.
+LIMIT_BUILD_CONSTANT = "build-constant"
+# The storages only the build decides, which no snapshot holds and no `read` names.
+LIMIT_BUILD_ONLY = ("capacity", LIMIT_BUILD_CONSTANT)
 # A storage profile that does not read the limit binds it at no stage.
 LIMIT_BINDINGS = BINDINGS + ("none",)
 # What a limit's value is to the code (deploy/wz-config.toml, "Limits"): a bound, which a build
@@ -2214,7 +2230,7 @@ LIMIT_KEYS = {"id", "kconfig", "default", "help",
               "read_by_feature", "wire",
               "kind", "driven", "range", "most", "on_heap", "zero_unbounded", "upstream",
               "pico_preset", "zenoh_preset", "crate", "open_count", "process_open_count",
-              "derived", "opening", "no_os"}
+              "derived", "opening", "no_os", "default_from"}
 # Where the machines of a limit's scope read it (deploy/wz-config.toml, "Limits"): from the
 # snapshot their creator hands them, or still from the build's value. A statement of a limit read
 # from the build would be taken and never read, so a reader of a document refuses it by name.
@@ -2286,6 +2302,14 @@ LIMIT_NO_OS_SWITCH = "WZ_LIMITS_NO_OS"
 # (`rust_floor_asserts`). A pico preset of such a limit is its floor at the presets of `max_of`
 # (`derived = true` in place of a `value`), so no preset number is written by hand either.
 LIMIT_DERIVED_KEYS = {"max_of", "plus", "reason"}
+# A limit whose default is the value another limit takes (`default_from = "<id>"`): its Kconfig
+# symbol defaults to the other's, so a configuration that states the other and not this one gets
+# the same number, and the generated Rust of a build whose environment states nothing of it takes
+# the other's constant. Its declared `default` is the other's, the number every reader of the
+# declaration that resolves no configuration reads. Unlike a derivation it is no floor: a value
+# under the other's is a configuration's to state. The other always has a value (it is read by no
+# one capability or feature alone), takes its default by no other rule, and is compiled into the
+# same module, whose constant the Rust names.
 # A parameter whose session value is a term every peer states alike rather than a bound of what a
 # session holds (`[limit.opening]`): `value`, the number a session opens at where its config states
 # none, and `reason`. The build's value is then the capacity: what the build sizes the storage the
@@ -2356,6 +2380,63 @@ def limit_opening(lim: dict, build: int) -> int:
     if not isinstance(opening, dict) or not isinstance(opening.get("value"), int):
         return build
     return min(opening["value"], build)
+
+
+def validate_limit_default_from(data: dict) -> list[str]:
+    """A limit whose default is another's value (`default_from`) names a declared limit, not
+    itself, whose own default is no other's, read in every build and compiled beside it; it states
+    the other's default as its own, and no other rule of a default (a preset, a derivation, a
+    target's default, an opening) beside it. The other's own rules are its value's, which the
+    symbol and the constant it follows already hold."""
+    out: list[str] = []
+    by_id = {lim.get("id"): lim for lim in data["limit"]}
+    rules = ("pico_preset", "zenoh_preset", "no_os", "derived", "opening")
+    for lim in data["limit"]:
+        if "default_from" not in lim:
+            continue
+        lid = lim.get("id", "?")
+        where = f"limit `{lid}`"
+        source = lim["default_from"]
+        other = by_id.get(source) if isinstance(source, str) else None
+        if source == lid:
+            out.append(f"{where}: its default is taken from itself")
+            continue
+        if other is None:
+            out.append(f"{where}: its default is taken from `{source}`, which is no declared limit")
+            continue
+        if "default_from" in other:
+            out.append(f"{where}: its default is taken from `{source}`, whose own default is "
+                       f"taken from another")
+        if "read_by" in other or "read_by_feature" in other:
+            out.append(f"{where}: its default is taken from `{source}`, which a build without its "
+                       f"reader gives no value")
+        if other.get("crate") != lim.get("crate"):
+            out.append(f"{where}: its default is taken from `{source}`, which is compiled into "
+                       f"another crate")
+        for rule in rules:
+            if rule in lim:
+                out.append(f"{where}: its default is taken from `{source}` and `{rule}` gives "
+                           f"it another")
+        if lim.get("default") != other.get("default"):
+            out.append(f"{where}: its default {lim.get('default')!r} is not {other.get('default')!r}, "
+                       f"the default of `{source}` it is taken from")
+        # Kconfig clamps a default outside a symbol's range into it, so a value of the other's
+        # that this one does not hold would be cut to fit without a word.
+        (least, most), (source_least, source_most) = limit_domain(lim), limit_domain(other)
+        if not least <= source_least <= source_most <= most:
+            out.append(f"{where}: its default is taken from `{source}`, whose values "
+                       f"{source_least}..={source_most} are not all within its own {least}..={most}")
+    return out
+
+
+def limit_domain(lim: dict) -> tuple[int, int]:
+    """The values a build may state of a limit, as its Kconfig symbol's range holds them: a
+    parameter's `range`, a bound's zero to its `most`, or to the most of any limit."""
+    rng = lim.get("range")
+    if lim.get("kind") == "parameter" and isinstance(rng, list) and len(rng) == 2:
+        return rng[0], rng[1]
+    most = lim.get("most")
+    return 0, most if isinstance(most, int) and not isinstance(most, bool) else LIMIT_RANGE_MOST
 
 
 def validate_limit_openings(data: dict) -> list[str]:
@@ -2599,9 +2680,9 @@ def validate_limit_crates(data: dict) -> list[str]:
                 or isinstance(lim.get("upstream"), dict) and "zenoh_build" in lim["upstream"]):
             out.append(f"{where}: {lim['crate']} has no feature a zenoh preset's build turns on, "
                        f"so the limit's zenoh value would be read nowhere")
-        if lim.get("storage") != "capacity" or "read" in lim or limit_reader_feature(lim):
-            out.append(f"{where}: a limit a crate below the session core reads is a capacity of "
-                       f"the build, read from no snapshot")
+        if lim.get("storage") not in LIMIT_BUILD_ONLY or "read" in lim or limit_reader_feature(lim):
+            out.append(f"{where}: a limit a crate below the session core reads is a capacity or a "
+                       f"constant of the build, read from no snapshot")
     return out
 
 
@@ -2618,8 +2699,8 @@ def validate_open_counts(data: dict) -> list[str]:
             out.append(f"{where}: `open_count` is `true` or absent")
         elif lim.get("kind") != "bound":
             out.append(f"{where}: only a bound counts what an open reserves (`open_count`)")
-        elif lim.get("storage") == "capacity":
-            out.append(f"{where}: a capacity is fixed by the build, so no open counts it")
+        elif lim.get("storage") in LIMIT_BUILD_ONLY:
+            out.append(f"{where}: a {lim['storage']} is fixed by the build, so no open counts it")
     for lim in data["limit"]:
         if "process_open_count" not in lim:
             continue
@@ -2736,6 +2817,11 @@ def limit_binding_problems(lid: str, lim: dict) -> list[str]:
             if stage == "build":
                 out.append(f"{where}: a `quota` bounds storage that is already there, so it is "
                            f"decided at the open or later; its `{key}` is 'build'")
+    elif storage == LIMIT_BUILD_CONSTANT:
+        for key, stage in bindings:
+            if stage not in ("build", "none"):
+                out.append(f"{where}: a `build-constant` sizes nothing and only the build decides "
+                           f"it; its `{key}` is {stage!r}")
     elif storage == "both" and (fixed not in ("build", "open") or heap not in ("open", "live")):
         out.append(f"{where}: a limit that is `both` is the capacity of the fixed profile, decided at "
                    f"'build', or at 'open' for storage lent from the session's arena when it opens "
@@ -2750,9 +2836,9 @@ def limit_read_problems(lid: str, lim: dict) -> list[str]:
     holds it."""
     where = f"limit `{lid}`"
     out: list[str] = []
-    if lim.get("storage") == "capacity":
+    if lim.get("storage") in LIMIT_BUILD_ONLY:
         if "read" in lim:
-            out.append(f"{where}: a capacity alone is read from the build only, so it states no "
+            out.append(f"{where}: a {lim['storage']} is read from the build only, so it states no "
                        "`read`")
         return out
     stated_one_of(out, where, lim, "read", LIMIT_READS)
@@ -2798,6 +2884,9 @@ def limit_kind_problems(lid: str, lim: dict) -> list[str]:
             elif isinstance(lim.get("default"), int) and not least <= lim["default"] <= most:
                 out.append(f"{where}: its default {lim['default']} is outside its `range` {rng}")
     storage = lim.get("storage")
+    if storage == LIMIT_BUILD_CONSTANT and kind == "bound":
+        out.append(f"{where}: a `build-constant` is a number the code runs with, a parameter; a "
+                   "bound limits a table, which a `capacity` sizes or a `quota` refuses past")
     if storage == "both":
         on_heap = stated_one_of(out, where, lim, "on_heap", LIMIT_ON_HEAP)
         if on_heap == "advisory" and kind == "parameter":
@@ -5375,12 +5464,15 @@ def emit_kconfig_limits(decl: dict) -> str:
             out.append(f"\tdefault {presets[lim['id']]} if {LIMIT_PRESET_SWITCH}")
         if lim["id"] in bare:
             out.append(f"\tdefault {bare[lim['id']]} if {LIMIT_NO_OS_SWITCH}")
-        out.append(f"\tdefault {lim['default']}")
+        source = default_source(decl, lim)
+        out.append(f"\tdefault {source['kconfig'] if source else lim['default']}")
         out.append("\thelp")
         for line in lim["help"].strip().splitlines():
             out.append(f"\t  {line}" if line else "\t")
         if "derived" in lim:
             out += ["\t"] + [f"\t  {line}" for line in derived_help(lim)]
+        if source:
+            out += ["\t", f"\t  Its default is the value {source['id']} takes."]
         out.append("")
     out.append("endmenu")
     return "\n".join(out) + "\n"
@@ -5426,6 +5518,14 @@ def rust_unread_assert(lim: dict, feature: str) -> list[str]:
         f'    "{lid} is stated for a build without {feature}, which reads it nowhere"',
         ");",
     ]
+
+
+def default_source(decl: dict, lim: dict) -> dict | None:
+    """The limit whose value `lim` takes as its default (`default_from`), or `None`."""
+    source = lim.get("default_from")
+    if source is None:
+        return None
+    return next(other for other in decl["limits"] if other["id"] == source)
 
 
 def derived_help(lim: dict) -> list[str]:
@@ -5533,6 +5633,8 @@ def emit_rust_crate_limits(decl: dict, crate: str) -> str:
         if lim["id"] in zenoh:
             out += rust_zenoh_preset_note(lim)
             default = f"zenoh_or({zenoh[lim['id']]}, {lim['default']})"
+        elif "default_from" in lim:
+            default = lim["default_from"]
         out += rust_limit_const(lim["id"], lim["kconfig"], default)
     return "\n".join(out) + "\n"
 
@@ -5561,6 +5663,8 @@ def emit_rust_limits(decl: dict) -> str:
             default = f"zenoh_or({zenoh[lim['id']]}, {lim['default']})"
         elif lim["id"] in bare:
             default = f"no_os_or({bare[lim['id']]}, {lim['default']})"
+        elif "default_from" in lim:
+            default = lim["default_from"]
         out += rust_limit_const(lim["id"], lim["kconfig"], default)
         reader = limit_reader_feature(lim)
         if reader:
@@ -5627,10 +5731,11 @@ def emit_rust_limit_bindings(decl: dict) -> str:
 
 
 def open_limits(decl: dict) -> list[dict]:
-    """The limits a stage after the build may decide: every limit that is not a capacity alone.
-    A capacity sizes storage only the build can size, so it stays a constant of `caps` and a
-    document that states one is refused by name."""
-    return [lim for lim in decl["limits"] if lim["storage"] != "capacity"]
+    """The limits a stage after the build may decide: every limit that is not a capacity alone or
+    a constant of the build. A capacity sizes storage only the build can size, and a build constant
+    is a number only the build decides, so each stays a constant of `caps` and a document that
+    states one is refused by name."""
+    return [lim for lim in decl["limits"] if lim["storage"] not in LIMIT_BUILD_ONLY]
 
 
 def is_runtime_limit(lim: dict) -> bool:
@@ -5929,6 +6034,8 @@ def emit_rust_limit_snapshots(decl: dict) -> str:
         "//! domain must hold: a constant after each type evaluates its domain, so a build that states a",
         "//! value outside it does not compile. A field holds no byte for a limit whose domain is one value.",
         "",
+        "use wz_codecs::packed_names::{packed_len, PackedNames};",
+        "",
         "use crate::caps;",
         "use crate::limit_binding::{",
         "    limit_defaults_only, word_after, LimitDomain, LimitEntry, LimitField, LimitSpec, Limited,",
@@ -5983,12 +6090,16 @@ def emit_rust_limit_snapshots(decl: dict) -> str:
 
 
 def capacity_limits_rust(decl: dict) -> list[str]:
-    """`CAPACITY_LIMITS`: the id of every limit that is a capacity alone (the limits `open_limits`
-    leaves out), so a reader that names a limit by its id tells a limit only the build sizes from
-    one the build does not have, and refuses each by its own reason; and `PROCESS_OPEN_COUNTS`,
-    those of them whose count the first open's config states (`process_open_count`)."""
+    """`CAPACITY_LIMITS`: the id of every limit that is a capacity alone, and
+    `BUILD_CONSTANT_LIMITS`, of every constant of the build (together the limits `open_limits`
+    leaves out), so a reader that names a limit by its id tells a limit only the build decides from
+    one the build does not have, and refuses each by its own reason, while a reading of what the
+    build reserves counts the capacities alone; and `PROCESS_OPEN_COUNTS`, those capacities whose
+    count the first open's config states (`process_open_count`)."""
     capacities = [lim for lim in decl["limits"] if lim["storage"] == "capacity"]
     ids = [rust_word(lim["id"]) for lim in capacities]
+    constants = [rust_word(lim["id"]) for lim in decl["limits"]
+                 if lim["storage"] == LIMIT_BUILD_CONSTANT]
     counted = [rust_word(lim["id"]) for lim in capacities
                if lim.get("process_open_count") is True]
     return [
@@ -5996,12 +6107,29 @@ def capacity_limits_rust(decl: dict) -> list[str]:
         "/// snapshot holds it and a document that states it is refused by name. The build's value is",
         "/// the storage itself, except for those in [`PROCESS_OPEN_COUNTS`], whose build value is the",
         "/// most the process reserves.",
-    ] + rust_static_array(f"pub static CAPACITY_LIMITS: [&str; {len(ids)}] =", ids) + [
+    ] + packed_names_rust("CAPACITY_LIMITS", "CAPACITY_LIMIT_IDS", ids) + [
+        "",
+        "/// Every limit that is a constant of the build, by its id: a number the code runs with that",
+        "/// sizes no storage and only the build decides, so neither snapshot holds it, a document that",
+        "/// states it is refused by name, and no reading of what the build reserves counts it.",
+    ] + packed_names_rust("BUILD_CONSTANT_LIMITS", "BUILD_CONSTANT_LIMIT_IDS", constants) + [
         "",
         "/// The capacities of the process pools whose count the config of the process's first open",
         "/// states, each up to the build's value, after which the pools are fixed: the build's value is",
         "/// the most the process reserves, and the first open's config the count it does reserve.",
     ] + rust_static_array(f"pub static PROCESS_OPEN_COUNTS: [&str; {len(counted)}] =", counted)
+
+
+def packed_names_rust(name: str, list_name: str, items: list[str]) -> list[str]:
+    """The `static` `name`, the Rust words `items` packed (`wz_codecs::packed_names`), after its
+    doc comment, and the list `list_name` it is made of: a table a shared library reads in place,
+    which a table of the words' addresses is not, its loader relocating that in every process."""
+    head = f"pub static {name}: PackedNames<{len(items)}, {{ packed_len(&{list_name}) }}> ="
+    tail = f"PackedNames::new({list_name});"
+    one = f"{head} {tail}"
+    static = [one] if len(one) <= RUST_MAX_WIDTH else [head, f"    {tail}"]
+    return static + ["", f"/// The words [`{name}`] packs, in its order."] + rust_static_array(
+        f"const {list_name}: [&str; {len(items)}] =", items)
 
 
 def first_sentence(text: str) -> str:
@@ -6851,8 +6979,8 @@ def emit_rust_policies(decl: dict) -> str:
     # import as written.
     if pols:
         out += ["use crate::policy_binding::{",
-                "    default_is_allowed, Binding, Bound, Domain, Mutability, OutsideDomain, PolicyEntry,",
-                "    PolicyField, PolicyValue, Scope, Wire,",
+                "    default_is_allowed, held_at, select_at, Binding, Bound, Domain, FieldAt, Mutability,",
+                "    OutsideDomain, PolicyEntry, PolicyField, PolicyValue, Scope, Wire,",
                 "};"]
     else:
         out.append("use crate::policy_binding::PolicyEntry;")
@@ -7137,11 +7265,67 @@ def policy_field_rust(pol: dict) -> list[str]:
     `PolicyField` impl of its value type, through the field's `select_*` and its `Bound`;
     preceded by a blank line."""
     name, field = camel(pol["id"]), snake(pol["id"])
-    return ["", f"impl PolicyField for {name} {{",
+    return ["", *carried_cfg(pol), f"impl PolicyField for {name} {{",
+            f"    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::{name});", "",
             "    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {",
             f"        policy.select_{field}(value)", "    }", "",
             "    fn held_in(policy: &SessionPolicy) -> Self {",
             f"        policy.{field}.get()", "    }", "}"]
+
+
+def match_arm_rust(indent: str, pattern: str, body: str) -> list[str]:
+    """The arm `<pattern> => <body>,` at the depth `indent` gives, as rustfmt lays it out: on one
+    line when it fits, else its body in a block of its own."""
+    one = f"{indent}{pattern} => {body},"
+    if len(one) <= RUST_MAX_WIDTH:
+        return [one]
+    return [f"{indent}{pattern} => {{", f"{indent}    {body}", f"{indent}}}"]
+
+
+def snapshot_field_rust(pols: list[dict]) -> list[str]:
+    """`SnapshotField`, the field of the snapshot each policy of the build selects into, in the
+    order of `POLICIES`, and the readers a row reaches its field and its names through: a row
+    names its field rather than holding the addresses of its readers, so the table holds no
+    address a shared library's loader relocates. A policy the build does not carry has no field
+    (`carried_cfg`). Followed by a blank line."""
+    out = ["/// The field of [`SessionPolicy`] each policy of the build selects into, in the order of",
+           "/// [`POLICIES`]: what a row of the table reaches the field and the policy's names through."]
+    if not pols:
+        return out + ["#[derive(Clone, Copy, Debug, PartialEq, Eq)]", "pub enum SnapshotField {}", "",
+                      "impl SnapshotField {",
+                      "    pub(crate) const fn names(self) -> &'static str {", "        match self {}",
+                      "    }", "",
+                      "    pub(crate) fn select(self, _policy: &mut SessionPolicy, _index: usize) -> bool {",
+                      "        match self {}", "    }", "",
+                      "    pub(crate) fn held(self, _policy: &SessionPolicy) -> usize {",
+                      "        match self {}", "    }", "}", ""]
+    out += ["#[derive(Clone, Copy, Debug, PartialEq, Eq)]", "pub enum SnapshotField {"]
+    for pol in pols:
+        out += [f"    {line}" for line in carried_cfg(pol)] + [f"    {camel(pol['id'])},"]
+    out += ["}", "", "impl SnapshotField {",
+            "    /// The policy's id, then each value's after a NUL.",
+            "    pub(crate) const fn names(self) -> &'static str {", "        match self {"]
+
+    def arms(body) -> list[str]:
+        lines: list[str] = []
+        for pol in pols:
+            name = camel(pol["id"])
+            lines += [f"            {line}" for line in carried_cfg(pol)]
+            lines += match_arm_rust("            ", f"Self::{name}", body(name))
+        return lines
+
+    out += arms(lambda name: f"{name}::NAMES")
+    out += ["        }", "    }", "",
+            "    /// Selects the value at `index` of the policy's values in `policy`; false where the",
+            "    /// build's domain refuses it or `index` is past the last value.",
+            "    pub(crate) fn select(self, policy: &mut SessionPolicy, index: usize) -> bool {",
+            "        match self {"]
+    out += arms(lambda name: f"select_at::<{name}>(policy, index)")
+    out += ["        }", "    }", "",
+            "    /// The place among the policy's values of the one `policy` holds.",
+            "    pub(crate) fn held(self, policy: &SessionPolicy) -> usize {", "        match self {"]
+    out += arms(lambda name: f"held_at::<{name}>(policy)")
+    return out + ["        }", "    }", "}", ""]
 
 
 def carried_cfg(pol: dict) -> list[str]:
@@ -7181,6 +7365,7 @@ def policy_table_rust(pols: list[dict]) -> list[str]:
                 "}",
                 ""]
     count = (f"{len(pols) - len(carried)} + count_set(&CARRIED)" if carried else f"{len(pols)}")
+    out += snapshot_field_rust(pols)
     out += ["/// How many policies the build has: those the declaration states, but one whose capability the",
             "/// build does not carry. The length of [`POLICIES`] and of every table kept per policy.",
             f"pub const POLICY_COUNT: usize = {count};", "",
@@ -7753,6 +7938,271 @@ def kconfig_policy_default(pol: dict, caps_on: set[str]) -> str:
     return "off"
 
 
+# ---- Key ids compiled into the build (`static-key-ids`) -----------------------------------------
+
+STATIC_KEY_IDS_DIR = ROOT / "crates" / "wz-session-core" / "src" / "static_key_ids"
+# The table of a build that names no list, and the fixture the module's tests read with its list.
+STATIC_KEY_IDS_NONE = STATIC_KEY_IDS_DIR / "none_generated.rs"
+STATIC_KEY_IDS_FIXTURE_LIST = STATIC_KEY_IDS_DIR / "fixture.json"
+STATIC_KEY_IDS_FIXTURE = STATIC_KEY_IDS_DIR / "fixture_generated.rs"
+# How many keys share a bucket on average: the displacement search is short at this load, and the
+# table keeps one pair of displacements for every this many keys.
+STATIC_KEY_BUCKET_LOAD = 4
+# How many seeds are tried, and how many displacement pairs for one bucket under one seed, before
+# the next seed: a list no seed places in that many tries is refused rather than searched for ever.
+STATIC_KEY_SEEDS = 256
+STATIC_KEY_TRIES = 1 << 16
+STATIC_KEY_MASK = (1 << 64) - 1
+STATIC_KEY_FNV_OFFSET = 0xcbf29ce484222325
+STATIC_KEY_FNV_PRIME = 0x00000100000001b3
+STATIC_KEY_SECOND = 0x9e3779b97f4a7c15
+
+
+def _static_key_mix(word: int) -> int:
+    """MurmurHash3's 64-bit finaliser (`fmix64`), as `mix` in `static_key_ids.rs`."""
+    word ^= word >> 33
+    word = (word * 0xff51afd7ed558ccd) & STATIC_KEY_MASK
+    word ^= word >> 33
+    word = (word * 0xc4ceb9fe1a85ec53) & STATIC_KEY_MASK
+    return word ^ (word >> 33)
+
+
+def static_key_hash(seed: int, data: bytes) -> tuple[int, int, int]:
+    """The bucket, the first place and the step a key or an id is placed by: `hash` in
+    crates/wz-session-core/src/static_key_ids.rs, which a test there holds to this one's values."""
+    fnv = STATIC_KEY_FNV_OFFSET ^ seed
+    for byte in data:
+        fnv ^= byte
+        fnv = (fnv * STATIC_KEY_FNV_PRIME) & STATIC_KEY_MASK
+    first = _static_key_mix(fnv)
+    second = _static_key_mix(first ^ STATIC_KEY_SECOND)
+    return first >> 32, first & 0xffffffff, second & 0xffffffff
+
+
+def static_key_places(seed: int, items: list[bytes]) -> tuple[list[tuple[int, int]], list[int]] | None:
+    """Place `items` by "hash, displace, and compress" under `seed`: the displacements of each
+    bucket and, for each place, the index of the item placed there; `None` when a bucket finds no
+    displacement within `STATIC_KEY_TRIES`. A bucket is placed largest first, at the first pair
+    `(d1, d2)` that puts each of its items at `(first + d1 * step + d2) % len`, a place no item holds
+    and no other item of the bucket shares."""
+    count = len(items)
+    if count == 0:
+        return [], []
+    buckets_len = -(-count // STATIC_KEY_BUCKET_LOAD)
+    hashed = [static_key_hash(seed, item) for item in items]
+    buckets: list[list[int]] = [[] for _ in range(buckets_len)]
+    for at, (bucket, _, _) in enumerate(hashed):
+        buckets[bucket % buckets_len].append(at)
+    displacements = [(0, 0)] * buckets_len
+    placed: list[int | None] = [None] * count
+    for bucket in sorted(range(buckets_len), key=lambda b: (-len(buckets[b]), b)):
+        members = buckets[bucket]
+        if not members:
+            continue
+        for tried in range(min(count * count, STATIC_KEY_TRIES)):
+            d1, d2 = divmod(tried, count)
+            places = [(hashed[m][1] + d1 * hashed[m][2] + d2) % count for m in members]
+            if len(set(places)) == len(places) and all(placed[p] is None for p in places):
+                for member, at in zip(members, places):
+                    placed[at] = member
+                displacements[bucket] = (d1, d2)
+                break
+        else:
+            return None
+    return displacements, [at for at in placed if at is not None]
+
+
+def static_key_fault(text: str) -> str | None:
+    """Why `text` is not a canonical key expression, the word `KeyexprFault::word` gives, or
+    `None` for one: `validate_keyexpr` in crates/wz-session-core/src/keyexpr_canon.rs, check for
+    check, without the place of the fault."""
+    data = text.encode("utf-8")
+
+    def at(i: int) -> int | None:
+        return data[i] if i < len(data) else None
+
+    chunk_start = 0
+    i = 0
+    while i < len(data):
+        byte = data[i]
+        if byte == ord("/"):
+            if i == chunk_start:
+                return "empty_chunk"
+            i += 1
+            chunk_start = i
+        elif byte == ord("*"):
+            if i != chunk_start:
+                return "star_in_chunk"
+            after = at(i + 1)
+            if after is None:
+                break
+            if after == ord("/"):
+                i += 2
+                chunk_start = i
+            elif after == ord("*"):
+                third = at(i + 2)
+                if third is None:
+                    break
+                if third == ord("/") and at(i + 3) == ord("*"):
+                    fourth, fifth = at(i + 4), at(i + 5)
+                    if fourth in (None, ord("/")):
+                        return "single_star_after_double_star"
+                    if fourth == ord("*") and fifth in (None, ord("/")):
+                        return "double_star_after_double_star"
+                    return "star_in_chunk"
+                if third == ord("/"):
+                    i += 3
+                    chunk_start = i
+                else:
+                    return "star_in_chunk"
+            else:
+                return "star_in_chunk"
+        elif byte == ord("$"):
+            if at(i + 1) != ord("*"):
+                return "unbound_dollar"
+            after = at(i + 2)
+            if after == ord("$"):
+                return "dollar_after_dollar"
+            if after in (ord("/"), None) and i == chunk_start:
+                return "lone_dollar_star"
+            if after is None:
+                break
+            i += 2
+        elif byte in (ord("#"), ord("?")):
+            return "sharp_or_question_mark"
+        else:
+            i += 1
+    if chunk_start == len(data):
+        return "empty_chunk"
+    return None
+
+
+def read_static_key_list(text: str, where: str) -> list[tuple[int, str]]:
+    """The entries of a list of key ids, `{"dictionary": [{"id": <n>, "key": "<key>"}, ...]}`, the
+    shape of a configuration document's `zext/key-ids` member written as JSON. Refused, as
+    `KeyIds::new` refuses a dictionary, for an id of 0 or past 65535, an id or a key named twice, a
+    key that is not a canonical key expression, and anything but those members."""
+    try:
+        document = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{where}: not JSON ({exc})") from None
+    if not isinstance(document, dict) or set(document) != {"dictionary"}:
+        raise ValueError(f"{where}: a list of key ids is an object of one member, `dictionary`")
+    listed = document["dictionary"]
+    if not isinstance(listed, list):
+        raise ValueError(f"{where}: `dictionary` is a list")
+    entries: list[tuple[int, str]] = []
+    ids: set[int] = set()
+    keys: set[str] = set()
+    for at, entry in enumerate(listed):
+        if not isinstance(entry, dict) or set(entry) != {"id", "key"}:
+            raise ValueError(f"{where}: entry {at} is an object of `id` and `key`")
+        ident, key = entry["id"], entry["key"]
+        if isinstance(ident, bool) or not isinstance(ident, int) or not 1 <= ident <= 0xffff:
+            raise ValueError(f"{where}: entry {at} names id {ident!r}, which is not 1 to 65535")
+        if not isinstance(key, str):
+            raise ValueError(f"{where}: entry {at} names a key that is not text")
+        fault = static_key_fault(key)
+        if fault is not None:
+            raise ValueError(f"{where}: entry {at}, {key!r}, is not a canonical key expression ({fault})")
+        if ident in ids:
+            raise ValueError(f"{where}: id {ident} is named twice")
+        if key in keys:
+            raise ValueError(f"{where}: the key {key!r} is named twice")
+        ids.add(ident)
+        keys.add(key)
+        entries.append((ident, key))
+    return entries
+
+
+def static_key_table(entries: list[tuple[int, str]]) -> tuple[int, list, list, list, list]:
+    """The table of `entries`: the seed, the keys' displacements, the entries in the order of
+    their keys' places, the ids' displacements and, for each place of an id, its entry's place.
+    The first seed that places both lists is taken, so one list makes one table."""
+    for seed in range(STATIC_KEY_SEEDS):
+        keyed = static_key_places(seed, [key.encode("utf-8") for _, key in entries])
+        if keyed is None:
+            continue
+        key_buckets, key_order = keyed
+        ordered = [entries[at] for at in key_order]
+        by_id = static_key_places(seed, [ident.to_bytes(2, "little") for ident, _ in ordered])
+        if by_id is None:
+            continue
+        id_buckets, id_order = by_id
+        return seed, key_buckets, ordered, id_buckets, id_order
+    raise ValueError(f"no seed of {STATIC_KEY_SEEDS} places these {len(entries)} keys apart")
+
+
+def _rust_text(text: str) -> str:
+    """`text` as a Rust string literal."""
+    out = []
+    for ch in text:
+        if ch in "\\\"":
+            out.append("\\" + ch)
+        elif " " <= ch <= "~":
+            out.append(ch)
+        else:
+            out.append(f"\\u{{{ord(ch):x}}}")
+    return '"' + "".join(out) + '"'
+
+
+def emit_static_key_ids(entries: list[tuple[int, str]], source: str | None) -> str:
+    """The Rust table of `entries` (`static_key_ids.rs`'s `StaticKeyTable`), read from `source`, or
+    the table of no key with none."""
+    seed, key_buckets, ordered, id_buckets, id_order = static_key_table(entries)
+    of = f"`{source}`" if source else "no list"
+    lines = [
+        f"// {SPDX}",
+        f"// {COPYRIGHT}",
+        "//",
+        "// GENERATED by scripts/lib/wz_config.py --static-key-ids. Do not edit: a table of the tree",
+        "// is held to its list by `wz_config.py --check`.",
+        "",
+        f"/// The key ids of {of},",
+        f"/// {len(entries)} {'entry' if len(entries) == 1 else 'entries'} placed by their hash (`crate::static_key_ids`).",
+        "// Laid out one row a line, as the generator writes it, and not as rustfmt would pack it.",
+        "#[rustfmt::skip]",
+        "pub(super) const TABLE: super::StaticKeyTable = super::StaticKeyTable {",
+        f"    seed: {seed},",
+    ]
+
+    def pairs(name: str, rows: list[tuple[int, int]]) -> None:
+        if not rows:
+            lines.append(f"    {name}: &[],")
+            return
+        lines.append(f"    {name}: &[")
+        lines.extend(f"        [{d1}, {d2}]," for d1, d2 in rows)
+        lines.append("    ],")
+
+    pairs("key_buckets", key_buckets)
+    if ordered:
+        lines.append("    entries: &[")
+        lines.extend(f"        ({ident}, {_rust_text(key)})," for ident, key in ordered)
+        lines.append("    ],")
+    else:
+        lines.append("    entries: &[],")
+    pairs("id_buckets", id_buckets)
+    if id_order:
+        lines.append("    by_id: &[")
+        lines.extend(f"        {at}," for at in id_order)
+        lines.append("    ],")
+    else:
+        lines.append("    by_id: &[],")
+    lines.append("};")
+    return "\n".join(lines) + "\n"
+
+
+def static_key_files() -> dict[str, tuple[pathlib.Path, str]]:
+    """The tables of the tree: the build's when it names no list, and the module's fixture."""
+    fixture = read_static_key_list(STATIC_KEY_IDS_FIXTURE_LIST.read_text(encoding="utf-8"),
+                                   str(STATIC_KEY_IDS_FIXTURE_LIST.relative_to(ROOT)))
+    return {
+        "static-key-ids:none": (STATIC_KEY_IDS_NONE, emit_static_key_ids([], None)),
+        "static-key-ids:fixture": (STATIC_KEY_IDS_FIXTURE, emit_static_key_ids(
+            fixture, str(STATIC_KEY_IDS_FIXTURE_LIST.relative_to(ROOT)))),
+    }
+
+
 GENERATED = {
     "kconfig-root": (KCONFIG_ROOT, emit_kconfig_root),
     "kconfig-capabilities": (KCONFIG_CAPS, emit_kconfig_capabilities),
@@ -7777,6 +8227,7 @@ def generated_files(decl: dict, tree: bool = True) -> dict[str, tuple[pathlib.Pa
     out = {kind: (path, emit(decl)) for kind, (path, emit) in GENERATED.items()}
     if tree:
         out["lane-forms"] = (LANE_FORMS_DERIVED, emit_lane_forms(decl))
+        out.update(static_key_files())
     if global_axes(decl):
         out["kconfig-axes"] = (KCONFIG_AXES, emit_kconfig_axes(decl))
     if decl["policies"]:
@@ -9340,6 +9791,7 @@ def cmd_check() -> int:
         findings += package_feature_findings(
             {"package_features": [r for r in decl["package_features"] if r["package"] == package]},
             lambda _p, names=manifest_names: names)
+    findings += package_fixture_findings(decl)
     if shutil.which("rustc") is None:
         findings.append("rustc is absent, so the platform triples cannot be checked against it")
     else:
@@ -9363,6 +9815,22 @@ def cmd_check() -> int:
     return 0
 
 
+def package_fixture_findings(decl: dict, root: pathlib.Path | None = None) -> list[str]:
+    """What is wrong with the package fixtures (`wz_package.py`'s corpus, at `root` or the tracked
+    one). Each synthetic package's `config.h` states the declaration's limits and switches, so the
+    corpus is derived from the declaration as the generated files are, and the one check and the one
+    write that follow a change of the declaration judge and write it with them."""
+    import wz_package  # it reads this module at its import, so it is read where it is used
+    return [f"package fixtures: {finding}"
+            for finding in wz_package.fixture_findings(decl, root or wz_package.FIXTURES)]
+
+
+def write_package_fixtures(decl: dict, root: pathlib.Path | None = None) -> None:
+    """Write the package fixtures at `root` or the tracked corpus (`package_fixture_findings`)."""
+    import wz_package
+    wz_package.write_fixtures(decl, root or wz_package.FIXTURES)
+
+
 def cmd_write() -> int:
     decl = load_decl()
     try:
@@ -9373,6 +9841,11 @@ def cmd_write() -> int:
     for path, text in files.values():
         path.write_text(text, encoding="utf-8")
         print(f"  wz-config: wrote {path.relative_to(ROOT)}")
+    try:
+        write_package_fixtures(decl)
+    except (ValueError, KeyError, OSError) as exc:
+        print(f"  wz-config FAIL: the package fixtures cannot be derived: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -9628,6 +10101,56 @@ def cmd_selftest() -> int:
 
     decl = load_decl()
     caps = decl["caps"]
+    # The table of key ids a build is made with: the hash is the one `static_key_ids.rs` computes
+    # (its test `the_hash_is_the_generators` holds the same two values), a list is placed one key
+    # a place, and a list the dictionary's rules refuse is refused.
+    expect("the key ids' hash is static_key_ids.rs's",
+           static_key_hash(0, b"") == (4023394144, 3130599718, 2423860035)
+           and static_key_hash(7, b"lab/rig/alpha") == (3499249851, 2714204131, 3612330526))
+    listed = [(10 + 7 * n, f"k/{n}/v") for n in range(97)]
+    seed, key_buckets, ordered, id_buckets, id_order = static_key_table(listed)
+
+    def placed(buckets: list, data: bytes, count: int) -> int:
+        bucket, first, step = static_key_hash(seed, data)
+        d1, d2 = buckets[bucket % len(buckets)]
+        return (first + d1 * step + d2) % count
+
+    expect("each key of a list is at the place its hash names, one key a place",
+           sorted(ordered) == sorted(listed)
+           and all(placed(key_buckets, key.encode(), len(listed)) == at
+                   for at, (_, key) in enumerate(ordered)))
+    expect("each id of a list names its key's place",
+           sorted(id_order) == list(range(len(listed)))
+           and all(ordered[id_order[placed(id_buckets, ident.to_bytes(2, "little"), len(listed))]][0]
+                   == ident for ident, _ in listed))
+    expect("a list of no key is a table of nothing", static_key_table([]) == (0, [], [], [], []))
+    expect("a key expression's faults are validate_keyexpr's",
+           [static_key_fault(t) for t in ("a/b", "a/*/**", "a/$*b", "**", "a//b", "a/", "a/**/*",
+                                          "a/**/**", "$*", "a$*$b", "a#", "a$", "a*")]
+           == [None, None, None, None, "empty_chunk", "empty_chunk", "single_star_after_double_star",
+               "double_star_after_double_star", "lone_dollar_star", "dollar_after_dollar",
+               "sharp_or_question_mark", "unbound_dollar", "star_in_chunk"])
+
+    def refused(text: str) -> bool:
+        try:
+            read_static_key_list(text, "list")
+        except ValueError:
+            return True
+        return False
+
+    expect("a list in the shape of zext/key-ids is read",
+           read_static_key_list('{"dictionary": [{"id": 3, "key": "a/b"}]}', "list") == [(3, "a/b")])
+    expect("a list the dictionary's rules refuse is refused",
+           all(refused(text) for text in (
+               '{"dictionary": [{"id": 0, "key": "a"}]}',
+               '{"dictionary": [{"id": 65536, "key": "a"}]}',
+               '{"dictionary": [{"id": 1, "key": "a"}, {"id": 1, "key": "b"}]}',
+               '{"dictionary": [{"id": 1, "key": "a"}, {"id": 2, "key": "a"}]}',
+               '{"dictionary": [{"id": 1, "key": "a//b"}]}',
+               '{"dictionary": [{"id": true, "key": "a"}]}',
+               '{"dictionary": [{"id": 1, "key": "a", "more": 1}]}',
+               '{"dictionary": [], "links": []}',
+               '[]')))
     # The capability graph and its derivations.
     expect("peer closes over scout and link-udp", closure(caps, {"peer"}) == {"peer", "scout", "link-udp"})
     expect("gossip closes over peer, scout, link-udp",
@@ -11007,6 +11530,30 @@ def cmd_selftest() -> int:
            and any("no `value`" in p for p in validate_limit_presets({"limit": [
                {**queue, "pico_preset": {"derived": True, "value": 12, "reason": pico_bound}}],
                "upstream_switch": []})))
+    record = {**base_limit, "id": "RECORD", "kconfig": "WZ_LIMIT_RECORD", "default": 10,
+              "default_from": "BATCH_B"}
+    followed = [batch_a, batch_b, record]
+    followed_kconfig = emit_kconfig_limits({"limits": followed})
+    expect("a limit whose default is another's defaults to the other's symbol and says so in its help",
+           "config WZ_LIMIT_RECORD\n\tint \"RECORD\"\n\tdefault WZ_LIMIT_BATCH_B\n" in followed_kconfig
+           and "Its default is the value BATCH_B takes." in followed_kconfig)
+    expect("a limit whose default is another's takes the other's constant where nothing states it",
+           'pub(super) const RECORD: usize = limit(option_env!("WZ_LIMIT_RECORD"), BATCH_B);'
+           in emit_rust_limits({"limits": followed}))
+    expect("a default taken from a declared limit read in every build, at its default, is held",
+           validate_limit_default_from({"limit": followed}) == []
+           and validate_limit_default_from({"limit": [batch_b, {**record, "most": 100}]}) == [])
+    for words, lims in (("taken from itself", [batch_b, {**record, "default_from": "RECORD"}]),
+                        ("no declared limit", [batch_b, {**record, "default_from": "NO_SUCH"}]),
+                        ("is not 10", [batch_b, {**record, "default": 11}]),
+                        ("taken from another", [batch_b, {**record, "id": "TWICE"},
+                                                {**record, "default_from": "TWICE"}]),
+                        ("gives it another", [batch_b, {**record, "derived": queue["derived"]}]),
+                        ("gives no value", [{**batch_b, "read_by": "scout"}, record]),
+                        ("another crate", [{**batch_b, "crate": "wz-quic"}, record]),
+                        ("not all within its own 0..=50", [batch_b, {**record, "most": 50}])):
+        expect(f"a default taken from another limit is refused where it is {words}",
+               any(words in p for p in validate_limit_default_from({"limit": lims})))
     group = {"id": "GROUP", "kind": "parameter", "storage": "quota", "read": LIMIT_READ_SNAPSHOT,
              "range": [1, 65535], "default": 2048, "opening": {"value": 2048, "reason": "every member states it"}}
     expect("an opening is the lesser of its value and the build's, and a limit with none opens at the "
@@ -11234,7 +11781,7 @@ Close early.
                                    f"upstream = {json.dumps(note)}")
 
     picooff = noted("Leaves the operating system's own setting: `os-default`. zenoh-pico turns it "
-                    "off (`vendor/zenoh-pico/src/x.c` @ `y`): `off`.")
+                    "off (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_write`): `off`.")
     expect("a note that says an original runs another value than the default, which its "
            "`original_default` does not state, is refused",
            own_refused("wire-mode", {"zenoh-c": "on"}, "says zenoh-pico runs `off`", picooff)
@@ -11295,7 +11842,8 @@ Close early.
                    "wire-mode", {"zenoh-pico": "off"}))))
     expect("an original named inside a code span, a citation's path, is not read as the original "
            "a sentence speaks of",
-           validate_decl(with_own(noted("Leaves it (`zenoh/src/a.rs` @ `b`): `os-default`."),
+           validate_decl(with_own(noted("Leaves it (`zenoh/src/net/runtime/adminspace.rs` @ `diffs.push(`): "
+                                        "`os-default`."),
                                   "wire-mode", {"zenoh": "off"})) == [])
     held = next(p for p in decl["policies"] if p["id"] == "held-publish-drop")
     expect("held-publish-drop runs every-face in zenoh-pico's own build and held-faces in zenoh's "
@@ -11669,6 +12217,7 @@ Close early.
            and "pub static PROFILES: [Profile; 0] = [];\n" in nothing)
     expect("each policy is reached by its id through its field and has a row of the table",
            "impl PolicyField for WireMode {\n"
+           "    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::WireMode);\n\n"
            "    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {\n"
            "        policy.select_wire_mode(value)\n    }\n\n"
            "    fn held_in(policy: &SessionPolicy) -> Self {\n        policy.wire_mode.get()\n    }\n}\n"
@@ -11678,6 +12227,23 @@ Close early.
            and "pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [\n"
                "    PolicyEntry::of::<WireMode>(),\n    PolicyEntry::of::<EagerFlush>(),\n];\n"
                in rpolicies)
+    expect("each row names its field, which reads its names and its value by the policy's type",
+           "pub enum SnapshotField {\n    WireMode,\n    EagerFlush,\n}\n" in rpolicies
+           and "            Self::WireMode => WireMode::NAMES,\n" in rpolicies
+           and "            Self::WireMode => select_at::<WireMode>(policy, index),\n" in rpolicies
+           and "            Self::EagerFlush => held_at::<EagerFlush>(policy),\n" in rpolicies
+           and "pub enum SnapshotField {}\n" in nothing and "        match self {}\n" in nothing
+           and "select_at" not in nothing)
+    expect("a policy the build does not carry has no field, no arm and no field reader",
+           '    #[cfg(feature = "carries-a")]\n    EagerFlush,\n' in crust
+           and '            #[cfg(feature = "carries-a")]\n            Self::EagerFlush => EagerFlush::NAMES,\n'
+               in crust
+           and '#[cfg(feature = "carries-a")]\nimpl PolicyField for EagerFlush {\n' in crust
+           and "#[cfg" not in policy_field_rust({"id": "wire-mode"})[1])
+    expect("an arm past the line's width puts its body in a block, as the formatter does",
+           match_arm_rust("    ", "Self::A", "b") == ["    Self::A => b,"]
+           and match_arm_rust("    ", "Self::A", "c" * 100)
+           == ["    Self::A => {", "        " + "c" * 100, "    }"])
     expect("a table of one policy fits a line, as the formatter leaves it",
            "pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [PolicyEntry::of::<EagerFlush>()];\n"
            in emit_rust_policies({"policies": [p for p in pdecl["policies"] if p["kind"] == "bool"]}))
@@ -12087,7 +12653,7 @@ Close early.
     expect("a capacity alone that states `read` is refused",
            limit_refused(SAMPLE.replace('storage = "both"', 'storage = "capacity"')
                          .replace('on_heap = "advisory"\n', ""),
-                         "a capacity alone is read from the build only, so it states no `read`"))
+                         "a capacity is read from the build only, so it states no `read`"))
     expect("a limit held at two scopes validates",
            validate_decl(read_decl_toml(limit_text(scope='["runtime", "link"]'))) == [])
     expect("a scope array out of order is refused",
@@ -12331,9 +12897,10 @@ Close early.
     expect("a limit of a crate with no zenoh feature that states a zenoh preset is refused",
            limit_refused(below.replace('crate = "wz-host-sync"', 'crate = "wz-quic"'),
                          "wz-quic has no feature a zenoh preset's build turns on"))
-    expect("a limit a crate below the session core reads is a capacity, read from no snapshot",
+    expect("a limit a crate below the session core reads is a capacity or a constant of the build, "
+           "read from no snapshot",
            limit_refused(SAMPLE.replace(none_block, 'crate = "wz-host-sync"\n' + none_block),
-                         "a capacity of the build, read from no snapshot"))
+                         "a capacity or a constant of the build, read from no snapshot"))
     expect("the zenoh-c ABI's cooperative engine builds the core for a zenoh preset (the control)",
            (SESSION_CORE, ZENOH_LIMITS_FEATURE) in reached_features("wz-capi-c", ["os-host"])
            and (SESSION_CORE, ZENOH_LIMITS_FEATURE) not in reached_features("wz-capi-c", ["default"]))
@@ -12444,15 +13011,64 @@ Close early.
            and "pub struct MaxA;" not in emit_rust_limit_snapshots(cdecl))
     bsnap = emit_rust_limit_snapshots(bdecl)
     expect("a capacity alone is named in CAPACITY_LIMITS, and a limit a later stage decides is not",
-           'pub static CAPACITY_LIMITS: [&str; 1] = ["MAX_A"];' in emit_rust_limit_snapshots(cdecl)
-           and "pub static CAPACITY_LIMITS: [&str; 0] = [];" in bsnap)
+           'const CAPACITY_LIMIT_IDS: [&str; 1] = ["MAX_A"];' in emit_rust_limit_snapshots(cdecl)
+           and "pub static CAPACITY_LIMITS: PackedNames<1, { packed_len(&CAPACITY_LIMIT_IDS) }>"
+           in emit_rust_limit_snapshots(cdecl)
+           and "const CAPACITY_LIMIT_IDS: [&str; 0] = [];" in bsnap)
+
+    # A constant of the build: a parameter both profiles fix at the build, read from no snapshot.
+    def constant_text(**stated: str) -> str:
+        text = parameter.replace('on_heap = "capacity"\n', "").replace('read = "snapshot"\n', "")
+        fixed = {"storage": '"build-constant"', "binding_heap": '"build"',
+                 "binding_fixed": '"build"', **stated}
+        for key, value in fixed.items():
+            text = re.sub(rf"(?m)^{key} = .*$", f"{key} = {value}", text)
+        return text
+
+    expect("a build constant of a parameter both profiles fix at the build validates",
+           validate_decl(read_decl_toml(constant_text())) == [])
+    expect("a build constant only one profile reads validates",
+           validate_decl(read_decl_toml(constant_text(binding_heap='"none"'))) == [])
+    expect("a build constant decided at the open is refused",
+           limit_refused(constant_text(binding_heap='"open"'),
+                         "a `build-constant` sizes nothing and only the build decides it; its "
+                         "`binding_heap` is 'open'"))
+    expect("a build constant decided while running is refused",
+           limit_refused(constant_text(binding_fixed='"live"'), "its `binding_fixed` is 'live'"))
+    expect("a build constant that states where it is read is refused",
+           limit_refused(constant_text().replace('storage = "build-constant"\n',
+                                                 'storage = "build-constant"\nread = "snapshot"\n'),
+                         "a build-constant is read from the build only"))
+    expect("a build constant of a bound is refused",
+           limit_refused(constant_text().replace('kind = "parameter"\nrange = [1, 8]\n',
+                                                 'kind = "bound"\ndriven = "remote"\n'),
+                         "a `build-constant` is a number the code runs with, a parameter"))
+    kdecl = decl_of(read_decl_toml(constant_text()))
+    ksnap = emit_rust_limit_snapshots(kdecl)
+    expect("a build constant is no limit a later stage decides: no snapshot type, no schema entry",
+           open_limits(kdecl) == [] and "pub struct MaxA;" not in ksnap
+           and "MAX_A" not in json.loads(emit_config_schema(kdecl))["properties"]["zext"]
+           ["properties"]["limits"]["properties"])
+    expect("a build constant is named in BUILD_CONSTANT_LIMITS and is no capacity, so no reading of "
+           "what the build reserves counts it",
+           'const BUILD_CONSTANT_LIMIT_IDS: [&str; 1] = ["MAX_A"];' in ksnap
+           and "pub static BUILD_CONSTANT_LIMITS: PackedNames<1, { packed_len(&BUILD_CONSTANT_LIMIT_IDS) }>"
+           in ksnap
+           and "const CAPACITY_LIMIT_IDS: [&str; 0] = [];" in ksnap
+           and "const BUILD_CONSTANT_LIMIT_IDS: [&str; 0] = [];" in emit_rust_limit_snapshots(cdecl))
+    expect("a build constant's binding row names its storage",
+           "    storage: Storage::BuildConstant,\n" in emit_rust_limit_bindings(kdecl))
+    expect("a crate below the session core may read a build constant",
+           not any("below the session core" in p
+                   for p in validate_limit_crates({"limit": [dict(kdecl["limits"][0],
+                                                                  crate="wz-quic")]})))
     podecl = decl_of(read_decl_toml(
         limit_text(storage='"capacity"', scope='"runtime"')
         .replace('kind = "bound"\n', 'kind = "bound"\nprocess_open_count = true\n', 1)))
     posnap = emit_rust_limit_snapshots(podecl)
     expect("a capacity the first open counts is named in PROCESS_OPEN_COUNTS and stays a capacity",
            'pub static PROCESS_OPEN_COUNTS: [&str; 1] = ["MAX_A"];' in posnap
-           and 'pub static CAPACITY_LIMITS: [&str; 1] = ["MAX_A"];' in posnap
+           and 'const CAPACITY_LIMIT_IDS: [&str; 1] = ["MAX_A"];' in posnap
            and "pub static PROCESS_OPEN_COUNTS: [&str; 0] = [];"
            in emit_rust_limit_snapshots(cdecl))
     expect("a limit read from the snapshot says so in its LimitSpec, and one read from the build",
@@ -14015,6 +14631,20 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
            [mode()[0], mode("--check", "--write")[0], mode("--engine", "coop")[0], mode("--check", "x")[0],
             mode("--emit", "no-such-file")[0], mode("--build-cargo-args")[0],
             mode("--resolve-build", "no-such-abi")[0]] == [2] * 7)
+    # Red if the check does not see a package fixture that drifted from the declaration, or the
+    # write does not make the corpus current.
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="wz-config-fixtures-") as fixture_work:
+        corpus = pathlib.Path(fixture_work) / "corpus"
+        write_package_fixtures(decl, corpus)
+        expect("the package fixtures the write makes are current", package_fixture_findings(decl, corpus) == [])
+        drifted = next(corpus.glob("synthetic/*/include/zenoh-pico/config.h"))
+        drifted.write_text(drifted.read_text(encoding="utf-8") + "#define WZ_DRIFT 1\n", encoding="utf-8")
+        expect("a package fixture that drifted from the declaration is a finding of the check",
+               any("config.h" in f and f.startswith("package fixtures: ")
+                   for f in package_fixture_findings(decl, corpus)))
+        write_package_fixtures(decl, corpus)
+        expect("the write makes a drifted corpus current again", package_fixture_findings(decl, corpus) == [])
     print(f"  wz-config selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 
@@ -14033,7 +14663,7 @@ MODE_FLAGS = (
     "--resolve-linked-env", "--resolve-stand-in-env", "--resolve-conformance-statement", "--original-conformance-statement",
     "--conformance-statement", "--bench-engine", "--print-preset-features", "--build-cargo-args",
     "--bench-cargo-args", "--bench-config-h", "--pico-config-h", "--pico-arm-options",
-    "--pico-arm-features",
+    "--pico-arm-features", "--static-key-ids",
 )
 
 
@@ -14065,6 +14695,17 @@ def main() -> int:
         if len(w) != 1 or w[0] not in files:
             return usage()
         sys.stdout.write(files[w[0]][1])
+        return 0
+    elif args.static_key_ids:
+        if len(w) != 1:
+            return usage()
+        try:
+            listed = pathlib.Path(w[0])
+            sys.stdout.write(emit_static_key_ids(
+                read_static_key_list(listed.read_text(encoding="utf-8"), w[0]), listed.name))
+        except (OSError, ValueError) as exc:
+            print(f"  wz-config FAIL: {exc}", file=sys.stderr)
+            return 1
         return 0
     elif args.pico_arm_options or args.pico_arm_features:
         if len(w) != (1 if args.pico_arm_options else 2):

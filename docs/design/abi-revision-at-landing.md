@@ -60,6 +60,7 @@ reason  = "..."                 # required for "meaning" and "break", refused fo
 approved_by = "..."             # required for "meaning" and "break", refused for "addition"
 adds    = ["reassembly-router"] # optional: capabilities to number, catalog ids
 retires = ["tx-probe"]          # optional: capabilities to retire, catalog ids
+turns_on = ["peer-slots"]       # optional: numbered capabilities an arm's profile turns on
 release = false                 # optional: the current major has shipped (section 4.4)
 ```
 
@@ -76,6 +77,12 @@ release = false                 # optional: the current major has shipped (secti
 - `adds`: each id is a `[[capability]]` of `deploy/wz-config.toml` whose `abis` hold `"pico"`
   and which has no id in the register.
 - `retires`: each id has an id in the register and is not retired.
+- `turns_on`: each id has an id in the register, is not retired, and is neither added nor
+  retired by the same record; only a record of `"addition"` or `"break"` of a family with
+  baselines holds it. It names a capability a registered profile (`configs/profiles/`) turns on,
+  so its `ZEXT_FEATURE_*` macro, or the zenoh-pico switch its `maps` rows give it, moves from 0
+  to 1 in that arm's `config.h`: the arm gains the doors under that guard, which is an addition
+  to that arm's ABI and a revision of its own, said to a reader by the record's summary.
 - A translation of what a revision says is no part of a record: a manual of the library is its
   package maker's, made from the reference facts `capi_manual.py --export` writes, where each
   revision's words carry the hash a translation of them is keyed by.
@@ -229,9 +236,27 @@ and target and the records of one landing together: a break the probe finds need
 `"break"` record, an addition needs an `"addition"` or a `"break"`, an `"addition"` needs a new
 name or a capability it numbers, and a `"break"` needs a break or a capability it retires; the
 numbers the landing writes (`ZEXT_ABI_REVISION`, `ZEXT_ABI_MAJOR`, the interface minor) are no
-change a record declares. On a lane tree that holds pending records, `--check` judges these rules
+change a record declares. A capability macro an arm turns on needs a record that names that
+capability, or one that implies it, in `adds` or `turns_on`; a record of another change does not
+cover it. Without that rule a profile that turned four doors on and landed with no record was
+written, at the next filing, into the revision of an unrelated record, whose summary did not
+name them. On a lane tree that holds pending records, `--check` judges these rules
 in place of reading the difference as a stale baseline; `--write` writes nothing when they fail,
 so a landing whose record misnames its change is refused.
+
+**A profile's change of the ABI before its record.** The unit of Layer C0 that runs
+`capi_abi_baseline_gate.py --check` (`C0:zig`) is already keyed by the profiles: the reader of a
+lane's reads follows the gate through `abi_register.py` to `wz_config.py`, which reads
+`configs/profiles/` (`lane_digest.py --explain C0:zig` on a commit that changed one profile alone
+selects it). Layer C0 is postsubmit, so a profile that turns a capability on without its record
+lands and the unit is red on main after it; the rule above keeps the next filing from writing that
+change into another record's revision, since `--write` refuses a turn-on no record names.
+
+Folded alternative: a pre-push gate beside 1b, run on the integrator's candidate when the pushed
+range changes a profile, judging the same header with zig and kconfiglib on the integrator's
+machine (one to two minutes, 2 GB). Folded on 2026-12-13: the lane's key already selects the unit
+for a profile change, and the filing refuses an unnamed turn-on, so the hook would repeat both at
+the cost of a tool and its memory on every integrator.
 
 ## 8. Acceptance criteria
 

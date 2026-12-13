@@ -473,20 +473,38 @@ config WZ_LIMIT_CONFIG_ENTRIES
 
 config WZ_LIMIT_MAX_SCOUT_HELLOS
 	int "MAX_SCOUT_HELLOS"
+	range 0 65535
 	default 16
 	help
-	  The Hellos one scouting window records: the rows of its table, each a node
-	  that answered with its locators. A Hello past them is not recorded and the
-	  window counts it; the window still runs its budget out. The open's lookup,
-	  which ends at the first Hello, takes one.
+	  The Hellos one scouting window records, each a node that answered with its
+	  locators, within the bytes its table is lent (SCOUT_RECORD_BYTES for the pico C
+	  ABI's). A Hello past them is not recorded and the window counts it; the window
+	  still runs its budget out. The open's lookup, which ends at the first Hello,
+	  takes one.
 
 config WZ_LIMIT_SCOUT_HELLO_LOCATORS
 	int "SCOUT_HELLO_LOCATORS"
 	default 8
 	help
-	  The locators a scouting window keeps of one Hello, each at most
-	  MAX_LOCATOR_LEN bytes, in a text of the Hello's row. A locator past them, or
-	  a longer one, is skipped, never cut short, and counted with the Hello.
+	  The locators of one Hello a scout lends its callback, each at most
+	  MAX_LOCATOR_LEN bytes, and with them the size of the one Hello the open's
+	  lookup keeps. A locator past them, or a longer one, is skipped, never cut
+	  short, and counted with the Hello.
+
+config WZ_LIMIT_SCOUT_RECORD_BYTES
+	int "SCOUT_RECORD_BYTES"
+	range 0 65535
+	default WZ_LIMIT_PICO_MULTICAST_BATCH_BYTES
+	help
+	  The bytes one scouting window of the pico C ABI reads its datagrams into and
+	  records the Hellos it takes in, each kept where it was read, after the ones
+	  before it. With the marks of where each ends, two bytes for each of
+	  MAX_SCOUT_HELLOS and twelve more, it is the storage z_scout takes on its
+	  caller's stack, and what zext_scout_storage_size answers. A datagram longer
+	  than the bytes left is read cut short; a Hello cut so, or past
+	  MAX_SCOUT_HELLOS, is not recorded and the window counts it.
+	
+	  Its default is the value PICO_MULTICAST_BATCH_BYTES takes.
 
 config WZ_LIMIT_CONFIG_DOCUMENT_DEPTH
 	int "CONFIG_DOCUMENT_DEPTH"
@@ -561,7 +579,8 @@ config WZ_LIMIT_MAX_REMOTE_DECLS
 	help
 	  The declarations of one kind (subscribers, queryables, liveliness tokens)
 	  one peer may hold open to this session at a time. One more is refused and
-	  counted, and the application is not told of it.
+	  counted, and the application is not told of it. Until that peer's link is
+	  lost, writes and queries to it are then sent past its filter rather than lost.
 
 config WZ_LIMIT_MAX_PENDING_REPLIES
 	int "MAX_PENDING_REPLIES"
@@ -1090,6 +1109,20 @@ config WZ_LIMIT_DATAGRAM_FRAGMENT_GAP_US
 	  second): a longer wait would hold a message's fragments past the time a peer
 	  keeps a partly received message. The tokio engine rounds it up to its timer's
 	  millisecond. It is read only when that policy is on.
+
+config WZ_LIMIT_LINK_CLOSE_LINGER_US
+	int "LINK_CLOSE_LINGER_US"
+	range 0 4294967295
+	default 10000000
+	help
+	  How long, in microseconds, a stream link's close waits for its peer once its
+	  own sending half has ended behind the last byte: for the peer to have every
+	  byte and to end its own stream. A connection let go of while its peer still
+	  reads what the stack holds for it is reset by the peer's next send, and the
+	  stack throws away what it had not delivered. The close never waits less than
+	  one keep-alive interval there, and 0 keeps that interval alone. A close that
+	  lets go before its peer's end tells it as the link's loss. Upstream's TCP
+	  link lingers 10 seconds at its close (TCP_LINGER_TIMEOUT).
 
 config WZ_LIMIT_QUERY_PARAMETERS_MAX_BYTES
 	int "QUERY_PARAMETERS_MAX_BYTES"

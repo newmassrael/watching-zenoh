@@ -459,6 +459,87 @@ fn a_put_one_face_reads_is_routed_to_the_face_that_declared_its_key() {
     });
 }
 
+/// A put B names by an id of the build's key table, on its link to the hub, which agreed the table
+/// (the hub and the clients are one build), is read by the hub's router in the table as the face
+/// registered it agreed, and routed to C, whose subscriber hears it. In a build given no table B
+/// names the key whole and the put is routed all the same. The CONTROL is the table's answer for
+/// the key in a run that names a table to the build. Turned red by a router that reads no table on
+/// its faces (`RouterFaceState::key_spaces`, `FaceIo::key_table_reading`): C hears nothing.
+#[cfg(feature = "static-key-ids")]
+#[test]
+fn a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed() {
+    const LISTED: &str = "built/rig";
+    if std::env::var_os("WZ_STATIC_KEY_IDS").is_some() {
+        assert!(
+            wz_session_core::named_key::NamedKey::by_key_table(LISTED).is_some(),
+            "CONTROL: a run that names a table was built with it"
+        );
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+        let heard = hearing(&c, LISTED);
+        sim.turns_to_rest();
+        put(&b, LISTED, b"by id");
+        sim.turns_until("C to hear the put the router read", || {
+            heard.lock().unwrap().iter().any(|got| got == b"by id")
+        });
+    });
+}
+
+/// A subscriber C declared before the hub's router is made, which the hub's rows of C's
+/// declarations had no room for past their quota, still hears what the router routes on its key
+/// from B: the rows that missed it hand the router a subscriber on every key in its place
+/// (`PeerTables::hand_over`), as they reach every key themselves. The CONTROL is the subscriber
+/// the rows held, which hears the put on its own key. Turned red by a router handed C's held rows
+/// alone, which routes B's put on the missed key to no face.
+#[test]
+fn a_subscriber_the_hub_had_no_room_for_hears_what_its_router_routes() {
+    use wz_session_core::limit_binding::Quota;
+    const HELD: &str = "demo/held";
+    const MISSED: &str = "demo/missed";
+    let mut limits = hub_config().limits;
+    if limits.select_max_remote_decls(Quota::at_most(1)).is_err() {
+        // A build whose domain is one value states no lower quota.
+        return;
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = handed_hub(
+            &sim,
+            sim.open_ip_on(
+                hub_host(),
+                CoopConfig {
+                    limits,
+                    ..hub_config()
+                },
+            ),
+        );
+        let b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        let held = hearing(&c, HELD);
+        sim.turns_to_rest();
+        let missed = hearing(&c, MISSED);
+        sim.turns_to_rest();
+        assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+        sim.turns_to_rest();
+        put(&b, HELD, b"held");
+        sim.turns_until(
+            "CONTROL: C to hear the put on the key the rows held",
+            || heard(&held).iter().any(|got| got == b"held"),
+        );
+        put(&b, MISSED, b"missed");
+        sim.turns_until("C to hear the put on the key the rows missed", || {
+            heard(&missed).iter().any(|got| got == b"missed")
+        });
+    });
+}
+
 /// A session whose config states a node (`CoopConfig::node`) routes from its open, as a node of
 /// its role: the router is made before any face comes up, so a put B sends reaches C with no call
 /// of `route_faces`, and the router holds both faces once they are up. The CONTROL is the test

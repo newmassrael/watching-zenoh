@@ -1402,6 +1402,95 @@ mod tests {
         }
     }
 
+    // A face reads an id of the build's key table that no declaration names only as its link's
+    // receive last told it (`IterationEvent::KeyTable`), which every fan of the link's events into
+    // the tables takes first (`PeerTables::follow_link`).
+    #[cfg(all(
+        feature = "static-key-ids",
+        feature = "pubsub-put",
+        feature = "codec-frame",
+        any(feature = "session-unicast", wz_group_frames)
+    ))]
+    mod key_table_reading {
+        use super::super::ApplicationLayerObserver;
+        use super::fixtures::make_outcome;
+        use super::push_fixtures::push_literal;
+        use crate::driver_loop::{DriverLoopOutcome, IterationEvent, KeyTableReading};
+        use crate::network_message::NetworkMessage;
+        use alloc::{boxed::Box, vec};
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        /// `message`, in a frame of the link, fanned into `observer`.
+        fn deliver(observer: &mut ApplicationLayerObserver, message: NetworkMessage) {
+            let outcome = make_outcome(vec![message]);
+            crate::driver_loop::deliver_frame(&outcome, |event| {
+                observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+            });
+        }
+
+        /// `event`, an event of the link that carries no record, fanned into `observer`.
+        fn tell(observer: &mut ApplicationLayerObserver, event: IterationEvent<'_, '_>) {
+            observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered);
+        }
+
+        /// A Push that names a key of the build's table by the table's id alone reaches the key's
+        /// subscriber only once the link's receive told the tables it agreed the table, while
+        /// another event leaves that reading, and no more once it told them it does not. The
+        /// CONTROL is the same key named whole, heard before any report. Turned red by a fan that
+        /// does not take the report (`SlotObserverOf::dispatch_event_among`), or by a reading
+        /// that another event moves (`KeyTableReading::follow`).
+        #[test]
+        fn a_push_named_by_the_tables_id_is_heard_only_while_its_link_reads_the_table() {
+            let (id, key) = crate::static_key_ids::BUILT
+                .iter()
+                .next()
+                .expect("the crate's tests are built with the fixture's keys");
+            let mut observer = ApplicationLayerObserver::new();
+            let fired = Arc::new(AtomicUsize::new(0));
+            let counted = fired.clone();
+            observer
+                .subscribe(key, move |_push| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                })
+                .expect("no quota is stated on this table");
+            let by_id = || {
+                NetworkMessage::Push(Box::new(
+                    crate::push_build::build_push_aliased(id, None, b"v")
+                        .expect("a Push naming an id"),
+                ))
+            };
+            let heard = || fired.load(Ordering::SeqCst);
+            deliver(
+                &mut observer,
+                NetworkMessage::Push(Box::new(push_literal(key, b"v"))),
+            );
+            assert_eq!(heard(), 1, "CONTROL: the key named whole is heard");
+            deliver(&mut observer, by_id());
+            assert_eq!(
+                heard(),
+                1,
+                "a link that told nothing reads no id of the table"
+            );
+            tell(
+                &mut observer,
+                IterationEvent::KeyTable(KeyTableReading::of_agreement(true)),
+            );
+            deliver(&mut observer, by_id());
+            assert_eq!(heard(), 2, "a link that agreed the table");
+            let stepped = DriverLoopOutcome::AdvancedFsm;
+            tell(&mut observer, IterationEvent::Poll(&stepped));
+            deliver(&mut observer, by_id());
+            assert_eq!(heard(), 3, "another event leaves the reading");
+            tell(
+                &mut observer,
+                IterationEvent::KeyTable(KeyTableReading::UNAGREED),
+            );
+            deliver(&mut observer, by_id());
+            assert_eq!(heard(), 3, "a link that no longer agrees it");
+        }
+    }
+
     // A face over a shared half catches up on what another face registered in the dispatch that
     // delivers its next record: the fan reconciles before it dispatches, and every record a face
     // delivers goes through the fan.

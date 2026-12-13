@@ -84,8 +84,8 @@ use crate::message_catalog_table::{
 use crate::segment_profile::SegmentProfile;
 
 pub use wz_app_schema::catalog_plan::{
-    Document, KeyField, KeyValue, Message, Node, Protection, Refusal, RefusalKind, Sender,
-    Supervision, MAX_CATALOG_JSON_DEPTH, MAX_DEADLINE_MS, MAX_NUMBERED, MAX_START_DELAY_MS, SHAPES,
+    Document, KeyField, KeyValue, Message, Node, Protection, Refusal, RefusalKind, Sender, Shape,
+    Supervision, MAX_CATALOG_JSON_DEPTH, MAX_DEADLINE_MS, MAX_NUMBERED, MAX_START_DELAY_MS,
 };
 
 /// One row a reception supervisor is given for a message.
@@ -212,8 +212,12 @@ impl CatalogJudge for Judge {
         // catalog's reader links no header writer, CRC or judge of its own.
         let profile =
             Profile::from_tree(profile).map_err(|e| ProtectionRefusal::Profile(sentence![e]))?;
-        for &node in &message.publishers {
-            let node = &nodes[node];
+        // A message names nodes of the catalog's own: its reader refused any other.
+        for node in message
+            .publishers
+            .iter()
+            .filter_map(|&node| nodes.get(node))
+        {
             let values = values_for(&protection.values, node).map_err(|e| refused_for(node, &e))?;
             StreamSender::check(&profile, values, &SenderOptions::default())
                 .map_err(|e| refused_for(node, &e))?;
@@ -224,7 +228,7 @@ impl CatalogJudge for Judge {
             name: String::new(),
             address: None,
         };
-        let subscribers = message.subscribers.iter().map(|&n| &nodes[n]);
+        let subscribers = message.subscribers.iter().filter_map(|&n| nodes.get(n));
         let unsubscribed = message.subscribers.is_empty().then_some(&no_address);
         for node in subscribers.chain(unsubscribed) {
             let values = values_for(&protection.values, node).map_err(|e| refused_for(node, &e))?;
@@ -393,7 +397,12 @@ impl Catalog {
             awaited: supervision.awaited,
         };
         Ok(if entry.senders.is_empty() {
-            alloc::vec![row(entry.publishers[0])]
+            entry
+                .publishers
+                .iter()
+                .take(1)
+                .map(|&node| row(node))
+                .collect()
         } else {
             entry.senders.iter().map(|s| row(s.node)).collect()
         })

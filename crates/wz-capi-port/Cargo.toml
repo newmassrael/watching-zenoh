@@ -51,6 +51,10 @@ transport-shm = ["wz-session-core/transport-shm"]
 # form of a link, which may name a key otherwise than the ABI hands it. The forms and the rule are
 # session-core's; an engine that names every key as the ABI hands it answers nothing.
 key-wire-forms = ["wz-session-core/key-wire-forms"]
+# A rule an entity's statement of links reads its set by (`EntityLinks`, session-core's), which
+# the port carries to the engine: the provided answers of `SessionApi` refuse one by name, and an
+# engine that reads rules overrides them.
+entity-link-rules = ["wz-session-core/entity-link-rules"]
 # The platform's lock, mutex and condition variable made of the host's own calls (`wz-platform`'s
 # `os-sys`: pthreads, or Win32's slim lock) in place of `std`'s and of the critical section an image
 # links, for a host library built without `std`, which runs threads and must export nothing but its
@@ -95,6 +99,11 @@ liveliness = []
 # whole (`StatementNotHonoured::TargetNodes`, `NodesUnreached`). A build without it names
 # neither, and its session core holds no set.
 publish-targets = ["wz-session-core/publish-targets"]
+# A standing subscriber's or queryable's settings read and changed while it stands
+# (`SessionApi::entity_settings`, `SessionApi::change_entity`): the cooperative engine's
+# `entity-change` carries them out on its rows, and an engine without them answers that it changes
+# none. A build without it holds neither in the session's table of operations.
+entity-change = []
 
 [dependencies]
 # The lock, the mutex, the condition variable and the threads the port's state is held under and

@@ -8,9 +8,9 @@
 //! `scripts/wz-verify.sh capi_c_abi_provenance`. It is the port of the script of the same name,
 //! whose output it gave byte for byte; that script is deleted, and the rule is this file's. The
 //! crate's two source files are read through the corpus when they are under the root; the generator
-//! tables (a product of `scripts/check-capi-c-opaque-arms.sh`, under the artifact root,
-//! `pylib::artifact_root`) and zenoh-c's opaque-type source (outside the tree) are read from the
-//! disk, as the script read them.
+//! tables (the `zenoh-c-opaque-tables` test fixture, linked under the artifact root,
+//! `pylib::artifact_root`) and zenoh-c's opaque-type source (the `zenoh-c` fixture's, outside the
+//! tree) are read from the disk, as the script read them.
 //!
 //! # The rule
 //!
@@ -818,6 +818,13 @@ impl Gate for CapiCAbiProvenance {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    /// Upstream's four size tables and, through the fixture they are made from, zenoh-c's source
+    /// tree: what the api-compat-c lane and step link into the tree before they run this gate.
+    #[cfg(test)]
+    fn fixtures(&self) -> &'static [&'static str] {
+        &["zenoh-c-opaque-tables"]
     }
 
     fn check_args(&self) -> &'static [&'static str] {

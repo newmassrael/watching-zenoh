@@ -537,6 +537,9 @@ mod tests {
                 region: RegionAcceptState::new(Some(
                     &RegionName::new("eu-west").expect("a valid region name"),
                 )),
+                // After a region that is present, so an adjacent swap shows.
+                #[cfg(feature = "static-key-ids")]
+                key_table: crate::accept_state::KeyTableAcceptState(false),
             },
             multilink,
         }
@@ -779,6 +782,16 @@ mod tests {
             AcceptCookieState {
                 negotiated: NegotiatedExtensions {
                     region: RegionAcceptState::default(),
+                    ..base.negotiated
+                },
+                ..state()
+            },
+            #[cfg(feature = "static-key-ids")]
+            AcceptCookieState {
+                negotiated: NegotiatedExtensions {
+                    key_table: crate::accept_state::KeyTableAcceptState(
+                        !base.negotiated.key_table.0,
+                    ),
                     ..base.negotiated
                 },
                 ..state()

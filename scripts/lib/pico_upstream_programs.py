@@ -13,7 +13,11 @@ pico C ABI library.
                               [--only IDS] [--no-control] [--until EPOCH]      (on Windows)
     pico_upstream_programs.py --package ZIP --zenohd EXE --only IDS --measure N --measure-bound S
                               [--no-control] [--until EPOCH]
-    pico_upstream_programs.py --list
+    pico_upstream_programs.py --host-library PROFILE --build-into DIR [--mbedtls PREFIX] [--sets SETS]
+                              [--sanitizer address|thread]                      (on Linux)
+    pico_upstream_programs.py --prebuilt DIR [--zenohd EXE] [--sets SETS] [--only IDS] [--no-control]
+                              [--until EPOCH] [--measure N --measure-bound S]  (on Linux)
+    pico_upstream_programs.py --list [--host-library PROFILE | --prebuilt DIR] [--sets SETS] [--only IDS]
     pico_upstream_programs.py --host-program-env
     pico_upstream_programs.py --selftest
 
@@ -33,7 +37,10 @@ the release DLL as it ships in its package.
 
 `--sets` narrows the run to some of `tests`, `c11`, `c99`, `windows` and `scripts` (every set the
 host runs when it is not given); `--only` to scenarios by id (`c11/z_sub`, `tests/z_api_bytes_test`), a
-diagnosis. `--list` prints every scenario and every program left out, with its reason.
+diagnosis. `--list` prints every scenario and every program left out, with its reason; given a
+library (`--host-library`, whose header is rendered with nothing built, or `--prebuilt`), only the
+ids of the scenarios a run on it plays, one a line: those of its arm in the sets and ids asked, less
+each whose gate its header leaves to a stub (`played_by_header`).
 
 `--host-program-env` prints the `WZ_LIMIT_<NAME>=<n>` words of the counts zenoh-pico's own tests hold
 a host session to (`HOST_PROGRAM_LIMITS`), which `scripts/lib/wz-builds.sh` hands the build of the
@@ -163,6 +170,25 @@ leaves what it finds right as it is, so a slot that holds none of them, a lane, 
 shell give one verdict; a script that fails refuses the run, naming itself. A package's run is
 provided by its action and provides nothing.
 
+## Built once, played in parts
+
+On Linux a run's builds and its plays can be split: `--build-into DIR` builds the library of the
+profile, zenoh-pico as its control and every program the scenarios of the sets asked in the
+library's arm build against either (`builds_of`), in a directory of their own, and copies what a
+play reads into DIR: the two libraries, their headers and each program, at the same paths under it,
+each program loading its libraries by a path from its own directory (`$ORIGIN`, `run_path_words`),
+so DIR plays from wherever it is moved. `DIR/manifest.json` names every path from DIR and records
+each library as a run reads it (its label, header directory, shared libraries, the switches its
+header states, its arm, its tls/ link, its sanitizer), each build (its executable, or why it did not
+build), the sets, and the inputs it is a build of with their digest: the checkout's tree
+(`tree_root.identity`), the profile and its sanitizer, and what rustc, cargo, cc, c++ and cmake say
+they are. DIR must be empty, and outside the checkout or under a path git ignores. `--prebuilt DIR`
+then plays the scenarios asked (`--only` to one part, `--sets` else the sets it was built for) as a
+run plays them, building nothing: it is refused where the inputs of this checkout and host differ
+from the ones DIR records, naming each part, since a stale build judges nothing, and before any play
+where DIR holds no build a scenario asked needs. A Windows program names the host's loopback adapter
+in its text, so a Windows host builds what it plays, and a release plays from its package.
+
 ## What a pass is
 
 A program that should end exits 0 within its scenario's bound; one that runs until stopped is still
@@ -208,7 +234,8 @@ end in the sanitizer's report and whose read inside it must not, or the run is r
 (`--zenohd`): a Windows host provides nothing itself.
 
 One verdict line per scenario and library (`pico-upstream on <host> <width>: <id> on <library>:`
-then PASS, FAIL with the reason, or NOT-MEASURED with the reason), appended to GITHUB_STEP_SUMMARY
+then PASS, FAIL with the reason, or NOT-MEASURED with the reason), and after each scenario's turn
+a line of the seconds it took, which names no library (`Runner.took`), appended to GITHUB_STEP_SUMMARY
 when that is set, with the tail of each process's output (or of the compiler's, for a program that
 did not build) under a line that is not PASS. Exit 0 every
 scenario passed on the library or is NOT-CARRIED and at least one passed, so a run that played
@@ -225,6 +252,7 @@ import argparse
 import ast
 import base64
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -884,7 +912,11 @@ PERF_UP = "Start listening."
 # client arm (no argument) is not judged (`ARMS_NOT_JUDGED`).
 PERF_PEER = ("peer",)
 PERF_GROUP = "its two sessions join the fixed group udp/224.0.0.224:7447 on the loopback"
-_PERF_CLIENT_ARM = ("the stock zenohd 1.10.2 stops forwarding to the receiving side partway through, under the drop "
+# The router release the client arm's stall was measured against; the selftest holds it to the
+# router's pin (`zenohd_pin`), so a pin that moves leaves this reason unproven until the arm is
+# played again at the new release.
+PERF_CLIENT_MEASURED_AT = "1.10.2"
+_PERF_CLIENT_ARM = (f"the stock zenohd {PERF_CLIENT_MEASURED_AT} stops forwarding to the receiving side partway through, under the drop "
                     "congestion control the pair puts with (zenoh-pico's default), so the end packet never arrives: "
                     "with zenoh-pico on both sides it stalled in this runner (11 of 12 control plays of Platform runs "
                     "47994178989, 48069704321 and 48121151063 on Windows; 2 of 2 of Nightly run 48298372495 on "
@@ -1574,7 +1606,44 @@ def _unterminated_parse() -> str:
             "while on Linux it passed (Nightly run 48298372495)")
 
 
+# The lines the perf pair's end is decided by, at the pin, and their text: the sender puts each length
+# as fast as its loop turns and its one end packet as the last length's loop ends, then closes its
+# session; the receiver ends on that packet alone, its main thread spinning until it comes; the group
+# socket both read is opened with no receive buffer of its own. The selftest holds each line to the
+# vendored tree.
+PERF_END_SITES = {
+    "flood": ("tests/z_perf_tx.c", 33, "z_publisher_put(z_loan(*pub), z_move(payload), NULL);"),
+    "end": ("tests/z_perf_tx.c", 102, "z_publisher_put(z_loan(pub), z_move(payload), NULL);"),
+    "close": ("tests/z_perf_tx.c", 106, "z_drop(z_move(s));"),
+    "ends_on": ("tests/z_perf_rx.c", 53, "if (data_len == 1) {"),
+    "spin": ("tests/z_perf_rx.c", 110, "while (!test_end) {"),
+    "socket": ("src/link/transport/udp/udp_multicast_posix.c", 169,
+               "sock->_fd = socket(rep._iptcp->ai_family, rep._iptcp->ai_socktype, rep._iptcp->ai_protocol);"),
+}
+
+
+def _perf_end_site(name: str) -> str:
+    path, line, _ = PERF_END_SITES[name]
+    return f"`vendor/zenoh-pico/{path}:{line}`"
+
+
+def _perf_end() -> str:
+    flood, end, close, ends_on, spin, sock = (_perf_end_site(n) for n in
+                                              ("flood", "end", "close", "ends_on", "spin", "socket"))
+    return (f"zenoh-pico's sender puts each length as fast as its loop turns ({flood}), nothing on the loopback "
+            f"pacing it, and its one end packet the moment the last length's loop ends ({end}), droppable as "
+            f"every put of the pair is, then closes its session ({close}); the receiver ends on that packet "
+            f"alone ({ends_on}), its main thread spinning a core until it comes ({spin}), and reads the group "
+            f"on a socket that keeps the host's default receive buffer ({sock}, no SO_RCVBUF after it), where "
+            "Linux drops a datagram that finds the buffer full. A receiver still behind the last length's "
+            "flood loses the end packet and never ends: with zenoh-pico on both sides in the peer arm, each in "
+            "a namespace sandbox, the receiver ended 1 of 4 control plays of a Linux run of 2026-12-12, every "
+            "one counting each length from 65536 down to 8 and the other three hearing no end packet")
+
+
 HOST_CANNOT_CARRY = {
+    ("linux", "tests/z_perf_tx"): _perf_end(),
+    ("linux", "tests/z_perf_rx"): _perf_end(),
     ("windows", "tests/z_test_peer_multicast"): "zenoh-pico's four multicast peers end in a fail-fast abort "
                                                 "(0xC0000409) while they query each other on this host",
     ("windows", "tests/z_multi_queryable_test"): _unterminated_parse(),
@@ -1957,6 +2026,62 @@ class Record:
     err: str = ""
     # Seconds from the play's start to the last start's end (None: stopped, or not timed).
     ended_s: float | None = None
+    # The datagrams the kernel dropped at the last start's UDP sockets, full when they arrived
+    # (`read_drops`); None where the host keeps no table of them.
+    drops: int | None = None
+
+
+def dropped_at(rec: Record) -> str:
+    """What the kernel dropped at a process's UDP sockets, as a clause of why it failed; empty where it
+    dropped none or was not read."""
+    return f", the kernel dropping {rec.drops} datagram(s) at its UDP sockets" if rec.drops else ""
+
+
+# The kernel's UDP tables of the network a play stands on. Each row is a socket, its inode in the
+# tenth column and the datagrams it dropped, full when they arrived, in the thirteenth: a count that
+# starts at the socket's creation, so a process's sockets need no reading before its play.
+UDP_TABLES = (pathlib.Path("/proc/net/udp"), pathlib.Path("/proc/net/udp6"))
+SOCKET_LINK = re.compile(r"^socket:\[(\d+)\]$")
+
+
+def udp_drops_of(text: str) -> dict[int, int]:
+    """{socket inode: datagrams dropped} of the text of a `UDP_TABLES` table, its header line left out."""
+    out: dict[int, int] = {}
+    for line in text.splitlines()[1:]:
+        cols = line.split()
+        if len(cols) >= 13 and cols[9].isdigit() and cols[12].isdigit():
+            out[int(cols[9])] = int(cols[12])
+    return out
+
+
+def udp_drop_table() -> dict[int, int] | None:
+    """{socket inode: datagrams dropped} of every UDP socket of this network; None where the host keeps
+    no such table (a host other than Linux)."""
+    found: dict[int, int] | None = None
+    for table in UDP_TABLES:
+        try:
+            text = table.read_text(encoding="ascii", errors="replace")
+        except OSError:
+            continue
+        found = {**(found or {}), **udp_drops_of(text)}
+    return found
+
+
+def socket_inodes(pid: int) -> set[int]:
+    """The inodes of the sockets process `pid` holds open: none once it has ended."""
+    out: set[int] = set()
+    try:
+        entries = list(pathlib.Path(f"/proc/{pid}/fd").iterdir())
+    except OSError:
+        return out
+    for entry in entries:
+        try:
+            link = SOCKET_LINK.match(os.readlink(entry))
+        except OSError:
+            continue
+        if link is not None:
+            out.add(int(link.group(1)))
+    return out
 
 
 def witness_pattern(pattern: str, port: int | None) -> str:
@@ -1978,7 +2103,7 @@ def judge(sc: Scenario, records: list[Record], bound_s: float, port: int | None 
         if marker is not None:
             why.append(f"the {rec.role} compiled to its stub main (it printed '{marker}')")
         if rec.proc.ends and rec.status is None:
-            why.append(f"the {rec.role} did not end within {bound_s:.0f} s")
+            why.append(f"the {rec.role} did not end within {bound_s:.0f} s{dropped_at(rec)}")
         elif rec.proc.ends and rec.status != 0:
             why.append(f"the {rec.role} exited {rec.status}")
         elif not rec.proc.ends and rec.status is not None:
@@ -2231,7 +2356,7 @@ class Library:
     """A library the programs are compiled against: the letter of its arm (W the library under test,
     P zenoh-pico), what a verdict line calls it, its include directories, what links it (Linux: cc's
     words; Windows: its import libraries) and the files a program needs beside it to run (Windows:
-    its DLLs; Linux: nothing, the link records the run path)."""
+    its DLLs; Linux: nothing, its link names the directories of `run_from` relative to itself)."""
 
     letter: str
     label: str
@@ -2257,6 +2382,17 @@ class Library:
     # Windows the toolset's DLL, which runs beside the program (in `runtime` too).
     sanitizer: str = ""
     sanitizer_runtime: pathlib.Path | None = None
+    # Linux: the directories its shared libraries are loaded from, which a program's link names
+    # relative to the program (`run_path_words`), so a tree of programs and libraries moved whole
+    # still runs.
+    run_from: list[pathlib.Path] = field(default_factory=list)
+
+
+def run_path_words(lib: Library, work: pathlib.Path) -> list[str]:
+    """The linker's words that make a program written in `work` load `lib`'s shared libraries from
+    `lib.run_from`, each named from the program's own directory (`$ORIGIN`), never by where the tree
+    was built: the tree is read from wherever it is moved to (`--build-into`, `--prebuilt`)."""
+    return [f"-Wl,-rpath,$ORIGIN/{pathlib.Path(os.path.relpath(d, work)).as_posix()}" for d in lib.run_from]
 
 
 @dataclass
@@ -2341,7 +2477,7 @@ class Linux:
         if lib.sanitizer:
             return self.compile_sanitized(compiler, flags, lang, sources, exe, lib, crypto, work)
         cmd = ([compiler] + flags + lang + sources + (["-x", "none"] if lang else []) + ["-o", str(exe)]
-               + lib.link + crypto.link)
+               + lib.link + run_path_words(lib, work) + crypto.link)
         built = subprocess.run(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                encoding="utf-8", errors="replace")
         if built.returncode != 0:
@@ -2363,7 +2499,8 @@ class Linux:
         if compiled.returncode != 0:
             return Compiled(None, compiled.stdout)
         made = [str(objects / f"{pathlib.Path(source).stem}.o") for source in sources]
-        linked = subprocess.run([compiler, "-pthread"] + made + ["-o", str(exe)] + lib.link + crypto.link
+        linked = subprocess.run([compiler, "-pthread"] + made + ["-o", str(exe)] + lib.link
+                                + run_path_words(lib, work) + crypto.link
                                 + sanitized_link(lib.sanitizer_runtime), cwd=work, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
         if linked.returncode != 0:
@@ -2709,13 +2846,10 @@ def host_library(profile: str, scratch: pathlib.Path, sanitizer: str = "") -> tu
     if stated:
         raise Refusal(f"the environment states {', '.join(stated)}; the library is its profile's alone, so "
                       "unset them")
-    decl = wz_config.load_decl()
-    plan = pwp.resolve_profile(decl, profile)
     said = f"{pwp.LIBRARY} {profile}"
-    table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
-    features = pwp.library_features(plan["features"], table)
-    env = {**os.environ, **plan["env"]}
     target = host_triple()
+    plan, features, header = host_header(profile, target)
+    env = {**os.environ, **plan["env"]}
     if sanitizer:
         env["RUSTUP_TOOLCHAIN"] = nightly_channel(NIGHTLY_PINS.read_text(encoding="utf-8"))
     report = pwp.run(host_build_command(features, target, sanitizer, env), CRATES, env)
@@ -2737,17 +2871,26 @@ def host_library(profile: str, scratch: pathlib.Path, sanitizer: str = "") -> tu
     shutil.copy2(built, libdir / built.name)
     arm = scratch / "include-W"
     pwp.stage_pico_headers(pwp.PICO_TREE, arm)
+    (arm / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8", newline="\n")
+    link = ["-L", str(libdir), f"-l{pwp.LIBRARY}"]
+    return (Library(LIBRARY, f"{said} without std ({target}){built_under}", [arm], link, [], header_tls(header),
+                    multi=header_multi_thread(header, f"the config.h of {said}"),
+                    on=frozenset(wz_config.pico_flag_states(header)[0]), sanitizer=sanitizer,
+                    sanitizer_runtime=runtime, run_from=[libdir]), features)
+
+
+def host_header(profile: str, target: str) -> tuple[dict, list[str], str]:
+    """The resolved plan of the registered `profile`, the features of its library and the config.h its
+    build without std for the host's `target` carries, rendered from the declaration with nothing
+    built; refused for a target that is no declared platform."""
+    decl = wz_config.load_decl()
+    plan = pwp.resolve_profile(decl, profile)
+    features = pwp.library_features(plan["features"], wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
     try:
         platform = wz_config.platform_of_triple(decl, target)
     except ValueError as err:
         raise Refusal(f"the host's target is no declared platform to render its header for: {err}") from err
-    header = pwp.arm_header(decl, features, plan["env"], platform)
-    (arm / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8", newline="\n")
-    link = ["-L", str(libdir), f"-l{pwp.LIBRARY}", f"-Wl,-rpath,{libdir}"]
-    return (Library(LIBRARY, f"{said} without std ({target}){built_under}", [arm], link, [], header_tls(header),
-                    multi=header_multi_thread(header, f"the config.h of {said}"),
-                    on=frozenset(wz_config.pico_flag_states(header)[0]), sanitizer=sanitizer,
-                    sanitizer_runtime=runtime), features)
+    return plan, features, pwp.arm_header(decl, features, plan["env"], platform)
 
 
 def windows_host_library(profile: str, scratch: pathlib.Path, sanitizer: str, host: Windows,
@@ -2988,9 +3131,11 @@ def make_values(text: str) -> dict[str, int]:
 
 # The function of scripts/lib/wz-builds.sh that builds wz's library of one zenoh-pico header arm.
 # The integration arm's is the one zenoh-pico's own API tests and its client test link
-# (`pico_upstream_api_tests_on_wz`).
+# (`pico_upstream_api_tests_on_wz`). It hands the arm's environment words to the function that
+# runs the arm's cargo build (`HEADER_BUILD`), as its fourth argument.
 WZ_BUILDS = ROOT / "scripts" / "lib" / "wz-builds.sh"
 ARM_BUILD = "pico_build_arm"
+HEADER_BUILD = "pico_build_header_arm"
 
 
 def host_program_env() -> list[str]:
@@ -2999,24 +3144,35 @@ def host_program_env() -> list[str]:
     return [f"WZ_LIMIT_{name}={value}" for name, value in HOST_PROGRAM_LIMITS.items()]
 
 
+def shell_function_body(text: str, name: str) -> str | None:
+    """The body of the shell function `name` defined in `text`, or None where it defines none."""
+    found = re.search(rf"^(?P<indent>[ \t]*){name}\(\) \{{\n(?P<body>.*?)^(?P=indent)\}}$", text, re.M | re.S)
+    return None if found is None else found["body"]
+
+
 def integration_build_findings(text: str) -> list[str]:
     """What keeps the integration arm's library of wz-builds.sh (`text`) from being built at the counts
     zenoh-pico's own tests hold a host session to: the arms' function reads them from this module
-    (`--host-program-env`) for that arm and hands them to its cargo build. A build that states none keeps the
+    (`--host-program-env`) for that arm and hands them, among the arm's environment words, to the
+    function that runs its cargo build, which runs cargo under them. A build that states none keeps the
     defaults, an MCU's, and its client test's ten thousand gets are refused past sixteen."""
-    found = re.search(rf"^(?P<indent>[ \t]*){ARM_BUILD}\(\) \{{\n(?P<body>.*?)^(?P=indent)\}}$",
-                      text, re.M | re.S)
-    if found is None:
+    body = shell_function_body(text, ARM_BUILD)
+    if body is None:
         return [f"scripts/lib/wz-builds.sh defines no {ARM_BUILD}"]
-    body = found["body"]
     out = []
     if re.search(r'\[\[ "\$1" == integration \]\]; then\n\s*'
                  r'host_env="\$\(python3 scripts/lib/pico_upstream_programs\.py --host-program-env\)"',
                  body) is None:
         out.append(f"{ARM_BUILD} reads no host count for the integration arm "
                    "(pico_upstream_programs.py --host-program-env)")
-    if re.search(r"\$host_env cargo build -p wz-capi-pico-lib\b", body) is None:
-        out.append(f"{ARM_BUILD} hands its cargo build no host count ($host_env)")
+    if re.search(rf'^\s*{HEADER_BUILD} "\$1" "[^"\n]*" "[^"\n]*" "[^"\n]*\$host_env\b[^"\n]*"\s*$',
+                 body, re.M) is None:
+        out.append(f"{ARM_BUILD} hands {HEADER_BUILD} no host count ($host_env in its environment words)")
+    header = shell_function_body(text, HEADER_BUILD)
+    if header is None:
+        out.append(f"scripts/lib/wz-builds.sh defines no {HEADER_BUILD}")
+    elif re.search(r"\benv \$4 cargo build -p wz-capi-pico-lib\b", header) is None:
+        out.append(f"{HEADER_BUILD} runs its cargo build under no environment words (env $4)")
     return out
 
 
@@ -3140,15 +3296,26 @@ def batch_words(words: list[str]) -> str:
 KCONFIGLIB_SCRIPT = "scripts/provision-kconfiglib.sh"
 ZENOHD_SCRIPT = "scripts/build-zenohd.sh"
 MBEDTLS_SCRIPT = "scripts/install-mbedtls.sh"
+# The router's pin as its script declares it (`ZENOHD_VERSION="${ZENOHD_VERSION:-<release>}"`).
+ZENOHD_PIN_RE = re.compile(r'^ZENOHD_VERSION="\$\{ZENOHD_VERSION:-([^}"]+)\}"', re.M)
 # Where the router's and the Mbed TLS's scripts put them, under the artifact root.
 ZENOHD_PRODUCT = "target/zenohd/zenohd"
 MBEDTLS_PRODUCT = "target/mbedtls"
 
 
+def zenohd_pin(text: str) -> str | None:
+    """The router release the script `text` of `ZENOHD_SCRIPT` pins, or None where it pins none."""
+    found = ZENOHD_PIN_RE.search(text)
+    return None if found is None else found[1]
+
+
 def run_provider(script: str, env: dict[str, str]) -> int:
     """Run the provisioning script `script` (its path from the checkout's root) with bash from the
-    root, `env` over the process's environment, its output the run's own: its exit status."""
-    return subprocess.run(["bash", str(ROOT / script)], cwd=ROOT, env={**os.environ, **env}).returncode
+    root, `env` over the process's environment, its output on the run's standard error, as every
+    diagnostic is (standard output carries what a caller reads, `--list`'s ids): its exit status."""
+    sys.stdout.flush()
+    return subprocess.run(["bash", str(ROOT / script)], cwd=ROOT, env={**os.environ, **env},
+                          stdout=sys.stderr.fileno()).returncode
 
 
 def provide(script: str, run: Callable[[str, dict[str, str]], int], env: dict[str, str] | None = None) -> None:
@@ -3263,19 +3430,25 @@ def reference_library(host, features: list[str], target: str, scratch: pathlib.P
                 raise Refusal(f"the reference build left {len(hits)} {pattern} under {build}, not one")
             return hits[0]
         return control_library(label, includes, [str(one("zenohpico.lib"))], [one("zenohpico.dll")], header, crypto)
-    libdir = build / "lib"
-    if not (libdir / "libzenohpico.so").exists():
-        raise Refusal(f"the reference build left no libzenohpico.so in {libdir}")
-    return control_library(label, includes, ["-L", str(libdir), "-lzenohpico", f"-Wl,-rpath,{libdir}"], [], header,
-                           crypto)
+    built_lib = build / "lib"
+    if not (built_lib / "libzenohpico.so").exists():
+        raise Refusal(f"the reference build left no libzenohpico.so in {built_lib}")
+    # Beside its headers, as the library's own is (`lib-W`), so the programs and the two libraries
+    # are one tree apart from the build's, which a run moves whole (`--build-into`).
+    libdir = scratch / "lib-P"
+    libdir.mkdir(parents=True)
+    for so in sorted(built_lib.glob("libzenohpico.so*")):
+        shutil.copy2(so, libdir / so.name, follow_symlinks=False)
+    return control_library(label, includes, ["-L", str(libdir), "-lzenohpico"], [], header, crypto, [libdir])
 
 
 def control_library(label: str, includes: list[pathlib.Path], link: list[str], runtime: list[pathlib.Path],
-                    header: str, crypto: Crypto | None) -> Library:
+                    header: str, crypto: Crypto | None, run_from: list[pathlib.Path] | None = None) -> Library:
     """The control as the programs are built against it: its tls/ link and its threading arm as the
-    config.h its build generated (`header`) states them."""
+    config.h its build generated (`header`) states them; on Linux its shared library is loaded from
+    `run_from`."""
     return Library(REFERENCE, label, includes, link, runtime, header_tls(header), crypto=crypto,
-                   multi=header_multi_thread(header, "zenoh-pico's config.h"))
+                   multi=header_multi_thread(header, "zenoh-pico's config.h"), run_from=list(run_from or []))
 
 
 def provide_crypto(lib: Library, build: Callable[[], Crypto], where: str) -> None:
@@ -3460,6 +3633,20 @@ class Running:
         self.started = time.monotonic()
         self.ended_at: float | None = None
         self.stopped = False
+        # The last count of each UDP socket of this start (`read_drops`), kept once the socket closes;
+        # None until a table was read.
+        self.dropped: dict[int, int] | None = None
+
+    def read_drops(self, table: dict[int, int] | None) -> None:
+        """Keep what `table` (`udp_drop_table`) counts dropped at this start's UDP sockets while it
+        runs. A count only grows, so the last read of a socket is its count up to then."""
+        if table is None or self.poll() is not None:
+            return
+        held = self.dropped if self.dropped is not None else {}
+        for inode in socket_inodes(self.popen.pid):
+            if inode in table:
+                held[inode] = table[inode]
+        self.dropped = held
 
     def text(self) -> str:
         return normalized(self.log.read_bytes())
@@ -3483,8 +3670,9 @@ class Running:
     def record(self, starts: int, begun: float | None = None) -> Record:
         """What this start did; `begun` is when the play started (monotonic), which its end is timed from."""
         ended = None if self.stopped or self.ended_at is None or begun is None else self.ended_at - begun
+        drops = None if self.dropped is None else sum(self.dropped.values())
         return Record(self.role, self.proc, None if self.stopped else self.popen.returncode, self.text(), starts,
-                      ended_s=ended)
+                      ended_s=ended, drops=drops)
 
 
 def wait_ready(run: Running, ready: str | None, deadline: float, listen_port: int | None = None) -> None:
@@ -3528,6 +3716,9 @@ def play(sc: Scenario, exes: dict[str, pathlib.Path], router: Router | None, wor
                 running[second_role] = Running(second_role, second, exes[second_role], locator, listen, work, 1,
                                                tls)
         while time.monotonic() < deadline:
+            table = udp_drop_table()
+            for run in running.values():
+                run.read_drops(table)
             texts = {role: run.text() for role, run in running.items()}
             witnessed = not missing_witnesses(sc, texts, port)
             if witnessed and all(run.poll() is not None for run in running.values() if run.proc.ends):
@@ -3549,7 +3740,10 @@ def play(sc: Scenario, exes: dict[str, pathlib.Path], router: Router | None, wor
                     running[role] = Running(role, again, exes[role], locator, listen, work, starts[role], tls)
             time.sleep(POLL_S)
     finally:
+        # The last read of each socket still open is its count at the end of the play.
+        table = udp_drop_table()
         for run in running.values():
+            run.read_drops(table)
             run.stop()
     return [running[role].record(starts[role], begun) for role, _ in order if role in running]
 
@@ -3571,12 +3765,13 @@ class PlayResult:
                 "findings": self.findings,
                 "records": [{"role": r.role, "program": r.proc.program, "args": list(r.proc.args),
                              "ends": r.proc.ends, "ready": r.proc.ready, "status": r.status, "text": r.text,
-                             "starts": r.starts, "err": r.err, "ended_s": r.ended_s} for r in self.records]}
+                             "starts": r.starts, "err": r.err, "ended_s": r.ended_s, "drops": r.drops}
+                            for r in self.records]}
 
     @staticmethod
     def from_json(doc: dict) -> PlayResult:
         records = [Record(r["role"], Proc(r["program"], tuple(r["args"]), r["ends"], r["ready"]), r["status"],
-                          r["text"], r["starts"], r["err"], r.get("ended_s")) for r in doc["records"]]
+                          r["text"], r["starts"], r["err"], r.get("ended_s"), r.get("drops")) for r in doc["records"]]
         return PlayResult(doc["unmeasured"], records, doc["port"], doc["router_log"], list(doc["findings"]))
 
 
@@ -4171,6 +4366,26 @@ class Built:
     # linker printed, headed by what it is.
     said: str = ""
 
+    def to_json(self, top: pathlib.Path) -> dict:
+        """The build as a manifest of the tree `top` records it, its executable named from `top`."""
+        return {"exe": None if self.exe is None else self.exe.relative_to(top).as_posix(), "why": self.why,
+                "measured": self.measured, "said": self.said}
+
+    @staticmethod
+    def from_json(doc: dict, top: pathlib.Path) -> Built:
+        exe = doc.get("exe")
+        return Built(None if exe is None else top / exe, doc.get("why", ""), bool(doc.get("measured", True)),
+                     doc.get("said", ""))
+
+
+@dataclass
+class Prebuilt:
+    """A tree of programs and their two libraries built once (`--build-into`) and read where it now
+    lies, `top`: every build it holds (`Builder.build`), by program and library letter."""
+
+    top: pathlib.Path
+    built: dict[tuple[str, str], Built]
+
 
 @dataclass
 class Paired:
@@ -4259,32 +4474,27 @@ def deciding_pairs(declared: bool) -> int:
     return _DECIDING_PAIRS[declared]
 
 
-class Runner:
-    def __init__(self, host, subject: Library, reference: Library, zenohd: pathlib.Path, scratch: pathlib.Path,
-                 control: bool, network: Network | None = None, group_batch: int | None = None,
-                 until: float | None = None):
-        self.host = host
-        # The wall clock (seconds since the epoch) past which no play may run: a scenario whose plays
-        # could outlast it is not started, so a caller's own time limit never cuts a play and every
-        # scenario still gets its line.
-        self.until = until
-        # The batch the library's group states (`library_group_batch`), which the control is built
-        # at too; a script case's router whose group takes it is started at it.
-        self.group_batch = group_batch
-        self.network = network if network is not None else Network("own")
-        self.libs = {LIBRARY: subject, REFERENCE: reference}
-        self.zenohd = zenohd
-        self.scratch = scratch
-        self.control = control
-        self.built: dict[tuple[str, str], Built] = {}
+class Builder:
+    """The programs of a run, each built against a library once (`build`) in `scratch`; given a tree
+    built once (`prebuilt`, `--prebuilt`), read from that tree and never compiled, a build it does
+    not hold refused. `libs` is the runner's own table of the two libraries."""
 
-    def line(self, sc: Scenario | ScriptCase, lib: Library, verdict: str) -> None:
-        say(f"pico-upstream on {self.host.name} {self.host.width}: {sc.id} on {lib.label}: {verdict}")
+    def __init__(self, host, libs: dict[str, Library], scratch: pathlib.Path, prebuilt: Prebuilt | None = None):
+        self.host = host
+        self.libs = libs
+        self.scratch = scratch
+        self.prebuilt = prebuilt
+        self.built: dict[tuple[str, str], Built] = dict(prebuilt.built) if prebuilt is not None else {}
 
     def build(self, path: str, letter: str) -> Built:
+        """The program `path` built against the library `letter` names, once: compiled into
+        `scratch/build/<letter>/<set>/<name>`, or read from the tree built once."""
         key = (path, letter)
         if key in self.built:
             return self.built[key]
+        if self.prebuilt is not None:
+            raise Refusal(f"{self.prebuilt.top} holds no build of {path} against {self.libs[letter].label}: it is "
+                          "a build of other sets or of the other arm (--build-into)")
         program = PROGRAMS[path]
         work = self.scratch / "build" / letter / program.set / program.name
         work.mkdir(parents=True, exist_ok=True)
@@ -4319,6 +4529,33 @@ class Runner:
                 done = Built(exe)
         self.built[key] = done
         return done
+
+
+class Runner:
+    def __init__(self, host, subject: Library, reference: Library, zenohd: pathlib.Path, scratch: pathlib.Path,
+                 control: bool, network: Network | None = None, group_batch: int | None = None,
+                 until: float | None = None, prebuilt: Prebuilt | None = None):
+        self.host = host
+        # The wall clock (seconds since the epoch) past which no play may run: a scenario whose plays
+        # could outlast it is not started, so a caller's own time limit never cuts a play and every
+        # scenario still gets its line.
+        self.until = until
+        # The batch the library's group states (`library_group_batch`), which the control is built
+        # at too; a script case's router whose group takes it is started at it.
+        self.group_batch = group_batch
+        self.network = network if network is not None else Network("own")
+        self.libs = {LIBRARY: subject, REFERENCE: reference}
+        self.zenohd = zenohd
+        self.scratch = scratch
+        self.control = control
+        # The programs' builds; from the tree `prebuilt` names, read and not compiled.
+        self.builder = Builder(host, self.libs, scratch, prebuilt)
+
+    def line(self, sc: Scenario | ScriptCase, lib: Library, verdict: str) -> None:
+        say(f"pico-upstream on {self.host.name} {self.host.width}: {sc.id} on {lib.label}: {verdict}")
+
+    def build(self, path: str, letter: str) -> Built:
+        return self.builder.build(path, letter)
 
     def attempt(self, sc: Scenario, letters: dict[str, str], tag: str) -> tuple[str, bool, str]:
         """One play of the scenario with each role's program built against the library its letter
@@ -4649,12 +4886,24 @@ class Runner:
         tally = {"PASS": 0, "FAIL": 0, "NOT-MEASURED": 0, "NOT-CARRIED": 0}
         opened: list[Paired] = []
         for sc in self.by_need(scenarios):
+            began = time.monotonic()
             verdict = self.scenario(sc, opened)
+            self.took(sc, "its turn", began)
             if verdict is not None:
                 tally[verdict] += 1
         for i, paired in enumerate(opened):
+            began = time.monotonic()
             tally[self.pairs(paired, len(opened) - i)] += 1
+            self.took(paired.sc, "its further pairs", began)
         return tally
+
+    def took(self, sc: Scenario | ScriptCase, what: str, began: float) -> None:
+        """The line of how many seconds a part of a scenario's plays took (`what`, begun at the
+        monotonic `began`), its builds and every play of both libraries in it: a run's log says where
+        its time went, by which a caller splits the scenarios across runs. Not a verdict line, whose
+        shape (`line`) names a library."""
+        say(f"pico-upstream on {self.host.name} {self.host.width}: {sc.id}: {what} took "
+            f"{time.monotonic() - began:.1f} s")
 
     def timed(self, sc: Scenario, plays: int, bound_s: float) -> bool:
         """`plays` plays of the scenario held to `bound_s` in the place of its own bound, the control's
@@ -4714,6 +4963,10 @@ class Runner:
 def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] = run_provider) -> int:
     sets = [s for s in args.sets.split(",") if s] if args.sets else None
     only = [s for s in args.only.split(",") if s] if args.only else None
+    if getattr(args, "build_into", None):
+        return cmd_build(args, sets, run)
+    if getattr(args, "prebuilt", None):
+        return cmd_replay(args, sets, only, run)
     host_name = "windows" if args.package or sys.platform == "win32" else "linux"
     sanitizer = getattr(args, "sanitizer", None) or ""
     if sanitizer:
@@ -4761,45 +5014,351 @@ def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] 
             target = host_triple()
             subject, features = host_library(args.host_library, scratch, sanitizer)
             network = linux_network()
-        if sanitizer:
-            say(f"pico-upstream on {host.name} {host.width}: {subject.label} and the programs built against "
-                f"it run under {SANITIZERS[sanitizer].title}; zenoh-pico and its programs under none")
-        scenarios, gated = played_by_header(selected(host_name, sets, only, subject.multi), subject.on)
-        for sc, off in gated:
-            say(f"pico-upstream on {host.name} {host.width}: {sc.id} on {subject.label}: not played: its gate "
-                f"needs {', '.join(off)} off, and the library's header states {'it' if len(off) == 1 else 'them'} on")
+        say_sanitizer(host, subject)
+        scenarios = arm_scenarios(host, subject, sets, only)
         refusal = timing_refusal(args, scenarios)
         if refusal:
             raise Refusal(refusal)
-        say(f"pico-upstream on {host.name} {host.width}: {subject.label} is zenoh-pico's "
-            f"{ARM_WORDS[subject.multi]} arm; {len(scenarios)} scenario(s) of that arm play")
-        say(f"pico-upstream on {host.name} {host.width}: the scenarios play "
-            + {"sandbox": "each in a network namespace of its own", "own": "on this process's own network",
-               "shared": f"on the host's shared network; {network.why}"}[network.mode])
+        say_arm(host, subject, network, len(scenarios))
         # A host that cannot compile judges nothing: each scenario is not measured, nothing is built.
         missing = host.compiler_missing(scratch, any(PROGRAMS[p].cxx for p in programs_of(scenarios)))
         if missing is not None:
             tally = unmeasured_all(host, subject, scenarios, missing)
             say_tally(host, subject, scenarios, tally, args.no_control)
             return 0 if run_passed(tally, len(scenarios)) else 1
-        # The control is built at the numbers of the library's own value switches, so a script that
-        # sends past zenoh-pico's CMake defaults plays on two builds that both rejoin it or neither.
         values = library_values(subject)
-        reference = reference_library(host, features, target, scratch, values, provisions.tls)
-        if reference.multi != subject.multi:
-            raise Refusal(f"zenoh-pico built as the same build is its {ARM_WORDS[reference.multi]} arm, and the "
-                          f"library its {ARM_WORDS[subject.multi]} one")
-        if any(PROGRAMS[proc.program].crypto for sc in scenarios if isinstance(sc, Scenario)
-               for _, proc in order_of(sc)):
-            provide_crypto(subject, lambda: vendored_crypto(host, scratch), f"{host.name} {host.width}")
+        reference = prepared_reference(host, subject, features, target, scratch, values, provisions.tls, scenarios)
         runner = Runner(host, subject, reference, zenohd, scratch, not args.no_control, network,
                         library_group_batch(wz_config.load_decl(), values), args.until)
-        if getattr(args, "measure", None) is not None:
-            timed = [runner.timed(sc, args.measure, args.measure_bound) for sc in scenarios]
-            return 0 if all(timed) else 1
-        tally = runner.tally(scenarios)
-        say_tally(host, subject, scenarios, tally, args.no_control)
-        return 0 if run_passed(tally, len(scenarios)) else 1
+        return judged(args, runner, host, subject, scenarios)
+
+
+def say_sanitizer(host, subject: Library) -> None:
+    if subject.sanitizer:
+        say(f"pico-upstream on {host.name} {host.width}: {subject.label} and the programs built against "
+            f"it run under {SANITIZERS[subject.sanitizer].title}; zenoh-pico and its programs under none")
+
+
+def arm_scenarios(host, subject: Library, sets: list[str] | None,
+                  only: list[str] | None) -> list[Scenario | ScriptCase]:
+    """The scenarios of the sets and ids asked that a run on `subject` plays: those of its threading
+    arm (`selected`) less those its header leaves a program of to the stub of its gate
+    (`played_by_header`), each of which is said."""
+    scenarios, gated = played_by_header(selected(host.name, sets, only, subject.multi), subject.on)
+    for sc, off in gated:
+        say(f"pico-upstream on {host.name} {host.width}: {sc.id} on {subject.label}: not played: its gate "
+            f"needs {', '.join(off)} off, and the library's header states {'it' if len(off) == 1 else 'them'} on")
+    return scenarios
+
+
+def say_arm(host, subject: Library, network: Network, played: int) -> None:
+    say(f"pico-upstream on {host.name} {host.width}: {subject.label} is zenoh-pico's "
+        f"{ARM_WORDS[subject.multi]} arm; {played} scenario(s) of that arm play")
+    say(f"pico-upstream on {host.name} {host.width}: the scenarios play "
+        + {"sandbox": "each in a network namespace of its own", "own": "on this process's own network",
+           "shared": f"on the host's shared network; {network.why}"}[network.mode])
+
+
+def prepared_reference(host, subject: Library, features: list[str], target: str, scratch: pathlib.Path,
+                       values: dict[str, int], tls: Callable[[], pathlib.Path],
+                       scenarios: list[Scenario | ScriptCase]) -> Library:
+    """The control of `subject`: zenoh-pico built as the same build (`reference_library`) at the
+    numbers of the library's own value switches `values`, so a script that sends past zenoh-pico's
+    CMake defaults plays on two builds that both rejoin it or neither; refused in the other threading
+    arm. Beside `subject`, the Mbed TLS crypto library where a program of the scenarios calls Mbed TLS
+    itself (`provide_crypto`)."""
+    reference = reference_library(host, features, target, scratch, values, tls)
+    if reference.multi != subject.multi:
+        raise Refusal(f"zenoh-pico built as the same build is its {ARM_WORDS[reference.multi]} arm, and the "
+                      f"library its {ARM_WORDS[subject.multi]} one")
+    if any(PROGRAMS[proc.program].crypto for sc in scenarios if isinstance(sc, Scenario)
+           for _, proc in order_of(sc)):
+        provide_crypto(subject, lambda: vendored_crypto(host, scratch), f"{host.name} {host.width}")
+    return reference
+
+
+def judged(args: argparse.Namespace, runner: Runner, host, subject: Library,
+           scenarios: list[Scenario | ScriptCase]) -> int:
+    """The run's exit status: the timing diagnosis's (`--measure`), else the tally's (`run_passed`)."""
+    if getattr(args, "measure", None) is not None:
+        timed = [runner.timed(sc, args.measure, args.measure_bound) for sc in scenarios]
+        return 0 if all(timed) else 1
+    tally = runner.tally(scenarios)
+    say_tally(host, subject, scenarios, tally, args.no_control)
+    return 0 if run_passed(tally, len(scenarios)) else 1
+
+
+# ---------------------------------------------------------------------------
+# Built once, played in parts
+# ---------------------------------------------------------------------------
+
+PREBUILT_SCHEMA = "pico-upstream-prebuilt/1"
+PREBUILT_MANIFEST = "manifest.json"
+PREBUILT_HOST = ("a tree built once and played elsewhere is a Linux host's: a Windows program names the host's "
+                 "loopback adapter in its text (`with_loopback`), so it is built on the host that plays it, and "
+                 "a Windows release plays from its package (--package)")
+# The tools a tree built once is made with, besides the source: each one's own words of what it is.
+TOOLCHAIN_COMMANDS = (("rustc", ("rustc", "-vV")), ("cargo", ("cargo", "-V")), ("cc", ("cc", "--version")),
+                      ("c++", ("c++", "--version")), ("cmake", ("cmake", "--version")))
+
+
+def builds_of(scenarios: list[Scenario | ScriptCase]) -> list[tuple[str, str]]:
+    """Every build a run of the scenarios with the control asks for (`Builder.build`), by program and
+    library letter: a scenario's subject against the library and zenoh-pico, its peer against
+    zenoh-pico alone; a script case's programs against both, each library playing the case whole."""
+    keys: set[tuple[str, str]] = set()
+    for sc in scenarios:
+        if isinstance(sc, ScriptCase):
+            keys |= {(path, letter) for path in sc.programs for letter in (LIBRARY, REFERENCE)}
+            continue
+        for role, proc in order_of(sc):
+            keys |= {(proc.program, REFERENCE)} | ({(proc.program, LIBRARY)} if role == "subject" else set())
+    return sorted(keys)
+
+
+def toolchain_of(sanitizer: str) -> dict[str, str]:
+    """What each tool a tree is built with says it is (`TOOLCHAIN_COMMANDS`), run from `crates/`, where
+    the toolchain file picks rustc and cargo, and under `sanitizer` with the nightly the library is
+    then built by; `absent` for a tool this host does not have."""
+    env = dict(os.environ)
+    if sanitizer:
+        env["RUSTUP_TOOLCHAIN"] = nightly_channel(NIGHTLY_PINS.read_text(encoding="utf-8"))
+    said: dict[str, str] = {}
+    for name, cmd in TOOLCHAIN_COMMANDS:
+        try:
+            done = subprocess.run(list(cmd), cwd=CRATES, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            said[name] = "absent"
+            continue
+        said[name] = done.stdout.strip() if done.returncode == 0 else f"exit {done.returncode}: {done.stdout.strip()}"
+    return said
+
+
+def build_inputs(profile: str, sanitizer: str) -> dict:
+    """What a tree built once is a build of: the checkout (`tree_root.identity`: HEAD's tree, each
+    change against it and each untracked file git does not ignore, every submodule the same, and not
+    the path), the profile and its sanitizer, and the toolchain (`toolchain_of`)."""
+    import tree_root  # it takes locks with fcntl, which Windows has not; a tree built once is Linux's
+
+    try:
+        source = tree_root.identity(ROOT)
+    except (tree_root.Unusable, tree_root.GitError) as err:
+        raise Refusal(f"the checkout cannot be named, so no build of it can be told from another's: {err}") from err
+    return {"source": source, "profile": {"name": profile, "sanitizer": sanitizer},
+            "toolchain": toolchain_of(sanitizer)}
+
+
+def inputs_digest(inputs: dict) -> str:
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def inputs_differ(built: dict, now: dict) -> list[str]:
+    """Each part of the inputs a tree was built from (`built`) that this checkout and host (`now`)
+    state otherwise, named with both."""
+    def first(text: object) -> str:
+        return str(text).splitlines()[0] if str(text) else ""
+
+    differ = []
+    if built.get("source") != now.get("source"):
+        differ.append(f"the source tree (built from {built.get('source')}, this checkout is {now.get('source')})")
+    if built.get("profile") != now.get("profile"):
+        differ.append(f"the profile (built as {built.get('profile')}, asked as {now.get('profile')})")
+    tools, here = built.get("toolchain") or {}, now.get("toolchain") or {}
+    for name in sorted(set(tools) | set(here)):
+        if tools.get(name) != here.get(name):
+            differ.append(f"{name} (built with {first(tools.get(name, 'absent'))!r}, this host has "
+                          f"{first(here.get(name, 'absent'))!r})")
+    return differ
+
+
+def git_ignores(path: pathlib.Path) -> bool:
+    return subprocess.run(["git", "-C", str(ROOT), "check-ignore", "-q", "--", str(path)], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode == 0
+
+
+def build_dir_refusal(top: pathlib.Path, root: pathlib.Path = ROOT,
+                      ignored: Callable[[pathlib.Path], bool] = git_ignores) -> str | None:
+    """Why `top` cannot take a tree built once (None where it can): it holds anything already, whose
+    files would stand beside the new tree's as if they were its own; or it lies inside the checkout
+    `root` where git does not ignore it, so the tree written there would move the identity of the
+    checkout it is recorded as a build of (`build_inputs`)."""
+    if top.exists() and (not top.is_dir() or any(top.iterdir())):
+        return f"{top} is not an empty directory; a tree is built into one of its own"
+    if (top == root or root in top.parents) and not ignored(top):
+        return (f"{top} lies inside the checkout where git does not ignore it, so the tree written there would "
+                "change the checkout it is a build of; build it outside the checkout or under an ignored path")
+    return None
+
+
+def prebuilt_manifest(scratch: pathlib.Path, inputs: dict, sets: list[str], libs: dict[str, Library],
+                      built: dict[tuple[str, str], Built]) -> dict:
+    """The manifest of the tree built in `scratch`, every path named from it: the inputs it is a build
+    of and their digest, the sets it was built for, each library as a run reads it (its label, its
+    header directory, the shared libraries the programs load, what its header states, its sanitizer
+    and why its Mbed TLS crypto library is missing), and each build, its executable or why there is
+    none."""
+    def rel(path: pathlib.Path) -> str:
+        return path.relative_to(scratch).as_posix()
+
+    libraries = {letter: {"label": lib.label, "include": rel(lib.includes[0]),
+                          "link": [rel(f) for d in lib.run_from for f in sorted(d.iterdir())],
+                          "tls": lib.tls, "multi": lib.multi, "on": sorted(lib.on), "sanitizer": lib.sanitizer,
+                          "crypto_missing": lib.crypto_missing}
+                 for letter, lib in sorted(libs.items())}
+    return {"schema": PREBUILT_SCHEMA, "inputs": inputs, "digest": inputs_digest(inputs), "sets": list(sets),
+            "libraries": libraries,
+            "built": [{"path": path, "letter": letter, **b.to_json(scratch)}
+                      for (path, letter), b in sorted(built.items())]}
+
+
+def place_prebuilt(scratch: pathlib.Path, top: pathlib.Path, manifest: dict) -> None:
+    """The products `manifest` names, copied from `scratch` to `top` at the same paths under it, so the
+    programs find their libraries as they were linked to (`run_path_words`); the manifest last, so a
+    copy cut short is no tree a run reads."""
+    for doc in manifest["libraries"].values():
+        shutil.copytree(scratch / doc["include"], top / doc["include"], symlinks=True)
+        for name in doc["link"]:
+            (top / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(scratch / name, top / name, follow_symlinks=False)
+    for doc in manifest["built"]:
+        if doc["exe"] is not None:
+            (top / doc["exe"]).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(scratch / doc["exe"], top / doc["exe"])
+    (top / PREBUILT_MANIFEST).write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def read_prebuilt(top: pathlib.Path, now: Callable[[dict], dict]) -> tuple[dict, dict[str, Library], Prebuilt]:
+    """The tree built once at `top`, wherever it was moved: its manifest, its two libraries and its
+    builds, each path read from `top`. Refused where it has no manifest a run reads, where its digest
+    is not that of the inputs it records, where `now` (the inputs of this checkout and host, given the
+    profile it records) differs from them, naming each part that differs, and where a file it names
+    is missing."""
+    path = top / PREBUILT_MANIFEST
+    if not path.is_file():
+        raise Refusal(f"{top} holds no {PREBUILT_MANIFEST}: it is no tree --build-into wrote, or its copy is not whole")
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as err:
+        raise Refusal(f"{path} cannot be read: {err}") from err
+    if not isinstance(manifest, dict) or manifest.get("schema") != PREBUILT_SCHEMA:
+        raise Refusal(f"{path} is not of the schema {PREBUILT_SCHEMA} this runner reads")
+    inputs = manifest.get("inputs")
+    if not isinstance(inputs, dict) or inputs_digest(inputs) != manifest.get("digest"):
+        raise Refusal(f"{path} states a digest that is not the digest of the inputs it records")
+    current = now(inputs.get("profile") or {})
+    if inputs_digest(current) != manifest["digest"]:
+        raise Refusal(f"{top} was built from other inputs than this checkout's and this host's: "
+                      f"{'; '.join(inputs_differ(inputs, current))}; a stale build judges nothing, so build it again "
+                      "with --build-into")
+    try:
+        libs: dict[str, Library] = {}
+        for letter in (LIBRARY, REFERENCE):
+            doc = manifest["libraries"][letter]
+            include = top / doc["include"]
+            links = [top / name for name in doc["link"]]
+            for needed in [include / "zenoh-pico" / "config.h", *links]:
+                if not needed.exists():
+                    raise Refusal(f"{top} has no {needed.relative_to(top).as_posix()}: its copy is not whole")
+            libs[letter] = Library(letter, doc["label"], [include], [], [], bool(doc["tls"]),
+                                   crypto_missing=doc["crypto_missing"], multi=bool(doc["multi"]),
+                                   on=frozenset(doc["on"]), sanitizer=doc["sanitizer"],
+                                   run_from=sorted({link.parent for link in links}))
+        built: dict[tuple[str, str], Built] = {}
+        for doc in manifest["built"]:
+            build = Built.from_json(doc, top)
+            if build.exe is not None and not build.exe.is_file():
+                raise Refusal(f"{top} has no {doc['exe']}: its copy is not whole")
+            built[(doc["path"], doc["letter"])] = build
+    except (KeyError, TypeError) as err:
+        raise Refusal(f"{path} does not state {err} as a manifest of a tree built once does") from err
+    return manifest, libs, Prebuilt(top, built)
+
+
+def cmd_build(args: argparse.Namespace, sets: list[str] | None, run: Callable[[str, dict[str, str]], int]) -> int:
+    """`--build-into DIR`: the library of the profile, zenoh-pico as its control, and every program the
+    scenarios of the sets asked in the library's arm build against them (`builds_of`), built once in a
+    directory of their own and copied into DIR with its manifest (`prebuilt_manifest`), to be played
+    in parts with `--prebuilt DIR`, from wherever DIR is moved to. A program that does not build is
+    recorded with why, as a run would say it; a host that cannot compile is refused."""
+    if not sys.platform.startswith("linux"):
+        raise Refusal(PREBUILT_HOST)
+    selected("linux", sets, None)
+    top = pathlib.Path(args.build_into).resolve()
+    if not top.exists():
+        top.mkdir(parents=True)
+    refusal = build_dir_refusal(top)
+    if refusal:
+        raise Refusal(refusal)
+    sanitizer = getattr(args, "sanitizer", None) or ""
+    provisions = Provisions(None, pathlib.Path(args.mbedtls) if args.mbedtls else None, run)
+    provisions.configuration()
+    inputs = build_inputs(args.host_library, sanitizer)
+    with tempfile.TemporaryDirectory(prefix="pico-upstream-build-") as tmp:
+        scratch = pathlib.Path(tmp)
+        host = Linux()
+        target = host_triple()
+        subject, features = host_library(args.host_library, scratch, sanitizer)
+        scenarios = arm_scenarios(host, subject, sets, None)
+        missing = host.compiler_missing(scratch, any(PROGRAMS[p].cxx for p in programs_of(scenarios)))
+        if missing is not None:
+            raise Refusal(f"this host cannot compile the programs, so it builds no tree to play ({missing})")
+        reference = prepared_reference(host, subject, features, target, scratch, library_values(subject),
+                                       provisions.tls, scenarios)
+        builder = Builder(host, {LIBRARY: subject, REFERENCE: reference}, scratch)
+        for path, letter in builds_of(scenarios):
+            builder.build(path, letter)
+        manifest = prebuilt_manifest(scratch, inputs, sets or list(HOST_SETS["linux"]), builder.libs, builder.built)
+        place_prebuilt(scratch, top, manifest)
+    unbuilt = sum(1 for doc in manifest["built"] if doc["exe"] is None)
+    say(f"pico-upstream on {host.name} {host.width}: {top} holds {len(manifest['built']) - unbuilt} build(s) of the "
+        f"programs of {len(scenarios)} scenario(s) of the {ARM_WORDS[subject.multi]} arm against {subject.label} "
+        f"and {reference.label}, and {unbuilt} that did not build, with why (digest {manifest['digest']}); "
+        f"play them with --prebuilt {top}")
+    return 0
+
+
+def cmd_replay(args: argparse.Namespace, sets: list[str] | None, only: list[str] | None,
+               run: Callable[[str, dict[str, str]], int]) -> int:
+    """`--prebuilt DIR`: the scenarios asked (`--sets`, else the sets DIR was built for; `--only`)
+    played and judged as a run judges them, every program read from DIR and none built. Refused where
+    DIR is not the build of this checkout with this toolchain (`read_prebuilt`), and, before anything
+    plays, where it holds no build a scenario asked needs."""
+    if not sys.platform.startswith("linux"):
+        raise Refusal(PREBUILT_HOST)
+    top = pathlib.Path(args.prebuilt).resolve()
+    manifest, libs, prebuilt = read_prebuilt(
+        top, lambda profile: build_inputs(str(profile.get("name", "")), str(profile.get("sanitizer", ""))))
+    subject, reference = libs[LIBRARY], libs[REFERENCE]
+    sets = sets if sets is not None else list(manifest.get("sets") or HOST_SETS["linux"])
+    selected("linux", sets, None)
+    refusal = timing_refusal(args)
+    if refusal:
+        raise Refusal(refusal)
+    if subject.sanitizer:
+        os.environ.setdefault(SANITIZERS[subject.sanitizer].options_variable, SANITIZERS[subject.sanitizer].options)
+    zenohd = Provisions(pathlib.Path(args.zenohd) if args.zenohd else None, None, run).router()
+    if not zenohd.is_file():
+        raise Refusal(f"no zenohd at {zenohd}")
+    host, network = Linux(), linux_network()
+    with tempfile.TemporaryDirectory(prefix="pico-upstream-", ignore_cleanup_errors=True) as tmp:
+        scratch = pathlib.Path(tmp)
+        say_sanitizer(host, subject)
+        scenarios = arm_scenarios(host, subject, sets, only)
+        refusal = timing_refusal(args, scenarios)
+        if refusal:
+            raise Refusal(refusal)
+        unheld = [key for key in builds_of(scenarios) if key not in prebuilt.built]
+        if unheld:
+            named = ", ".join(f"{path} against {libs[letter].label}" for path, letter in unheld[:3])
+            raise Refusal(f"{top} holds no build of {named}" + (f" and {len(unheld) - 3} more" if len(unheld) > 3 else "")
+                          + f": it was built for the sets {', '.join(manifest.get('sets') or [])}")
+        say(f"pico-upstream on {host.name} {host.width}: the programs are read from {top}, built once "
+            f"(digest {manifest['digest']}), and none is built")
+        say_arm(host, subject, network, len(scenarios))
+        runner = Runner(host, subject, reference, zenohd, scratch, not args.no_control, network,
+                        library_group_batch(wz_config.load_decl(), library_values(subject)), args.until, prebuilt)
+        return judged(args, runner, host, subject, scenarios)
 
 
 def played_by_header(scenarios: list[Scenario | ScriptCase], on: frozenset[str]) \
@@ -4848,7 +5407,55 @@ def run_passed(tally: dict[str, int], scenarios: int) -> bool:
     return tally["PASS"] > 0 and tally["PASS"] + tally["NOT-CARRIED"] == scenarios
 
 
-def cmd_list() -> int:
+def played_ids(host_name: str, sets: list[str] | None, only: list[str] | None, multi: bool,
+               on: frozenset[str]) -> list[str]:
+    """The ids of the scenarios a run on `host_name` plays against a library of the threading arm
+    `multi` whose header states the switches `on` on (`selected`, then `played_by_header`)."""
+    return [sc.id for sc in played_by_header(selected(host_name, sets, only, multi), on)[0]]
+
+
+def list_library(args: argparse.Namespace,
+                 run: Callable[[str, dict[str, str]], int]) -> tuple[str, bool, frozenset[str]]:
+    """The host, the threading arm and the switches on of the library `--list` is narrowed to: a host
+    library's, read from the header its build would carry (`host_header`; on Windows the package's,
+    `pwp.package_header`) with nothing built, or a tree built once's, read from its manifest
+    (`read_prebuilt`, refused where it is stale)."""
+    if args.prebuilt:
+        if not sys.platform.startswith("linux"):
+            raise Refusal(PREBUILT_HOST)
+        _, libs, _ = read_prebuilt(pathlib.Path(args.prebuilt).resolve(), lambda profile: build_inputs(
+            str(profile.get("name", "")), str(profile.get("sanitizer", ""))))
+        return "linux", libs[LIBRARY].multi, libs[LIBRARY].on
+    target = host_triple()
+    if sys.platform == "win32":
+        decl = wz_config.load_decl()
+        plan = pwp.resolve_profile(decl, args.host_library)
+        features = pwp.library_features(plan["features"], wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
+        header = pwp.package_header(decl, features, plan["env"], pwp.arch_of_target(target))
+        host_name = "windows"
+    else:
+        Provisions(None, None, run).configuration()
+        header = host_header(args.host_library, target)[2]
+        host_name = "linux"
+    return (host_name, header_multi_thread(header, f"the config.h of {pwp.LIBRARY} {args.host_library}"),
+            frozenset(wz_config.pico_flag_states(header)[0]))
+
+
+def cmd_list(args: argparse.Namespace | None = None,
+             run: Callable[[str, dict[str, str]], int] = run_provider) -> int:
+    """Every scenario of each host and arm and every program left out, with its reason; narrowed to a
+    library (`--host-library` or `--prebuilt`, with `--sets` and `--only`), the ids of the
+    scenarios a run on it plays alone, one a line (`played_ids`)."""
+    if args is not None and (getattr(args, "host_library", None) or getattr(args, "prebuilt", None)):
+        if args.host_library and args.prebuilt:
+            raise Refusal("--list reads one library: a host library's (--host-library) or a tree built once's "
+                          "(--prebuilt)")
+        sets = [s for s in args.sets.split(",") if s] if args.sets else None
+        only = [s for s in args.only.split(",") if s] if args.only else None
+        host_name, multi, on = list_library(args, run)
+        for sc_id in played_ids(host_name, sets, only, multi, on):
+            print(sc_id)
+        return 0
     for host in HOSTS:
         for multi in BOTH_ARMS:
             where = f"{host} {ARM_WORDS[multi]}"
@@ -4944,14 +5551,14 @@ def selftest() -> int:
            and not instrumented("                 U malloc@GLIBC_2.2.5\n", "address"))
     reports = [Record("subject", Proc("t.c"), 1, "up\n==7==ERROR: AddressSanitizer: heap-use-after-free on x\nmore\n"),
                Record("peer", Proc("p.c"), 0, "WARNING: ThreadSanitizer: data race (pid=9)\n"),
-               Record("other", Proc("o.c"), 0, "", err="SUMMARY: ThreadSanitizer: data race f.c:3 in g\n"),
+               Record("other", Proc("o.c"), 0, "", err="SUMMARY: ThreadSanitizer: data race /w/f.c:3 in g\n"),
                Record("quiet", Proc("q.c"), 0, "runtime error: none here\n")]
     found_reports = sanitizer_findings(reports, {"subject", "other", "quiet"})
     expect("a report is read from the output and the standard error of a process built against the library, its "
            "first line said, and not from a peer's or a process that printed none",
            found_reports == ["the subject printed a sanitizer's report: ==7==ERROR: AddressSanitizer: "
                              "heap-use-after-free on x",
-                             "the other printed a sanitizer's report: SUMMARY: ThreadSanitizer: data race f.c:3 in g"],
+                             "the other printed a sanitizer's report: SUMMARY: ThreadSanitizer: data race /w/f.c:3 in g"],
            found_reports)
 
     def sanitized_runner(sanitizer: str) -> Runner:
@@ -4965,6 +5572,32 @@ def selftest() -> int:
            refused(lambda: Linux().compile_sanitized("cc", [], [], ["a.c"], pathlib.Path("a"),
                                                      Library(LIBRARY, "w", [], [], [], sanitizer="address"),
                                                      Crypto([], []), pathlib.Path("."))))
+    run_words = run_path_words(Library(LIBRARY, "w", [], [], [], run_from=[pathlib.Path("/t/run/lib-W")]),
+                               pathlib.Path("/t/run/build/W/tests/z_a"))
+    expect("a program names its library's directory from its own, with no path of the tree it was built in",
+           run_words == ["-Wl,-rpath,$ORIGIN/../../../../lib-W"], run_words)
+    if sys.platform.startswith("linux") and shutil.which("cc") is not None:
+        with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as tmp:
+            built_in, moved_to = pathlib.Path(tmp) / "built", pathlib.Path(tmp) / "moved"
+            libdir, work = built_in / "lib-W", built_in / "build" / "W" / "tests" / "probe"
+            libdir.mkdir(parents=True)
+            work.mkdir(parents=True)
+            (libdir / "probe.c").write_text("int probe(void) { return 7; }\n", encoding="utf-8")
+            (work / "main.c").write_text("int probe(void);\nint main(void) { return probe() == 7 ? 0 : 1; }\n",
+                                         encoding="utf-8")
+            steps = [["cc", "-shared", "-fPIC", "-o", str(libdir / "libprobe.so"), str(libdir / "probe.c")],
+                     ["cc", "-o", str(work / "probe"), str(work / "main.c"), "-L", str(libdir), "-lprobe",
+                      *run_path_words(Library(LIBRARY, "w", [], [], [], run_from=[libdir]), work)]]
+            said = [subprocess.run(step, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
+                                   errors="replace") for step in steps]
+            made = all(step.returncode == 0 for step in said)
+            if made:
+                shutil.move(str(built_in), str(moved_to))
+            unaided = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
+            ran = made and subprocess.run([str(moved_to / "build" / "W" / "tests" / "probe" / "probe")], env=unaided,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+            expect("a program linked by those words loads its library from the tree moved whole to another path",
+                   ran and not built_in.exists(), [step.stdout for step in said])
     expect("a sanitizer is a host library's: a package's run naming one is refused",
            arguments_refused(argparse.Namespace(package="z", host_library=None, zenohd="d", sanitizer="address"))
            and not arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd=None,
@@ -5330,6 +5963,54 @@ def selftest() -> int:
     expect("a sandboxed play hands back when each process ended",
            [rec.ended_s for rec in round_trip.records] == [190.0, 200.0], round_trip.records)
 
+    # Red if a table's drops column is read from another column, or a row of another shape is read.
+    table_text = ("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref "
+                  "pointer drops\n"
+                  " 1: 00000000:1D27 00000000:0000 07 00000000:00034000 00:00000000 00000000  1000        0 4242 2 "
+                  "0000000000000000 7\n"
+                  " 2: 0100007F:9C40 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000        0 4343 2 "
+                  "0000000000000000 0\n"
+                  " 3: a row cut short\n")
+    expect("a UDP table is read as each socket's inode and the datagrams it dropped",
+           udp_drops_of(table_text) == {4242: 7, 4343: 0}, udp_drops_of(table_text))
+    stalled_rx = Record("peer", perf.peer, None, "Start listening.\n", drops=5)
+    expect("a process that did not end says what the kernel dropped at its sockets, and one that dropped none "
+           "says nothing of it",
+           judge(perf, [stalled_rx], 300.0)[0] == ("the peer did not end within 300 s, the kernel dropping 5 "
+                                                   "datagram(s) at its UDP sockets")
+           and all(judge(perf, [replace(stalled_rx, drops=n)], 300.0)[0] == "the peer did not end within 300 s"
+                   for n in (0, None)), judge(perf, [stalled_rx], 300.0))
+    dropped_trip = PlayResult.from_json(json.loads(json.dumps(PlayResult("", [stalled_rx], None, None).to_json())))
+    expect("a sandboxed play hands back what the kernel dropped at each process's sockets",
+           [rec.drops for rec in dropped_trip.records] == [5], dropped_trip.records)
+    if udp_drop_table() is not None:
+        # The kernel's own count, read as a play reads it: a socket left unread with a small buffer
+        # drops what does not fit, and the count stays with a start once the socket closes.
+        with tempfile.TemporaryDirectory(prefix="pico-upstream-drops-") as kept, \
+                socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as full, \
+                socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+            full.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
+            full.bind(("127.0.0.1", 0))
+            for _ in range(64):
+                sender.sendto(b"x" * 512, full.getsockname())
+            inode = os.fstat(full.fileno()).st_ino
+            here = Running.__new__(Running)
+            here.role, here.proc, here.stopped, here.ended_at, here.dropped = "peer", perf.peer, False, None, None
+            here.popen = types.SimpleNamespace(pid=os.getpid(), poll=lambda: None, returncode=None)
+            here.log = pathlib.Path(kept) / "peer-1.log"
+            here.log.write_bytes(b"")
+            here.read_drops(udp_drop_table())
+            counted = (here.dropped or {}).get(inode, 0)
+            here.read_drops({})
+            kept_count = (here.dropped or {}).get(inode)
+            # Red if a start that ended is read again: its sockets are another process's by then.
+            here.popen = types.SimpleNamespace(pid=os.getpid(), poll=lambda: 0, returncode=0)
+            here.read_drops({inode: counted + 1000})
+            expect("a start's UDP socket is found by its inode, its kernel count of what it dropped kept once the "
+                   "socket is gone, and an ended start is not read again",
+                   inode in socket_inodes(os.getpid()) and counted > 0 and kept_count == counted
+                   and here.record(1).drops == counted, (counted, kept_count, here.dropped))
+
     def timing_args(**given) -> argparse.Namespace:
         return argparse.Namespace(**{"only": "tests/z_perf_tx", "measure": 3, "measure_bound": 900.0, **given})
 
@@ -5562,10 +6243,26 @@ def selftest() -> int:
     expect("the perf pair plays its peer arm in both orders, on every host, with no router, in a network of its own",
            len(perf) == 2 and all(not sc.router and sc.router_port is None and sc.own_network == PERF_GROUP
                                   and sc.hosts == HOSTS and sc.subject.args == PERF_PEER
-                                  and sc.peer is not None and sc.peer.args == PERF_PEER for sc in perf)
-           and not any(sc_id.startswith("tests/z_perf_") for _, sc_id in HOST_CANNOT_CARRY), perf)
+                                  and sc.peer is not None and sc.peer.args == PERF_PEER for sc in perf), perf)
+    # Red if the perf pair is declared on a host other than Linux, or for a reason other than the end
+    # packet its own text puts droppable and waits on.
+    perf_rows = {key: why for key, why in HOST_CANNOT_CARRY.items() if key[1].startswith("tests/z_perf_")}
+    expect("the perf pair is declared not carried on Linux alone, for the end packet its own text waits on",
+           perf_rows == {("linux", "tests/z_perf_tx"): _perf_end(), ("linux", "tests/z_perf_rx"): _perf_end()}
+           and all(_perf_end_site(name) in why for name in PERF_END_SITES for why in perf_rows.values()),
+           sorted(perf_rows))
+    if (PICO / "CMakeLists.txt").is_file():
+        shifted = {name: (path, line, text) for name, (path, line, text) in PERF_END_SITES.items()
+                   if (PICO / path).read_text(encoding="utf-8").splitlines()[line - 1].strip() != text}
+        expect("each line the perf pair's end is cited by reads its text in the vendored tree", not shifted, shifted)
     expect("the perf pair's client arm is the arm not judged, with its reason",
            set(ARMS_NOT_JUDGED) == {("tests/z_perf_tx", "client"), ("tests/z_perf_rx", "client")})
+    pinned = zenohd_pin((ROOT / ZENOHD_SCRIPT).read_text(encoding="utf-8"))
+    expect("the client arm's reason was measured at the router's pin; a pin that moved plays the arm again",
+           pinned == PERF_CLIENT_MEASURED_AT, (pinned, PERF_CLIENT_MEASURED_AT))
+    expect("a router script's pin is read from its declared default, and one that declares none pins nothing",
+           zenohd_pin('ZENOHD_VERSION="${ZENOHD_VERSION:-0.0.1}"\n') == "0.0.1"
+           and zenohd_pin('echo "$ZENOHD_VERSION"\n') is None)
     for (sc_id, arm), why in ARMS_NOT_JUDGED.items():
         playing = [sc for sc in SCENARIOS if sc.id == sc_id]
         expect(f"{sc_id} is not judged in its {arm} arm, a scenario plays it in another, and says why",
@@ -5797,18 +6494,22 @@ def selftest() -> int:
     found = integration_build_findings(WZ_BUILDS.read_text(encoding="utf-8"))
     expect("wz-builds.sh builds the integration arm's library at the counts zenoh-pico's own tests hold a "
            "host session to", found == [], found)
-    stated = ('pico_build_arm() {\n'
+    stated = ('pico_build_header_arm() {\n'
+              '    (cd crates && env $4 cargo build -p wz-capi-pico-lib --no-default-features \\\n'
+              '}\n'
+              'pico_build_arm() {\n'
               '    if [[ "$1" == integration ]]; then\n'
               '        host_env="$(python3 scripts/lib/pico_upstream_programs.py --host-program-env)" || return 1\n'
               '    fi\n'
-              '    (cd crates && env $arm_env $host_env cargo build -p wz-capi-pico-lib \\\n'
+              '    pico_build_header_arm "$1" "$header" "$target" "$arm_env $host_env"\n'
               '}\n')
     expect("an integration build that reads no host count, or hands its cargo none, is named, and one "
            "that does both is not",
            integration_build_findings(stated) == []
-           and len(integration_build_findings("pico_build_arm() {\n    cargo build\n}\n")) == 2
+           and len(integration_build_findings("pico_build_arm() {\n    cargo build\n}\n")) == 3
            and len(integration_build_findings(stated.replace("integration", "local"))) == 1
-           and len(integration_build_findings(stated.replace("$host_env ", ""))) == 1
+           and len(integration_build_findings(stated.replace(" $host_env", ""))) == 1
+           and len(integration_build_findings(stated.replace("env $4 ", ""))) == 1
            and integration_build_findings("") == [f"scripts/lib/wz-builds.sh defines no {ARM_BUILD}"])
     expect("zenoh-pico's CMake default of a value switch is its anchored limit's default, and a switch "
            "anchored to no limit has none",
@@ -6093,6 +6794,173 @@ def selftest() -> int:
            "--zenohd" not in wrapper.replace('${WZ_ZENOHD_BIN:+--zenohd', "")
            and "--mbedtls" not in wrapper.replace('${WZ_MBEDTLS_PREFIX:+--mbedtls', ""), wrapper)
 
+    took_runner = Runner(Linux(), Library(LIBRARY, "w", [], [], []), Library(REFERENCE, "p", [], [], []),
+                         pathlib.Path("zenohd"), pathlib.Path("."), True)
+    took_ids = ("c11/z_pub", "tests/z_api_bytes_test")
+
+    def turn(sc: Scenario | ScriptCase, opened: list[Paired] | None = None) -> str | None:
+        if sc.id == took_ids[0] and opened is not None:
+            opened.append(Paired(sc, ""))
+            return None
+        return "PASS"
+
+    took_runner.scenario = turn  # type: ignore[method-assign]
+    took_runner.pairs = lambda paired, share: "PASS"  # type: ignore[method-assign]
+    took_out = io.StringIO()
+    with contextlib.redirect_stdout(took_out):
+        took_tally = took_runner.tally([SCENARIO_BY_ID[i] for i in took_ids])
+    took_lines = took_out.getvalue().splitlines()
+    expect("each scenario's turn, and the further pairs of one judged on pairs, say the seconds they took on a line "
+           "of their own that names no library, and the tally is the verdicts'",
+           took_tally["PASS"] == 2
+           and all(sum(1 for line in took_lines
+                       if re.fullmatch(rf"pico-upstream on linux \S*: {re.escape(i)}: its turn took \d+\.\d s", line)) == 1
+                   for i in took_ids)
+           and sum(1 for line in took_lines if line.endswith(" s")
+                   and f": {took_ids[0]}: its further pairs took " in line) == 1
+           and not any(f": {took_ids[1]}: its further pairs" in line for line in took_lines), took_lines)
+
+    pub_sc = SCENARIO_BY_ID["c11/z_pub"]
+    pub_keys = builds_of([pub_sc])
+    script_keys = builds_of([SCRIPT_CASES[0]])
+    expect("a build asks for a scenario's subject against both libraries, its peer against zenoh-pico alone, and a "
+           "script case's programs against both",
+           pub_sc.peer is not None and pub_sc.peer.program != pub_sc.subject.program
+           and pub_keys == sorted({(pub_sc.subject.program, LIBRARY), (pub_sc.subject.program, REFERENCE),
+                                   (pub_sc.peer.program, REFERENCE)})
+           and script_keys == sorted({(p, letter) for p in SCRIPT_CASES[0].programs for letter in (LIBRARY, REFERENCE)}),
+           (pub_keys, script_keys))
+    with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as tmp:
+        base = pathlib.Path(tmp)
+        scratch = base / "scratch"
+        for rel in ("include-W/zenoh-pico/config.h", "include-P/zenoh-pico/config.h", "lib-W/libwz.so",
+                    "lib-P/libzenohpico.so", "build/W/tests/z_a/z_a", "build/P/tests/z_a/z_a", "build/P/c11/z_b/z_b"):
+            (scratch / rel).parent.mkdir(parents=True, exist_ok=True)
+            (scratch / rel).write_text(rel, encoding="utf-8")
+        built_libs = {LIBRARY: Library(LIBRARY, "the library", [scratch / "include-W"], ["-lwz"], [], True,
+                                       crypto_missing="no crypto", multi=False, on=frozenset({"Z_FEATURE_X"}),
+                                       sanitizer="address", run_from=[scratch / "lib-W"]),
+                      REFERENCE: Library(REFERENCE, "zenoh-pico (control)", [scratch / "include-P"], ["-lzenohpico"],
+                                         [], False, multi=False, run_from=[scratch / "lib-P"])}
+        built_table = {("tests/z_a.c", LIBRARY): Built(scratch / "build/W/tests/z_a/z_a"),
+                       ("tests/z_a.c", REFERENCE): Built(scratch / "build/P/tests/z_a/z_a"),
+                       ("c11/z_b.c", REFERENCE): Built(scratch / "build/P/c11/z_b/z_b"),
+                       ("c11/z_b.c", LIBRARY): Built(None, "it did not compile", measured=True, said="tail")}
+        inputs = {"source": "s1", "profile": {"name": "p", "sanitizer": "address"},
+                  "toolchain": {"cc": "cc 1\nmore", "rustc": "rustc 1"}}
+        made = prebuilt_manifest(scratch, inputs, ["tests", "c11"], built_libs, built_table)
+        first_top, moved_top = base / "first", base / "moved"
+        first_top.mkdir()
+        place_prebuilt(scratch, first_top, made)
+        shutil.rmtree(scratch)
+        shutil.move(str(first_top), str(moved_top))
+        asked: list[dict] = []
+
+        def same(profile: dict) -> dict:
+            asked.append(profile)
+            return inputs
+
+        manifest, read_libs, prebuilt = read_prebuilt(moved_top, same)
+        w_lib, p_lib = read_libs[LIBRARY], read_libs[REFERENCE]
+        expect("a tree built once and moved whole is read where it now lies: its libraries' headers and shared "
+               "libraries, what their headers state, and each build, every path under the new place",
+               asked == [inputs["profile"]] and manifest["sets"] == ["tests", "c11"]
+               and w_lib.includes == [moved_top / "include-W"] and w_lib.run_from == [moved_top / "lib-W"]
+               and p_lib.run_from == [moved_top / "lib-P"] and w_lib.label == "the library" and p_lib.label == "zenoh-pico (control)"
+               and w_lib.tls and not p_lib.tls and not w_lib.multi and w_lib.on == frozenset({"Z_FEATURE_X"})
+               and w_lib.sanitizer == "address" and w_lib.crypto_missing == "no crypto"
+               and prebuilt.top == moved_top
+               and prebuilt.built[("tests/z_a.c", LIBRARY)].exe == moved_top / "build/W/tests/z_a/z_a"
+               and all(b.exe is None or b.exe.is_file() for b in prebuilt.built.values())
+               and prebuilt.built[("c11/z_b.c", LIBRARY)] == Built(None, "it did not compile", True, "tail")
+               and all(not str(v).startswith(str(base)) for doc in made["built"] for v in doc.values()),
+               (manifest, read_libs, prebuilt))
+        replayer = Runner(Linux(), w_lib, p_lib, pathlib.Path("zenohd"), base / "runs", True, prebuilt=prebuilt)
+        expect("a run of a tree built once reads each build from it and refuses one it does not hold, compiling "
+               "nothing",
+               replayer.build("tests/z_a.c", REFERENCE).exe == moved_top / "build/P/tests/z_a/z_a"
+               and refused(lambda: replayer.build("c11/z_pub.c", LIBRARY)) and not (base / "runs").exists())
+        expect("a tree is not read where it no longer is",
+               refused(lambda: read_prebuilt(first_top, same)))
+        stale_reasons = []
+        for changed in ({**inputs, "toolchain": {**inputs["toolchain"], "cc": "cc 2"}}, {**inputs, "source": "s2"},
+                        {**inputs, "toolchain": {"rustc": "rustc 1"}}):
+            try:
+                read_prebuilt(moved_top, lambda profile, changed=changed: changed)
+                stale_reasons.append("")
+            except Refusal as err:
+                stale_reasons.append(str(err))
+        expect("a tree built from other inputs than this checkout's and this host's is refused, each part that "
+               "differs named with both",
+               "cc (built with 'cc 1', this host has 'cc 2')" in stale_reasons[0]
+               and "the source tree (built from s1, this checkout is s2)" in stale_reasons[1]
+               and "cc (built with 'cc 1', this host has 'absent')" in stale_reasons[2]
+               and all("--build-into" in why for why in stale_reasons), stale_reasons)
+        manifest_path = moved_top / PREBUILT_MANIFEST
+        kept = manifest_path.read_text(encoding="utf-8")
+        manifest_path.write_text(kept.replace('"source": "s1"', '"source": "s3"'), encoding="utf-8")
+        expect("a manifest whose digest is not that of the inputs it records is refused",
+               refused(lambda: read_prebuilt(moved_top, lambda profile: {**inputs, "source": "s3"})))
+        manifest_path.write_text(kept, encoding="utf-8")
+        (moved_top / "build/P/c11/z_b/z_b").unlink()
+        expect("a tree whose copy lost a program is refused",
+               refused(lambda: read_prebuilt(moved_top, same)))
+        full = base / "full"
+        (full / "x").mkdir(parents=True)
+        inside = base / "checkout" / "products"
+        expect("a tree is built into an empty directory, inside a checkout only where git ignores it",
+               build_dir_refusal(full, base / "checkout", lambda path: True) is not None
+               and build_dir_refusal(base / "none", base / "checkout", lambda path: False) is None
+               and build_dir_refusal(inside, base / "checkout", lambda path: False) is not None
+               and build_dir_refusal(inside, base / "checkout", lambda path: True) is None)
+    if sys.platform.startswith("linux"):
+        read_twice = [build_inputs("p", ""), build_inputs("p", "")]
+        expect("this checkout's inputs are read alike twice: its tree by its identity, the profile, and each tool",
+               read_twice[0] == read_twice[1] and re.fullmatch(r"[0-9a-f]{64}", read_twice[0]["source"]) is not None
+               and read_twice[0]["profile"] == {"name": "p", "sanitizer": ""}
+               and sorted(read_twice[0]["toolchain"]) == sorted(name for name, _ in TOOLCHAIN_COMMANDS), read_twice)
+    expect("a build into a directory is a host library's and plays nothing; a replay names no other library, "
+           "sanitizer or Mbed TLS",
+           not arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd=None, build_into="d"))
+           and arguments_refused(argparse.Namespace(package=None, host_library=None, zenohd=None, build_into="d"))
+           and arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd="z", build_into="d"))
+           and arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd=None, build_into="d",
+                                                    only="c11/z_pub"))
+           and not arguments_refused(argparse.Namespace(package=None, host_library=None, zenohd="z", prebuilt="d"))
+           and not arguments_refused(argparse.Namespace(package=None, host_library=None, zenohd=None, prebuilt="d"))
+           and arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd=None, prebuilt="d"))
+           and arguments_refused(argparse.Namespace(package=None, host_library=None, zenohd=None, prebuilt="d",
+                                                    sanitizer="address")))
+
+    unicast_id = "tests/z_test_peer_unicast"
+    plain_ids = played_ids("linux", None, None, True, frozenset())
+    gated_ids = played_ids("linux", None, None, True, frozenset(NO_LOCAL_DELIVERY))
+    c11_ids = played_ids("linux", ["c11"], None, True, frozenset())
+    expect("a list narrowed to a library names the ids a run on it plays: not one whose gate its header leaves to a "
+           "stub, and only those of the sets and ids asked",
+           unicast_id in plain_ids and unicast_id not in gated_ids and set(gated_ids) < set(plain_ids)
+           and c11_ids and all(i.startswith("c11/") for i in c11_ids)
+           and played_ids("linux", ["c11"], ["c11/z_pub"], True, frozenset()) == ["c11/z_pub"]
+           and set(played_ids("linux", ["tests"], None, False, frozenset())) < set(played_ids("linux", ["tests"], None,
+                                                                                               True, frozenset())),
+           (plain_ids, gated_ids))
+    if sys.platform.startswith("linux"):
+        # The whole door as a caller runs it, through the real header of a release profile: the
+        # provisioning script and the command traces print, and none of it may reach the ids.
+        listed_profile = pwp.RELEASE_PROFILES[0]
+        listed = subprocess.run([sys.executable, str(pathlib.Path(__file__).resolve()), "--list", "--host-library",
+                                 listed_profile, "--sets", "tests"], cwd=ROOT, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
+        header = host_header(listed_profile, host_triple())[2]
+        want_ids = played_ids("linux", ["tests"], None, header_multi_thread(header, listed_profile),
+                              frozenset(wz_config.pico_flag_states(header)[0]))
+        expect("a list narrowed to a host library prints its ids alone on standard output, one a line, as its "
+               "rendered header plays them, and every diagnostic of rendering it on standard error",
+               listed.returncode == 0 and want_ids and listed.stdout.splitlines() == want_ids
+               and "+ rustc -vV" in listed.stderr, (listed.returncode, listed.stdout, listed.stderr[-2000:]))
+    expect("a list narrowed to both a host library and a tree built once is refused",
+           refused(lambda: cmd_list(argparse.Namespace(host_library="p", prebuilt="d", sets=None, only=None))))
+
     def runner_of(reference_tls: bool) -> Runner:
         return Runner(Linux(), Library(LIBRARY, "w", [], [], [], True), Library(REFERENCE, "p", [], [], [],
                                                                                  reference_tls),
@@ -6166,7 +7034,18 @@ def selftest() -> int:
 def arguments_refused(args: argparse.Namespace) -> bool:
     """Whether a run's arguments name no single library, or a package with no router: a host
     library's run provides its router where it is handed none (`Provisions`); or a sanitizer for
-    a package, whose DLL is run as it ships."""
+    a package, whose DLL is run as it ships. A build into a directory (`--build-into`) is of a host
+    library and plays nothing, so it takes no router, no ids, no deadline, no timing and no
+    `--no-control` (its replays split and time the run); a replay (`--prebuilt`) is of the tree it
+    reads, so it names no other library, no sanitizer and no Mbed TLS to build over."""
+    build_into, prebuilt = getattr(args, "build_into", None), getattr(args, "prebuilt", None)
+    if build_into:
+        return (not args.host_library or bool(args.package) or bool(prebuilt) or bool(args.zenohd)
+                or bool(getattr(args, "only", None)) or getattr(args, "until", None) is not None
+                or getattr(args, "measure", None) is not None or bool(getattr(args, "no_control", False)))
+    if prebuilt:
+        return (bool(args.package) or bool(args.host_library) or bool(getattr(args, "sanitizer", None))
+                or bool(getattr(args, "mbedtls", None)))
     return (bool(args.package) == bool(args.host_library) or (bool(args.package) and not args.zenohd)
             or (bool(args.package) and bool(getattr(args, "sanitizer", None))))
 
@@ -6176,6 +7055,8 @@ def main(argv: list[str]) -> int:
                                      usage=__doc__.split("\n\n")[1])
     parser.add_argument("--package")
     parser.add_argument("--host-library")
+    parser.add_argument("--build-into")
+    parser.add_argument("--prebuilt")
     parser.add_argument("--zenohd")
     parser.add_argument("--sets")
     parser.add_argument("--only")
@@ -6196,7 +7077,7 @@ def main(argv: list[str]) -> int:
         if args.selftest:
             return selftest()
         if args.list:
-            return cmd_list()
+            return cmd_list(args)
         if args.host_program_env:
             print(" ".join(host_program_env()))
             return 0

@@ -5,8 +5,8 @@
  * zext/routing.h -- declarations and queries among the session's peers: the
  * declaration listener, a get and the declaring functions with what this
  * library adds to upstream's options (a set of links, one node, the end told),
- * a closed key set, a token's state, declarations told again and the key ids a
- * deployment shares.
+ * a closed key set, a token's state, declarations told again, a standing
+ * entity's settings and the key ids a deployment shares.
  *
  * Part of zext.h, whose opening comment states the rules every declaration
  * here follows; a program includes zext.h after zenoh-pico.h. Its types and
@@ -338,13 +338,19 @@ typedef struct zext_liveliness_get_options_t {
 } zext_liveliness_get_options_t;
 
 /* The options of each declaring function beside upstream's: the set of links
- * the entity, or the key's declaration, is declared on. */
+ * the entity, or the key's declaration, is declared on. A subscriber's, a
+ * queryable's and a querier's say how the set is read too (link_rule,
+ * zext/links.h); a struct_size that ends before link_rule, a program's built
+ * before the member, states no rule. */
 typedef struct zext_subscriber_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
   zext_link_set_t links;
+  /* Past the base, since revision @abi-revision(entity-link-rules): */
+  uint8_t link_rule;        /* ZEXT_LINK_RULE_* bits; zero: as before */
+  uint8_t reserved_rule[7]; /* zero */
 } zext_subscriber_options_t;
 
 /* A queryable's: the set of links it is declared on. */
@@ -354,6 +360,9 @@ typedef struct zext_queryable_options_t {
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
   zext_link_set_t links;
+  /* Past the base, since revision @abi-revision(entity-link-rules): */
+  uint8_t link_rule;        /* ZEXT_LINK_RULE_* bits; zero: as before */
+  uint8_t reserved_rule[7]; /* zero */
 } zext_queryable_options_t;
 
 /* A querier's: the set of links its gets are asked on. */
@@ -363,6 +372,9 @@ typedef struct zext_querier_options_t {
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
   zext_link_set_t links;
+  /* Past the base, since revision @abi-revision(entity-link-rules): */
+  uint8_t link_rule;        /* ZEXT_LINK_RULE_* bits; zero: as before */
+  uint8_t reserved_rule[7]; /* zero */
 } zext_querier_options_t;
 
 /* A liveliness token's: the set of links it is declared on. */
@@ -605,6 +617,73 @@ zext_liveliness_token_redeclare(const z_loaned_liveliness_token_t *token);
 #endif
 #endif
 
+/* ================================================ a standing entity's settings
+ *
+ * A subscriber's allowed origin and a queryable's completeness and allowed
+ * origin, which zenoh-pico reads once, as it declares the entity, read back
+ * and changed in place, in a build with the entity-settings capability. The
+ * entity keeps its id, its callback and its key. Part of the unstable
+ * surface; off by default. */
+
+/* The bits of zext_entity_settings_t::stated. */
+#define ZEXT_ENTITY_SETTINGS_COMPLETE ((uint32_t)1u << 0)
+#define ZEXT_ENTITY_SETTINGS_ORIGIN ((uint32_t)1u << 1)
+
+/* A subscriber's or a queryable's settings. A struct the library writes and
+ * reads, under the SIZED STRUCTS rule, since revision
+ * @abi-revision(entity-settings). The members hold their values in one byte
+ * each; the reserved members are zero. */
+typedef struct zext_entity_settings_t {
+  size_t struct_size;     /* set by the program */
+  uint32_t stated;        /* ZEXT_ENTITY_SETTINGS_* of the members it holds */
+  uint8_t complete;       /* a queryable's: whether it answers for the
+                             whole of its key */
+  uint8_t allowed_origin; /* a z_locality_t value */
+  uint8_t reserved[2];
+} zext_entity_settings_t;
+
+#if defined(ZEXT_FEATURE_ENTITY_SETTINGS) && ZEXT_FEATURE_ENTITY_SETTINGS == 1
+/* Writes the subscriber's allowed origin, stated alone, as a change last left
+ * it. Z_OK; ZEXT_ERR_NULL for a NULL argument; Z_EINVAL for a short struct
+ * and for a liveliness subscriber, which has no such settings;
+ * ZEXT_ERR_ENTITY_UNKNOWN for a subscriber whose declaration no longer
+ * stands; ZEXT_ERR_SESSION_CLOSED for one of a closed session;
+ * ZEXT_ERR_UNSUPPORTED from an engine that reads no standing entity's
+ * settings. Nothing is written when refused. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_subscriber_get_settings(const z_loaned_subscriber_t *subscriber,
+                             zext_entity_settings_t *out);
+/* Changes the members stated names. An origin that stops admitting remote
+ * samples retracts the subscriber from every peer it was declared to, under
+ * its id, and it hears its session alone; one that admits them again declares
+ * it to them under the same id. The settings read back are taken whole.
+ * Refused, nothing changes: ZEXT_ERR_NULL for a NULL argument; Z_EINVAL for a
+ * short struct, a stated completeness, an origin z_locality_t does not name,
+ * and a liveliness subscriber; ZEXT_ERR_UNSUPPORTED for a stated bit, a
+ * reserved byte or a byte past the struct this library does not have, for an
+ * origin admitting the session's own samples in a build that delivers none,
+ * and from an engine that changes no standing entity; ZEXT_ERR_ENTITY_UNKNOWN
+ * and ZEXT_ERR_SESSION_CLOSED as above; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY where
+ * the session has no room for what the change declares on its behalf. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_subscriber_set_settings(const z_loaned_subscriber_t *subscriber,
+                             const zext_entity_settings_t *settings);
+#if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
+/* zext_subscriber_get_settings for a queryable: its completeness and its
+ * allowed origin, both stated. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_queryable_get_settings(const z_loaned_queryable_t *queryable,
+                            zext_entity_settings_t *out);
+/* zext_subscriber_set_settings for a queryable, which takes a completeness
+ * too: a changed completeness is declared again to every peer the queryable
+ * was declared to, under its id. An origin admitting the session's own
+ * queries is ZEXT_ERR_UNSUPPORTED in a build that answers none. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
+                            const zext_entity_settings_t *settings);
+#endif
+#endif
+
 /* ---- Key ids every node of a deployment shares (shared-key-ids) ---- */
 
 /* Hand config the key ids every node of the deployment shares: count
@@ -735,6 +814,16 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_queryable_redeclare_t)(
     const z_loaned_queryable_t *queryable);
 typedef z_result_t (ZEXT_CALL *zext_pfn_liveliness_token_redeclare_t)(
     const z_loaned_liveliness_token_t *token);
+typedef z_result_t (ZEXT_CALL *zext_pfn_subscriber_get_settings_t)(
+    const z_loaned_subscriber_t *subscriber, zext_entity_settings_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_subscriber_set_settings_t)(
+    const z_loaned_subscriber_t *subscriber,
+    const zext_entity_settings_t *settings);
+typedef z_result_t (ZEXT_CALL *zext_pfn_queryable_get_settings_t)(
+    const z_loaned_queryable_t *queryable, zext_entity_settings_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_queryable_set_settings_t)(
+    const z_loaned_queryable_t *queryable,
+    const zext_entity_settings_t *settings);
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_key_ids_t)(
     z_loaned_config_t *config, const uint16_t *ids, const char *const *keys,
     size_t count);

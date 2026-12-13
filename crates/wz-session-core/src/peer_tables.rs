@@ -269,6 +269,16 @@ impl<P: Storage> PeerTables<P> {
         TableViewMut::from_set(&mut self.subscribers, SetLent::new(&self.keys, face))
     }
 
+    /// Read the peer's ids of the build's key table as `event` tells, where it is the receive's
+    /// report of the link these tables read (`IterationEvent::KeyTable`); any other event leaves
+    /// them. The one way the tables learn it: every fan of a link's events into them takes each
+    /// event here first (`SlotObserverOf::dispatch_event_among`), and an engine that hands a
+    /// face's events apart hands them here (`FaceRow::follow_link`).
+    #[cfg(feature = "static-key-ids")]
+    pub fn follow_link(&mut self, event: crate::driver_loop::IterationEvent<'_, '_>) {
+        self.subscribers.follow_link(event);
+    }
+
     /// Everything the peer declared to us, lent what the set lends: each kind's view.
     pub fn remote(&self) -> TableView<'_, RemoteDeclPeer<P>> {
         TableView::from_set(&self.remote, self.set_lent())
@@ -1061,7 +1071,8 @@ impl<P: Storage> PeerTables<P> {
     /// that names one is read by whoever reads these; each entity it declared, named by its whole
     /// key and by the id it declared it under; the FUTURE half of each subscriber Interest it
     /// asked, whose CURRENT half was answered; and the end of its initial declarations where it
-    /// sent one. What a reader that takes the face's link over from the session is handed, so that
+    /// sent one. Rows that missed a declaration of the peer's hand over an entity on every key in
+    /// its place, as they reach every key themselves. What a reader that takes the face's link over from the session is handed, so that
     /// each of these has one holder: the session's router, made over a face whose peer spoke to
     /// the session first. What the tables keep of the session's own side (its id space, its zid)
     /// and the queries the peer is owed stay.
@@ -1085,7 +1096,17 @@ impl<P: Storage> PeerTables<P> {
             }
         }
         for kind in KINDS {
-            for (id, text, complete) in self.remote.iter_declared_info(keys, kind) {
+            // Rows that missed a declaration reach every key (`RemoteDeclPeer::misses`): the
+            // router is handed an entity on every key in their place, so it sends the face what the
+            // session would have. It is declared under the id the routing core keeps for itself
+            // (`zenoh/src/net/runtime/mod.rs` @ `0 is reserved for routing core`), which no peer
+            // declares under. A token missed answers no write and is handed over as nothing.
+            let every =
+                (kind != DeclKind::Token && self.remote.misses(kind)).then_some((0, "**", false));
+            for (id, text, complete) in every
+                .into_iter()
+                .chain(self.remote.iter_declared_info(keys, kind))
+            {
                 let (what, id) = match kind {
                     DeclKind::Subscriber => (GroupDeclaration::Subscriber, id),
                     DeclKind::Queryable => (GroupDeclaration::Queryable { complete }, id),
@@ -1115,14 +1136,14 @@ impl<P: Storage> PeerTables<P> {
         }
         #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
         for (id, key, aggregate) in self.subscribers.interests_held(keys) {
-            if let Ok(interest) = crate::interest_build::build_interest_kinds_with_aggregate(
+            // One that named no key is handed over with none, as the peer asked it.
+            if let Ok(interest) = crate::interest_build::build_interest_composed(
                 id,
                 crate::interest_build::InterestKinds::SUBSCRIBERS,
                 false,
                 true,
                 aggregate,
-                0,
-                Some(key),
+                key.map(|key| (0, Some(key))),
             ) {
                 said.push(NetworkMessage::Interest(interest));
             }
@@ -1632,6 +1653,80 @@ mod tests {
         );
     }
 
+    /// Rows that missed a declaration of the peer's, refused past their quota, hand over an entity
+    /// on every key of each kind they missed, under the id no peer declares under: read by another
+    /// set of tables, what the second holds reaches what the first rows reached, so the router
+    /// that holds the face sends it what the session would have. A kind the rows missed nothing of
+    /// hands over no such entity. The CONTROL is the same declarations handed over by rows of room
+    /// enough. Turned red by a hand-over that says the held rows alone (`PeerTables::hand_over`).
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "liveliness-token"
+    ))]
+    #[test]
+    fn rows_that_missed_a_declaration_hand_over_an_entity_on_every_key() {
+        use crate::limit_binding::Quota;
+        use crate::limits::SessionLimits;
+        use crate::network_message::NetworkMessage;
+        use crate::policy::DeclareQosExt;
+        use std::string::ToString;
+        use wz_session_core_test_support as fx;
+
+        let mut limits = SessionLimits::defaults();
+        if limits.select_max_remote_decls(Quota::at_most(1)).is_err() {
+            // A build whose domain is one value states no lower quota.
+            return;
+        }
+        let declared: std::vec::Vec<NetworkMessage> = [
+            fx::declare_envelope_decl_subscriber(fx::decl_subscriber(1, 0, Some("lab/s1"))),
+            fx::declare_envelope_decl_subscriber(fx::decl_subscriber(2, 0, Some("lab/s2"))),
+            fx::declare_envelope_decl_queryable(fx::decl_queryable(3, 0, Some("lab/q"))),
+        ]
+        .into_iter()
+        .map(|declare| NetworkMessage::Declare(std::boxed::Box::new(declare)))
+        .collect();
+        let handed = |limited: bool| {
+            let mut first: PeerTables = PeerTables::default();
+            if limited {
+                first.limit_to(&limits);
+            }
+            hear(&mut first, &declared);
+            let mut second: PeerTables = PeerTables::default();
+            hear(&mut second, &first.hand_over(DeclareQosExt::Stamped));
+            held_by(&second)
+        };
+        let queryables_of = |held: std::vec::Vec<(u64, std::string::String, bool)>| {
+            held.into_iter()
+                .map(|(id, key, _)| (id, key))
+                .collect::<std::vec::Vec<_>>()
+        };
+        let (_, subscribers, queryables, _, _) = handed(false);
+        assert_eq!(
+            subscribers,
+            [(1, "lab/s1".to_string()), (2, "lab/s2".to_string())],
+            "CONTROL: rows of room enough hand over what they hold"
+        );
+        assert_eq!(
+            queryables_of(queryables),
+            [(3, "lab/q".to_string())],
+            "CONTROL: and the queryable"
+        );
+        let (_, subscribers, queryables, _, _) = handed(true);
+        assert_eq!(
+            subscribers,
+            [(0, "**".to_string()), (1, "lab/s1".to_string())],
+            "the subscriber missed is handed over as one on every key"
+        );
+        assert_eq!(
+            queryables_of(queryables),
+            [(3, "lab/q".to_string())],
+            "a kind missed nothing of hands over no such entity"
+        );
+    }
+
     /// A token the peer declared by its key (id `0`), which the tables hold under an id of their
     /// own, is handed over by its key, as the peer said it: the id the tables gave it is theirs and
     /// is not said. A token declared under an id of the peer's is handed over by that id.
@@ -1827,6 +1922,84 @@ mod lent_tests {
             lend_peer_pools(&mut arena(bytes - ARENA_ALIGN), keys(1024), rows).is_err(),
             "an arena a span short of the plan is refused"
         );
+    }
+
+    /// What the alias table `table` of the lent policy binds to `id`, read in one call
+    /// (`PeerIds::find_lent`) and through the table it lends (`PeerIds::lend_ref`).
+    #[cfg(feature = "peer-row-pools")]
+    fn found_both_ways(
+        table: &crate::id_map::PeerAliases<Lent>,
+        keys: &crate::key_arena::LentKeys,
+        id: u64,
+    ) -> (Option<std::string::String>, Option<std::string::String>) {
+        use crate::id_map::{IdRead, PeerIds};
+        // SAFETY: each caller passes the keys that name the space the table's rows lie in for the
+        // aliases' slot, or a table that holds no row.
+        unsafe {
+            (
+                PeerIds::find_lent(table, keys, PeerSlot::Aliases, id).map(|k| k.as_str().into()),
+                PeerIds::lend_ref(table, keys, PeerSlot::Aliases)
+                    .find(id)
+                    .map(|k| k.as_str().into()),
+            )
+        }
+    }
+
+    /// A peer's alias table whose rows lie in the session's pools finds an id in one call as the
+    /// table it lends finds it: a bound id its key, an id never bound and one unbound nothing, and
+    /// a table that holds no row nothing whatever its keys name. Turned red by a one-call find
+    /// that reads another slot's space, finds the wrong row, or finds an id after its unbinding.
+    #[cfg(feature = "peer-row-pools")]
+    #[test]
+    fn a_lent_table_finds_in_one_call_what_the_table_it_lends_finds() {
+        use crate::id_map::{key_text_as, IdMap, PeerAliases, PeerIds};
+
+        let space = keys(256);
+        pools(4, space);
+        let keys = crate::key_arena::LentKeys::from(space);
+        let mut table = PeerAliases::<Lent>::default();
+        {
+            // SAFETY: the table's rows lie in the space the keys name for the aliases' slot.
+            let mut lent = unsafe { PeerIds::lend(&mut table, &keys, PeerSlot::Aliases) };
+            for (id, text) in [(3, "demo/three"), (5, "demo/five")] {
+                let key = key_text_as::<Lent>(&keys, text).expect("room for the key");
+                assert!(lent.bind(id, key).is_ok(), "room for the row");
+            }
+        }
+        let text = |s: &str| Some(std::string::String::from(s));
+        assert_eq!(
+            found_both_ways(&table, &keys, 3),
+            (text("demo/three"), text("demo/three"))
+        );
+        assert_eq!(
+            found_both_ways(&table, &keys, 5),
+            (text("demo/five"), text("demo/five"))
+        );
+        assert_eq!(
+            found_both_ways(&table, &keys, 4),
+            (None, None),
+            "never bound"
+        );
+        {
+            // SAFETY: as above.
+            let mut lent = unsafe { PeerIds::lend(&mut table, &keys, PeerSlot::Aliases) };
+            assert!(lent.unbind(3).is_some(), "CONTROL: the id was bound");
+        }
+        assert_eq!(found_both_ways(&table, &keys, 3), (None, None), "unbound");
+        assert_eq!(
+            found_both_ways(&table, &keys, 5),
+            (text("demo/five"), text("demo/five")),
+            "the other row kept"
+        );
+        let empty = PeerAliases::<Lent>::default();
+        assert_eq!(
+            found_both_ways(&empty, &crate::key_arena::LentKeys::default(), 5),
+            (None, None),
+            "a table of no row, lent no space"
+        );
+        // SAFETY: as above.
+        unsafe { PeerIds::release(&mut table, &keys, PeerSlot::Aliases) };
+        assert_eq!(space.counts().used, 0, "every key given back");
     }
 
     fn lent(rows: PeerRows) -> PeerTables<Lent> {
@@ -2324,7 +2497,17 @@ mod lent_tests {
             (1, 1, 1),
             "(declarations held, refused by the table, keys the arena refused)"
         );
-        assert!(!tables.remote_subscribers().has_matching("demo/k/2"));
+        assert!(
+            !tables
+                .remote_subscribers()
+                .iter_declared()
+                .any(|(_, key)| key == "demo/k/2"),
+            "the refused declaration is not held"
+        );
+        assert!(
+            tables.remote_subscribers().has_matching("demo/k/2"),
+            "rows that miss it reach its key, so a write on it is not lost"
+        );
         declare_alias(&mut tables, 5, "demo/k/5");
         assert_eq!(
             (
@@ -2343,7 +2526,10 @@ mod lent_tests {
         declare_subscriber(&mut table, &mut tables, 2, "demo/k/2");
         assert_eq!(tables.remote_subscribers().declared_count(), 1);
         assert!(
-            tables.remote_subscribers().has_matching("demo/k/2"),
+            tables
+                .remote_subscribers()
+                .iter_declared()
+                .any(|(_, key)| key == "demo/k/2"),
             "the block the withdrawal gave back holds the next key"
         );
     }
@@ -2579,7 +2765,17 @@ mod lent_tests {
             (2, 1, 1),
             "(held, refused by the face's table, refused by the pool)"
         );
-        assert!(!faces[3].remote_subscribers().has_matching("demo/3/3"));
+        assert!(
+            !faces[3]
+                .remote_subscribers()
+                .iter_declared()
+                .any(|(_, key)| key == "demo/3/3"),
+            "the refused declaration is not held"
+        );
+        assert!(
+            faces[3].remote_subscribers().has_matching("demo/3/3"),
+            "rows that miss it reach its key, so a write on it is not lost"
+        );
         for (n, tables) in faces.iter().enumerate() {
             assert_eq!(
                 tables.remote_subscribers().declared_count(),
@@ -2596,7 +2792,10 @@ mod lent_tests {
         );
         declare_subscriber(&mut table, &mut faces[3], 3, "demo/3/3");
         assert!(
-            faces[3].remote_subscribers().has_matching("demo/3/3"),
+            faces[3]
+                .remote_subscribers()
+                .iter_declared()
+                .any(|(_, key)| key == "demo/3/3"),
             "the row face 6's peer withdrew holds face 3's next subscriber"
         );
         assert_eq!(

@@ -108,6 +108,15 @@ pub trait FaceSession {
         false
     }
 
+    /// How a second link to the link's node, gone the other way, is judged against it where its
+    /// endpoint states it apart from the session's `crossing-links`
+    /// (`SessionLinkActions::stated_crossing`); `None` for the session's
+    /// (`LinkSupervisor::read_node`). The provided form states none.
+    #[cfg(all(feature = "listen", feature = "link-settings"))]
+    fn crossing(&self) -> Option<CrossingLinks> {
+        None
+    }
+
     /// The link ends: an established peer is told so, behind everything the link holds, which
     /// it writes as far as its stream takes it within its close's wait before its stream ends
     /// (`SessionLinkActions::end_link`). A link told already ([`Self::tell_end`]) is told
@@ -262,9 +271,6 @@ pub trait FaceRecord<N: CountKind = OneTask>: 'static {
     /// The life of the face's link, in its row `row`: where it stands, the one state of it the
     /// session keeps.
     fn life<'a>(&'a self, row: &'a Self::Row) -> Option<&'a UnicastLink>;
-
-    /// The life of the face's link, in its row `row`, to give an input.
-    fn life_mut<'a>(&'a mut self, row: &'a mut Self::Row) -> Option<&'a mut UnicastLink>;
 
     /// Hold `opened`, the link the face's dial made, for its handshake: made to the endpoint
     /// `named` names apart, or to the session's own its life dials where it names none.
@@ -1218,6 +1224,10 @@ pub struct SiteFacts {
     /// Whether the link ran the multilink extension with its node, told as it is established.
     #[cfg(all(feature = "listen", feature = "transport-multilink"))]
     joins: crate::atomic::AtomicBool,
+    /// The crossing stated for the link, told with its node: 0 for none, else one more than the
+    /// value's index among [`CrossingLinks`]'s.
+    #[cfg(all(feature = "listen", feature = "link-settings"))]
+    crossing: crate::atomic::AtomicU8,
     /// Whether a teller is in (`Self::one_teller`): a debug build's check of the read's rule.
     #[cfg(debug_assertions)]
     telling: crate::atomic::AtomicBool,
@@ -1237,6 +1247,8 @@ impl SiteFacts {
             dialled: crate::atomic::AtomicBool::new(false),
             #[cfg(all(feature = "listen", feature = "transport-multilink"))]
             joins: crate::atomic::AtomicBool::new(false),
+            #[cfg(all(feature = "listen", feature = "link-settings"))]
+            crossing: crate::atomic::AtomicU8::new(0),
             #[cfg(debug_assertions)]
             telling: crate::atomic::AtomicBool::new(false),
         }
@@ -1343,6 +1355,32 @@ impl SiteFacts {
         self.joins.load(Ordering::Relaxed)
     }
 
+    /// Tell the crossing stated for the link, `None` for the session's: by the holder of the
+    /// face's read alone, with the link's node, before it tells the link established
+    /// ([`Self::tell`]), whose word a judge of a second link to the node reads first
+    /// (`LinkSupervisor::read_node`).
+    #[cfg(all(feature = "listen", feature = "link-settings"))]
+    pub fn tell_crossing(&self, crossing: Option<CrossingLinks>) {
+        let _one = self.one_teller();
+        let code = match crossing {
+            None => 0,
+            Some(CrossingLinks::TieByZid) => 1,
+            Some(CrossingLinks::KeepEach) => 2,
+        };
+        self.crossing.store(code, Ordering::Relaxed);
+    }
+
+    /// The crossing stated for the link, as told ([`Self::tell_crossing`]); `None` before, and
+    /// for the session's.
+    #[cfg(all(feature = "listen", feature = "link-settings"))]
+    pub fn crossing(&self) -> Option<CrossingLinks> {
+        match self.crossing.load(Ordering::Relaxed) {
+            1 => Some(CrossingLinks::TieByZid),
+            2 => Some(CrossingLinks::KeepEach),
+            _ => None,
+        }
+    }
+
     /// The count of the link's writes as a writer begins ([`Self::wrote`]).
     #[inline]
     pub fn write_mark(&self) -> WriteMark {
@@ -1402,6 +1440,8 @@ impl SiteFacts {
         self.dialled.store(false, Ordering::Relaxed);
         #[cfg(all(feature = "listen", feature = "transport-multilink"))]
         self.joins.store(false, Ordering::Relaxed);
+        #[cfg(all(feature = "listen", feature = "link-settings"))]
+        self.crossing.store(0, Ordering::Relaxed);
         self.drained
             .store(self.written.load(Ordering::Acquire), Ordering::Release);
     }
@@ -1715,6 +1755,11 @@ impl<R: SiteRow> FaceSession for SiteWire<'_, R> {
     #[cfg(all(feature = "listen", feature = "transport-multilink"))]
     fn joins(&self) -> bool {
         self.row().site().facts().joins()
+    }
+
+    #[cfg(all(feature = "listen", feature = "link-settings"))]
+    fn crossing(&self) -> Option<CrossingLinks> {
+        self.row().site().facts().crossing()
     }
 
     /// Told as a close ([`FaceWire::close`]): the end of an established link, left to the
@@ -3279,9 +3324,18 @@ impl<
 
     /// Whether each link is a face of its own, judged by no node it reached: `keep-each` where
     /// no admission refuses a second link, whose handshakes then settle every pair.
-    #[cfg(feature = "listen")]
+    #[cfg(all(feature = "listen", not(feature = "link-settings")))]
     fn keeps_each_link(&self) -> bool {
         self.crossing.get() == CrossingLinks::KeepEach && !self.refuses_second_links()
+    }
+
+    /// Whether a link that states `stated` of its crossing (`None` for the session's) is a face of
+    /// its own, judged against no other link to its node: `keep-each`, its own or the session's,
+    /// where no admission refuses a second link.
+    #[cfg(all(feature = "listen", feature = "link-settings"))]
+    fn keeps_each(&self, stated: Option<CrossingLinks>) -> bool {
+        stated.unwrap_or_else(|| self.crossing.get()) == CrossingLinks::KeepEach
+            && !self.refuses_second_links()
     }
 
     /// Judge a second link to a node, gone the way of one that is up, as the session's links are
@@ -3516,6 +3570,13 @@ impl<
     #[cfg(feature = "listen")]
     fn held_ports(&self) -> impl Iterator<Item = &Listening<L::Listener>> + '_ {
         self.ports.rows().iter().filter_map(PortRow::held)
+    }
+
+    /// Whether the session holds a port: one whose hold ([`Self::hold_ports`]) changes what is
+    /// taken and waited on. A session with none has nothing to hold, whatever its handshakes.
+    #[cfg(feature = "listen")]
+    fn holds_ports(&self) -> bool {
+        self.held_ports().next().is_some()
     }
 
     /// Keep `listener`, the port in `row`, its links stated for the endpoint in row `endpoint`.
@@ -3755,7 +3816,7 @@ impl<
     /// otherwise be sent round again for.
     #[cfg(feature = "listen")]
     pub fn hold_ports(&mut self, held: bool) {
-        if self.held_ports().next().is_none() {
+        if !self.holds_ports() {
             return;
         }
         if self.ports.held() != held {
@@ -4158,10 +4219,20 @@ impl<
         let LinkRead { input, over } = read;
         // Under `keep-each` no link is judged by its node, so no dial role stands by for one and
         // none is dialled again for a node another link freed, as zenoh-pico's peers are kept.
+        #[cfg(not(feature = "link-settings"))]
         if !P::shares_nodes() || self.keeps_each_link() {
             return input;
         }
+        #[cfg(feature = "link-settings")]
+        if !P::shares_nodes() {
+            return input;
+        }
         let own = faces.face(at).and_then(|face| face.link().wire());
+        // A link whose endpoint states its own crossing is read by it, the session's otherwise.
+        #[cfg(feature = "link-settings")]
+        if self.keeps_each(own.as_ref().and_then(FaceSession::crossing)) {
+            return input;
+        }
         let node = own.as_ref().and_then(FaceSession::node);
         if over {
             if let Some(node) = node.filter(|node| self.node_is_held(faces, node.as_slice(), id)) {
@@ -4310,6 +4381,11 @@ impl<
                 // it holds to the node.
                 #[cfg(feature = "transport-multilink")]
                 NodeLinks::Rival { joins: true } if wire.joins() => false,
+                // Two links to one node are judged against each other only where each is judged
+                // by its node, its own statement or the session's read alike at both ends: a link
+                // that keeps each is no rival of one that does not.
+                #[cfg(feature = "link-settings")]
+                NodeLinks::Rival { .. } if self.keeps_each(wire.crossing()) => false,
                 NodeLinks::Rival { .. } if self.refuses_second_links() => wire.established(),
                 NodeLinks::Rival { .. } => dialled != own_dialled,
             };
@@ -4587,6 +4663,9 @@ mod tests {
         /// Whether the link ran the multilink extension with its node.
         #[cfg(all(feature = "listen", feature = "transport-multilink"))]
         joins: bool,
+        /// The crossing stated for the link's endpoint; `None` for the session's.
+        #[cfg(all(feature = "listen", feature = "link-settings"))]
+        crossing: Option<CrossingLinks>,
         ended: Rc<Cell<u32>>,
         /// How often the link was told it ends.
         told: Rc<Cell<u32>>,
@@ -4615,6 +4694,11 @@ mod tests {
         #[cfg(all(feature = "listen", feature = "transport-multilink"))]
         fn joins(&self) -> bool {
             self.joins
+        }
+
+        #[cfg(all(feature = "listen", feature = "link-settings"))]
+        fn crossing(&self) -> Option<CrossingLinks> {
+            self.crossing
         }
 
         fn end(&self) {
@@ -4719,6 +4803,37 @@ mod tests {
     /// The faces of these tests over the network `L`: the supervisor and the table it is handed,
     /// each method the supervisor's own over that table, so a test reads as it would of a
     /// supervisor that held its faces.
+    /// A test's record of a face, whose life the test moves itself, with no census: a session's
+    /// records hold their lives in their rows, which move them only with the census
+    /// (`FaceLife::input`).
+    trait TestLife {
+        fn test_life(&mut self) -> &mut UnicastLink;
+    }
+
+    impl TestLife for TestFace {
+        fn test_life(&mut self) -> &mut UnicastLink {
+            &mut self.life
+        }
+    }
+
+    impl TestLife for ApartFace {
+        fn test_life(&mut self) -> &mut UnicastLink {
+            &mut self.life
+        }
+    }
+
+    impl TestLife for DrainFace {
+        fn test_life(&mut self) -> &mut UnicastLink {
+            &mut self.life
+        }
+    }
+
+    impl TestLife for SiteFace {
+        fn test_life(&mut self) -> &mut UnicastLink {
+            &mut self.life
+        }
+    }
+
     struct Supervised<L: SessionLinks, F: FaceRecord = TestFace, const NP: usize = 8> {
         links: LinkSupervisor<L, F>,
         /// The reader's buffer of waits, which each wait is gathered in.
@@ -4732,7 +4847,7 @@ mod tests {
     impl<L, F, const NP: usize> Supervised<L, F, NP>
     where
         L: SessionLinks,
-        F: FaceRecord<Pump = L::Pump, Dial = L::Dial, Row = (), Told = ()>,
+        F: FaceRecord<Pump = L::Pump, Dial = L::Dial, Row = (), Told = ()> + TestLife,
     {
         /// The faces, each link's wire read off its record.
         fn new(links: L, dial: F, places: usize, waits: usize) -> Option<Self> {
@@ -5001,12 +5116,9 @@ mod tests {
         fn end<W: LinkWaits>(&mut self, drain: CloseDrain<'_, W>, each: impl FnMut(&mut F)) {
             self.links.tell_end(&mut self.table, drain, each);
             for at in 0..FacePlaces::<F>::places(&self.table) {
-                if let Some(PlaceMut { face, row, .. }) =
-                    FacePlaces::<F>::place_mut(&mut self.table, at)
+                if let Some(PlaceMut { face, .. }) = FacePlaces::<F>::place_mut(&mut self.table, at)
                 {
-                    if let Some(life) = face.life_mut(row) {
-                        let _ = life.input(LinkInput::Close, 0);
-                    }
+                    let _ = face.test_life().input(LinkInput::Close, 0);
                 }
                 self.links.put_link(&mut self.table, at, Link::Idle);
                 FacePlaces::<F>::let_go_place(&mut self.table, at);
@@ -5056,6 +5168,11 @@ mod tests {
         #[cfg(all(feature = "listen", feature = "transport-multilink"))]
         fn joins(&self) -> bool {
             self.session.joins()
+        }
+
+        #[cfg(all(feature = "listen", feature = "link-settings"))]
+        fn crossing(&self) -> Option<CrossingLinks> {
+            self.session.crossing()
         }
 
         fn end(&self) {
@@ -5177,6 +5294,11 @@ mod tests {
         #[cfg(all(feature = "listen", feature = "transport-multilink"))]
         fn joins(&self) -> bool {
             (**self).joins()
+        }
+
+        #[cfg(all(feature = "listen", feature = "link-settings"))]
+        fn crossing(&self) -> Option<CrossingLinks> {
+            (**self).crossing()
         }
 
         fn end(&self) {
@@ -5392,10 +5514,6 @@ mod tests {
 
         fn life<'a>(&'a self, _: &'a ()) -> Option<&'a UnicastLink> {
             Some(&self.life)
-        }
-
-        fn life_mut<'a>(&'a mut self, _: &'a mut ()) -> Option<&'a mut UnicastLink> {
-            Some(&mut self.life)
         }
 
         fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
@@ -5959,6 +6077,8 @@ mod tests {
             dialled: false,
             #[cfg(all(feature = "listen", feature = "transport-multilink"))]
             joins: false,
+            #[cfg(all(feature = "listen", feature = "link-settings"))]
+            crossing: None,
             ended: Rc::new(Cell::new(0)),
             told: Rc::new(Cell::new(0)),
             closed: None,
@@ -6982,10 +7102,6 @@ mod tests {
             Some(&self.life)
         }
 
-        fn life_mut<'a>(&'a mut self, _: &'a mut ()) -> Option<&'a mut UnicastLink> {
-            Some(&mut self.life)
-        }
-
         fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
     }
 
@@ -7249,10 +7365,6 @@ mod tests {
 
         fn life<'a>(&'a self, _: &'a ()) -> Option<&'a UnicastLink> {
             Some(&self.life)
-        }
-
-        fn life_mut<'a>(&'a mut self, _: &'a mut ()) -> Option<&'a mut UnicastLink> {
-            Some(&mut self.life)
         }
 
         fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
@@ -8942,6 +9054,27 @@ mod tests {
         );
     }
 
+    /// The crossing told for a link is read back as told, none before it is told and none once the
+    /// place is cleared for its next link. Turned red by a code read as another value, or a
+    /// crossing a cleared place keeps (`SiteFacts::clear`).
+    #[cfg(all(feature = "listen", feature = "link-settings"))]
+    #[test]
+    fn the_crossing_told_for_a_link_is_read_back_until_its_place_is_cleared() {
+        let facts = SiteFacts::new();
+        assert_eq!(facts.crossing(), None, "nothing told");
+        for crossing in [
+            Some(CrossingLinks::TieByZid),
+            Some(CrossingLinks::KeepEach),
+            None,
+        ] {
+            facts.tell_crossing(crossing);
+            assert_eq!(facts.crossing(), crossing);
+        }
+        facts.tell_crossing(Some(CrossingLinks::KeepEach));
+        facts.clear();
+        assert_eq!(facts.crossing(), None, "a cleared place states none");
+    }
+
     /// A link's node told twice fails a debug build: it is told once for each link the place is
     /// given. Turned red by a `SiteFacts::tell_node` that writes over a node told.
     #[cfg(debug_assertions)]
@@ -9011,10 +9144,6 @@ mod tests {
 
         fn life<'a>(&'a self, _: &'a ()) -> Option<&'a UnicastLink> {
             Some(&self.life)
-        }
-
-        fn life_mut<'a>(&'a mut self, _: &'a mut ()) -> Option<&'a mut UnicastLink> {
-            Some(&mut self.life)
         }
 
         fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
@@ -9778,6 +9907,86 @@ mod tests {
                     (LinkInput::HeldElsewhere, 0, 0)
                 },
                 "dial kept {dial_kept}, then the dial role: judged by the zids"
+            );
+        }
+    }
+
+    /// A crossing stated for a link is read in place of the session's, and two links to one node
+    /// are judged against each other only where each is judged by its node: under the session's
+    /// `tie-by-zid` a link that states `keep-each`, dialled or taken, comes up beside the other
+    /// one up and is kept, where the CONTROL, stating none, is refused by the zids; under the
+    /// session's `keep-each` two links that both state `tie-by-zid` are judged, and one that
+    /// states it beside one that states nothing is not. Turned red by a rule that reads the
+    /// session's crossing alone (`LinkSupervisor::read_node`), or a rival found among links that
+    /// keep each (`LinkSupervisor::link_to_node`).
+    #[cfg(all(feature = "listen", feature = "link-settings"))]
+    #[test]
+    fn a_crossing_stated_for_a_link_is_read_in_place_of_the_sessions() {
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let node = [7u8, 1];
+        let order = SessionPolicy::defaults().link_tie_order();
+        let handshaking = LinkPhase::Handshaking {
+            row: 0,
+            deadline_us: 0,
+        };
+        // The dial role's link and a taken face's, both to `node`, stating `dial` and `taken` of
+        // their crossing under the session's `crossing`, the session's zid the lower, so the
+        // zids keep the dial role's: the dial role's comes up first, and what the taken face's
+        // read comes to as it comes up beside it.
+        let second_up =
+            |crossing: CrossingLinks, dial: Option<CrossingLinks>, taken: Option<CrossingLinks>| {
+                let dial = Session {
+                    crossing: dial,
+                    ..dialled(session(false, Some(&node)))
+                };
+                let taken = Session {
+                    crossing: taken,
+                    ..session(false, Some(&node))
+                };
+                let mut faces = supervisor(Link::Placed(wire(&local, dial, false, true)), 2);
+                faces.links.tie_links_by(below_the_node(), order);
+                faces.links.admit_links(false);
+                faces.links.cross_links_by(crossing);
+                let taken = TestFace {
+                    life: idle_life(),
+                    id: 1,
+                    link: Link::Placed(wire(&local, taken, false, true)),
+                };
+                assert!(faces.place_face(1, taken).is_ok());
+                let first =
+                    faces.read_dial_node(&(), 0, 100, handshaking, LinkInput::Established, false);
+                assert_eq!(first, LinkInput::Established, "the first link up is kept");
+                faces.face_mut(0).expect("the dial role's face").life = up_life();
+                faces.read_dial_node(&(), 1, 1, handshaking, LinkInput::Established, false)
+            };
+        let (tie, keep) = (CrossingLinks::TieByZid, CrossingLinks::KeepEach);
+
+        assert_eq!(
+            second_up(tie, None, None),
+            LinkInput::HeldElsewhere,
+            "CONTROL: stating nothing, the zids refuse the taken face's link"
+        );
+        assert_eq!(
+            second_up(tie, Some(keep), None),
+            LinkInput::Established,
+            "the dial role's link keeps each: no rival of the taken face's"
+        );
+        assert_eq!(
+            second_up(tie, None, Some(keep)),
+            LinkInput::Established,
+            "the taken face's link keeps each: judged against none"
+        );
+        if <CrossingLinks as PolicyValue>::DOMAIN.contains(keep) {
+            assert_eq!(
+                second_up(keep, Some(tie), Some(tie)),
+                LinkInput::HeldElsewhere,
+                "both state the zids' rule: judged by the zids"
+            );
+            assert_eq!(
+                second_up(keep, Some(tie), None),
+                LinkInput::Established,
+                "the dial role's states the zids' rule, the taken face's the session's keep-each"
             );
         }
     }
@@ -11936,6 +12145,36 @@ mod tests {
             faces.end_faces(&mut (), |_| {});
             assert_eq!(faces.links.ports_again_at(), None, "the rows cleared");
         }
+    }
+
+    /// Whether the session holds a port reads its rows: none before it listens, the one it listens
+    /// on after, and a hold of no port changes nothing. Turned red by a reading that finds a port
+    /// in an empty row, or misses the one listened on (`LinkSupervisor::holds_ports`).
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_session_holds_a_port_once_it_listens_on_one() {
+        let mut faces: Supervised<Ports> = Supervised::new(
+            Ports(Rc::new(Cell::new(0)), false),
+            TestFace {
+                life: idle_life(),
+                id: 100,
+                link: Link::Idle,
+            },
+            1,
+            2,
+        )
+        .expect("the heap holds two waits");
+        assert!(!faces.links.holds_ports(), "no port before the listen");
+        let moves = faces.moves();
+        faces.links.hold_ports(true);
+        assert_eq!(faces.moves(), moves, "with no port, a hold changes nothing");
+        faces
+            .listen(
+                Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447))),
+                None,
+            )
+            .expect("the port is bound");
+        assert!(faces.links.holds_ports(), "the port listened on is held");
     }
 
     /// Held ports have no connection taken off them, give the read no wait and ask it for no look

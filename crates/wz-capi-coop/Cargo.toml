@@ -537,6 +537,17 @@ link-admission = [
 # refuses every set by name and its rows and faces keep no byte of one, as the zenoh-pico preset
 # builds it.
 link-sets = ["wz-session-core/link-sets", "wz-session-core/publish-statements"]
+# `entity-link-rules`: an entity's set read by a rule it states (`wz-session-core`'s
+# `entity-link-rules`): the links the session numbers and the peers its table names as two
+# conditions that must both hold, a peer no table names admitted on the set's links unless the rule
+# keeps registered peers alone, and a subscriber that hears every link while it is declared to its
+# set alone. The row is made once at the declaration, against the table of peers as it stands.
+# Without it the engine refuses a rule by name, and its rows keep no byte of one.
+entity-link-rules = [
+    "link-sets",
+    "wz-session-core/entity-link-rules",
+    "wz-capi-port/entity-link-rules",
+]
 # `filter-links`: a write filter answered link by link (`wz_capi_port::SessionApi::write_filter_links`): on
 # which faces and groups that are up a peer declared what the filter counts, and to which a write of
 # its entity goes now, each by the slot `link-sets` numbers it with. Without it the engine answers
@@ -546,6 +557,14 @@ filter-links = ["link-sets"]
 # its row (`wz_capi_port::SessionApi::entity_link_set`, `wz_capi_port::SessionApi::write_filter_link_set`). Without it
 # the engine reads none back, as the port provides.
 set-reads = ["link-sets"]
+
+# `entity-change`: a standing subscriber's origin and a queryable's completeness and origin, read
+# and changed in place (`wz_capi_port::SessionApi::entity_settings`,
+# `wz_capi_port::SessionApi::change_entity`): the row's facts change, each face and each group is
+# told what a declaration of them would have told it, the router hosts the entity by them and the
+# matching listeners that count the session's own entities read them. Without it the engine changes
+# none, as the port provides.
+entity-change = ["wz-session-core/entity-change", "wz-capi-port/entity-change"]
 # `admission-retry`: a publish that states a bounded retry for links with no room (policy
 # `publisher-admission-retry`), as the tokio engine carries one out: the faces are offered the
 # frame without waiting, and when none took it the publisher waits with nothing of the session
@@ -866,6 +885,7 @@ group = [
     "wz-session-mcu/codec-push",
     "wz-session-core/peer-row-pools",
     "wz-session-core/tx-kept-chain",
+    "wz-session-core/group-role",
 ]
 # The groups of `group` joined on the host's own sockets (`host_group::HostGroups`, which the
 # host's links are given with `IpLinks::with_groups`). The sockets are those of
@@ -1134,6 +1154,20 @@ rx-key-plans = ["wz-session-core/rx-key-plans"]
 # each group offers and the origin it starts at, by the endpoint it is dialled to, taken on or joined
 # on (`docs/design/zext-link-settings.md`). Without it every link opens as the session's.
 link-settings = ["wz-runtime-coop/link-settings", "wz-session-core/link-settings"]
+# `link-tasks`: a path's receive task (`src/engine/path_tasks.rs`, `docs/design/link-paths.md`
+# section 4): the links of a path that asks one are read by a thread of the path's own, the owner of
+# their faces apart from the process's pool, so a link outside the path, or a callback blocked on
+# one, delays none of the path's. It owns faces as the pool's threads do, so it asks for
+# `read-team`; a build whose host or roles make no owners refuses such a path at open
+# (`PathTaskRefused::Unsupported`), as a build without the feature does.
+link-tasks = ["link-settings", "read-team"]
+# `link-dispatch`: a path's dispatch task (`src/engine/path_tasks/dispatch.rs`,
+# `docs/design/link-paths.md` section 4): the samples a path's links deliver are copied into a lane
+# of the bytes its statement names and its subscribers' callbacks run on a thread of the path's
+# own, in order, the path's read waiting once the bytes waiting reach the bound. It holds back the
+# path's receive task, so it asks for `link-tasks`; a build without it refuses such a path at open
+# (`PathTaskRefused::Unsupported`).
+link-dispatch = ["link-tasks"]
 # A key-wire form other than `declared`, for the session or one endpoint (`OpenKeyIds::new`):
 # each link names a key as its form says. Without it a session opened with a form other than
 # `declared` is refused.
@@ -1157,6 +1191,10 @@ shared-key-ids = [
     "wz-router-core?/shared-key-ids",
     "wz-open-plan?/shared-key-ids",
 ]
+# The key ids the build is made with (`wz_session_core::static_key_ids`): a key of the table is
+# named by its id as a declaration every peer holds, and a received id no declaration names is read
+# in the table. Read-only data, so a build with no heap has it.
+static-key-ids = ["wz-session-core/static-key-ids"]
 # The session's transport counters (`Session::transport_stats`): each link's session counts
 # what it sends, receives and drops, as the tokio engine's sessions do under the same session-core
 # feature, and the engine counts the publishes it drops before they reach a link. Off, which is

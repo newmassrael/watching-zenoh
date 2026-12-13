@@ -34,6 +34,7 @@ use wz_runtime_posix::multicast::{
 };
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 use wz_session_core::policy::{MulticastLoopback, SessionPolicy};
+use wz_session_core::text_out::AddrText;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::prelude::*;
@@ -125,7 +126,10 @@ fn join<S: MulticastSocket + 'static>(
     first: bool,
 ) -> Result<GroupHalves<HostGroupTransport<S>>, LinkOpenError> {
     let refused = |e: MulticastError<S::Error>| {
-        wz_session_core::diag_warn!("group {}: the host did not join it: {e}", group.group());
+        wz_session_core::diag_warn!(
+            "group {}: the host did not join it: {e}",
+            AddrText(group.group())
+        );
         LinkOpenError::Refused
     };
     let config = SocketConfig {

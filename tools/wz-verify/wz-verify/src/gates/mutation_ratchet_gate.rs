@@ -1598,10 +1598,53 @@ impl Gate for MutationRatchet {
         ]
     }
 
-    /// Layer Cmut's judgement of the outcomes cargo-mutants wrote, and the rows they measure.
+    /// Layer Cmut's judgement of the outcomes cargo-mutants wrote, and the rows they measure: a
+    /// run of the scope it expects that measures the scope's row of the tree's table.
     #[cfg(test)]
     fn lane_runs(&self, scratch: &std::path::Path) -> Vec<LaneRun> {
-        let outcomes = lane_file(scratch, "outcomes.json", r#"{"outcomes": []}"#);
+        use serde_json::{json, Value};
+        let cx = Context::new(crate::gate::this_repository());
+        let text = cx
+            .corpus()
+            .expect("the tree's corpus reads")
+            .text(TABLE)
+            .expect("the table reads")
+            .expect("the tree holds the table");
+        let table: Value = serde_json::from_str(text).expect("the table is JSON");
+        let scope = &table["scopes"]["session-core-sequence"];
+        let file = scope["files"][0]
+            .as_str()
+            .and_then(|path| path.strip_prefix(&format!("{WORKSPACE}/")))
+            .expect("the scope's first file is under the workspace");
+        let count = |measure: &str| scope["row"][measure].as_u64().expect("the row counts it");
+        let mutant = |line: u64, summary: &str| {
+            let at = |column: u64| json!({"line": line, "column": column});
+            json!({
+                "scenario": {"Mutant": {
+                    "package": scope["package"],
+                    "file": file,
+                    "function": {"function_name": "f", "return_type": "-> u8"},
+                    "span": {"start": at(5), "end": at(9)},
+                    "replacement": "0",
+                    "genre": "FnValue",
+                }},
+                "summary": summary,
+            })
+        };
+        let caught = count("caught");
+        let mutants = (0..caught)
+            .map(|at| mutant(at + 1, "CaughtMutant"))
+            .chain((caught..caught + count("missed")).map(|at| mutant(at + 1, "MissedMutant")));
+        let all: Vec<Value> =
+            std::iter::once(json!({"scenario": "Baseline", "summary": "Success"}))
+                .chain(mutants)
+                .collect();
+        let outcomes = lane_file(
+            scratch,
+            "outcomes.json",
+            &json!({"outcomes": all, "cargo_mutants_version": table["cargo_mutants_version"]})
+                .to_string(),
+        );
         vec![
             LaneRun::of(&["--check", &outcomes, "--expect", "session-core-sequence"]),
             LaneRun::of(&["--rows", &outcomes]),

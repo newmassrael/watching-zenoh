@@ -145,6 +145,12 @@ pub mod establishment_ext_id {
     /// ([`crate::ext_admit::declared_extensions`]), so no peer's announcement of
     /// it can be refused.
     pub const REGION_NAME: u8 = 0x08;
+    /// wz's own, not upstream's: the digest of the key ids a node was built with
+    /// (`crate::extkeytable`), a z64 on both Init messages. Upstream assigns these ids in order
+    /// and holds `0x1` to `0x8` at the pin, so wz takes the top of the 4-bit field, the furthest
+    /// from the next id upstream assigns. Not mandatory, so a peer that does not know it reads past
+    /// it.
+    pub const KEY_TABLE: u8 = 0x0F;
 }
 
 /// Ext ids in the ZENOH-BODY space — the chain that rides a `Put` / `Del` /

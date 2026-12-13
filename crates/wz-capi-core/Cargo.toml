@@ -365,6 +365,10 @@ keyexpr-on-links = []
 matching-links = []
 link-set-reads = []
 entity-link-table = []
+# How an entity's set is read (`ZEXT_LINK_RULE_*`, the pico ABI's `link_rule`), which the pico
+# ABI's cooperative engine carries out; the model reads no rule, so the feature only carries the
+# capability's name.
+entity-link-rules = []
 # A config's table that gives a node a slot of links by its zid, the pico ABI's
 # `zext_config_set_peer_slots`, which its cooperative engine reads; the model numbers no link, so
 # this feature only carries the capability's name.
@@ -481,6 +485,10 @@ session-groups = ["unstable-api", "multicast-transport", "multicast-beside-unica
 # whatever is named, and a pico session asks for it by its policy, so the feature only carries
 # the capability's name.
 advanced-source-retention = []
+# Each new link of an advanced subscriber gated on its history (`wz-capi-pico/link-history-gate`),
+# the `link_history` member of its options: carried by the cooperative engine's host of the
+# subscriber, so the feature carries the capability's name and what it implies.
+link-history-gate = ["advanced", "connectivity", "link-peer"]
 # The node clock an advanced publisher stamps from (`wz-capi-pico/advanced-node-clock`): this
 # engine's `advanced` compiles it through `timestamping` whatever is named, and a pico session
 # holds it by its policy, so the feature only carries the capability's name.
@@ -793,6 +801,9 @@ open-declared = []
 link-peer = []
 # The id of the REQUEST a query came in, which every query of the pico ABI carries.
 query-request-id = []
+# A standing subscriber's and queryable's settings, read back and changed in place, which the pico
+# ABI's doors change in the engine's row.
+entity-settings = ["unstable-api"]
 # The key-wire forms apart from the dictionary (`wz-capi-pico/key-wire-forms`): only the name here.
 # This engine names a link's keys in a form other than `declared` through the dictionary's
 # plan alone (`faces::KeyIdPlan`), which `shared-key-ids` brings.
@@ -811,11 +822,23 @@ shared-key-ids = [
     "wz-capi-port/key-wire-forms",
     "wz-open-plan/shared-key-ids",
 ]
+# The key ids the build is made with (`deploy/wz-config.toml`, off by default: a peer built without
+# the same table cannot read a key named by one of its ids). The table and every read of it are
+# `wz-session-core`'s, which an ABI's own feature turns on there, so this engine carries only the
+# name and is handed nothing by it.
+static-key-ids = []
 # What one link is opened with apart from the session's (`deploy/wz-config.toml`, off by default:
 # a stock peer offers the session's width and derives the origin). The statements and their rules
 # are `wz-session-core`'s; the tokio engine opens every link as the session's, so the pico ABI
 # refuses a config that states one on it (`docs/design/zext-link-settings.md`).
 link-settings = ["wz-session-core/link-settings"]
+# A path's receive task (`deploy/wz-config.toml`, off by default as zenoh-pico reads every link on
+# its one read task): the cooperative engine's. The tokio engine refuses a config that states a path
+# at all, so the feature only carries the capability's name.
+link-tasks = ["link-settings"]
+# A path's dispatch task (`deploy/wz-config.toml`, off by default as upstream runs a link's
+# callbacks inside its read): the cooperative engine's, carried here by name as `link-tasks` is.
+link-dispatch = ["link-tasks"]
 # pico's admin space and its session-local delivery (`deploy/wz-config.toml`, off by default
 # as upstream's are). The model behind them is here either way: the local plane, and a write
 # filter or matching listener told whether to count the session's own entities. Features here

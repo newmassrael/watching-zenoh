@@ -1113,6 +1113,12 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// clear.
     #[cfg(wz_egress_gate)]
     egress_gate_set: core::sync::atomic::AtomicBool,
+    /// Whether the peer's Init announced the key table the build was made with
+    /// (`crate::extkeytable`): only then does a put name a key of the table by its id with nothing
+    /// declared, and does the link's peer have an id of it read there. Written by the admission
+    /// of each Init the session's step takes, and read by each put with no hold of the facts.
+    #[cfg(feature = "static-key-ids")]
+    key_table_agreed: core::sync::atomic::AtomicBool,
     /// A4 (session-reconnect) — declaration cache. Mirrors zenoh-pico's
     /// `_z_session_t._declaration_cache` slot
     /// (`include/zenoh-pico/net/session.h` under
@@ -1327,6 +1333,24 @@ pub struct HandshakeFacts {
     /// so a re-handshake does not reset it: a redial announces the same origin.
     #[cfg(feature = "link-settings")]
     pub(crate) stated_initial_sn: Option<u64>,
+    /// How a second link to this link's node, gone the other way, is judged against it, stated
+    /// for the link's endpoint in place of the session's `crossing-links`
+    /// ([`SessionLinkActions::state_crossing`]); `None` for the session's. An input of the link,
+    /// as `stated_initial_sn` is, so a re-handshake does not reset it.
+    #[cfg(feature = "link-settings")]
+    pub(crate) stated_crossing: Option<crate::policy::CrossingLinks>,
+    /// The statements made for nodes, by which this link, taken on a listener, answers the node
+    /// its InitSyn names ([`SessionLinkActions::answer_nodes_with`]); empty for a link that answers
+    /// every node alike. An input of the link, as `stated_initial_sn` is: a stateless acceptor
+    /// reads it again when the cookie its OpenSyn echoes names the node once more.
+    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+    pub(crate) node_answers: crate::link_settings::NodeAnswers,
+    /// The statement of the node this link answers, once its InitSyn, or the cookie its OpenSyn
+    /// echoes, names a node one is made for: its lease, keep-alive, origin and crossing are read
+    /// in place of the link's own, and its width and batch bound the caps its InitAck answers.
+    /// Learned on the wire, so let go of with the peer's zid.
+    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+    pub(crate) answered_node: Option<crate::link_settings::LinkSettings>,
     /// R311td — the remote peer's WhatAmI role as the 2-bit INIT wire form
     /// (`InitBody::whatami()` = `cbyte & 0x03`: 0 Router, 1 Peer, 2 Client),
     /// captured at handshake from BOTH the inbound InitSyn (Accepting side) and
@@ -1425,6 +1449,60 @@ impl HandshakeFacts {
         crate::extpatch::has_fragmentation_markers(
             self.negotiated_patch.unwrap_or(crate::extpatch::NO_PATCH),
         )
+    }
+
+    /// The first sequence number this link announces in place of the derived one: the statement's
+    /// of the node it answers, else its endpoint's.
+    #[cfg(feature = "link-settings")]
+    pub(crate) fn stated_origin(&self) -> Option<u64> {
+        #[cfg(feature = "session-unicast-accept")]
+        if let Some(origin) = self.answered_node.and_then(|node| node.initial_sn) {
+            return Some(origin);
+        }
+        self.stated_initial_sn
+    }
+
+    /// The crossing rule stated for this link: the statement's of the node it answers, else its
+    /// endpoint's; `None` for the session's.
+    #[cfg(feature = "link-settings")]
+    pub(crate) fn stated_crossing_rule(&self) -> Option<crate::policy::CrossingLinks> {
+        #[cfg(feature = "session-unicast-accept")]
+        if let Some(crossing) = self.answered_node.and_then(|node| node.crossing) {
+            return Some(crossing);
+        }
+        self.stated_crossing
+    }
+
+    /// Answer the node the InitSyn, or the cookie its OpenSyn echoes, named (the peer's zid this
+    /// row holds) by the statement made for it, and `caps`, the peer's sizing caps, bounded by
+    /// that statement's width and batch, so the InitAck answers within them and every reader of
+    /// the negotiated ring and batch reads what it answered. A node no statement is made for is
+    /// answered as the link's own statement says, `caps` as they are.
+    // Read where an InitSyn is recorded or a cookie restored; a build that does neither names no
+    // node to answer.
+    #[cfg(all(
+        feature = "link-settings",
+        feature = "session-unicast-accept",
+        any(feature = "codec-init-body", feature = "accept-cookie")
+    ))]
+    pub(crate) fn answer_node(&mut self, caps: PeerInitCaps) -> PeerInitCaps {
+        let node = self
+            .inbound_peer_zid
+            .as_deref()
+            .and_then(|zid| self.node_answers.of(zid));
+        self.answered_node = node;
+        let Some(node) = node else {
+            return caps;
+        };
+        PeerInitCaps {
+            seq_num_res: node.sn_resolution.map_or(caps.seq_num_res, |width| {
+                width.wire_code().min(caps.seq_num_res)
+            }),
+            batch_size: node
+                .batch_size
+                .map_or(caps.batch_size, |batch| batch.min(caps.batch_size)),
+            ..caps
+        }
     }
 }
 
@@ -4237,6 +4315,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         expected_peer_zid: None,
                         #[cfg(feature = "link-settings")]
                         stated_initial_sn: None,
+                        #[cfg(feature = "link-settings")]
+                        stated_crossing: None,
+                        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+                        node_answers: crate::link_settings::NodeAnswers::default(),
+                        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+                        answered_node: None,
                     },
                     #[cfg(feature = "action-trace")]
                     trace: ActionTrace::default(),
@@ -4343,6 +4427,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 egress_gate: R::new_mutex(None::<EgressGate<R, T>>),
                 #[cfg(wz_egress_gate)]
                 egress_gate_set: core::sync::atomic::AtomicBool::new(false),
+                #[cfg(feature = "static-key-ids")]
+                key_table_agreed: core::sync::atomic::AtomicBool::new(false),
                 #[cfg(feature = "session-reconnect")]
                 declaration_cache: R::own_lock(DeclarationCache::new()),
                 #[cfg(feature = "session-reconnect")]
@@ -4383,7 +4469,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// One handshake ext chain, written into `at`: empty, or holding the patch entry
-    /// ([`default_init_patch_ext_entry`]) the Init roles start with.
+    /// ([`default_init_patch_ext_entry`]) the Init roles start with, and, in a build made with key
+    /// ids of its own, the digest of their table after it (`crate::extkeytable`), which both Init
+    /// roles announce whatever the peer's.
     ///
     /// Never inlined, for the stack: a chain is 200 bytes on `session-slot`, and four of them
     /// made in `init_core` were four slots of its frame.
@@ -4401,10 +4489,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // as it is three words on the stack.
         #[cfg(not(feature = "session-fixed-storage"))]
         {
+            #[cfg(not(all(feature = "static-key-ids", feature = "codec-init-body")))]
             let chain = if patch {
                 alloc::vec![default_init_patch_ext_entry()]
             } else {
                 ExtChainBuf::new()
+            };
+            #[cfg(all(feature = "static-key-ids", feature = "codec-init-body"))]
+            let chain = match (patch, crate::extkeytable::OWN_DIGEST) {
+                (true, Some(digest)) => alloc::vec![
+                    default_init_patch_ext_entry(),
+                    crate::extkeytable::encode_key_table_ext(digest)
+                ],
+                (true, None) => alloc::vec![default_init_patch_ext_entry()],
+                (false, _) => ExtChainBuf::new(),
             };
             // SAFETY: the caller's contract.
             unsafe { at.write(R::new_mutex(chain)) };
@@ -4420,6 +4518,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         chain,
                         crate::ext_chain::StagedExt::Patch,
                         Some(default_init_patch_ext_entry()),
+                    );
+                    #[cfg(all(feature = "static-key-ids", feature = "codec-init-body"))]
+                    crate::ext_chain::stage(
+                        chain,
+                        crate::ext_chain::StagedExt::KeyTable,
+                        crate::extkeytable::OWN_DIGEST
+                            .map(crate::extkeytable::encode_key_table_ext),
                     );
                 });
             }
@@ -5557,11 +5662,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 let has_ext = false;
                 // The head under the cookie's mutex when it echoes one, then the staged chain
                 // under the chain's: the two scopes stay disjoint.
+                // Read before the cookie's hold: the lease is read under the same lock.
+                #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+                let lease_ms = self.own_lease_ms();
                 if echo_inbound_cookie {
                     self.fact_inbound_cookie(|cookie| {
                         encode_open_head_into(
                             buf,
                             &self.params,
+                            #[cfg(all(
+                                feature = "link-settings",
+                                feature = "session-unicast-accept"
+                            ))]
+                            lease_ms,
                             initial_sn,
                             is_ack,
                             cookie.as_deref(),
@@ -5569,7 +5682,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         )
                     })?;
                 } else {
-                    encode_open_head_into(buf, &self.params, initial_sn, is_ack, None, has_ext)?;
+                    encode_open_head_into(
+                        buf,
+                        &self.params,
+                        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+                        lease_ms,
+                        initial_sn,
+                        is_ack,
+                        None,
+                        has_ext,
+                    )?;
                 }
                 #[cfg(wz_ext_chains)]
                 R::with_mutex_mut(self.ext_chain_slot(role), |chain| {
@@ -6661,6 +6783,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let initial_sn = self.open_initial_sn()?;
         let mut params = self.params.clone();
         params.initial_sn = crate::sn::to_wire(initial_sn);
+        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+        {
+            params.lease_ms = self.own_lease_ms();
+        }
         Some(params)
     }
 
@@ -6684,7 +6810,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn derive_open_initial_sn(&self, facts: &SessionFacts) -> Option<crate::sn::Sn> {
         let mask = self.sn_mask_for(facts.handshake.inbound_peer_init_caps);
         #[cfg(feature = "link-settings")]
-        if let Some(stated) = facts.handshake.stated_initial_sn {
+        if let Some(stated) = facts.handshake.stated_origin() {
             return Some(crate::sn::from_wire(stated & crate::sn::to_wire(mask)));
         }
         facts
@@ -6991,6 +7117,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // R2780 — the region the peer announced on this InitSyn, admitted
             // (and validated) before the InitAck is minted.
             region: RegionAcceptState::new(self.fact_peer_region(|s| s.clone()).as_ref()),
+            // Whether this InitSyn announced the build's key table, admitted
+            // before the InitAck is minted, as the region is.
+            #[cfg(feature = "static-key-ids")]
+            key_table: crate::accept_state::KeyTableAcceptState(self.key_table_agreed()),
         }
     }
 
@@ -7044,6 +7174,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // node's offer, and before a peer is heard there is none. So the
             // InitAck return-to-offer releases it.
             region: RegionAcceptState::default(),
+            // None: the table is agreed off the PEER's announcement, and before
+            // a peer is heard none is, so the InitAck return-to-offer releases it.
+            #[cfg(feature = "static-key-ids")]
+            key_table: crate::accept_state::KeyTableAcceptState(false),
         }
     }
 
@@ -7114,6 +7248,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // R2779 — the auth challenges, into the methods that issued them.
         #[cfg(feature = "session-extauth")]
         R::with_mutex_mut(&self.auth, |d| d.restore_accept_state(n.auth));
+        // The key table's agreement, which a put reads without the facts' hold.
+        #[cfg(feature = "static-key-ids")]
+        self.key_table_agreed
+            .store(n.key_table.0, core::sync::atomic::Ordering::Release);
     }
 
     /// R2774 — return EVERY negotiated slot to this node's offer: the state a
@@ -7217,6 +7355,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             f.handshake.inbound_peer_zid = zid;
             f.handshake.remote_peer_zid = zid;
             f.handshake.peer_whatami = whatami;
+            // The node the cookie names is answered by its statement again, as at its InitSyn;
+            // a release lets go of it with the zid.
+            #[cfg(feature = "link-settings")]
+            let caps = match caps {
+                Some(caps) => Some(f.handshake.answer_node(caps)),
+                None => {
+                    f.handshake.answered_node = None;
+                    None
+                }
+            };
             self.write_peer_init_caps(&mut f.handshake.inbound_peer_init_caps, caps);
         });
     }
@@ -9875,6 +10023,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // InitAck (zenoh-pico unicast/transport.c:123-140 rejection condition).
         let caps =
             PeerInitCaps::from_init_body(init.s.map(|s| s.sn_res), init.s.map(|s| s.batch_size));
+        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+        let caps = if init.is_ack {
+            caps
+        } else {
+            f.handshake.answer_node(caps)
+        };
         self.write_peer_init_caps(&mut f.handshake.inbound_peer_init_caps, Some(caps));
     }
 
@@ -10396,6 +10550,41 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "link-settings")]
     pub fn state_initial_sn(&self, initial_sn: u64) {
         self.with_facts(|facts| facts.handshake.stated_initial_sn = Some(initial_sn));
+    }
+
+    /// States how a second link to this link's node, gone the other way, is judged against it,
+    /// in place of the session's `crossing-links`: the engine that makes the link calls it before
+    /// the handshake starts, for a link whose endpoint states one, and its supervisor reads it
+    /// back ([`Self::stated_crossing`]) as the link reaches its node.
+    #[cfg(feature = "link-settings")]
+    pub fn state_crossing(&self, crossing: crate::policy::CrossingLinks) {
+        self.with_facts(|facts| facts.handshake.stated_crossing = Some(crossing));
+    }
+
+    /// The crossing rule stated for this link: the statement's of the node it answers
+    /// ([`Self::answer_nodes_with`]) where it states one, else its endpoint's
+    /// ([`Self::state_crossing`]); `None` for the session's.
+    #[cfg(feature = "link-settings")]
+    pub fn stated_crossing(&self) -> Option<crate::policy::CrossingLinks> {
+        self.with_facts(|facts| facts.handshake.stated_crossing_rule())
+    }
+
+    /// Hands this link, taken on a listener, the statements made for nodes: once its InitSyn names
+    /// a node one is made for, the link answers it by that statement, over what its listener's
+    /// statement opened it with. The node's width and batch bound the caps its InitAck answers,
+    /// and its lease, keep-alive, origin and crossing are read in place of the link's own. The
+    /// engine that takes the link calls it before the handshake starts; the bound of the
+    /// handshake stays the listener's, the node being named after it began.
+    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+    pub fn answer_nodes_with(&self, answers: crate::link_settings::NodeAnswers) {
+        self.with_facts(|facts| facts.handshake.node_answers = answers);
+    }
+
+    /// The statement of the node this link answers ([`Self::answer_nodes_with`]), once its
+    /// handshake named one a statement is made for; `None` before, and for any other node.
+    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+    pub fn answered_node(&self) -> Option<crate::link_settings::LinkSettings> {
+        self.with_facts(|facts| facts.handshake.answered_node)
     }
 
     /// Initiator-side InitAck identity admission, the dispatcher pre-classify
@@ -15351,6 +15540,56 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         f(key.ok_or(SendDeclareError::MissingKeyexpr)?)
     }
 
+    /// Take the peer's announcement of the key table off an Init the session's step admitted:
+    /// `digest`, `None` for an Init that announced none. The table is agreed where it is the
+    /// build's own, and not agreed otherwise, whatever an earlier Init agreed.
+    #[cfg(all(feature = "static-key-ids", feature = "codec-init-body"))]
+    pub fn admit_peer_key_table(&self, digest: Option<u64>) {
+        self.key_table_agreed.store(
+            crate::extkeytable::agrees(digest),
+            core::sync::atomic::Ordering::Release,
+        );
+    }
+
+    /// Whether the peer announced the key table the build was made with
+    /// ([`Self::admit_peer_key_table`]): `false` until an Init that did is admitted.
+    #[cfg(feature = "static-key-ids")]
+    pub fn key_table_agreed(&self) -> bool {
+        self.key_table_agreed
+            .load(core::sync::atomic::Ordering::Acquire)
+    }
+
+    /// What the readers of the link's records read an id of the build's key table by, as the
+    /// session holds it now ([`Self::key_table_agreed`]): what its receive tells them after each
+    /// message its machine took (`IterationEvent::KeyTable`), and what a reader that holds the
+    /// link only once its handshake is done reads off it. Never read in a build without the table.
+    #[cfg(feature = "static-key-ids")]
+    pub fn key_table_reading(&self) -> crate::driver_loop::KeyTableReading {
+        crate::driver_loop::KeyTableReading::of_agreement(self.key_table_agreed())
+    }
+
+    /// No table in this build: its readers read none.
+    #[cfg(not(feature = "static-key-ids"))]
+    pub fn key_table_reading(&self) -> crate::driver_loop::KeyTableReading {
+        crate::driver_loop::KeyTableReading::UNAGREED
+    }
+
+    /// `key`, as the session names it, as a put names it on this link: by its id in the build's
+    /// key table where the session names it whole, the table lists it and the peer announced the
+    /// same table ([`Self::key_table_agreed`]); as the session names it otherwise, so a link to a
+    /// peer that holds another table, or none, is sent the key whole or by what was declared to
+    /// it. A key the session names by a declaration keeps it: the peer was told it.
+    #[cfg(feature = "static-key-ids")]
+    pub fn named_by_key_table<'k>(
+        &self,
+        key: crate::named_key::NamedKey<'k>,
+    ) -> crate::named_key::NamedKey<'k> {
+        if key.wire().id() != 0 || !self.key_table_agreed() {
+            return key;
+        }
+        crate::named_key::NamedKey::by_key_table(key.text()).unwrap_or(key)
+    }
+
     /// `key` as this link names it, by the link's key-wire form (`key-wire-forms`): the declared
     /// form keeps it as the session names it, the literal form names it whole, the shared form
     /// by the dictionary's id whose entry begins it and the rest after the entry, and `on-use` as
@@ -15642,10 +15881,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// same `_common._lease`.
     pub fn adopted_lease_ms(&self) -> u64 {
         let peer = self.fact_peer_open_lease_ms(|ms| *ms);
+        let own = self.own_lease_ms();
         match peer {
-            Some(advertised) => advertised.min(self.params.lease_ms),
-            None => self.params.lease_ms,
+            Some(advertised) => advertised.min(own),
+            None => own,
         }
+    }
+
+    /// The lease this link announces in its Open and adopts at most: the session's, or the one
+    /// the statement of the node it answers states (`link-settings`).
+    fn own_lease_ms(&self) -> u64 {
+        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+        if let Some(lease) = self.with_facts(|f| f.handshake.answered_node?.lease_ms) {
+            return lease;
+        }
+        self.params.lease_ms
     }
 
     /// The keepalive interval in milliseconds: the session's
@@ -15655,6 +15905,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// wake (`drive::keepalive_wake_deadline`, a build with
     /// `transport-keepalive`) and every pacer read.
     pub fn keepalive_interval_ms(&self) -> u64 {
+        // The keep-alives and the lease of the node this link answers, where its statement states
+        // them, divide as the session's do.
+        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+        if let Some(node) = self.with_facts(|f| f.handshake.answered_node) {
+            let keep_alive = crate::session_init_params::KeepAliveConf {
+                per_lease: node.keep_alive.unwrap_or(self.params.keep_alive.per_lease),
+                ..self.params.keep_alive
+            };
+            return keep_alive
+                .interval_ms(node.lease(self.params.lease_ms), self.adopted_lease_ms());
+        }
         self.params
             .keep_alive
             .interval_ms(self.params.lease_ms, self.adopted_lease_ms())
@@ -17338,6 +17599,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     Some(ids) => spaces.with_shared(ids),
                     None => spaces,
                 };
+                #[cfg(feature = "static-key-ids")]
+                let spaces = spaces.with_key_table(self.key_table_agreed());
                 key.resolve_in(spaces)
             }),
         };
@@ -18263,6 +18526,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 f.handshake.inbound_peer_zid = None;
                 f.handshake.remote_peer_zid = None;
                 f.handshake.peer_whatami = None;
+                #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+                {
+                    f.handshake.answered_node = None;
+                }
                 // R2774 — the peer's region is the PEER's, as `peer_whatami` is:
                 // upstream builds its region state `None` on every link. R2780 —
                 // that clear is `return_to_offer` below: the region joined the

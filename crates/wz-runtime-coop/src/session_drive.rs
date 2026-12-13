@@ -312,7 +312,8 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// session staged its Close: the link writes what it owes as far as its stack takes it now,
     /// and ends its stream's sending half once nothing is left or its stack has taken none of it
     /// for its close's wait ([`wz_session_core::link::TxPipeline::close_wait_us`]), then reads
-    /// what its peer still sends until the peer's end within the same wait ([`CloseTurn::Reads`]). The turns of
+    /// what its peer still sends until the peer's end, within the build's linger once all was
+    /// written ([`wz_session_core::caps::LINK_CLOSE_LINGER_US`], [`CloseTurn::Reads`]). The turns of
     /// several links are taken side by side, so a close of many waits for the slowest alone. The
     /// provided form has nothing to write and ends nothing: a link that writes each frame whole,
     /// whose stack its session's end lets go of.
@@ -2140,6 +2141,31 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         let _ = (links, ports);
     }
 
+    /// Whether a stack of this type keeps a table of rows that hold its links' queues, as a
+    /// transport the program supplies does (`crate::app_link`), whose session then lends the
+    /// table the rows' storage at its open ([`Self::lend_program_queues`]). A constant of the
+    /// type, read where no stack is at hand, as by a plan laid out when the build is compiled. The
+    /// default keeps none.
+    #[cfg(feature = "app-link")]
+    const PROGRAM_QUEUES: bool = false;
+
+    /// [`Self::PROGRAM_QUEUES`] of this stack, and for a stack that chooses one of two at run
+    /// time (`crate::either_links::EitherLinks`) the chosen one's.
+    #[cfg(feature = "app-link")]
+    fn program_queues(&self) -> bool {
+        Self::PROGRAM_QUEUES
+    }
+
+    /// The storage of the rows of the stack's table of its links' queues, laid out in the memory
+    /// the session reserved when it opened, one row for each link and group it may hold: every
+    /// link the stack opens from now on, and every one the program accepts on a listener it opens,
+    /// takes a row of it, and one that finds every row held is [`LinkOpenError::Exhausted`],
+    /// never one that allocates. The default ignores it, as a stack that keeps no such table does.
+    #[cfg(feature = "app-link")]
+    fn lend_program_queues(&mut self, queues: wz_session_core::app_link_table::LentQueues) {
+        let _ = queues;
+    }
+
     /// Where the buffers of every link the stack opens from now on are taken, for the session the
     /// links serve ([`CountKind::Buffers`](crate::link_cells::CountKind::Buffers)): tables the
     /// session laid out in the memory it reserved when it opened, a receive buffer and outbound
@@ -2691,6 +2717,20 @@ pub trait PendingDial<
     fn answered_between_steps(&self) -> bool {
         false
     }
+
+    /// What a wait names the dial's answer by: an entry whose room comes once the stack answers
+    /// the dial, made or refused, so a read that waits is ended by the answer itself and asks the
+    /// dial at once. `None`, the default, for a dial the stack gives no word of: its look is
+    /// paced on the session's clock, which a clock the program moves does not move while the
+    /// program waits in its open, so a dial whose word comes only then would be asked never again.
+    fn answer_wait(&self) -> Option<WaitOn> {
+        None
+    }
+
+    /// Whether a dial of this kind may name its answer to a wait ([`Self::answer_wait`]): a stack
+    /// whose dials never do leaves the gathering of such an entry, and the look a read owes the
+    /// face of one it found, out of its build.
+    const NAMES_ANSWER: bool = false;
 }
 
 /// A dial whose link was made by the time it was begun: what a stack whose dials do not wait

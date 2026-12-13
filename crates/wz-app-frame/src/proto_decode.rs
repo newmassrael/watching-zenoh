@@ -449,15 +449,15 @@ const WIRE_I32: u64 = 5;
 
 /// One value as the wire carries it, before its type reads it.
 #[derive(Clone, Copy)]
-enum Raw {
+enum Raw<'b> {
     Varint(u64),
     Fixed64(u64),
-    /// The covered bytes, as a range of the message being read.
-    Len(usize, usize),
+    /// The covered bytes, and where they start in the message being read.
+    Len(usize, &'b [u8]),
     Fixed32(u32),
 }
 
-impl Raw {
+impl Raw<'_> {
     const fn wire_type(self) -> u64 {
         match self {
             Self::Varint(_) => WIRE_VARINT,
@@ -533,7 +533,12 @@ fn fixed(bytes: &[u8], at: &mut usize, width: usize, base: usize) -> Result<u64,
 }
 
 /// The value after a tag of wire type `wire`, at `*at`, advancing it.
-fn raw_value(bytes: &[u8], at: &mut usize, wire: u64, base: usize) -> Result<Raw, WireError> {
+fn raw_value<'b>(
+    bytes: &'b [u8],
+    at: &mut usize,
+    wire: u64,
+    base: usize,
+) -> Result<Raw<'b>, WireError> {
     match wire {
         WIRE_VARINT => varint(bytes, at, base, "a varint").map(Raw::Varint),
         WIRE_I64 => fixed(bytes, at, 8, base).map(Raw::Fixed64),
@@ -541,20 +546,20 @@ fn raw_value(bytes: &[u8], at: &mut usize, wire: u64, base: usize) -> Result<Raw
         WIRE_LEN => {
             let length_at = *at;
             let len = varint(bytes, at, base, "a length")?;
-            let left = bytes.len() - *at;
-            match usize::try_from(len) {
-                Ok(len) if len <= left => {
-                    let start = *at;
-                    *at += len;
-                    Ok(Raw::Len(start, start + len))
+            let start = *at;
+            let rest = bytes.get(start..).unwrap_or_default();
+            match usize::try_from(len).ok().and_then(|len| rest.get(..len)) {
+                Some(run) => {
+                    *at = start + run.len();
+                    Ok(Raw::Len(start, run))
                 }
-                _ => Err(wire_error(
+                None => Err(wire_error(
                     base + length_at,
                     sentence![
                         "a length of ",
                         len,
                         " byte(s) runs past the end of the message (",
-                        left,
+                        rest.len(),
                         " left)"
                     ],
                 )),
@@ -707,7 +712,7 @@ trait Visit<'b> {
     fn known(&mut self, number: u64, spec: &Spec<'_>, item: Item<'b>, span: (usize, usize));
     /// A field the schema does not know, or a known number under a wire type its type is never
     /// written with; `raw` indexes `bytes`, the message it was read in.
-    fn unknown(&mut self, number: u64, raw: Raw, bytes: &'b [u8], span: (usize, usize));
+    fn unknown(&mut self, number: u64, raw: Raw<'b>, span: (usize, usize));
     /// A message field, or a map's entry, begins: what follows until its [`Self::leave`] is in it.
     fn enter(&mut self, number: u64, spec: &Spec<'_>);
     /// The message field `enter` began was read whole, at `span`.
@@ -727,8 +732,17 @@ impl<'s> Reader<'s> {
     fn type_name(&self, holds: Holds) -> String {
         match holds {
             Holds::Scalar(k) => String::from(k.keyword()),
-            Holds::Enum(e) => self.enums[e].full_name.clone(),
-            Holds::Message(m) => self.msgs[m].full_name.clone(),
+            // A type the schema links is one of its own; past them, no name.
+            Holds::Enum(e) => self
+                .enums
+                .get(e)
+                .map(|e| e.full_name.clone())
+                .unwrap_or_default(),
+            Holds::Message(m) => self
+                .msgs
+                .get(m)
+                .map(|m| m.full_name.clone())
+                .unwrap_or_default(),
             Holds::Map { key, value } => {
                 sentence![
                     "map<",
@@ -746,7 +760,7 @@ impl<'s> Reader<'s> {
     fn spec(&self, owner: Owner<'s>, number: u64) -> Option<Spec<'s>> {
         match owner {
             Owner::Message(m) => {
-                let msg = &self.msgs[m];
+                let msg = self.msgs.get(m)?;
                 let f = msg.fields.iter().find(|f| f.number == number)?;
                 let holds = match f.kind {
                     FieldKind::Scalar(k) => Holds::Scalar(k),
@@ -843,8 +857,8 @@ impl<'s> Reader<'s> {
             let raw = raw_value(bytes, &mut at, wire, base)?;
             let span = (base + start, base + at);
             match self.spec(owner, number) {
-                Some(spec) => self.field(&spec, number, raw, bytes, base, span, depth, visit)?,
-                None => visit.unknown(number, raw, bytes, span),
+                Some(spec) => self.field(&spec, number, raw, base, span, depth, visit)?,
+                None => visit.unknown(number, raw, span),
             }
         }
         Ok(())
@@ -858,8 +872,7 @@ impl<'s> Reader<'s> {
         &self,
         spec: &Spec<'s>,
         number: u64,
-        raw: Raw,
-        bytes: &'b [u8],
+        raw: Raw<'b>,
         base: usize,
         span: (usize, usize),
         depth: usize,
@@ -870,21 +883,20 @@ impl<'s> Reader<'s> {
             e
         };
         match (spec.holds, raw) {
-            (Holds::Scalar(ScalarKind::String), Raw::Len(a, b)) => {
-                let text = core::str::from_utf8(&bytes[a..b]).map_err(|e| WireError {
+            (Holds::Scalar(ScalarKind::String), Raw::Len(a, run)) => {
+                let text = core::str::from_utf8(run).map_err(|e| WireError {
                     offset: base + a + e.valid_up_to(),
                     field: Some(spec.full_name()),
                     reason: String::from("a `string` field holds bytes that are not UTF-8"),
                 })?;
                 visit.known(number, spec, Item::Text(text), span);
             }
-            (Holds::Scalar(ScalarKind::Bytes), Raw::Len(a, b)) => {
-                visit.known(number, spec, Item::Bytes(&bytes[a..b]), span);
+            (Holds::Scalar(ScalarKind::Bytes), Raw::Len(_, run)) => {
+                visit.known(number, spec, Item::Bytes(run), span);
             }
-            (Holds::Scalar(kind), Raw::Len(a, b))
+            (Holds::Scalar(kind), Raw::Len(a, run))
                 if spec.repeated && scalar_wire(kind) != WIRE_LEN =>
             {
-                let run = &bytes[a..b];
                 let mut at = 0usize;
                 while at < run.len() {
                     let element = at;
@@ -902,8 +914,7 @@ impl<'s> Reader<'s> {
                     );
                 }
             }
-            (Holds::Enum(_), Raw::Len(a, b)) if spec.repeated => {
-                let run = &bytes[a..b];
+            (Holds::Enum(_), Raw::Len(a, run)) if spec.repeated => {
                 let mut at = 0usize;
                 while at < run.len() {
                     let element = at;
@@ -928,13 +939,13 @@ impl<'s> Reader<'s> {
             (Holds::Enum(_), Raw::Varint(v)) => {
                 visit.known(number, spec, Item::Enum(v as u32 as i32), span);
             }
-            (Holds::Message(m), Raw::Len(a, b)) => {
+            (Holds::Message(m), Raw::Len(a, run)) => {
                 visit.enter(number, spec);
-                self.nested(Owner::Message(m), &bytes[a..b], base + a, depth, visit)
+                self.nested(Owner::Message(m), run, base + a, depth, visit)
                     .map_err(blame)?;
                 visit.leave(number, spec, span);
             }
-            (Holds::Map { key, value }, Raw::Len(a, b)) => {
+            (Holds::Map { key, value }, Raw::Len(a, run)) => {
                 // A map field is declared in a message, whose full name its prefix holds.
                 let owner = Owner::Entry {
                     key,
@@ -943,14 +954,14 @@ impl<'s> Reader<'s> {
                     map: spec.name,
                 };
                 visit.enter(number, spec);
-                self.nested(owner, &bytes[a..b], base + a, depth, visit)
+                self.nested(owner, run, base + a, depth, visit)
                     .map_err(blame)?;
                 visit.leave(number, spec, span);
             }
             // A known number under a wire type its type is never written with:
             // a protobuf parser files it with the unknown fields, and so does
             // this reader.
-            _ => visit.unknown(number, raw, bytes, span),
+            _ => visit.unknown(number, raw, span),
         }
         Ok(())
     }
@@ -985,11 +996,10 @@ impl<'s> Reader<'s> {
             Item::Bytes(bytes) => Value::Bytes(bytes.to_vec()),
             Item::Enum(number) => {
                 let name = match holds {
-                    Holds::Enum(e) => self.enums[e]
-                        .values
-                        .iter()
-                        .find(|(_, n)| *n == i128::from(number))
-                        .map(|(name, _)| name.clone()),
+                    Holds::Enum(e) => self.enums.get(e).and_then(|e| {
+                        let found = e.values.iter().find(|(_, n)| *n == i128::from(number));
+                        found.map(|(name, _)| name.clone())
+                    }),
                     _ => None,
                 };
                 Value::Enum { number, name }
@@ -1026,8 +1036,8 @@ impl<'b> Visit<'b> for Listing<'_, '_> {
         self.push(field);
     }
 
-    fn unknown(&mut self, number: u64, raw: Raw, bytes: &'b [u8], span: (usize, usize)) {
-        self.push(unknown(number, raw, bytes, span));
+    fn unknown(&mut self, number: u64, raw: Raw<'b>, span: (usize, usize)) {
+        self.push(unknown(number, raw, span));
     }
 
     fn enter(&mut self, _number: u64, _spec: &Spec<'_>) {
@@ -1086,7 +1096,7 @@ impl<'b> Visit<'b> for PathRead<'_, 'b> {
         }
     }
 
-    fn unknown(&mut self, _number: u64, _raw: Raw, _bytes: &'b [u8], _span: (usize, usize)) {}
+    fn unknown(&mut self, _number: u64, _raw: Raw<'b>, _span: (usize, usize)) {}
 
     fn enter(&mut self, number: u64, _spec: &Spec<'_>) {
         if self.matched == self.depth
@@ -1178,7 +1188,7 @@ impl<'b> Visit<'b> for Events<'_, 'b> {
         }
     }
 
-    fn unknown(&mut self, _number: u64, _raw: Raw, _bytes: &'b [u8], span: (usize, usize)) {
+    fn unknown(&mut self, _number: u64, _raw: Raw<'b>, span: (usize, usize)) {
         if self.in_map == 0 {
             self.events.kept(span);
         }
@@ -1230,7 +1240,7 @@ impl SchemaSet {
 }
 
 /// The entry of a field the schema does not know.
-fn unknown(number: u64, raw: Raw, bytes: &[u8], span: (usize, usize)) -> DecodedField {
+fn unknown(number: u64, raw: Raw<'_>, span: (usize, usize)) -> DecodedField {
     DecodedField {
         number,
         name: None,
@@ -1241,7 +1251,7 @@ fn unknown(number: u64, raw: Raw, bytes: &[u8], span: (usize, usize)) -> Decoded
             Raw::Varint(v) => Unknown::Varint(v),
             Raw::Fixed64(v) => Unknown::Fixed64(v),
             Raw::Fixed32(v) => Unknown::Fixed32(v),
-            Raw::Len(a, b) => Unknown::Len(bytes[a..b].to_vec()),
+            Raw::Len(_, run) => Unknown::Len(run.to_vec()),
         }),
     }
 }

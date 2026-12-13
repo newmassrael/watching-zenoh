@@ -853,3 +853,13 @@ fn the_documents_use_exactly_the_keys_revision_two_pins() {
     keys.dedup();
     assert_eq!(keys, E2E_WRAP_R2_KEYS);
 }
+
+/// The `@body` member's keys are the schema keys and the values. Turned red by a schema key added
+/// to one list and not to the other.
+#[test]
+fn the_body_members_are_the_schema_keys_and_the_values() {
+    assert_eq!(
+        crate::e2e_body::BODY_MEMBERS,
+        format!("{}, values", crate::e2e_body::SCHEMA_KEYS)
+    );
+}

@@ -136,6 +136,16 @@ impl Received {
     }
 }
 
+/// What a read of one datagram into a room hands on: all of it, which fit the room, or the head
+/// of one longer than the room, all the room took of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadDatagram<'a> {
+    /// The whole datagram.
+    Whole(&'a [u8]),
+    /// The head of a datagram longer than the room it was read into.
+    Cut(&'a [u8]),
+}
+
 /// One UDP socket of a platform's network stack, IPv4 or IPv6 as the address it is bound to is,
 /// bound to an explicit local address (the one the link's locator names). Only the one thread
 /// that drives the link touches it.

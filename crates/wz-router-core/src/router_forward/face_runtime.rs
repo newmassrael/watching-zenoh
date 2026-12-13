@@ -47,6 +47,9 @@ pub(super) struct FaceRuntime<F: FaceIo, L: RouterEngine> {
     /// the link and the peer's role as the face registers.
     #[cfg(feature = "shared-key-ids")]
     pub(super) key_form: FaceKeyForm,
+    /// How the peer's ids of the build's key table are read, as the face's link's handshake left
+    /// it, read once as the face registers (`FaceIo::key_table_reading`).
+    pub(super) key_table: wz_session_core::driver_loop::KeyTableReading,
     /// Whether the face this runtime was made for has left the tables: set by `deregister`, and by
     /// a `register` that replaces the face under its id, never cleared. A route that holds the
     /// runtime outlives the version it was computed from, and reads this before it sends, so a
@@ -58,6 +61,7 @@ impl<F: FaceIo, L: RouterEngine> FaceRuntime<F, L> {
     /// The runtime of a face that has just registered: nothing held, no gate, no declaration
     /// numbered yet, no chain being sent, open.
     pub(super) fn new(actions: F) -> Self {
+        let key_table = actions.key_table_reading();
         #[cfg(feature = "shared-key-ids")]
         let key_form = FaceKeyForm::of(
             actions.link_keys(),
@@ -74,6 +78,7 @@ impl<F: FaceIo, L: RouterEngine> FaceRuntime<F, L> {
             ]),
             #[cfg(feature = "shared-key-ids")]
             key_form,
+            key_table,
             closed: AtomicBool::new(false),
         }
     }

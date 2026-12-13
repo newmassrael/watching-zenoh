@@ -272,7 +272,8 @@ fn pico_redial_ms(policy: &SessionPolicy) -> Option<core::num::NonZeroU64> {
 
 /// The period of pico's client reopen task, in milliseconds, which a session of this ABI waits
 /// between rounds of dials after a loss.
-pub(crate) const PICO_REOPEN_MS: core::num::NonZeroU64 = core::num::NonZeroU64::new(1000).unwrap();
+pub(crate) const PICO_REOPEN_MS: core::num::NonZeroU64 =
+    core::num::NonZeroU64::MIN.saturating_add(1000 - 1);
 
 /// How often a session of this ABI sends a keepalive on an idle link, on either engine: pico's
 /// `Z_TRANSPORT_LEASE_EXPIRE_FACTOR` as the open's snapshot `limits` holds it
@@ -5459,6 +5460,14 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         // (`crate::link_settings::admit_at_open`); the engine judges each against its link's layer.
         #[cfg(feature = "link-settings")]
         OpenError::LinkSettings(_) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
+        // A path's task the door held (`crate::link_settings`) that the session does not run: one
+        // the host makes no owning thread for, or a session whose `concurrent-reads` policy is off.
+        #[cfg(feature = "link-settings")]
+        OpenError::PathTasks(wz_capi_coop::PathTaskRefused::Unsupported) => {
+            crate::result::ZEXT_ERR_UNSUPPORTED
+        }
+        #[cfg(feature = "link-settings")]
+        OpenError::PathTasks(_) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
         // A table of peers that gives a node a slot of the session's own links, which the door
         // could not judge before the open knew its ports and groups.
         #[cfg(feature = "peer-slots")]

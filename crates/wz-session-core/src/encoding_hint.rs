@@ -23,7 +23,7 @@
 use alloc::string::String;
 
 use wz_codecs::encoding_ids::{
-    lookup_id, ENCODING_ID_DEFAULT, ENCODING_ID_TO_STR, ENCODING_ID_UNKNOWN, SCHEMA_SEPARATOR,
+    lookup_id, ENCODING_ID_DEFAULT, ENCODING_ID_UNKNOWN, ENCODING_NAMES, SCHEMA_SEPARATOR,
 };
 
 use crate::sample::{EncodingHint, EncodingRef};
@@ -145,7 +145,7 @@ pub fn hint_from_str_in(s: &str, dialect: EncodingDialect) -> EncodingHint {
             Some((prefix, schema)) => (prefix, schema),
             None => (s, ""),
         };
-        return match ENCODING_ID_TO_STR.iter().position(|e| *e == prefix) {
+        return match ENCODING_NAMES.position(prefix) {
             Some(id) => hint_from_parts(id as u16, schema),
             // The whole input, separator and all — that is what makes
             // `wz/unknown;x` render back as `wz/unknown;x`.
@@ -240,7 +240,7 @@ fn rendered_parts_in(
     };
     let id = (packed_id >> 1) as usize;
     let unknown = dialect == EncodingDialect::ZenohC && id == usize::from(ENCODING_ID_UNKNOWN);
-    let prefix = match ENCODING_ID_TO_STR.get(id) {
+    let prefix = match ENCODING_NAMES.get(id) {
         Some(prefix) if !unknown => prefix.as_bytes(),
         _ => &[],
     };

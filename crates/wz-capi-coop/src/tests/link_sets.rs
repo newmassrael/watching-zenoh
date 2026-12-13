@@ -233,7 +233,7 @@ fn a_declaration_request_carries_its_set_to_the_engine() {
         held: None,
         announced_on: Some(WireKey::literal()),
         retracts_naming_key: true,
-        links,
+        links: links.into(),
         order: wz_capi_port::EntityOrder::subscriber(
             Locality::Any,
             SubscriberSink::shared(|_: &SampleRef<'_>| {}),
@@ -302,7 +302,7 @@ fn a_publishers_set_is_kept_by_its_filter_and_every_write_goes_by_it() {
         interest: InterestRule::Aggregated,
         destination: Locality::Remote,
         schema: None,
-        links,
+        links: links.into(),
         node: None,
     };
     each_seed(|seed| {
@@ -382,7 +382,7 @@ fn a_publisher_on_a_set_names_its_key_and_asks_its_interest_on_its_set_alone() {
             interest: InterestRule::Aggregated,
             destination: Locality::Remote,
             schema: None,
-            links,
+            links: links.into(),
             node: None,
         };
         let router = sim.stand_in(CatchAll::None);
@@ -457,7 +457,7 @@ fn publisher_on_set(
         interest: wz_capi_port::InterestRule::Aggregated,
         destination: Locality::Remote,
         schema: None,
-        links,
+        links: links.into(),
         node: None,
     }
 }
@@ -1130,6 +1130,260 @@ mod world {
             );
         });
     }
+    /// A subscriber on `session`'s `key` whose set is read by the rule `links` states, and what it
+    /// has heard.
+    #[cfg(feature = "entity-link-rules")]
+    fn hearing_by(
+        session: &wz_capi_port::PortEngine,
+        key: &str,
+        links: wz_session_core::link_restriction::EntityLinks,
+    ) -> Heard {
+        let heard = Heard::default();
+        let into = heard.clone();
+        session
+            .declare_entity_on_links(
+                key,
+                WireKey::literal(),
+                links,
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.payload.to_vec());
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber by its rule");
+        heard
+    }
+
+    /// The rule of `bits`, for a subscriber.
+    #[cfg(feature = "entity-link-rules")]
+    fn rule(bits: u8) -> wz_session_core::link_restriction::LinkRule {
+        wz_session_core::link_restriction::LinkRule::of_bits(bits, true).expect("a rule")
+    }
+
+    /// What `heard` holds now, in byte order: peers heard through several faces arrive in no
+    /// order the test fixes.
+    #[cfg(feature = "entity-link-rules")]
+    fn heard_sorted(heard: &Heard) -> Vec<Vec<u8>> {
+        let mut heard = self::heard(heard);
+        heard.sort();
+        heard
+    }
+
+    /// The table of a node of two ports: the peer `0xc1` is slot 9 and `0xc3` slot 10.
+    #[cfg(feature = "entity-link-rules")]
+    fn two_named() -> &'static [PeerSlotRow] {
+        Box::leak(Box::new([named(0xc1, 9)[0], named(0xc3, 10)[0]]))
+    }
+
+    /// Three peers: `0xc1` (slot 9) and `0xc2` (no row) on the first port, slot 1, and `0xc3`
+    /// (slot 10) on the second, slot 2. Under the two conditions a set of the first port and slot
+    /// 10 hears the unregistered peer on that port alone, one of the port and slot 9 that keeps
+    /// registered peers alone hears `0xc1` alone, and one of the port and no peer hears both
+    /// peers of the port. The CONTROL is the set of the first port and slot 10 with no rule,
+    /// which hears all three, each by one of its names. Run under each seed of `SEEDS`. Turned red
+    /// by a face of a node no row names left unnamed (`link_sets::named_by_peer`), the two axes not
+    /// split at the declaration (`EngineHalf::entity_links`), or either arm of
+    /// `RowLinks::admits_both`.
+    #[cfg(feature = "entity-link-rules")]
+    #[test]
+    fn a_rule_of_two_conditions_hears_the_chosen_and_unregistered_peers_of_its_links() {
+        use wz_session_core::link_restriction::{EntityLinks, LinkRule};
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (listener, ports) =
+                node_naming(&sim, SESSION_HOST, 0xa1, Vec::new(), 2, two_named());
+            let first = world_client(&sim, &ports[0], 3, 0xc1);
+            let second = world_client(&sim, &ports[0], 4, 0xc2);
+            let third = world_client(&sim, &ports[1], 5, 0xc3);
+            sim.turns_until("the node to hold three faces", || listener.faces_up() == 3);
+            let both = LinkRule::PATH_AND_PEERS;
+            let either = hearing_on(&*listener, "demo/r/**", slots([1, 10]));
+            let chosen = hearing_by(
+                &*listener,
+                "demo/r/**",
+                EntityLinks::ruled(slots([1, 10]), rule(both)),
+            );
+            let registered = hearing_by(
+                &*listener,
+                "demo/r/**",
+                EntityLinks::ruled(slots([1, 9]), rule(both | LinkRule::REGISTERED_ONLY)),
+            );
+            let open = hearing_by(
+                &*listener,
+                "demo/r/**",
+                EntityLinks::ruled(slots([1]), rule(both)),
+            );
+            sim.turns_to_rest();
+            put_on(&*first, "demo/r/x", b"c1", LinkRestriction::Any);
+            put_on(&*second, "demo/r/x", b"c2", LinkRestriction::Any);
+            put_on(&*third, "demo/r/x", b"c3", LinkRestriction::Any);
+            sim.turns_until("the subscriber with no rule to hear all three", || {
+                heard(&either).len() == 3
+            });
+            sim.turns_to_rest();
+            assert_eq!(heard(&chosen), [b"c2".to_vec()], "the unregistered peer");
+            assert_eq!(heard(&registered), [b"c1".to_vec()], "the chosen peer");
+            assert_eq!(heard_sorted(&open), [b"c1".to_vec(), b"c2".to_vec()]);
+        });
+    }
+
+    /// The peers of [`a_rule_of_two_conditions_hears_the_chosen_and_unregistered_peers_of_its_links`],
+    /// each with a queryable on a key of its own: a get on the first port and slot 10 under the two
+    /// conditions asks the unregistered peer of that port alone, one leg and its answer. The
+    /// CONTROL is the same get with no rule, a leg for each face. Run under each seed of `SEEDS`.
+    /// Turned red by a get that reads its set with no rule (`Session::ruled_legs`).
+    #[cfg(feature = "entity-link-rules")]
+    #[test]
+    fn a_get_by_a_rule_of_two_conditions_asks_the_faces_it_admits() {
+        use wz_session_core::link_restriction::LinkRule;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (listener, ports) =
+                node_naming(&sim, SESSION_HOST, 0xa1, Vec::new(), 2, two_named());
+            let first = world_client(&sim, &ports[0], 3, 0xc1);
+            let second = world_client(&sim, &ports[0], 4, 0xc2);
+            let third = world_client(&sim, &ports[1], 5, 0xc3);
+            sim.turns_until("the node to hold three faces", || listener.faces_up() == 3);
+            for (peer, key) in [
+                (&first, "demo/g/c1"),
+                (&second, "demo/g/c2"),
+                (&third, "demo/g/c3"),
+            ] {
+                peer.declare_entity_on_wire(
+                    "demo/g/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        crate::tests::answering(peer.holder(), move |_query, out| {
+                            out.send(wz_session_core::query_sink::AnswerParts::keyed(key, b"a"))
+                                .expect("a reply on a key under the query's");
+                        }),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+            }
+            sim.turns_to_rest();
+            let ask = |rule: LinkRule| {
+                let replies = Arc::new(Mutex::new(Vec::<String>::new()));
+                let ended = Arc::new(Mutex::new(false));
+                struct End(Arc<Mutex<bool>>);
+                impl Drop for End {
+                    fn drop(&mut self) {
+                        *self.0.lock().unwrap() = true;
+                    }
+                }
+                let end = End(ended.clone());
+                let into = replies.clone();
+                let query = remote_get().with_links(slots([1, 10])).with_link_rule(rule);
+                let issued = listener.get(
+                    wz_capi_port::GetAsk {
+                        keyexpr: "demo/g/*",
+                        wire: &WireKey::literal(),
+                        of: wz_capi_port::GetOf::Query(&query.ask()),
+                    },
+                    None,
+                    ReplyCallback::shared(move |view: &ReplyRef<'_>| {
+                        let _held = &end;
+                        into.lock().unwrap().push(view.keyexpr.to_owned());
+                    }),
+                );
+                sim.turns_until("the get to end", || *ended.lock().unwrap());
+                let mut answers = replies.lock().unwrap().clone();
+                answers.sort();
+                (issued, answers)
+            };
+            assert_eq!(
+                ask(LinkRule::of_bits(LinkRule::PATH_AND_PEERS, false).expect("a rule")),
+                (Ok(1), vec!["demo/g/c2".to_owned()]),
+                "one leg, to the unregistered peer of the first port"
+            );
+            assert_eq!(
+                ask(LinkRule::EITHER),
+                (
+                    Ok(3),
+                    vec![
+                        "demo/g/c1".to_owned(),
+                        "demo/g/c2".to_owned(),
+                        "demo/g/c3".to_owned()
+                    ]
+                ),
+                "CONTROL: with no rule, a leg for each face"
+            );
+        });
+    }
+}
+
+/// A subscriber on slot 1 that hears every link is not declared to the dial role's face, slot 0,
+/// which its set does not name, and hears what the router pushes through it; the same set with no
+/// rule is not declared there either and hears it not (the CONTROL), and the subscriber on every
+/// link is declared and hears it, the fence of both. Turned red by a receive that reads
+/// `RowLinks::admits` for a row that hears every link (`row_reaches_asked`), or a declaration
+/// that reads `RowLinks::hears`.
+#[cfg(feature = "entity-link-rules")]
+#[test]
+fn a_subscriber_that_hears_every_link_is_declared_to_its_set_alone() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use wz_session_core::link_restriction::{EntityLinks, LinkRule};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_on_sets(&sim);
+        let counted = |links: EntityLinks| {
+            let heard = Arc::new(AtomicUsize::new(0));
+            let into = heard.clone();
+            let declared = engine
+                .declare_entity_on_links(
+                    "demo/hear/**",
+                    WireKey::literal(),
+                    links,
+                    None,
+                    wz_capi_port::EntityOrder::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                            into.fetch_add(1, Ordering::SeqCst);
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber by its rule");
+            let id = engine
+                .entity_id_of(declared.id)
+                .expect("a declared subscriber has an id");
+            (heard, u64::from(id))
+        };
+        let rule = LinkRule::of_bits(LinkRule::HEAR_ALL, true).expect("a subscriber's rule");
+        let (all, _) = counted(EntityLinks::ruled(slots([1]), rule));
+        let (plain, _) = counted(EntityLinks::of(slots([1])));
+        let (every, every_id) = counted(EntityLinks::ANY);
+        sim.reads_until(
+            &engine,
+            "the router to see the subscriber on every link",
+            || router.seen(|s| s.subscribers.contains(&every_id)),
+        );
+        assert_eq!(
+            router.seen(|s| s.subscribers.clone()),
+            vec![every_id],
+            "neither subscriber on slot 1 is declared to the dial role's face"
+        );
+        router.send(super::Command::Push("demo/hear/x", b"p"));
+        sim.reads_until(
+            &engine,
+            "the subscriber on every link to hear the push",
+            || every.load(Ordering::SeqCst) == 1,
+        );
+        assert_eq!(all.load(Ordering::SeqCst), 1, "it hears every link");
+        assert_eq!(
+            plain.load(Ordering::SeqCst),
+            0,
+            "CONTROL: the same set with no rule hears it not"
+        );
+    });
 }
 
 /// The all-or-none form and a stated retry are carried by a build that takes faces on its ports

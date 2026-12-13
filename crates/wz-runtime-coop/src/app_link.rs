@@ -74,10 +74,10 @@ use core::marker::PhantomData;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use wz_session_core::app_link_table::{
-    AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, InboundRefusal, LinkHandle, LinkInterest,
-    OpenProgress, SendGate, SendStep, StreamRead, DATAGRAM_MAX,
+    AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, InboundRefusal, LentQueues, LinkHandle,
+    LinkInterest, OpenProgress, SendGate, SendStep, StreamRead, DATAGRAM_MAX,
 };
-use wz_session_core::app_transport::{AppTransport, SessionTransport};
+use wz_session_core::app_transport::{AppTransport, RowsLease, SessionTransport};
 use wz_session_core::byte_cells::{ByteBuf, CellFlag};
 use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::link::{LostCause, DEFAULT_LINK_MTU};
@@ -505,14 +505,19 @@ fn begin_link(
     waits: &AppWaits,
     kind: AppLinkKind,
     locator: &str,
-) -> Held {
-    Held {
+) -> Result<Held, LinkOpenError> {
+    // A session that lent the table its rows has a link in each: the link is refused as one a
+    // stack has no buffer left for, and asked again once one of them closes.
+    let handle = session
+        .begin_open(kind, locator)
+        .ok_or(LinkOpenError::Exhausted)?;
+    Ok(Held {
         transport: Arc::clone(&session.transport),
-        handle: session.begin_open(kind, locator),
+        handle,
         // The transport's one wake, so the open's wait and every wait after it, on this link or
         // on several of the transport's at once, hand the table the same waker.
         waits: waits.wake.clone(),
-    }
+    })
 }
 
 /// Open a link of `kind` for `locator`, held to the session's queue bound, and wait until the
@@ -525,7 +530,7 @@ fn open_link(
     locator: &str,
     bound: Option<&OpenBound>,
 ) -> Result<Held, LinkOpenError> {
-    let held = begin_link(session, waits, kind, locator);
+    let held = begin_link(session, waits, kind, locator)?;
     let (transport, handle) = (&held.transport, held.handle);
     let mut progress = OpenProgress::Opening;
     let opening = |waker: Option<&core::task::Waker>| {
@@ -563,7 +568,7 @@ fn open_port(
     if !session.transport.waits_are_looks() {
         return open_link(session, waits, kind, locator, bound).map(Port::listening);
     }
-    let held = begin_link(session, waits, kind, locator);
+    let held = begin_link(session, waits, kind, locator)?;
     match held.open_answer() {
         Some(Err(refused)) => Err(refused),
         Some(Ok(())) => Ok(Port::listening(held)),
@@ -1204,6 +1209,15 @@ where
             AppDialing::Pending(pending) => pending.answered_between_steps(),
         }
     }
+
+    fn answer_wait(&self) -> Option<WaitOn> {
+        match &self.0 {
+            AppDialing::Made(_) => None,
+            AppDialing::Pending(pending) => pending.answer_wait(),
+        }
+    }
+
+    const NAMES_ANSWER: bool = true;
 }
 
 impl<N: CountKind, P> From<OpenedLink<AppPump<N>, N>> for AppDial<N, P> {
@@ -1272,6 +1286,14 @@ where
             .as_ref()
             .is_some_and(|held| held.transport.waits_are_looks())
     }
+
+    // The program's report that the link is up or refused wakes what waits on the link's room
+    // (`AppLinkTable::poll_writable` keeps the opener's waker while it opens).
+    fn answer_wait(&self) -> Option<WaitOn> {
+        Some(WaitOn::AppLink(self.held.as_ref()?.handle))
+    }
+
+    const NAMES_ANSWER: bool = true;
 }
 
 /// A stream listener over the program's transport: the streams the program accepts on it.
@@ -1811,6 +1833,9 @@ pub struct AppLinks<N: CountKind = OneTask, P = AppSockets> {
     joined: JoinedPorts<{ wz_session_core::caps::MAX_TASKS }>,
     /// The place the links hold their sockets in.
     place: PhantomData<fn() -> P>,
+    /// The session's lend of rows to the transport's table ([`SessionLinks::lend_program_queues`]),
+    /// given back as the links are dropped, before the storage the rows lie in.
+    rows: Option<RowsLease>,
 }
 
 /// The place of the sockets of [`AppLinks`]: the longest and most aligned of its stream and its
@@ -1927,6 +1952,7 @@ impl AppLinks {
             group_rx: None,
             joined: JoinedPorts::default(),
             place: PhantomData,
+            rows: None,
         }
     }
 }
@@ -1953,6 +1979,7 @@ impl<N: CountKind, P> AppLinks<N, P> {
             group_rx: Default::default(),
             joined: self.joined,
             place: PhantomData,
+            rows: self.rows,
         }
     }
 
@@ -1979,6 +2006,7 @@ impl<N: CountKind, P> AppLinks<N, P> {
             group_rx: self.group_rx,
             joined: self.joined,
             place: PhantomData,
+            rows: self.rows,
         }
     }
 
@@ -2097,7 +2125,7 @@ where
         let text = to.text();
         let locator = handed_text(kind, &text)?;
         let buffers = self.lent.buffers(rx, 0, 0)?;
-        let held = begin_link(&self.transport, &self.waits, kind, locator);
+        let held = begin_link(&self.transport, &self.waits, kind, locator)?;
         Ok(AppDial(AppDialing::Pending(PendingAppLink {
             held: Some(held),
             buffers: Some(buffers),
@@ -2148,19 +2176,33 @@ where
     /// The group the program joins for `endpoint`: a `udp/` listen locator naming an interface,
     /// which is what the table opens as a group. Any other endpoint is no group the program's
     /// transport carries, and is refused before the program is asked.
-    // The room of the program's table for every row the session takes, taken once at its open.
+    // The room of the program's table for every row the session takes, taken once at its open:
+    // none of the heap where the session lent the rows themselves.
     fn count_rows(&mut self, links: usize, ports: usize) {
-        self.transport.count_rows(links, ports);
+        if self.rows.is_none() {
+            self.transport.count_rows(links, ports);
+        }
     }
 
     /// Every link opened from now on, and every one a listener opened after this takes, claims its
     /// buffers from `tables`, and its row of the program's transport is taken now, one for each
     /// link the tables hold.
     fn lend_buffers(&mut self, tables: N::Buffers) {
-        if let Some(lent) = tables.tables() {
-            self.transport.provision(lent.links());
-        }
         self.lent = tables;
+    }
+
+    // The program's transport keeps a row of queues for each link, the one stack that does.
+    const PROGRAM_QUEUES: bool = true;
+
+    /// Every link opened from now on, its stream dial's among them, and every one the program
+    /// accepts on a listener, takes a row of `queues` in the transport's table and none of the
+    /// heap; the rows go back as the links are dropped.
+    fn lend_program_queues(&mut self, queues: LentQueues) {
+        // The rows a lend before took go back first: the table holds one lend of the session's.
+        self.rows = None;
+        self.transport.rows = None;
+        self.rows = self.transport.lend_rows(queues);
+        self.dial.transport.rows = self.transport.rows;
     }
 
     /// The cell of these links, a datagram link's and a stream link's alike: the body both are.
@@ -2555,6 +2597,7 @@ mod tests {
         SessionTransport {
             transport: Arc::clone(transport),
             queue: wz_session_core::limit_binding::Quota::at_most(bound),
+            rows: None,
         }
     }
 
@@ -3278,6 +3321,87 @@ mod tests {
         assert!(wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&**opened.sink()));
         assert!(pending.poll().is_none(), "a dial answers once");
         assert!(script.closes.lock().unwrap().is_empty());
+    }
+
+    /// A begun dial names its answer to a wait (`PendingDial::answer_wait`): the room of its link,
+    /// which the program's report brings, up or refused, and whose wait the report wakes, so a
+    /// reader on a clock the program moves is woken by the report rather than by a look of that
+    /// clock. Once answered the dial names nothing. The CONTROL is the wait before the report,
+    /// which finds nothing and is not woken. Turned red by a dial that names no entry, and by one
+    /// whose entry the report leaves unready or unwoken.
+    #[test]
+    fn a_begun_dial_names_its_answer_to_a_wait() {
+        struct Count(std::sync::atomic::AtomicUsize);
+
+        impl alloc::task::Wake for Count {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        let (script, transport) = deferred();
+        let links = AppLinks::new(session(&transport, 64));
+        let waits = AppWaits::new(Arc::clone(&transport));
+        let mut made = links
+            .begin_initiator(Locator::tcp(PEER))
+            .expect("the program is asked");
+        let mut refused = links
+            .begin_initiator(Locator::tcp(PEER))
+            .expect("the program is asked");
+        let (first, second) = {
+            let opens = script.opens.lock().unwrap();
+            (opens[0].0, opens[1].0)
+        };
+        assert_eq!(made.answer_wait(), Some(WaitOn::AppLink(first)));
+        assert_eq!(refused.answer_wait(), Some(WaitOn::AppLink(second)));
+        fn names_answer<
+            P: crate::session_drive::SharedPump<N>,
+            N: CountKind,
+            D: PendingDial<P, N>,
+        >(
+            _: &D,
+        ) -> bool {
+            D::NAMES_ANSWER
+        }
+        assert!(
+            names_answer(&made),
+            "the program's dials say they name their answers, so a read gathers them"
+        );
+        let woken = Arc::new(Count(std::sync::atomic::AtomicUsize::new(0)));
+        let waker = core::task::Waker::from(Arc::clone(&woken));
+        let answer = |handle| LinkWait::room(WaitOn::AppLink(handle));
+        let wakes = || woken.0.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            !waits.ready(answer(first), Some(&waker)) && !waits.ready(answer(second), Some(&waker)),
+            "CONTROL: nothing answered before the program's word"
+        );
+        assert_eq!(
+            wakes(),
+            0,
+            "CONTROL: nothing woken before the program's word"
+        );
+        transport.event(first, ProgramEvent::Connected).unwrap();
+        assert!(wakes() >= 1, "the word that the link is up wakes the wait");
+        assert!(waits.ready(answer(first), None), "up: its answer is ready");
+        assert!(!waits.ready(answer(second), Some(&waker)));
+        let before = wakes();
+        transport.event(second, ProgramEvent::Closed).unwrap();
+        assert!(
+            wakes() > before,
+            "the word that the link is refused wakes the wait"
+        );
+        assert!(
+            waits.ready(answer(second), None),
+            "refused: its answer is ready"
+        );
+        assert!(matches!(made.poll(), Some(Ok(_))));
+        assert!(matches!(refused.poll(), Some(Err(LinkOpenError::Refused))));
+        assert_eq!(made.answer_wait(), None, "an answered dial names nothing");
+        assert_eq!(
+            refused.answer_wait(),
+            None,
+            "an answered dial names nothing"
+        );
     }
 
     /// A begun datagram dial the program closes before it is up is refused; one the session gives

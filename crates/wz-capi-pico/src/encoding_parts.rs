@@ -20,9 +20,9 @@
 
 use core::ffi::c_char;
 
-use wz_codecs::encoding_ids::ENCODING_ID_DEFAULT;
+use wz_codecs::encoding_ids::{ENCODING_ID_DEFAULT, ENCODING_NAMES};
 
-use crate::encoding::{encoding_view, z_loaned_encoding_t, ENCODING_ID_TO_STR};
+use crate::encoding::{encoding_view, z_loaned_encoding_t};
 use crate::result::{ZResult, Z_OK};
 use crate::sized::{Out, SizedOut};
 
@@ -89,7 +89,7 @@ fn run(bytes: &[u8]) -> (*const u8, usize) {
 pub(crate) fn parts_of(packed_id: u32, schema: Option<&[u8]>) -> zext_encoding_parts_t {
     // A packed word holds a 16-bit id above its flag; one past it names no id the table has.
     let id = u16::try_from(packed_id >> 1).unwrap_or(u16::MAX);
-    let (mime, mime_len) = ENCODING_ID_TO_STR
+    let (mime, mime_len) = ENCODING_NAMES
         .get(usize::from(id))
         .map_or((core::ptr::null(), 0), |text| {
             (text.as_ptr().cast::<c_char>(), text.len())
@@ -242,7 +242,7 @@ mod tests {
     /// Turned red by an id read off the table, or by a text pointer past the table's end.
     #[test]
     fn an_id_past_the_table_reads_with_no_text() {
-        let unlisted = u16::try_from(ENCODING_ID_TO_STR.len()).expect("the ids fit") + 7;
+        let unlisted = u16::try_from(ENCODING_NAMES.len()).expect("the ids fit") + 7;
         let mut owned = z_owned_encoding_t::null_value();
         let mut out = empty();
         // SAFETY: live locals, the encoding dropped once below.

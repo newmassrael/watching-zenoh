@@ -96,9 +96,8 @@ impl<S: ReadableAmong, C: ClockSource> SurveyIo for HostIo<'_, S, C> {
 /// Scout `group:port` for `budget_ms` over the host's sockets `S`, recording the peers that
 /// answered in `table`, and lend each to `on_hello` as the table holds it, in the order upstream
 /// delivers them (after the window, last responder first), as both C ABIs' `z_scout` does. The
-/// number delivered. `table` and `buffer`, which each datagram is read into, are the caller's,
-/// where it keeps the scout's state: zenoh-pico reads a scout into a buffer of its multicast
-/// batch.
+/// number delivered. `table`, whose bytes each datagram is read into after the peers recorded, is
+/// the caller's, where it keeps the scout's state.
 ///
 /// A socket that cannot be bound is a smaller window, and no window at all is a window nobody
 /// answers: `0`, not an error, as both C ABIs report success and simply find nothing.
@@ -109,20 +108,19 @@ pub fn run_scout<S, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
     sockets: AskSockets<'_>,
-    table: &mut HelloTable,
-    buffer: &mut [u8],
+    table: &mut HelloTable<'_>,
     on_hello: impl FnMut(TableHello<'_>),
 ) -> usize
 where
     S: MulticastSocket + ReadableAmong + Send + 'static,
     S::Entry: Send,
 {
-    scout_window::<S, C>(clock, ask, sockets, table, buffer);
+    scout_window::<S, C>(clock, ask, sockets, table);
     table.deliver_in_upstream_order(on_hello)
 }
 
 /// One window over the host's sockets `S` for `ask`, recording the Hellos that answer in `table`,
-/// which it clears, each datagram read into `buffer`, to the end of its budget, as zenoh-pico's
+/// which it clears, each datagram read into its bytes after the Hellos recorded, to the end of its budget, as zenoh-pico's
 /// scout runs `_z_scout_inner` (`vendor/zenoh-pico/src/session/scout.c` @
 /// `_z_hello_slist_t *_z_scout_inner(const z_what_t what, _z_id_t zid, const _z_string_t *locator, const uint32_t timeout,`).
 /// The Scout leaves by the sockets `members_by` opens for `sockets`, held on this call's frame and
@@ -131,8 +129,7 @@ pub fn scout_window<S, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
     sockets: AskSockets<'_>,
-    table: &mut HelloTable,
-    buffer: &mut [u8],
+    table: &mut HelloTable<'_>,
 ) where
     S: MulticastSocket + ReadableAmong + Send + 'static,
     S::Entry: Send,
@@ -141,7 +138,7 @@ pub fn scout_window<S, C: ClockSource>(
     // The table reads each Hello's chain, and the window each datagram it does not take, as the
     // session's policies ask.
     table.read_chains_by(ask.chains, ask.chain_rules);
-    crate::scout_port::scout_once::<LookMembers<S>>(clock, &ask, &sockets, table, buffer);
+    crate::scout_port::scout_once::<LookMembers<S>>(clock, &ask, &sockets, table);
 }
 
 /// The sockets a scout of `ask` asks by, each set as `sockets` states, and one that will not
@@ -494,8 +491,8 @@ where
         self.0.send(scout)
     }
 
-    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8]) -> bool) {
-        self.0.drain_while(buffer, on_datagram);
+    fn drain(&mut self, buffer: &mut [u8], taker: &mut crate::scout_port::Taker<'_>) {
+        self.0.drain_while(buffer, |read| taker.take(read));
     }
 
     fn gone(&self) -> bool {

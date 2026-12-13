@@ -19,7 +19,7 @@
 /* The ABI major and the revision of this header, whose meaning
  * zext/version.h states (THE VERSION). */
 #define ZEXT_ABI_MAJOR 1
-#define ZEXT_ABI_REVISION 72
+#define ZEXT_ABI_REVISION 78
 
 /* The retired capability ids, each with the revision that retired it:
  *   15  advanced-miss-self-retract, revision 52
@@ -162,5 +162,11 @@
 #define ZEXT_CAP_PUBLISHER_METADATA ((zext_capability_t)135)
 #define ZEXT_CAP_PUBLICATION_TARGETS ((zext_capability_t)136)
 #define ZEXT_CAP_ENTROPY_SOURCE ((zext_capability_t)137)
+#define ZEXT_CAP_ENTITY_SETTINGS ((zext_capability_t)138)
+#define ZEXT_CAP_LINK_DISPATCH ((zext_capability_t)139)
+#define ZEXT_CAP_LINK_TASKS ((zext_capability_t)140)
+#define ZEXT_CAP_STATIC_KEY_IDS ((zext_capability_t)141)
+#define ZEXT_CAP_LINK_HISTORY_GATE ((zext_capability_t)142)
+#define ZEXT_CAP_ENTITY_LINK_RULES ((zext_capability_t)143)
 
 #endif /* INCLUDE_ZEXT_REVISION_H */

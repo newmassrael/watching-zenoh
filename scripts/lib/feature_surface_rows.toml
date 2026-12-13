@@ -21,6 +21,7 @@
 "axis_reachable wz rest-http-bridge" = ""
 "axis_reachable wz runtime-coop-core" = ""
 "axis_reachable wz runtime-coop-fixed" = ""
+"axis_reachable wz runtime-coop-host" = ""
 "axis_reachable wz runtime-tokio" = ""
 "axis_reachable wz session-lwip-shell" = ""
 
@@ -311,6 +312,7 @@
 "off_axis wz rest-http-bridge" = ""
 "off_axis wz runtime-coop-core" = ""
 "off_axis wz runtime-coop-fixed" = ""
+"off_axis wz runtime-coop-host" = ""
 "off_axis wz runtime-tokio" = ""
 "off_axis wz session-lwip-shell" = ""
 
@@ -435,6 +437,7 @@
 "off_axis wz-capi-coop auth-pubkey" = "`auth-pubkey` gates `SessionPubKey`, the public-key authentication `CoopConfig::pubkey` runs on each link (an empty enum of the same name without it), which the crate's own `tests::rsa_identity` runs between two sessions of the simulated world"
 "off_axis wz-capi-coop auth-usrpwd" = "`auth-usrpwd` gates `SessionUsrPwd`, the user-password authentication `CoopConfig::usrpwd` runs on each link (an empty enum of the same name without it), which the crate's own `tests::user_password` runs between two sessions of the simulated world"
 "off_axis wz-capi-coop driven-reader" = "`driven-reader` gates `Session::arm_driven_reader`, `arm_driven_team`, `driven_turn` and `end_driven_reader` and the engine's `wz_capi_port::DrivenSession`, the session's read made turn by turn by a driver of the program's executor in place of a read task, and `drive_read_team`, the process's owners of faces turned by such a driver, which the crate's own `tests::driven_host` runs over loopback and the zenoh-compatible Rust API's cooperative session on a POSIX host is read by"
+"off_axis wz-capi-coop entity-change" = "`entity-change` gates `Session::entity_settings` and `Session::change_entity`, a standing subscriber's or queryable's origin and completeness read and changed in place, which the pico ABI's `entity-settings` turns on for its doors and the crate's own `tests::entity_change` runs"
 "off_axis wz-capi-coop filter-listeners" = "`filter-listeners` gates `Session::reserve_matching_listeners` and `Session::reserved_matching_listeners`, the matching listeners reserved for a write filter's entity, which the pico ABI's `publisher-metadata` turns on for what a publisher is declared with and the crate's own `tests::entity_tables::a_filters_row_keeps_its_entitys_schema_and_words` runs"
 "off_axis wz-capi-coop filter-room" = "`filter-room` gates `Session::keep_filter_room` and `Session::filter_room`, the bytes a write filter's row keeps for the C ABI that declared its entity, which the pico ABI's `publisher-settings` turns on for what a live publisher is changed to send with and the crate's own `tests::entity_tables::a_filters_row_keeps_its_entitys_schema_and_words` runs"
 "off_axis wz-capi-coop gossip" = "`gossip` gates `GossipAsk`, the policy the session gossips under, which the pico ABI's open resolves from the config's document and hands the engine, and which the crate's own `tests::gossip` and the pico ABI's `coop_gossip_mesh` run between peers that each dial a third"
@@ -448,6 +451,8 @@
 "off_axis wz-capi-coop link-accessors" = "`link-accessors` gates `CoopEngine::with_said_link` and `SaidLink`, the NICs a link said as it came up, the common name of the certificate its peer presented and the priorities its handshake settled, read back by where its row names them, and `EngineHandle::at` and `EngineHandle::at_row`, the two words a value that keeps no count of the engine reaches it by, which the pico ABI's `link-accessors` turns on for its link values and the crate's own `tests::link_accessors` (the simulated world) and `tests::link_accessors_host` (loopback) run"
 "off_axis wz-capi-coop link-peer" = "`link-peer` gates `LINK_PEER_CARRIED`, whether the engine's messages name the node at the far end of their link, which the pico ABI's link-peer doors read and `tests::link_peer` asserts"
 "off_axis wz-capi-coop link-sets" = "`link-sets` gates `Session::name_peers`, the table of peers handed to an assembled engine that names each face by its peer's slot, and `OpenError::PeerSlots`, its refusal, which the pico ABI's `zext_config_set_peer_slots` hands at the open, and the crate's own `link_sets` world tests run between a node and two peers of its port"
+"off_axis wz-capi-coop link-settings" = "`link-settings` gates `PathTaskRefused`, why an open runs no task a path of the session's links asks (`OpenError::PathTasks`), which the pico ABI's open answers with its codes and the crate's own `engine::path_task_admission` tests run"
+"off_axis wz-capi-coop link-tasks" = "`link-tasks` gates `CoopDrive::path_task_count`, `path_task_name`, `arm_path_task`, `run_path_task` and `cancel_path_task`, the receive tasks of a session's paths as the pico ABI's session task doors count, name, arm, run and withdraw them, which the crate's own `tests::listen_host::path_task_` tests run over loopback"
 "off_axis wz-capi-coop listen" = ""
 "off_axis wz-capi-coop liveliness-to-self" = "`liveliness-to-self` gates `LivelinessToSelf`, a session's own tokens told to its own liveliness subscribers and answering its own liveliness get (an empty enum of the same name without it, so `CoopConfig::liveliness_to_self` is named in either build), which the C ABI crate's `liveliness` turns on and the crate's own `tests::liveliness` and `tests::snapshot` run"
 "off_axis wz-capi-coop lookup-walk" = "`lookup-walk` gates `look_up` (`LookAsk`, `LookSockets`, `LookupPort`, `LookupSockets`), `DialFrom::LookedUp`, and `HeldPlaces::with_lookup`, the lookup a session's walk makes as its first dial over sockets of the ABI's platform held in a transmit slot of its links or in its arena, which the C ABI crate's `scout`, the zenoh crate's scouting and the pico ABI's `scout` and `scout-mcu` turn on, and which `look_up::tests` and `tests::walk_lookup` run"
@@ -507,7 +512,8 @@
 # (`zext_config_set_key_set`); `link-facts` `pub mod link_facts` (`zext_link_get_facts`,
 # `zext_session_get_links`); `link-peer` `pub mod link_peer` (`zext_sample_get_link_peer`,
 # `zext_query_get_link_peer`, `zext_reply_get_link_peer`); `link-settings`
-# `pub mod link_settings` (`zext_link_settings_default`, `zext_config_set_link_settings`);
+# `pub mod link_settings` (`zext_link_settings_default`, `zext_config_set_link_settings`,
+# `zext_config_set_node_settings`, `zext_config_set_path`);
 # `open-declared` `pub mod open_declared` (`zext_open`, `zext_close`);
 # `publisher-settings` `pub mod publisher_settings` (`zext_publisher_get_settings`,
 # `zext_publisher_set_settings`, `zext_publisher_get_encoding`) and the `ZEXT_QOS_*` mask of
@@ -614,6 +620,11 @@
 "off_axis wz-capi-pico e2e-supervision" = ""
 "off_axis wz-capi-pico encoding-parts" = ""
 "off_axis wz-capi-pico entity-link-table" = ""
+
+# `entity-settings` gates `pub mod entity_settings`, wz's own doors `zext_subscriber_get_settings`,
+# `zext_subscriber_set_settings`, `zext_queryable_get_settings` and `zext_queryable_set_settings`,
+# declared in `zext.h`; off by default, as upstream reads the settings once, at the declaration.
+"off_axis wz-capi-pico entity-settings" = ""
 
 # `entropy-source` gates `pub mod entropy`, whose public items are wz's own doors
 # `zext_entropy_new`, `_loan`, `_move`, `_drop`, `zext_config_set_entropy` and the two
@@ -885,6 +896,7 @@
 "off_axis wz-capi-pico-ext unstable-api" = ""
 "off_axis wz-capi-port" = "the port between a wz C ABI and its engine: a workspace-internal rlib with no path a C program names. `key-wire-forms` gates `wire_on_link` and `interest_on_link`, a key and an Interest's key as one link's key-wire form names them, which both engines call for each link, this crate's `link_form_tests` run and the cooperative engine's `shared_key_ids` tests run. `queryable` and `liveliness` gate `EntityOrder::queryable`, `EntityOrder::history_cache`, `EntityOrder::token` and `EntityOrder::liveliness_subscriber`, and the `OrderKind` variants of those kinds: the orders of the kinds a build with that capability declares, which the doors of the engines that serve them make and this crate's `tests::an_order_states_its_kind_and_is_taken_apart_by_it` runs; without either an order states a subscriber alone"
 "off_axis wz-capi-port column-sides" = ""
+"off_axis wz-capi-port entity-change" = "`entity-change` gates `EntitySettings`, `SettingsChange` and `ChangeRefusal` and the provided methods `SessionApi::entity_settings` and `SessionApi::change_entity`, what a C ABI reads and changes of a standing subscriber or queryable, which the cooperative engine's `entity-change` carries out and its `tests::entity_change` runs"
 "off_axis wz-capi-port key-anchors" = ""
 "off_axis wz-capi-port key-wire-forms" = ""
 "off_axis wz-capi-port liveliness" = ""
@@ -902,7 +914,7 @@
 "off_axis wz-codecs-test-support codec-request" = ""
 "off_axis wz-codecs-test-support codec-response" = ""
 "off_axis wz-codecs-test-support codec-response-final" = ""
-"off_axis wz-ext-pubsub" = "the rules of the advanced publisher and subscriber that no runtime owns, reached through the tokio runtime's re-exports at the paths it has always had and by the cooperative engine; it is not a surface the analyzer's diagnostic axis probes, and the features that gate a public item are run by this crate's own tests: `transport-shm` (a cached sample may hold a buffer of shared memory; the chunk the publisher puts, the tokio runtime's feature of that name forwarded), `advanced-publisher` (the publisher's composite and its plane, which the tokio runtime's `ext-pubsub-advanced-publisher` turns on), `ext-pubsub-sample-miss-detection` (the options a heartbeat beacon is sent with, forwarded the same way) and the subscriber's three, `advanced-subscriber` (its options and its ordering machine), `advanced-recovery` (the gap-recovery half) and `advanced-history` (the startup and late-publisher history), which the tokio runtime's `ext-pubsub-advanced-subscriber`, `-recovery` and `-history` turn on, `advanced-retention` (the sweep of the sources that went away, which the tokio runtime's `-recovery` turns on and the pico ABI's `advanced-source-retention`), `engine-host` (the subscriber hosted on an engine's port, which the cooperative engine's C ABI turns on), `publisher-host` (the publisher's `@adv` entities hosted on an engine's port, which the zenoh-c ABI's `advanced` and `zenoh-ext`'s `unstable` turn on), and `callback-outlet` (the subscriber's machine handing its samples and holes to callbacks it holds itself, which the tokio runtime's subscriber turns on and every test build of this crate keeps), and `group-events` (zenoh-ext's group membership, `group`, whose `group-membership` adds the union and the host over the engine's port inside it, which the tokio runtime's `ext-pubsub-group-membership` and the C ABI's `group` turn on). `host-sync` is the one this crate's tests do not turn on: its one public item is `advanced_cache`, the module `std` gates, behind a cfg of either, and what it changes is the lock beneath it, the host's own calls in place of `std`'s, for the C library's `os-host` form, which selects it where `advanced` builds the plane; the note rustc gives for a compound cfg names no feature, so the axis has nothing of it to probe"
+"off_axis wz-ext-pubsub" = "the rules of the advanced publisher and subscriber that no runtime owns, reached through the tokio runtime's re-exports at the paths it has always had and by the cooperative engine; it is not a surface the analyzer's diagnostic axis probes, and the features that gate a public item are run by this crate's own tests: `transport-shm` (a cached sample may hold a buffer of shared memory; the chunk the publisher puts, the tokio runtime's feature of that name forwarded), `advanced-publisher` (the publisher's composite and its plane, which the tokio runtime's `ext-pubsub-advanced-publisher` turns on), `ext-pubsub-sample-miss-detection` (the options a heartbeat beacon is sent with, forwarded the same way) and the subscriber's three, `advanced-subscriber` (its options and its ordering machine), `advanced-recovery` (the gap-recovery half) and `advanced-history` (the startup and late-publisher history), which the tokio runtime's `ext-pubsub-advanced-subscriber`, `-recovery` and `-history` turn on, `advanced-retention` (the sweep of the sources that went away, which the tokio runtime's `-recovery` turns on and the pico ABI's `advanced-source-retention`), `engine-host` (the subscriber hosted on an engine's port, which the cooperative engine's C ABI turns on), `publisher-host` (the publisher's `@adv` entities hosted on an engine's port, which the zenoh-c ABI's `advanced` and `zenoh-ext`'s `unstable` turn on), and `callback-outlet` (the subscriber's machine handing its samples and holes to callbacks it holds itself, which the tokio runtime's subscriber turns on and every test build of this crate keeps), and `group-events` (zenoh-ext's group membership, `group`, whose `group-membership` adds the union and the host over the engine's port inside it, which the tokio runtime's `ext-pubsub-group-membership` and the C ABI's `group` turn on), and `link-history-gate` (the subscriber's gate of each new link on the history of the node at its far end, with the options that ask it, which the pico ABI's `link-history-gate` turns on). `host-sync` is the one this crate's tests do not turn on: its one public item is `advanced_cache`, the module `std` gates, behind a cfg of either, and what it changes is the lock beneath it, the host's own calls in place of `std`'s, for the C library's `os-host` form, which selects it where `advanced` builds the plane; the note rustc gives for a compound cfg names no feature, so the axis has nothing of it to probe"
 "off_axis wz-ext-pubsub advanced-history" = ""
 "off_axis wz-ext-pubsub advanced-publisher" = ""
 "off_axis wz-ext-pubsub advanced-recovery" = ""
@@ -914,6 +926,7 @@
 "off_axis wz-ext-pubsub group-events" = ""
 "off_axis wz-ext-pubsub group-membership" = ""
 "off_axis wz-ext-pubsub host-sync" = ""
+"off_axis wz-ext-pubsub link-history-gate" = ""
 "off_axis wz-ext-pubsub publisher-host" = ""
 "off_axis wz-ext-pubsub transport-shm" = ""
 "off_axis wz-host-net" = "the host's network facts and the multicast sockets built from them, reached through the tokio runtime's `link-interfaces` and `locator-iface` (which forward here) and by the cooperative host; it is not a surface the analyzer's diagnostic axis probes, and its one feature, `locator-iface`, is run by this crate's own tests on the host's interface table"

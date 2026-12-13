@@ -17,14 +17,30 @@ use core::net::IpAddr;
 
 use super::Entry;
 
-/// The bytes one read of a dump takes. The kernel fills a datagram of a dump to the larger of a
-/// page (at most 8 KiB) and the largest read the socket was given, so one this size is never cut
-/// short; a datagram that was is refused as unreadable rather than read in part.
-const BUFFER_BYTES: usize = 8192;
+/// The most bytes a read of a dump takes: a dump's datagram is never longer than the larger of
+/// `NLMSG_GOODSIZE`, a page less the buffer's overhead up to 8 KiB (`include/linux/netlink.h` @
+/// `SKB_WITH_OVERHEAD(8192UL)`), and the largest read the socket was given
+/// (`net/netlink/af_netlink.c` @ `alloc_min_size = max_t(int, cb->min_dump_alloc, NLMSG_GOODSIZE);`);
+/// a link dump asks for no more where its request names no extension mask, as this walk's does not
+/// (`net/core/rtnetlink.c` @ `if (!ext_filter_mask)`).
+const MOST_BYTES: usize = 8192;
+
+/// The bytes a read of a dump takes on a host of 4 KiB pages, the room a page's `NLMSG_GOODSIZE`
+/// fits in.
+const PAGE_BYTES: usize = 4096;
 
 /// The buffer a dump is read into, aligned for the headers read out of it.
 #[repr(C, align(8))]
-struct Buffer([u8; BUFFER_BYTES]);
+struct Buffer<const N: usize>([u8; N]);
+
+/// The bytes a read of a dump takes on this host: the smaller of its page and 8 KiB, which every
+/// datagram of the two dumps fits in where every read is given that many (`MOST_BYTES`). A page
+/// the system does not tell is read as the most.
+fn room_bytes() -> usize {
+    // SAFETY: `sysconf` takes a name and returns its value or -1.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    usize::try_from(page).map_or(MOST_BYTES, |page| page.min(MOST_BYTES))
+}
 
 /// The bytes of a dump request: the message header and `struct rtgenmsg` asking of every family,
 /// padded to the header's alignment.
@@ -120,7 +136,7 @@ impl Socket {
         &self,
         kind: u16,
         seq: u32,
-        buffer: &mut Buffer,
+        buffer: &mut [u8],
         each: &mut dyn FnMut(u16, &[u8]),
     ) -> bool {
         let mut request = [0u8; REQUEST_BYTES];
@@ -147,13 +163,13 @@ impl Socket {
             return false;
         }
         loop {
-            // SAFETY: `buffer` is writable for `BUFFER_BYTES`; `MSG_TRUNC` makes the answer the
+            // SAFETY: `buffer` is writable for its length; `MSG_TRUNC` makes the answer the
             // datagram's whole length, so one longer than the buffer is told apart.
             let read = unsafe {
                 libc::recv(
                     self.0,
-                    buffer.0.as_mut_ptr().cast(),
-                    BUFFER_BYTES,
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len(),
                     libc::MSG_TRUNC,
                 )
             };
@@ -164,10 +180,9 @@ impl Socket {
                 }
                 return false;
             };
-            if read > BUFFER_BYTES {
+            let Some(mut rest) = buffer.get(..read) else {
                 return false;
-            }
-            let mut rest = &buffer.0[..read];
+            };
             while let Some(len) = bytes_at(rest, 0).map(u32::from_ne_bytes) {
                 let len = len as usize;
                 let (Some(kind), Some(from)) = (
@@ -221,16 +236,36 @@ fn address_of(family: u8, payload: &[u8]) -> Option<IpAddr> {
 }
 
 /// Every entry of the host's interface list, handed to `visit` in `getifaddrs`' order; `false`
-/// when the list could not be read whole, `visit` called for what was read before.
+/// when the list could not be read whole, `visit` called for what was read before. Its dumps are
+/// read into a buffer of this host's room (`room_bytes`), of the frame of the one of two holders
+/// that fits it, so a host of 4 KiB pages holds 4 KiB for the walk and not 8.
 pub(super) fn each_entry(visit: &mut dyn FnMut(Entry<'_>)) -> bool {
+    if room_bytes() <= PAGE_BYTES {
+        each_entry_held::<PAGE_BYTES>(visit)
+    } else {
+        each_entry_held::<MOST_BYTES>(visit)
+    }
+}
+
+/// [`each_entry`] over a buffer of `N` bytes held on its own frame: out of line, so the walk's
+/// frame holds no buffer and only the holder that runs is on the stack.
+#[inline(never)]
+fn each_entry_held<const N: usize>(visit: &mut dyn FnMut(Entry<'_>)) -> bool {
+    let mut buffer = Buffer([0; N]);
+    each_entry_in(&mut buffer.0, visit)
+}
+
+/// [`each_entry`] with its dumps read into `buffer`: a datagram longer than it is refused as
+/// unreadable rather than read in part.
+#[inline(never)]
+fn each_entry_in(buffer: &mut [u8], visit: &mut dyn FnMut(Entry<'_>)) -> bool {
     let Some(route) = Socket::open(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_ROUTE) else {
         return false;
     };
     let Some(probe) = Socket::open(libc::AF_INET, libc::SOCK_DGRAM, 0) else {
         return false;
     };
-    let mut buffer = Buffer([0; BUFFER_BYTES]);
-    let links = route.dump(libc::RTM_GETLINK, 1, &mut buffer, &mut |kind, body| {
+    let links = route.dump(libc::RTM_GETLINK, 1, buffer, &mut |kind, body| {
         if kind != libc::RTM_NEWLINK {
             return;
         }
@@ -250,7 +285,7 @@ pub(super) fn each_entry(visit: &mut dyn FnMut(Entry<'_>)) -> bool {
     if !links {
         return false;
     }
-    route.dump(libc::RTM_GETADDR, 2, &mut buffer, &mut |kind, body| {
+    route.dump(libc::RTM_GETADDR, 2, buffer, &mut |kind, body| {
         if kind != libc::RTM_NEWADDR {
             return;
         }
@@ -279,4 +314,49 @@ pub(super) fn each_entry(visit: &mut dyn FnMut(Entry<'_>)) -> bool {
         let name = label.unwrap_or(&interface[..len]);
         visit(entry(name, index, flags, Some(ip)));
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The room is the smaller of the host's page, asked of the system another way, and 8 KiB.
+    /// Turned red by a room of the most on a host of 4 KiB pages.
+    #[test]
+    fn a_room_is_the_smaller_of_a_page_and_8_kib() {
+        // SAFETY: `getauxval` takes a key and returns the kernel's value for it, 0 for none.
+        let page = usize::try_from(unsafe { libc::getauxval(libc::AT_PAGESZ) }).expect("a page");
+        assert_eq!(room_bytes(), page.min(MOST_BYTES));
+        assert!(room_bytes() <= MOST_BYTES);
+    }
+
+    /// A walk whose dumps are read into a buffer of this host's room lists every entry one of the
+    /// most bytes lists, so no datagram of either dump is longer than the room. Turned red by a
+    /// room shorter than the kernel's datagram of a dump.
+    #[test]
+    fn a_walk_in_this_hosts_room_reads_the_whole_list() {
+        let mut most = Buffer([0; MOST_BYTES]);
+        let mut whole = 0usize;
+        assert!(each_entry_in(&mut most.0, &mut |_| whole += 1));
+        assert!(whole > 0, "the loopback is listed");
+        let mut room = Buffer([0; MOST_BYTES]);
+        let mut read = 0usize;
+        let held = room
+            .0
+            .get_mut(..room_bytes())
+            .expect("the room is at most the most");
+        assert!(each_entry_in(held, &mut |_| read += 1));
+        assert_eq!(read, whole);
+        let mut chosen = 0usize;
+        assert!(each_entry(&mut |_| chosen += 1));
+        assert_eq!(chosen, whole);
+    }
+
+    /// A buffer shorter than a dump's datagram is refused as unreadable, not read in part.
+    /// Turned red by a read that parses the head of a datagram the kernel cut short.
+    #[test]
+    fn a_datagram_longer_than_the_buffer_is_refused() {
+        let mut short = Buffer([0; 64]);
+        assert!(!each_entry_in(&mut short.0, &mut |_| {}));
+    }
 }

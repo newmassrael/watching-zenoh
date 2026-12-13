@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr};
 use std::ptr::NonNull;
 
+use wz_runtime_coop::udp_link::ReadDatagram;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::scout_responder::{hello_datagram, ResponderIdentity};
 use wz_session_core::WhatAmI;
@@ -49,14 +50,21 @@ impl LookupSockets for Held {
         true
     }
 
-    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8]) -> bool) {
+    fn drain(&mut self, buffer: &mut [u8], taker: &mut crate::scout_port::Taker<'_>) {
         while let Some(datagram) = INBOX.with(|inbox| inbox.borrow_mut().pop_front()) {
-            // One longer than the buffer is handed to nobody.
-            let Some(room) = buffer.get_mut(..datagram.len()) else {
-                continue;
+            // One longer than the buffer is handed on as the head of it the buffer takes.
+            let read = match buffer.get_mut(..datagram.len()) {
+                Some(room) => {
+                    room.copy_from_slice(&datagram);
+                    ReadDatagram::Whole(room)
+                }
+                None => {
+                    let head = datagram.get(..buffer.len()).unwrap_or_default();
+                    buffer.copy_from_slice(head);
+                    ReadDatagram::Cut(buffer)
+                }
             };
-            room.copy_from_slice(&datagram);
-            if !on_datagram(room) {
+            if !taker.take(read) {
                 break;
             }
         }

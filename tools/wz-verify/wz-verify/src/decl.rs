@@ -17,9 +17,9 @@ pub const DECL: &str = "deploy/wz-config.toml";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LimitRow {
     pub id: String,
-    /// `capacity`, `quota` or `both`.
+    /// `capacity`, `quota`, `both` or `build-constant`.
     pub storage: String,
-    /// `snapshot` or `build`; a capacity alone states none.
+    /// `snapshot` or `build`; a capacity alone or a constant of the build states none.
     pub read: Option<String>,
 }
 
@@ -49,14 +49,21 @@ pub fn limit_rows(text: &str) -> Result<Vec<LimitRow>, String> {
         .collect()
 }
 
-/// The limits a stage after the build may decide (every limit that is not a capacity alone)
-/// that are declared read from the build (`read = "build"`), each with `reason`.
+/// The storages only the build decides, which no snapshot holds and no `read` names.
+const BUILD_ONLY: [&str; 2] = ["capacity", "build-constant"];
+
+/// The limits a stage after the build may decide (every limit that is not a capacity alone or a
+/// constant of the build) that are declared read from the build (`read = "build"`), each with
+/// `reason`.
 pub fn declared_pending(
     rows: &[LimitRow],
     reason: &str,
 ) -> Result<BTreeMap<String, String>, String> {
     let mut pending = BTreeMap::new();
-    for row in rows.iter().filter(|row| row.storage != "capacity") {
+    for row in rows
+        .iter()
+        .filter(|row| !BUILD_ONLY.contains(&row.storage.as_str()))
+    {
         match row.read.as_deref() {
             Some("build") => {
                 pending.insert(row.id.clone(), reason.to_string());
@@ -78,7 +85,8 @@ mod tests {
         let rows = limit_rows(
             "schema_version = 1\n\n[[limit]]\nid = \"A\"\nstorage = \"both\"\nread = \"snapshot\"\n\n\
              [[limit]]\nid = \"B\"\nstorage = \"quota\"\nread = \"build\"\n\n\
-             [[limit]]\nid = \"C\"\nstorage = \"capacity\"\n",
+             [[limit]]\nid = \"C\"\nstorage = \"capacity\"\n\n\
+             [[limit]]\nid = \"D\"\nstorage = \"build-constant\"\n",
         )
         .unwrap();
         assert_eq!(

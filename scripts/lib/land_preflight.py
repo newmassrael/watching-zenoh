@@ -21,7 +21,10 @@ before submission: nothing of them has to wait for the integrator.
      configuration every re-merge runs under (`merge_keeps_parents_gate.as_git_merge`); a path git
      leaves in conflict is named with the commits of main on it the item lacks. A file a derive of
      `[land]` writes from others (`derived_merge.landing_writes`: the generated Rust under out/**) is
-     no conflict: the integrator takes main's copy and derives it again;
+     no conflict: the integrator takes main's copy and derives it again. A row table of the notes
+     (`doc_rows.CLOSED`) whose merged copy carries an id finding (`doc_rows.made_findings`) its
+     first parent does not, a name each side gave a row of its own at two places above all, is a
+     conflict too: git merges those rows cleanly, and doc_rows leaves them to the merged tree;
   2. the queue: the open items ahead that change a path the item changes, in the queue's order, are
      merged one by one onto the tip the ones before them made (an item that conflicts there would be
      returned, and is left out and named), and the item is merged onto the tip the last one made. An
@@ -41,10 +44,13 @@ before submission: nothing of them has to wait for the integrator.
      the ledger alone says so (`--ledger-only`), and is refused where it changes anything of main
      but round descriptors (docs/design/land-submit-side.md, 8).
   5. what those of the pre-push hook's gates say that read the item alone and build nothing of it (the
-     merges of its range, its Rust sources' format, a module it removes, the fleet's plan it moves,
+     merges of its range, the merge drivers of this clone, its Rust sources' format, a module it removes, the fleet's plan it moves,
      the layer of its test modules, the pinning lock's features): a candidate's refusal holds every
      item behind it, and these are the gates whose refusal the folder that submits can read now
-     (`TIP_GATES`);
+     (`TIP_GATES`); and, beside them and no gate of the hook, the arms of the gate modules of
+     scripts/lib the item changes or that declare they read a path it changes, each an arm that
+     builds nothing (`changed_gate_selftests.py --range`, gate `arms`), so a table one commit
+     changes meets the module that reads it before the landing and not in a lane after it;
   6. where the item changes bx.toml: what the integrator's own reader (`bx-fleet decl validate`, the
      installed release's) says of the bx.toml main would hold after the item. The integrator reads
      that file before it looks at any item, and refuses a key its release does not know, so a file
@@ -59,13 +65,15 @@ before submission: nothing of them has to wait for the integrator.
 
 Nothing here waits without an end or compiles. The gates of 5 run side by side, beside the rest, and
 are ended `GATE_SECS` after they started; the merges of 1 and 2 are ended `MERGE_SECS` after the first
-started. What was ended is said and refuses nothing, since the integrator judges it again. A gate
+started. What was ended is said and refuses nothing, since the integrator judges it again (the lanes,
+for gate `arms`). A gate
 whose binary is not kept for its sources (`scripts/wz-verify.sh`) is said and not run (`no_binary`).
 The seconds of each part are printed.
 
 Every object these merges write goes to a directory of this process (`git_tree.scratch_objects`)
-and is gone when the judgment is made. No lane, build or test runs (owner decision 2026-12-05, no
-lane before a landing), and the integrator's derive
+and is gone when the judgment is made. No lane or build runs (owner decision 2026-12-05, no lane
+before a landing): the tests that run are the arms of gate `arms`, which their modules declare build
+nothing and end in seconds. The integrator's derive
 actions (the round it files, ABI numbers, test records, the generated Rust), which write after the
 merge, are not made here, so a conflict in what they write is not seen.
 
@@ -115,6 +123,8 @@ from git_tree import (  # noqa: E402
     scratch_objects,
 )
 from derived_merge import bx_section, landing_actions, landing_writes  # noqa: E402
+from doc_rows import CLOSED as ROW_FILES  # noqa: E402
+from doc_rows import closed_ids, made_findings  # noqa: E402
 from merge_keeps_parents_gate import (  # noqa: E402
     BX_TOML,
     LandMerges,
@@ -174,7 +184,8 @@ class TipGate:
     item adds to main, `{base}` main's tip, `{head}` the commit. `clean`, where the gate reads the checkout, names the
     paths that must be the commit's. `reads`, where the gate does not itself read only what the
     item moves, names what it judges by: an item that moves none of it is not judged again. `binary`
-    says it runs the binary of tools/wz-verify, which is not built to judge an item."""
+    says it runs the binary of tools/wz-verify, which is not built to judge an item. `judge` names
+    what judges the item where the gate did not: for a gate of the hook, the integrator."""
 
     name: str
     script: str
@@ -182,6 +193,7 @@ class TipGate:
     clean: tuple[str, ...] = ()
     reads: tuple[str, ...] = ()
     binary: bool = False
+    judge: str = "the integrator judges it"
 
     def argv(self, base: str, range_: str, head: str) -> list[str]:
         return [word.format(base=base, range=range_, head=head) for word in self.command]
@@ -192,6 +204,8 @@ TIP_GATES = (
     TipGate("0m", "scripts/lib/merge_keeps_parents_gate.py",
             ("python3", "-I", "-B", "scripts/lib/merge_keeps_parents_gate.py", "--range", "{base}..{head}")),
     # The file is sourced and not the program, so `$0` names something else.
+    TipGate("0d", "scripts/lib/merge_drivers.py",
+            ("python3", "-I", "-B", "scripts/lib/merge_drivers.py", "--check", "--clone", "--tree", "{head}")),
     TipGate("1c", "scripts/lib/rust-fmt-scope.sh",
             ("bash", "-c", 'source scripts/lib/rust-fmt-scope.sh && wz_fmt_landed "land preflight: [gate 1c]" "$1"',
              "land-preflight", "{range}")),
@@ -205,6 +219,13 @@ TIP_GATES = (
             reads=("crates", "docs/deterministic-tests", "tools/wz-verify"), binary=True),
     TipGate("1h", "scripts/lib/capi_library_build.py",
             ("python3", "-I", "-B", "scripts/lib/capi_library_build.py", "--check", "{head}:")),
+    # No gate of the hook: the arms of the gate modules the item changes, or that declare they read
+    # a path it changes, each an arm that builds nothing (changed_gate_selftests.py). Without it a
+    # table changed by one commit met the module that reads it only in a lane after the landing.
+    # They read the checkout, so it must be the commit's.
+    TipGate("arms", "scripts/lib/changed_gate_selftests.py",
+            ("python3", "-I", "-B", "scripts/lib/changed_gate_selftests.py", "--range", "{range}"),
+            clean=(".",), judge="the lanes judge it after the landing"),
 )
 
 
@@ -295,6 +316,9 @@ class Report:
     unread: str = ""
     #: the paths the generator of out/** reads that the item changes, where nothing shows it takes them
     ungenerated: list[str] = field(default_factory=list)
+    #: what doc_rows finds of the row ids of each path a merge made here that its first parent does
+    #: not hold (_rows_made): a conflict git's merge cannot show
+    rows: dict[str, list[str]] = field(default_factory=dict)
 
     def bare(self) -> bool:
         """Whether the item has nothing of its own beside round descriptors."""
@@ -308,8 +332,9 @@ class Report:
         out = [f"land preflight: {self.head[:12]} onto {self.name} {self.base[:12]}"]
         for c in self.main:
             out.append(f"  CONFLICT with {self.name} on {c.path}")
+            out += [f"      the merged tree: {line}" for line in self.rows.get(c.path, [])]
             out += [f"      {self.name} has {line}" for line in c.commits]
-        if self.main:
+        if any(c.path not in self.rows for c in self.main):
             out.append(f"  to land it: git merge {self.name}, resolve only the conflicts and commit the merge; "
                        "what else the merged tree needs is a commit of its own after it (gate 0m); "
                        "then land again")
@@ -317,14 +342,21 @@ class Report:
             paths = [c for c in self.queue if c.item == item]
             for c in paths:
                 out.append(f"  CONFLICT with {item.name()} ahead in the queue on {c.path}")
+                out += [f"      the merged tree: {line}" for line in self.rows.get(c.path, [])]
                 out += [f"      it has {line}" for line in c.commits]
             ref = ITEM_REFS[0].format(target=TARGET, id=item.id)
             # Main's tip after that item lands, not the tip judged here.
-            out.append(f"  to land it: after {item.name()} lands, git fetch {REMOTE} {TARGET} && "
-                       "git merge FETCH_HEAD, resolve only the "
-                       "conflicts and land again; or now: git fetch origin "
-                       f"{ref} && git merge FETCH_HEAD, resolve only the conflicts, and land with "
-                       f"--land-after {item.id}")
+            if any(c.path not in self.rows for c in paths):
+                out.append(f"  to land it: after {item.name()} lands, git fetch {REMOTE} {TARGET} && "
+                           "git merge FETCH_HEAD, resolve only the "
+                           "conflicts and land again; or now: git fetch origin "
+                           f"{ref} && git merge FETCH_HEAD, resolve only the conflicts, and land with "
+                           f"--land-after {item.id}")
+        if any(c.path in self.rows for c in [*self.main, *self.queue]):
+            out.append("  to land it: git merges those rows without a conflict, and the merged tree carries "
+                       "their id twice or one taken past the file's closed ids: give the item's row a name "
+                       "no other row of the file carries (scripts/lib/doc_rows.py), move its citations in "
+                       "the same commit, and land again")
         for path in self.rounds:
             out.append(f"  ROUND {path} is in the tree and no open item of the queue carries it")
         if self.rounds:
@@ -458,7 +490,9 @@ def preflight(root: Path, base: str, head: str, queue: list[Queued] | None,
 
     def merge(p1: str, p2: str) -> tuple[str, set[str]]:
         tree, conflicted = _merge(root, land, p1, p2, max(0.0, ends - stages.clock()))
-        return tree, {p for p in conflicted if not landing_writes(derives, p)}
+        rows = _rows_made(root, p1, tree, conflicted)
+        report.rows.update(rows)
+        return tree, {p for p in conflicted | set(rows) if not landing_writes(derives, p)}
 
     with scratch_objects(root):
         try:
@@ -552,6 +586,32 @@ def _stack(root: Path, report: Report, queue: list[Queued], left: list[str], led
         made = [p for p in before if p not in set(left)]
         if made:
             report.held.append((item, made))
+
+
+def _file_at(root: Path, rev: str, path: str) -> str | None:
+    """The text of `path` in the commit or tree `rev`; None where it holds none."""
+    try:
+        return _text(root, "cat-file", "blob", f"{rev}:{path}")
+    except GitError:
+        return None
+
+
+def _rows_made(root: Path, before: str, tree: str, conflicted: set[str]) -> dict[str, list[str]]:
+    """The row tables of the notes (doc_rows.py) whose ids `tree`, a merge onto `before`, breaks
+    where `before` did not, each path with what doc_rows says of it; a path git left in conflict
+    is git's to tell. A row each side added under one name at two places of a file merges
+    cleanly, so only the merged tree shows it (doc_rows' contract for its `--check`)."""
+    changed = _text(root, "diff-tree", "-r", "-z", "--no-renames", "--name-only", f"{before}^{{tree}}", tree,
+                    "--", *ROW_FILES)
+    out: dict[str, list[str]] = {}
+    for path in (p for p in changed.split("\0") if p and p not in conflicted):
+        after = _file_at(root, tree, path)
+        if after is None:
+            continue
+        made = made_findings(path, _file_at(root, before, path) or "", after, closed_ids(ROW_FILES[path]))
+        if made:
+            out[path] = made
+    return out
 
 
 def _blob(root: Path, rev: str, path: str) -> str | None:
@@ -694,7 +754,7 @@ class Gates:
                 continue
             why = no_binary(root) if gate.binary else ""
             if why:
-                self.notes.append(f"gate {gate.name} was not run: {why}; the integrator judges it")
+                self.notes.append(f"gate {gate.name} was not run: {why}; {gate.judge}")
                 continue
             # A file, so a gate that says much is not held by a pipe nobody reads yet.
             said = tempfile.TemporaryFile()
@@ -717,7 +777,7 @@ class Gates:
                     status = run.wait(timeout=max(0.0, self.ends - self.clock()))
             except subprocess.TimeoutExpired:
                 self.notes.append(f"gate {gate.name} did not end in {self.within:.0f} s and refuses nothing here: "
-                                  "the integrator judges it")
+                                  f"{gate.judge}")
                 continue
             if status == 0:
                 continue
@@ -1147,6 +1207,50 @@ def selftest() -> int:
         expect("a commit main already holds is nothing to land",
                not r.refused() and r.nothing and not any("ok:" in ln for ln in r.lines()), r.lines())
 
+        # Rows of a census slice (doc_rows.py) two items name alike at two places of the file: git
+        # merges them cleanly, and only the merged tree carries the name twice. Red when the second
+        # to land, after the first or behind it in the queue, is not returned as a conflict.
+        census_slice = "docs/zenoh-logic-as-sce-kinds/S7.md"
+        census_head = "| # | what |\n|---|---|\n"
+
+        def census(first: str = "", second: str = "") -> str:
+            return (f"# S7\n\n{census_head}| 1 | one |\n| 2 | two |\n{first}\nprose between\n\n"
+                    f"{census_head}| 121 | three |\n{second}")
+
+        at(main)
+        rows0 = fx.commit({census_slice: census()})
+        row_a = fx.commit({census_slice: census(first="| driven-reader | a |\n")})
+        at(rows0)
+        row_b = fx.commit({census_slice: census(second="| driven-reader | b |\n")})
+        at(rows0)
+        row_c = fx.commit({census_slice: census(second="| other-reader | c |\n")})
+        r = preflight(root, rows0, row_b, [], {})
+        expect("CONTROL: a row named once lands", not r.refused(), r.lines())
+        r = preflight(root, row_a, row_b, [], {})
+        expect("the second of two items that name a row alike at two places is returned as a conflict",
+               r.refused() and [(c.path, c.item) for c in r.main] == [(census_slice, None)], r.lines())
+        expect("its words say the merged tree carries the name twice, and how to land it",
+               any("the name driven-reader is carried by 2 rows" in ln for ln in r.lines())
+               and any("give the item's row a name" in ln for ln in r.lines()), r.lines())
+        r = preflight(root, rows0, row_b, [item(21, row_a)], {})
+        expect("behind the first in the queue, it conflicts with that item",
+               r.refused() and [(c.path, c.item.seq if c.item else None) for c in r.queue] == [(census_slice, 21)],
+               r.lines())
+        r = preflight(root, row_a, row_c, [], {})
+        expect("CONTROL: a row of another name lands after it", not r.refused(), r.lines())
+        # Red when what main carries already is charged to an item beside it.
+        at(rows0)
+        taken = fx.commit({census_slice: census(first="| 233 | x |\n", second="| 233 | y |\n")})
+        beside = fx.commit({census_slice: census(first="| 233 | x |\n", second="| 233 | y |\n| late-row | z |\n")})
+        at(taken)
+        again = fx.commit({census_slice: census(first="| 233 | x |\n", second="| 233 | y |\n| 233 | z |\n")})
+        r = preflight(root, taken, beside, [], {})
+        expect("CONTROL: ids main took past the closed ones are not charged to an item beside them",
+               not r.refused(), r.lines())
+        r = preflight(root, taken, again, [], {})
+        expect("an item that takes such an id once more is returned",
+               r.refused() and [c.path for c in r.main] == [census_slice], r.lines())
+
         # The hook's gates on the item's commit.
         at(main)
         judged = fx.commit({"gate.sh": "", "b.txt": edit(body, 9, "judged")})
@@ -1173,10 +1277,17 @@ def selftest() -> int:
         # Red when a gate past its time refuses the item, is waited for, or is not said.
         expect("a gate that does not end in its time is a note, and refuses nothing",
                got == [] and len(said) == 1 and "gate slow did not end in 0 s" in said[0], (got, said))
+        lanes = TipGate("arms", "gate.sh", ("bash", "-c", "sleep 600", "{range}"), judge="the lanes judge it")
+        got, said = tip_gates(root, start, judged, (lanes,), 0.0)
+        # Red when a gate the integrator does not run says the integrator judges what it left.
+        expect("a gate of no hook that does not end says what judges it instead",
+               got == [] and len(said) == 1 and said[0].endswith("refuses nothing here: the lanes judge it"),
+               (got, said))
         begun = Gates(root, start, judged, (gate("slow", "sleep 600 & wait"),))
         runs = [run for _, run, _ in begun.running]
         begun.end()
-        expect("a gate ended is ended with its program", [run.returncode for run in runs] == [-signal.SIGKILL],
+        # Asked first (end_group), a shell that heeds SIGTERM ends of it, before any SIGKILL.
+        expect("a gate ended is ended with its program", [run.returncode for run in runs] == [-signal.SIGTERM],
                [run.returncode for run in runs])
         loud = gate("loud", "head -c 300000 /dev/zero | tr '\\0' x; echo; echo last; exit 1")
         got, _ = tip_gates(root, start, judged, (loud,))
@@ -1362,7 +1473,7 @@ def selftest() -> int:
         expect("CONTROL: it is one where no landing writes it", [c.path for c in r.main] == ["out/a.rs"], r.lines())
 
         hook = (REPO_ROOT / ".githooks/pre-push").read_text(encoding="utf-8")
-        for tip in TIP_GATES:
+        for tip in (g for g in TIP_GATES if g.judge == TipGate.judge):
             section = hook.partition(f"# ─── gate {tip.name} ")[2].partition("# ─── ")[0]
             # Red when the hook runs a gate by another command than the preflight does.
             words = [w for w in tip.command if w.startswith("--") or w.endswith("_gate")] or ["wz_fmt_landed"]

@@ -3982,6 +3982,10 @@ layer_c0_test_discipline() {
     # toolchain SCE pins read, and the places and the admission of the jar over literals. The
     # checker's own selftest needs those tools and runs in Layer FM, after the judge installs them.
     _runci_leg formal_tools.selftest -- python3 scripts/lib/formal_tools.py --selftest
+    # The runner of the TLAPS proofs (`bx --command tlaps-proofs`): the modules it runs, the budget it
+    # reads, tlapm's verdict and the measured solver's counts, over literals; the proofs need the
+    # pinned prover and are no part of this layer.
+    _runci_leg tlaps_proofs.selftest -- python3 scripts/lib/tlaps_proofs.py --selftest
     # The supply path of the pinned Python interpreter a check unit of the selftests runs
     # (`[tools.python3]` of bx.toml): the pin read, and the installation and its refusals over
     # literals, no network and no process.
@@ -4248,6 +4252,14 @@ layer_c0_test_discipline() {
     # history's lock merges, then .gitattributes and [land.merge.derived] held to the derived files.
     _runci_leg derived_merge.selftest -- python3 scripts/lib/derived_merge.py --selftest
     _runci_leg derived_merge --after derived_merge.selftest -- python3 scripts/lib/derived_merge.py --check
+    # The merge of the build profiles (scripts/lib/kconfig_fragment.py): its fixtures and the replay
+    # of history's profile merges, then every profile a fragment and the driver declared.
+    _runci_leg kconfig_fragment.selftest -- python3 scripts/lib/kconfig_fragment.py --selftest
+    _runci_leg kconfig_fragment --after kconfig_fragment.selftest -- python3 scripts/lib/kconfig_fragment.py --check
+    # The merges' one declaration (scripts/lib/merge_drivers.py): its fixtures, and .gitattributes
+    # of the tree naming each merge and path as [land.merge] of bx.toml does.
+    _runci_leg merge_drivers.selftest -- python3 scripts/lib/merge_drivers.py --selftest
+    _runci_leg merge_drivers --after merge_drivers.selftest -- python3 scripts/lib/merge_drivers.py --check
     # The derive actions' outputs (scripts/lib/derive_outputs_gate.py): its fixtures, then each action
     # of bx.toml's [land] derive held to what its code writes, no wider.
     _runci_leg derive_outputs_gate.selftest -- python3 scripts/lib/derive_outputs_gate.py --selftest
@@ -4850,14 +4862,17 @@ layer_c0_test_discipline() {
     # empty population is a FAILURE.
     _runci_leg round_fed_gate_reach.selftest -- bash scripts/wz-verify.sh round_fed_gate_reach --selftest >/dev/null
     _runci_leg round_fed_gate_reach --after round_fed_gate_reach.selftest -- bash scripts/wz-verify.sh round_fed_gate_reach
-    # R2582 — the membership rule behind pre-push gate 5b, which runs a changed
-    # gate's OWN `--selftest`. Only the rule's selftest belongs here: the gate
-    # itself needs a push's diff range and hosted CI already runs every selftest
-    # it could select. Registered so this gate's logic is not graded solely on
-    # the machine that wrote it -- the exact shape of the defect it was built
-    # for, where `upstream_citation_anchor_gate`'s selftest ran only hosted and
-    # its source broke it for five pushes.
+    # R2582 — the rule by which the land preflight's gate `arms` runs the arms of the gate
+    # modules a change touches: a changed module's own `--selftest`, and each arm a module
+    # declares it reads a changed path with (`ARM_READS`). The selection itself needs a
+    # change's range and runs before a landing; here, its rule's selftest, and `--check`, which
+    # runs every declared arm under an audit of what it opens and refuses a read the
+    # declaration does not name.
     _runci_leg changed_gate_selftests.selftest -- python3 scripts/lib/changed_gate_selftests.py --selftest >/dev/null
+    _runci_leg changed_gate_selftests.check --after changed_gate_selftests.selftest -- python3 scripts/lib/changed_gate_selftests.py --check
+    # The rule of feature_gate_diagnostic.py's tables over fixture packages; its `--check` (the
+    # tables against the workspace, no probe built) is an arm the leg above audits and runs.
+    _runci_leg feature_gate_diagnostic.selftest -- python3 scripts/lib/feature_gate_diagnostic.py --selftest >/dev/null
     # R2208 (open-debt item 562) — WHAT A MACHINE MUST ALREADY HAVE for the
     # lanes this script arms, and the way to ask one.
     #
@@ -5246,6 +5261,10 @@ layer_c0_test_discipline() {
     # that would refuse every package is found where it lands and not on the Windows host after;
     # and the ceiling's rows of the Windows cases held to the lane's pinned MSVC toolset and CMake.
     _runci_leg pico_windows_package.check --after pico_windows_package.selftest -- python3 scripts/lib/pico_windows_package.py --check
+    # The Windows fuzz run of the release DLL (L37 of docs/release-proof-pico-windows.md) runs on a
+    # Windows runner; what a round can move under it, scripts/fuzz.sh's coverage and input bound,
+    # the harness, the ledger's row and the adoption's refusals, is held here by its selftest.
+    _runci_leg pico_windows_fuzz.selftest -- python3 scripts/lib/pico_windows_fuzz.py --selftest
     # A shipped C library holds no path of its build and no internal name (scripts/lib/shipped_names.py,
     # over the ship rule of build_normalization.py), and a repository that pins wz builds the library
     # by reference to wz's build alone (scripts/lib/capi_library_build.py, the fixture
@@ -5576,6 +5595,9 @@ layer_c0_test_discipline() {
     # section 9): its generic identity, its listing reader, its copies and its cells on synthetic
     # input, with the areas of the ledger above.
     _runci_leg size_form_share.selftest -- python3 scripts/lib/size_form_share.py --selftest
+    # The text of a built library by crate, which a bisection of a profile's library reads at each
+    # commit it builds: its crate attribution, its difference and its plan on synthetic input.
+    _runci_leg package_row_text.selftest -- python3 scripts/lib/package_row_text.py --selftest
     # The inline copies gate (docs/c-abi-migration/base-sessions.md section 6), which reads the
     # same cases by inlined function: its family names, its copy reader on a synthetic
     # .debug_info, its closure rule, threshold and ratchet on synthetic frames, and the committed
@@ -11640,20 +11662,27 @@ layer_c1bm_cargo_test_pico_failfast() {
     _c1bm_cargo() {
         (cd crates && cargo "$@")
     }
+    # A link of the table no suite of this lane listens on is a red listen leg of its own, so the
+    # other links' legs and its clippy still run.
+    _c1bm_no_suite() {
+        echo "  C1bm FAIL: no suite of this lane listens on $1 (scripts/lib/lane_forms.toml)" >&2
+        return 1
+    }
     _runci_forms_into links link_features pico-listen-links || return 1
     _runci_legs_open C1bm || return 1
     for i in "${!link_features[@]}"; do
+        suite=""
         case "${links[i]}" in
             unixpipe) suite=unixpipe_listen_multiclient ;;
             quic) suite=quic_listen_cert ;;
-            *)
-                echo "  C1bm FAIL: no suite of this lane listens on ${links[i]} (scripts/lib/lane_forms.toml)" >&2
-                _runci_legs_close
-                return 1 ;;
         esac
-        wz_test_args wz-capi-pico "$suite"
-        _runci_leg "listen-${links[i]}" -- _runci_guarded_test "C1bm $suite under transport-link-${links[i]}" cargo test -p wz-capi-pico \
-            --features "${link_features[i]},object-pool" "${WZ_TEST_ARGS[@]}" --quiet
+        if [[ -n "$suite" ]]; then
+            wz_test_args wz-capi-pico "$suite"
+            _runci_leg "listen-${links[i]}" -- _runci_guarded_test "C1bm $suite under transport-link-${links[i]}" cargo test -p wz-capi-pico \
+                --features "${link_features[i]},object-pool" "${WZ_TEST_ARGS[@]}" --quiet
+        else
+            _runci_leg "listen-${links[i]}" -- _c1bm_no_suite "${links[i]}"
+        fi
         _runci_leg "clippy-capi-pico-alltargets.${links[i]}" -- \
             _c1bm_cargo clippy -p wz-capi-pico --all-targets --features "${link_features[i]}" --quiet -- -D warnings
     done
@@ -13706,6 +13735,22 @@ layer_c1tw_twin_jobs() {
     # The twin's features are a registered profile's, which the pinned Kconfig interpreter resolves.
     _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
     _runci_leg size_ledger_landing --after kconfig -- python3 scripts/lib/size_ledger_gate.py --landing pico-api-coop-nostd
+    _runci_legs_close
+}
+
+# ─── Layer C1uw — the frames of the release library, read from its debug file ──────
+#
+# The C library's release form loads no unwind table: its link routes them into a section that is
+# not loaded, and the package moves that into the debug file as its `.debug_frame`
+# (scripts/lib/unwind_debug_frame.py, wz_package.strip_debug). This lane proves a debugger reads
+# what the package writes: a probe library linked in that form by GNU ld and by the toolchain's
+# lld, packaged as the library is, held to the contract the package holds the library to, and
+# walked by GDB from a stop to `main` with its debug file found by its build id, and, the
+# control, not past the stop without it.
+layer_c1uw_unwind_frames_in_the_debug_file() {
+    _runci_legs_open C1uw || return 1
+    _runci_leg unwind_debug_frame.selftest -- python3 scripts/lib/unwind_debug_frame.py --selftest
+    _runci_leg prove-debugger --after unwind_debug_frame.selftest -- python3 scripts/lib/unwind_debug_frame.py --prove-debugger
     _runci_legs_close
 }
 
@@ -28171,16 +28216,15 @@ layer_c1cc_api_compat_c() {
     #
     # Behind a flag because a COLD run builds the zenoh dependency graph twice
     # (minutes, and it needs network for zenoh-c's git dependency on zenoh) — the
-    # same on-demand shape `build-zenohd.sh` has. Re-runs are incremental. The
-    # script SKIPs loudly without zenoh-c's SOURCE checkout, and
-    # WZ_CAPI_C_ARMS_REQUIRE=1 turns that skip into a failure on a job that
-    # provisions it.
+    # same on-demand shape `build-zenohd.sh` has. Upstream's four size tables are
+    # the `zenoh-c-opaque-tables` fixture, made once per machine for each pin;
+    # the script fails, with the reason, on a fixture it cannot have.
     if [[ -n "${WZ_C1CC_OPAQUE_ARMS:-}" ]]; then
         _runci_leg opaque-arms -- bash scripts/check-capi-c-opaque-arms.sh
         # R2239 (open-debt item 586) — WHY each of those numbers is that number.
-        # Run HERE and not on its own because the script above is what leaves
-        # the four generator tables on disk, and this gate refuses a partial
-        # read of them: the moving-type population is derived from all four.
+        # Run HERE and not on its own because the script above is what links
+        # the four generator tables into the tree, and this gate refuses a
+        # partial read of them: the moving-type population is derived from all four.
         _runci_leg abi-provenance --after opaque-arms -- bash scripts/wz-verify.sh capi_c_abi_provenance
     fi
     # R3067 -- the ROLES of a session: what `z_open` makes of the endpoints a config states. A
@@ -30580,6 +30624,7 @@ run_layer C1cf layer_c1cf_reduced_features || overall=1
 run_layer C1ef layer_c1ef_each_feature || overall=1
 run_layer C1cs layer_c1cs_capability_cost || overall=1
 run_layer C1tw layer_c1tw_twin_jobs || overall=1
+run_layer C1uw layer_c1uw_unwind_frames_in_the_debug_file || overall=1
 run_layer C1pl layer_c1pl_pinned_library || overall=1
 run_layer Z8 layer_z8_upstream_suite || overall=1
 run_layer Zpu layer_zpu_pico_upstream_linux || overall=1

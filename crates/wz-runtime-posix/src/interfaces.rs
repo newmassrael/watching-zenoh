@@ -924,10 +924,16 @@ pub fn interface_indices_of_address(
     out: &mut [u32],
 ) -> Result<Kept, IfaceResolveError> {
     use windows_sys::Win32::Networking::WinSock::AF_INET;
-    let rows = read_adapter_rows(u32::from(AF_INET)).ok_or(IfaceResolveError::Undetermined)?;
     let mut fold = Fold::new(out);
-    for index in adapter_indices_of(&rows, address) {
-        fold.keep(index);
+    let read = ask_adapters(
+        u32::from(AF_INET),
+        &mut AdapterQuestion::IndicesOf {
+            address,
+            out: &mut fold,
+        },
+    );
+    if !read {
+        return Err(IfaceResolveError::Undetermined);
     }
     Ok(fold.kept)
 }
@@ -941,8 +947,9 @@ pub fn interface_indices_of_address(
 /// identifier written as `AdapterName` writes it ([`guid_text`]): a link made after a session
 /// opens asks this, and the session takes nothing from the heap after its open. The unspecified
 /// address names every adapter of the adapter table, as upstream names them
-/// (`adapter_names_of`); the system's interface table answers it without a buffer of ours once the
-/// rule that picks its adapters is settled (`ADAPTER_RULES`).
+/// (`AdapterQuestion::NamesOf`), and leaves the answer undetermined where an adapter's name is not
+/// text; the system's interface table answers it without a buffer of ours once the rule that picks
+/// its adapters is settled (`ADAPTER_RULES`).
 #[cfg(windows)]
 pub fn interface_names_of_address(address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
     use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
@@ -950,11 +957,16 @@ pub fn interface_names_of_address(address: IpAddr, each: &mut dyn FnMut(&str)) -
     if !address.is_unspecified() {
         return unicast_table_names(address, each);
     }
-    let Some(rows) = read_adapter_rows(u32::from(AF_UNSPEC)) else {
-        return false;
-    };
-    adapter_names_of(&rows, address, each);
-    true
+    let mut unnamed = false;
+    let read = ask_adapters(
+        u32::from(AF_UNSPEC),
+        &mut AdapterQuestion::NamesOf {
+            address,
+            each,
+            unnamed: &mut unnamed,
+        },
+    );
+    read && !unnamed
 }
 
 /// A table the system allocated for a call of its interface helper, given back when dropped.
@@ -1078,65 +1090,116 @@ const ADAPTER_RULES: &[AdapterRule] = &[AdapterRule {
 #[cfg(windows)]
 pub fn interface_ipv4_of_name(name: &str) -> Option<Ipv4Addr> {
     use windows_sys::Win32::Networking::WinSock::AF_INET;
-    adapter_ipv4_of_name(&read_adapter_rows(u32::from(AF_INET))?, name)
+    let mut first = None;
+    // A table that cannot be read leaves `first` as it was: no address.
+    let _ = ask_adapters(
+        u32::from(AF_INET),
+        &mut AdapterQuestion::Ipv4OfName {
+            name,
+            first: &mut first,
+        },
+    );
+    first
 }
 
-/// One adapter of the Windows adapter table, as far as a multicast socket asks of it.
+/// One adapter of the Windows adapter table, read where the table holds it, as far as a multicast
+/// socket asks of it: its names are the table's own units, compared where they lie and never
+/// copied into text of ours.
 #[cfg(any(windows, all(test, feature = "host-multicast")))]
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct AdapterRow {
+struct Adapter<'a> {
     /// `Ipv6IfIndex`, which is the index upstream gives for an IPv4 address too.
     ipv6_if_index: u32,
     /// Every unicast address of the adapter, in the table's order.
-    unicast: Vec<IpAddr>,
-    /// The names the adapter answers to: its `AdapterName`, `FriendlyName` and `Description`.
-    names: [alloc::string::String; 3],
+    unicast: &'a [IpAddr],
+    /// `AdapterName`, the bytes before its NUL.
+    adapter_name: &'a [u8],
+    /// `FriendlyName`, the UTF-16 units before its NUL.
+    friendly_name: &'a [u16],
+    /// `Description`, the UTF-16 units before its NUL.
+    description: &'a [u16],
 }
 
-/// The first IPv4 address of the first adapter named `name` that holds one, an adapter named by
-/// any of its names, as zenoh's `get_interface` reads the table
-/// (`commons/zenoh-util/src/net/mod.rs` @ `|| name == ffi::pwstr_to_string(iface.FriendlyName)`).
 #[cfg(any(windows, all(test, feature = "host-multicast")))]
-fn adapter_ipv4_of_name(rows: &[AdapterRow], name: &str) -> Option<Ipv4Addr> {
-    rows.iter()
-        .filter(|row| row.names.iter().any(|named| named == name))
-        .find_map(|row| {
-            row.unicast.iter().find_map(|address| match address {
-                IpAddr::V4(address) => Some(*address),
-                IpAddr::V6(_) => None,
-            })
-        })
+impl Adapter<'_> {
+    /// Whether the adapter answers to `name` by any of its names, as zenoh's `get_interface`
+    /// reads the table (`commons/zenoh-util/src/net/mod.rs` @
+    /// `|| name == ffi::pwstr_to_string(iface.FriendlyName)`): unit by unit, so a name is never
+    /// decoded into a buffer to be compared.
+    fn answers_to(&self, name: &str) -> bool {
+        self.adapter_name == name.as_bytes()
+            || self.friendly_name.iter().copied().eq(name.encode_utf16())
+            || self.description.iter().copied().eq(name.encode_utf16())
+    }
 }
 
-/// The `AdapterName` of every adapter that holds `address`, handed to `each` in the table's order,
-/// and of every adapter for the unspecified address, as upstream names them on Windows
-/// (`commons/zenoh-util/src/net/mod.rs` @
-/// `pub fn get_interface_names_by_addr(addr: IpAddr) -> ZResult<Vec<String>> {`). An IPv4 address
-/// an IPv6 socket reports in its mapped form is the IPv4 address.
+/// A question of the Windows adapter table, asked of each adapter the one walk of the table hands it
+/// (`each_adapter`), with the caller's place its answer is kept in.
 #[cfg(any(windows, all(test, feature = "host-multicast")))]
-fn adapter_names_of(rows: &[AdapterRow], address: IpAddr, each: &mut dyn FnMut(&str)) {
-    let address = address.to_canonical();
-    for row in rows {
-        if address.is_unspecified() || row.unicast.contains(&address) {
-            each(&row.names[0]);
+enum AdapterQuestion<'q, 'b> {
+    /// The `Ipv6IfIndex` of every adapter that holds `address`.
+    IndicesOf {
+        address: IpAddr,
+        out: &'q mut Fold<'b, u32>,
+    },
+    /// The `AdapterName` of every adapter that holds `address`, a canonical address, or of every
+    /// adapter when it is the unspecified one, handed to `each`; `unnamed` notes an adapter that
+    /// would be named and whose name is not text.
+    NamesOf {
+        address: IpAddr,
+        each: &'q mut dyn FnMut(&str),
+        unnamed: &'q mut bool,
+    },
+    /// The first IPv4 address of the first adapter that answers to `name` and holds one.
+    Ipv4OfName {
+        name: &'q str,
+        first: &'q mut Option<Ipv4Addr>,
+    },
+}
+
+#[cfg(any(windows, all(test, feature = "host-multicast")))]
+impl AdapterQuestion<'_, '_> {
+    /// Ask the question of one adapter, keeping what it answers.
+    fn visit(&mut self, adapter: &Adapter<'_>) {
+        match self {
+            AdapterQuestion::IndicesOf { address, out } => {
+                if adapter.unicast.contains(address) {
+                    out.keep(adapter.ipv6_if_index);
+                }
+            }
+            AdapterQuestion::NamesOf {
+                address,
+                each,
+                unnamed,
+            } => {
+                if !address.is_unspecified() && !adapter.unicast.contains(address) {
+                    return;
+                }
+                match core::str::from_utf8(adapter.adapter_name) {
+                    Ok(name) => each(name),
+                    Err(_) => **unnamed = true,
+                }
+            }
+            AdapterQuestion::Ipv4OfName { name, first } => {
+                if first.is_some() || !adapter.answers_to(name) {
+                    return;
+                }
+                **first = adapter.unicast.iter().find_map(|address| match address {
+                    IpAddr::V4(address) => Some(*address),
+                    IpAddr::V6(_) => None,
+                });
+            }
         }
     }
 }
 
-/// The index of every adapter that holds `address`, in the table's order.
-#[cfg(any(windows, all(test, feature = "host-multicast")))]
-fn adapter_indices_of(rows: &[AdapterRow], address: IpAddr) -> Vec<u32> {
-    rows.iter()
-        .filter(|row| row.unicast.contains(&address))
-        .map(|row| row.ipv6_if_index)
-        .collect()
-}
-
-/// The adapter table of this host for one address family, read with `GetAdaptersAddresses`. The
-/// buffer starts at 8192 bytes and is grown up to three times when the call says it is short, as
-/// upstream's reading does; any other failure is `None`.
+/// The one walk of the Windows adapter table every question of it is: the table of one address
+/// family, read with `GetAdaptersAddresses`, each adapter handed to `visit` in the table's order,
+/// read where the call wrote it. The buffer starts at 8192 bytes and is grown up to three times
+/// when the call says it is short, as upstream's reading does; `false`, `visit` not called, on any
+/// other failure. Out of line, so a build that asks every question carries one walk.
 #[cfg(windows)]
-fn read_adapter_rows(family: u32) -> Option<Vec<AdapterRow>> {
+#[inline(never)]
+fn each_adapter(family: u32, visit: &mut dyn FnMut(&Adapter<'_>)) -> bool {
     use windows_sys::Win32::Foundation::ERROR_BUFFER_OVERFLOW;
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH,
@@ -1166,19 +1229,20 @@ fn read_adapter_rows(family: u32) -> Option<Vec<AdapterRow>> {
             break;
         }
         if ret != ERROR_BUFFER_OVERFLOW || retries >= MAX_RETRIES {
-            return None;
+            return false;
         }
         retries += 1;
     }
 
-    let mut rows = Vec::new();
+    // One list of addresses for the walk, refilled for each adapter.
+    let mut unicast = Vec::new();
     let mut cursor = buffer.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
     while !cursor.is_null() {
         // SAFETY: `cursor` is the head of the list the successful call wrote into `buffer`, or a
         // `Next` it linked; every pointer of the list points into `buffer`, which outlives the
         // loop.
         let adapter = unsafe { &*cursor };
-        let mut unicast = Vec::new();
+        unicast.clear();
         let mut entry = adapter.FirstUnicastAddress;
         while !entry.is_null() {
             // SAFETY: a `Next` of the list described above.
@@ -1188,46 +1252,55 @@ fn read_adapter_rows(family: u32) -> Option<Vec<AdapterRow>> {
             }
             entry = address.Next;
         }
-        rows.push(AdapterRow {
+        // SAFETY: each is null or a NUL-terminated text of the list described above, read while
+        // `buffer` lives.
+        let (adapter_name, friendly_name, description) = unsafe {
+            (
+                narrow_units(adapter.AdapterName),
+                wide_units(adapter.FriendlyName),
+                wide_units(adapter.Description),
+            )
+        };
+        visit(&Adapter {
             ipv6_if_index: adapter.Ipv6IfIndex,
-            unicast,
-            // SAFETY: each is null or a NUL-terminated text of the list described above.
-            names: unsafe {
-                [
-                    narrow_text(adapter.AdapterName),
-                    wide_text(adapter.FriendlyName),
-                    wide_text(adapter.Description),
-                ]
-            },
+            unicast: &unicast,
+            adapter_name,
+            friendly_name,
+            description,
         });
         cursor = adapter.Next;
     }
-    Some(rows)
+    true
 }
 
-/// The text of a NUL-terminated byte string of the adapter table, empty for a null pointer.
+/// `question` asked of every adapter of the table of `family` ([`each_adapter`]); `false` when the
+/// table could not be read.
+#[cfg(windows)]
+fn ask_adapters(family: u32, question: &mut AdapterQuestion<'_, '_>) -> bool {
+    each_adapter(family, &mut |adapter| question.visit(adapter))
+}
+
+/// The bytes before the NUL of a byte string of the adapter table, none for a null pointer.
 ///
 /// # Safety
-/// `text` is null or points at a NUL-terminated string that lives for the call.
+/// `text` is null or points at a NUL-terminated string that lives for `'a`.
 #[cfg(windows)]
-unsafe fn narrow_text(text: *const u8) -> alloc::string::String {
+unsafe fn narrow_units<'a>(text: *const u8) -> &'a [u8] {
     if text.is_null() {
-        return alloc::string::String::new();
+        return &[];
     }
     // SAFETY: the caller's contract.
-    unsafe { core::ffi::CStr::from_ptr(text.cast()) }
-        .to_string_lossy()
-        .into_owned()
+    unsafe { core::ffi::CStr::from_ptr(text.cast()) }.to_bytes()
 }
 
-/// The text of a NUL-terminated UTF-16 string of the adapter table, empty for a null pointer.
+/// The units before the NUL of a UTF-16 string of the adapter table, none for a null pointer.
 ///
 /// # Safety
-/// `text` is null or points at a NUL-terminated UTF-16 string that lives for the call.
+/// `text` is null or points at a NUL-terminated UTF-16 string that lives for `'a`.
 #[cfg(windows)]
-unsafe fn wide_text(text: *const u16) -> alloc::string::String {
+unsafe fn wide_units<'a>(text: *const u16) -> &'a [u16] {
     if text.is_null() {
-        return alloc::string::String::new();
+        return &[];
     }
     let mut len = 0;
     // SAFETY: the caller's contract: every unit up to the NUL is readable.
@@ -1235,7 +1308,7 @@ unsafe fn wide_text(text: *const u16) -> alloc::string::String {
         len += 1;
     }
     // SAFETY: the `len` units before the NUL, read above.
-    alloc::string::String::from_utf16_lossy(unsafe { core::slice::from_raw_parts(text, len) })
+    unsafe { core::slice::from_raw_parts(text, len) }
 }
 
 /// The IP address a Windows `SOCKADDR` of the adapter table holds, or `None` for another family.
@@ -1271,6 +1344,109 @@ mod tests {
 
     fn ip(text: &str) -> IpAddr {
         text.parse().expect("an address")
+    }
+
+    /// An adapter a test states, its names held as text and laid out as the adapter table lays
+    /// them (`AdapterName` in bytes, `FriendlyName` and `Description` in UTF-16) for each visit.
+    struct AdapterRow {
+        ipv6_if_index: u32,
+        unicast: alloc::vec::Vec<IpAddr>,
+        names: [alloc::string::String; 3],
+    }
+
+    /// `question` asked of each of `rows` in order, as the walk of the table asks it.
+    fn ask_rows(rows: &[AdapterRow], question: &mut AdapterQuestion<'_, '_>) {
+        for row in rows {
+            let friendly_name: alloc::vec::Vec<u16> = row.names[1].encode_utf16().collect();
+            let description: alloc::vec::Vec<u16> = row.names[2].encode_utf16().collect();
+            question.visit(&Adapter {
+                ipv6_if_index: row.ipv6_if_index,
+                unicast: &row.unicast,
+                adapter_name: row.names[0].as_bytes(),
+                friendly_name: &friendly_name,
+                description: &description,
+            });
+        }
+    }
+
+    /// What `interface_names_of_address` hands `each` of a table of `rows` for an address the
+    /// adapter table answers.
+    fn adapter_names_of(rows: &[AdapterRow], address: IpAddr, each: &mut dyn FnMut(&str)) {
+        let mut unnamed = false;
+        ask_rows(
+            rows,
+            &mut AdapterQuestion::NamesOf {
+                address: address.to_canonical(),
+                each,
+                unnamed: &mut unnamed,
+            },
+        );
+        assert!(!unnamed, "every name a test states is text");
+    }
+
+    /// What `interface_indices_of_address` keeps of a table of `rows`.
+    fn adapter_indices_of(rows: &[AdapterRow], address: IpAddr) -> alloc::vec::Vec<u32> {
+        let mut out = [0u32; 8];
+        let mut fold = Fold::new(&mut out);
+        ask_rows(
+            rows,
+            &mut AdapterQuestion::IndicesOf {
+                address,
+                out: &mut fold,
+            },
+        );
+        fold.held().to_vec()
+    }
+
+    /// What `interface_ipv4_of_name` answers of a table of `rows`.
+    fn adapter_ipv4_of_name(rows: &[AdapterRow], name: &str) -> Option<Ipv4Addr> {
+        let mut first = None;
+        ask_rows(
+            rows,
+            &mut AdapterQuestion::Ipv4OfName {
+                name,
+                first: &mut first,
+            },
+        );
+        first
+    }
+
+    /// An adapter answers to a name in the table's own units, a wide name outside ASCII among
+    /// them, and an `AdapterName` that is not text leaves the names of the unspecified address
+    /// undetermined, the adapter not named. Turned red by a name compared after a lossy decoding,
+    /// by a question that skips an unnamed adapter in silence, or one that names it.
+    #[test]
+    fn an_adapter_is_named_in_the_tables_own_units() {
+        let wide: alloc::vec::Vec<u16> = "Ethernet \u{e4}".encode_utf16().collect();
+        let unicast = [ip("10.0.0.9")];
+        let named = Adapter {
+            ipv6_if_index: 9,
+            unicast: &unicast,
+            adapter_name: b"{A9}",
+            friendly_name: &wide,
+            description: &[],
+        };
+        assert!(named.answers_to("Ethernet \u{e4}"));
+        assert!(named.answers_to("{A9}"));
+        assert!(!named.answers_to("Ethernet"));
+        assert!(
+            !named.answers_to("Ethernet \u{fffd}"),
+            "no lossy form of the name"
+        );
+        let unnamed_adapter = Adapter {
+            adapter_name: &[0xff, b'{'],
+            ..named
+        };
+        let mut handed = 0;
+        let mut unnamed = false;
+        AdapterQuestion::NamesOf {
+            address: ip("0.0.0.0"),
+            each: &mut |_| handed += 1,
+            unnamed: &mut unnamed,
+        }
+        .visit(&unnamed_adapter);
+        assert!(unnamed, "an AdapterName that is not text is noted");
+        assert_eq!(handed, 0, "and not handed out");
     }
 
     /// The Windows adapter table names the adapters that hold an address by their `AdapterName`,
@@ -1925,11 +2101,13 @@ mod adapter_table_tests {
     #[test]
     #[ignore = "settles a rule against one host's two system tables; run where it is to be settled"]
     fn the_interface_table_names_the_adapters_the_adapter_table_lists() {
-        let adapters: Vec<String> = read_adapter_rows(u32::from(AF_UNSPEC))
-            .expect("the adapter table is read")
-            .into_iter()
-            .map(|row| row.names[0].clone())
-            .collect();
+        let mut adapters: Vec<String> = Vec::new();
+        assert!(
+            interface_names_of_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED), &mut |name| {
+                adapters.push(name.into())
+            }),
+            "the adapter table is read"
+        );
         for name in &adapters {
             println!("adapter-table: {name}");
         }
@@ -1958,11 +2136,26 @@ mod adapter_table_tests {
     /// address compared in another form.
     #[test]
     fn a_specified_address_is_named_as_the_adapter_table_names_it() {
-        let rows = read_adapter_rows(u32::from(AF_UNSPEC)).expect("the adapter table is read");
+        let mut addresses: Vec<IpAddr> = Vec::new();
+        assert!(
+            each_adapter(u32::from(AF_UNSPEC), &mut |adapter| {
+                addresses.extend_from_slice(adapter.unicast)
+            }),
+            "the adapter table is read"
+        );
         let mut compared = 0;
-        for address in rows.iter().flat_map(|row| row.unicast.iter().copied()) {
+        for address in addresses {
             let mut upstream: Vec<String> = Vec::new();
-            adapter_names_of(&rows, address, &mut |name| upstream.push(name.into()));
+            let mut unnamed = false;
+            assert!(ask_adapters(
+                u32::from(AF_UNSPEC),
+                &mut AdapterQuestion::NamesOf {
+                    address: address.to_canonical(),
+                    each: &mut |name| upstream.push(name.into()),
+                    unnamed: &mut unnamed,
+                },
+            ));
+            assert!(!unnamed, "{address}");
             let mut ours: Vec<String> = Vec::new();
             assert!(unicast_table_names(address.to_canonical(), &mut |name| {
                 ours.push(name.into())

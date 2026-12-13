@@ -13,20 +13,38 @@
 # without moving the caller's checkout.
 #
 # A landing is judged by three images: pico-client-coop-nostd (nostd), pico-default (pdef) and
-# pico-api-coop-nostd (api). A change lands when none of them grows against its merge base. Each
-# image is built through bx by scripts/lib/capability_cost_gate.py and its defined symbols are kept
-# as a receipt, $WZ_SIZE_RECEIPTS/<tree>/<image>.sym, keyed by the git tree of the commit measured.
-# A tree measured once on this machine is read, never built again: the author measuring its own tip
-# and the landing judging that tip spend one build between them (owner decision 2026-12-06).
+# pico-api-coop-nostd (api). A change lands when none of them grows against its merge base: neither
+# its flash (text, rodata, data.rel.ro and data) nor its static RAM (data and bss), each the sum of
+# the library's sections of that part (scripts/lib/size_verdict.py). The symbols that moved are the
+# attribution of a move, never its measure: a literal no symbol names counts in no symbol, so a
+# move of one into a named table reads as growth by symbols and is none by sections. Each image is
+# built through bx by scripts/lib/capability_cost_gate.py and its sections, defined symbols and the
+# fingerprint of the tools that built it are kept as a receipt,
+# $WZ_SIZE_RECEIPTS/<tree>/<image>.r3.<key>, keyed by the git tree of the commit measured, by the
+# receipt's form (a receipt of an older form is not read) and by its fingerprint (<key>): one tree
+# has a receipt for each fingerprint it was built under. A tree measured once under a fingerprint on
+# this machine is read, never built again: the author measuring its own tip and the landing judging
+# that tip spend one build between them (owner decision 2026-12-06).
+#
+# A base and a head are compared only under one fingerprint: the machines of the fleet do not all
+# carry one build of their tools. For each image, scripts/lib/size_verdict.py plan chooses a pair of
+# receipts of one fingerprint, or names the side to build next and the machine to build it on: one
+# that built the other side's fingerprint, or that `bx --explain-versions` says has its tools, and
+# that `bx --explain-candidates` lists as taking the run (not draining, not keeping this repository
+# off, not dedicated to measuring), named to bx with --host; else, and always for this machine, where
+# bx places it, and then the other side on the machine it chose. No machine able to build a pair is
+# exit 2, with each fingerprint looked for and why.
 #
 # HEAD must be committed (a dirty tree has no tree id to key a receipt by) with its submodules at
 # the commit's pointers (`bx-wt submodules .` puts them there). The merge base is measured in the
 # machine's base worktree, $WZ_SIZE_BASE_WT, moved to each base under a lock; the caller's checkout
 # is never moved.
 #
-# Prints, per image, the byte sum of its symbols at the base and at HEAD, the difference and the
-# symbols that grew most, and writes the whole per-symbol difference under $WZ_SIZE_RECEIPTS/diff.
-# Exit: 0 no image grew; 1 an image grew; 2 a measurement could not be made.
+# Prints, per image, its flash and RAM at the base and at HEAD with the parts that moved, what is
+# not judged (the other allocated sections, the sum of the symbols), the symbols that grew most when
+# the image grew, and writes the whole per-symbol difference under $WZ_SIZE_RECEIPTS/diff.
+# Exit: 0 no image grew; 1 an image grew; 2 a measurement could not be made, or no pair of one
+# fingerprint could be built.
 set -euo pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
@@ -46,6 +64,11 @@ IMAGE_WANT_MB=3072
 declare -A IMAGE=([nostd]=pico-client-coop-nostd [pdef]=pico-default [api]=pico-api-coop-nostd)
 
 die() { echo "size-verdict: $*" >&2; exit 2; }
+
+# bx's word on each machine's tools and on the machines that take a run of an image, each asked once
+# in a verdict when a plan needs it.
+versions="" candidates=""
+trap 'rm -f "$versions" "$candidates"' EXIT
 
 base_rev="" head_rev=""
 cases=()
@@ -69,7 +92,14 @@ if [ -z "$head_rev" ]; then
     fi
 fi
 
-# The program bx runs for one image: build it and print its defined symbols as SYM lines.
+# The program bx runs for one image: build it and print each line of its section headers as an
+# RSEC line, each defined symbol as a SYM line and the fingerprint of the machine's tools as FP
+# lines: the compiler (rustc -vV), the linkers and the C driver, the C library, the digest of each
+# start file and static library the C driver links into a shared library, the linker cargo was
+# pointed at, and the digest of the library's .comment, which names what wrote it. Two images are
+# compared only when their fingerprints agree (scripts/lib/size_verdict.py). It is the measured
+# tree's, so it reads nothing of the tree's but the build: size_verdict.py, the caller's, reads the
+# lines.
 image_program() {
     cat <<EOF
 import subprocess, sys
@@ -80,44 +110,87 @@ case = next(c for c in g.CASES if c.id == '$1')
 g.build(case, env, prefixes)
 plan = g.case_build(case, env, prefixes=prefixes)
 lib = g.SHIPPED_TARGET / case.id / plan.lib.name
+for line in subprocess.run(['readelf', '-SW', str(lib)], capture_output=True, text=True,
+                           check=True).stdout.splitlines():
+    print('RSEC', line)
 out = subprocess.run(['nm', '-S', '-C', '--size-sort', '-t', 'd', '--defined-only', str(lib)],
                      capture_output=True, text=True, check=True).stdout
 for line in out.splitlines():
     p = line.split(None, 3)
     if len(p) == 4 and p[2] in 'tTrRdDbB':
         print('SYM', int(p[1]), p[2], p[3])
+import hashlib, os
+def said(cmd, cwd=None):
+    try:
+        got = subprocess.run(cmd, capture_output=True, text=True, env=plan.env, cwd=cwd, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        return ['absent']
+    return [line.strip() for line in got.stdout.splitlines() if line.strip()] or ['absent']
+def digest(path):
+    with open(path, 'rb') as f:
+        return hashlib.sha256(f.read()).hexdigest()[:16]
+for line in said(['rustc', '-vV'], cwd='crates'):
+    print('FP rustc', line)
+for tool in ('ld.bfd', 'ld', 'cc'):
+    print('FP', tool, said([tool, '--version'])[0])
+print('FP glibc', said(['getconf', 'GNU_LIBC_VERSION'])[0])
+for name in ('crti.o', 'crtn.o', 'crtbeginS.o', 'crtendS.o', 'libgcc.a', 'libgcc_s.so', 'libc_nonshared.a'):
+    path = said(['cc', '-print-file-name=' + name])[0]
+    print('FP crt', name, digest(path) if os.path.isabs(path) and os.path.isfile(path) else 'absent')
+linkers = sorted(k + '=' + os.path.basename(v) for k, v in plan.env.items()
+                 if k.startswith('CARGO_TARGET_') and k.endswith('_LINKER'))
+print('FP linker', ' '.join(linkers) or 'default')
+comment = subprocess.run(['readelf', '-p', '.comment', str(lib)], capture_output=True, text=True).stdout
+print('FP comment', hashlib.sha256(comment.encode()).hexdigest()[:16])
 EOF
 }
 
-# receipt <dir> <image>: the path of the receipt of <dir>'s HEAD tree for <image>, built when absent.
-receipt() {
-    local dir="$1" c="$2" tree out log full
+# build_receipt <dir> <image> <host> <why>: build <dir>'s HEAD tree's <image> through bx on <host> ('-'
+# where bx places it; never this machine, where a heavy build is not pinned) and keep its receipt
+# under its fingerprint, its first line the machine bx says it ran on ('.' this one). 0: kept; 1: the
+# build ran and failed; 3: bx placed nothing, and $not_placed says why.
+not_placed=""
+build_receipt() {
+    local dir="$1" c="$2" host="$3" why="$4" tree log full where rec place=() reason=()
     tree="$(git -C "$dir" rev-parse 'HEAD^{tree}')"
-    out="$RECEIPTS/$tree/$c.sym"
-    if [ -s "$out" ]; then printf '%s\n' "$out"; return 0; fi
-    mkdir -p "$RECEIPTS/$tree"
+    case "$host" in
+        -) ;;
+        .) die "size_verdict.py plan named this machine for $c; a heavy build is not pinned here" ;;
+        *) place=(--host "$host")
+           reason=("BX_HOST_REASON=measure: size verdict pair on one tool fingerprint ($c: $why)") ;;
+    esac
     log="$(mktemp)"
     # shellcheck disable=SC2016  # $1 is the inner shell's, given after it
-    if ! (cd "$dir" && "$BX" --memory-floor "$IMAGE_FLOOR_MB" --memory-want "$IMAGE_WANT_MB" \
+    if ! (cd "$dir" && env "${reason[@]}" "$BX" "${place[@]}" \
+            --memory-floor "$IMAGE_FLOOR_MB" --memory-want "$IMAGE_WANT_MB" \
             --label "size-$c-${tree:0:10}" -- \
             bash -c 'bash scripts/provision-kconfiglib.sh >/dev/null && python3 -c "$1"' _ \
             "$(image_program "${IMAGE[$c]}")") >"$log" 2>&1; then
+        full="$(sed -nE 's/.*full log: ([^[:space:]]+).*/\1/p' "$log" | tail -n 1)"
+        if [ -z "$full" ]; then
+            # No log of a run: bx ran nothing, so the machine is the cause, not the tree.
+            not_placed="$({ grep -v '^[[:space:]]*$' "$log" || true; } | tail -n 1 | cut -c1-300)"
+            rm -f "$log"
+            return 3
+        fi
         echo "size-verdict: building $c at $(git -C "$dir" rev-parse --short HEAD) failed:" >&2
         tail -n 5 "$log" >&2
         rm -f "$log"
         return 1
     fi
     full="$(sed -nE 's/.*full log: ([^[:space:]]+).*/\1/p' "$log" | tail -n 1)"
+    where="$(sed -nE 's/.*WHERE=remote host=([^[:space:]]+).*/\1/p; s/.*WHERE=local.*/./p' "$log" | tail -n 1)"
     rm -f "$log"
     [ -n "$full" ] && [ -f "$full" ] || { echo "size-verdict: bx named no log for $c" >&2; return 1; }
-    grep -E '^SYM [0-9]+ ' "$full" >"$out.$$" || true
-    if [ ! -s "$out.$$" ]; then
-        rm -f "$out.$$"
-        echo "size-verdict: no symbols in $full" >&2
+    rec="$(mktemp)"
+    { printf 'HOST %s\n' "${where:--}"; grep -E '^(SYM [0-9]+|RSEC|FP) ' "$full" || true; } >"$rec"
+    if ! python3 "$ROOT/scripts/lib/size_verdict.py" keep --receipts "$RECEIPTS" --tree "$tree" \
+            --image "$c" "$rec" >/dev/null; then
+        rm -f "$rec"
+        echo "size-verdict: no sections, no symbols or no fingerprint in $full" >&2
         return 1
     fi
-    mv "$out.$$" "$out"
-    printf '%s\n' "$out"
+    rm -f "$rec"
 }
 
 # Into FETCH_HEAD alone: origin/main is every worktree's, and two fetches that move it race.
@@ -132,13 +205,16 @@ fi
 base_tree="$(git rev-parse "$base^{tree}")"
 head_tree="$(git rev-parse "$head^{tree}")"
 
-# measured_in_base_wt <commit> <what>: its receipts, built in the base worktree under that worktree's
-# lock when one is missing, so two base worktrees are read side by side.
-measured_in_base_wt() {
-    local rev="$1" what="$2" tree missing=0 c
-    tree="$(git rev-parse "$rev^{tree}")"
-    for c in "${cases[@]}"; do [ -s "$RECEIPTS/$tree/$c.sym" ] || missing=1; done
-    [ "$missing" -eq 1 ] || return 0
+# build_side <side> <image> <host> <why>: build the base's or the head's <image> (build_receipt). HEAD
+# is built where it is checked out; a base, and a head given by --head, in the base worktree, moved to
+# it under that worktree's lock, so two base worktrees are read side by side.
+build_side() {
+    local side="$1" c="$2" host="$3" why="$4" rev rc=0
+    if [ "$side" = head ] && [ -z "$head_rev" ]; then
+        build_receipt "$ROOT" "$c" "$host" "$why" || return $?
+        return 0
+    fi
+    if [ "$side" = base ]; then rev="$base"; else rev="$head"; fi
     [ -d "$BASE_WT" ] || die "no base worktree at $BASE_WT (make it once: bx-wt new size-base)"
     mkdir -p "$RECEIPTS"
     exec 9>"$RECEIPTS/base.$(basename "$BASE_WT").lock"
@@ -146,42 +222,69 @@ measured_in_base_wt() {
     git -C "$BASE_WT" checkout -q --detach "$rev" || die "could not move $BASE_WT to $rev"
     (cd "$MAIN_CHECKOUT" && bx-wt submodules "$BASE_WT" >/dev/null) \
         || die "could not put $BASE_WT's submodules at $rev's pointers"
-    for c in "${cases[@]}"; do
-        receipt "$BASE_WT" "$c" >/dev/null || die "the $what's $c image could not be measured"
-    done
+    build_receipt "$BASE_WT" "$c" "$host" "$why" || rc=$?
     flock -u 9
+    return "$rc"
 }
 
-measured_in_base_wt "$base" "base"
-[ -z "$head_rev" ] || measured_in_base_wt "$head" "head"
+# pair <image>: the receipts of the base and the head of one fingerprint, in $base_sym and $head_sym,
+# built as size_verdict.py plan says until it names a pair; exit 2 when it says none can be built.
+# Each step builds a side on a machine no step of this verdict built it on, or asks bx once, so the
+# plan runs out of choices by itself; the bound only stops a plan that would not.
+PAIR_STEPS=24
+pair() {
+    local c="$1" step verb a b d rc n=0 tried=()
+    while :; do
+        n=$((n + 1))
+        [ "$n" -le "$PAIR_STEPS" ] || die "the $c image found no pair of one fingerprint in $PAIR_STEPS steps"
+        step="$(python3 "$ROOT/scripts/lib/size_verdict.py" plan --receipts "$RECEIPTS" --image "$c" \
+            ${versions:+--versions "$versions"} ${candidates:+--candidates "$candidates"} "${tried[@]}" \
+            "$base_tree" "$head_tree")" || exit 2
+        IFS=$'\t' read -r verb a b d <<<"$step"
+        case "$verb" in
+            compare) base_sym="$a"; head_sym="$b"; return 0 ;;
+            ask-candidates)
+                # Asked with the memory the build states, as its run is placed by it.
+                candidates="$(mktemp)"
+                (cd "$ROOT" && "$BX" --memory-floor "$IMAGE_FLOOR_MB" --memory-want "$IMAGE_WANT_MB" \
+                    --explain-candidates) >"$candidates" 2>&1 \
+                    || echo "size-verdict: bx --explain-candidates failed; no machine is named to bx" >&2
+                ;;
+            ask-versions)
+                versions="$(mktemp)"
+                (cd "$ROOT" && "$BX" --explain-versions --tool ld.bfd) >"$versions" 2>&1 \
+                    || echo "size-verdict: bx --explain-versions failed; machines are chosen by receipts alone" >&2
+                ;;
+            build)
+                echo "size-verdict: $c: building $d"
+                rc=0
+                build_side "$a" "$c" "$b" "$d" || rc=$?
+                case "$rc" in
+                    0) tried+=(--tried "$a@$b") ;;
+                    3) echo "size-verdict: $c: bx placed nothing ($a on $b): $not_placed" >&2
+                       tried+=(--tried "$a@$b=$not_placed") ;;
+                    *) die "the $a's $c image could not be measured" ;;
+                esac
+                ;;
+            *) die "size_verdict.py plan said '$step'" ;;
+        esac
+    done
+}
 
 mkdir -p "$RECEIPTS/diff"
 grew=0
 echo "size-verdict: ${head_rev:-HEAD} $(git rev-parse --short=10 "$head") against ${base_rev:+base}${base_rev:-merge base} $(git rev-parse --short=10 "$base")"
 for c in "${cases[@]}"; do
-    if [ -n "$head_rev" ]; then
-        head_sym="$RECEIPTS/$head_tree/$c.sym"
-    else
-        head_sym="$(receipt "$ROOT" "$c")" || die "HEAD's $c image could not be measured"
-    fi
-    base_sym="$RECEIPTS/$base_tree/$c.sym"
+    pair "$c"
     diff_file="$RECEIPTS/diff/${base_tree:0:12}-${head_tree:0:12}-$c.txt"
-    # Sum each symbol (kind and name) on each side; print the totals, then each symbol that moved.
-    awk 'FNR == 1 { side++ }
-         { key = $3; for (i = 4; i <= NF; i++) key = key " " $i
-           if (side == 1) { a[key] += $2; sa += $2 } else { b[key] += $2; sb += $2 } }
-         END { printf "TOTAL %d %d %d\n", sa, sb, sb - sa
-               for (k in a) if (!(k in b)) printf "%d\t%s\n", -a[k], k
-               for (k in b) if (b[k] != a[k]) printf "%d\t%s\n", b[k] - a[k], k }' \
-        "$base_sym" "$head_sym" >"$diff_file.$$"
-    read -r _ total_base total_head delta < <(head -n 1 "$diff_file.$$")
-    tail -n +2 "$diff_file.$$" | sort -t "$(printf '\t')" -k1,1nr >"$diff_file"
-    rm -f "$diff_file.$$"
-    printf '  %-6s base %d  head %d  delta %+d\n' "$c" "$total_base" "$total_head" "$delta"
-    if [ "$delta" -gt 0 ]; then
-        grew=1
-        head -n 5 "$diff_file" | cut -c1-160 | sed 's/^/      /'
-    fi
+    rc=0
+    python3 "$ROOT/scripts/lib/size_verdict.py" compare --label "$c" --diff "$diff_file" \
+        "$base_sym" "$head_sym" || rc=$?
+    case "$rc" in
+        0) ;;
+        1) grew=1 ;;
+        *) die "the $c receipts could not be read or compared" ;;
+    esac
     echo "      every symbol: $diff_file"
 done
 exit "$grew"

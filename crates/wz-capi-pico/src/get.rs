@@ -137,7 +137,7 @@ use wz_capi_port::Refusal;
 // tokio engine is a trait object, whose methods need no import.
 use wz_capi_port::SessionApi as _;
 use wz_session_core::byte_run::RunRef;
-use wz_session_core::link_restriction::LinkRestriction;
+use wz_session_core::link_restriction::{EntityLinks, LinkRestriction};
 use wz_session_core::locality::Locality;
 use wz_session_core::peer_target::NodeFallback;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
@@ -1606,7 +1606,8 @@ pub(crate) struct GetFor {
     pub(crate) target_peer: Option<SessionZid>,
     pub(crate) node_fallback: NodeFallback,
     pub(crate) filter: Option<wz_capi_port::FilterId>,
-    pub(crate) links: LinkRestriction,
+    /// The set, with the rule a querier states it is read by.
+    pub(crate) links: EntityLinks,
 }
 
 impl GetFor {
@@ -1616,7 +1617,7 @@ impl GetFor {
         target_peer: None,
         node_fallback: NodeFallback::Nothing,
         filter: None,
-        links: LinkRestriction::Any,
+        links: EntityLinks::ANY,
     };
 }
 
@@ -1730,7 +1731,11 @@ pub(crate) unsafe fn get_family(
             // Set where the query lies, as the target is below; an engine that cannot honour a
             // set asks no link and the get answers `ZEXT_ERR_UNSUPPORTED`
             // (`refusal::refusal_code`).
-            request.links = links;
+            request.links = links.set();
+            #[cfg(feature = "entity-link-rules")]
+            {
+                request.link_rule = links.rule();
+            }
             // SAFETY: the door's report stands for the call (`zext_get`'s frame), and the query
             // lends it for the call alone.
             #[cfg(feature = "link-report")]
@@ -1768,7 +1773,7 @@ pub(crate) unsafe fn get_family(
                 // never hands an error reply: the deadline wz keeps ends it with the drop alone.
                 told: wz_session_core::reply_sink::DeadlineTold::Silent,
             },
-            links,
+            links.set(),
         ),
     };
     fan_get_told(
@@ -1821,7 +1826,7 @@ pub(crate) unsafe fn session_source<'a>(
     closure: CReplyClosure,
 ) -> Result<GetSource<'a>, ZResult> {
     let target_peer = addressed?;
-    let links = links.admitted()?;
+    let links = links.admitted_links()?;
     let handle = crate::session::open_session_handle(zs)?;
     let ke = crate::keyexpr::outbound_keyexpr(keyexpr, handle.ext.key_gate())?;
     // Held last, once nothing is left to refuse the get, so no refusal has a hold to let go of.

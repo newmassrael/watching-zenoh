@@ -60,7 +60,7 @@ impl MessageLayout {
     /// Read the layout `value`, which stands at `path`.
     pub fn read(value: &Json5Value, path: &Pointer<'_>) -> Result<Self, DocError> {
         let entries = path.object(value)?;
-        path.check_keys(entries, &["record", "protobuf"])?;
+        path.check_keys(entries, "record, protobuf")?;
         match (optional(entries, "record"), optional(entries, "protobuf")) {
             (Some(fields), None) => read_record(fields, &path.key("record")),
             (None, Some(fields)) => read_protobuf(fields, &path.key("protobuf")),
@@ -199,7 +199,7 @@ fn name_cells(
                 "` holds a fixed value (`equals`), so it has no parts"
             ]))
         }
-        Some(value) => read_split(value, &split_at, bits, &["name", "lsb", "width"])?,
+        Some(value) => read_split(value, &split_at, bits, "name, lsb, width")?,
     };
     names.push((
         name.clone(),
@@ -235,7 +235,7 @@ fn read_record(value: &Json5Value, path: &Pointer<'_>) -> Result<MessageLayout, 
     for (index, item) in items(value, path)?.iter().enumerate() {
         let here = path.index(index);
         let entries = here.object(item)?;
-        here.check_keys(entries, &["name", "bytes", "order", "equals", "split"])?;
+        here.check_keys(entries, "name, bytes, order, equals, split")?;
         let (name, bytes) = read_field_head(&here, entries, &|name| called(&names, name))?;
         let order = read_order(entries, &here)?;
         let equals = read_equals(entries, &here, bytes)?;
@@ -272,7 +272,7 @@ fn read_protobuf(value: &Json5Value, path: &Pointer<'_>) -> Result<MessageLayout
     for (index, item) in items(value, path)?.iter().enumerate() {
         let here = path.index(index);
         let entries = here.object(item)?;
-        here.check_keys(entries, &["name", "number", "wire", "equals", "split"])?;
+        here.check_keys(entries, "name, number, wire, equals, split")?;
         let name_at = here.key("name");
         let name = read_name(&name_at, here.required(entries, "name")?)?;
         if called(&names, &name) {

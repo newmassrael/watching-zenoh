@@ -80,9 +80,9 @@ feature-sets = [
     # The AP profile with the zenoh-c C ABI.
     { name = "ap-c", except = ["platform-freertos", "platform-zephyr", "platform-zephyr-fixed", "api-compat-pico", "session-lwip-fixed"] },
     # The MCU profile on FreeRTOS.
-    { name = "mcu-freertos", except = ["runtime-tokio", "platform-zephyr", "platform-zephyr-fixed", "api-compat-c", "api-compat-pico", "api-compat-rust", "zenoh-engine-coop", "rest-http-bridge"] },
+    { name = "mcu-freertos", except = ["runtime-tokio", "platform-zephyr", "platform-zephyr-fixed", "api-compat-c", "api-compat-pico", "api-compat-rust", "zenoh-engine-coop", "runtime-coop-host", "rest-http-bridge"] },
     # The MCU profile on Zephyr.
-    { name = "mcu-zephyr", except = ["runtime-tokio", "platform-freertos", "api-compat-c", "api-compat-pico", "api-compat-rust", "zenoh-engine-coop", "rest-http-bridge"] },
+    { name = "mcu-zephyr", except = ["runtime-tokio", "platform-freertos", "api-compat-c", "api-compat-pico", "api-compat-rust", "zenoh-engine-coop", "runtime-coop-host", "rest-http-bridge"] },
 ]
 
 # R302b — wz-runtime-tokio enters the facade as an OPTIONAL dependency
@@ -120,6 +120,10 @@ wz-capi-pico = { path = "../wz-capi-pico", optional = true, default-features = f
 # R311y498 (§5.27 api-compat-c) — the zenoh-c-compatible C ABI, the sibling of
 # wz-capi-pico over the same session model. Optional + gated exactly as its twin.
 wz-capi-c = { path = "../wz-capi-c", optional = true, default-features = false }
+# The cooperative engine on a host (`runtime-coop-host`), the engine both C ABIs and the zenoh
+# crate's cooperative arm open their sessions on. Without its default features: the catalog's
+# features below name the parts of it a build carries (docs/design/t9-catalog-on-coop.md).
+wz-capi-coop = { path = "../wz-capi-coop", optional = true, default-features = false }
 # §5.27 api-compat-rust — the zenoh family's compatibility crates under UPSTREAM'S package names
 # (a `[patch.crates-io]` swaps by name). Optional, pulled only by `api-compat-rust`.
 zenoh-result = { path = "../wz-zenoh-result", optional = true }
@@ -265,7 +269,9 @@ codec-fragment = ["transport-fragmentation", "wz-runtime-tokio?/codec-fragment"]
 # spelled out in the wz-runtime-tokio + wz-codecs codec-frame comment
 # blocks and the §5.12 codec atomic caveat.
 codec-frame = ["wz-runtime-tokio?/codec-frame", "wz-runtime-coop?/codec-frame"]
-codec-hello = ["wz-runtime-tokio?/codec-hello"]
+# The cooperative engine carries the scouting codecs with the window they are read and written in
+# (its `scout-datagram`): it has no codec of its own to switch.
+codec-hello = ["wz-runtime-tokio?/codec-hello", "wz-capi-coop?/scout-datagram"]
 codec-init-body = ["wz-runtime-tokio?/codec-init-body", "wz-runtime-coop?/codec-init-body"]
 codec-join = ["session-multicast", "wz-runtime-tokio?/codec-join"]
 # R311b — codec-keep-alive forwards to wz-runtime-tokio (and through
@@ -287,13 +293,21 @@ codec-open-body = ["wz-runtime-tokio?/codec-open-body", "wz-runtime-coop?/codec-
 # MCU loop's TX arms cfg-out).
 codec-push = ["wz-runtime-tokio?/codec-push", "wz-session-lwip?/codec-push"]
 # R311j — codec-request forwards wz-runtime-tokio.
-codec-request = ["wz-runtime-tokio?/codec-request"]
+codec-request = ["wz-runtime-tokio?/codec-request", "wz-capi-coop?/query"]
 # R311k — codec-response forwards wz-runtime-tokio. After R311k all 4
 # body codecs imply codec-frame so codec-frame OFF requires every body
 # codec OFF (handshake-only deploy: Init / Open / Close + KeepAlive).
-codec-response = ["wz-runtime-tokio?/codec-response", "wz-session-lwip?/codec-response"]
-codec-response-final = ["wz-runtime-tokio?/codec-response-final", "wz-session-lwip?/codec-response-final"]
-codec-scout = ["wz-runtime-tokio?/codec-scout"]
+codec-response = [
+    "wz-runtime-tokio?/codec-response",
+    "wz-session-lwip?/codec-response",
+    "wz-capi-coop?/query",
+]
+codec-response-final = [
+    "wz-runtime-tokio?/codec-response-final",
+    "wz-session-lwip?/codec-response-final",
+    "wz-capi-coop?/query",
+]
+codec-scout = ["wz-runtime-tokio?/codec-scout", "wz-capi-coop?/scout-datagram"]
 
 # ----- domain: declare (7 atomic, all active) -----
 # R309 — 7 declare-domain features forwarded into wz-runtime-tokio via
@@ -305,9 +319,9 @@ codec-scout = ["wz-runtime-tokio?/codec-scout"]
 declare-final = ["wz-runtime-tokio?/declare-final"]
 declare-interest = ["wz-runtime-tokio?/declare-interest"]
 declare-keyexpr = ["keyexpr-mapping", "wz-runtime-tokio?/declare-keyexpr"]
-declare-queryable = ["wz-runtime-tokio?/declare-queryable"]
+declare-queryable = ["wz-runtime-tokio?/declare-queryable", "wz-capi-coop?/queryable"]
 declare-subscriber = ["wz-runtime-tokio?/declare-subscriber"]
-declare-token = ["wz-runtime-tokio?/declare-token"]
+declare-token = ["wz-runtime-tokio?/declare-token", "wz-capi-coop?/liveliness"]
 declare-undeclare = ["wz-runtime-tokio?/declare-undeclare"]
 
 # ----- domain: encoding (7 atomic, 0 active / 7 reserved) -----
@@ -395,22 +409,29 @@ link-tx-cache = []
 # Declare(DeclToken) replies -> Declare(DeclFinal)), so pulling
 # query-get / codec-request was both dead weight and interop-wrong. The
 # reply-delivery surface reuses the un-gated reply_sink::ReplySink seam.
-liveliness-get = ["wz-runtime-tokio?/liveliness-get"]
+#
+# On the cooperative engine the liveliness domain is two parts: its `liveliness` (tokens, the
+# subscriber and the current state a subscriber with history asks) and its `liveliness-get`.
+liveliness-get = ["wz-runtime-tokio?/liveliness-get", "wz-capi-coop?/liveliness-get"]
 liveliness-historical-samples = ["liveliness-history"]
 # R311xy — liveliness-history is now a real cfg gate (the subscriber-side
 # CURRENT-state-replay request), forwarded into the runtime crate; was a
 # no-op `= []` facade. liveliness-historical-samples stays FOUNDATIONAL
 # (the responder current-token replay is shared with the active
 # liveliness-get path) and just composes the request prerequisite here.
-liveliness-history = ["wz-runtime-tokio?/liveliness-history"]
+liveliness-history = ["wz-runtime-tokio?/liveliness-history", "wz-capi-coop?/liveliness"]
 # R302b — first source-gated atomic features. Forward into
 # wz-runtime-tokio iff the runtime-tokio feature is also enabled
 # (cargo's `?` syntax: forward only if the optional crate is active).
-liveliness-subscriber = ["wz-runtime-tokio?/liveliness-subscriber"]
+liveliness-subscriber = ["wz-runtime-tokio?/liveliness-subscriber", "wz-capi-coop?/liveliness"]
 # R311mc — liveliness-token additionally weak-forwards to wz-session-lwip: the
 # MCU multicast loop's DeclareReplySink (MulticastReplyQueue) auto-replies to an
 # inbound liveliness Interest over the group, gated on this same-named feature.
-liveliness-token = ["wz-runtime-tokio?/liveliness-token", "wz-session-lwip?/liveliness-token"]
+liveliness-token = [
+    "wz-runtime-tokio?/liveliness-token",
+    "wz-session-lwip?/liveliness-token",
+    "wz-capi-coop?/liveliness",
+]
 
 # ----- domain: locator (9 atomic, 0 active / 9 reserved) -----
 # R311ce — audit-only ratify. Locator URI parser (scheme://host:port)
@@ -531,25 +552,33 @@ switchboard = ["wz-runtime-tokio?/switchboard", "wz-runtime-coop?/switchboard"]
 # all three); the attachment composability round additionally selects
 # attachment-bytes so query-attachment gates a real attachment-ext
 # encode/decode vertical, not a bare label.
-query-attachment = ["attachment-bytes", "wz-runtime-tokio?/query-attachment"]
-query-consolidation = ["wz-runtime-tokio?/query-consolidation"]
-query-get = ["wz-runtime-tokio?/query-get"]
+query-attachment = ["attachment-bytes", "wz-runtime-tokio?/query-attachment", "wz-capi-coop?/query"]
+# The getter's side of the query domain reaches the cooperative engine as its `query`, which
+# carries the request, the replies it decodes and the slots a get states; the queryable's side as
+# its `queryable`. The engine has no codec of its own to switch, so the request and reply codecs
+# reach it as its `query` too, the coarsest part that carries them.
+query-consolidation = ["wz-runtime-tokio?/query-consolidation", "wz-capi-coop?/query"]
+query-get = ["wz-runtime-tokio?/query-get", "wz-capi-coop?/query"]
 # R311mc — query-queryable additionally weak-forwards to wz-session-lwip: the
 # MCU multicast loop's ResponseSink (MulticastReplyQueue) auto-replies to an
 # inbound Query over the group, gated on this same-named registry feature.
-query-queryable = ["wz-runtime-tokio?/query-queryable", "wz-session-lwip?/query-queryable"]
-query-reply = ["wz-runtime-tokio?/query-reply"]
-query-reply-err = ["wz-runtime-tokio?/query-reply-err"]
-query-selector-parameters = ["wz-runtime-tokio?/query-selector-parameters"]
-query-source-info = ["wz-runtime-tokio?/query-source-info"]
-query-target = ["wz-runtime-tokio?/query-target"]
-query-timeout = ["wz-runtime-tokio?/query-timeout"]
+query-queryable = [
+    "wz-runtime-tokio?/query-queryable",
+    "wz-session-lwip?/query-queryable",
+    "wz-capi-coop?/queryable",
+]
+query-reply = ["wz-runtime-tokio?/query-reply", "wz-capi-coop?/query"]
+query-reply-err = ["wz-runtime-tokio?/query-reply-err", "wz-capi-coop?/queryable"]
+query-selector-parameters = ["wz-runtime-tokio?/query-selector-parameters", "wz-capi-coop?/query"]
+query-source-info = ["wz-runtime-tokio?/query-source-info", "wz-capi-coop?/query"]
+query-target = ["wz-runtime-tokio?/query-target", "wz-capi-coop?/query"]
+query-timeout = ["wz-runtime-tokio?/query-timeout", "wz-capi-coop?/query"]
 # R311y315 — the facade forward R311y248 never added. query-value existed in
 # wz-session-core and wz-runtime-tokio (and in the latter's default) but was
 # unreachable from the `wz` facade, so the atom was not composable from the
 # top-level crate and domain-query could not name it. The missing forward is
 # the ROOT CAUSE of the stale "10 query atoms" census, not a symptom of it.
-query-value = ["wz-runtime-tokio?/query-value"]
+query-value = ["wz-runtime-tokio?/query-value", "wz-capi-coop?/query"]
 
 # ----- domain: routing (6 atomic, 0 active / 6 reserved) -----
 # R311ci — audit-only ratify. wz-runtime-tokio is unicast client-only;
@@ -629,6 +658,16 @@ runtime-coop = [
     "runtime-coop-fixed",
     "wz-runtime-coop/alloc",
     "wz-runtime-core/alloc",
+]
+# The cooperative engine on a host's sockets, clock and threads (`wz::capi_coop`): the engine the
+# C ABIs and the zenoh crate's cooperative arm open their sessions on, opened from a configuration
+# by its open plan. What else it carries is what the catalog's features name
+# (docs/design/t9-catalog-on-coop.md).
+runtime-coop-host = [
+    "dep:wz-capi-coop",
+    "wz-capi-coop/std",
+    "wz-capi-coop/threads",
+    "wz-capi-coop/open-plan",
 ]
 # The runtime tier alone: the cooperative runtime and the traits its links and MACs implement
 # (`wz::runtime_coop`, `wz::runtime_core`), with no link crate. What an image on Zephyr's own
@@ -787,12 +826,15 @@ runtime-zero-copy = ["wz-runtime-tokio?/runtime-zero-copy"]
 # the multicast scouting link and both body codecs with it — which is
 # why `scouting-multicast` (FOUNDATIONAL, "always-on under
 # scouting-active") needs no separate edge here.
-scouting-active = ["wz-runtime-tokio?/scouting-active"]
+#
+# On the cooperative engine on a host, the asking half is its `scout` (the window on the host's
+# sockets) and the answering half its `scout-answer`.
+scouting-active = ["wz-runtime-tokio?/scouting-active", "wz-capi-coop?/scout"]
 # R311y846 — the ANSWERING half (`scouting_responder`), forwarded the same way
 # and kept SEPARATE from `scouting-active` for the reason its module comment
 # gives: discovering and being discoverable are opposite directions, and a deploy
 # routinely wants one alone.
-scouting-responder = ["wz-runtime-tokio?/scouting-responder"]
+scouting-responder = ["wz-runtime-tokio?/scouting-responder", "wz-capi-coop?/scout-answer"]
 scouting-autoconnect = []
 scouting-gossip = ["routing-router"]
 scouting-multicast = ["transport-link-udp"]

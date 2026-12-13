@@ -397,6 +397,12 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
             *to_engine = Some(E::EstablishmentExtRejected);
             return DriverLoopOutcome::InitRegionRejected;
         }
+        // Whether the peer holds the build's key table, off every admitted Init as the patch level
+        // is: a later Init of the handshake is the one that stands. Apart from the hold above, as
+        // a reader between the two finds the table not agreed, which names keys as a link without
+        // one does.
+        #[cfg(feature = "static-key-ids")]
+        actions.admit_peer_key_table(chain.key_table_digest());
     }
     // R2772 — REBUILD the acceptor's negotiated state from the
     // cookie the peer just echoed. This is the half that makes the
@@ -2192,6 +2198,15 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
         step_session(engine, event);
     }
     on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
+    // What the step left the link reading the build's key table by is told after it, once the
+    // engine took the message (an acceptor lets its agreement go with the InitAck it sent, and an
+    // OpenSyn's cookie puts it back), so every reader of the link's records reads it alike.
+    #[cfg(feature = "static-key-ids")]
+    if matches!(outcome, DriverLoopOutcome::AdvancedFsm) {
+        on_event.event(crate::driver_loop::IterationEvent::KeyTable(
+            actions.key_table_reading(),
+        ));
+    }
     used
 }
 

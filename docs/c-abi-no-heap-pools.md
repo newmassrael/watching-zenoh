@@ -452,26 +452,33 @@ The planes of the unstable API and scouting, each its own unit (section 6, U15):
   `StringArrayState::lent`), so a delivery copies nothing, and the scout reads its config's keys
   in place; a Hello with more locators than the table is handed through copies, and
   `z_hello_clone` owns copies. The window's half: a cooperative window records its Hellos in a
-  table of `MAX_SCOUT_HELLOS` rows (`HelloTable`, pico preset 1), each row its locators, at most
-  `SCOUT_HELLO_LOCATORS` of `MAX_LOCATOR_LEN` bytes, in a text of its own (`HelloRow`), decoded
-  into the row in place (`HelloRow::decode_into`); a Hello past the table is counted
-  (`hellos_refused`), and the rows are lent to the callback (`deliver_rows_in_upstream_order`).
-  The window holds a pointer to the table (`ScoutingActions::over_table`), and the pico C ABI
-  lays the table and the window's read buffer in storage lent for the scout's call alone
-  (`window::storage` in `crates/wz-capi-pico/src/scout.rs`): `z_scout`'s own frame, or memory
-  the program lends `zext_scout_in`. The library keeps no table of its own, so no image carries a
+  table (`HelloTable` in `crates/wz-session-core/src/scouting_host/hello_table.rs`) over bytes
+  its host lends, at most `MAX_SCOUT_HELLOS` of them: its marks (where each Hello ends, what it
+  counted) lie at the head of the bytes, and it reads each datagram into the free bytes after its
+  Hellos, and a Hello it takes stays there as it arrived, so no read buffer lies beside the table,
+  no Hello is copied and zeroing the bytes is all a table of none needs. It keeps the marks in 16
+  bits, so `SCOUT_RECORD_BYTES` and `MAX_SCOUT_HELLOS` are held to 65,535 by Kconfig and by the
+  build. A datagram longer than the bytes left is read cut short; a Hello
+  cut so, or past the count, is counted (`HelloTable::refused`), and the Hellos are lent to the
+  callback newest first (`deliver_in_upstream_order`). The pico C ABI lends the table
+  `SCOUT_RECORD_BYTES`, by default the build's `PICO_MULTICAST_BATCH_BYTES`, the batch zenoh-pico
+  reads a scout into, in storage lent for the scout's call alone (`window::storage` in
+  `crates/wz-capi-pico/src/scout.rs`): `z_scout`'s own frame, or memory the program lends
+  `zext_scout_in`, whose size `zext_scout_storage_size` answers. The library keeps no table of its own, so no image carries a
   scout's memory past a scout, and two scouts, on two threads or one asked from inside another's
   callback, run over two storages and wait for nothing (`docs/design/zext-close-scout-channel-loss.md`,
-  2). The Rust
+  2). Reading in place took `z_scout`'s frame from 39,096 bytes to about 4,000 (x86-64, the
+  default limits), where it had held a read buffer of the largest datagram and a row of every Hello, for
+  15 bytes more of `pico-api-coop-nostd` and none of the other judged images: the window's read
+  is one body out of line that the scout and the open's lookup share, where each had its own loop
+  over a buffer. The trade, a stack a microcontroller sizes for its worst call against 15 bytes of
+  flash, was taken on 2026-12-12. The Rust
   preset's window (`ScoutingActions::new`, the tokio engine) keeps zenoh's collection on the
   heap, with no bound. A cooperative window allocates nothing: its state (`ScoutingActions`)
   lies in the place it is built in beside its machine, which reaches it by pointer and not
   through an `Arc` (`ScoutWindowPlace::build_over`); the Scout it stages is a frame of its own
   (`ScoutFrame`); what it discovered is read from the table's rows; the datagrams it drops are
-  counted by verdict (`IgnoredCounts`) and not listed; and each datagram is read into a buffer
-  its holder lends, which the pico C ABI keeps in static memory beside the table, as long as
-  the session limits' `PICO_MULTICAST_BATCH_BYTES` (zenoh-pico reads a scout into its multicast
-  batch; a datagram past it is read cut short and is no Hello). What still allocates is
+  counted by verdict (`IgnoredCounts`) and not listed. What still allocates is
   `scout_first`'s owned Hello, which `z_open`'s lookup takes its locators from.
 - **Admin space**: `MAX_ADMIN_REPLY_BYTES`, `MAX_ADMIN_LOCATORS`, `MAX_ADMIN_SESSION_LINKS`; the
   fixed profile's admin rows (`adminspace-fixed`, `wz-session-mcu`'s `admin_fixed`) replace the

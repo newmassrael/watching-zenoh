@@ -49,7 +49,7 @@ use wz_session_core::group_step::ChosenChains;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{declare_kexpr, interest_exact, interest_final};
 use wz_session_core::link::SessionRuntime;
-use wz_session_core::link_life::RetryPace;
+use wz_session_core::link_life::{LinkInput, LinkPhase};
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::multicast_dispatch::MulticastConfig;
 use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
@@ -203,7 +203,7 @@ pub(super) struct GroupSlot<
     /// as it does the place.
     rejoin: core::cell::UnsafeCell<MemberRejoin>,
     /// The send place of the group's row in the face table, which the read's turn that seats a
-    /// join names (`Session::group_look`): what a step's own sends are tried through
+    /// join names (`Session::group_after`): what a step's own sends are tried through
     /// (`RowSends`), and a member's answer is written under, the place waited for
     /// (`GroupNotes::hold_row`). `None` before the group's first join is seated. Held as
     /// the trait's object: the face table's row is `direct::DirectFace<L, C>`, of the stack `L`,
@@ -1284,59 +1284,41 @@ impl<C: ClockSource, W: LinkWaits> Pace for ClockPace<C, W> {
     }
 }
 
-/// Where the open of a group stands until a join of it is joined: a join the stack refuses before
-/// any was joined, or one whose session ends at its first step (its link did not open), is judged
-/// as the open judges a group it could not join (`Groups::group_refused`), and is tried again at
-/// the pace of the open's persistence, counted from the group's first refusal, as a port is. A
-/// join is joined once its session went past its first step.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct GroupOpening {
-    /// No join of the group was joined yet.
-    first: bool,
-    /// The session of the group's join the stack joined is seated, and has not gone past its first
-    /// step yet: its link may still not open (`GroupFace::went_on`).
-    seated: bool,
-    /// The stack refused a join of the group again when asked for it, not judged yet.
-    refused: bool,
-    /// The pace the group's joins are tried again at, from its first refusal on.
-    pace: Option<RetryPace>,
-    /// When the group is joined again, set while the session of the refused join has not ended
-    /// yet: its end, once read, joins the group again then, not at the redial.
-    again_us: Option<u64>,
+/// What a group brings its row's life at a look (`UnicastLink::input`), read off where the life
+/// stands (`life`), whether the session of the join the group is at ended (`end`, as
+/// `GroupFace::finished` reads it), where the stack's answer stands for the join the row's column
+/// holds unbuilt (`waiting`), and whether the look follows a step of the group's session that ran
+/// on (`ran_on`). The row's first look opens the life, the open's join read as its dial's answer
+/// ([`join_answer`]); an end to read is the end of the link; an answer the stack gave after the
+/// call that asked for the join is the dial's answer; and a session that went past its first step
+/// joined the group, as zenoh-pico's open of a group is over once its JOIN left
+/// (`vendor/zenoh-pico/src/transport/multicast/transport.c` @
+/// `ret = _z_link_send_t_msg(zl, &jsm, NULL);`).
+pub(super) fn life_input(
+    life: LinkPhase,
+    end: Option<bool>,
+    waiting: Option<GroupOpen>,
+    ran_on: bool,
+) -> LinkInput {
+    match (life, end, waiting) {
+        (LinkPhase::Idle, ..) => LinkInput::Open,
+        (_, Some(true), _) => LinkInput::Ended,
+        (_, _, Some(GroupOpen::Joined)) => LinkInput::DialMade,
+        (_, _, Some(GroupOpen::Refused)) => LinkInput::DialRefused,
+        (LinkPhase::Handshaking { .. }, Some(false), None) if ran_on => LinkInput::Established,
+        _ => LinkInput::Tick,
+    }
 }
 
-impl GroupOpening {
-    /// The open of a group none of whose joins was made yet.
-    const FIRST: Self = Self {
-        first: true,
-        seated: false,
-        refused: false,
-        pace: None,
-        again_us: None,
-    };
-
-    /// The open of a group a join of which was joined: over.
-    const JOINED: Self = Self {
-        first: false,
-        ..Self::FIRST
-    };
-
-    /// The open of a join of the group made in the place of a join whose open stood at `before`,
-    /// `None` for the open's join: it goes on with the pace that open kept, and with whether any
-    /// join of the group was joined, and with nothing of that join's seat, refusal or time to be
-    /// joined again.
-    fn after(before: Option<Self>) -> Self {
-        match before {
-            None => Self::FIRST,
-            Some(before) => Self {
-                pace: before.pace,
-                ..if before.first {
-                    Self::FIRST
-                } else {
-                    Self::JOINED
-                }
-            },
-        }
+/// What a join of the group came to at once, as the row's life asks of its dial, by where the
+/// stack's answer to it stands (`waiting`): under way while the stack has not said whether it
+/// joined (a program that answers after the call that asked returned), made where it said it
+/// joined, refused where it said it did not.
+pub(super) fn join_answer(waiting: GroupOpen) -> LinkInput {
+    match waiting {
+        GroupOpen::UnderWay => LinkInput::DialPending,
+        GroupOpen::Joined => LinkInput::DialMade,
+        GroupOpen::Refused => LinkInput::DialRefused,
     }
 }
 
@@ -1360,16 +1342,18 @@ pub(super) struct GroupFace<
     /// by this row where it is refused.
     row: usize,
     /// Whether the end the read that stepped the group's session left was read
-    /// ([`Self::take_outcome`]).
+    /// ([`Self::take_outcome`]), or the join was given up before the stack answered it
+    /// ([`Self::give_up`]).
     end_read: bool,
-    /// When the group, whose session ended on its own, is joined again.
-    rejoin_at_us: Option<u64>,
-    /// Where the open of the group stands until a join of it is joined, carried from each join to
-    /// the join again that takes its place (`Groups::upkeep_group`).
-    opening: GroupOpening,
+    /// Whether a join of the group was joined, its session past its first step (the row's life up
+    /// once), carried from each join to the join again that takes its place.
+    joined_once: bool,
     /// Whether the session passed the group over, its first join refused with nothing to try
     /// again: it is joined again no more, and holds no transport.
     passed_over: bool,
+    /// Whether the look at the group's row being made follows a step of the join's session that
+    /// ran on, as the look noted it ([`Self::note_look`]) before its life was brought anything.
+    ran_on: bool,
     /// What the group's transmit state counts and tells of itself, read with no hold of the row's
     /// send place, where the read steps the group's session itself: the transmit state is reached
     /// only through that place, which owns the join's send part (`GroupPump::seat`).
@@ -1438,11 +1422,11 @@ pub(super) trait GroupFaces<
     /// the join's own part and send part are given the row's pump `column`, lent by the holder
     /// of the row's read slot, which opens the session where it lies once the stack said whether it
     /// joined (`GroupPump::seat`); and the join is held in the group's row, in the place of the join
-    /// before it, whose open stood at `before` (`None` for the open's join), its socket's wait for
-    /// room held at its place. A join again goes on with the open where the join before left it
-    /// (`GroupOpening::after`) and owes the group the asks of the session's liveliness
-    /// subscribers, as a new link is asked. Its first step is the read's, which tells a link that
-    /// did not open (`Session::first_group_steps`).
+    /// before it, its socket's wait for room held at its place. `again` is `None` for the open's
+    /// join, else whether a join of the group was joined before this one, which the join carries; a
+    /// join again owes the group the asks of the session's liveliness subscribers, as a new link is
+    /// asked. Its first step is the read's, whose look tells the row's life a link that did not
+    /// open (`Session::look`).
     ///
     /// [`OpenError::Group`](super::OpenError::Group) when the stack joins no such group;
     /// `OpenError::NoTask` when the group has no row, or its place still holds a session, which a
@@ -1454,7 +1438,7 @@ pub(super) trait GroupFaces<
         face: HeldFace,
         row: usize,
         column: &mut GroupColumn<'_, super::SinkOf<L>, C, super::GroupOf<L>, Abi>,
-        before: Option<GroupOpening>,
+        again: Option<bool>,
     ) -> Result<(), super::OpenError>
     where
         C: Clone;
@@ -1487,7 +1471,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         face: HeldFace,
         row: usize,
         column: &mut GroupColumn<'_, super::SinkOf<L>, C, super::GroupOf<L>, Abi>,
-        before: Option<GroupOpening>,
+        again: Option<bool>,
     ) -> Result<(), super::OpenError>
     where
         C: Clone,
@@ -1705,9 +1689,9 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 abi: core::marker::PhantomData,
                 // A group's Pushes are handed under its step's hold, which keeps nothing apart.
                 #[cfg(wz_pushes_apart)]
-                apart: super::pinned::PushApart::new(),
+                apart: super::push::receive::PushApart::new(),
                 #[cfg(wz_push_runs)]
-                repeats: super::repeats::PushRepeats::new(),
+                repeats: super::push::repeats::PushRepeats::new(),
                 // A link's, which a group's records never owe: the group's is in its row's
                 // cells (`RowCells::owed`).
                 #[cfg(feature = "interest-answer")]
@@ -1730,11 +1714,15 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 send,
             });
         } else {
+            // The deploy's domain of the bound starts at one.
+            let most = core::num::NonZeroUsize::new(limits.group_reads_per_move())
+                .unwrap_or(core::num::NonZeroUsize::MIN);
             let part = GroupRowPart::new(
                 self.engine.local.runtime().clone(),
                 self.engine.session_time.clone(),
                 column.row_due,
                 slot,
+                most,
             );
             column
                 .place
@@ -1762,9 +1750,9 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 slot,
                 row,
                 end_read: false,
-                rejoin_at_us: None,
-                opening: GroupOpening::after(before),
+                joined_once: again.unwrap_or(false),
                 passed_over: false,
+                ran_on: false,
                 #[cfg(feature = "queryable")]
                 generation,
                 counts,
@@ -1781,7 +1769,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 listed_at,
                 keyexpr_ask_owed: Cell::new(declarations.declares_keyexprs()),
                 #[cfg(feature = "liveliness")]
-                liveliness_ask_owed: Cell::new(before.is_some()),
+                liveliness_ask_owed: Cell::new(again.is_some()),
             },
         );
         Ok(())
@@ -1816,14 +1804,17 @@ impl<
             return;
         };
         let mut tell = Some(tell);
-        row.try_tx(key, &mut |group| {
-            if let Some(tell) = tell.take() {
-                #[cfg(all(test, feature = "app-transport", feature = "threads"))]
-                group.count_told();
-                tell(group);
-                group.left();
-            }
-        });
+        row.try_tx(
+            key,
+            LendTx::new(&mut |group| {
+                if let Some(tell) = tell.take() {
+                    #[cfg(all(test, feature = "app-transport", feature = "threads"))]
+                    group.count_told();
+                    tell(group);
+                    group.left();
+                }
+            }),
+        );
     }
 
     /// How many times an operation's send reached the group's send part through its row's send
@@ -1902,7 +1893,7 @@ impl<
 
     /// Name the send place of the group's row in the face table, `row`, which the group's sends
     /// are written through: by the read's turn that seats a join of the group, under the session's
-    /// lock (`Session::group_look`). The row stands until the engine's drop.
+    /// lock (`Session::group_after`). The row stands until the engine's drop.
     pub(super) fn seat_row(&self, row: &(dyn GroupRowPlace<K, C, G> + 'static)) {
         self.slot
             .slot()
@@ -2147,28 +2138,12 @@ impl<
         self.cells().take_end()
     }
 
-    /// Join the group again at `at_us`, on the session's clock.
-    pub(super) fn wait_to_rejoin(&mut self, at_us: u64) {
-        self.rejoin_at_us = Some(at_us);
-    }
-
-    /// Whether the read's turn of the group's row at `now_us` changes what the row's send place
-    /// reaches: a join the stack answered, whose session the row's column builds and which opens
-    /// the group's link, or an end to read or a join again, which places the next join's transport
-    /// in the row (`Session::group_look`).
-    pub(super) fn changes_send_half(&self, now_us: u64) -> bool {
-        (self.waiting.is_some() && !self.join_under_way())
-            || self.finished() == Some(true)
-            || self.rejoin_due(now_us)
-    }
-
     /// Whether the stack has not said yet whether it joined the group for the join the group
     /// row's pump column holds unbuilt (`GroupReceive::opening`): a program that answers the join
     /// after the call that asked for it returned. No session is built on the group until it says,
     /// so none sends the group a JOIN it never joined; one it refused is built all the same, and
-    /// its session ends at its open as a group whose link was lost (`GroupStep::opened`), so a
-    /// join refused late is read as one that failed to open after the session's open returned,
-    /// once the session judged it (`Groups::group_join_judged`).
+    /// its session ends at its open as a group whose link was lost (`GroupStep::opened`), once the
+    /// row's life was told the refusal ([`life_input`]).
     fn join_under_way(&self) -> bool {
         self.seat_opening() == GroupOpen::UnderWay
     }
@@ -2185,94 +2160,61 @@ impl<
         self.waiting = waiting;
     }
 
-    /// The group row's pump column built this join's session (`GroupPump::seat`), the stack
-    /// having answered `opened`: a join the stack joined is seated, and the group is joined once
-    /// its session went past its first step (`Self::went_on`).
-    pub(super) fn seated(&mut self, opened: GroupOpen) {
+    /// Note what a look at the group's row read of its pump column before its life is brought
+    /// anything: where the join the column holds unbuilt stands (`waiting`, as
+    /// [`Self::note_waiting`]), and whether the look follows a step of the session that ran on
+    /// (`ran_on`).
+    pub(super) fn note_look(&mut self, waiting: Option<GroupOpen>, ran_on: bool) {
+        self.waiting = waiting;
+        self.ran_on = ran_on;
+    }
+
+    /// What the group brings its row's life at a look, the life standing at `life`, after a step
+    /// of its session that ran on where the look noted one ([`Self::note_look`],
+    /// [`life_input`]).
+    pub(super) fn life_input(&self, life: LinkPhase) -> LinkInput {
+        life_input(life, self.finished(), self.waiting, self.ran_on)
+    }
+
+    /// What the join the row's pump column holds unbuilt came to at once, as the row's life asks of
+    /// its dial ([`join_answer`]): refused while the session of the join before runs or its end
+    /// is unread, which holds the group's place, so the join is tried again at the life's pace;
+    /// `None` where neither holds, a join to be made.
+    pub(super) fn join_answer(&self) -> Option<LinkInput> {
+        match self.waiting {
+            Some(waiting) => Some(join_answer(waiting)),
+            None if self.finished().is_some() => Some(LinkInput::DialRefused),
+            None => None,
+        }
+    }
+
+    /// Give up the join the stack did not answer by the deadline of the row's life
+    /// (`GroupPump::give_up`): no answer and no end of it is read.
+    pub(super) fn give_up(&mut self) {
         self.waiting = None;
-        if opened == GroupOpen::Joined {
-            self.opening.seated = true;
-        }
+        self.end_read = true;
     }
 
-    /// Whether no join of the group was joined yet and the stack refused this one, a refusal the
-    /// session has not judged yet: refused after the call that asked for it returned, before its
-    /// session was built, or refused at once when asked for a join again (`Self::refused_again`).
-    pub(super) fn first_join_refused(&self) -> bool {
-        self.opening.first && (self.opening.refused || self.seat_opening() == GroupOpen::Refused)
+    /// The join's session went past its first step, the row's life up: the group is joined.
+    pub(super) fn went_up(&mut self) {
+        self.joined_once = true;
     }
 
-    /// Whether the session of a join the stack joined, none of the group's joins joined before
-    /// it, ended at its first step, the group not judged yet: its link did not open.
-    pub(super) fn link_did_not_open(&self) -> bool {
-        self.opening.first && self.opening.seated && !self.passed_over && self.has_ended()
+    /// Whether a join of the group was joined: the row's life was up once.
+    pub(super) fn was_joined(&self) -> bool {
+        self.joined_once
     }
 
-    /// The session of the join seated went past its first step without ending: the group is
-    /// joined, its open over. Whether that changed what the group is.
-    pub(super) fn went_on(&mut self) -> bool {
-        if !(self.opening.first && self.opening.seated) || self.has_ended() {
-            return false;
-        }
-        self.opening = GroupOpening::JOINED;
-        true
+    /// Whether the session passed the group over ([`Self::pass_over`]).
+    pub(super) fn passed_over(&self) -> bool {
+        self.passed_over
     }
 
-    /// Where the open of the group stands, for the join again that takes this one's place.
-    pub(super) fn opening(&self) -> GroupOpening {
-        self.opening
-    }
-
-    /// The pace the group's joins are tried again at, kept from its first refusal on.
-    pub(super) fn open_pace(&self) -> Option<RetryPace> {
-        self.opening.pace
-    }
-
-    /// Join the group again at `at_us`, on the session's clock, at the pace `pace` moved to:
-    /// its join was refused before any was joined. A session of the refused join still to end
-    /// joins it again once its end is read (`Self::take_open_again`).
-    pub(super) fn retry_open(&mut self, pace: RetryPace, at_us: u64) {
-        self.opening = GroupOpening {
-            pace: Some(pace),
-            ..GroupOpening::FIRST
-        };
-        if self.finished().is_none() {
-            self.rejoin_at_us = Some(at_us);
-        } else {
-            self.opening.again_us = Some(at_us);
-        }
-    }
-
-    /// When the group, whose join was refused before any was joined, is joined again once the
-    /// refused join's session ended, taken as that end is read.
-    pub(super) fn take_open_again(&mut self) -> Option<u64> {
-        self.opening.again_us.take()
-    }
-
-    /// The stack refused the join of the group again when asked: one made before any was joined
-    /// is judged as the open judges it (`Groups::group_refused`), not joined again at its old time.
-    pub(super) fn refused_again(&mut self) -> bool {
-        if !self.opening.first {
-            return false;
-        }
-        self.opening.refused = true;
-        self.rejoin_at_us = None;
-        true
-    }
-
-    /// Pass the group over: its join, refused, is not made again, and the group holds no
-    /// transport. A session seated on the refused join all the same ends at its open.
-    pub(super) fn pass_over(&mut self) {
-        self.passed_over = true;
-        self.rejoin_at_us = None;
-        self.opening.refused = false;
-        self.opening.again_us = None;
-    }
-
-    /// Whether the group is joined again once its session ended on its own: not once the session
-    /// passed it over.
-    pub(super) fn rejoins(&self) -> bool {
-        !self.passed_over
+    /// Pass the group over: the row's life at rest, it is joined again no more and holds no
+    /// transport. A session seated on a refused join all the same ends at its open. Whether it
+    /// was not passed over before.
+    pub(super) fn pass_over(&mut self) -> bool {
+        !core::mem::replace(&mut self.passed_over, true)
     }
 
     /// The group's address and the port its socket was bound on, where its stack named them.
@@ -2288,31 +2230,17 @@ impl<
     /// session did not pass it over. A group whose session ended on its own counts until it is
     /// joined again, as the open holds its row from the open to the close.
     pub(super) fn joined(&self) -> bool {
-        if self.opening.first || self.seat_opening() != GroupOpen::Joined {
+        if !self.joined_once || self.seat_opening() != GroupOpen::Joined {
             return false;
         }
         !self.passed_over
     }
 
-    /// Whether the group still stands for the session: joined, under way, or to be joined again;
-    /// not once its session ended for good or the session passed it over.
+    /// Whether the group still stands for the session: joined, under way, or to be joined again,
+    /// as long as the session did not pass it over, which it does once the row's life rests
+    /// (`Groups::group_rested`).
     pub(super) fn stands(&self) -> bool {
-        if !self.passed_over && self.opening.again_us.is_some() {
-            return true;
-        }
-        !self.passed_over && (!self.has_ended() || self.rejoin_at_us.is_some())
-    }
-
-    /// When the group is to be joined again, while it waits to be: read where the engine's reader
-    /// of it is compiled (`Session::group_row_and_rejoin_due_us`).
-    #[cfg(all(test, feature = "std", feature = "app-transport", feature = "threads"))]
-    pub(super) fn rejoin_at_us(&self) -> Option<u64> {
-        self.rejoin_at_us
-    }
-
-    /// Whether the group waits to be joined again and its time has come.
-    pub(super) fn rejoin_due(&self, now_us: u64) -> bool {
-        self.rejoin_at_us.is_some_and(|at_us| now_us >= at_us)
+        !self.passed_over
     }
 
     /// Whether the group's socket may hold a datagram not yet read, since this was last asked:
@@ -2362,10 +2290,10 @@ impl<
     /// it has not stepped yet, or when it ended and its end is still to be read; no later than its
     /// tick while its driver holds a frame the socket refused, as the task's own sweep tick offers
     /// it again, or, where `owes_answer`, while the group owes a member the rest of an answer
-    /// (`RowCells::owed`), which the row's next walk goes on with; once its end
-    /// was read, when it is joined again. `None`: nothing is due, as while the stack has not said
-    /// whether it joined (`Self::join_under_way`): what it says reaches the session with the step
-    /// that follows it.
+    /// (`RowCells::owed`), which the row's next walk goes on with. `None`: nothing is due, as
+    /// once its end was read, when the row's life says when it is joined again, and while the
+    /// stack has not said whether it joined (`Self::join_under_way`): what it says reaches the
+    /// session with the step that follows it.
     // Out of line: the read's wait and the turn of the group's row read it alike.
     #[inline(never)]
     pub(super) fn due_us(&self, owes_answer: bool) -> Option<u64> {
@@ -2382,7 +2310,7 @@ impl<
                 )
             }
             Some(false) => Some(self.session_due_us().unwrap_or(0)),
-            None => self.rejoin_at_us,
+            None => None,
         }
     }
 
@@ -3157,7 +3085,7 @@ trait StepSends {
     type Driver: PlaceWire + 'static;
 
     /// Lend `f` the group's stage, as the holder reaches it now: whether it was lent.
-    fn lend(&mut self, f: &mut dyn FnMut(&StageOf<Self>)) -> bool;
+    fn lend(&mut self, f: LendStage<'_, Self::Runtime, Self::Driver>) -> bool;
 
     /// The step's beacon found no stage to leave through: owe it again at the next step.
     fn owe_join(&mut self);
@@ -3169,8 +3097,10 @@ trait StepSends {
     fn let_go(&mut self);
 }
 
-/// The stage a step's own sends of `S` reach.
-type StageOf<S> = GroupTxCore<<S as StepSends>::Runtime, <S as StepSends>::Driver>;
+wz_session_core::thin_fn_mut! {
+    /// What [`StepSends::lend`] hands the group's stage to: a thin callback, as [`LendTx`] is.
+    struct LendStage<Rt, D>: FnMut(stage: &GroupTxCore<Rt, D>) where [Rt: SessionRuntime];
+}
 
 /// The host of the one step body over the step's own sends, `S`.
 struct SendsHost<S>(S);
@@ -3188,7 +3118,8 @@ where
         _stats: &R,
     ) -> bool {
         let mut full = true;
-        self.0.lend(&mut |stage| full = stage.offer_held());
+        self.0
+            .lend(LendStage::new(&mut |stage| full = stage.offer_held()));
         full
     }
 
@@ -3207,9 +3138,9 @@ where
     ) -> bool {
         let join = sends.join.is_some();
         // The stage counts the datagram where the socket takes it.
-        let lent = self
-            .0
-            .lend(&mut |stage| stage.own_sends(join, sends.end_tick));
+        let lent = self.0.lend(LendStage::new(&mut |stage| {
+            stage.own_sends(join, sends.end_tick)
+        }));
         if !lent && join {
             self.0.owe_join();
         }
@@ -3223,9 +3154,9 @@ where
         close: &[u8],
         _stats: &R,
     ) {
-        self.0.lend(&mut |stage| {
+        self.0.lend(LendStage::new(&mut |stage| {
             let _ = stage.send_unframed(close);
-        });
+        }));
         self.0.close_link();
     }
 
@@ -3235,10 +3166,10 @@ where
         _link: &mut L,
         _stats: &R,
     ) {
-        self.0.lend(&mut |stage| {
+        self.0.lend(LendStage::new(&mut |stage| {
             stage.batch_flush();
             let _ = stage.offer_held();
-        });
+        }));
     }
 
     fn sent(&mut self) {
@@ -3278,16 +3209,16 @@ where
     // One body for the step's four reaches of the stage (the offer, its own sends, the flush and
     // the Close), each of which inlined the hold's and the try's paths.
     #[inline(never)]
-    fn lend(&mut self, f: &mut dyn FnMut(&GroupCore<K, C, G>)) -> bool {
+    fn lend(&mut self, mut f: LendStage<'_, Self::Runtime, Self::Driver>) -> bool {
         if let Some(held) = self.held.as_mut() {
             let Some(tx) = held.tx() else {
                 return false;
             };
-            f(&*tx.stage);
+            f.call(&*tx.stage);
             return true;
         }
         self.row
-            .is_some_and(|row| row.try_tx(self.key, &mut |tx| f(&*tx.stage)))
+            .is_some_and(|row| row.try_tx(self.key, LendTx::new(&mut |tx| f.call(&*tx.stage))))
     }
 
     fn owe_join(&mut self) {
@@ -3302,7 +3233,7 @@ where
             return;
         }
         if let Some(row) = self.row {
-            let _ = row.try_tx(self.key, &mut |tx| tx.close_link());
+            let _ = row.try_tx(self.key, LendTx::new(&mut |tx| tx.close_link()));
         }
     }
 
@@ -3658,7 +3589,7 @@ impl<
 
     /// Lend `f` the group's send part, waiting for whatever holds its row's send place now:
     /// whether it was lent, which it is not before the group's first join was seated.
-    pub(super) fn hold_row(&self, key: PlaceKey<'_>, f: &mut dyn FnMut(&GroupTx<K, C, G>)) -> bool {
+    pub(super) fn hold_row(&self, key: PlaceKey<'_>, f: LendTx<'_, K, C, G>) -> bool {
         self.reads
             .slot
             .row_place()
@@ -3884,6 +3815,10 @@ pub(super) struct GroupPump<
     /// The join the row is at, until the stack said whether it joined the group: its session is
     /// built, and its send part handed out, then (`Self::seat`).
     pending: Option<PendingJoin<K, C, G, Abi>>,
+    /// What the last step of the session came to while no look at the row read it yet
+    /// (`Self::stepped`): whether the session ended at it. The look after the step reads it, as a
+    /// face's look reads the end its pump left in the read slot.
+    stepped: Option<bool>,
 }
 
 /// The part of a group's session its row of the read slots holds for the group's life, whatever
@@ -3909,6 +3844,9 @@ pub(super) struct GroupRowPart<
     /// The group's row of the session's table of groups, which the session's, the reads' and the
     /// records' handles reach into, and which outlives the slot.
     slot: SlotRef<K, C, G, Abi>,
+    /// How many datagrams a step of the group's session reads at most, the deploy's
+    /// `group_reads_per_move`, read once as the row part is made.
+    most: core::num::NonZeroUsize,
 }
 
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCallbacks>
@@ -3916,12 +3854,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCa
 {
     /// The row part of the group whose row of the session's table of groups is `slot`, its
     /// session's due held in `row_due`, the word of the group's row of the read slots, on
-    /// `runtime` and the session's `clock`.
+    /// `runtime` and the session's `clock`, each step reading at most `most` datagrams.
     fn new(
         runtime: CoopRuntime<C>,
         clock: CoopTime<C>,
         row_due: core::ptr::NonNull<LinkWord>,
         slot: SlotRef<K, C, G, Abi>,
+        most: core::num::NonZeroUsize,
     ) -> Self {
         Self {
             runtime,
@@ -3929,6 +3868,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCa
             row_due,
             place: slot.place(),
             slot,
+            most,
         }
     }
 }
@@ -3966,6 +3906,7 @@ impl<
             row,
             join,
             pending: Some(pending),
+            stepped: None,
         }
     }
 
@@ -3979,12 +3920,10 @@ impl<
     /// Open the session of the join the place holds unopened, where the join wrote it, once the
     /// stack said whether it joined the group, its due held in the row's due word: a join the stack
     /// refused is opened all the same, and its session ends at its open (`GroupStep::opened`).
-    /// What the stack answered, and the join's send part, which the caller places in the row's
-    /// send place; `None` while the stack has not answered, or where the slot holds no join
-    /// unopened.
-    pub(super) fn seat(&mut self) -> Option<(GroupOpen, GroupTx<K, C, G>)> {
-        let opened = self.waiting()?;
-        if opened == GroupOpen::UnderWay {
+    /// The join's send part, which the caller places in the row's send place; `None` while the
+    /// stack has not answered, or where the slot holds no join unopened.
+    pub(super) fn seat(&mut self) -> Option<GroupTx<K, C, G>> {
+        if self.waiting()? == GroupOpen::UnderWay {
             return None;
         }
         let PendingJoin { join, send } = self.pending.take()?;
@@ -3995,7 +3934,7 @@ impl<
             self.join = join;
         }
         self.lend_to_face();
-        Some((opened, send))
+        Some(send)
     }
 
     /// The lend of the row's word to the session built next.
@@ -4062,6 +4001,28 @@ impl<
         }
     }
 
+    /// How many datagrams a step of the group's session reads at most.
+    pub(super) fn most(&self) -> core::num::NonZeroUsize {
+        self.row.most
+    }
+
+    /// Note what a step of the session came to, `ended` whether the session ended at it, for the
+    /// look after it (`Self::stepped`).
+    pub(super) fn note_step(&mut self, ended: bool) {
+        self.stepped = Some(ended);
+    }
+
+    /// What the last step came to while no look read it yet: `None` where no step was made since
+    /// the row's last look, else whether the session ended at it.
+    pub(super) fn stepped(&self) -> Option<bool> {
+        self.stepped
+    }
+
+    /// A look read what the last step came to (`Self::stepped`).
+    pub(super) fn looked(&mut self) {
+        self.stepped = None;
+    }
+
     /// Whether the last step read as many datagrams as it was bound to.
     pub(super) fn read_to_bound(&self) -> bool {
         self.place().read_to_bound()
@@ -4094,6 +4055,16 @@ impl<
     pub(super) fn let_go(&mut self) {
         self.place_mut().leave();
         self.take_due_back();
+    }
+
+    /// Give up the join the slot holds unopened, which the stack did not answer in time: its
+    /// session, written in the place unopened and lent no due, goes with its transport and its
+    /// send part, so what the transport holds of the stack's goes back before the group is joined
+    /// again, and the place stays for that join. Nothing where the slot holds no join unopened.
+    pub(super) fn give_up(&mut self) {
+        if self.pending.take().is_some() {
+            self.place_mut().leave();
+        }
     }
 
     /// Take the row's word back from the session let go of: it holds no due, and nothing the
@@ -4131,6 +4102,7 @@ impl<
             row: GroupRowPart { clock, place, .. },
             join: GroupJoinPart { reads, records },
             pending: _,
+            stepped: _,
         } = self;
         let reads = &*reads;
         GroupLent {
@@ -4284,7 +4256,7 @@ impl<
     }
 
     // The session's own due: the rest of an answer the face's records owe is the row's, which
-    // the row's look adds (`Session::group_look`).
+    // the row's look adds (`Session::group_after`).
     fn due_us(&self) -> Option<u64> {
         GroupFace::due_us(self, false)
     }
@@ -4338,17 +4310,25 @@ impl<G: GroupTransport> GroupTxPace for DriverPace<G> {
     }
 }
 
+wz_session_core::thin_fn_mut! {
+    /// What a lend of a group's row's send place hands the group's send part to
+    /// ([`GroupRowPlace`]): a thin callback, so each lend's closure is one body in the image and
+    /// not a second copy behind a vtable's `call_once`.
+    pub(super) struct LendTx<K, C, G>: FnMut(tx: &GroupTx<K, C, G>)
+    where [K: ?Sized + DynSink, C: ClockSource, G: SplitGroup];
+}
+
 /// The send place of a group's row in the face table, as the group's step and a member's answer
 /// reach it where the read steps each group's session itself: the group's send part lent by a
 /// try of the place (`RowSends`), or with the place waited for (`GroupNotes::hold_row`).
 pub(super) trait GroupRowPlace<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     /// Lend `f` the group's send part by a try of the row's place: whether it was lent, which it
     /// is not while another holder has the place or the place holds no group's.
-    fn try_tx(&self, key: PlaceKey<'_>, f: &mut dyn FnMut(&GroupTx<K, C, G>)) -> bool;
+    fn try_tx(&self, key: PlaceKey<'_>, f: LendTx<'_, K, C, G>) -> bool;
 
     /// Lend `f` the group's send part, waiting for whatever holds the row's place now: whether it
     /// was lent, which it is not while the place holds no group's.
-    fn hold_tx(&self, key: PlaceKey<'_>, f: &mut dyn FnMut(&GroupTx<K, C, G>)) -> bool;
+    fn hold_tx(&self, key: PlaceKey<'_>, f: LendTx<'_, K, C, G>) -> bool;
 }
 
 /// A group as a member's Interest is answered on it (`replay::answer_member`): its row of the
@@ -6929,50 +6909,82 @@ mod on_use_row_tests {
 }
 
 #[cfg(test)]
-mod opening_tests {
-    use wz_session_core::link_life::{OpenRetry, PaceRule, RetryPace};
+mod life_input_tests {
+    use super::{join_answer, life_input, GroupOpen};
+    use wz_session_core::link_life::{LinkInput, LinkPhase};
 
-    use super::GroupOpening;
+    const DIALING: LinkPhase = LinkPhase::Dialing { row: 0 };
+    const HANDSHAKING: LinkPhase = LinkPhase::Handshaking {
+        row: 0,
+        deadline_us: 9,
+    };
 
-    /// A join again goes on with the open where the join it takes the place of left it: the pace
-    /// kept from the group's first refusal, and whether a join of the group was joined, but not
-    /// that join's seat, its refusal not judged yet, or its time to be joined again, which were
-    /// that join's. The open's own join starts the open. Turned red by a join again that starts
-    /// the open over (its pace counted anew at each refusal, so a bounded retry never ends), one
-    /// that reads a group joined before as never joined, or one that carries the refusal of the
-    /// join it replaces.
+    /// What a group brings its row's life: the open at the row's first look whatever the join
+    /// stands at, the end of a session to read, the stack's late answer, and the join over once a
+    /// step ran on past it. The CONTROL is a step that ran on with the life up, which brings
+    /// nothing. Turned red by a first look read as anything but the open (`LinkPhase::Idle`), by
+    /// an end read as the life's time only, by a late answer not told, and by a join held over
+    /// past a step that ran on (`Established` not read for a life in its handshake).
     #[test]
-    fn a_join_again_goes_on_with_the_open_where_the_join_before_left_it() {
-        let pace = RetryPace::from(OpenRetry::For { ms: 250 }, PaceRule::PICO, 0);
-        let first = GroupOpening::after(None);
-        assert!(
-            first.first,
-            "the open's join: no join of the group joined yet"
-        );
-        assert_eq!(first.pace, None, "and no pace before a refusal");
-
-        let refused = GroupOpening {
-            seated: true,
-            refused: true,
-            pace: Some(pace),
-            again_us: Some(7),
-            ..GroupOpening::FIRST
-        };
-        let again = GroupOpening::after(Some(refused));
-        assert!(again.first, "a group never joined is still never joined");
-        assert_eq!(again.pace, Some(pace), "the pace from the first refusal on");
+    fn a_group_brings_its_life_the_open_its_end_its_answer_and_its_first_step() {
+        for waiting in [None, Some(GroupOpen::UnderWay), Some(GroupOpen::Joined)] {
+            assert_eq!(
+                life_input(LinkPhase::Idle, Some(false), waiting, false),
+                LinkInput::Open,
+                "{waiting:?}: the row's first look opens the life"
+            );
+        }
         assert_eq!(
-            (again.seated, again.refused, again.again_us),
-            (false, false, None),
-            "nothing of the seat, refusal or time of the join it replaces"
+            life_input(LinkPhase::Up, Some(true), None, false),
+            LinkInput::Ended,
+            "an end to read"
         );
+        assert_eq!(
+            life_input(DIALING, Some(false), Some(GroupOpen::Joined), false),
+            LinkInput::DialMade,
+            "joined after the call returned"
+        );
+        assert_eq!(
+            life_input(DIALING, Some(false), Some(GroupOpen::Refused), false),
+            LinkInput::DialRefused,
+            "refused after the call returned"
+        );
+        assert_eq!(
+            life_input(DIALING, Some(false), Some(GroupOpen::UnderWay), false),
+            LinkInput::Tick,
+            "still under way"
+        );
+        assert_eq!(
+            life_input(HANDSHAKING, Some(false), None, true),
+            LinkInput::Established,
+            "a step ran on past the join's first"
+        );
+        assert_eq!(
+            life_input(HANDSHAKING, Some(false), None, false),
+            LinkInput::Tick,
+            "a look with no step before it holds the join in its handshake"
+        );
+        assert_eq!(
+            life_input(HANDSHAKING, None, None, true),
+            LinkInput::Tick,
+            "a join whose end was read went past nothing"
+        );
+        assert_eq!(
+            life_input(LinkPhase::Up, Some(false), None, true),
+            LinkInput::Tick,
+            "CONTROL: a step that ran on with the life up"
+        );
+    }
 
-        let joined = GroupOpening::after(Some(GroupOpening {
-            pace: Some(pace),
-            ..GroupOpening::JOINED
-        }));
-        assert!(!joined.first, "a group joined once stays joined once");
-        assert_eq!(joined.pace, Some(pace));
+    /// What a join came to at once, as the life's dial reads it: under way, made or refused.
+    /// Turned red by a join under way read as made, which builds a session on a group the stack
+    /// has not joined, and by a refusal read as under way, which waits out the deadline for an
+    /// answer given.
+    #[test]
+    fn a_groups_join_answers_its_lifes_dial_as_the_stack_stands() {
+        assert_eq!(join_answer(GroupOpen::UnderWay), LinkInput::DialPending);
+        assert_eq!(join_answer(GroupOpen::Joined), LinkInput::DialMade);
+        assert_eq!(join_answer(GroupOpen::Refused), LinkInput::DialRefused);
     }
 }
 

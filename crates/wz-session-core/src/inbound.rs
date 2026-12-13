@@ -729,6 +729,11 @@ pub trait ExtChainRead: Copy + core::fmt::Debug {
     /// `handshake-regions`.
     #[cfg(feature = "codec-open-body")]
     fn remote_bound(self) -> Result<Option<crate::extbound::Bound>, crate::extbound::InvalidBound>;
+
+    /// The digest of the key table an Init's chain announces (`crate::extkeytable`), `None` for
+    /// one that announces none, answered as `Self::patch_and_region` is.
+    #[cfg(all(feature = "codec-init-body", feature = "static-key-ids"))]
+    fn key_table_digest(self) -> Option<u64>;
 }
 
 /// The extension chain a decoded message owns ([`InboundFrame`]), as its judgement reads it.
@@ -778,6 +783,11 @@ impl<'f> ExtChainRead for HeldChain<'f> {
     #[cfg(all(feature = "codec-open-body", not(feature = "handshake-regions")))]
     fn remote_bound(self) -> Result<Option<crate::extbound::Bound>, crate::extbound::InvalidBound> {
         Ok(None)
+    }
+
+    #[cfg(all(feature = "codec-init-body", feature = "static-key-ids"))]
+    fn key_table_digest(self) -> Option<u64> {
+        crate::extkeytable::peer_digest_in(self.entries())
     }
 }
 
@@ -870,6 +880,12 @@ impl<'f> ExtChainRead for ReadChain<'f> {
     #[cfg(all(feature = "codec-open-body", not(feature = "handshake-regions")))]
     fn remote_bound(self) -> Result<Option<crate::extbound::Bound>, crate::extbound::InvalidBound> {
         Ok(None)
+    }
+
+    // Walked where the chain lies: one walk more of an Init, in a build made with a key table.
+    #[cfg(all(feature = "codec-init-body", feature = "static-key-ids"))]
+    fn key_table_digest(self) -> Option<u64> {
+        crate::extkeytable::peer_digest_in(self.entries())
     }
 }
 
@@ -4111,6 +4127,12 @@ mod control_read_tests {
                     assert_eq!(
                         message.chain().patch_and_region(),
                         frame.control_chain().patch_and_region(),
+                        "{wire:02x?}"
+                    );
+                    #[cfg(feature = "static-key-ids")]
+                    assert_eq!(
+                        message.chain().key_table_digest(),
+                        frame.control_chain().key_table_digest(),
                         "{wire:02x?}"
                     );
                 }

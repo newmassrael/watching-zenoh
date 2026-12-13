@@ -261,6 +261,10 @@ pub(crate) struct QuerierHandle {
     /// door admitted by the session's policy: every link for a querier `z_declare_querier` made.
     #[cfg(feature = "switch-doors")]
     links: Unaligned<wz_session_core::link_restriction::LinkRestriction>,
+    /// The rule `links` is read by (`zext_querier_options_t`'s `link_rule`): a byte of its own
+    /// beside the set, so a build that states rules grows the handle by it alone.
+    #[cfg(feature = "entity-link-rules")]
+    rule: wz_session_core::link_restriction::LinkRule,
 }
 
 const _: () = assert!(
@@ -296,6 +300,18 @@ impl QuerierHandle {
     /// whose id no other entity of the session holds while the querier stands.
     fn owner(&self) -> GetsOwner {
         GetsOwner::of_filter(self.filter.id())
+    }
+
+    /// The set every get through it is limited to, read by the rule its door stated: every link,
+    /// read with no rule, in a build whose doors state none.
+    fn links(&self) -> wz_session_core::link_restriction::EntityLinks {
+        #[cfg(not(feature = "switch-doors"))]
+        let links = wz_session_core::link_restriction::EntityLinks::ANY;
+        #[cfg(feature = "switch-doors")]
+        let links = wz_session_core::link_restriction::EntityLinks::of(self.links.get());
+        #[cfg(feature = "entity-link-rules")]
+        let links = wz_session_core::link_restriction::EntityLinks::ruled(links.set(), self.rule);
+        links
     }
 
     /// The querier's key, as the loan in the filter's row names it: valid while the querier
@@ -464,7 +480,7 @@ unsafe fn declare_querier_into(
     // taken once, here.
     let encoding = unsafe { querier_encoding(options) };
     // No door of a querier states a node.
-    let links = stated.links.admitted()?;
+    let links = stated.links.admitted_links()?;
     // pico dereferences `options` only when non-null and otherwise takes the
     // defaults, so a null `options` is a valid default querier — which is
     // exactly what `z_get_lat.c` passes.
@@ -507,7 +523,9 @@ unsafe fn declare_querier_into(
             shape: Unaligned(shape),
             encoding,
             #[cfg(feature = "switch-doors")]
-            links: Unaligned(links),
+            links: Unaligned(links.set()),
+            #[cfg(feature = "entity-link-rules")]
+            rule: links.rule(),
         });
     }
     Ok(())
@@ -609,10 +627,7 @@ pub(crate) unsafe fn source_of<'a>(
             target_peer: None,
             node_fallback: wz_session_core::peer_target::NodeFallback::Nothing,
             filter: Some(handle.filter.id()),
-            #[cfg(feature = "switch-doors")]
-            links: handle.links.get(),
-            #[cfg(not(feature = "switch-doors"))]
-            links: wz_session_core::link_restriction::LinkRestriction::Any,
+            links: handle.links(),
         },
         callback: crate::get::reply_callback(closure, None),
     })

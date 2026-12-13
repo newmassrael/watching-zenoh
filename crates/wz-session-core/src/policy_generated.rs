@@ -22,8 +22,8 @@
 use super::{build_policy_defaults_only, policy_bool, policy_choice, policy_defaults_only};
 
 use crate::policy_binding::{
-    default_is_allowed, Binding, Bound, Domain, Mutability, OutsideDomain, PolicyEntry,
-    PolicyField, PolicyValue, Scope, Wire,
+    default_is_allowed, held_at, select_at, Binding, Bound, Domain, FieldAt, Mutability,
+    OutsideDomain, PolicyEntry, PolicyField, PolicyValue, Scope, Wire,
 };
 use crate::policy_document::{PolicySet, Profile, Statement};
 
@@ -3319,6 +3319,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for MulticastLoopback {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::MulticastLoopback);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_multicast_loopback(value)
     }
@@ -3426,6 +3428,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for TxNoProgressDeadline {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::TxNoProgressDeadline);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_tx_no_progress_deadline(value)
     }
@@ -3569,6 +3573,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for TxExpiryKeepsSession {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::TxExpiryKeepsSession);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_tx_expiry_keeps_session(value)
     }
@@ -3676,6 +3682,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for DeclarationSyncPacing {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::DeclarationSyncPacing);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_declaration_sync_pacing(value)
     }
@@ -3783,6 +3791,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for DatagramFragmentPacing {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::DatagramFragmentPacing);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_datagram_fragment_pacing(value)
     }
@@ -3891,6 +3901,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for MulticastLinkRequiresIface {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::MulticastLinkRequiresIface);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_multicast_link_requires_iface(value)
     }
@@ -3957,6 +3969,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for ReliableGapReconnect {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ReliableGapReconnect);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_reliable_gap_reconnect(value)
     }
@@ -4064,6 +4078,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for EntityLinkRestriction {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::EntityLinkRestriction);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_entity_link_restriction(value)
     }
@@ -4171,6 +4187,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for TargetedQuery {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::TargetedQuery);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_targeted_query(value)
     }
@@ -4278,6 +4296,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for TargetedPublication {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::TargetedPublication);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_targeted_publication(value)
     }
@@ -4386,6 +4406,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for PublisherAdmissionRetry {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::PublisherAdmissionRetry);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_publisher_admission_retry(value)
     }
@@ -4493,6 +4515,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for MultiRouteAtomicTx {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::MultiRouteAtomicTx);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_multi_route_atomic_tx(value)
     }
@@ -4600,6 +4624,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for EntityTimestampOptIn {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::EntityTimestampOptIn);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_entity_timestamp_opt_in(value)
     }
@@ -4707,6 +4733,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for ReplyAutoTimestamp {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ReplyAutoTimestamp);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_reply_auto_timestamp(value)
     }
@@ -4759,6 +4787,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for SubscriberOverload {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::SubscriberOverload);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_subscriber_overload(value)
     }
@@ -4810,6 +4840,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for KeySet {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::KeySet);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_key_set(value)
     }
@@ -4863,6 +4895,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for SnResolution {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::SnResolution);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_sn_resolution(value)
     }
@@ -4914,6 +4948,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for SupervisionAfterExpiry {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::SupervisionAfterExpiry);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_supervision_after_expiry(value)
     }
@@ -4965,6 +5001,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for E2eSupervisionNotify {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::E2eSupervisionNotify);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_e2e_supervision_notify(value)
     }
@@ -5016,6 +5054,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for ReplayReplyShape {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ReplayReplyShape);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_replay_reply_shape(value)
     }
@@ -5123,6 +5163,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for ReplayServeHoldsSends {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ReplayServeHoldsSends);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_replay_serve_holds_sends(value)
     }
@@ -5174,6 +5216,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for ReplayLiveBeforeAnswer {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ReplayLiveBeforeAnswer);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_replay_live_before_answer(value)
     }
@@ -5225,6 +5269,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for EventRingFull {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::EventRingFull);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_event_ring_full(value)
     }
@@ -5276,6 +5322,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for ClockQualityStamping {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ClockQualityStamping);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_clock_quality_stamping(value)
     }
@@ -5327,6 +5375,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for RoutingFaceDrive {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::RoutingFaceDrive);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_routing_face_drive(value)
     }
@@ -5378,6 +5428,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for RoutingTableSharing {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::RoutingTableSharing);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_routing_table_sharing(value)
     }
@@ -5430,6 +5482,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for ReassemblyPoolOverflow {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ReassemblyPoolOverflow);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_reassembly_pool_overflow(value)
     }
@@ -5481,6 +5535,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for LinkTieOrder {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::LinkTieOrder);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_link_tie_order(value)
     }
@@ -5568,6 +5624,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for CrossingLinks {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::CrossingLinks);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_crossing_links(value)
     }
@@ -5619,6 +5677,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for QueryUnanswerableFinal {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::QueryUnanswerableFinal);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_query_unanswerable_final(value)
     }
@@ -5670,6 +5730,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for ZidDerivation {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ZidDerivation);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_zid_derivation(value)
     }
@@ -5722,6 +5784,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for HandshakeStrayMessage {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::HandshakeStrayMessage);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_handshake_stray_message(value)
     }
@@ -5809,6 +5873,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for HandshakeCookie {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::HandshakeCookie);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_handshake_cookie(value)
     }
@@ -5862,6 +5928,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for KeyWireForm {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::KeyWireForm);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_key_wire_form(value)
     }
@@ -5949,6 +6017,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for HeldPublishDrop {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::HeldPublishDrop);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_held_publish_drop(value)
     }
@@ -6001,6 +6071,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for WriteFilterScope {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::WriteFilterScope);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_write_filter_scope(value)
     }
@@ -6152,6 +6224,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for QuerierMatchingIncludes {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::QuerierMatchingIncludes);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_querier_matching_includes(value)
     }
@@ -6239,6 +6313,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for AggregateFilterMatch {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::AggregateFilterMatch);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_aggregate_filter_match(value)
     }
@@ -6360,7 +6436,10 @@ const _: () = assert!(
     "the default of multicast-declarations is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-multicast-declarations")]
 impl PolicyField for MulticastDeclarations {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::MulticastDeclarations);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_multicast_declarations(value)
     }
@@ -6529,7 +6608,10 @@ const _: () = assert!(
     "the default of local-subscriber is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-local-subscriber")]
 impl PolicyField for LocalSubscriber {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::LocalSubscriber);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_local_subscriber(value)
     }
@@ -6698,7 +6780,10 @@ const _: () = assert!(
     "the default of local-queryable is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-local-queryable")]
 impl PolicyField for LocalQueryable {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::LocalQueryable);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_local_queryable(value)
     }
@@ -6821,7 +6906,10 @@ const _: () = assert!(
     "the default of advanced-source-retention is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-advanced-source-retention")]
 impl PolicyField for AdvancedSourceRetention {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::AdvancedSourceRetention);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_advanced_source_retention(value)
     }
@@ -6943,7 +7031,10 @@ const _: () = assert!(
     "the default of advanced-node-clock is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-advanced-node-clock")]
 impl PolicyField for AdvancedNodeClock {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::AdvancedNodeClock);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_advanced_node_clock(value)
     }
@@ -7065,7 +7156,10 @@ const _: () = assert!(
     "the default of advanced-time-grammar is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-advanced-time-grammar")]
 impl PolicyField for AdvancedTimeGrammar {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::AdvancedTimeGrammar);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_advanced_time_grammar(value)
     }
@@ -7187,7 +7281,10 @@ const _: () = assert!(
     "the default of scout-group-socket is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-scout-group-socket")]
 impl PolicyField for ScoutGroupSocket {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ScoutGroupSocket);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_scout_group_socket(value)
     }
@@ -7356,7 +7453,10 @@ const _: () = assert!(
     "the default of scout-wildcard-ask is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-scout-wildcard-ask")]
 impl PolicyField for ScoutWildcardAsk {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ScoutWildcardAsk);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_scout_wildcard_ask(value)
     }
@@ -7478,7 +7578,10 @@ const _: () = assert!(
     "the default of scout-rx-verdicts is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-scout-rx-verdicts")]
 impl PolicyField for ScoutRxVerdicts {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ScoutRxVerdicts);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_scout_rx_verdicts(value)
     }
@@ -7600,7 +7703,10 @@ const _: () = assert!(
     "the default of scouting-ext-read-past is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-scouting-ext-read-past")]
 impl PolicyField for ScoutingExtReadPast {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ScoutingExtReadPast);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_scouting_ext_read_past(value)
     }
@@ -7722,7 +7828,10 @@ const _: () = assert!(
     "the default of tx-fragment-credit is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-tx-fragment-credit")]
 impl PolicyField for TxFragmentCredit {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::TxFragmentCredit);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_tx_fragment_credit(value)
     }
@@ -7844,7 +7953,10 @@ const _: () = assert!(
     "the default of tx-held-wait is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-tx-held-wait")]
 impl PolicyField for TxHeldWait {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::TxHeldWait);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_tx_held_wait(value)
     }
@@ -7966,7 +8078,10 @@ const _: () = assert!(
     "the default of dial-in-flight is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-dial-in-flight")]
 impl PolicyField for DialInFlight {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::DialInFlight);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_dial_in_flight(value)
     }
@@ -8088,7 +8203,10 @@ const _: () = assert!(
     "the default of dial-address-reader is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-dial-address-reader")]
 impl PolicyField for DialAddressReader {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::DialAddressReader);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_dial_address_reader(value)
     }
@@ -8257,7 +8375,10 @@ const _: () = assert!(
     "the default of handshake-sieve is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-handshake-sieve")]
 impl PolicyField for HandshakeSieve {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::HandshakeSieve);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_handshake_sieve(value)
     }
@@ -8426,7 +8547,10 @@ const _: () = assert!(
     "the default of interest-future is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-interest-future")]
 impl PolicyField for InterestFuture {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::InterestFuture);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_interest_future(value)
     }
@@ -8595,7 +8719,10 @@ const _: () = assert!(
     "the default of interest-answer is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-interest-answer")]
 impl PolicyField for InterestAnswer {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::InterestAnswer);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_interest_answer(value)
     }
@@ -8739,6 +8866,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for LookupAfterLoss {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::LookupAfterLoss);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_lookup_after_loss(value)
     }
@@ -8846,6 +8975,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for NoRedial {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::NoRedial);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_no_redial(value)
     }
@@ -9014,7 +9145,10 @@ const _: () = assert!(
     "the default of listen-in-background is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-listen-in-background")]
 impl PolicyField for ListenInBackground {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ListenInBackground);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_listen_in_background(value)
     }
@@ -9183,7 +9317,10 @@ const _: () = assert!(
     "the default of accept-pending-close is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-accept-pending-close")]
 impl PolicyField for AcceptPendingClose {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::AcceptPendingClose);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_accept_pending_close(value)
     }
@@ -9352,7 +9489,10 @@ const _: () = assert!(
     "the default of concurrent-reads is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-concurrent-reads")]
 impl PolicyField for ConcurrentReads {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ConcurrentReads);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_concurrent_reads(value)
     }
@@ -9474,7 +9614,10 @@ const _: () = assert!(
     "the default of query-replies-with-final is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-query-replies-with-final")]
 impl PolicyField for QueryRepliesWithFinal {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::QueryRepliesWithFinal);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_query_replies_with_final(value)
     }
@@ -9596,7 +9739,10 @@ const _: () = assert!(
     "the default of reassembly-router is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-reassembly-router")]
 impl PolicyField for ReassemblyRouter {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ReassemblyRouter);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_reassembly_router(value)
     }
@@ -9718,7 +9864,10 @@ const _: () = assert!(
     "the default of multicast-send-hold is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-multicast-send-hold")]
 impl PolicyField for MulticastSendHold {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::MulticastSendHold);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_multicast_send_hold(value)
     }
@@ -9840,7 +9989,10 @@ const _: () = assert!(
     "the default of govern-multicast is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-access-acl-multicast")]
 impl PolicyField for GovernMulticast {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::GovernMulticast);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_govern_multicast(value)
     }
@@ -10009,7 +10161,10 @@ const _: () = assert!(
     "the default of link-admission is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-link-admission")]
 impl PolicyField for LinkAdmission {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::LinkAdmission);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_link_admission(value)
     }
@@ -10131,7 +10286,10 @@ const _: () = assert!(
     "the default of handshake-regions is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-handshake-regions")]
 impl PolicyField for HandshakeRegions {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::HandshakeRegions);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_handshake_regions(value)
     }
@@ -10253,7 +10411,10 @@ const _: () = assert!(
     "the default of ext-body-rules is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-ext-body-rules")]
 impl PolicyField for ExtBodyRules {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ExtBodyRules);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_ext_body_rules(value)
     }
@@ -10375,7 +10536,10 @@ const _: () = assert!(
     "the default of outbound-key-canon is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-outbound-key-canon")]
 impl PolicyField for OutboundKeyCanon {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::OutboundKeyCanon);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_outbound_key_canon(value)
     }
@@ -10544,7 +10708,10 @@ const _: () = assert!(
     "the default of tls-material-at-link is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-tls-material-at-link")]
 impl PolicyField for TlsMaterialAtLink {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::TlsMaterialAtLink);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_tls_material_at_link(value)
     }
@@ -10704,7 +10871,10 @@ const _: () = assert!(
     "the default of tls-empty-roots-refused is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-tls-empty-roots-refused")]
 impl PolicyField for TlsEmptyRootsRefused {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::TlsEmptyRootsRefused);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_tls_empty_roots_refused(value)
     }
@@ -10792,6 +10962,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for DeclareQosExt {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::DeclareQosExt);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_declare_qos_ext(value)
     }
@@ -10879,6 +11051,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for HeldRepliesAtDeadline {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::HeldRepliesAtDeadline);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_held_replies_at_deadline(value)
     }
@@ -10966,6 +11140,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for RedeclaredKeyAnnounce {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::RedeclaredKeyAnnounce);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_redeclared_key_announce(value)
     }
@@ -11053,6 +11229,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for ReplyErrKey {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ReplyErrKey);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_reply_err_key(value)
     }
@@ -11105,6 +11283,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for LivelinessInterestKeyexprs {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::LivelinessInterestKeyexprs);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_liveliness_interest_keyexprs(value)
     }
@@ -11156,6 +11336,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for DeclaredKeyAnnounce {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::DeclaredKeyAnnounce);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_declared_key_announce(value)
     }
@@ -11207,6 +11389,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for DeclaredKeyRetire {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::DeclaredKeyRetire);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_declared_key_retire(value)
     }
@@ -11294,6 +11478,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for LinkRefusal {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::LinkRefusal);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_link_refusal(value)
     }
@@ -11345,6 +11531,8 @@ const _: () = assert!(
 );
 
 impl PolicyField for LinkActivation {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::LinkActivation);
+
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
         policy.select_link_activation(value)
     }
@@ -11401,6 +11589,473 @@ const fn count_set(flags: &[bool]) -> usize {
         rest = tail;
     }
     count
+}
+
+/// The field of [`SessionPolicy`] each policy of the build selects into, in the order of
+/// [`POLICIES`]: what a row of the table reaches the field and the policy's names through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnapshotField {
+    MulticastLoopback,
+    TxNoProgressDeadline,
+    TxExpiryKeepsSession,
+    DeclarationSyncPacing,
+    DatagramFragmentPacing,
+    MulticastLinkRequiresIface,
+    ReliableGapReconnect,
+    EntityLinkRestriction,
+    TargetedQuery,
+    TargetedPublication,
+    PublisherAdmissionRetry,
+    MultiRouteAtomicTx,
+    EntityTimestampOptIn,
+    ReplyAutoTimestamp,
+    SubscriberOverload,
+    KeySet,
+    SnResolution,
+    SupervisionAfterExpiry,
+    E2eSupervisionNotify,
+    ReplayReplyShape,
+    ReplayServeHoldsSends,
+    ReplayLiveBeforeAnswer,
+    EventRingFull,
+    ClockQualityStamping,
+    RoutingFaceDrive,
+    RoutingTableSharing,
+    ReassemblyPoolOverflow,
+    LinkTieOrder,
+    CrossingLinks,
+    QueryUnanswerableFinal,
+    ZidDerivation,
+    HandshakeStrayMessage,
+    HandshakeCookie,
+    KeyWireForm,
+    HeldPublishDrop,
+    WriteFilterScope,
+    QuerierMatchingIncludes,
+    AggregateFilterMatch,
+    #[cfg(feature = "carries-multicast-declarations")]
+    MulticastDeclarations,
+    #[cfg(feature = "carries-local-subscriber")]
+    LocalSubscriber,
+    #[cfg(feature = "carries-local-queryable")]
+    LocalQueryable,
+    #[cfg(feature = "carries-advanced-source-retention")]
+    AdvancedSourceRetention,
+    #[cfg(feature = "carries-advanced-node-clock")]
+    AdvancedNodeClock,
+    #[cfg(feature = "carries-advanced-time-grammar")]
+    AdvancedTimeGrammar,
+    #[cfg(feature = "carries-scout-group-socket")]
+    ScoutGroupSocket,
+    #[cfg(feature = "carries-scout-wildcard-ask")]
+    ScoutWildcardAsk,
+    #[cfg(feature = "carries-scout-rx-verdicts")]
+    ScoutRxVerdicts,
+    #[cfg(feature = "carries-scouting-ext-read-past")]
+    ScoutingExtReadPast,
+    #[cfg(feature = "carries-tx-fragment-credit")]
+    TxFragmentCredit,
+    #[cfg(feature = "carries-tx-held-wait")]
+    TxHeldWait,
+    #[cfg(feature = "carries-dial-in-flight")]
+    DialInFlight,
+    #[cfg(feature = "carries-dial-address-reader")]
+    DialAddressReader,
+    #[cfg(feature = "carries-handshake-sieve")]
+    HandshakeSieve,
+    #[cfg(feature = "carries-interest-future")]
+    InterestFuture,
+    #[cfg(feature = "carries-interest-answer")]
+    InterestAnswer,
+    LookupAfterLoss,
+    NoRedial,
+    #[cfg(feature = "carries-listen-in-background")]
+    ListenInBackground,
+    #[cfg(feature = "carries-accept-pending-close")]
+    AcceptPendingClose,
+    #[cfg(feature = "carries-concurrent-reads")]
+    ConcurrentReads,
+    #[cfg(feature = "carries-query-replies-with-final")]
+    QueryRepliesWithFinal,
+    #[cfg(feature = "carries-reassembly-router")]
+    ReassemblyRouter,
+    #[cfg(feature = "carries-multicast-send-hold")]
+    MulticastSendHold,
+    #[cfg(feature = "carries-access-acl-multicast")]
+    GovernMulticast,
+    #[cfg(feature = "carries-link-admission")]
+    LinkAdmission,
+    #[cfg(feature = "carries-handshake-regions")]
+    HandshakeRegions,
+    #[cfg(feature = "carries-ext-body-rules")]
+    ExtBodyRules,
+    #[cfg(feature = "carries-outbound-key-canon")]
+    OutboundKeyCanon,
+    #[cfg(feature = "carries-tls-material-at-link")]
+    TlsMaterialAtLink,
+    #[cfg(feature = "carries-tls-empty-roots-refused")]
+    TlsEmptyRootsRefused,
+    DeclareQosExt,
+    HeldRepliesAtDeadline,
+    RedeclaredKeyAnnounce,
+    ReplyErrKey,
+    LivelinessInterestKeyexprs,
+    DeclaredKeyAnnounce,
+    DeclaredKeyRetire,
+    LinkRefusal,
+    LinkActivation,
+}
+
+impl SnapshotField {
+    /// The policy's id, then each value's after a NUL.
+    pub(crate) const fn names(self) -> &'static str {
+        match self {
+            Self::MulticastLoopback => MulticastLoopback::NAMES,
+            Self::TxNoProgressDeadline => TxNoProgressDeadline::NAMES,
+            Self::TxExpiryKeepsSession => TxExpiryKeepsSession::NAMES,
+            Self::DeclarationSyncPacing => DeclarationSyncPacing::NAMES,
+            Self::DatagramFragmentPacing => DatagramFragmentPacing::NAMES,
+            Self::MulticastLinkRequiresIface => MulticastLinkRequiresIface::NAMES,
+            Self::ReliableGapReconnect => ReliableGapReconnect::NAMES,
+            Self::EntityLinkRestriction => EntityLinkRestriction::NAMES,
+            Self::TargetedQuery => TargetedQuery::NAMES,
+            Self::TargetedPublication => TargetedPublication::NAMES,
+            Self::PublisherAdmissionRetry => PublisherAdmissionRetry::NAMES,
+            Self::MultiRouteAtomicTx => MultiRouteAtomicTx::NAMES,
+            Self::EntityTimestampOptIn => EntityTimestampOptIn::NAMES,
+            Self::ReplyAutoTimestamp => ReplyAutoTimestamp::NAMES,
+            Self::SubscriberOverload => SubscriberOverload::NAMES,
+            Self::KeySet => KeySet::NAMES,
+            Self::SnResolution => SnResolution::NAMES,
+            Self::SupervisionAfterExpiry => SupervisionAfterExpiry::NAMES,
+            Self::E2eSupervisionNotify => E2eSupervisionNotify::NAMES,
+            Self::ReplayReplyShape => ReplayReplyShape::NAMES,
+            Self::ReplayServeHoldsSends => ReplayServeHoldsSends::NAMES,
+            Self::ReplayLiveBeforeAnswer => ReplayLiveBeforeAnswer::NAMES,
+            Self::EventRingFull => EventRingFull::NAMES,
+            Self::ClockQualityStamping => ClockQualityStamping::NAMES,
+            Self::RoutingFaceDrive => RoutingFaceDrive::NAMES,
+            Self::RoutingTableSharing => RoutingTableSharing::NAMES,
+            Self::ReassemblyPoolOverflow => ReassemblyPoolOverflow::NAMES,
+            Self::LinkTieOrder => LinkTieOrder::NAMES,
+            Self::CrossingLinks => CrossingLinks::NAMES,
+            Self::QueryUnanswerableFinal => QueryUnanswerableFinal::NAMES,
+            Self::ZidDerivation => ZidDerivation::NAMES,
+            Self::HandshakeStrayMessage => HandshakeStrayMessage::NAMES,
+            Self::HandshakeCookie => HandshakeCookie::NAMES,
+            Self::KeyWireForm => KeyWireForm::NAMES,
+            Self::HeldPublishDrop => HeldPublishDrop::NAMES,
+            Self::WriteFilterScope => WriteFilterScope::NAMES,
+            Self::QuerierMatchingIncludes => QuerierMatchingIncludes::NAMES,
+            Self::AggregateFilterMatch => AggregateFilterMatch::NAMES,
+            #[cfg(feature = "carries-multicast-declarations")]
+            Self::MulticastDeclarations => MulticastDeclarations::NAMES,
+            #[cfg(feature = "carries-local-subscriber")]
+            Self::LocalSubscriber => LocalSubscriber::NAMES,
+            #[cfg(feature = "carries-local-queryable")]
+            Self::LocalQueryable => LocalQueryable::NAMES,
+            #[cfg(feature = "carries-advanced-source-retention")]
+            Self::AdvancedSourceRetention => AdvancedSourceRetention::NAMES,
+            #[cfg(feature = "carries-advanced-node-clock")]
+            Self::AdvancedNodeClock => AdvancedNodeClock::NAMES,
+            #[cfg(feature = "carries-advanced-time-grammar")]
+            Self::AdvancedTimeGrammar => AdvancedTimeGrammar::NAMES,
+            #[cfg(feature = "carries-scout-group-socket")]
+            Self::ScoutGroupSocket => ScoutGroupSocket::NAMES,
+            #[cfg(feature = "carries-scout-wildcard-ask")]
+            Self::ScoutWildcardAsk => ScoutWildcardAsk::NAMES,
+            #[cfg(feature = "carries-scout-rx-verdicts")]
+            Self::ScoutRxVerdicts => ScoutRxVerdicts::NAMES,
+            #[cfg(feature = "carries-scouting-ext-read-past")]
+            Self::ScoutingExtReadPast => ScoutingExtReadPast::NAMES,
+            #[cfg(feature = "carries-tx-fragment-credit")]
+            Self::TxFragmentCredit => TxFragmentCredit::NAMES,
+            #[cfg(feature = "carries-tx-held-wait")]
+            Self::TxHeldWait => TxHeldWait::NAMES,
+            #[cfg(feature = "carries-dial-in-flight")]
+            Self::DialInFlight => DialInFlight::NAMES,
+            #[cfg(feature = "carries-dial-address-reader")]
+            Self::DialAddressReader => DialAddressReader::NAMES,
+            #[cfg(feature = "carries-handshake-sieve")]
+            Self::HandshakeSieve => HandshakeSieve::NAMES,
+            #[cfg(feature = "carries-interest-future")]
+            Self::InterestFuture => InterestFuture::NAMES,
+            #[cfg(feature = "carries-interest-answer")]
+            Self::InterestAnswer => InterestAnswer::NAMES,
+            Self::LookupAfterLoss => LookupAfterLoss::NAMES,
+            Self::NoRedial => NoRedial::NAMES,
+            #[cfg(feature = "carries-listen-in-background")]
+            Self::ListenInBackground => ListenInBackground::NAMES,
+            #[cfg(feature = "carries-accept-pending-close")]
+            Self::AcceptPendingClose => AcceptPendingClose::NAMES,
+            #[cfg(feature = "carries-concurrent-reads")]
+            Self::ConcurrentReads => ConcurrentReads::NAMES,
+            #[cfg(feature = "carries-query-replies-with-final")]
+            Self::QueryRepliesWithFinal => QueryRepliesWithFinal::NAMES,
+            #[cfg(feature = "carries-reassembly-router")]
+            Self::ReassemblyRouter => ReassemblyRouter::NAMES,
+            #[cfg(feature = "carries-multicast-send-hold")]
+            Self::MulticastSendHold => MulticastSendHold::NAMES,
+            #[cfg(feature = "carries-access-acl-multicast")]
+            Self::GovernMulticast => GovernMulticast::NAMES,
+            #[cfg(feature = "carries-link-admission")]
+            Self::LinkAdmission => LinkAdmission::NAMES,
+            #[cfg(feature = "carries-handshake-regions")]
+            Self::HandshakeRegions => HandshakeRegions::NAMES,
+            #[cfg(feature = "carries-ext-body-rules")]
+            Self::ExtBodyRules => ExtBodyRules::NAMES,
+            #[cfg(feature = "carries-outbound-key-canon")]
+            Self::OutboundKeyCanon => OutboundKeyCanon::NAMES,
+            #[cfg(feature = "carries-tls-material-at-link")]
+            Self::TlsMaterialAtLink => TlsMaterialAtLink::NAMES,
+            #[cfg(feature = "carries-tls-empty-roots-refused")]
+            Self::TlsEmptyRootsRefused => TlsEmptyRootsRefused::NAMES,
+            Self::DeclareQosExt => DeclareQosExt::NAMES,
+            Self::HeldRepliesAtDeadline => HeldRepliesAtDeadline::NAMES,
+            Self::RedeclaredKeyAnnounce => RedeclaredKeyAnnounce::NAMES,
+            Self::ReplyErrKey => ReplyErrKey::NAMES,
+            Self::LivelinessInterestKeyexprs => LivelinessInterestKeyexprs::NAMES,
+            Self::DeclaredKeyAnnounce => DeclaredKeyAnnounce::NAMES,
+            Self::DeclaredKeyRetire => DeclaredKeyRetire::NAMES,
+            Self::LinkRefusal => LinkRefusal::NAMES,
+            Self::LinkActivation => LinkActivation::NAMES,
+        }
+    }
+
+    /// Selects the value at `index` of the policy's values in `policy`; false where the
+    /// build's domain refuses it or `index` is past the last value.
+    pub(crate) fn select(self, policy: &mut SessionPolicy, index: usize) -> bool {
+        match self {
+            Self::MulticastLoopback => select_at::<MulticastLoopback>(policy, index),
+            Self::TxNoProgressDeadline => select_at::<TxNoProgressDeadline>(policy, index),
+            Self::TxExpiryKeepsSession => select_at::<TxExpiryKeepsSession>(policy, index),
+            Self::DeclarationSyncPacing => select_at::<DeclarationSyncPacing>(policy, index),
+            Self::DatagramFragmentPacing => select_at::<DatagramFragmentPacing>(policy, index),
+            Self::MulticastLinkRequiresIface => {
+                select_at::<MulticastLinkRequiresIface>(policy, index)
+            }
+            Self::ReliableGapReconnect => select_at::<ReliableGapReconnect>(policy, index),
+            Self::EntityLinkRestriction => select_at::<EntityLinkRestriction>(policy, index),
+            Self::TargetedQuery => select_at::<TargetedQuery>(policy, index),
+            Self::TargetedPublication => select_at::<TargetedPublication>(policy, index),
+            Self::PublisherAdmissionRetry => select_at::<PublisherAdmissionRetry>(policy, index),
+            Self::MultiRouteAtomicTx => select_at::<MultiRouteAtomicTx>(policy, index),
+            Self::EntityTimestampOptIn => select_at::<EntityTimestampOptIn>(policy, index),
+            Self::ReplyAutoTimestamp => select_at::<ReplyAutoTimestamp>(policy, index),
+            Self::SubscriberOverload => select_at::<SubscriberOverload>(policy, index),
+            Self::KeySet => select_at::<KeySet>(policy, index),
+            Self::SnResolution => select_at::<SnResolution>(policy, index),
+            Self::SupervisionAfterExpiry => select_at::<SupervisionAfterExpiry>(policy, index),
+            Self::E2eSupervisionNotify => select_at::<E2eSupervisionNotify>(policy, index),
+            Self::ReplayReplyShape => select_at::<ReplayReplyShape>(policy, index),
+            Self::ReplayServeHoldsSends => select_at::<ReplayServeHoldsSends>(policy, index),
+            Self::ReplayLiveBeforeAnswer => select_at::<ReplayLiveBeforeAnswer>(policy, index),
+            Self::EventRingFull => select_at::<EventRingFull>(policy, index),
+            Self::ClockQualityStamping => select_at::<ClockQualityStamping>(policy, index),
+            Self::RoutingFaceDrive => select_at::<RoutingFaceDrive>(policy, index),
+            Self::RoutingTableSharing => select_at::<RoutingTableSharing>(policy, index),
+            Self::ReassemblyPoolOverflow => select_at::<ReassemblyPoolOverflow>(policy, index),
+            Self::LinkTieOrder => select_at::<LinkTieOrder>(policy, index),
+            Self::CrossingLinks => select_at::<CrossingLinks>(policy, index),
+            Self::QueryUnanswerableFinal => select_at::<QueryUnanswerableFinal>(policy, index),
+            Self::ZidDerivation => select_at::<ZidDerivation>(policy, index),
+            Self::HandshakeStrayMessage => select_at::<HandshakeStrayMessage>(policy, index),
+            Self::HandshakeCookie => select_at::<HandshakeCookie>(policy, index),
+            Self::KeyWireForm => select_at::<KeyWireForm>(policy, index),
+            Self::HeldPublishDrop => select_at::<HeldPublishDrop>(policy, index),
+            Self::WriteFilterScope => select_at::<WriteFilterScope>(policy, index),
+            Self::QuerierMatchingIncludes => select_at::<QuerierMatchingIncludes>(policy, index),
+            Self::AggregateFilterMatch => select_at::<AggregateFilterMatch>(policy, index),
+            #[cfg(feature = "carries-multicast-declarations")]
+            Self::MulticastDeclarations => select_at::<MulticastDeclarations>(policy, index),
+            #[cfg(feature = "carries-local-subscriber")]
+            Self::LocalSubscriber => select_at::<LocalSubscriber>(policy, index),
+            #[cfg(feature = "carries-local-queryable")]
+            Self::LocalQueryable => select_at::<LocalQueryable>(policy, index),
+            #[cfg(feature = "carries-advanced-source-retention")]
+            Self::AdvancedSourceRetention => select_at::<AdvancedSourceRetention>(policy, index),
+            #[cfg(feature = "carries-advanced-node-clock")]
+            Self::AdvancedNodeClock => select_at::<AdvancedNodeClock>(policy, index),
+            #[cfg(feature = "carries-advanced-time-grammar")]
+            Self::AdvancedTimeGrammar => select_at::<AdvancedTimeGrammar>(policy, index),
+            #[cfg(feature = "carries-scout-group-socket")]
+            Self::ScoutGroupSocket => select_at::<ScoutGroupSocket>(policy, index),
+            #[cfg(feature = "carries-scout-wildcard-ask")]
+            Self::ScoutWildcardAsk => select_at::<ScoutWildcardAsk>(policy, index),
+            #[cfg(feature = "carries-scout-rx-verdicts")]
+            Self::ScoutRxVerdicts => select_at::<ScoutRxVerdicts>(policy, index),
+            #[cfg(feature = "carries-scouting-ext-read-past")]
+            Self::ScoutingExtReadPast => select_at::<ScoutingExtReadPast>(policy, index),
+            #[cfg(feature = "carries-tx-fragment-credit")]
+            Self::TxFragmentCredit => select_at::<TxFragmentCredit>(policy, index),
+            #[cfg(feature = "carries-tx-held-wait")]
+            Self::TxHeldWait => select_at::<TxHeldWait>(policy, index),
+            #[cfg(feature = "carries-dial-in-flight")]
+            Self::DialInFlight => select_at::<DialInFlight>(policy, index),
+            #[cfg(feature = "carries-dial-address-reader")]
+            Self::DialAddressReader => select_at::<DialAddressReader>(policy, index),
+            #[cfg(feature = "carries-handshake-sieve")]
+            Self::HandshakeSieve => select_at::<HandshakeSieve>(policy, index),
+            #[cfg(feature = "carries-interest-future")]
+            Self::InterestFuture => select_at::<InterestFuture>(policy, index),
+            #[cfg(feature = "carries-interest-answer")]
+            Self::InterestAnswer => select_at::<InterestAnswer>(policy, index),
+            Self::LookupAfterLoss => select_at::<LookupAfterLoss>(policy, index),
+            Self::NoRedial => select_at::<NoRedial>(policy, index),
+            #[cfg(feature = "carries-listen-in-background")]
+            Self::ListenInBackground => select_at::<ListenInBackground>(policy, index),
+            #[cfg(feature = "carries-accept-pending-close")]
+            Self::AcceptPendingClose => select_at::<AcceptPendingClose>(policy, index),
+            #[cfg(feature = "carries-concurrent-reads")]
+            Self::ConcurrentReads => select_at::<ConcurrentReads>(policy, index),
+            #[cfg(feature = "carries-query-replies-with-final")]
+            Self::QueryRepliesWithFinal => select_at::<QueryRepliesWithFinal>(policy, index),
+            #[cfg(feature = "carries-reassembly-router")]
+            Self::ReassemblyRouter => select_at::<ReassemblyRouter>(policy, index),
+            #[cfg(feature = "carries-multicast-send-hold")]
+            Self::MulticastSendHold => select_at::<MulticastSendHold>(policy, index),
+            #[cfg(feature = "carries-access-acl-multicast")]
+            Self::GovernMulticast => select_at::<GovernMulticast>(policy, index),
+            #[cfg(feature = "carries-link-admission")]
+            Self::LinkAdmission => select_at::<LinkAdmission>(policy, index),
+            #[cfg(feature = "carries-handshake-regions")]
+            Self::HandshakeRegions => select_at::<HandshakeRegions>(policy, index),
+            #[cfg(feature = "carries-ext-body-rules")]
+            Self::ExtBodyRules => select_at::<ExtBodyRules>(policy, index),
+            #[cfg(feature = "carries-outbound-key-canon")]
+            Self::OutboundKeyCanon => select_at::<OutboundKeyCanon>(policy, index),
+            #[cfg(feature = "carries-tls-material-at-link")]
+            Self::TlsMaterialAtLink => select_at::<TlsMaterialAtLink>(policy, index),
+            #[cfg(feature = "carries-tls-empty-roots-refused")]
+            Self::TlsEmptyRootsRefused => select_at::<TlsEmptyRootsRefused>(policy, index),
+            Self::DeclareQosExt => select_at::<DeclareQosExt>(policy, index),
+            Self::HeldRepliesAtDeadline => select_at::<HeldRepliesAtDeadline>(policy, index),
+            Self::RedeclaredKeyAnnounce => select_at::<RedeclaredKeyAnnounce>(policy, index),
+            Self::ReplyErrKey => select_at::<ReplyErrKey>(policy, index),
+            Self::LivelinessInterestKeyexprs => {
+                select_at::<LivelinessInterestKeyexprs>(policy, index)
+            }
+            Self::DeclaredKeyAnnounce => select_at::<DeclaredKeyAnnounce>(policy, index),
+            Self::DeclaredKeyRetire => select_at::<DeclaredKeyRetire>(policy, index),
+            Self::LinkRefusal => select_at::<LinkRefusal>(policy, index),
+            Self::LinkActivation => select_at::<LinkActivation>(policy, index),
+        }
+    }
+
+    /// The place among the policy's values of the one `policy` holds.
+    pub(crate) fn held(self, policy: &SessionPolicy) -> usize {
+        match self {
+            Self::MulticastLoopback => held_at::<MulticastLoopback>(policy),
+            Self::TxNoProgressDeadline => held_at::<TxNoProgressDeadline>(policy),
+            Self::TxExpiryKeepsSession => held_at::<TxExpiryKeepsSession>(policy),
+            Self::DeclarationSyncPacing => held_at::<DeclarationSyncPacing>(policy),
+            Self::DatagramFragmentPacing => held_at::<DatagramFragmentPacing>(policy),
+            Self::MulticastLinkRequiresIface => held_at::<MulticastLinkRequiresIface>(policy),
+            Self::ReliableGapReconnect => held_at::<ReliableGapReconnect>(policy),
+            Self::EntityLinkRestriction => held_at::<EntityLinkRestriction>(policy),
+            Self::TargetedQuery => held_at::<TargetedQuery>(policy),
+            Self::TargetedPublication => held_at::<TargetedPublication>(policy),
+            Self::PublisherAdmissionRetry => held_at::<PublisherAdmissionRetry>(policy),
+            Self::MultiRouteAtomicTx => held_at::<MultiRouteAtomicTx>(policy),
+            Self::EntityTimestampOptIn => held_at::<EntityTimestampOptIn>(policy),
+            Self::ReplyAutoTimestamp => held_at::<ReplyAutoTimestamp>(policy),
+            Self::SubscriberOverload => held_at::<SubscriberOverload>(policy),
+            Self::KeySet => held_at::<KeySet>(policy),
+            Self::SnResolution => held_at::<SnResolution>(policy),
+            Self::SupervisionAfterExpiry => held_at::<SupervisionAfterExpiry>(policy),
+            Self::E2eSupervisionNotify => held_at::<E2eSupervisionNotify>(policy),
+            Self::ReplayReplyShape => held_at::<ReplayReplyShape>(policy),
+            Self::ReplayServeHoldsSends => held_at::<ReplayServeHoldsSends>(policy),
+            Self::ReplayLiveBeforeAnswer => held_at::<ReplayLiveBeforeAnswer>(policy),
+            Self::EventRingFull => held_at::<EventRingFull>(policy),
+            Self::ClockQualityStamping => held_at::<ClockQualityStamping>(policy),
+            Self::RoutingFaceDrive => held_at::<RoutingFaceDrive>(policy),
+            Self::RoutingTableSharing => held_at::<RoutingTableSharing>(policy),
+            Self::ReassemblyPoolOverflow => held_at::<ReassemblyPoolOverflow>(policy),
+            Self::LinkTieOrder => held_at::<LinkTieOrder>(policy),
+            Self::CrossingLinks => held_at::<CrossingLinks>(policy),
+            Self::QueryUnanswerableFinal => held_at::<QueryUnanswerableFinal>(policy),
+            Self::ZidDerivation => held_at::<ZidDerivation>(policy),
+            Self::HandshakeStrayMessage => held_at::<HandshakeStrayMessage>(policy),
+            Self::HandshakeCookie => held_at::<HandshakeCookie>(policy),
+            Self::KeyWireForm => held_at::<KeyWireForm>(policy),
+            Self::HeldPublishDrop => held_at::<HeldPublishDrop>(policy),
+            Self::WriteFilterScope => held_at::<WriteFilterScope>(policy),
+            Self::QuerierMatchingIncludes => held_at::<QuerierMatchingIncludes>(policy),
+            Self::AggregateFilterMatch => held_at::<AggregateFilterMatch>(policy),
+            #[cfg(feature = "carries-multicast-declarations")]
+            Self::MulticastDeclarations => held_at::<MulticastDeclarations>(policy),
+            #[cfg(feature = "carries-local-subscriber")]
+            Self::LocalSubscriber => held_at::<LocalSubscriber>(policy),
+            #[cfg(feature = "carries-local-queryable")]
+            Self::LocalQueryable => held_at::<LocalQueryable>(policy),
+            #[cfg(feature = "carries-advanced-source-retention")]
+            Self::AdvancedSourceRetention => held_at::<AdvancedSourceRetention>(policy),
+            #[cfg(feature = "carries-advanced-node-clock")]
+            Self::AdvancedNodeClock => held_at::<AdvancedNodeClock>(policy),
+            #[cfg(feature = "carries-advanced-time-grammar")]
+            Self::AdvancedTimeGrammar => held_at::<AdvancedTimeGrammar>(policy),
+            #[cfg(feature = "carries-scout-group-socket")]
+            Self::ScoutGroupSocket => held_at::<ScoutGroupSocket>(policy),
+            #[cfg(feature = "carries-scout-wildcard-ask")]
+            Self::ScoutWildcardAsk => held_at::<ScoutWildcardAsk>(policy),
+            #[cfg(feature = "carries-scout-rx-verdicts")]
+            Self::ScoutRxVerdicts => held_at::<ScoutRxVerdicts>(policy),
+            #[cfg(feature = "carries-scouting-ext-read-past")]
+            Self::ScoutingExtReadPast => held_at::<ScoutingExtReadPast>(policy),
+            #[cfg(feature = "carries-tx-fragment-credit")]
+            Self::TxFragmentCredit => held_at::<TxFragmentCredit>(policy),
+            #[cfg(feature = "carries-tx-held-wait")]
+            Self::TxHeldWait => held_at::<TxHeldWait>(policy),
+            #[cfg(feature = "carries-dial-in-flight")]
+            Self::DialInFlight => held_at::<DialInFlight>(policy),
+            #[cfg(feature = "carries-dial-address-reader")]
+            Self::DialAddressReader => held_at::<DialAddressReader>(policy),
+            #[cfg(feature = "carries-handshake-sieve")]
+            Self::HandshakeSieve => held_at::<HandshakeSieve>(policy),
+            #[cfg(feature = "carries-interest-future")]
+            Self::InterestFuture => held_at::<InterestFuture>(policy),
+            #[cfg(feature = "carries-interest-answer")]
+            Self::InterestAnswer => held_at::<InterestAnswer>(policy),
+            Self::LookupAfterLoss => held_at::<LookupAfterLoss>(policy),
+            Self::NoRedial => held_at::<NoRedial>(policy),
+            #[cfg(feature = "carries-listen-in-background")]
+            Self::ListenInBackground => held_at::<ListenInBackground>(policy),
+            #[cfg(feature = "carries-accept-pending-close")]
+            Self::AcceptPendingClose => held_at::<AcceptPendingClose>(policy),
+            #[cfg(feature = "carries-concurrent-reads")]
+            Self::ConcurrentReads => held_at::<ConcurrentReads>(policy),
+            #[cfg(feature = "carries-query-replies-with-final")]
+            Self::QueryRepliesWithFinal => held_at::<QueryRepliesWithFinal>(policy),
+            #[cfg(feature = "carries-reassembly-router")]
+            Self::ReassemblyRouter => held_at::<ReassemblyRouter>(policy),
+            #[cfg(feature = "carries-multicast-send-hold")]
+            Self::MulticastSendHold => held_at::<MulticastSendHold>(policy),
+            #[cfg(feature = "carries-access-acl-multicast")]
+            Self::GovernMulticast => held_at::<GovernMulticast>(policy),
+            #[cfg(feature = "carries-link-admission")]
+            Self::LinkAdmission => held_at::<LinkAdmission>(policy),
+            #[cfg(feature = "carries-handshake-regions")]
+            Self::HandshakeRegions => held_at::<HandshakeRegions>(policy),
+            #[cfg(feature = "carries-ext-body-rules")]
+            Self::ExtBodyRules => held_at::<ExtBodyRules>(policy),
+            #[cfg(feature = "carries-outbound-key-canon")]
+            Self::OutboundKeyCanon => held_at::<OutboundKeyCanon>(policy),
+            #[cfg(feature = "carries-tls-material-at-link")]
+            Self::TlsMaterialAtLink => held_at::<TlsMaterialAtLink>(policy),
+            #[cfg(feature = "carries-tls-empty-roots-refused")]
+            Self::TlsEmptyRootsRefused => held_at::<TlsEmptyRootsRefused>(policy),
+            Self::DeclareQosExt => held_at::<DeclareQosExt>(policy),
+            Self::HeldRepliesAtDeadline => held_at::<HeldRepliesAtDeadline>(policy),
+            Self::RedeclaredKeyAnnounce => held_at::<RedeclaredKeyAnnounce>(policy),
+            Self::ReplyErrKey => held_at::<ReplyErrKey>(policy),
+            Self::LivelinessInterestKeyexprs => held_at::<LivelinessInterestKeyexprs>(policy),
+            Self::DeclaredKeyAnnounce => held_at::<DeclaredKeyAnnounce>(policy),
+            Self::DeclaredKeyRetire => held_at::<DeclaredKeyRetire>(policy),
+            Self::LinkRefusal => held_at::<LinkRefusal>(policy),
+            Self::LinkActivation => held_at::<LinkActivation>(policy),
+        }
+    }
 }
 
 /// How many policies the build has: those the declaration states, but one whose capability the

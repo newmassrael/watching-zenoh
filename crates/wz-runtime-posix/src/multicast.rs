@@ -50,7 +50,7 @@ use wz_session_core::text_out::AddrText;
 
 #[cfg(feature = "host-multicast")]
 use crate::group::Arrival;
-use crate::group::MulticastSocket;
+use crate::group::{CallFailure, CallText, MulticastSocket};
 use crate::interfaces::{self, IfaceResolveError, Kept, LinkInterface};
 
 /// Whether a same-host member of a group observes what a socket sends, as the
@@ -173,11 +173,11 @@ impl<E> From<PlanError> for MulticastError<E> {
     }
 }
 
-impl<E: fmt::Debug> fmt::Display for MulticastError<E> {
+impl<E: CallFailure> fmt::Display for MulticastError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Plan(refused) => fmt::Display::fmt(refused, f),
-            Self::Socket(e) => write!(f, "a call of its socket failed: {e:?}"),
+            Self::Socket(e) => write!(f, "a call of its socket failed: {}", CallText(*e)),
         }
     }
 }
@@ -418,8 +418,9 @@ impl<'a> Plan<'a> {
         } else {
             pinned_by_holder(local, || {
                 wz_session_core::diag_warn!(
-                    "scout: the interface of {local} is not resolved on this platform; the Scout \
-                     leaves by the system's"
+                    "scout: the interface of {} is not resolved on this platform; the Scout \
+                     leaves by the system's",
+                    AddrText(IpAddr::V6(local))
                 );
             })?
         };
@@ -520,9 +521,10 @@ impl<'a> Plan<'a> {
                         Ok(()) => {}
                         Err(e) if skip_refused_v4 => {
                             wz_session_core::diag_warn!(
-                                "wz: unable to join multicast group {} on interface {}: {e:?}",
+                                "wz: unable to join multicast group {} on interface {}: {}",
                                 AddrText(IpAddr::V4(g)),
-                                AddrText(IpAddr::V4(on))
+                                AddrText(IpAddr::V4(on)),
+                                CallText(e)
                             );
                         }
                         Err(e) => return Err(e),
@@ -1494,8 +1496,9 @@ impl<S: MulticastSocket> HostGroupTransport<S> {
         let ends = !S::found_no_room(error) && S::lost_datagram(error).is_none();
         if ends {
             wz_session_core::diag_warn!(
-                "group {}: its socket refused a send for good, which ends the link: {error:?}",
-                AddrText(self.group)
+                "group {}: its socket refused a send for good, which ends the link: {}",
+                AddrText(self.group),
+                CallText(*error)
             );
             self.carrier.fail();
         }
@@ -1648,8 +1651,9 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
                 Ok(None) => return false,
                 Err(e) => {
                     wz_session_core::diag_warn!(
-                        "group {}: its socket failed a receive: {e:?}",
-                        AddrText(self.group)
+                        "group {}: its socket failed a receive: {}",
+                        AddrText(self.group),
+                        CallText(e)
                     );
                     self.carrier.fail();
                     return false;
@@ -1690,8 +1694,9 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
             Ok(None) => ReadyRead::Nothing,
             Err(e) => {
                 wz_session_core::diag_warn!(
-                    "group {}: its socket failed a receive: {e:?}",
-                    AddrText(self.group)
+                    "group {}: its socket failed a receive: {}",
+                    AddrText(self.group),
+                    CallText(e)
                 );
                 self.carrier.fail();
                 ReadyRead::Unread
@@ -1732,8 +1737,9 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
                 Ok(None) => return false,
                 Err(e) => {
                     wz_session_core::diag_warn!(
-                        "group {}: its socket failed a receive: {e:?}",
-                        AddrText(self.group)
+                        "group {}: its socket failed a receive: {}",
+                        AddrText(self.group),
+                        CallText(e)
                     );
                     self.carrier.fail();
                     return false;
@@ -1839,8 +1845,9 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
             Err(e) => {
                 if !self.refused(&e) {
                     wz_session_core::diag_warn!(
-                        "group {}: its socket failed a send: {e:?}",
-                        AddrText(self.group)
+                        "group {}: its socket failed a send: {}",
+                        AddrText(self.group),
+                        CallText(e)
                     );
                 }
                 GroupSend::Failed

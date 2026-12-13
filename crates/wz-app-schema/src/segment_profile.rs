@@ -165,8 +165,15 @@ impl Field {
     /// The field's value in `header`, which holds at least the whole header.
     #[inline]
     pub fn read(&self, header: &[u8]) -> u64 {
-        self.order
-            .read(&header[self.offset..self.offset + self.bytes])
+        self.order.read(self.bytes_in(header))
+    }
+
+    /// The field's bytes in `header`: all of them in one that holds the whole header, and what
+    /// of them a shorter one holds.
+    #[inline]
+    pub fn bytes_in<'h>(&self, header: &'h [u8]) -> &'h [u8] {
+        let rest = header.get(self.offset..).unwrap_or_default();
+        rest.get(..self.bytes).unwrap_or(rest)
     }
 
     /// The largest value the field's bytes hold.
@@ -181,8 +188,11 @@ impl Field {
     /// [`Self::max_value`] first.
     #[inline]
     pub fn write(&self, header: &mut [u8], value: u64) {
-        self.order
-            .write(&mut header[self.offset..self.offset + self.bytes], value);
+        let rest = header.get_mut(self.offset..).unwrap_or_default();
+        let bytes = self.bytes.min(rest.len());
+        if let Some(at) = rest.get_mut(..bytes) {
+            self.order.write(at, value);
+        }
     }
 }
 
@@ -301,25 +311,12 @@ impl SegmentProfile {
     pub fn from_tree(root: &Json5Value) -> Result<Self, DocError> {
         let doc = Pointer::text("");
         let entries = doc.object(root)?;
-        doc.check_keys(entries, &["name", SEGMENTS_KEY])?;
+        doc.check_keys(entries, "name, segments")?;
         let name = read_name(&doc.key("name"), doc.required(entries, "name")?)?;
 
         let path = Pointer::text("/segments");
         let body = path.object(doc.required(entries, SEGMENTS_KEY)?)?;
-        path.check_keys(
-            body,
-            &[
-                "fields",
-                "crc",
-                "stream",
-                "transfer",
-                "total",
-                "offset",
-                "offset_unit",
-                "segment_bytes",
-                "last",
-                "total_max",
-            ],
+        path.check_keys(body, "fields, crc, stream, transfer, total, offset, offset_unit, segment_bytes, last, total_max",
         )?;
         let fields = read_fields(path.required(body, "fields")?, &path.key("fields"))?;
         let header_bytes = fields.iter().map(|f| f.bytes).sum();
@@ -576,7 +573,7 @@ fn read_fields(value: &Json5Value, path: &Pointer<'_>) -> Result<Vec<Field>, Doc
     for (i, item) in items.iter().enumerate() {
         let here = path.index(i);
         let entries = here.object(item)?;
-        here.check_keys(entries, &["name", "bytes", "order", "equals"])?;
+        here.check_keys(entries, "name, bytes, order, equals")?;
 
         let named = |name: &str| fields.iter().any(|f| f.name == name);
         let (name, bytes) = read_field_head(&here, entries, &named)?;
@@ -641,4 +638,35 @@ fn read_crc(value: &Json5Value, path: &Pointer<'_>, fields: &[Field]) -> Result<
         engine: crc.engine,
         cover,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::String;
+
+    use super::{Field, Order};
+
+    /// A field is read and written in its own bytes of a whole header, and only in what of them a
+    /// shorter header holds, as a field of that many bytes. Turned red by `Field::bytes_in` or `write` reaching past the field
+    /// or past the header.
+    #[test]
+    fn a_field_reads_and_writes_its_own_bytes_and_what_a_short_header_holds() {
+        let field = Field {
+            name: String::from("total"),
+            bytes: 2,
+            offset: 1,
+            order: Order::Big,
+            equals: None,
+        };
+        let mut header = [9u8, 0, 0, 9];
+        field.write(&mut header, 0x0102);
+        assert_eq!(header, [9, 1, 2, 9]);
+        assert_eq!(field.bytes_in(&header), &[1, 2]);
+        assert_eq!(field.read(&header), 0x0102);
+        assert_eq!(field.bytes_in(&header[..2]), &[1]);
+        assert_eq!(field.read(&header[..1]), 0);
+        let mut short = [7u8, 7];
+        field.write(&mut short, 0x0304);
+        assert_eq!(short, [7, 4]);
+    }
 }

@@ -340,6 +340,10 @@ import git_tree  # noqa: E402
 from git_tree import Fixture, GitError, GitTree, git, glob_regex, in_scratch, repo_env, scratch_objects  # noqa: E402
 
 SCHEMA = "wz-lane-digest/3"
+#: The form of a stored analysis (`_store`): one that holds what its making asked the tree's guard
+#: (`git_tree.ASKED`, in `Analysis.probes`), so a reading that takes it asks the guard alike. A
+#: record of another form does not say what it read and is made again (`COUNTS["unasked"]`).
+ANALYSIS_FORMAT = "wz-lane-analysis/2"
 #: The schema word of a build's key (`build_record`), apart from a lane's.
 BUILD_SCHEMA = "wz-build-digest/1"
 RUNCI = "scripts/run-ci.sh"
@@ -5470,7 +5474,7 @@ _LATEST: dict[tuple[str, bytes, str | None], list[tuple[str, Analysis]]] = {}
 #: commit of the run; the store files written and those that did not read back; the lists of
 #: parted lanes' parts run (`lanes`); and the units `told` told moved or unmoved without their
 #: records. `report` says it.
-COUNTS: dict[str, int] = dict.fromkeys(("made", "stored", "carried", "written", "unwritten", "unreadable",
+COUNTS: dict[str, int] = dict.fromkeys(("made", "stored", "carried", "written", "unwritten", "unreadable", "unasked",
                                          "listed", "told moved", "told unmoved", "digests made", "digests read", "scanned", "records",
                                          "records remembered", "explanations read", "program keys read",
                                          "texts made", "texts read", "narrowed", "unjudged"),
@@ -5880,20 +5884,35 @@ def _held(ctx: Ctx, lane: str, canon: bytes, part: str | None) -> Analysis | Non
     lane, or else one the store holds, the one stored at this very commit first."""
     commit = ctx.tree.commit
     for then, latest in _LATEST.get((lane, canon, part), ()):
-        if _carried(ctx.tree.root, then, commit, latest):
+        if _carried(ctx.tree.root, then, commit, latest) and _asked_again(ctx, latest):
             COUNTS["carried"] += 1
             return latest
     asked = {then for then, _ in _LATEST.get((lane, canon, part), ())}
-    for then, text in sorted(_stored(lane, canon, part), key=lambda e: e[0] != commit):
-        d = None if then in asked else delta(ctx.tree.root, then, commit)
-        # One of a tree of another context is not read: it cannot be carried (`_carried`).
-        if d is None or d.context:
+    # The record of this very commit is found by its name, whether or not this checkout's index
+    # names it: another checkout of the clone may have made it.
+    for then in [commit, *(c for c in _stored(lane, canon, part) if c != commit)]:
+        if then in asked:
             continue
-        found = _stored_analysis(text)
-        if found is not None and _carried(ctx.tree.root, then, commit, found):
+        if then != commit:
+            d = delta(ctx.tree.root, then, commit)
+            # One of a tree of another context is not read: it cannot be carried (`_carried`).
+            if d is None or d.context:
+                continue
+        found = _stored_analysis(lane, canon, part, then)
+        if found is not None and _carried(ctx.tree.root, then, commit, found) and _asked_again(ctx, found):
             COUNTS["stored"] += 1
             return found
     return None
+
+
+def _asked_again(ctx: Ctx, a: Analysis) -> bool:
+    """Whether an analysis taken at ctx's tree says what its making asked the tree's guard; if so,
+    asked again here (`git_tree.ask_again`), so a guard hears of an analysis read back what it
+    hears of one made. One whose probes are kept no more is not taken."""
+    if not git_tree.ask_again(ctx.tree, a.probes):
+        COUNTS["unasked"] += 1
+        return False
+    return True
 
 
 def _remember(commit: str, lane: str, canon: bytes, part: str | None, a: Analysis) -> None:
@@ -6003,8 +6022,19 @@ def _forked(work: Callable[[int], object], start: int, stop: int, jobs: int,
         per = max([_RETIRE_MB] + [tool_memory.pss_mb(p) for p in pids])
         return tool_memory.room_for(more + len(pids), per) - len(pids)
 
-    out, started = wz_jobs.forked(work, start, stop, jobs, room=room,
-                                  full=lambda: tool_memory.pss_mb(os.getpid()) > _RETIRE_MB, take=take)
+    def measured(i: int) -> tuple[object, int, int, int]:
+        value = work(i)
+        me = os.getpid()
+        return value, me, tool_memory.pss_mb(me), tool_memory.peak_mb(me)
+
+    def kept(got: tuple[object, int, int, int]) -> object:
+        value, pid, held, peak = got
+        was = WORKER_MB.get(pid, (0, 0))
+        WORKER_MB[pid] = (max(was[0], held), max(was[1], peak))
+        return None if value is None else take(value)
+
+    out, started = wz_jobs.forked(measured, start, stop, jobs, room=room,
+                                  full=lambda: tool_memory.pss_mb(os.getpid()) > _RETIRE_MB, take=kept)
     POOLS.append(started)
     return out
 
@@ -6017,6 +6047,10 @@ SLOWEST: list[tuple[float, str]] = []
 POOLS: list[int] = []
 #: Each `_make_all`'s analyses and wall seconds, in order.
 MAKES: list[tuple[int, float]] = []
+#: What each worker of `_forked` held, by its pid, in MB: the most of its own after an item
+#: (`tool_memory.pss_mb`) and its resident peak (`tool_memory.peak_mb`), so a run's peak is read
+#: by worker, beside how many ran at once (`POOLS`).
+WORKER_MB: dict[int, tuple[int, int]] = {}
 SPENT = dict.fromkeys(("listing", "scanning", "analysing", "narrowing", "recording"), 0.0)
 
 
@@ -6052,8 +6086,9 @@ def _try_analyse(ctx: Ctx, lane: str, part: str | None) -> Analysis | None:
 # the record of the second tree is made from it with that tree's blobs. The reader's code is the
 # store's key (`_reader_version`); everything else is `_carried`'s test.
 
-#: Where analyses are kept between runs, one file per (lane, entry, part) holding the latest; None
-#: keeps them in this process only. In the clone's plan store (`plan_store.py`).
+#: Where analyses are kept between runs, one record per (lane, entry, part, commit), and in its
+#: index the commits of the latest of each (lane, entry, part); None keeps them in this process
+#: only. In the clone's plan store (`plan_store.py`).
 STORE: Path | None = plan_store.store("lane-digest/analyses")
 #: Where what the analyses asked of their trees' paths is kept, for all of them once.
 git_tree.PROBES_STORE = plan_store.store("lane-digest/probes")
@@ -6144,8 +6179,10 @@ def _tree(root: Path, commit: str) -> GitTree:
 
 
 #: Where the reader's version is kept with the size and modification time of each file it was
-#: hashed from, one file per checkout of the reader; None keeps none. In the plan store.
-READER_STORE: Path | None = plan_store.store("lane-digest/reader")
+#: hashed from, one file per checkout of the reader, named by its path; None keeps none. An index
+#: of the plan store, under the checkout's products, not a record: the times are the checkout's,
+#: which another lay of the same tree does not share, so the file is a memo of one checkout.
+READER_STORE: Path | None = plan_store.index(plan_store.store("lane-digest/reader"))
 
 
 @functools.lru_cache(maxsize=None)
@@ -6224,37 +6261,52 @@ def _keep_reader_version(files: dict[str, tuple[int, int]], version: str) -> Non
         COUNTS["unwritten"] += 1
 
 
-def _store_file(lane: str, canon: bytes, part: str | None) -> Path | None:
+def _slot(lane: str, canon: bytes, part: str | None) -> str:
+    """The name of (lane, entry, part): what an analysis is of, but for the tree."""
+    return hashlib.sha256(canon + f"\0{lane}\0{part or ''}".encode()).hexdigest()
+
+
+def _store_file(lane: str, canon: bytes, part: str | None, commit: str) -> Path | None:
+    """The record of the analysis of (lane, entry, part) at `commit`: its name holds every input
+    of the analysis, the reader's code with the commit's tree, so it is written with one content."""
     if STORE is None:
         return None
-    name = hashlib.sha256(canon + f"\0{lane}\0{part or ''}".encode()).hexdigest()
-    return STORE / _reader_version()[:16] / f"{name}.json"
+    name = _sha(f"{_slot(lane, canon, part)}\0{commit}")
+    return STORE / _reader_version()[:16] / name[:2] / f"{name}.json"
 
 
-#: How many analyses of one (lane, entry, part) the store keeps, the latest first: a plan reads a
+def _index_file(lane: str, canon: bytes, part: str | None) -> Path | None:
+    """The index of (lane, entry, part): the commits of its latest records."""
+    index = plan_store.index(STORE)
+    if index is None:
+        return None
+    return index / _reader_version()[:16] / f"{_slot(lane, canon, part)}.json"
+
+
+#: How many analyses of one (lane, entry, part) the index names, the latest first: a plan reads a
 #: base and a changed tree, and the next plan reads both again.
 _STORE_DEPTH = 4
-#: The store's files read last, by path: [(commit, the analysis's text)], the latest first.
-_STORED = git_tree.Bounded(4 << 20, lambda _path, kept: sum(len(text) for _, text in kept))
+#: The indexes read last, by path: the commits they name, the latest first.
+_STORED = git_tree.Bounded(1 << 20, lambda _path, kept: sum(len(commit) for commit in kept))
 
 
-def _stored(lane: str, canon: bytes, part: str | None) -> list[tuple[str, str]]:
-    """The stored analyses of (lane, entry, part) with their commits, the latest first, each as its
-    text (`_stored_analysis`): most are asked only for their commit. No analysis when the store has
-    none or its file does not read as one. The file's first line says whose it is, and each one after it
-    is a commit, a blank and its analysis."""
-    path = _store_file(lane, canon, part)
+def _stored(lane: str, canon: bytes, part: str | None) -> list[str]:
+    """The commits of the stored analyses of (lane, entry, part), the latest first, as its index
+    names them; each is read when asked (`_stored_analysis`), as most are asked only for their
+    commit. None when the store has no index of it or its file does not read as one. The index's
+    first line says whose it is, and each one after it is a commit."""
+    path = _index_file(lane, canon, part)
     if path is None:
         return []
     return _STORED.take(path, lambda: _read_stored(path, lane, part))
 
 
-def _read_stored(path: Path, lane: str, part: str | None) -> list[tuple[str, str]]:
+def _read_stored(path: Path, lane: str, part: str | None) -> list[str]:
     try:
         head, *lines = plan_store.read_text(path).splitlines()
-        if json.loads(head) != {"lane": lane, "part": part}:
+        if json.loads(head) != {"lane": lane, "part": part} or not all(_COMMIT_ID.fullmatch(c) for c in lines):
             return []
-        return [(commit, text) for commit, _, text in (line.partition(" ") for line in lines)]
+        return lines
     except FileNotFoundError:
         return []
     except (OSError, ValueError):
@@ -6262,15 +6314,24 @@ def _read_stored(path: Path, lane: str, part: str | None) -> list[tuple[str, str
         return []
 
 
-def _stored_analysis(text: str) -> Analysis | None:
-    """The analysis of a stored text; None for a text that does not read as one."""
+def _stored_analysis(lane: str, canon: bytes, part: str | None, commit: str) -> Analysis | None:
+    """The stored analysis of (lane, entry, part) at `commit`; None where the store has none, as a
+    trim lets go of a record its index still names, or its record does not read as one."""
+    path = _store_file(lane, canon, part, commit)
+    if path is None:
+        return None
     try:
-        a = json.loads(text)
+        a = json.loads(plan_store.read_text(path))
+        if a.get("format") != ANALYSIS_FORMAT:
+            COUNTS["unasked"] += 1
+            return None
         return _shared(Analysis(
             a["runci"], dict(a["scripts"]), set(a["files"]), dict(a["links"]), list(a["lock"]),
             list(a["opaque"]), dict(a["views"]), frozenset(a["reads"]), dict(a["why"]), dict(a["via"]),
             str(a["probes"])))
-    except (ValueError, KeyError, TypeError):
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError):
         COUNTS["unreadable"] += 1
         return None
 
@@ -6328,20 +6389,27 @@ def _shared(a: Analysis) -> Analysis:
 
 
 def _store(lane: str, canon: bytes, part: str | None, commit: str, a: Analysis) -> None:
-    path = _store_file(lane, canon, part)
+    path = _store_file(lane, canon, part, commit)
     if path is None:
         return
-    text = json.dumps({**a._asdict(), "files": sorted(a.files), "reads": sorted(a.reads)}, sort_keys=True)
-    kept = [(commit, text), *(e for e in _stored(lane, canon, part) if e[0] != commit)][:_STORE_DEPTH]
-    _STORED.put(path, kept)
+    text = json.dumps({**a._asdict(), "files": sorted(a.files), "reads": sorted(a.reads), "format": ANALYSIS_FORMAT},
+                      sort_keys=True)
     try:
-        plan_store.write_text(path, "\n".join([json.dumps({"lane": lane, "part": part}),
-                                               *(f"{c} {held}" for c, held in kept)]))
+        plan_store.write_text(path, text)
     except OSError:
         # The store saves work; a run that cannot write it reads every lane itself next time.
         COUNTS["unwritten"] += 1
-    else:
-        COUNTS["written"] += 1
+        return
+    COUNTS["written"] += 1
+    index = _index_file(lane, canon, part)
+    if index is None or not _COMMIT_ID.fullmatch(commit):
+        return
+    kept = [commit, *(c for c in _stored(lane, canon, part) if c != commit)][:_STORE_DEPTH]
+    _STORED.put(index, kept)
+    try:
+        plan_store.write_text(index, "\n".join([json.dumps({"lane": lane, "part": part}), *kept]))
+    except OSError:
+        COUNTS["unwritten"] += 1
 
 
 def report() -> str:
@@ -6350,7 +6418,8 @@ def report() -> str:
     where = STORE / _reader_version()[:16] if STORE is not None else "none (this process only)"
     return (f"lane_digest: analyses {COUNTS['made']} made, {COUNTS['stored']} from the store, "
             f"{COUNTS['carried']} carried in the run; store files {COUNTS['written']} written, "
-            f"{COUNTS['unwritten']} unwritten, {COUNTS['unreadable']} unreadable; parts listed "
+            f"{COUNTS['unwritten']} unwritten, {COUNTS['unreadable']} unreadable, {COUNTS['unasked']} not saying "
+            f"what they asked; parts listed "
             f"{COUNTS['listed']} time(s); told without records {COUNTS['told moved']} moved, "
             f"{COUNTS['told unmoved']} unmoved; digests {COUNTS['digests made']} made, "
             f"{COUNTS['digests read']} read back; records {COUNTS['records']} in {SPENT['recording']:.1f} s, "
@@ -6365,7 +6434,16 @@ def report() -> str:
                f"{SPENT['listing']:.1f}, scanning {COUNTS['scanned']} Rust source(s) {SPENT['scanning']:.1f}, "
                f"narrowing {COUNTS['narrowed']} part(s) {SPENT['narrowing']:.1f}, "
                f"analysing {SPENT['analysing']:.1f} "
-               f"({', '.join(f'{n} in {seconds:.1f}' for n, seconds in MAKES)})" if MADE_BY else ""))
+               f"({', '.join(f'{n} in {seconds:.1f}' for n, seconds in MAKES)}); {_memory()}" if MADE_BY else ""))
+
+
+def _memory() -> str:
+    """What this process and its workers held, in MB (`WORKER_MB`): a run's peak is these at once."""
+    me = os.getpid()
+    held = sorted(WORKER_MB.values(), reverse=True)
+    return (f"MB held by this process {tool_memory.pss_mb(me)} (peak {tool_memory.peak_mb(me)} resident), "
+            f"by {len(held)} worker(s) at most {max((h for h, _ in held), default=0)} after an item "
+            f"(peak {max((p for _, p in held), default=0)} resident)")
 
 
 
@@ -7640,16 +7718,19 @@ def keep_stores() -> None:
     key is kept (`_Digests`, `EXPLAIN_STORE`)."""
     for digests in _DIGESTS.values():
         digests.keep()
-    for path, table, new in _EXPLAINED.values():
-        if path is None or not new[0]:
-            continue
-        new[0] = False
-        try:
-            plan_store.write_text(path, json.dumps(table, sort_keys=True))
-        except OSError:
-            COUNTS["unwritten"] += 1
-        else:
-            COUNTS["written"] += 1
+    for named, table, new in _EXPLAINED.values():
+        made = sorted(new)
+        new.clear()
+        for lane_id in made:
+            path = _explained_file(named, lane_id)
+            if path is None:
+                continue
+            try:
+                plan_store.write_text(path, json.dumps({"lane": lane_id, "said": table[lane_id]}, sort_keys=True))
+            except OSError:
+                COUNTS["unwritten"] += 1
+            else:
+                COUNTS["written"] += 1
 
 
 def _digest_of(rec: _Record) -> str:
@@ -7797,7 +7878,7 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
                     continue
                 listed[lane] = parts
                 COUNTS["listed"] += 1
-                _store_parts(ctx.tree, lane, argv, parts)
+                _store_parts(ctx.tree, argv, parts)
             SPENT["listing"] += time.monotonic() - started
         try:
             units = runci_plan.plan(ctx.text, None, ctx.hosted, tables.get("commands"),
@@ -7848,12 +7929,12 @@ def _stored_parts(tree: GitTree, argv: list[str]) -> list[str] | None:
     return parts
 
 
-def _store_parts(tree: GitTree, lane: str, argv: list[str], parts: list[str]) -> None:
+def _store_parts(tree: GitTree, argv: list[str], parts: list[str]) -> None:
     path = _parts_file(tree, argv)
     if path is None:
         return
     try:
-        plan_store.write_text(path, json.dumps({"lane": lane, "argv": argv, "tree": tree.tree, "parts": parts}))
+        plan_store.write_text(path, json.dumps({"argv": argv, "tree": tree.tree, "parts": parts}, sort_keys=True))
     except OSError:
         # The store saves work; a run that cannot write it lists the parts itself next time.
         COUNTS["unwritten"] += 1
@@ -7883,26 +7964,70 @@ def _unkeyed_variable(name: str) -> bool:
 UNKEYED: dict[tuple[str, tuple[str, ...], str], str] = {}
 
 
-#: Where each program's key is kept, by what it is asked with: a key is a function of a commit's
-#: tree, the words, the directory, the variables `_PROGRAM_ENVIRON` matches, what the machine
-#: reports and the reader's code, which name its file; the file holds the last
-#: `KEPT_PROGRAM_KEYS` commits' keys. None keeps none. In the clone's plan store (`plan_store.py`).
+#: Where each program's key is kept: a key is a function of a commit's tree, the words, the
+#: directory, the variables `_PROGRAM_ENVIRON` matches, what the machine reports and the reader's
+#: code, which name its record; the index of what it is asked with names the last
+#: `KEPT_PROGRAM_KEYS` commits that have one. None keeps none. In the clone's plan store
+#: (`plan_store.py`).
 PROGRAM_KEYS_STORE: Path | None = plan_store.store("lane-digest/program-keys")
 KEPT_PROGRAM_KEYS = 8
 
 
-def _program_key_file(root: Path, commit: str, path: str, argv: list[str], cwd: str, env: list[str],
-                      env_reader: EnvReader | None) -> Path | None:
+def _program_slot(root: Path, commit: str, path: str, argv: list[str], cwd: str, env: list[str],
+                  env_reader: EnvReader | None) -> str | None:
+    """The name of what a program is asked with, but for the commit."""
     if PROGRAM_KEYS_STORE is None or env_reader not in (None, machine_reader):
         return None
     try:
         channel, _ = _tree_env(_tree(root, commit))
     except GitError:
         return None
-    asked = _sha(_canon([path, list(argv), cwd, sorted(env),
-                         {k: v for k, v in sorted(os.environ.items()) if _PROGRAM_ENVIRON.match(k)},
-                         machine_reader(channel)]))
-    return PROGRAM_KEYS_STORE / _reader_version()[:16] / f"{asked[:32]}.json"
+    return _sha(_canon([path, list(argv), cwd, sorted(env),
+                        {k: v for k, v in sorted(os.environ.items()) if _PROGRAM_ENVIRON.match(k)},
+                        machine_reader(channel)]))
+
+
+def _program_key_file(slot: str, commit: str) -> Path:
+    assert PROGRAM_KEYS_STORE is not None
+    name = _sha(f"{slot}\0{commit}")
+    return PROGRAM_KEYS_STORE / _reader_version()[:16] / name[:2] / f"{name}.json"
+
+
+def _program_key_index(slot: str) -> Path | None:
+    index = plan_store.index(PROGRAM_KEYS_STORE)
+    return None if index is None else index / _reader_version()[:16] / f"{slot[:32]}.json"
+
+
+def _program_key_commits(slot: str) -> list[str]:
+    """The commits the index of `slot` names, the latest first; none where it has no index."""
+    path = _program_key_index(slot)
+    if path is None:
+        return []
+    try:
+        doc = json.loads(plan_store.read_text(path))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError):
+        COUNTS["unreadable"] += 1
+        return []
+    return [c for c in doc if isinstance(c, str) and _COMMIT_ID.fullmatch(c)] if isinstance(doc, list) else []
+
+
+def _kept_program_key(slot: str, commit: str) -> dict | None:
+    """The record of `slot` at `commit`: its key (None: it has none), why it has none and what it
+    read; None where the store has none or it does not read as one."""
+    try:
+        doc = json.loads(plan_store.read_text(_program_key_file(slot, commit)))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        COUNTS["unreadable"] += 1
+        return None
+    if not (isinstance(doc, dict) and isinstance(doc.get("why"), str) and isinstance(doc.get("reads"), list)
+            and (doc.get("key") is None or isinstance(doc.get("key"), str))):
+        COUNTS["unreadable"] += 1
+        return None
+    return doc
 
 
 def _program_key_carried(root: Path, then: str, now: str, reads: list[str]) -> bool:
@@ -7924,44 +8049,40 @@ def program_digest(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
     alone."""
     env = list(env)
     commit = _commit_of(root, rev)
-    file = (_program_key_file(root, commit, path, argv, cwd, env, env_reader)
+    slot = (_program_slot(root, commit, path, argv, cwd, env, env_reader)
             if _COMMIT_ID.fullmatch(commit) else None)
-    kept: list = []
-    if file is not None:
-        try:
-            doc = json.loads(plan_store.read_text(file))
-        except FileNotFoundError:
-            doc = None
-        except (OSError, ValueError):
-            COUNTS["unreadable"] += 1
-            doc = None
-        kept = [e for e in (doc if isinstance(doc, list) else [])
-                if isinstance(e, dict) and isinstance(e.get("commit"), str) and isinstance(e.get("why"), str)
-                and (e.get("key") is None or isinstance(e.get("key"), str))
-                and isinstance(e.get("reads"), list)]
-        for e in kept:
-            if e["commit"] == commit or (e["key"] is not None
-                                         and _program_key_carried(root, e["commit"], commit, e["reads"])):
-                COUNTS["program keys read"] += 1
-                if e["key"] is None:
-                    UNKEYED[(path, tuple(argv), cwd)] = e["why"]
-                    return None
-                if e["commit"] != commit:
-                    _keep_program_key(file, kept, {**e, "commit": commit})
-                return e["key"]
+    commits: list[str] = []
+    if slot is not None:
+        commits = _program_key_commits(slot)
+        for then in [commit, *(c for c in commits if c != commit)]:
+            e = _kept_program_key(slot, then)
+            if e is None or not (then == commit or (e["key"] is not None
+                                                    and _program_key_carried(root, then, commit, e["reads"]))):
+                continue
+            COUNTS["program keys read"] += 1
+            if e["key"] is None:
+                UNKEYED[(path, tuple(argv), cwd)] = e["why"]
+                return None
+            if then != commit:
+                _keep_program_key(slot, commits, commit, e)
+            return e["key"]
     rec = program_record(root, commit, path, argv, cwd=cwd, env=env, env_reader=env_reader)
     got = None if rec is None else _sha(_canon(rec))
-    if file is not None:
+    if slot is not None:
         why = UNKEYED.get((path, tuple(argv), cwd), "") if got is None else ""
         reads = [] if rec is None else sorted({p for p, _ in rec["scripts"]} | {p for p, _, _ in rec["files"]})
-        _keep_program_key(file, kept, {"commit": commit, "key": got, "why": why, "reads": reads})
+        _keep_program_key(slot, commits, commit, {"key": got, "why": why, "reads": reads})
     return got
 
 
-def _keep_program_key(file: Path, kept: list, entry: dict) -> None:
-    entries = [entry] + [e for e in kept if e["commit"] != entry["commit"]]
+def _keep_program_key(slot: str, commits: list[str], commit: str, entry: dict) -> None:
+    """Keeps the record of `slot` at `commit` and names it first in the slot's index."""
     try:
-        plan_store.write_text(file, json.dumps(entries[:KEPT_PROGRAM_KEYS]))
+        plan_store.write_text(_program_key_file(slot, commit),
+                              json.dumps({k: entry[k] for k in ("key", "why", "reads")}, sort_keys=True))
+        index = _program_key_index(slot)
+        if index is not None:
+            plan_store.write_text(index, json.dumps([commit, *(c for c in commits if c != commit)][:KEPT_PROGRAM_KEYS]))
     except OSError:
         COUNTS["unwritten"] += 1
     else:
@@ -8559,9 +8680,9 @@ def _runci_lines(before: dict, after: dict) -> list[str]:
 #: None keeps none. In the clone's plan store (`plan_store.py`).
 EXPLAIN_STORE: Path | None = plan_store.store("lane-digest/explanations")
 
-#: The sentences of each pair of trees as named, by (checkout, names, commits, reader), with the
-#: file they are kept in and whether this process added one.
-_EXPLAINED: dict[tuple, tuple[Path | None, dict[str, str], list[bool]]] = {}
+#: The sentences of each pair of trees as named, by (checkout, names, commits, reader), with what
+#: names their records (`_explained_file`) and the lanes whose sentence this process made.
+_EXPLAINED: dict[tuple, tuple[list | None, dict[str, str], set[str]]] = {}
 
 
 class Form(NamedTuple):
@@ -8626,30 +8747,39 @@ def explain(root: Path, base: str, head: str, lane_id: str, *, env_reader: EnvRe
     commits = (_commit_of(root, base), _commit_of(root, head))
     key = (str(Path(root).resolve()), base, head, *commits, reader)
     if key not in _EXPLAINED:
-        path = None
         digests = _digests(root, reader)
         marks = [digests._mark(c) for c in commits]
-        if EXPLAIN_STORE is not None and None not in marks:
-            name = _sha(json.dumps([base, head, *commits, *marks]))[:32]
-            path = EXPLAIN_STORE / _reader_version()[:16] / f"{name}.json"
-        table: dict[str, str] = {}
+        _EXPLAINED[key] = ([base, head, *commits, *marks] if None not in marks else None, {}, set())
+    named, table, new = _EXPLAINED[key]
+    if lane_id not in table:
+        path = _explained_file(named, lane_id)
         if path is not None:
             try:
                 doc = json.loads(plan_store.read_text(path))
-                if isinstance(doc, dict) and all(isinstance(v, str) for v in doc.values()):
-                    table = doc
+                if isinstance(doc, dict) and doc.get("lane") == lane_id and isinstance(doc.get("said"), str):
+                    table[lane_id] = doc["said"]
+                else:
+                    COUNTS["unreadable"] += 1
             except FileNotFoundError:
                 pass
             except (OSError, ValueError):
                 COUNTS["unreadable"] += 1
-        _EXPLAINED[key] = (path, table, [False])
-    path, table, new = _EXPLAINED[key]
-    if lane_id in table:
-        COUNTS["explanations read"] += 1
-    else:
-        table[lane_id] = _explain(root, base, head, lane_id, env_reader=env_reader)
-        new[0] = path is not None
+        if lane_id not in table:
+            table[lane_id] = _explain(root, base, head, lane_id, env_reader=env_reader)
+            if path is not None:
+                new.add(lane_id)
+            return table[lane_id]
+    COUNTS["explanations read"] += 1
     return table[lane_id]
+
+
+def _explained_file(named: list | None, lane_id: str) -> Path | None:
+    """The record of what `explain` says of one lane between two trees as named (`named`: the
+    names, the commits and what the machine reports at each; None where it cannot be keyed)."""
+    if EXPLAIN_STORE is None or named is None:
+        return None
+    name = _sha(_canon([*named, lane_id]))
+    return EXPLAIN_STORE / _reader_version()[:16] / name[:2] / f"{name}.json"
 
 
 def _chain(a: Analysis, text: str) -> str:
@@ -8839,7 +8969,7 @@ class _Digests:
         self.root = root
         self.reader = reader
         self.tables: dict[tuple[str, str], dict[str, str]] = {}
-        self.new: set[tuple[str, str]] = set()
+        self.new: set[tuple[tuple[str, str], str]] = set()
         self.marks: dict[str, str | None] = {}
 
     def _mark(self, rev: str) -> str | None:
@@ -8855,48 +8985,55 @@ class _Digests:
                 self.marks[rev] = _sha(_canon(self.reader(channel)))[:16]
         return self.marks[rev]
 
-    def _file(self, key: tuple[str, str]) -> Path | None:
+    def _file(self, key: tuple[str, str], lane_id: str) -> Path | None:
+        """The record of one lane's digest at (commit, declarations' commit): one a lane, so two
+        runs that made other lanes of one commit write other records, never one table each."""
         if DIGEST_STORE is None or not all(_COMMIT_ID.fullmatch(c) for c in key if c):
             return None
         mark = self._mark(key[0])
         if mark is None:
             return None
-        return DIGEST_STORE / _reader_version()[:16] / f"{key[0]}-{key[1] or 'own'}-{mark}.json"
+        name = _sha(_canon([key[0], key[1], mark, lane_id]))
+        return DIGEST_STORE / _reader_version()[:16] / name[:2] / f"{name}.json"
 
     def of(self, rev: str, lane_id: str, decls_from: str | None) -> str:
         rev = _commit_of(self.root, rev)
         decls_from = None if decls_from is None else _commit_of(self.root, decls_from)
         key = (rev, decls_from or "")
-        if key not in self.tables:
-            self.tables[key] = {}
-            path = self._file(key)
+        table = self.tables.setdefault(key, {})
+        if lane_id not in table:
+            path = self._file(key, lane_id)
             if path is not None:
                 try:
                     doc = json.loads(plan_store.read_text(path))
-                    if isinstance(doc, dict) and all(isinstance(v, str) for v in doc.values()):
-                        self.tables[key] = doc
+                    if isinstance(doc, dict) and doc.get("lane") == lane_id and isinstance(doc.get("digest"), str):
+                        table[lane_id] = doc["digest"]
+                    else:
+                        COUNTS["unreadable"] += 1
                 except FileNotFoundError:
                     pass
                 except (OSError, ValueError):
                     COUNTS["unreadable"] += 1
-        table = self.tables[key]
-        if lane_id in table:
-            COUNTS["digests read"] += 1
-        else:
+            if lane_id in table:
+                COUNTS["digests read"] += 1
+                return table[lane_id]
             table[lane_id] = _digest_of(record(self.root, rev, lane_id, env_reader=self.reader,
                                                decls_from=decls_from))
             COUNTS["digests made"] += 1
-            self.new.add(key)
+            self.new.add((key, lane_id))
+        else:
+            COUNTS["digests read"] += 1
         return table[lane_id]
 
     def keep(self) -> None:
         new, self.new = self.new, set()
-        for key in sorted(new):
-            path = self._file(key)
+        for key, lane_id in sorted(new):
+            path = self._file(key, lane_id)
             if path is None:
                 continue
             try:
-                plan_store.write_text(path, json.dumps(self.tables[key], sort_keys=True))
+                plan_store.write_text(path, json.dumps({"lane": lane_id, "digest": self.tables[key][lane_id]},
+                                                       sort_keys=True))
             except OSError:
                 COUNTS["unwritten"] += 1
             else:
@@ -10980,7 +11117,7 @@ def selftest() -> int:
         expect("a carried analysis keys the lane as a fresh one does",
                kept == {lane: digest(fx3.root, quiet, lane, env_reader=reader) for lane in ("C", "G", "W")}, kept)
         with tempfile.TemporaryDirectory(prefix="wz-lane-digest-store-") as store:
-            STORE = Path(store)
+            STORE = plan_store.store("lane-digest/analyses", {plan_store.ENV: store, "WZ_ARTIFACT_ROOT": store})
             _ANALYSIS.clear()
             _LATEST.clear()
             made = analyse(context(fx3.root, quiet), "C")
@@ -10991,6 +11128,20 @@ def selftest() -> int:
             # Red if the store loses a field, or its analysis is not carried to the next tree.
             expect("a stored analysis is read back as made and carried to a tree it did not read",
                    back == made and back is not made, (back, made))
+            # Red if the record of the commit asked is found only through the index of the checkout
+            # that made it: another checkout of the clone, with an index of its own, reads it by name.
+            STORE = plan_store.store("lane-digest/analyses",
+                                     {plan_store.ENV: store, "WZ_ARTIFACT_ROOT": str(Path(store) / "other")})
+            _ANALYSIS.clear()
+            _LATEST.clear()
+            _STORED.clear()
+            stored_before = COUNTS["stored"]
+            by_name = analyse(context(fx3.root, quiet), "C")
+            expect("a stored analysis of the commit asked is read by its name where no index names it",
+                   by_name == made and by_name is not made and COUNTS["stored"] == stored_before + 1
+                   and not any((Path(store) / "other").rglob("*.json")),
+                   (COUNTS["stored"] - stored_before, sorted((Path(store) / "other").rglob("*.json"))))
+            STORE = plan_store.store("lane-digest/analyses", {plan_store.ENV: store, "WZ_ARTIFACT_ROOT": store})
             # Red if what two analyses hold alike is held twice.
             expect("analyses that hold the same thing hold it once",
                    all(one is other for one, other in zip(back, made)), (back, made))
@@ -10998,6 +11149,77 @@ def selftest() -> int:
             apart = Analysis(*copy.deepcopy(tuple(made)))
             expect("an analysis whose parts are shared is the same", _shared(apart) == made
                    and all(type(a) is type(b) for a, b in zip(_shared(apart), made)))
+
+            # Red if an analysis read back from the store asks the tree's guard otherwise than its
+            # making did: a derivation that records what it reads (`dll_lanes.py --check`) reads
+            # the store's analyses as it reads those it makes.
+            def guard_heard(rev: str) -> dict[str, list[str]]:
+                tid = git(fx3.root, "rev-parse", f"{rev}^{{tree}}").decode().strip()
+                _ANALYSIS.clear()
+                _LATEST.clear()
+                _STORED.clear()
+                _CTX.clear()
+                with git_tree.guarded(tid, git_tree.Declaration(()), record=True) as heard_by:
+                    ctx_ = context(fx3.root, rev)
+                    for lane_ in ("C", "G", "W"):
+                        analyse(ctx_, lane_)
+                return {kind: sorted(paths) for kind, paths in heard_by.asked.items()}
+
+            asked_store = str(Path(store) / "asked")
+            STORE = plan_store.store("lane-digest/analyses", {plan_store.ENV: asked_store, "WZ_ARTIFACT_ROOT": asked_store})
+            made_before, stored_before = COUNTS["made"], COUNTS["stored"]
+            heard_made = guard_heard(quiet)
+            made_then = COUNTS["made"] - made_before
+            heard_back = guard_heard(quiet)
+            expect("an analysis read back asks the tree's guard what its making asked",
+                   made_then == 3 and COUNTS["made"] - made_before == 3 and COUNTS["stored"] - stored_before == 3
+                   and heard_back == heard_made and "scripts/lib/gate.py" in heard_made["read"],
+                   (made_then, COUNTS["stored"] - stored_before, heard_made, heard_back))
+            # Red if an analysis record or the probes it names holds what it asked its guard in place
+            # of the name of the questions, kept apart once (`git_tree.gather`).
+            shaped = str(Path(store) / "shaped")
+            STORE = plan_store.store("lane-digest/analyses", {plan_store.ENV: shaped, "WZ_ARTIFACT_ROOT": shaped})
+            made_before = COUNTS["made"]
+            guard_heard(quiet)
+            records = [json.loads(p.read_text(encoding="utf-8")) for p in STORE.rglob("*.json")
+                       if "format" in p.read_text(encoding="utf-8")]
+            STORE = plan_store.store("lane-digest/analyses", {plan_store.ENV: asked_store, "WZ_ARTIFACT_ROOT": asked_store})
+            named = [git_tree.gathered(r["probes"]) for r in records]
+            expect("an analysis record names its probes, which name what it asked its guard, and hold no question",
+                   COUNTS["made"] - made_before == 3 and len(records) == 3
+                   and all(a is not None and a.asked and git_tree._questions(a.asked) is not None
+                           and not any(p[0] == git_tree.ASKED for p in a.rest) for a in named)
+                   and not any({"questions", "asked"} & set(r) for r in records), (records, named))
+            # Red if a change to a file one analysis read makes another again, or not that one.
+            touched = fx3.commit({"scripts/lib/gate.py": FIXTURE["scripts/lib/gate.py"] + "# asked\n"}, None)
+            _ANALYSIS.clear()
+            _LATEST.clear()
+            _STORED.clear()
+            _CTX.clear()
+            ctx_touched = context(fx3.root, touched)
+            again_made = {}
+            for lane_ in ("C", "G", "W"):
+                before = COUNTS["made"]
+                analyse(ctx_touched, lane_)
+                again_made[lane_] = COUNTS["made"] - before
+            fx3.commit({"scripts/lib/gate.py": FIXTURE["scripts/lib/gate.py"] + "# read\n"}, None)
+            expect("a change to a file one analysis read makes that analysis again and no other",
+                   again_made == {"C": 0, "G": 1, "W": 0}, again_made)
+            # Red if a record of the form before what it asked was kept is taken: it would ask the
+            # guard nothing, and a derivation that records what it reads would read less.
+            older = _store_file("C", _entry_key(ctx_touched, "C", None)[1], None, quiet)
+            doc = json.loads(older.read_text(encoding="utf-8"))
+            doc.pop("format")
+            older.unlink()
+            older.write_text(json.dumps(doc), encoding="utf-8")
+            unasked_before, made_before = COUNTS["unasked"], COUNTS["made"]
+            _ANALYSIS.clear()
+            _LATEST.clear()
+            _STORED.clear()
+            analyse(context(fx3.root, quiet), "C")
+            expect("a stored analysis that does not say what it asked is made again",
+                   COUNTS["unasked"] - unasked_before == 1 and COUNTS["made"] - made_before == 1,
+                   (COUNTS["unasked"] - unasked_before, COUNTS["made"] - made_before))
             STORE = None
         coded = fx3.commit({"scripts/lib/gate.py": FIXTURE["scripts/lib/gate.py"] + "print('read')\n"}, None)
         fx3.commit({"scripts/lib/gate.py": FIXTURE["scripts/lib/gate.py"] + "# read\n"}, None)
@@ -11071,7 +11293,7 @@ def selftest() -> int:
             # reading of them (`_built`) loses what that reading asked of the tree's paths.
             expect("an analysis of packages read before asks what reading them asked", said_again == said,
                    [f for f, x, y in zip(Analysis._fields, said, said_again) if x != y])
-            said_file = _store_file("W", _entry_key(context(fx_said.root, said_at), "W", None)[1], None)
+            said_file = _store_file("W", _entry_key(context(fx_said.root, said_at), "W", None)[1], None, said_at)
             STORE = None
             # Red if an analysis holds each question its sources' strings ask of the tree's paths (9000
             # of them here, a million and a half of a real lane) in place of the name they are kept
@@ -11144,6 +11366,15 @@ def selftest() -> int:
         expect("a worker past its size ends after its analysis and a fresh fork takes the next",
                sorted(retired) == [0, 1, 2, 3, 4] and len({v for v, _, _ in retired.values()}) == 5
                and len(retired_pools) == 1 and retired_pools[0] >= 5, (retired, retired_pools))
+        # Red if a worker's memory is not read by worker: a run's peak is then read whole, and one
+        # with more workers at once cannot be told from one whose workers each grew.
+        retired_pids = {v for v, _, _ in retired.values()}
+        expect("each worker's memory is kept by its pid and said by worker",
+               retired_pids <= set(WORKER_MB)
+               and (not os.path.exists("/proc/self/status")
+                    or all(WORKER_MB[p][1] > 0 and WORKER_MB[p][1] >= WORKER_MB[p][0] for p in retired_pids))
+               and f"by {len(WORKER_MB)} worker(s) at most" in _memory(),
+               ({p: WORKER_MB.get(p) for p in retired_pids}, _memory()))
         # Red if the workers' number were not asked of the room the tool's budget leaves, or a room
         # for one worker made the analyses in this process.
         expect("a tool whose budget has room for one worker makes its analyses in one, the same ones",
@@ -11233,14 +11464,14 @@ def selftest() -> int:
             # Red if a digest read with a reader the store cannot key is kept: its answers can change
             # between runs.
             expect("a digest read with another machine is not kept",
-                   _Digests(fx3.root, reader)._file((noted, "")) is None)
+                   _Digests(fx3.root, reader)._file((noted, ""), "G") is None)
             channel3 = _tree_env(_tree(fx3.root, noted))[0]
             held_machine = _MACHINE.pop(channel3, None)
             try:
                 files_of = []
                 for rustc in ("rustc 1", "rustc 1", "rustc 2"):
                     _MACHINE[channel3] = {**_one_machine(channel3), "rustc": rustc}
-                    files_of.append(_Digests(fx3.root, machine_reader)._file((noted, "")))
+                    files_of.append(_Digests(fx3.root, machine_reader)._file((noted, ""), "G"))
                 # Red if this machine's digests are not kept, or are kept under one name whatever
                 # it reports, so a new compiler reads back a digest the old one was keyed by.
                 expect("this machine's digest is kept by what it reports",
@@ -11277,8 +11508,10 @@ def selftest() -> int:
         # Red if the store is keyed by how the reader was started or by the process's hash seed,
         # or a plan run again in a new process analyses again: the second run loads this file
         # through `runpy`, as a profiler does, under another seed.
-        with tempfile.TemporaryDirectory(prefix="wz-lane-digest-store-") as store:
-            runs = [_plan_in_a_new_process(fx3.root, revs3[0], revs3[1], Path(store), tables, machine, how, seed)
+        with tempfile.TemporaryDirectory(prefix="wz-lane-digest-store-") as store, \
+                tempfile.TemporaryDirectory(prefix="wz-lane-digest-store-out-") as products:
+            runs = [_plan_in_a_new_process(fx3.root, revs3[0], revs3[1], Path(store), tables, machine, how, seed,
+                                           products=Path(products))
                     for how, seed in (("import", "1"), ("runpy", "2"))]
             expect("a plan run again in a new process makes no analysis and selects the same",
                    runs[0]["made"] > 0 and runs[0]["written"] > 0 and runs[1]["made"] == 0
@@ -11286,11 +11519,44 @@ def selftest() -> int:
                    and runs[0]["version"] == runs[1]["version"] == _reader_version(), runs)
             # Red if a store its trim emptied gives a plan another answer than a full one, or the
             # plan reads back what was let go: a record let go is made again, to the same value.
-            emptied = [plan_store.trim(kept, 0, spare=()) for kept in sorted(Path(store).glob("*/*")) if kept.is_dir()]
-            again = _plan_in_a_new_process(fx3.root, revs3[0], revs3[1], Path(store), tables, machine, "import", "3")
+            # Its record trees alone: the indexes still name what was let go, which reads as none.
+            emptied = [plan_store.trim(plan_store.store(str(kept.relative_to(store)),
+                                                        {plan_store.ENV: store, "WZ_ARTIFACT_ROOT": products}), 0, spare=())
+                       for kept in sorted(Path(store).glob("*/*")) if kept.is_dir() and not kept.parts[-2].startswith(".")]
+            again = _plan_in_a_new_process(fx3.root, revs3[0], revs3[1], Path(store), tables, machine, "import", "3",
+                                           products=Path(products))
             expect("a plan over a trimmed store makes its analyses again and selects the same",
                    emptied and all(n == 0 for n in emptied) and again["made"] == runs[0]["made"]
                    and again["stored"] == 0 and again["moved"] == runs[0]["moved"], (emptied, again, runs[0]))
+        # Red if a name of the store is written with two contents, by two processes that plan other
+        # changes, digest and explain other lanes of one commit, or the same in another order; or a
+        # record tree holds a file that is no record (a trim's books, an index, a temporary file).
+        with tempfile.TemporaryDirectory(prefix="wz-lane-digest-one-name-") as store, \
+                tempfile.TemporaryDirectory(prefix="wz-lane-digest-one-name-out-") as products:
+            contents: dict[str, set[str]] = {}
+            for how in (("plan", revs3[0], revs3[1]), ("keep", revs3[0], revs3[1], ["C"]),
+                        ("plan", revs3[1], revs3[2]), ("keep", revs3[0], revs3[1], ["W"]),
+                        ("keep", revs3[0], revs3[1], ["W", "C"]), ("plan", revs3[0], revs3[1])):
+                if how[0] == "plan":
+                    _plan_in_a_new_process(fx3.root, how[1], how[2], Path(store), tables, machine, "import", "4",
+                                           products=Path(products))
+                else:
+                    _keep_in_a_new_process(fx3.root, how[1], how[2], how[3], Path(store))
+                for path in Path(store).rglob("*"):
+                    rel = path.relative_to(store)
+                    if path.is_file():
+                        contents.setdefault(str(rel), set()).add(_sha(path.read_bytes()))
+            # Beside the records the shared store holds only the trims' locks, which a copy of a
+            # git directory leaves out; an index or a count is the checkout's, in its products.
+            locks = sorted(name for name in contents if name.startswith(f"{plan_store.BOOKS}/"))
+            twice = sorted(name for name, held in contents.items() if len(held) > 1 and name not in locks)
+            stray = sorted(name for name in contents if not name.endswith(".json") and name not in locks)
+            expect("a store's name holds one content whoever wrote it, and its record trees hold records alone",
+                   len(contents) > 0 and not twice and not stray
+                   and all(name.endswith(f"/{plan_store.LOCK}") for name in locks)
+                   and any(n.startswith("lane-digest/digests/") for n in contents)
+                   and any(n.startswith("lane-digest/explanations/") for n in contents)
+                   and any(n.startswith("lane-digest/analyses/") for n in contents), (twice, stray))
     with tempfile.TemporaryDirectory(prefix="wz-lane-digest-reader-") as kept_dir:
         READER_STORE = Path(kept_dir)
         _reader_version.cache_clear()
@@ -11553,7 +11819,8 @@ def selftest() -> int:
         _MACHINE[channel4] = _one_machine(channel4)
         try:
             with tempfile.TemporaryDirectory() as kept_keys:
-                PROGRAM_KEYS_STORE = Path(kept_keys)
+                PROGRAM_KEYS_STORE = plan_store.store("lane-digest/program-keys",
+                                                      {plan_store.ENV: kept_keys, "WZ_ARTIFACT_ROOT": kept_keys})
                 revs = (base4, source4, target4, notes4)
                 fresh = [program_digest(fx4.root, rev, "scripts/lib/q.py", run, env_reader=_one_machine) for rev in revs]
                 kept_keys_read = []
@@ -12337,10 +12604,11 @@ print(json.dumps({"moved": moved, "version": ns["_reader_version"](), **ns["COUN
 
 
 def _plan_in_a_new_process(root: Path, rev: str, end: str, store: Path, tables: dict, machine: dict[str, str],
-                           how: str, seed: str) -> dict:
+                           how: str, seed: str, products: Path | None = None) -> dict:
     """`plan_for_diff(root, rev, rev, end)` in a new python process loading this file `how`
-    ("import" or "runpy"), with `store` as the artifact root and the plan store, and `seed` as its hash seed."""
-    env = dict(os.environ, WZ_ARTIFACT_ROOT=str(store), WZ_PLAN_STORE=str(store), PYTHONHASHSEED=seed)
+    ("import" or "runpy"), with `store` as the plan store and the artifact root (`products`
+    where given), and `seed` as its hash seed."""
+    env = dict(os.environ, WZ_ARTIFACT_ROOT=str(products or store), WZ_PLAN_STORE=str(store), PYTHONHASHSEED=seed)
     arg = json.dumps([str(_SELF.parent), how, str(root), rev, rev, end, tables, machine])
     done = subprocess.run([sys.executable, "-c", _PLAN_IN_A_NEW_PROCESS, arg], capture_output=True, env=env,
                           check=False)
@@ -12348,6 +12616,32 @@ def _plan_in_a_new_process(root: Path, rev: str, end: str, store: Path, tables: 
         raise AssertionError(f"lane_digest selftest: a plan in a new process failed: "
                              f"{done.stderr.decode(errors='replace')}")
     return json.loads(done.stdout.decode().strip().splitlines()[-1])
+
+
+_KEEP_IN_A_NEW_PROCESS = """
+import json, sys
+lib, root, base, head, lanes = json.loads(sys.argv[1])
+sys.path.insert(0, lib)
+import lane_digest
+at = lane_digest.Path(root)
+for lane in lanes:
+    lane_digest.digest(at, base, lane, env_reader=lane_digest._one_machine)
+    lane_digest.explain(at, base, head, lane, env_reader=lane_digest._one_machine)
+lane_digest.keep_stores()
+"""
+
+
+def _keep_in_a_new_process(root: Path, base: str, head: str, lanes: list[str], store: Path) -> None:
+    """The digests of `lanes` at `base` and why each is selected between `base` and `head`, made
+    and kept in `store` by a new python process."""
+    with tempfile.TemporaryDirectory(prefix="wz-lane-digest-keep-out-") as products:
+        done = subprocess.run([sys.executable, "-c", _KEEP_IN_A_NEW_PROCESS,
+                               json.dumps([str(_SELF.parent), str(root), base, head, lanes])],
+                              capture_output=True, env=dict(os.environ, WZ_ARTIFACT_ROOT=products,
+                                                            WZ_PLAN_STORE=str(store)), check=False)
+    if done.returncode != 0:
+        raise AssertionError(f"lane_digest selftest: digests kept in a new process failed: "
+                             f"{done.stderr.decode(errors='replace')}")
 
 
 def tier_findings(decls: dict[str, lane_decl.LaneDecl], opaque: list[str]) -> list[str]:

@@ -54,7 +54,7 @@ impl KeyTable {
     pub fn from_tree(root: &Json5Value) -> Result<Self, DocError> {
         let doc = Pointer::text("");
         let entries = doc.object(root)?;
-        doc.check_keys(entries, &["name", KEYS_KEY])?;
+        doc.check_keys(entries, "name, keys")?;
         let name = read_name(&doc.key("name"), doc.required(entries, "name")?)?;
         let path = doc.key(KEYS_KEY);
         let members = path.object(doc.required(entries, KEYS_KEY)?)?;

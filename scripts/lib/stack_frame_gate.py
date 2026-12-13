@@ -5,8 +5,8 @@
 # The gate is its port, run as scripts/wz-verify.sh stack_frame_gate by every
 # caller of the gate. This file stays for --check, which reads an ELF a build
 # made, a driver's work the port refuses, and for the modules that import it
-# until they are ported: kit-lane.sh, lib/image_top_report.py,
-# lib/resource_budget_gate.py, lib/stack_bound_gate.py.
+# until they are ported: kit-lane.sh, lib/capability_cost_gate.py,
+# lib/image_top_report.py, lib/resource_budget_gate.py, lib/stack_bound_gate.py.
 
 """R3320 (no register item) -- no stack frame of a final MCU image may be larger
 than half the stack the image declares for its task.
@@ -53,6 +53,20 @@ not know reads as 0. The selftest holds each pattern it does know, and the
 population check holds the other side, an image that yields almost no frames is
 refused (a disassembly this does not understand is not an image with small
 frames).
+
+The same reader reads a host library's prologues, x86_64's and AArch64's, for the
+capability gate's `--frames` (scripts/lib/capability_cost_gate.py), which prints the
+frame of each function a name begins: on x86_64 the registers `push` saves, `sub
+$N, %rsp`, and the `add` of a negative immediate that is the short form of 128; on
+AArch64 the pair stored below sp with the pointer written back (`stp x29, x30, [sp,
+#-N]!`) and `sub sp, sp, #N` in its shifted form too (`lsl #12`). A frame larger
+than a page is lowered a page at a time, each page touched by a store of zero
+before the next, so that the guard page below the stack is met in order. Unrolled,
+each page is a `sub` and a store, and the stores do not count against the
+instructions read; past a few pages it is a loop down to a limit set below sp
+first, and the frame takes the limit and not the loop's `sub` of a page again. On
+x86_64 the return address the caller's `call` pushed is not in the frame: it is
+the caller's instruction, and the reading is of the function's own.
 
 ## Modes
 
@@ -923,8 +937,10 @@ IMAGES = (
     ),
 )
 
-_HEAD = re.compile(r"^([0-9a-f]{8}) <(.*)>:$")
-_SUB_IMM = re.compile(r"\bsub(?:w|\.w)?\s+sp,\s*(?:sp,\s*)?#(\d+)")
+_HEAD = re.compile(r"^([0-9a-f]{8}|[0-9a-f]{16}) <(.*)>:$")
+#: An immediate as objdump prints it: decimal in Thumb code, `0x` hex in AArch64 and x86_64 code.
+_NUMBER = r"(0x[0-9a-f]+|\d+)"
+_SUB_IMM = re.compile(r"\bsub(?:w|\.w)?\s+sp,\s*(?:sp,\s*)?#" + _NUMBER + r"(?:,\s*lsl\s*#(\d+))?")
 _PUSH = re.compile(r"\b(?:push|stmdb)(?:\.w)?\s+(?:sp!,\s*)?\{([^}]*)\}")
 _MOVW = re.compile(r"\bmovw\s+(r\d+|ip),\s*#(\d+)")
 _MOVT = re.compile(r"\bmovt\s+(r\d+|ip),\s*#(\d+)")
@@ -935,13 +951,41 @@ _SUB_REG = re.compile(r"\bsub(?:\.w)?\s+sp,\s*sp,\s*(r\d+|ip)")
 #: this (2026-11-03): each such function was four bytes short in the chain, six of them on that chain were
 #: the 24 bytes by which the kit's reading exceeded the bound.
 _PREDEC = re.compile(r"\bstr(?:\.w)?\s+\w+,\s*\[sp,\s*#-(\d+)\]!")
+#: AArch64: a register pair stored below sp with the pointer written back.
+_PAIR_PREDEC = re.compile(r"\bstp\s+\w+,\s*\w+,\s*\[sp,\s*#-(\d+)\]!")
+#: x86_64 in AT&T syntax: a register saved, sp lowered by an immediate, and the `add` of a negative
+#: one (`0xff..80` as GNU objdump prints -128, `-128` as LLVM's does).
+_PUSH_REG = re.compile(r"\bpushq?\s+%\w+")
+_SUB_RSP = re.compile(r"\bsubq?\s+\$" + _NUMBER + r",\s*%rsp\b")
+_ADD_RSP = re.compile(r"\baddq?\s+\$(0xf[0-9a-f]{15}|-\d+),\s*%rsp\b")
+#: The store of zero that touches each page of a probed frame; it lowers nothing.
+_PROBE = re.compile(r"\$0x0,\s*\(%rsp\)|\bstr\s+xzr,\s*\[sp\]")
+#: The limit a probe loop runs sp down to, set below sp before the loop: on x86_64 from a copy of
+#: sp (`mov %rsp,%r11`, then `sub $N,%r11`), on AArch64 at once (`sub x9, sp, #N, lsl #12`).
+_SP_COPY = re.compile(r"\bmovq?\s+%rsp,\s*%(\w+)")
+_LIMIT_X86 = re.compile(r"\bsubq?\s+\$" + _NUMBER + r",\s*%(\w+)")
+_LIMIT_A64 = re.compile(r"\bsub\s+(x\d+),\s*sp,\s*#" + _NUMBER + r"(?:,\s*lsl\s*#(\d+))?")
+#: The probe loop's branch back, which ends it.
+_LOOP_BACK = re.compile(r"\bj(?:ne|nz)\s|\bb\.ne\s")
 
 #: How many instructions of a function's start are read for its frame.
 PROLOGUE = 14
 
 
+def _number(text: str, shift: str | None = None) -> int:
+    """An immediate a pattern captured, shifted left by AArch64's `lsl` where one was."""
+    value = int(text, 16) if text.startswith("0x") else int(text)
+    return value << int(shift) if shift else value
+
+
 def frames(disassembly: str) -> list[tuple[int, str]]:
     """`(frame bytes, demangled name)` for each function whose prologue lowers sp."""
+    return [(frame, name) for frame, name in prologue_frames(disassembly) if frame]
+
+
+def prologue_frames(disassembly: str) -> list[tuple[int, str]]:
+    """`(frame bytes, demangled name)` for each function of a disassembly, in its order: what its
+    prologue lowers sp by, 0 where it lowers none."""
     lines = disassembly.splitlines()
     found: list[tuple[int, str]] = []
     i = 0
@@ -952,14 +996,19 @@ def frames(disassembly: str) -> list[tuple[int, str]]:
             continue
         frame = 0
         regs: dict[str, int] = {}
+        sp_copy: str | None = None
+        probing = False
         seen = 0
         j = i + 1
         while j < len(lines) and not _HEAD.match(lines[j]) and seen < PROLOGUE:
             line = lines[j]
             j += 1
-            if "\t" not in line:
+            if "\t" not in line or _PROBE.search(line):
                 continue
             seen += 1
+            if probing:
+                probing = not _LOOP_BACK.search(line)
+                continue
             push = _PUSH.search(line)
             if push:
                 frame += 4 * len([r for r in push.group(1).split(",") if r.strip()])
@@ -968,7 +1017,30 @@ def frames(disassembly: str) -> list[tuple[int, str]]:
                 frame += int(predec.group(1))
             sub = _SUB_IMM.search(line)
             if sub:
-                frame += int(sub.group(1))
+                frame += _number(sub.group(1), sub.group(2))
+            pair = _PAIR_PREDEC.search(line)
+            if pair:
+                frame += int(pair.group(1))
+            if _PUSH_REG.search(line):
+                frame += 8
+            sub_rsp = _SUB_RSP.search(line)
+            if sub_rsp:
+                frame += _number(sub_rsp.group(1))
+            add_rsp = _ADD_RSP.search(line)
+            if add_rsp:
+                raw = add_rsp.group(1)
+                frame += -int(raw) if raw.startswith("-") else (1 << 64) - int(raw, 16)
+            copy = _SP_COPY.search(line)
+            if copy:
+                sp_copy = copy.group(1)
+            limit = _LIMIT_X86.search(line)
+            if limit and limit.group(2) == sp_copy:
+                frame += _number(limit.group(1))
+                probing = True
+            limit = _LIMIT_A64.search(line)
+            if limit:
+                frame += _number(limit.group(2), limit.group(3))
+                probing = True
             movw = _MOVW.search(line)
             if movw:
                 regs[movw.group(1)] = int(movw.group(2))
@@ -978,8 +1050,7 @@ def frames(disassembly: str) -> list[tuple[int, str]]:
             sub_reg = _SUB_REG.search(line)
             if sub_reg and sub_reg.group(1) in regs:
                 frame += regs[sub_reg.group(1)]
-        if frame:
-            found.append((frame, head.group(2)))
+        found.append((frame, head.group(2)))
         i = j
     return found
 
@@ -1251,6 +1322,78 @@ _FIXTURE = """\
 """
 
 
+# The prologues of a host library, as GNU objdump prints them: x86_64 in AT&T syntax, AArch64.
+_HOST_FIXTURE = """\
+0000000000010000 <x86_pushes_and_sub>:
+   10000:\t55                   \tpush   %rbp
+   10001:\t41 57                \tpush   %r15
+   10003:\t53                   \tpush   %rbx
+   10004:\t48 81 ec 98 15 00 00 \tsub    $0x1598,%rsp
+   1000b:\tc3                   \tret
+
+0000000000011000 <x86_unrolled_probes>:
+   11000:\t55                   \tpush   %rbp
+   11001:\t41 57                \tpush   %r15
+   11003:\t41 56                \tpush   %r14
+   11005:\t41 55                \tpush   %r13
+   11007:\t41 54                \tpush   %r12
+   11009:\t53                   \tpush   %rbx
+   1100a:\t48 81 ec 00 10 00 00 \tsub    $0x1000,%rsp
+   11011:\t48 c7 04 24 00 00 00 \tmovq   $0x0,(%rsp)
+   11019:\t48 81 ec 00 10 00 00 \tsub    $0x1000,%rsp
+   11020:\t48 c7 04 24 00 00 00 \tmovq   $0x0,(%rsp)
+   11028:\t48 81 ec 00 10 00 00 \tsub    $0x1000,%rsp
+   1102f:\t48 c7 04 24 00 00 00 \tmovq   $0x0,(%rsp)
+   11037:\t48 81 ec 00 10 00 00 \tsub    $0x1000,%rsp
+   1103e:\t48 c7 04 24 00 00 00 \tmovq   $0x0,(%rsp)
+   11046:\t48 81 ec 68 24 00 00 \tsub    $0x2468,%rsp
+   1104d:\tc3                   \tret
+
+0000000000012000 <x86_probe_loop>:
+   12000:\t49 89 e3             \tmov    %rsp,%r11
+   12003:\t49 81 eb 00 90 00 00 \tsub    $0x9000,%r11
+   1200a:\t48 81 ec 00 10 00 00 \tsub    $0x1000,%rsp
+   12011:\t48 c7 04 24 00 00 00 \tmovq   $0x0,(%rsp)
+   12019:\t4c 39 dc             \tcmp    %r11,%rsp
+   1201c:\t75 ec                \tjne    1200a <x86_probe_loop+0xa>
+   1201e:\t48 81 ec e8 01 00 00 \tsub    $0x1e8,%rsp
+   12025:\tc3                   \tret
+
+0000000000013000 <x86_add_of_minus_128>:
+   13000:\t53                   \tpush   %rbx
+   13001:\t48 83 c4 80          \tadd    $0xffffffffffffff80,%rsp
+   13005:\tc3                   \tret
+
+0000000000014000 <x86_no_frame>:
+   14000:\t49 89 fb             \tmov    %rdi,%r11
+   14003:\t49 83 eb 01          \tsub    $0x1,%r11
+   14007:\tc3                   \tret
+
+0000000000020000 <a64_pair_and_sub>:
+   20000:\ta9bf7bfd \tstp\tx29, x30, [sp, #-16]!
+   20004:\t910003fd \tmov\tx29, sp
+   20008:\td10c03ff \tsub\tsp, sp, #0x300
+   2000c:\td65f03c0 \tret
+
+0000000000021000 <a64_shifted_sub>:
+   21000:\ta9be7bfd \tstp\tx29, x30, [sp, #-32]!
+   21004:\tf9000bf3 \tstr\tx19, [sp, #16]
+   21008:\td1400bff \tsub\tsp, sp, #0x2, lsl #12
+   2100c:\tf90003ff \tstr\txzr, [sp]
+   21010:\td111c3ff \tsub\tsp, sp, #0x470
+   21014:\td65f03c0 \tret
+
+0000000000022000 <a64_probe_loop>:
+   22000:\ta9bf7bfd \tstp\tx29, x30, [sp, #-16]!
+   22004:\td14027e9 \tsub\tx9, sp, #0x9, lsl #12
+   22008:\td14007ff \tsub\tsp, sp, #0x1, lsl #12
+   2200c:\teb2963ff \tcmp\tsp, x9
+   22010:\tf90003ff \tstr\txzr, [sp]
+   22014:\t54ffffa1 \tb.ne\t22008 <a64_probe_loop+0x8>
+   22018:\td10783ff \tsub\tsp, sp, #0x1e0
+   2201c:\td65f03c0 \tret
+"""
+
 # A small program as `objdump -d -C` prints it: `entry` (frame 24) calls `mid` (frame 40, which
 # calls `leaf`, frame 16), calls `std::panicking::panic_fmt` (frame 520, the end of the
 # program) and makes one call through a register; `poll_erased::<task>` (frame 72) is called by
@@ -1301,6 +1444,20 @@ def selftest() -> int:
     expect("a small sub", read.get("small_sub"), 8 + 8)
     expect("a function with no frame is absent", "no_frame" in read, False)
     expect("a word stored below sp with write-back is a frame word", read.get("aligned_push"), 20 + 4)
+    host = dict((name, frame) for frame, name in prologue_frames(_HOST_FIXTURE))
+    expect("x86_64: three pushes and a sub", host.get("x86_pushes_and_sub"), 24 + 0x1598)
+    expect("x86_64: four unrolled probes past six pushes, the last sub still read",
+           host.get("x86_unrolled_probes"), 48 + 4 * 4096 + 0x2468)
+    expect("x86_64: a probe loop takes its limit, not its page again", host.get("x86_probe_loop"),
+           0x9000 + 0x1E8)
+    expect("x86_64: the add of -128", host.get("x86_add_of_minus_128"), 8 + 128)
+    expect("x86_64: a register sub not from sp is no frame", host.get("x86_no_frame"), 0)
+    expect("aarch64: a pair written back and a sub", host.get("a64_pair_and_sub"), 16 + 0x300)
+    expect("aarch64: a shifted sub past a probe", host.get("a64_shifted_sub"), 32 + 0x2000 + 0x470)
+    expect("aarch64: a probe loop takes its limit, not its page again", host.get("a64_probe_loop"),
+           16 + 0x9000 + 0x1E0)
+    expect("a function with no frame is absent from frames", "x86_no_frame" in dict(
+        (name, frame) for frame, name in frames(_HOST_FIXTURE)), False)
 
     many = [(100, f"f{i}") for i in range(MIN_FRAMED_FUNCTIONS)]
     ok, _ = judge("t", 16384, "f0", many + [(4816, "task_entry")])
@@ -1358,7 +1515,8 @@ def selftest() -> int:
         "frame and an image with almost none, past two clean controls (4,816 bytes on "
         "16 KiB, and exactly half); follows a chain through a polled task past a panic, "
         "counts a call through a register, and refuses a chain over the stack and a figure "
-        "past the tolerance"
+        "past the tolerance; reads x86_64's pushes, subs, unrolled probes, probe loop and add of "
+        "-128, and aarch64's written-back pair, shifted sub and probe loop"
     )
     return 0
 

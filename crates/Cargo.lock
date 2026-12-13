@@ -3850,6 +3850,7 @@ dependencies = [
  "lwip-sys",
  "sce-rust-runtime",
  "wz-capi-c",
+ "wz-capi-coop",
  "wz-capi-pico",
  "wz-link-lwip",
  "wz-rest",

@@ -703,7 +703,9 @@ fn the_core_reports_a_session_s_facts_through_the_extension_interface() {
         let mut short: zext_session_facts_t = std::mem::zeroed();
         short.struct_size = minor_five;
         short.outbound_key_canon = true;
-        short.reserved_tail = [0xA5; 7];
+        short.targeted_publication = true;
+        short.link_peer_carried = true;
+        short.reserved_tail.fill(0xA5);
         assert_eq!(
             zext_interface_session_facts(z_session_loan(&*session), &mut short),
             Z_OK
@@ -711,10 +713,14 @@ fn the_core_reports_a_session_s_facts_through_the_extension_interface() {
         assert_eq!(short.struct_size, minor_five);
         assert_eq!(short.replay_depth_max, facts.replay_depth_max);
         assert!(
-            short.outbound_key_canon,
+            short.outbound_key_canon && short.targeted_publication && short.link_peer_carried,
             "no byte past the caller's struct is written"
         );
-        assert_eq!(short.reserved_tail, [0xA5; 7]);
+        assert!(
+            short.reserved_tail.iter().all(|&byte| byte == 0xA5),
+            "nor its tail: {:02x?}",
+            short.reserved_tail
+        );
 
         world.close_keeping(&mut session);
         assert_eq!(

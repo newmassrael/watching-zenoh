@@ -55,13 +55,28 @@ pub struct SampleMeta {
     timestamp: Option<TimestampHint>,
     encoding_id: Option<u32>,
     source_info: Option<SourceInfo>,
+    #[cfg(feature = "pubsub-ts-stack")]
+    routed: bool,
+    #[cfg(feature = "pubsub-ts-stack")]
+    ts_stack: Option<crate::ts_stack::TsStack>,
+    #[cfg(feature = "link-peer")]
+    link_peer: Option<crate::session_zid::SessionZid>,
 }
 
 /// A sample the lane had no room for under `block`: its four parts in one buffer, cut by the lengths
-/// in its record, waiting outside the lane for the host's drain to admit it.
-struct Held {
+/// in its record, and what the host keeps beside it, waiting outside the lane for the host's drain
+/// to admit it.
+struct Held<X> {
     bytes: Vec<u8>,
     meta: SampleMeta,
+    extra: X,
+}
+
+/// What the lane keeps of a waiting sample beside its bytes: its record, and what the host keeps
+/// beside it.
+struct Kept<X> {
+    meta: SampleMeta,
+    extra: X,
 }
 
 /// A view's parts and what is not bytes, taken once, so the direct path and the held one write the
@@ -92,13 +107,19 @@ impl<'a> Captured<'a> {
                     .and_then(|(time, id)| TimestampHint::new(time, id)),
                 encoding_id: record.encoding.map(|(packed_id, _)| packed_id),
                 source_info: record.source_info.cloned(),
+                #[cfg(feature = "pubsub-ts-stack")]
+                routed: record.routed,
+                #[cfg(feature = "pubsub-ts-stack")]
+                ts_stack: record.ts_stack.cloned(),
+                #[cfg(feature = "link-peer")]
+                link_peer: record.link_peer,
             },
             slices,
         }
     }
 
-    /// The sample in one buffer, to hold it outside the lane.
-    fn held(self) -> Held {
+    /// The sample in one buffer, with what the host keeps beside it, to hold it outside the lane.
+    fn held<X>(self, extra: X) -> Held<X> {
         let mut bytes = Vec::with_capacity(self.total);
         for part in self.slices.into_iter().flatten() {
             bytes.extend_from_slice(part);
@@ -106,6 +127,7 @@ impl<'a> Captured<'a> {
         Held {
             bytes,
             meta: self.meta,
+            extra,
         }
     }
 }
@@ -136,15 +158,20 @@ pub struct CopiedStats {
     pub dropped_reliable: usize,
 }
 
-/// One subscription's lane and the bytes of what waits in it.
-pub struct CopiedLane {
+/// One lane and the bytes of what waits in it: one subscription's, or, with what a host keeps
+/// beside each sample (`X`), the lane of every sample a set of links delivers.
+pub struct CopiedLane<X = ()> {
     lane: Lane,
     /// The bytes of the waiting samples, the lane's ring.
     area: Vec<u8>,
     /// The record of each waiting sample, at the event slot the lane gave it.
-    meta: Vec<Option<SampleMeta>>,
+    meta: Vec<Option<Kept<X>>>,
     /// Samples held for room under `block`, oldest first.
-    held: VecDeque<Held>,
+    held: VecDeque<Held<X>>,
+    /// Under `block`, a sample larger than the area waits too, taken out alone
+    /// ([`Self::take_alone_with`]) rather than refused: the lane of a set of links, which loses
+    /// nothing.
+    whole: bool,
     dropped_best_effort: usize,
     dropped_reliable: usize,
 }
@@ -153,36 +180,84 @@ impl CopiedLane {
     /// A lane held to the delivery-lane limits of `limits`, the snapshot of the session (or of the
     /// sessions) that feed it.
     pub fn new(limits: &SessionLimits) -> Self {
-        let lane = Lane::with_limits(limits);
+        Self::over(Lane::with_limits(limits))
+    }
+
+    /// Copy `view` in, hold it, or refuse and count it, as `overload` answers a full lane.
+    pub fn admit(&mut self, view: &SampleRef<'_>, overload: SubscriberOverload) -> Admission {
+        self.admit_with(view, overload, ())
+    }
+
+    /// The sample at the head of the lane, copied out into `scratch`, and its record: `None` when
+    /// no published sample is at the head. The head keeps its charges until [`Self::complete`].
+    pub fn take_head(&mut self, scratch: &mut Vec<u8>) -> Option<SampleMeta> {
+        self.take_head_with(scratch).map(|(meta, ())| meta)
+    }
+}
+
+impl<X> CopiedLane<X> {
+    /// The lane of a set of links, whose bound its statement names: a byte area `bytes` long,
+    /// held to the other delivery-lane limits of `limits`, that under `block` loses nothing, a
+    /// sample larger than the area waiting outside it as one that finds no room does. `None` when
+    /// the heap has no room for the area, which a statement names and a build does not bound.
+    pub fn try_with_bytes(limits: &SessionLimits, bytes: core::num::NonZeroUsize) -> Option<Self> {
+        let mut area = Vec::new();
+        area.try_reserve_exact(bytes.get()).ok()?;
+        area.resize(bytes.get(), 0);
+        Some(Self {
+            whole: true,
+            ..Self::over_area(Lane::with_limits_over(limits, bytes.get()), area)
+        })
+    }
+
+    /// The bytes and records of `lane`.
+    fn over(lane: Lane) -> Self {
         let bytes = lane.stats().byte_capacity;
+        Self::over_area(lane, vec![0; bytes])
+    }
+
+    /// The records of `lane`, whose bytes lie in `area`.
+    fn over_area(lane: Lane, area: Vec<u8>) -> Self {
         Self {
             lane,
-            area: vec![0; bytes],
+            area,
             meta: (0..Lane::SLOTS).map(|_| None).collect(),
             held: VecDeque::new(),
+            whole: false,
             dropped_best_effort: 0,
             dropped_reliable: 0,
         }
     }
 
-    /// Copy `view` in, hold it, or refuse and count it, as `overload` answers a full lane.
-    pub fn admit(&mut self, view: &SampleRef<'_>, overload: SubscriberOverload) -> Admission {
+    /// [`CopiedLane::admit`], with `extra` kept beside the sample until it is taken out
+    /// ([`Self::take_head_with`]).
+    pub fn admit_with(
+        &mut self,
+        view: &SampleRef<'_>,
+        overload: SubscriberOverload,
+        extra: X,
+    ) -> Admission {
         let captured = Captured::of(view);
         let reliability = captured.meta.reliability;
-        if overload == SubscriberOverload::Block && self.lane.can_ever_fit(captured.total) {
+        if overload == SubscriberOverload::Block
+            && (self.whole || self.lane.can_ever_fit(captured.total))
+        {
             let no_room = matches!(
                 self.lane.fits(captured.total),
                 Err(Refusal::EventsFull | Refusal::BytesFull)
             );
-            if no_room || !self.held.is_empty() {
-                self.held.push_back(captured.held());
+            // One larger than the area reaches here only in a lane that loses nothing, which hands
+            // it out alone.
+            let never = !self.lane.can_ever_fit(captured.total);
+            if no_room || never || !self.held.is_empty() {
+                self.held.push_back(captured.held(extra));
                 return Admission::Held;
             }
         }
         if overload == SubscriberOverload::KeepLatest {
             self.make_room(captured.total);
         }
-        match self.write(captured.slices, captured.total, captured.meta) {
+        match self.write(captured.slices, captured.total, captured.meta, extra) {
             Ok(()) => Admission::Admitted,
             Err(_) => {
                 self.lose(reliability);
@@ -211,6 +286,20 @@ impl CopiedLane {
         admitted
     }
 
+    /// The oldest sample waiting outside the lane, with what was kept beside it, its bytes moved
+    /// into `scratch`, where it is larger than the area and the lane holds nothing: a lane that
+    /// loses nothing ([`Self::try_with_bytes`]) hands it out alone, as the area could never hold
+    /// it. `None` otherwise. It holds no charge of the lane, so it is not completed.
+    pub fn take_alone_with(&mut self, scratch: &mut Vec<u8>) -> Option<(SampleMeta, X)> {
+        let front = self.held.front()?;
+        if self.lane.can_ever_fit(front.bytes.len()) || !matches!(self.lane.front(), Next::Empty) {
+            return None;
+        }
+        let Held { bytes, meta, extra } = self.held.pop_front()?;
+        *scratch = bytes;
+        Some((meta, extra))
+    }
+
     /// Whether a sample waits outside the lane for room.
     pub fn holds(&self) -> bool {
         !self.held.is_empty()
@@ -223,16 +312,16 @@ impl CopiedLane {
         }
     }
 
-    /// The sample at the head of the lane, copied out into `scratch`, and its record: `None` when
-    /// no published sample is at the head. The head keeps its charges until [`Self::complete`].
-    pub fn take_head(&mut self, scratch: &mut Vec<u8>) -> Option<SampleMeta> {
+    /// [`CopiedLane::take_head`], with what was kept beside the sample.
+    pub fn take_head_with(&mut self, scratch: &mut Vec<u8>) -> Option<(SampleMeta, X)> {
         let Next::Ready(head) = self.lane.front() else {
             return None;
         };
         scratch.clear();
         let end = head.offset.checked_add(head.bytes)?;
         scratch.extend_from_slice(self.area.get(head.offset..end)?);
-        self.meta.get_mut(head.index)?.take()
+        let kept = self.meta.get_mut(head.index)?.take()?;
+        Some((kept.meta, kept.extra))
     }
 
     /// The callback for the head sample has run: its charges come back.
@@ -271,6 +360,7 @@ impl CopiedLane {
         parts: [Option<&[u8]>; 4],
         total: usize,
         meta: SampleMeta,
+        extra: X,
     ) -> Result<(), Refusal> {
         let reservation = self.lane.reserve(total)?;
         let index = reservation.index();
@@ -280,9 +370,10 @@ impl CopiedLane {
             self.lane.cancel(reservation);
             return Err(Refusal::BytesFull);
         }
-        self.set_meta(index, Some(meta));
-        // One callback: the lane is one subscription's. A refusal here can only be the callback
-        // budget, which the event bound reaches first unless a snapshot states it lower.
+        self.set_meta(index, Some(Kept { meta, extra }));
+        // One callback: the lane is one subscription's, or a set of links' whose consumer fans each
+        // sample out itself. A refusal here can only be the callback budget, which the event bound
+        // reaches first unless a snapshot states it lower.
         if let Err(why) = self.lane.publish(reservation, 1) {
             self.set_meta(index, None);
             return Err(why);
@@ -307,15 +398,15 @@ impl CopiedLane {
     }
 
     /// The record of the event slot `index`, which the lane's reservation named.
-    fn set_meta(&mut self, index: usize, meta: Option<SampleMeta>) {
+    fn set_meta(&mut self, index: usize, meta: Option<Kept<X>>) {
         if let Some(slot) = self.meta.get_mut(index) {
             *slot = meta;
         }
     }
 
     /// Write a held sample, which `fits` said the lane has room for.
-    fn write_held(&mut self, held: Held) -> Result<(), Refusal> {
-        let Held { bytes, meta } = held;
+    fn write_held(&mut self, held: Held<X>) -> Result<(), Refusal> {
+        let Held { bytes, meta, extra } = held;
         let total = bytes.len();
         let parts = parts_of(&bytes, &meta);
         self.write(
@@ -327,6 +418,7 @@ impl CopiedLane {
             ],
             total,
             meta,
+            extra,
         )
     }
 
@@ -346,7 +438,7 @@ impl CopiedLane {
                 return;
             };
             if let Some(taken) = self.meta.get_mut(index).and_then(Option::take) {
-                self.lose(taken.reliability);
+                self.lose(taken.meta.reliability);
             }
         }
     }
@@ -422,6 +514,12 @@ impl<'a> LaneSample<'a> {
                 .encoding_id
                 .map(|packed_id| (packed_id, self.parts.schema)),
             source_info: self.meta.source_info.as_ref(),
+            #[cfg(feature = "pubsub-ts-stack")]
+            routed: self.meta.routed,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: self.meta.ts_stack.as_ref(),
+            #[cfg(feature = "link-peer")]
+            link_peer: self.meta.link_peer,
             ..SampleRef::new(
                 self.key,
                 self.parts.payload,
@@ -723,5 +821,143 @@ mod tests {
         assert_eq!(lane.stats().lane.refused.stopping, 1);
         assert_eq!(deliver(&mut lane), Some(1));
         assert!(lane.is_stopped());
+    }
+    /// A lane of a set of links: its byte area is the bound its statement names, and what the host
+    /// keeps beside each sample comes back with it, in order, for one admitted at once and for one
+    /// held under `block` until the drain admits it. Turned red by an area sized by the limits, or
+    /// by what was kept leaving with another sample.
+    #[test]
+    fn a_lane_of_stated_bytes_gives_back_what_was_kept_beside_each_sample() {
+        let bytes = core::num::NonZeroUsize::new(16).expect("sixteen bytes");
+        let mut lane = CopiedLane::<u32>::try_with_bytes(&SessionLimits::defaults(), bytes)
+            .expect("room for sixteen bytes");
+        assert_eq!(lane.stats().lane.byte_capacity, 16);
+        let sample = |payload: &'static [u8]| {
+            SampleRef::new("k", payload, SampleKind::Put, Reliability::Reliable)
+        };
+        // A key of one byte and ten of payload, twice, do not fit sixteen bytes at once.
+        assert_eq!(
+            lane.admit_with(&sample(b"0123456789"), SubscriberOverload::Block, 7),
+            Admission::Admitted
+        );
+        assert_eq!(
+            lane.admit_with(&sample(b"abcdefghij"), SubscriberOverload::Block, 8),
+            Admission::Held
+        );
+        assert!(lane.holds());
+        let mut scratch = Vec::new();
+        let (meta, extra) = lane.take_head_with(&mut scratch).expect("the first");
+        let back = LaneSample::of(&scratch, &meta);
+        assert_eq!(back.record().payload, b"0123456789");
+        assert_eq!(extra, 7);
+        lane.complete();
+        assert!(
+            lane.admit_held(),
+            "the held sample fits once the first is out"
+        );
+        assert!(!lane.holds());
+        let (meta, extra) = lane.take_head_with(&mut scratch).expect("the held one");
+        let back = LaneSample::of(&scratch, &meta);
+        assert_eq!(back.record().payload, b"abcdefghij");
+        assert_eq!(extra, 8);
+        lane.complete();
+        assert_eq!(lane.take_head_with(&mut scratch), None);
+    }
+
+    /// A lane that loses nothing holds a sample larger than its whole area rather than refuse it,
+    /// and hands it out alone once the lane is empty, before the samples held behind it, which
+    /// then go in. Turned red by such a sample refused, or handed past one still in the lane.
+    #[test]
+    fn a_sample_larger_than_a_lane_that_loses_nothing_is_handed_out_alone() {
+        let bytes = core::num::NonZeroUsize::new(16).expect("sixteen bytes");
+        let mut lane = CopiedLane::<u32>::try_with_bytes(&SessionLimits::defaults(), bytes)
+            .expect("room for sixteen bytes");
+        let sample = |payload: &'static [u8]| {
+            SampleRef::new("k", payload, SampleKind::Put, Reliability::BestEffort)
+        };
+        static LARGE: [u8; 40] = [7; 40];
+        assert_eq!(
+            lane.admit_with(&sample(b"first"), SubscriberOverload::Block, 1),
+            Admission::Admitted
+        );
+        assert_eq!(
+            lane.admit_with(&sample(&LARGE), SubscriberOverload::Block, 2),
+            Admission::Held
+        );
+        assert_eq!(
+            lane.admit_with(&sample(b"third"), SubscriberOverload::Block, 3),
+            Admission::Held
+        );
+        let mut scratch = Vec::new();
+        assert_eq!(
+            lane.take_alone_with(&mut scratch),
+            None,
+            "the lane holds the first"
+        );
+        let (_, first) = lane.take_head_with(&mut scratch).expect("the first");
+        assert_eq!(first, 1);
+        lane.complete();
+        assert!(!lane.admit_held(), "the large one fits no lane");
+        let (meta, large_extra) = lane.take_alone_with(&mut scratch).expect("the large one");
+        assert_eq!(large_extra, 2);
+        assert_eq!(LaneSample::of(&scratch, &meta).record().payload, &LARGE[..]);
+        assert!(lane.admit_held(), "the third goes in behind it");
+        let (_, third) = lane.take_head_with(&mut scratch).expect("the third");
+        assert_eq!(third, 3);
+        let stats = lane.stats();
+        assert_eq!((stats.dropped_best_effort, stats.dropped_reliable), (0, 0));
+    }
+
+    /// A lane of a subscription refuses under `block` a sample larger than its whole area, as it
+    /// did: only a lane that loses nothing holds one. Turned red by the subscription's lane
+    /// holding it, which no drain would ever admit.
+    #[test]
+    fn a_subscriptions_lane_refuses_a_sample_larger_than_its_area_under_block() {
+        let mut lane = CopiedLane::new(&SessionLimits::defaults());
+        let large = vec![0u8; lane.stats().lane.byte_capacity + 1];
+        let sample = SampleRef::new("k", &large, SampleKind::Put, Reliability::Reliable);
+        assert_eq!(
+            lane.admit(&sample, SubscriberOverload::Block),
+            Admission::Refused
+        );
+        assert!(!lane.holds());
+        assert_eq!(lane.stats().dropped_reliable, 1);
+    }
+    /// What a link's read says of a sample beyond its parts, the link's peer and the routing and
+    /// timestamp stack it carried, comes back with it. Turned red by a field the copy leaves
+    /// behind, which a consumer of the lane would read as absent.
+    #[cfg(any(feature = "link-peer", feature = "pubsub-ts-stack"))]
+    #[test]
+    fn what_a_link_says_of_a_sample_comes_back_with_it() {
+        #[cfg(feature = "pubsub-ts-stack")]
+        let stack = crate::ts_stack::TsStack::new(0b11);
+        let sample = SampleRef {
+            #[cfg(feature = "link-peer")]
+            link_peer: Some(crate::session_zid::SessionZid::from_array([0x42; 4])),
+            #[cfg(feature = "pubsub-ts-stack")]
+            routed: true,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: Some(&stack),
+            ..SampleRef::new("demo/k", b"v", SampleKind::Put, Reliability::Reliable)
+        };
+        let mut lane = CopiedLane::new(&SessionLimits::defaults());
+        assert_eq!(
+            lane.admit(&sample, SubscriberOverload::Reject),
+            Admission::Admitted
+        );
+        let mut scratch = Vec::new();
+        let meta = lane.take_head(&mut scratch).expect("the head is published");
+        let back = LaneSample::of(&scratch, &meta);
+        let record = back.record();
+        #[cfg(feature = "link-peer")]
+        assert_eq!(
+            record.link_peer,
+            Some(crate::session_zid::SessionZid::from_array([0x42; 4]))
+        );
+        #[cfg(feature = "pubsub-ts-stack")]
+        {
+            assert!(record.routed);
+            assert_eq!(record.ts_stack, Some(&stack));
+        }
     }
 }

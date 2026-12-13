@@ -284,6 +284,15 @@ key-matching-listener = []
 # `open-plan`, the one way a plan's `aggregation/*` reaches it, which the pico C ABI leaves off.
 declaration-aggregation = []
 
+# `entity-change`: the origin of a standing subscriber or queryable, and a queryable's completeness,
+# changed while its row stands (`SessionTables::change_entity`), as a C ABI's door changes a live
+# entity's settings. The row keeps each as a byte a change writes through the shared row its calls
+# and a published fan read in place (`session_tables::row_fact`), and a face the entity was told to
+# and is told no more is owed its retraction while the row stands. Off by default, the rows keeping
+# the facts as declared; named by the cooperative engine's `entity-change`, which the pico ABI's
+# capability of the same name selects.
+entity-change = []
+
 # `shared-application-half`: an application half that several faces share, each face with its own
 # peer (docs/c-abi-l3-tables.md, section 7). A matching watch keeps the vote of each peer whose
 # declarations match it and judges by their union (`declare::matching::MatchingVoter`), and a
@@ -312,6 +321,14 @@ link-sets = []
 # as zenoh-pico's carry none. Off by default; named by the cooperative engine's `link-peer`, which
 # the pico ABI's capability of the same name selects.
 link-peer = []
+
+# `entity-link-rules`: how a row reads its set (`link_restriction::LinkRule`): either name of a face,
+# as without it; the links of its making and the peers a table names as two conditions that must both
+# hold, the peers no table names admitted unless the row asks registered peers alone; and a
+# subscriber that hears every link while its declaration goes to its set alone. Without it a row
+# keeps no rule and reads its set by either name. Off by default, as zenoh-pico has no set; named by
+# the cooperative engine's `entity-link-rules`.
+entity-link-rules = ["link-sets"]
 
 # `sample-verdict`: the verdict a session's judge gave a received sample, carried by the sample's
 # record (`SampleRef::verdict`) to every subscriber it is handed to, so a frame protected end to end
@@ -375,6 +392,12 @@ addressed-gets = []
 # face or group a send was decided for. Off by default, as upstream reports no link apart; named
 # by the cooperative engine's `link-report`.
 link-report = []
+
+# `link-history-gate`: a gate on each link an entity's live traffic crosses (`link_gate`), closed
+# when the link comes up and opened once the history that link owes the entity is in, or at a
+# deadline. Off by default, as upstream holds a new source's live samples back rather than gate a
+# link; named by the advanced subscriber's and the cooperative engine's `link-history-gate`.
+link-history-gate = []
 
 # `face-departures`: a face's departure is held for the session's watchers of its faces until it is
 # told, and its place with it. The dial role's lost link waits in `Departing` until its owner says
@@ -559,6 +582,14 @@ keyexpr-declare-on-use = ["key-wire-forms"]
 # heap and shared between a session's links. Without it an open is given no dictionary, so
 # `shared` is refused, and a document's `zext/key-ids/dictionary` is refused by name.
 shared-key-ids = ["key-wire-forms"]
+
+# `static-key-ids` compiles in the key ids the build is made with (`static_key_ids`): a table of
+# read-only data, placed at build time by `scripts/lib/wz_config.py --static-key-ids` from the list
+# `WZ_STATIC_KEY_IDS` names (`build.rs`), in which a key and an id are each found by one probe and
+# nothing is allocated. It needs no allocator, so a build with no heap has it too. Every node of
+# the deployment must be built with the same table, which a stock peer does not hold, so it is off
+# unless a deployment asks for it. Without it no key is named by an id the build holds.
+static-key-ids = []
 
 # §5.23 — the admin space (`adminspace-core`, `-fixed`, `-write`, `-metrics`,
 # `-introspection-handlers`, `-plugins-handlers`, `-config-hotreload`,
@@ -1132,6 +1163,14 @@ limits-zenoh = ["wz-platform?/limits-zenoh"]
 # tells the life what that line came to. `session-unicast` brings it, so every build that runs a
 # link's life walks its endpoints in it.
 link-dial-walk = []
+
+# `group-role`: a face's link life of a multicast group's row (`LinkRole::Group`): a group lost once
+# joined backs off to the redial before it is joined again (`link.dropped` in
+# `sources/session/unicast_link.scxml`), where the dial role's lost link is dialled again at once.
+# A group's join and the first step of its session are the life's dial and handshake, so it needs
+# `link-dial-walk`. The cooperative engine's `group` turns it on; a build without groups compiles
+# the machine without the event.
+group-role = ["link-dial-walk"]
 
 # chunk-5 (SessionLinkActions struct move) — the handshake-role gates the
 # migrated `SessionFsmUnicastActionsTrait` impl carries on its wire-emit

@@ -6544,6 +6544,24 @@ fn a_key_is_named_as_the_session_sends_it_by_the_declaration_that_stands() {
     );
 }
 
+/// The session mints no id the build's table lists, whose ids name the table's keys on every node
+/// already: from just below the fixture's ids, the first ids free of it are taken, in order. Turned
+/// red by a mint that takes an id of the table.
+#[cfg(feature = "static-key-ids")]
+#[test]
+fn a_minted_id_passes_over_every_id_of_the_builds_table() {
+    let mut tables = of_build::<Calls>();
+    tables.expr_ids_from(60_994);
+    let ids: [ExprId; 3] = ["demo/a", "demo/b", "demo/c"]
+        .map(|key| tables.declare_keyexpr(key).expect("room for three").id);
+    // 60995 to 61000 and 61003 are the fixture's (`static_key_ids/fixture.json`).
+    assert_eq!(ids, [60_994, 61_001, 61_002]);
+    assert_eq!(
+        tables.declare_keyexpr("demo/d").map(|declared| declared.id),
+        Ok(61_004)
+    );
+}
+
 /// A row's key is judged by the wire's pre-emit gate once, when the row is made, and the key the
 /// tables name for each send carries that judgement: proven for a key the gate admits, unproven
 /// for one it refuses, which each send then judges and refuses. A key the program names by an id
@@ -7665,6 +7683,87 @@ fn a_links_current_only_interest_is_answered_and_listed_by_no_key() {
     );
     let listed: Vec<&str> = TableView::new(&peer, &keys).interest_keys().collect();
     assert_eq!(listed, ["a/**"], "CONTROL: and listed by its key");
+}
+
+/// A linked peer's Interest in subscribers that names no key is kept, for the FUTURE subscribers
+/// on every key, and listed as no publisher of the peer's, as upstream keeps no resource of it
+/// (`zenoh/src/net/routing/dispatcher/face.rs` @ `pub(crate) fn with_mapped_optional_expr`) and
+/// lists only an Interest that holds one (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
+/// `i.res.as_ref()`); handed over to the router, it is said again with no key, as the peer asked
+/// it. The CONTROL is a keyed one, listed and handed over by its key. Turned red by a keyless row
+/// listed under `**` (`interest_keys`), or handed over restricted to it (`PeerTables::hand_over`).
+#[cfg(all(
+    feature = "alloc",
+    feature = "codec-declare",
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "interest-answer",
+    feature = "declare-undeclare"
+))]
+#[test]
+fn a_links_keyless_interest_is_listed_by_no_key_and_handed_over_with_none() {
+    use crate::interest_build::{build_interest_composed, InterestKinds};
+    use crate::network_message::NetworkMessage;
+    use crate::peer_tables::PeerTables;
+    use crate::table_view::TableView;
+    use sce_forge_runtime::codec::SceCursor;
+    let wire = |id, key: Option<&str>| {
+        build_interest_composed(
+            id,
+            InterestKinds::SUBSCRIBERS,
+            false,
+            true,
+            false,
+            key.map(|key| (0, Some(key))),
+        )
+        .expect("an Interest builds")
+        .try_as_borrowed()
+        .expect("a borrowed view")
+        .encode_to_vec()
+    };
+    let mut tables = of_build::<Sinks>();
+    let mut peer: PeerTables = PeerTables::default();
+    for (id, key) in [(7, None), (8, Some("a/**"))] {
+        let asked = wire(id, key);
+        let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&asked))
+            .expect("it decodes");
+        let PeerTables {
+            subscribers, keys, ..
+        } = &mut peer;
+        subscribers.take_link_interest(keys, &mut tables, &view, 0, true, &mut |_, _| {
+            unreachable!("a FUTURE Interest alone is not answered")
+        });
+    }
+    assert_eq!(
+        peer.subscribers.interest_count(&peer.keys),
+        2,
+        "CONTROL: both are kept"
+    );
+    let listed: Vec<&str> = TableView::new(&peer.subscribers, &peer.keys)
+        .interest_keys()
+        .collect();
+    assert_eq!(listed, ["a/**"], "the keyless one is listed by no key");
+    let handed: Vec<Vec<u8>> = peer
+        .hand_over(crate::policy::DeclareQosExt::Stamped)
+        .into_iter()
+        .filter_map(|message| match message {
+            NetworkMessage::Interest(interest) => Some(
+                interest
+                    .try_as_borrowed()
+                    .expect("a borrowed view")
+                    .encode_to_vec(),
+            ),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        handed.contains(&wire(8, Some("a/**"))),
+        "CONTROL: the keyed one is handed over by its key"
+    );
+    assert!(
+        handed.contains(&wire(7, None)) && !handed.contains(&wire(7, Some("**"))),
+        "the keyless one is handed over with no key, not under `**`"
+    );
 }
 
 /// The FUTURE Interests a peer's side keeps ask for a subscriber as zenoh's peer tells a
@@ -9022,6 +9121,58 @@ fn a_plain_way_carries_the_head_of_its_declaration() {
         tables.keep_write_filter_plain(filter, Some((params, KeyexprRef::by_id(0))));
         assert_eq!(head(&tables), None, "the whole key has none");
     }
+}
+
+/// A plain way on a key the build's table lists, named by no declaration, carries the head of
+/// the key's id there, written when the way is kept, and is planned by the key as a link whose
+/// peer holds the table names it, by that id, so its put is read back with no read of the table;
+/// the key as the session names it, whole, plans nothing. A key the table does not list still has
+/// no head. Turned red by a way on a key of the table that keeps no head, or by a head that the
+/// key as such a link names it does not match.
+#[cfg(all(feature = "static-key-ids", feature = "alloc", feature = "codec-push"))]
+#[test]
+fn a_plain_way_on_a_key_of_the_builds_table_carries_the_head_of_its_id() {
+    use crate::lent_push::PutHead;
+    use crate::publish_options::PlainPutParams;
+    use crate::sample::QosLevel;
+    use crate::wire_key::{MappedId, WireKey};
+    let mut tables = of_build::<Calls>();
+    let mut declare = |key| {
+        tables
+            .declare_write_filter(Plane::Subscribers, key, false)
+            .unwrap()
+            .handle
+    };
+    // `static_key_ids/fixture.json` lists `built/rig` under 60996.
+    let (listed, other) = (declare("built/rig"), declare("demo/x"));
+    let params = PlainPutParams {
+        destination: Locality::Any,
+        qos: None,
+        reliable: true,
+        express: false,
+        priority: crate::qos::Priority::DEFAULT,
+    };
+    for filter in [listed, other] {
+        tables.keep_write_filter_plain(filter, Some((params, KeyexprRef::by_id(0))));
+    }
+    let row = |filter| tables.write_filters().get(filter).expect("declared");
+    let head = |filter| row(filter).plain().expect("a way kept").head;
+    assert_eq!(head(listed), PutHead::new(60_996, QosLevel::DEFAULT));
+    assert_eq!(head(other), None, "a key the table does not list has none");
+    let whole = tables
+        .named_at("built/rig", KeyexprRef::by_id(0))
+        .expect("a key");
+    assert_eq!(
+        Some(whole),
+        crate::named_key::NamedKey::literal("built/rig")
+    );
+    assert!(!row(listed).keep_plan(whole), "the key whole plans nothing");
+    let named = crate::named_key::NamedKey::by_key_table("built/rig").expect("listed");
+    assert_eq!(named.wire(), WireKey::Id(MappedId::new(60_996).unwrap()));
+    assert!(row(listed).keep_plan(named));
+    let planned = row(listed).planned_put("built/rig").expect("planned");
+    assert_eq!(planned.key().wire(), named.wire());
+    assert_eq!(Some(planned.head()), head(listed));
 }
 
 /// A plain way is planned only for its key named by its head's declaration alone, and its put is

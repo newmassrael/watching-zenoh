@@ -1872,6 +1872,13 @@ impl Gate for ZenohCArchiveArm {
         &[&["--derive", "--require"]]
     }
 
+    /// The zenoh-c oracle and its source tree, which the lane makes present before it derives the
+    /// arm (`_c1cc_zenoh_c_oracle`), each held to the pin's SHA-256.
+    #[cfg(test)]
+    fn fixtures(&self) -> &'static [&'static str] {
+        &["zenoh-c"]
+    }
+
     fn check(&self, cx: &Context) -> Report {
         let mut report = Report::default();
         match cmd_check(cx, &mut report) {

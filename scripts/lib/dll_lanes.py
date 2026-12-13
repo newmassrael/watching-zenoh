@@ -48,8 +48,8 @@ planner's context, the analyses, the grounds, and where the planner's analyses c
 A tree no store knows makes every unit's analysis (four hundred and more, ten minutes on one
 worker), as many at once as the run was given workers (`jobs.py`, as for every pool of the workspace: the
 least of its CPUs, its cgroup's quota, bx's grant and the workers its memory holds, unless
-`WZ_JOBS` asks; the count and what bound it are said on stderr). `WZ_PLAN_STORE` names the planner's store in place of the
-clone's (`plan_store.py`), so a clone that has never planned can read another's.
+`WZ_JOBS` asks; the count and what bound it are said on stderr). The planner's store is the machine's user cache
+(`plan_store.py`), so a clone that has never planned reads another's; `WZ_PLAN_STORE` names another.
 
 ## The derivation (`--lanes`, no network)
 
@@ -103,8 +103,10 @@ What judges a commit's lane here is this clone's own run of it, never a hosted r
 replaced while it waits, so a commit of main may have none (owner, 2026-12-11). The verdicts are
 the receipts of the clone (`gate_ledger.py`): a unit of a lane (the lane, or one part of a parted
 one) has the verdict its receipts give its digest at the commit, whichever commit they were judged
-on. A unit whose receipts failed, or both passed and failed (`flaky`), is red; one with no verdict
-at its digest is not judged. A DLL lane no unit of `SHA` runs is `not owed`, which counts nothing.
+on. That digest is made by the commit's own `lane_digest` (`own_digests`), the function that keyed
+what a run at the commit wrote, and not by this reader's, which may compute another; a unit that
+reader cannot digest is not judged and not run. A unit whose receipts failed, or both passed and
+failed (`flaky`), is red; one with no verdict at its digest is not judged. A DLL lane no unit of `SHA` runs is `not owed`, which counts nothing.
 
 One JSON line for each `SHA`, in their order, a stable contract (a pinning repository reads it);
 the SHAs of one call that share `REV` share its derivation:
@@ -114,6 +116,11 @@ the SHAs of one call that share `REV` share its derivation:
      "unjudged": [{"lane", "unit", "job", "why"}, ...],
      "hosted": {SHA: {"runs": [{"run", "status", "conclusion"}]} or {"unread": why}}}
 
+Two more keys appear only when they hold something, and neither is counted: `"meaning"`, the units
+whose standing the commit's own receipts reader (its `gate_ledger`, `own_standings`) reads otherwise
+than this one, each `{"lane", "unit", "job", "counted", "own"}`, so a person sees where a change of
+what a pass means, and not of the code judged, moved a count; and `"meaning_unread"`, why that
+reader could not be asked. Every commit is counted by this reader's meaning alone.
 `conclusion` is `failure` or `flaky`, `judged_at` the commit its newest verdict was judged on, `job`
 the ci.yml job (or jobs) the lane is a step of. `why` is `not run`, `not measured: <why>` (bx ran
 it and gave no verdict: no machine that can, a machine lost), or `not owed`. `hosted` names the runs of
@@ -125,8 +132,9 @@ receipts.
 
 `--pick PINNED CANDIDATE...` prints one JSON line: the line of the commit picked (or of the newest
 candidate, when none is), and `"pinned"`, `"pick": SHA or null`, `"because"`, `"pin_reds"` and
-`"pin_unjudged"` (the pinned commit's two lists), `"lines": [{"sha", "reds": N, "unjudged": N}]` of every
-commit read, each with `"underivable"` too where it cannot be derived. The candidates are given
+`"pin_unjudged"` (the pinned commit's two lists), `"pin_meaning"` where the pinned commit has one,
+`"lines": [{"sha", "reds": N, "unjudged": N}]` of every commit read, each with `"meaning": N` where
+its own meaning counts N units otherwise and `"underivable"` where it cannot be derived. The candidates are given
 newest first, and the one picked holds the fewest reds and units not judged, counted alike, when
 that is fewer than the pinned commit's counted so; of several that hold as few, the newest. A pinned
 commit that holds none moves to the newest candidate that holds none. A commit that cannot be
@@ -224,6 +232,8 @@ WAIT_ENV = "WZ_DLL_JUDGE_WAIT_S"
 NOT_RUN = "not run"
 #: Why a DLL lane is not judged when no unit of the definition runs it.
 NOT_OWED = "not owed"
+#: Why a unit is not judged when its commit's own reader gives it no digest (`own_digests`).
+UNKEYED = "no digest by its commit's own reader"
 #: Why a unit is judged again: its newest receipt is a pass whose tests this reader cannot read
 #: from what its run kept (`gate_ledger.judged`, `unread`), so it is counted neither as judged
 #: nor as a red.
@@ -239,8 +249,10 @@ CALL_WORK_S = 3600.0
 ANSWERED, UNJUDGED, USAGE, BUSY = 0, 1, 2, 5
 #: The directory under the user's cache that keeps derivations (`derivation`).
 CACHE = "wz-dll-lanes"
-#: The variable that names the planner's store (`plan_store.ENV`).
-PLAN_STORE_ENV = "WZ_PLAN_STORE"
+#: The store, in the planner's store (`plan_store.py`), of each unit's digest by its commit's own reader
+#: (`own_digests`): one record a unit, named by the reader (the commit's `scripts` tree), the commit,
+#: the unit and what this machine reports, so a reader runs once for what it was asked.
+OWN_DIGESTS_STORE = "dll-lanes/own-digests"
 #: The variable a held tool gives what it runs (`tool_memory.HELD_ENV`), and whether this process
 #: was started by one, read before it holds itself.
 HELD_ENV = "WZ_TOOL_MEMORY_HELD"
@@ -324,13 +336,6 @@ def unpack(root: Path, commit: str, into: Path, env: dict[str, str] | None = Non
         raise Refusal(f"tar could not unpack {commit}: {untar.stderr.decode('utf-8', 'replace').strip()}")
 
 
-def plan_store_dir(root: Path) -> str:
-    """The clone's plan store (`plan_store.py`), which the derivation's readers keep their analyses
-    in: they are keyed by content, so every checkout and every commit's copy reads them back."""
-    common = Path(git(root, "rev-parse", "--git-common-dir"))
-    return str((common if common.is_absolute() else root / common).resolve() / "wz-plan-store")
-
-
 def running_lib() -> Path:
     """The directory of the running reader: this file's."""
     return Path(__file__).resolve().parent
@@ -381,21 +386,19 @@ def derive_at(root: Path, commit: str, record: Path | None = None, objects: Path
               named: str | None = None) -> dict:
     """The derivation of `commit`'s definition, made by the running reader in `commit`'s unpacked
     tree (`overlay`, `--derive`). With `record`, what it asked of the tree is written there
-    (`recorded`), each analysis made afresh in a store of its own: one read back from the store
-    reads nothing. With `objects`, `commit` is the projection of the commit `named`, its objects
-    there (`derive_projection`), and the derivation is held to the declaration (`held`)."""
+    (`recorded`): an analysis read back from the store asks the tree's guard what its making asked
+    (`lane_digest.ANALYSIS_FORMAT`), so the clone's store serves this derivation too. With
+    `objects`, `commit` is the projection of the commit `named`, its objects there
+    (`derive_projection`), and the derivation is held to the declaration (`held`)."""
     started = time.monotonic()
     named = named or commit
-    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-") as tmp, \
-            tempfile.TemporaryDirectory(prefix="wz-dll-lanes-store-") as fresh:
+    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-") as tmp:
         tree = Path(tmp)
         unpack(root, commit, tree, _objects_env(root, objects) if objects is not None else None)
         overlay(running_lib(), tree)
         unpacked = time.monotonic()
         script = tree / SELF
-        # A store named by the caller (`plan_store.ENV`) is the one it means.
-        store = fresh if record is not None else os.environ.get(PLAN_STORE_ENV) or plan_store_dir(root)
-        env = {**apart(os.environ), PLAN_STORE_ENV: store, DECL_UNJUDGED_ENV: "1"}
+        env = {**apart(os.environ), DECL_UNJUDGED_ENV: "1"}
         extra = ["--record", str(record)] if record is not None else []
         if objects is not None:
             extra += ["--objects", str(objects), "--of", named]
@@ -455,10 +458,11 @@ def cache_dir() -> Path | None:
         return None
 
 
-def cached(directory: Path | None, key: str, make: Callable[[], dict]) -> tuple[dict, bool]:
-    """(the derivation kept under `key` in `directory`, or the one `make` makes and keeps there;
-    whether it was kept). A record that does not read back as a derivation is made again, and one
-    that cannot be written is not kept: the cache changes no answer."""
+def cached(directory: Path | None, key: str, make: Callable[[], dict],
+           keep: Callable[[dict], bool] = lambda _got: True) -> tuple[dict, bool]:
+    """(the derivation kept under `key` in `directory`, or the one `make` makes and keeps there
+    when `keep` says so; whether it was kept). A record that does not read back as a derivation is
+    made again, and one that cannot be written is not kept: the cache changes no answer."""
     path = directory / f"{key}.json" if directory is not None else None
     if path is not None:
         try:
@@ -468,7 +472,7 @@ def cached(directory: Path | None, key: str, make: Callable[[], dict]) -> tuple[
         except (OSError, ValueError):
             pass
     made = make()
-    if path is not None:
+    if path is not None and keep(made):
         try:
             directory.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=directory, prefix=".", suffix=".tmp",
@@ -683,9 +687,16 @@ def verdict_line(sha: str, at: str, derived: dict, units: list[dict]) -> dict:
                for u in mine if u["stands"] is None and u["why"] == REJUDGE]
     owed = {u["lane"] for u in mine}
     unjudged += [{"lane": lane, "unit": "", "job": jobs[lane], "why": NOT_OWED} for lane in lanes if lane not in owed]
+    # Read beside the count and never counted: where the commit's own meaning of a pass stands
+    # otherwise than this reader's.
+    meaning = [{"lane": u["lane"], "unit": u["unit"], "job": jobs[u["lane"]], "counted": u["stands"], "own": u["own"]}
+               for u in mine if "own" in u and u["own"] != u["stands"]]
+    meaning_unread = next((u["own_unread"] for u in mine if u.get("own_unread")), None)
     return {"sha": sha, "at": at, "lanes": lanes, "jobs": sorted({step[0] for lane in lanes for step in derived["units"].get(lane, [])}),
             "digests": {u["unit"]: u["digest"] for u in mine}, "reds": reds, "unjudged": unjudged,
             **({"rejudge": rejudge} if rejudge else {}),
+            **({"meaning": meaning} if meaning else {}),
+            **({"meaning_unread": meaning_unread} if meaning_unread else {}),
             **({"predates": derived["predates"]} if derived.get("predates") else {}),
             **({"underivable": derived["underivable"]} if derived.get("underivable") else {})}
 
@@ -711,6 +722,8 @@ def named(line: dict) -> list[str]:
     out = [f"red {r['unit']} ({r['conclusion']}), judged at {str(r['judged_at'])[:12]}" for r in line["reds"]]
     out += [f"not judged {u['unit']} ({u['why']})" for u in line["unjudged"] if u["why"] != NOT_OWED]
     out += [f"to judge again {u['unit']} ({REJUDGE})" for u in line.get("rejudge", [])]
+    out += [f"counted {u['counted'] or 'not judged'} here, {u['own'] or 'not judged'} by the commit's own meaning: "
+            f"{u['unit']} (not counted)" for u in line.get("meaning", [])]
     return out + [f"not owed {u['lane']}" for u in line["unjudged"] if u["why"] == NOT_OWED]
 
 
@@ -794,7 +807,9 @@ def pick(lines: Iterable[dict], pinned: str, candidates: list[str],
     shown = best or newest or base
     return {**shown, "pinned": pinned, "pick": best["sha"] if best is not None else None, "because": because,
             "pin_reds": base["reds"], "pin_unjudged": base["unjudged"],
+            **({"pin_meaning": base["meaning"]} if base.get("meaning") else {}),
             "lines": [{"sha": line["sha"], "reds": len(line["reds"]), "unjudged": unjudged_count(line),
+                       **({"meaning": len(line["meaning"])} if line.get("meaning") else {}),
                        **({"underivable": line["underivable"]} if line.get("underivable") else {})}
                       for line in by.values()]}
 
@@ -826,7 +841,7 @@ def child(args: list[str], cwd: Path, root: Path) -> str:
     """What this program run with `args` on the checkout `root` prints: a process of its own, so
     what it holds reading a commit's lanes is let go when it ends. Its stderr is said again; one that
     ends otherwise than well is a Refusal."""
-    env = {**apart(os.environ), PLAN_STORE_ENV: os.environ.get(PLAN_STORE_ENV) or plan_store_dir(root)}
+    env = apart(os.environ)
     status, stdout, stderr = run_whole([sys.executable, "-I", str(Path(__file__).resolve()), *args, "--root", str(root),
                                         "--parent", str(os.getpid())], cwd, env)
     sys.stderr.write(stderr)
@@ -845,25 +860,223 @@ def receipt_units(root: Path, sha: str, lanes: list[str]) -> list[dict]:
         raise Refusal(f"the receipts at {sha[:12]} were printed as no JSON line: {err}") from err
 
 
+#: What runs a commit's own `lane_digest` over the clone (`own_digests`), in a copy of the commit's
+#: `scripts`: argv the clone, the commit and the unit ids; one JSON line, {unit id: its digest, or
+#: {"error": the reader's words}}. A reader that fails otherwise ends with its traceback.
+OWN_DIGESTS = (
+    "import json, pathlib, sys\n"
+    "sys.path.insert(0, 'scripts/lib')\n"
+    "import lane_digest\n"
+    "root, commit, ids = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3:]\n"
+    "said = tuple(e for e in (getattr(lane_digest, 'DigestError', None), getattr(lane_digest, 'GitError', None),\n"
+    "                         getattr(getattr(lane_digest, 'lane_graph', None), 'GraphError', None)) if e)\n"
+    "out = {}\n"
+    "for unit in ids:\n"
+    "    try:\n"
+    "        out[unit] = lane_digest.digest(root, commit, unit)\n"
+    "    except said as err:\n"
+    "        out[unit] = {'error': str(err)}\n"
+    "keep = getattr(lane_digest, 'keep_stores', None)\n"
+    "if keep is not None:\n"
+    "    keep()\n"
+    "print(json.dumps(out, sort_keys=True))\n")
+
+
+def own_digests(root: Path, commit: str, ids: list[str]) -> dict[str, object]:
+    """The digest of each unit of `ids` at `commit`, made by the commit's own `lane_digest` (its
+    `scripts`, unpacked) over this clone's objects: the function that keyed the receipts a run at
+    that commit wrote, which a later reader's `lane_digest` need not compute alike. Each is a
+    digest, or {"error": why} for a unit that reader cannot digest. Its analyses and digests are
+    kept in this reader's plan store, by that reader's version. A reader that cannot run is a Refusal."""
+    if not ids:
+        return {}
+    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-digest-") as tmp:
+        tree = Path(tmp)
+        unpack(root, commit, tree, paths=("scripts",))
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import plan_store  # noqa: E402
+
+        # Named: a reader of a commit before the store moved to the user cache would keep its
+        # records under the copy, which ends with this call, and make each again on the next.
+        env = {**apart(os.environ), plan_store.ENV: str(plan_store.base(checkout=root))}
+        status, stdout, stderr = run_whole([sys.executable, "-I", "-c", OWN_DIGESTS, str(root.resolve()), commit, *ids],
+                                           tree, env)
+    if status != 0:
+        raise Refusal(f"the lane digest of {commit[:12]}'s own reader could not run ({status}): {stderr.strip()[-2000:]}")
+    try:
+        got = json.loads(stdout.strip().splitlines()[-1])
+    except (IndexError, ValueError) as err:
+        raise Refusal(f"the lane digest of {commit[:12]}'s own reader printed no JSON line: {err}") from err
+    if not isinstance(got, dict):
+        raise Refusal(f"the lane digest of {commit[:12]}'s own reader printed {type(got).__name__}, not a table")
+    return got
+
+
+#: What runs a commit's own `gate_ledger` over the clone's receipts (`own_standings`), in a copy of
+#: the commit's `scripts`: argv the clone and a JSON list of [unit id, digest]; one JSON line, {unit
+#: id: the standing its own reader reads there}.
+OWN_STANDINGS = (
+    "import json, pathlib, sys\n"
+    "sys.path.insert(0, 'scripts/lib')\n"
+    "import gate_ledger\n"
+    "root, pairs = pathlib.Path(sys.argv[1]), json.loads(sys.argv[2])\n"
+    "print(json.dumps({unit: gate_ledger.standing(gate_ledger.verdicts_of(gate_ledger.receipts(root, unit, digest)))\n"
+    "                  for unit, digest in pairs}, sort_keys=True))\n")
+
+
+def own_standings(root: Path, commit: str, pairs: list[tuple[str, str]]) -> dict[str, object]:
+    """What `commit`'s own `gate_ledger` reads of the clone's receipts of each (unit, digest) of
+    `pairs`: the meaning the commit itself gave a pass. Read beside this reader's count and never
+    counted (`verdict_line`, `"meaning"`), so a person sees where a change of meaning, not of the
+    code judged, moved a count. A reader that cannot run is a Refusal."""
+    if not pairs:
+        return {}
+    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-meaning-") as tmp:
+        tree = Path(tmp)
+        unpack(root, commit, tree, paths=("scripts",))
+        status, stdout, stderr = run_whole([sys.executable, "-I", "-c", OWN_STANDINGS, str(root.resolve()),
+                                            json.dumps([list(p) for p in pairs])], tree, apart(os.environ))
+    if status != 0:
+        raise Refusal(f"the receipts reader of {commit[:12]} could not run ({status}): {stderr.strip()[-2000:]}")
+    try:
+        got = json.loads(stdout.strip().splitlines()[-1])
+    except (IndexError, ValueError) as err:
+        raise Refusal(f"the receipts reader of {commit[:12]} printed no JSON line: {err}") from err
+    if not isinstance(got, dict):
+        raise Refusal(f"the receipts reader of {commit[:12]} printed {type(got).__name__}, not a table")
+    return got
+
+
+def reader_tree(root: Path, commit: str) -> str | None:
+    """The reader a commit holds: its `scripts` tree, which `own_digests` runs; None for a
+    commit with none."""
+    try:
+        return git(root, "rev-parse", "--verify", "--quiet", f"{commit}:scripts")
+    except Refusal:
+        return None
+
+
+def running_reader() -> str | None:
+    """The `scripts` tree the running reader is, where its checkout holds it as committed; None
+    where it has changes of its own or is no checkout (a derivation's unpacked tree)."""
+    top = running_lib().parents[1]
+    try:
+        if git(top, "status", "--porcelain", "--untracked-files=all", "--", "scripts"):
+            return None
+        return git(top, "rev-parse", "--verify", "--quiet", "HEAD:scripts")
+    except Refusal:
+        return None
+
+
 def provider_of(root: Path, lanes: Iterable[str]):
-    """The digests of `lanes` alone (`gate_ledger.LaneDigest`), read of a tree as one compared and
-    not judged: the running planner may refuse to part an older tree's script (`lane_digest.lanes`)."""
+    """The units of `lanes` alone (`gate_ledger.LaneDigest`), read of a tree as one compared and
+    not judged: the running planner may refuse to part an older tree's script (`lane_digest.lanes`).
+    A unit's digest at a commit, the key its receipts are written and read by, is the commit's own
+    reader's (`own_digests`), so a reader of every version finds the receipts every other wrote. A
+    commit whose reader is the running one is digested here, by this process; another's digests
+    are kept by what they are a function of (`OWN_DIGESTS_STORE`) and its reader runs only for
+    those none kept."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import gate_ledger  # noqa: E402
+    import plan_store  # noqa: E402
 
     only = set(lanes)
 
     class Dll(gate_ledger.LaneDigest):
+        def __init__(self, root_: Path) -> None:
+            super().__init__(root_)
+            self.own: dict[str, dict[str, object]] = {}
+            self.kept = plan_store.store(OWN_DIGESTS_STORE, checkout=root_)
+
         def lanes(self, rev: str, *, decls_from: str | None = None, judged: bool = True) -> list[dict]:
             return list(self._read(lambda: self.module.lanes(self.root, rev, decls_from=decls_from, judged=False,
                                                              only=only)))
+
+        def digest(self, rev: str, lane_id: str, *, decls_from: str | None = None) -> str:
+            if decls_from is not None:
+                raise gate_ledger.LedgerError("a unit's digest at a commit is read with that commit's declaration")
+            commit = gate_ledger.resolve(self.root, rev)
+            if commit not in self.own:
+                self.own[commit] = self._own(commit, list(gate_ledger.lane_table(self, commit, judged=False)))
+            got = self.own[commit].get(lane_id)
+            if isinstance(got, str):
+                return got
+            why = got.get("error") if isinstance(got, dict) else "it names no such unit"
+            raise gate_ledger.LedgerError(f"{commit[:12]}'s own reader cannot digest {lane_id}: {why}")
+
+        def _own(self, commit: str, ids: list[str]) -> dict[str, object]:
+            """Each unit of `ids` at `commit` as `own_digests` gives it."""
+            reader = reader_tree(self.root, commit)
+            if reader is not None and reader == running_reader():
+                return self._here(commit, ids)
+            files = self._files(reader, commit, ids)
+            got: dict[str, object] = {}
+            for unit, path in files.items():
+                try:
+                    doc = json.loads(plan_store.read_text(path))
+                except (OSError, ValueError):
+                    continue
+                if isinstance(doc, dict) and doc.get("unit") == unit and own_value(doc.get("own")):
+                    got[unit] = doc["own"]
+            missing = [unit for unit in ids if unit not in got]
+            if not missing:
+                return got
+            try:
+                made = own_digests(self.root, commit, missing)
+            except Refusal as err:
+                # The reader could not run: no answer of it, so nothing is kept.
+                return {**got, **{unit: {"error": str(err)} for unit in missing}}
+            for unit in missing:
+                value = made.get(unit)
+                got[unit] = value
+                if unit in files and own_value(value):
+                    try:
+                        plan_store.write_text(files[unit], json.dumps({"unit": unit, "own": value}, sort_keys=True))
+                    except OSError:
+                        pass  # kept to save a run; the next reading runs the reader again
+            return got
+
+        def _here(self, commit: str, ids: list[str]) -> dict[str, object]:
+            """Each unit of `ids` at `commit`, whose reader is the running one, digested here."""
+            got: dict[str, object] = {}
+            for unit in ids:
+                try:
+                    got[unit] = gate_ledger.LaneDigest.digest(self, commit, unit)
+                except gate_ledger.LedgerError as err:
+                    got[unit] = {"error": str(err)}
+            self.keep()
+            return got
+
+        def _files(self, reader: str | None, commit: str, ids: list[str]) -> dict[str, Path]:
+            """The record of each unit of `ids` at `commit` by `reader` on this machine; none
+            where the reader or what the machine reports cannot be read."""
+            if reader is None:
+                return {}
+            try:
+                machine = self._read(lambda: self.module.machine_reader(
+                    self.module._tree_env(self.module._tree(self.root, commit))[0]))
+            except gate_ledger.LedgerError:
+                return {}
+            out = {}
+            for unit in ids:
+                name = hashlib.sha256(json.dumps([reader, commit, unit, machine], sort_keys=True).encode()).hexdigest()
+                out[unit] = self.kept / name[:2] / f"{name}.json"
+            return out
     return Dll(root)
+
+
+def own_value(value: object) -> bool:
+    """Whether `value` is what a commit's own reader gives a unit: a digest, or why it gives none."""
+    return isinstance(value, str) or (isinstance(value, dict) and set(value) == {"error"}
+                                      and isinstance(value["error"], str))
 
 
 def units_at(root: Path, sha: str, provider) -> list[dict]:
     """Each unit of `provider`'s lanes at `sha`: its lane, its digest there, what the clone's
     receipts at that digest say of it (`standing_of`), and the plan lines `bx --checks ci` runs it by
-    (`postsubmit.units`: one, or a statistic lane's sample; none for one that declares no sample)."""
+    (`postsubmit.units`: one, or a statistic lane's sample; none for one that declares no sample).
+    Beside it, never counted, what `sha`'s own receipts reader reads there (`own`, `own_standings`),
+    or why it could not be asked (`own_unread`)."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import gate_ledger  # noqa: E402
     import postsubmit  # noqa: E402
@@ -875,13 +1088,31 @@ def units_at(root: Path, sha: str, provider) -> list[dict]:
         plan = {u["name"]: u for u in (postsubmit.units(root, provider, sha, runnable) if runnable else [])}
         out = []
         for unit_id, lane in table.items():
-            digest = provider.digest(sha, unit_id)
+            try:
+                digest = provider.digest(sha, unit_id)
+            except gate_ledger.LedgerError as err:
+                # No key its receipts could be written or read by: not judged, and not run, since
+                # a run of it could keep no receipt.
+                out.append({"unit": unit_id, "lane": gate_ledger.split_id(unit_id)[0], "digest": "", "plan": [],
+                            "stands": None, "judged_at": "", "why": f"{UNKEYED}: {err}", "unmeasured": 0,
+                            "last_ns": 0})
+                continue
             names = postsubmit.run_names(unit_id, rules[unit_id][0]) if lane["class"] == "S" and unit_id in rules else [unit_id]
             out.append({"unit": unit_id, "lane": gate_ledger.split_id(unit_id)[0], "digest": digest,
                         "plan": [plan[n] for n in names if n in plan],
                         **standing_of(gate_ledger.receipts(root, unit_id, digest), gate_ledger)})
     except gate_ledger.LedgerError as err:
         raise Refusal(f"the units of {sha[:12]}: {err}") from err
+    keyed = [(u["unit"], u["digest"]) for u in out if u["digest"]]
+    try:
+        own = own_standings(root, sha, keyed)
+    except Refusal as err:
+        for u in out:
+            u["own_unread"] = str(err)
+    else:
+        for u in out:
+            if u["unit"] in own:
+                u["own"] = own[u["unit"]]
     return out
 
 
@@ -1524,24 +1755,54 @@ def outside(root: Path, commit: str, asked: Mapping[str, list[str]]) -> dict[str
     return {kind: sorted(paths) for kind, paths in guard.asked.items() if paths}
 
 
+def check_key(root: Path, commit: str, lib: Path | None = None) -> str:
+    """The name of `--check`'s readings of `commit` (`checked`): what they are a function of, the
+    commit's tree, which both derivations read, and the reader that makes them (`reader_hash`)."""
+    tree = git(root, "rev-parse", f"{commit}^{{tree}}")
+    said = json.dumps(["check", SCHEMA, tree, reader_hash(lib or running_lib())])
+    return "check-" + hashlib.sha256(said.encode()).hexdigest()
+
+
+def check_readings(root: Path, commit: str) -> dict:
+    """What `--check` judges of `commit`: the whole tree's derivation and what it asked
+    (`recorded`), and its projection's derivation (`derivation`), None with why where that fails."""
+    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-asked-") as tmp:
+        asked_file = Path(tmp) / "asked.json"
+        derived = derive_at(root, commit, record=asked_file)
+        asked = json.loads(asked_file.read_text(encoding="utf-8"))
+    try:
+        projected, refused = derivation(root, commit), None
+    except Refusal as err:
+        projected, refused = None, str(err)
+    return {"schema": SCHEMA, "derived": derived, "asked": asked, "projected": projected, "refused": refused}
+
+
+def checked(root: Path, commit: str, make: Callable[[], dict] | None = None,
+            directory: Path | None = None, lib: Path | None = None) -> tuple[dict, bool]:
+    """(`check_readings` of `commit`, or `make`'s, kept in `directory` (by default `cache_dir`)
+    under `check_key` with the reader at `lib`; whether they were kept). Readings whose projection
+    failed are not kept: the failure may be the machine's, and is judged again."""
+    return cached(directory or cache_dir(), check_key(root, commit, lib),
+                  make or (lambda: check_readings(root, commit)), keep=lambda got: got.get("projected") is not None)
+
+
 def check(root: Path) -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import pico_windows_package as pwp  # noqa: E402
 
     head = commit_of(root, "HEAD")
-    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-asked-") as tmp:
-        asked_file = Path(tmp) / "asked.json"
-        derived = derive_at(root, head, record=asked_file)
-        asked = json.loads(asked_file.read_text(encoding="utf-8"))
+    readings, kept = checked(root, head)
+    if kept:
+        print(f"dll-lanes: the readings of {head[:12]}'s tree by this reader are kept (`check_key`): read back")
+    derived, asked, projected = readings["derived"], readings["asked"], readings["projected"]
     print("dll-lanes: asked of the whole tree -- " + ", ".join(f"{kind} {len(asked[kind])}" for kind in sorted(asked)))
     # The declaration is measured: what the whole tree's derivation asked outside it, and what its
     # projection's derivation answers otherwise (a read no guard sees, a child process's).
     findings = [f"the derivation asked {kind} {what}, which derive_inputs.py does not declare"
                 for kind, paths in outside(root, head, asked).items() for what in paths]
-    try:
-        projected = derivation(root, head)
-    except Refusal as err:
-        findings.append(f"the derivation of HEAD's projection failed where the whole tree's did not: {err}")
+    if projected is None:
+        findings.append(f"the derivation of HEAD's projection failed where the whole tree's did not: "
+                        f"{readings['refused']}")
         projected = derived
     moved = sorted(k for k in set(derived) | set(projected)
                    if k not in ("spent", "at") and derived.get(k) != projected.get(k))
@@ -1582,6 +1843,25 @@ def check(root: Path) -> int:
 
 
 def selftest() -> int:
+    """`_selftest` over a planner's store of its own: the default one is the machine's
+    (`plan_store.py`), and a selftest reading back what another run kept passes on records it did
+    not make."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import plan_store  # noqa: E402
+
+    held = os.environ.get(plan_store.ENV)
+    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-store-") as own:
+        os.environ[plan_store.ENV] = own
+        try:
+            return _selftest()
+        finally:
+            if held is None:
+                os.environ.pop(plan_store.ENV, None)
+            else:
+                os.environ[plan_store.ENV] = held
+
+
+def _selftest() -> int:
     global overlay
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import collections
@@ -1744,6 +2024,25 @@ def selftest() -> int:
            and "to judge again L1" in " ".join(named(old_pin)), (held_answer, old_pin))
     expect("a candidate with a pass of unread tests is passed",
            picked([pin, schema_line("e", "pssp")])[0] == "" and picked([pin, schema_line("e", "pppp")])[0] == "e")
+    # Red if a commit's own meaning of a pass is counted, or where it reads a unit otherwise than this
+    # reader it is not said, by unit, beside the count.
+    def meant(name: str, stands: str, own: str) -> dict:
+        words = {"p": "pass", "f": "fail", "u": None}
+        return verdict_line(name * 40, name * 40, pin_def,
+                            [unit(lane, words[w], "" if words[w] else NOT_RUN, own=words[o])
+                             for lane, w, o in zip(lanes4, stands, own)])
+    pin_m, cand_m = meant("d", "fffp", "pppp"), meant("e", "fupp", "fupp")
+    by_meaning = pick([pin_m, cand_m], "d" * 40, ["e" * 40])
+    by_count = pick([pin, line("e", "fupp")], "d" * 40, ["e" * 40])
+    unread_m = verdict_line("d" * 40, "d" * 40, {"lanes": ["L0"], "units": {}}, [unit("L0", "pass", own_unread="no reader")])
+    expect("a commit's own meaning is said beside the count and moves no decision",
+           (by_meaning["pick"], by_meaning["because"]) == (by_count["pick"], by_count["because"])
+           and [(u["unit"], u["counted"], u["own"]) for u in by_meaning["pin_meaning"]]
+           == [("L0", "fail", "pass"), ("L1", "fail", "pass"), ("L2", "fail", "pass")]
+           and by_meaning["lines"][0]["meaning"] == 3 and "meaning" not in cand_m and pin_m["reds"] == pin["reds"]
+           and "counted fail here, pass by the commit's own meaning: L0 (not counted)" in named(pin_m)
+           and unread_m.get("meaning_unread") == "no reader" and "meaning" not in unread_m,
+           (by_meaning, unread_m))
     answer = pick([pin, line("e", "ffup")], "d" * 40, ["e" * 40])
     expect("the answer is the candidate's line, with the pinned commit's reds and units not judged",
            (answer["sha"], answer["pick"], answer["pinned"], answer["pin_reds"], answer["pin_unjudged"], answer["lines"])
@@ -2111,6 +2410,34 @@ def selftest() -> int:
                cached(blocked / "cache", "t-s", make) == (make(), False) and cached(None, "t-s", make)[1] is False)
 
 
+    # --check's readings are kept by the commit's tree and the reader (`check_key`): red if a commit
+    # of a tree read already is read again, one of another tree or read by another reader takes
+    # the kept readings, or readings whose projection failed are kept.
+    with git_tree.Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as tmp:
+        c_one = fx.commit({"a.txt": "a\n"})
+        c_two = fx.commit({"a.txt": "b\n"})
+        c_back = fx.commit({"a.txt": "a\n"})
+        lib_a, lib_b = Path(tmp) / "lib-a", Path(tmp) / "lib-b"
+        for lib_, text in ((lib_a, "A = 1\n"), (lib_b, "A = 2\n")):
+            lib_.mkdir()
+            (lib_ / "m.py").write_text(text, encoding="utf-8")
+        c_made: list[str] = []
+
+        def c_make(at: str, projected: bool = True) -> Callable[[], dict]:
+            def make_() -> dict:
+                c_made.append(at)
+                return {"schema": SCHEMA, "derived": {"at": at}, "asked": {}, "projected": {"at": at} if projected else None,
+                        "refused": None if projected else "no"}
+            return make_
+
+        c_kept = Path(tmp) / "kept"
+        c_said = [checked(fx.root, c, c_make(c), c_kept, lib_)[1]
+                  for c, lib_ in ((c_one, lib_a), (c_back, lib_a), (c_two, lib_a), (c_one, lib_b))]
+        c_failed = [checked(fx.root, c_two, c_make(c_two, False), c_kept, lib_b)[1] for _ in range(2)]
+        expect("a check's readings are kept by the commit's tree and the reader, and not where they failed",
+               c_said == [False, True, False, False] and c_made == [c_one, c_two, c_one, c_two, c_two]
+               and c_failed == [False, False], (c_said, c_made, c_failed))
+
     # A derivation is kept by the commit's projection (`derive_inputs`): red if a commit that moves
     # only the bytes of a path no derivation reads is derived again, or one that moves a read path
     # is not; `at` is each commit asked.
@@ -2156,6 +2483,89 @@ def selftest() -> int:
         expect("an old tree is read by the running reader, its own data kept",
                written == len(reader_files(running_lib())) and (unpacked / SELF).is_file()
                and (unpacked / "scripts" / "lib" / "lanes.toml").read_text(encoding="utf-8") == "old\n")
+    # A unit's digest at a commit, its receipts' key, is the commit's own reader's: red if the running
+    # reader's lane_digest keys a commit another wrote the receipts of, a unit that reader cannot
+    # digest is given a digest or run, or a reader that cannot run is read as giving one.
+    fake = ("class DigestError(RuntimeError):\n    pass\n\n\n"
+            "def digest(root, rev, unit):\n    if unit == 'X':\n        raise DigestError('no X here')\n"
+            "    return '{mark}-' + unit + '-' + rev[:7]\n")
+    with git_tree.Fixture() as fx:
+        first = fx.commit({"scripts/lib/lane_digest.py": fake.format(mark="old")})
+        second = fx.commit({"scripts/lib/lane_digest.py": fake.format(mark="new")})
+        broken = fx.commit({"scripts/lib/lane_digest.py": "raise SystemExit(3)\n"})
+        expect("a commit's units are digested by its own reader, each, and a refusal is said",
+               own_digests(fx.root, first, ["L", "X"]) == {"L": f"old-L-{first[:7]}", "X": {"error": "no X here"}}
+               and own_digests(fx.root, second, ["L"]) == {"L": f"new-L-{second[:7]}"}
+               and own_digests(fx.root, broken, []) == {})
+        provider = provider_of(fx.root, ["L"])
+        provider.lanes = lambda rev, **_kw: [{"id": "L", "class": "D", "unit": {"name": "L"}},
+                                              {"id": "X", "class": "D", "unit": {"name": "X"}}]
+        said = []
+        for rev, unit_id in ((first, "L"), (second, "L"), (first, "X"), (broken, "L")):
+            try:
+                said.append(provider.digest(rev, unit_id))
+            except gate_ledger.LedgerError as err:
+                said.append(str(err))
+        try:
+            provider.digest(first, "L", decls_from=second)
+            crossed = "read"
+        except gate_ledger.LedgerError as err:
+            crossed = str(err)
+        expect("the units' provider keys each commit by its own reader, and no unit by another declaration",
+               said[:2] == [f"old-L-{first[:7]}", f"new-L-{second[:7]}"] and "no X here" in said[2]
+               and "could not run (3)" in said[3] and "own reader cannot digest L" in said[3]
+               and "that commit's declaration" in crossed, (said, crossed))
+        # Red if a commit's own digests are not kept by its reader, commit, unit and machine, so a
+        # later reading runs that reader again; if a reader that could not run is kept as an
+        # answer; or if a commit whose reader is the running one is given a reader of its own.
+        spawned: list[str] = []
+        real_own, real_running = own_digests, running_reader
+
+        def counted_own(root_: Path, commit_: str, ids_: list[str]) -> dict[str, object]:
+            spawned.append(commit_)
+            return real_own(root_, commit_, ids_)
+
+        kept_said: list[str] = []
+        here_kept: list[str] = []
+        globals()["own_digests"] = counted_own
+        try:
+            again = provider_of(fx.root, ["L"])
+            again.lanes = provider.lanes
+            for rev, unit_id in ((first, "L"), (second, "L"), (first, "X"), (broken, "L")):
+                try:
+                    kept_said.append(again.digest(rev, unit_id))
+                except gate_ledger.LedgerError as err:
+                    kept_said.append(str(err))
+            globals()["running_reader"] = lambda: reader_tree(fx.root, second)
+            here = provider_of(fx.root, ["L"])
+            here.lanes = provider.lanes
+            here.module = types.SimpleNamespace(digest=lambda _root, rev, unit_id, decls_from=None: f"here-{unit_id}-{rev[:7]}",
+                                                keep_stores=lambda: here_kept.append("kept"))
+            here_said = [here.digest(second, "L"), here.digest(second, "X")]
+        finally:
+            globals()["own_digests"], globals()["running_reader"] = real_own, real_running
+        expect("a commit's own digests are read back by a later reading; its own reader runs only where none is kept",
+               kept_said[:3] == said[:3] and "could not run (3)" in kept_said[3] and spawned == [broken]
+               and here_said == [f"here-L-{second[:7]}", f"here-X-{second[:7]}"] and here_kept == ["kept"]
+               and all(p.is_file() for c in (first, second) for p in again._files(reader_tree(fx.root, c), c, ["L", "X"]).values())
+               and not any(p.exists() for p in again._files(reader_tree(fx.root, broken), broken, ["L"]).values()),
+               (kept_said, spawned, here_said, here_kept))
+        fake_ledger = ("def receipts(root, unit, digest):\n"
+                       "    return [{'verdict': 'fail' if unit == 'L' else 'pass', 'digest': digest}]\n\n\n"
+                       "def verdicts_of(recs):\n    return [r['verdict'] for r in recs]\n\n\n"
+                       "def standing(verdicts):\n    return verdicts[-1] if verdicts else None\n")
+        meaning_at = fx.commit({"scripts/lib/gate_ledger.py": fake_ledger})
+        try:
+            no_reader = own_standings(fx.root, first, [("L", "d1")])
+        except Refusal as err:
+            no_reader = str(err)
+        expect("a commit's own receipts reader reads each unit's standing, and one that cannot run is said",
+               own_standings(fx.root, meaning_at, [("L", "d1"), ("M", "d2")]) == {"L": "fail", "M": "pass"}
+               and own_standings(fx.root, first, []) == {} and "could not run" in str(no_reader), no_reader)
+        unkeyed = units_at(fx.root, first, provider)
+        expect("a unit its commit's own reader cannot digest is not judged and not run",
+               [(u["unit"], u["stands"], u["plan"], u["why"].split(":")[0]) for u in unkeyed if u["unit"] == "X"]
+               == [("X", None, [], UNKEYED)], unkeyed)
     read_by = reader(Path("."), None, lambda _root, rev, _memo: {"lanes": ["C1"], "units": {}, "at": rev},
                      lambda _root, sha_, lanes_: [unit("C1", "pass")], spent := {})
     expect("each commit is read by its own tree's lanes, and timed",

@@ -443,6 +443,24 @@ the open does not write is not resident: what is resident is what the open and t
 parts those are is read by a run (`PERF_SMAPS=1`, `PICO_CMP_PACKAGE_PROFILE=host-peer-ext-admin`),
 not here.
 
+**The heap and the stack of a run.** The same program over the release library, one session: a heap
+peak of 1.45 MB against the reference's 0, and a main-thread stack peak of 25.7 KB against its 3 KB.
+The heap figure is `heap_peak.c`'s, the blocks of the C library's allocator, so none of it is the
+session's arena or the process pools: on a host both are the system's fresh pages
+(`HostPages`, `crates/wz-capi-pico/src/session.rs` @ `PRESET_MEMORY`, and
+`crates/wz-capi-pico/src/process_pool.rs` @ `REGION_MEMORY`), mapped and not allocated, and a
+config is a slot of those pools (`ConfigState::place`). What the code takes of the allocator is the
+TLS library's arena, 4 MiB at the first TLS start (`crates/wz-capi-coop/src/tls/mbedtls.rs` @
+`HOST_ARENA`), which a run over TCP does not take, the pools of a program's own stated counts
+(`stated_memory`), a `zext/e2e` profile and its CRC table (`Arc<SessionE2e>`, `Crc::boxed`), and
+the drive thread's start (`OwnerPool::drive_owners`). None of these is 1.45 MB in a run that
+states no TLS, no pool counts and no profile, so the code alone does not name the blocks: they are
+read by a run that writes each block's site (`HEAP_SITES_FILE`, `scripts/pico-compare.sh heap-count`
+with `PICO_CMP_HEAP_SITES=1` over this profile), which also tells a block the open takes from one
+the run takes. The stack figure is the open's chain: `open_on_coop`, `Session::assemble` and
+`lend_session` are about 21.6 KB of frames after S1, every page of them written by the frames'
+probes, and nothing the run calls after the open goes deeper (D1, S1).
+
 ### 9.2 Decisions and their grounds
 
 **D1, the open in stages.** A value's frame is given back only when the function that holds it
@@ -470,6 +488,19 @@ over the row's index; a closed set of trait objects (the link drivers the build 
 an enum over the set, an open extension point left a trait object; the app plane's messages as error
 values rendered in one place, not pieces at each site. Each moves what a process never reads out of
 the written pages; none adds a heap.
+
+The relocations are the measure, not the pages of `.data.rel.ro` alone: the release library's
+`.rela.dyn` is 68,112 B (2,748 relative relocations of 24 B, no `DT_RELR`), which the loader reads
+whole in every process, beside the 50,528 B the relocations write, so a relocation costs about 32 B
+resident. Packing them (`-z pack-relative-relocs`) is a column of the package's platform table,
+derived from the platform's stated C library (a loader that reads `DT_RELR`: glibc 2.36, musl
+1.2.4) and its linker, not a flag; the measured platform states glibc 2.34, so there the count is the
+lever. The first part of the count is the app plane's sentences: a literal piece of `sentence!`
+was `&"..."`, a constant that holds the text's address, one relocation a literal and three when a
+whole sentence was literals and its list of pieces became a constant too. The macro hands a
+literal through a call (`text_out::piece`), which no constant is made of, so the literal's address
+is computed by the code that says the sentence (Drepper's PC-relative addressing, section 2.4), at
+every place at once and with no message moved out of the place that says it.
 
 **D3, the PSA key store: no change.** The static store's 1,024 slots (57,352 B of `.bss`) are
 virtual size, not resident set. The library writes none at its start (`psa_initialize_key_slots`
@@ -509,7 +540,7 @@ run's).
 |---|---|---|---|
 | S1 | D1, the stage of stacked links | +0, +0, +0 | the release library's frames, `objdump -d` of its first link |
 | S1c | D5, the CRC table built where it rests | +0, +0, +0 | the release library's frames on the `zext/e2e` read |
-| S2 | D2, the generated name tables and the policy selector | | |
+| S2 | D2, the generated name tables and the policy selector | | the release library's relocations, `readelf -r` of its first link |
 | S3 | D2, the closed sets of link drivers | | |
 | S4 | D4 | | `PERF_SMAPS=1` of the release library |
 
@@ -525,3 +556,27 @@ memory basis as it is made), which grew `z_open` of the api image by 109 B for a
 do not name. The deepest chain from `z_open` statically is not the open's but a config's
 `zext/e2e` read (44,800 B, `SessionE2e::make` to the CRC table), which a run that states none does
 not take.
+
+S1c read at `2ad8efe1db` the same way: the `zext/e2e` read's chain from `SessionE2e::make` 40,416 B to
+8,224 (`make` 5,552 to 1,424, the catalog's `receiver` and `protected` about 5,100 to under 1,000
+each, `Profile::from_tree` 5,072 to 1,008, `read_crc` and `read_crc_object` 6,500 each to 272 and
+464), the open's request `open_request` 42,336 to 10,768, and the deepest chain from `z_open` 44,800
+to 34,528, which is the open's own again. `Crc::boxed`'s frame (2,112) is the one table built
+beside the heap block and copied into it, at the leaf, once.
+
+S2, counted from the relocations of the first link at `2ad8efe1db` (2,751 relative relocations), to
+be read on the next one. Each table below holds no address after it:
+
+| table | relocations | now |
+|---|---:|---|
+| the policy table, two functions and the names a row | 222 | a row names its field of the snapshot (`SnapshotField`), whose names, selection and held value are one generated `match` each; a relative jump or lookup table, no address |
+| the capability names (`zext_capability_present`) | 134 | the library's table is the ids and whether the build has each; the names are the tests' own table |
+| the limit names (`CAPACITY_LIMITS`) | 53 | `PackedNames`: the names as one text and `u16` ends |
+| the encoding names (`ENCODING_ID_TO_STR`) | 53 | `ENCODING_NAMES`, packed the same way; the authored list stays its one source |
+| an object's allowed keys (`check_keys`), the catalog's shapes | 60 in the catalog's shapes, 10 in a segment profile's, and each other reader's list | one text a list (`key_names`), a shape a `match` (`catalog_plan::Shape`) |
+| the literal pieces of `put_pieces!` | one a literal | handed through a call, as `sentence!`'s are |
+
+A `match` over a closed set of policies is the selector D2 names: the compiler lays its arms as a
+table of offsets from the table itself in a library built position-independent, so nothing in it is
+relocated. A policy whose capability the build does not carry has no field, no arm and no
+`PolicyField` (`carried_cfg`), so the build links none of its readers, as it linked no row of it.

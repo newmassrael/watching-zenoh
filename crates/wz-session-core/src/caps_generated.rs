@@ -97,6 +97,10 @@ pub(super) const CONFIG_ENTRIES: usize = limit(option_env!("WZ_LIMIT_CONFIG_ENTR
 pub(super) const MAX_SCOUT_HELLOS: usize = limit(option_env!("WZ_LIMIT_MAX_SCOUT_HELLOS"), 16);
 pub(super) const SCOUT_HELLO_LOCATORS: usize =
     limit(option_env!("WZ_LIMIT_SCOUT_HELLO_LOCATORS"), 8);
+pub(super) const SCOUT_RECORD_BYTES: usize = limit(
+    option_env!("WZ_LIMIT_SCOUT_RECORD_BYTES"),
+    PICO_MULTICAST_BATCH_BYTES,
+);
 pub(super) const CONFIG_DOCUMENT_DEPTH: usize =
     limit(option_env!("WZ_LIMIT_CONFIG_DOCUMENT_DEPTH"), 16);
 pub(super) const CONFIG_TEXT_BYTES: usize = limit(option_env!("WZ_LIMIT_CONFIG_TEXT_BYTES"), 16384);
@@ -198,6 +202,8 @@ pub(super) const DATAGRAM_FRAGMENT_BURST: usize =
     limit(option_env!("WZ_LIMIT_DATAGRAM_FRAGMENT_BURST"), 8);
 pub(super) const DATAGRAM_FRAGMENT_GAP_US: usize =
     limit(option_env!("WZ_LIMIT_DATAGRAM_FRAGMENT_GAP_US"), 1000);
+pub(super) const LINK_CLOSE_LINGER_US: usize =
+    limit(option_env!("WZ_LIMIT_LINK_CLOSE_LINGER_US"), 10000000);
 pub(super) const QUERY_PARAMETERS_MAX_BYTES: usize =
     limit(option_env!("WZ_LIMIT_QUERY_PARAMETERS_MAX_BYTES"), 0);
 pub(super) const QUERY_ATTACHMENT_MAX_BYTES: usize =

@@ -301,6 +301,10 @@ pub mod counter;
 // and schema are on their way out. Unconditional, as `chunks` is: it allocates nothing.
 pub mod byte_run;
 
+// A borrowed callback as two words, with no vtable (`thin_fn_mut!`). Unconditional: it allocates
+// nothing and declares no type until a crate names a signature.
+pub mod thin_call;
+
 // The chunk an advanced publisher's cache keeps a sample in: what the session's plan sizes the
 // caches' table by and what a cache writes, one layout for both. Unconditional, as `chunks` is.
 pub mod cache_chunk;
@@ -404,6 +408,11 @@ pub mod outbound_key_gate;
 // (`shared-key-ids`), documented from inside for the reason the closed key set's modules are.
 #[cfg(feature = "key-wire-forms")]
 pub mod shared_key_ids;
+
+// Key ids compiled into the build (`static-key-ids`): a table of read-only data a key and an id are
+// found in by one probe, with no allocator.
+#[cfg(feature = "static-key-ids")]
+pub mod static_key_ids;
 
 // What one link of a session is opened with apart from the session's (`link-settings`).
 #[cfg(feature = "link-settings")]
@@ -624,6 +633,12 @@ pub mod peer_target;
 // clean; under `link-report`, which upstream has no counterpart of.
 #[cfg(feature = "link-report")]
 pub mod link_report;
+
+// A gate on each link an entity's live traffic crosses, closed until the history that link owes
+// the entity is in. no_std + no_alloc clean; under `link-history-gate`, which upstream has no
+// counterpart of.
+#[cfg(feature = "link-history-gate")]
+pub mod link_gate;
 
 // Offering a publish again when no link had room (policy `publisher-admission-retry`): the
 // value a publish states and the refusal a build without the policy gives. no_std + no_alloc
@@ -2057,6 +2072,12 @@ pub mod extqos_offer;
 // extension (it is absent from the 1.5.0 establishment `ext/` tree), and
 // zenoh is its only reference: zenoh-pico has no region identity at all.
 pub mod extregion;
+
+// The `0xF` KEY-TABLE establishment ext, wz's own: the digest of the key ids the build was made
+// with, announced on Init and read off the peer's, which decides per link whether a key of the
+// table is named by its id there (`static-key-ids`).
+#[cfg(feature = "static-key-ids")]
+pub mod extkeytable;
 
 // SSOT for the `0x7` REMOTE-BOUND ext on the OPEN messages and for the region
 // a unicast session lands in — `sessions[].region` in `local_data`. Added by

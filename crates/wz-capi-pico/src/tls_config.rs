@@ -99,6 +99,11 @@ pub(crate) struct LocatorTls<'a> {
     pub(crate) locator: &'a str,
     /// The value the locator states of each of [`KEYS`], in their order.
     values: [Option<&'a str>; KEYS.len()],
+    /// The value the locator states of each of the two buffers of its socket
+    /// (`crate::endpoint::STREAM_BUFFER_KEYS`), which the engine sizes the socket by: keys of
+    /// zenoh's `tls/` link and of no TLS material, so the material's reading passes over them.
+    #[cfg(all(feature = "link-settings", feature = "link-tls"))]
+    pub(crate) buffers: [Option<&'a str>; 2],
     /// A pair with no `=` was met before the first unknown key: pico refuses the endpoint.
     malformed: bool,
 }
@@ -111,6 +116,8 @@ impl<'a> LocatorTls<'a> {
         let mut read = Self {
             locator: parts.locator,
             values: [None; KEYS.len()],
+            #[cfg(all(feature = "link-settings", feature = "link-tls"))]
+            buffers: [None; 2],
             malformed: false,
         };
         for pair in pairs(parts.config) {
@@ -122,6 +129,15 @@ impl<'a> LocatorTls<'a> {
                     break;
                 }
             };
+            #[cfg(all(feature = "link-settings", feature = "link-tls"))]
+            if let Some(slot) = crate::endpoint::STREAM_BUFFER_KEYS
+                .iter()
+                .position(|known| *known == key)
+                .and_then(|slot| read.buffers.get_mut(slot))
+            {
+                *slot = Some(value);
+                continue;
+            }
             let Some(slot) = KEYS
                 .iter()
                 .position(|(_, name)| *name == key)
@@ -763,6 +779,24 @@ mod tests {
         assert!(LocatorTls::read("tls/127.0.0.1:7447#enable_mtls=1;garbage").is_malformed());
         assert!(!LocatorTls::read("tls/127.0.0.1:7447#iface=lo;garbage").is_malformed());
         assert!(!LocatorTls::read("tls/127.0.0.1:7447").is_malformed());
+    }
+
+    /// With `link-settings` the two buffers of a `tls/` link's socket are read beside its
+    /// material and end no reading of it: a key of the material after them is still the
+    /// locator's. Turned red by the buffers read as keys the link does not know, which would end
+    /// the reading before `enable_mtls`, or by a buffer taken for material.
+    #[cfg(all(feature = "link-settings", feature = "link-tls"))]
+    #[test]
+    fn a_socket_buffer_of_a_tls_locator_ends_no_reading_of_its_material() {
+        let read = LocatorTls::read(
+            "tls/127.0.0.1:7447#so_rcvbuf=65536;enable_mtls=1;so_sndbuf=8192;so_rcvbuf=1",
+        );
+        assert!(!read.is_malformed());
+        assert_eq!(read.get(Z_CONFIG_TLS_ENABLE_MTLS_KEY), Some("1"));
+        // The last value of a key given twice stands, as pico reads its own keys.
+        assert_eq!(read.buffers, [Some("8192"), Some("1")]);
+        let none = LocatorTls::read("tls/127.0.0.1:7447#enable_mtls=1");
+        assert_eq!(none.buffers, [None, None]);
     }
 
     /// Two dial locators that differ only in their config are one text to the engine, and each is

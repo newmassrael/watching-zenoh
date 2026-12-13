@@ -218,7 +218,9 @@ impl TransferSender {
         }
         let profile = protection.profile();
         let length = profile.length_for(segments.piece_bytes(segment_bytes));
-        let max = profile.fields()[profile.length().field].max_value();
+        // The length field is one of the profile's; were it not, no frame would fit.
+        let length_field = profile.fields().get(profile.length().field);
+        let max = length_field.map_or(0, |field| field.max_value());
         if length > max {
             return Err(MakeRefused::FrameTooLong { length, max });
         }

@@ -16,6 +16,9 @@ back, with the state of each.
                                                     taken from DIR's explain reports of SHA
     size_register_gate.py --render                  print the view (docs/size/README.md)
     size_register_gate.py --write-view              write the view: the landing's derive (below)
+    size_register_gate.py --file-landed             file the steps the landing lands: the landing's
+                                                    derive alone (below, "Landing"); refused
+                                                    anywhere else
     size_register_gate.py --selftest                every rule on fixtures, the git checks and two
                                                     lanes' merge on temporary repositories, and
                                                     the view's derive as bx.toml declares it
@@ -38,8 +41,8 @@ of work inside one area of one case, read from the explain report the size ledge
   no-heap form's work; W: work zenoh-pico does not do; PM: both; unread).
 - `[[step]]`: one change that takes bytes back, with the design that states it (`design`, a note
   under `docs/`: a size step's under `docs/size/`, a lane's where the lane keeps it; and `section`
-  when the design holds several), its `status` (landed, branch, not-started, folded: carried by
-  the steps it names in `into`, withdrawn), the commit that landed it or the branch it is
+  when the design holds several), its `status` as decided (branch, not-started, folded: carried
+  by the steps it names in `into`, withdrawn; none once it landed, below), the branch it is
   built on, the `families` and `cases` it reaches (`*` every case), its estimate before measurement (`estimate`, bytes
   removed, low and high), what was measured (`measured`, `case=+-bytes`), its `owner`, the
   bodies it deletes (`deletes`), the steps it follows (`after`) and, on a withdrawn step only,
@@ -48,11 +51,32 @@ of work inside one area of one case, read from the explain report the size ledge
 - `[[document]]`: every document under `docs/size/`, with what it is and what it replaces.
 - `[[reading]]` and `[[row]]`: below the mark, written by `--refresh`.
 
+## Landing
+
+Whether a step landed is a fact of the order in which changes reach main, which only the landing
+queue knows, so no line a lane writes states it, as no lane writes a ledger round's number or an
+ABI revision (`scripts/file-round.sh`, `docs/design/abi-revision-at-landing.md`). An item that
+lands a step commits a pending record, `deploy/size-steps/pending/<name>.toml`, holding the
+`step` and the `change` that carries it, the Change-Id of its commit (`COMMIT_FORMAT.md` 3a), the
+name a change keeps on main whatever the queue does to its commit (bx RFC 0087). The landing's
+derive `size-file` of bx.toml (`--file-landed`) writes each record as a row of
+`deploy/size-steps/landed.toml` and deletes it, on the candidate; nothing else writes that file,
+and `--file-landed` refuses to run outside that action. The filing reads the records and the files
+it writes alone, no history, so it is a function of the candidate's tree as every derive is; the
+history judges what was filed: a landed row's change is in the checked tree's history, and a
+record whose change main already holds is one the landing did not file. A step with a landed row
+is landed whatever status it states, the status its lane gave it before it landed. A landed step
+has a measurement, but for a row filed when the register moved to landed rows
+(`FILED_BEFORE_DERIVE`), which may say why none was recorded (`unmeasured`); only those rows
+name the commit that landed them.
+
 ## The checks
 
 (a) every losing row (wz above zenoh-pico) is reached by a step still to land (branch or
 not-started) or accepted with a reason; (b) every design, section, commit and branch a step names
-exists, a landed step's commit is in the checked tree's history, and every file under `docs/size/`
+exists, every landed row's change (and the commit of a row filed before the derive) is in the
+checked tree's history, the landed rows are as the filing writes them, a pending record names a
+step not landed and a change the tree holds and main does not, and every file under `docs/size/`
 is a document of the register and every document a file; (c) every landed step has a measurement,
 of cases it names; (d) the rows are what the explain reports give (with `--explain`), and every
 row's case has its reading; (e) no two steps still to land delete one body of one family and case
@@ -64,7 +88,7 @@ with `--branches`, which the clone that holds the lanes' branches runs.
 ## The view
 
 `docs/size/README.md` is a derived file: the register rendered (`render_view`), a function of the
-register alone. The landing queue's integrator writes it on every landing, by the derive action
+register and the landed rows alone. The landing queue's integrator writes it on every landing, by the derive action
 `size-view` of bx.toml (`--write-view`), and a conflict on it is settled by deriving it again on
 the merged tree (bx RFC 0024, 4.5a). So a lane commits the register and never the view, and two
 lanes that change different rows of the register do not meet in it. `--check` does not read the
@@ -76,6 +100,7 @@ ledger's where it is used, not at its head.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import posixpath
 import re
@@ -100,7 +125,25 @@ VIEW_ACTION = "size-view"
 WRITE_VIEW_RUN = "python3 -I scripts/lib/size_register_gate.py --write-view"
 
 STATUSES = ("landed", "branch", "not-started", "folded", "withdrawn")
+#: The statuses a step states; `landed` is its row in LANDED, which the landing files.
+STATED = ("branch", "not-started", "folded", "withdrawn")
 LIVE = ("branch", "not-started")
+#: The steps that landed, written by the filing alone, and the records an item commits for it.
+LANDED = pathlib.Path("deploy/size-steps/landed.toml")
+PENDING = pathlib.Path("deploy/size-steps/pending")
+#: The landing's derive that files them, the command it runs, and what bx names the action it runs
+#: in (`BX_ACTION`), the one place the filing runs.
+FILE_ACTION = "size-file"
+FILE_LANDED_RUN = "python3 -I scripts/lib/size_register_gate.py --file-landed"
+#: The ref of main the history is asked of: the remote's, which the landing moves.
+MAIN_REF = "refs/remotes/origin/main"
+CHANGE_ID = re.compile(r"I[0-9a-f]{40}")
+LANDED_HEAD = """# The size steps that landed, each named by the Change-Id of the change that carries it: written
+# whole by `size_register_gate.py --file-landed` alone, the landing's derive `size-file` of
+# bx.toml, from the pending records an item commits under deploy/size-steps/pending/ (the gate's
+# module doc, "Landing"). Never edited by hand. A row that also names a commit was filed before the
+# derive, from the commit that landed it.
+"""
 KINDS = ("P", "M", "W", "PM", "unread")
 REST = "rest"
 SIDES = ("wz", "pico")
@@ -111,7 +154,7 @@ STEP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 KEYS = {
     "family": {"id": str, "kind": str, "areas": list, "wz": list, "pico": list, "about": str},
     "step": {"id": str, "title": str, "design": str, "status": str, "families": list,
-             "cases": list, "owner": str, "section": str, "commit": str, "branch": str,
+             "cases": list, "owner": str, "section": str, "branch": str,
              "estimate": list, "measured": list, "deletes": list, "after": list,
              "into": list, "reason": str},
     "accept": {"case": str, "area": str, "family": str, "reason": str},
@@ -121,7 +164,7 @@ KEYS = {
 }
 REQUIRED = {
     "family": ("id", "kind", "areas", "wz", "pico", "about"),
-    "step": ("id", "title", "design", "status", "families", "cases", "owner"),
+    "step": ("id", "title", "design", "families", "cases", "owner"),
     "accept": ("case", "area", "family", "reason"),
     "document": ("path", "about"),
     "reading": ("case", "commit", "date", "pin"),
@@ -155,6 +198,31 @@ class Git:
 
     def landed(self, sha: str) -> bool:
         return self._run("merge-base", "--is-ancestor", sha, "HEAD").returncode == 0
+
+    def changes(self, rev: str) -> dict[str, str] | None:
+        """Each Change-Id the history of 'rev' carries, to the first commit that carries it (the
+        oldest); None when the clone holds no 'rev'."""
+        done = self._run("log", "--reverse", "--format=%H%x09%(trailers:key=Change-Id,valueonly,separator=%x20)",
+                         rev, "--")
+        if done.returncode != 0:
+            return None
+        held: dict[str, str] = {}
+        for line in done.stdout.splitlines():
+            sha, _, names = line.partition("\t")
+            for name in names.split():
+                held.setdefault(name, sha)
+        return held
+
+    def head_changes(self) -> dict[str, str]:
+        return self.changes("HEAD") or {}
+
+    def main_changes(self) -> dict[str, str] | None:
+        return self.changes(MAIN_REF)
+
+    def change_of(self, sha: str) -> str:
+        """The Change-Id the commit 'sha' carries, empty for none."""
+        done = self._run("log", "-1", "--format=%(trailers:key=Change-Id,valueonly,separator=%x20)", sha, "--")
+        return done.stdout.strip() if done.returncode == 0 else ""
 
     def branches(self) -> set[str] | None:
         """Every branch name the clone holds, local or of a remote; None when it holds none but the
@@ -194,6 +262,119 @@ def parse(text: str) -> tuple[Register | None, list[str]]:
                 elif not isinstance(value, want) or (want is int and isinstance(value, bool)):
                     found.append(f"{label}: `{key}` is not a {want.__name__}")
     return (Register(tables) if not found else None), found
+
+
+LANDED_KEYS = {"step": str, "change": str, "commit": str, "unmeasured": str}
+#: The steps filed when the register moved to landed rows (2026-12-12), from the commits that had
+#: landed them: only their rows name that commit, and only they may say why nothing was measured
+#: (`unmeasured`) where no measurement was recorded before they landed. Every landing after
+#: measures; the list is closed.
+FILED_BEFORE_DERIVE = frozenset({
+    "get-G1", "rem-P1", "rem-P2", "D1.5c", "D7-G1a", "D7-G1c", "D7-G1b", "D7-R1", "get-G2",
+    "get-G3", "codec-C10", "codec-C11", "S3-1e", "e2d-T2-3", "e2d-T2-5", "pp-F2", "GK4", "GK2",
+    "GK3", "D7-G3", "heap-J1", "heap-J2", "heap-J3", "AX-2a", "rem-P1r", "rem-fold", "rem-U1",
+    "close-D1", "site-W1", "S1R-4", "S1R-5", "GK2c", "GK3c", "GKN-3", "D8-left", "abi-6a-1",
+    "rem-U2", "S1-4", "irb-R1", "S1R-2", "S1R-3", "S1R-7", "S3-5", "edge-LK3", "drv-F1", "GKN-1",
+    "GKN-2", "heap-H4", "heap-H5", "heap-P1",
+})
+PENDING_KEYS = {"step": str, "change": str}
+
+
+def render_landed(rows: list[dict]) -> str:
+    """deploy/size-steps/landed.toml as the filing writes it: its head, then each row in the order
+    it was filed."""
+    out = [LANDED_HEAD.rstrip("\n")]
+    for row in rows:
+        out += ["", "[[landed]]", f"step = {toml_string(row['step'])}",
+                f"change = {toml_string(row['change'])}"]
+        if "commit" in row:
+            out.append(f"commit = {toml_string(row['commit'])}")
+        if "unmeasured" in row:
+            out.append(f"unmeasured = {toml_string(row['unmeasured'])}")
+    return "\n".join(out) + "\n"
+
+
+def entry_problems(label: str, entry: dict, keys: dict, required: tuple) -> list[str]:
+    found = [f"{label}: `{key}` is missing" for key in required if key not in entry]
+    for key, value in entry.items():
+        if key not in keys:
+            found.append(f"{label}: `{key}` is no key of it")
+        elif not isinstance(value, keys[key]):
+            found.append(f"{label}: `{key}` is not a {keys[key].__name__}")
+    if isinstance(entry.get("change"), str) and not CHANGE_ID.fullmatch(entry["change"]):
+        found.append(f"{label}: change {entry['change']!r} is no Change-Id (`I` and 40 hex digits)")
+    return found
+
+
+def read_landed(root: pathlib.Path) -> tuple[list[dict], list[str]]:
+    """The landed rows under 'root', and every way the file breaks the shape the filing writes."""
+    path = root / LANDED
+    if not path.is_file():
+        return [], []
+    text = path.read_text(encoding="utf-8")
+    try:
+        tables = read_decl_toml(text)
+    except ValueError as err:
+        return [], [f"{LANDED}: does not read: {err}"]
+    found = [f"{LANDED}: `{kind}` is no table of it" for kind in tables if kind != "landed"]
+    rows = tables.get("landed", [])
+    for at, row in enumerate(rows):
+        found += entry_problems(f"{LANDED} row {at + 1}", row, LANDED_KEYS, ("step", "change"))
+    if not found and text != render_landed(rows):
+        found.append(f"{LANDED}: not as the filing writes it: written by hand?")
+    return (rows if not found else []), found
+
+
+def read_pending(root: pathlib.Path) -> tuple[list[tuple[pathlib.Path, dict]], list[str]]:
+    """The pending records under 'root', each with its path, and every way one breaks its shape."""
+    records: list[tuple[pathlib.Path, dict]] = []
+    found: list[str] = []
+    for path in sorted((root / PENDING).glob("*.toml")):
+        label = path.relative_to(root).as_posix()
+        try:
+            record = read_decl_toml(path.read_text(encoding="utf-8"))
+        except ValueError as err:
+            found.append(f"{label}: does not read: {err}")
+            continue
+        problems = entry_problems(label, record, PENDING_KEYS, tuple(PENDING_KEYS))
+        found += problems
+        if not problems:
+            records.append((path, record))
+    return records, found
+
+
+def file_landed(root: pathlib.Path) -> list[str]:
+    """File the pending records under 'root' as landed rows and delete them, as the landing's derive
+    does: what is refused, and nothing written then; else nothing. A record of no step of the
+    register, of a step already landed, or twice for one step is refused. The filing reads the
+    register, the records and the landed rows, nothing of the history."""
+    records, found = read_pending(root)
+    if not records and not found:
+        return []
+    register, problems = parse((root / REGISTER).read_text(encoding="utf-8"))
+    found += problems
+    rows, problems = read_landed(root)
+    found += problems
+    if register is None or found:
+        return found
+    steps = {s["id"] for s in register.all("step")}
+    landed = {r["step"] for r in rows}
+    for path, record in records:
+        label = path.relative_to(root).as_posix()
+        if record["step"] not in steps:
+            found.append(f"{label}: `{record['step']}` is no step of the register")
+        elif record["step"] in landed:
+            found.append(f"{label}: step `{record['step']}` is landed already")
+        landed.add(record["step"])
+    if found:
+        return found
+    rows += [{"step": r["step"], "change": r["change"]} for _, r in records]
+    (root / LANDED).parent.mkdir(parents=True, exist_ok=True)
+    with open(root / LANDED, "w", encoding="utf-8", newline="\n") as out:
+        out.write(render_landed(rows))
+    for path, _ in records:
+        path.unlink()
+    return []
 
 
 def ledger_keys(root: pathlib.Path) -> tuple[list[str], list[str]]:
@@ -276,9 +457,74 @@ def reach(step: dict, case: str, family: str) -> bool:
     return family in step["families"] and ("*" in step["cases"] or case in step["cases"])
 
 
+def landed_steps(rows: list[dict]) -> set[str]:
+    return {row["step"] for row in rows}
+
+
+def state_of(step: dict, landed: set[str]) -> str | None:
+    """A step's status: landed where the landing filed it, else the one it states."""
+    return "landed" if step["id"] in landed else step.get("status")
+
+
+def landing_problems(rows: list[dict], records: list[tuple[pathlib.Path, dict]], step_ids: list[str],
+                     git: Git, shallow: bool, notes: list[str],
+                     before_derive: frozenset[str] = FILED_BEFORE_DERIVE) -> list[str]:
+    """What the landed rows and the pending records break ("Landing" of the module doc): each names a
+    step of the register, a step lands once, and the history holds what was filed and nothing main
+    holds unfiled."""
+    found: list[str] = []
+    landed: set[str] = set()
+    for row in rows:
+        label = f"{LANDED}: step `{row['step']}`"
+        if row["step"] not in step_ids:
+            found.append(f"{label}: no step of the register")
+        if row["step"] in landed:
+            found.append(f"{label}: landed twice")
+        landed.add(row["step"])
+        for key in ("commit", "unmeasured"):
+            if key in row and row["step"] not in before_derive:
+                found.append(f"{label}: names `{key}`, which only a row filed before the derive does "
+                             "(FILED_BEFORE_DERIVE): a landing is filed by its change and measured")
+        if row.get("unmeasured") == "":
+            found.append(f"{label}: `unmeasured` says no reason")
+    for path, record in records:
+        label = f"{PENDING.as_posix()}/{path.name}"
+        if record["step"] not in step_ids:
+            found.append(f"{label}: `{record['step']}` is no step of the register")
+        elif record["step"] in landed:
+            found.append(f"{label}: step `{record['step']}` is landed already")
+    if shallow or not (rows or records):
+        return found
+    head = git.head_changes()
+    for row in rows:
+        label = f"{LANDED}: step `{row['step']}`"
+        if row["change"] not in head:
+            found.append(f"{label}: its change {row['change']} is in no commit of this tree's history")
+        if "commit" in row:
+            if not git.landed(row["commit"]):
+                found.append(f"{label}: commit {row['commit']} is not in this tree's history")
+            elif git.change_of(row["commit"]) != row["change"]:
+                found.append(f"{label}: commit {row['commit']} carries another change than {row['change']}")
+    if records:
+        main = git.main_changes()
+        if main is None:
+            notes.append(f"this clone holds no {MAIN_REF}: no pending record was asked whether main "
+                         "holds its change")
+        for path, record in records:
+            label = f"{PENDING.as_posix()}/{path.name}"
+            if record["change"] not in head:
+                found.append(f"{label}: its change {record['change']} is in no commit of this tree's "
+                             "history, so the item does not carry it")
+            if main is not None and record["change"] in main:
+                found.append(f"{label}: its change {record['change']} is on main and the landing did "
+                             "not file it")
+    return found
+
+
 def check(text: str, root: pathlib.Path, git: Git,
           reports: dict[str, dict] | None = None,
-          branches_held: bool = False) -> tuple[list[str], list[str]]:
+          branches_held: bool = False,
+          before_derive: frozenset[str] = FILED_BEFORE_DERIVE) -> tuple[list[str], list[str]]:
     """Every rule of the module doc on a register's text: what is refused, and what could not be
     asked of this clone."""
     import size_ledger_gate as ledger  # noqa: PLC0415 -- the view's derive reads no ledger module
@@ -346,13 +592,28 @@ def check(text: str, root: pathlib.Path, git: Git,
         notes.append("this clone is shallow: no commit a step names was looked for")
     if branches is None:
         notes.append("this clone holds no branches: no branch a step names was looked for")
+    rows, problems = read_landed(root)
+    found += problems
+    records, problems = read_pending(root)
+    found += problems
+    landed = landed_steps(rows)
+    unmeasured = {row["step"] for row in rows if "unmeasured" in row}
+    found += landing_problems(rows, records, step_ids, git, shallow, notes, before_derive)
     for step in steps:
         label = f"step `{step['id']}`"
+        stated = step.get("status")
         if not STEP_ID.fullmatch(step["id"]):
             found.append(f"{label}: an id is letters, digits, `.`, `_` and `-`")
-        if step["status"] not in STATUSES:
-            found.append(f"{label}: status `{step['status']}` is none of {', '.join(STATUSES)}")
+        if stated == "landed":
+            found.append(f"{label}: states it landed: a step lands by its row in {LANDED}, which the "
+                         "landing files, never by its own status")
+        elif stated is None and step["id"] not in landed:
+            found.append(f"{label}: states no status and has no row in {LANDED}")
+        elif stated is not None and stated not in STATED:
+            found.append(f"{label}: status `{stated}` is none of {', '.join(STATED)}")
             status_known = False
+        if step["id"] in landed and stated in ("folded", "withdrawn"):
+            found.append(f"{label}: is {stated} and has a row in {LANDED}")
         for family in step["families"]:
             if family not in family_ids:
                 found.append(f"{label}: `{family}` is no family of the register")
@@ -362,12 +623,12 @@ def check(text: str, root: pathlib.Path, git: Git,
         for other in step.get("after", []):
             if other not in step_ids or other == step["id"]:
                 found.append(f"{label}: follows `{other}`, no other step of the register")
-        if step["status"] == "folded" and not step.get("into"):
+        if stated == "folded" and not step.get("into"):
             found.append(f"{label}: folded into no step")
-        if step["status"] != "folded" and "into" in step:
+        if stated != "folded" and "into" in step:
             found.append(f"{label}: names what it went into and is not folded")
         if "reason" in step:
-            if step["status"] != "withdrawn":
+            if stated != "withdrawn":
                 found.append(f"{label}: gives a reason and is not withdrawn")
             elif not step["reason"].strip():
                 found.append(f"{label}: withdrawn with an empty reason")
@@ -385,14 +646,11 @@ def check(text: str, root: pathlib.Path, git: Git,
         if estimate is not None and (len(estimate) != 2 or not all(isinstance(x, int) for x in estimate)
                                      or estimate[0] > estimate[1]):
             found.append(f"{label}: an estimate is two integers, the low first")
-        if step["status"] == "landed":
-            if "commit" not in step:
-                found.append(f"{label}: landed with no commit")
-            elif not shallow and not git.landed(step["commit"]):
-                found.append(f"{label}: commit {step['commit']} is not in this tree's history")
-            if not step.get("measured"):
-                found.append(f"{label}: landed with nothing measured")
-        if step["status"] == "branch":
+        if step["id"] in landed and not step.get("measured") and step["id"] not in unmeasured:
+            found.append(f"{label}: landed with nothing measured")
+        if step.get("measured") and step["id"] in unmeasured:
+            found.append(f"{label}: measured, and its landed row says nothing was")
+        if stated == "branch" and step["id"] not in landed:
             if "branch" not in step:
                 found.append(f"{label}: on a branch it does not name")
             elif branches is not None and step["branch"] not in branches:
@@ -401,9 +659,6 @@ def check(text: str, root: pathlib.Path, git: Git,
                 else:
                     notes.append(f"{label}: branch {step['branch']} is not in this clone, which may not "
                                  "hold the lanes' branches (--branches judges it)")
-        if "commit" in step and step["status"] != "landed" and not shallow \
-                and not git.has_commit(step["commit"]):
-            found.append(f"{label}: commit {step['commit']} is not in this clone")
         for measured in step.get("measured", []):
             match = MEASURED.fullmatch(measured)
             if not match:
@@ -419,7 +674,7 @@ def check(text: str, root: pathlib.Path, git: Git,
             found.append(f"accept {accept['case']}/{accept['area']}/{accept['family']}: no reason")
     accepted = {(a["case"], a["area"], a["family"]) for a in register.all("accept")}
     if status_known:
-        live = [s for s in steps if s["status"] in LIVE]
+        live = [s for s in steps if state_of(s, landed) in LIVE]
         for row in register.all("row"):
             key = (row["case"], row["area"], row["family"])
             if row["wz"] > row["pico"] and key not in accepted \
@@ -488,9 +743,12 @@ def bytes_range(low: int, high: int) -> str:
     return f"{low:,}" if low == high else f"{low:,} to {high:,}"
 
 
-def render_view(register: Register) -> str:
-    """docs/size/README.md: the register as tables, written from it and from nothing else."""
+def render_view(register: Register, landed_rows: list[dict] | tuple = ()) -> str:
+    """docs/size/README.md: the register as tables, written from it and the rows of the steps that
+    landed, and from nothing else."""
     steps = register.all("step")
+    filed = {row["step"]: row for row in landed_rows}
+    landed = set(filed)
     kinds = {f["id"]: f["kind"] for f in register.all("family")}
     accepted = {(a["case"], a["area"], a["family"]): a["reason"] for a in register.all("accept")}
     out = [
@@ -515,8 +773,8 @@ def render_view(register: Register) -> str:
         out += [f"The image: wz {wz_total:,} B against zenoh-pico {pico_total:,} B "
                 f"({ratio(wz_total, pico_total)}); at 1.0 wz is {pico_total:,} B, "
                 f"{wz_total - pico_total:,} B less.", ""]
-        live = [s for s in steps if s["status"] in LIVE and ("*" in s["cases"] or case in s["cases"])
-                and "estimate" in s]
+        live = [s for s in steps if state_of(s, landed) in LIVE
+                and ("*" in s["cases"] or case in s["cases"]) and "estimate" in s]
         low = sum(s["estimate"][0] for s in live)
         high = sum(s["estimate"][1] for s in live)
         out += [f"Over zenoh-pico in its losing cells: {gap:,} B. The steps still to land that name this "
@@ -525,7 +783,7 @@ def render_view(register: Register) -> str:
                 "|---|---|---|---:|---:|---:|---:|---|"]
         for row in sorted(rows, key=lambda r: (-(r["wz"] - r["pico"]), r["area"], r["family"])):
             key = (case, row["area"], row["family"])
-            named = [f"{s['id']} ({s['status']})" for s in steps if reach(s, case, row["family"])]
+            named = [f"{s['id']} ({state_of(s, landed)})" for s in steps if reach(s, case, row["family"])]
             if key in accepted:
                 named.append("accepted")
             over = row["wz"] - row["pico"]
@@ -537,15 +795,16 @@ def render_view(register: Register) -> str:
             "| step | status | families | cases | estimate | measured | design | owner |",
             "|---|---|---|---|---:|---|---|---|"]
     order = {status: at for at, status in enumerate(STATUSES)}
-    for step in sorted(steps, key=lambda s: (order.get(s["status"], 9), s["id"])):
+    for step in sorted(steps, key=lambda s: (order.get(state_of(s, landed), 9), s["id"])):
         estimate = bytes_range(*step["estimate"]) if "estimate" in step else "-"
         where = step["design"].removeprefix(f"{DOCS.as_posix()}/")
         link = posixpath.relpath(step["design"], DOCS.as_posix())
         if "section" in step:
             where += f" {step['section']}"
-        state = step["status"]
-        if "commit" in step:
-            state += f" `{step['commit']}`"
+        state = state_of(step, landed) or "-"
+        if step["id"] in filed:
+            row = filed[step["id"]]
+            state += f" `{row['commit'] if 'commit' in row else row['change'][:12]}`"
         elif "branch" in step:
             state += f" `{step['branch']}`"
         elif "into" in step:
@@ -566,13 +825,15 @@ def render_view(register: Register) -> str:
 def write_view(root: pathlib.Path) -> list[str]:
     """Write the view of the register under 'root', as the landing's derive does (`--write-view`):
     what the register's shape refuses, and nothing written then; else nothing. The view is a
-    function of the register alone, whatever the file held before."""
+    function of the register and the landed rows alone, whatever the file held before."""
     register, found = parse((root / REGISTER).read_text(encoding="utf-8"))
-    if register is None:
+    rows, problems = read_landed(root)
+    found += problems
+    if register is None or found:
         return found
     (root / VIEW).parent.mkdir(parents=True, exist_ok=True)
     with open(root / VIEW, "w", encoding="utf-8", newline="\n") as out:
-        out.write(render_view(register))
+        out.write(render_view(register, rows))
     return []
 
 
@@ -654,10 +915,24 @@ def fixture_report(declare_wz: int) -> dict:
 class NoGit(Git):
     """A clone that answers every question of history as the fixture says."""
 
-    def __init__(self, landed: set[str] = frozenset(), branches: set[str] | None = None):
+    def __init__(self, landed: set[str] = frozenset(), branches: set[str] | None = None,
+                 head: dict[str, str] | None = None, main: dict[str, str] | None = None,
+                 carried: dict[str, str] | None = None):
         super().__init__(pathlib.Path("."))
         self._landed = set(landed)
         self._branches = branches
+        self._head = dict(head or {})
+        self._main = main
+        self._carried = dict(carried or {})
+
+    def head_changes(self) -> dict[str, str]:
+        return self._head
+
+    def main_changes(self) -> dict[str, str] | None:
+        return self._main
+
+    def change_of(self, sha: str) -> str:
+        return self._carried.get(sha, "")
 
     def shallow(self) -> bool:
         return False
@@ -681,7 +956,9 @@ def selftest() -> int:
 
     with tempfile.TemporaryDirectory() as tmp:
         root = fixture_tree(pathlib.Path(tmp))
-        git = NoGit(landed={"aaa111"}, branches={"main", "lane-x"})
+        change, other = "I" + "1" * 40, "I" + "2" * 40
+        git = NoGit(landed={"aaa111"}, branches={"main", "lane-x"}, head={change: "aaa111"}, main={},
+                    carried={"aaa111": change})
         text = refresh(FIXTURE_HEAD + "\n" + MARK + "\n", {"peer": fixture_report(400)}, "abc123")
         register, _ = parse(text)
         view = render_view(register)
@@ -715,9 +992,6 @@ def selftest() -> int:
                 "is no file under")
         refused("a section the design lacks is refused", text.replace('section = "2"', 'section = "7"'),
                 "has no section 7")
-        landed = text.replace('status = "not-started"', 'status = "landed"\ncommit = "bbb222"\n'
-                              'measured = ["peer=-120"]')
-        refused("a landed step whose commit the tree lacks is refused", landed, "not in this tree's history")
         elsewhere = text.replace('status = "not-started"', 'status = "branch"\nbranch = "lane-y"')
         found_now, notes = check(elsewhere, root, git)
         expect("a branch the clone lacks is said, not judged, where the lanes' branches are not",
@@ -772,10 +1046,112 @@ def selftest() -> int:
         refused("a step that is not folded names nothing it went into",
                 text.replace('status = "not-started"', 'status = "not-started"\ninto = ["S1"]'),
                 "is not folded")
+        # Landing: a step lands by its row in LANDED, which the filing writes, and the history
+        # judges what was filed.
+        def landed_file(rows: list[dict], extra: str = "") -> None:
+            (root / LANDED).parent.mkdir(parents=True, exist_ok=True)
+            (root / LANDED).write_text(render_landed(rows) + extra, encoding="utf-8")
+
+        def pending_file(body: str) -> pathlib.Path:
+            (root / PENDING).mkdir(parents=True, exist_ok=True)
+            (root / PENDING / "s1.toml").write_text(body, encoding="utf-8")
+            return root / PENDING / "s1.toml"
+
+        filed = accepted.replace('status = "withdrawn"\n', 'measured = ["peer=-120"]\n')
+        landed_file([{"step": "S1", "change": change}])
+        found_now, _ = check(filed, root, git)
+        expect("a step with a landed row whose change the history holds is landed", found_now == [],
+               found_now)
+        rows, _ = read_landed(root)
+        expect("the view gives a landed step its change",
+               f"| landed `{change[:12]}` |" in render_view(parse(filed)[0], rows),
+               render_view(parse(filed)[0], rows))
+        refused("a step that states it landed is refused",
+                filed.replace('measured = ["peer=-120"]', 'status = "landed"\nmeasured = ["peer=-120"]'),
+                "states it landed")
         # (c) a landed step measures.
         refused("a landed step with nothing measured is refused",
-                text.replace('status = "not-started"', 'status = "landed"\ncommit = "aaa111"'),
-                "landed with nothing measured")
+                filed.replace('measured = ["peer=-120"]\n', ''), "landed with nothing measured")
+        refused("a folded or withdrawn step with a landed row is refused",
+                accepted, "is withdrawn and has a row in")
+        landed_file([{"step": "S1", "change": other}])
+        refused("a landed row whose change the history lacks is refused", filed, "is in no commit")
+        landed_file([{"step": "S1", "change": change, "commit": "aaa111"}])
+        before = frozenset({"S1"})
+        found_now, _ = check(filed, root, git, before_derive=before)
+        expect("a row filed before the derive passes where its commit carries its change",
+               found_now == [], found_now)
+        # Red if a row of a later landing may name a commit: the filing writes the change alone.
+        refused("a row that names a commit and was not filed before the derive is refused", filed,
+                "names `commit`, which only a row filed before the derive does")
+        found_now, _ = check(filed, root, NoGit(landed={"aaa111"}, branches={"main", "lane-x"},
+                                                head={change: "aaa111"}, main={}, carried={"aaa111": other}),
+                             before_derive=before)
+        expect("a row filed before the derive whose commit carries another change is refused",
+               any("carries another change" in f for f in found_now), found_now)
+        # A row filed before the derive may say why nothing was measured; no later landing may.
+        unmeasured_row = {"step": "S1", "change": change, "unmeasured": "landed before the filing"}
+        bare = filed.replace('measured = ["peer=-120"]\n', '')
+        landed_file([unmeasured_row])
+        found_now, _ = check(bare, root, git, before_derive=before)
+        expect("a row filed before the derive that says why nothing was measured passes", found_now == [],
+               found_now)
+        # Red if a new landing may stand without a measurement by saying why.
+        refused("a later landing that says why nothing was measured is refused", bare,
+                "names `unmeasured`, which only a row filed before the derive does")
+        found_now, _ = check(filed, root, git, before_derive=before)
+        expect("a step measured whose landed row says nothing was is refused",
+               any("its landed row says nothing was" in f for f in found_now), found_now)
+        landed_file([{**unmeasured_row, "unmeasured": ""}])
+        found_now, _ = check(bare, root, git, before_derive=before)
+        expect("an unmeasured row with no reason is refused",
+               any("says no reason" in f for f in found_now), found_now)
+        live_ids = {s["id"] for s in parse((ROOT / REGISTER).read_text(encoding="utf-8"))[0].all("step")}
+        expect("the filed list names no step the register lacks", FILED_BEFORE_DERIVE <= live_ids,
+               sorted(FILED_BEFORE_DERIVE - live_ids))
+        landed_file([{"step": "S1", "change": change}, {"step": "S1", "change": change}])
+        refused("a step landed twice is refused", filed, "landed twice")
+        landed_file([{"step": "S1", "change": change}], "# an edit\n")
+        refused("landed rows written by hand are refused", filed, "not as the filing writes it")
+        (root / LANDED).unlink()
+        refused("a step that states no status and has no landed row is refused", filed,
+                "states no status and has no row")
+        # A pending record: a step the item lands, by the change that carries it.
+        record = pending_file(f'step = "S1"\nchange = "{change}"\n')
+        found_now, _ = check(text, root, git)
+        expect("a record of a step not landed, whose change the item carries and main lacks, passes",
+               found_now == [], found_now)
+        found_now, _ = check(text, root, NoGit(branches={"main", "lane-x"}, head={change: "aaa111"},
+                                               main={change: "aaa111"}))
+        # Red if a change main holds stays unfiled: the landing that carried it did not file it.
+        expect("a record whose change is on main and was not filed is refused",
+               any("is on main and the landing did not file it" in f for f in found_now), found_now)
+        found_now, _ = check(text, root, NoGit(branches={"main", "lane-x"}, head={}, main={}))
+        expect("a record whose change the item does not carry is refused",
+               any("the item does not carry it" in f for f in found_now), found_now)
+        pending_file(f'step = "S9"\nchange = "{change}"\n')
+        refused("a record of no step is refused", text, "is no step of the register")
+        pending_file(f'step = "S1"\nchange = "{change}"\nwhen = "now"\n')
+        refused("a record with a key it does not hold is refused", text, "`when` is no key of it")
+        pending_file('step = "S1"\nchange = "abc"\n')
+        refused("a record whose change is no Change-Id is refused", text, "is no Change-Id")
+        pending_file(f'step = "S1"\nchange = "{change}"\n')
+        landed_file([{"step": "S1", "change": change}])
+        refused("a record of a step landed already is refused", filed, "is landed already")
+        # The filing: each record a row, the record deleted; nothing written where it refuses.
+        (root / REGISTER).write_text(text, encoding="utf-8")
+        expect("the filing refuses a record of a step landed already and writes nothing",
+               any("is landed already" in f for f in file_landed(root)) and record.is_file()
+               and read_landed(root)[0] == [{"step": "S1", "change": change}])
+        (root / LANDED).unlink()
+        expect("the filing writes each record as a landed row and deletes it",
+               file_landed(root) == [] and not record.exists()
+               and read_landed(root) == ([{"step": "S1", "change": change}], []), read_landed(root))
+        before_now = (root / LANDED).read_text(encoding="utf-8")
+        expect("a filing with no record writes nothing",
+               file_landed(root) == [] and (root / LANDED).read_text(encoding="utf-8") == before_now)
+        (root / LANDED).unlink()
+        (root / REGISTER).unlink()
         # (d) the rows are the report's and written by --refresh.
         refused("rows another report gives are refused", text, "are not its explain report's",
                 {"peer": fixture_report(401)})
@@ -875,11 +1251,20 @@ def selftest() -> int:
         run("commit", "-q", "--allow-empty", "-m", "two")
         side = run("rev-parse", "HEAD").stdout.strip()
         run("switch", "-q", "main")
+        run("commit", "-q", "--allow-empty", "-m", f"three\n\nChange-Id: {change}")
+        third = run("rev-parse", "HEAD").stdout.strip()
         real = Git(repo)
         expect("a real clone answers its history",
                real.landed(first) and not real.landed(side) and real.has_commit(side)
                and not real.has_commit("0" * 40) and real.branches() == {"main", "side"}
                and not real.shallow(), (real.branches(), real.shallow()))
+        expect("a real clone names the commit that carries each Change-Id of its history",
+               real.head_changes() == {change: third} and real.change_of(third) == change
+               and real.change_of(first) == "", (real.head_changes(), real.change_of(third)))
+        expect("a clone with no remote main cannot say what main holds", real.main_changes() is None)
+        run("update-ref", MAIN_REF, third)
+        expect("a clone's remote main is asked of its own history",
+               real.main_changes() == {change: third}, real.main_changes())
 
     # The landing's derive of the view, as bx.toml declares it: the integrator runs it on every
     # landing, and in a copy that holds only its declared inputs (as bx runs a kept action) it
@@ -922,6 +1307,55 @@ def selftest() -> int:
         expect("the view's action writes the view the register renders",
                after.get(VIEW.as_posix()) == render_view(parse(fixture)[0]).encode("utf-8"))
 
+    # The landing's filing, as bx.toml declares it: the derive `size-file` before the view's, run
+    # only where a candidate carries a record, in a copy that holds only its declared inputs; it
+    # files the record and writes nothing else, and refuses to run outside that action.
+    filing = (decl.get("actions") or {}).get(FILE_ACTION) or {}
+    expect("the landing files the steps before it derives the view",
+           FILE_ACTION in derive and VIEW_ACTION in derive
+           and derive.index(FILE_ACTION) < derive.index(VIEW_ACTION), derive)
+    expect("the filing runs --file-landed, writes the landed rows and the records it deletes, and runs "
+           "only where a record is",
+           filing.get("run") == FILE_LANDED_RUN
+           and sorted(filing.get("outputs") or []) == sorted([LANDED.as_posix(), f"{PENDING.as_posix()}/*.toml"])
+           and filing.get("when") == [f"{PENDING.as_posix()}/*.toml"], filing)
+    expect("the view reads the landed rows", LANDED.as_posix() in inputs, inputs)
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = pathlib.Path(tmp)
+        for pattern in filing.get("inputs") or []:
+            for path in ROOT.glob(pattern):
+                if path.is_file() and "__pycache__" not in path.parts:
+                    target = copy / path.relative_to(ROOT)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(path.read_bytes())
+        for path in list((copy / PENDING).glob("*.toml")) if (copy / PENDING).is_dir() else []:
+            path.unlink()
+        (copy / REGISTER).parent.mkdir(parents=True, exist_ok=True)
+        (copy / REGISTER).write_text(refresh(FIXTURE_HEAD + "\n" + MARK + "\n", {"peer": fixture_report(400)},
+                                             "abc123"), encoding="utf-8")
+        (copy / LANDED).unlink(missing_ok=True)
+        (copy / PENDING).mkdir(parents=True, exist_ok=True)
+        (copy / PENDING / "s1.toml").write_text(f'step = "S1"\nchange = "{"I" + "1" * 40}"\n', encoding="utf-8")
+        held = {p.relative_to(copy).as_posix(): p.read_bytes() for p in copy.rglob("*")
+                if p.is_file() and "__pycache__" not in p.parts}
+        env = {k: v for k, v in os.environ.items() if k != "BX_ACTION"}
+        by_hand = subprocess.run([sys.executable, *shlex.split(FILE_LANDED_RUN)[1:]], cwd=copy, env=env,
+                                 capture_output=True, text=True)
+        now = {p.relative_to(copy).as_posix(): p.read_bytes() for p in copy.rglob("*")
+               if p.is_file() and "__pycache__" not in p.parts}
+        # Red if the filing can be run by hand: a step would land when a command says so.
+        expect("the filing refuses to run outside the landing's derive and writes nothing",
+               by_hand.returncode == 2 and now == held, by_hand.stdout + by_hand.stderr)
+        done = subprocess.run([sys.executable, *shlex.split(FILE_LANDED_RUN)[1:]], cwd=copy,
+                              env={**env, "BX_ACTION": FILE_ACTION}, capture_output=True, text=True)
+        now = {p.relative_to(copy).as_posix(): p.read_bytes() for p in copy.rglob("*")
+               if p.is_file() and "__pycache__" not in p.parts}
+        changed = sorted(p for p in set(held) | set(now) if held.get(p) != now.get(p))
+        expect("the filing runs on its declared inputs alone", done.returncode == 0, done.stdout + done.stderr)
+        expect("the filing writes the landed rows and deletes the record, and nothing else",
+               changed == sorted([LANDED.as_posix(), f"{PENDING.as_posix()}/s1.toml"])
+               and f"{PENDING.as_posix()}/s1.toml" not in now, changed)
+
     for failure in failures:
         print(f"  size-register selftest FAIL: {failure}", file=sys.stderr)
     print(f"  size-register selftest: {'FAIL' if failures else 'ok'}")
@@ -936,12 +1370,23 @@ def main(argv: list[str]) -> int:
         for finding in found:
             print(f"  size-register FAIL: {finding}", file=sys.stderr)
         return 1 if found else 0
+    if argv == ["--file-landed"]:
+        if os.environ.get("BX_ACTION") != FILE_ACTION:
+            print(f"  size-register: --file-landed is the landing's derive `{FILE_ACTION}` alone "
+                  "(bx.toml): a step lands when the queue lands it, not when a command says so",
+                  file=sys.stderr)
+            return 2
+        found = file_landed(ROOT)
+        for finding in found:
+            print(f"  size-register FAIL: {finding}", file=sys.stderr)
+        return 1 if found else 0
     if argv == ["--render"]:
         register, found = parse((ROOT / REGISTER).read_text(encoding="utf-8"))
-        if register is None:
-            print("\n".join(found), file=sys.stderr)
+        rows, problems = read_landed(ROOT)
+        if register is None or problems:
+            print("\n".join(found + problems), file=sys.stderr)
             return 1
-        sys.stdout.write(render_view(register))
+        sys.stdout.write(render_view(register, rows))
         return 0
     if len(argv) == 4 and argv[0] == "--refresh" and argv[2] == "--commit":
         reports = load_reports(pathlib.Path(argv[1]))

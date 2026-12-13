@@ -234,6 +234,16 @@ where
             Self::Quic(dial) => dial.answered_between_steps(),
         }
     }
+
+    fn answer_wait(&self) -> Option<WaitOn> {
+        match self {
+            Self::Links(dial) => dial.answer_wait(),
+            Self::Quic(dial) => dial.answer_wait(),
+        }
+    }
+
+    // The stack's own dials name none.
+    const NAMES_ANSWER: bool = <D as PendingDial<T::Pump, N>>::NAMES_ANSWER;
 }
 
 /// A link made at once is the stack's: a QUIC link is made by its handshake.
@@ -383,6 +393,20 @@ where
     fn lend_cells(&mut self, cells: N::Cells) {
         self.shape.cells = cells;
         self.links.lend_cells(cells);
+    }
+
+    // The table of queues, where the stack it wraps keeps one.
+    #[cfg(feature = "app-link")]
+    const PROGRAM_QUEUES: bool = S::PROGRAM_QUEUES;
+
+    #[cfg(feature = "app-link")]
+    fn program_queues(&self) -> bool {
+        self.links.program_queues()
+    }
+
+    #[cfg(feature = "app-link")]
+    fn lend_program_queues(&mut self, queues: wz_session_core::app_link_table::LentQueues) {
+        self.links.lend_program_queues(queues);
     }
 
     // A `quic/` dial is the stack's own; the IP links it wraps are told.

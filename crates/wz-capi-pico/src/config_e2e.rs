@@ -22,7 +22,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_app_frame::e2e_receiver::{Receiver, Verdict};
 use wz_app_frame::e2e_stream_sender::{Rollover, SenderOptions, StreamSender};
-use wz_app_frame::message_catalog::{limits_lent, Catalog, LentRows, Message};
+use wz_app_frame::message_catalog::{limits_lent, Catalog, HandleError, LentRows, Message};
 use wz_host_sync::Mutex;
 use wz_session_core::frame_verdict::ProtectRefused;
 use wz_session_core::sample::SampleKind;
@@ -66,7 +66,8 @@ impl E2eStatement {
             }
         };
         let Some(node_index) = catalog.node_index(node) else {
-            wz_session_core::diag_error!("zext/e2e/node: the catalog names no node {:?}", node);
+            // The node's own text, so the log takes no `Debug` form of a string.
+            wz_session_core::diag_error!("zext/e2e/node: the catalog names no node {node}");
             return None;
         };
         Some(Self {
@@ -125,6 +126,15 @@ fn refused(code: ZResult, message: usize, member: &str, why: &dyn core::fmt::Dis
     code
 }
 
+/// The catalog's refusal `why` of what the table asked it for message `message`: its frame
+/// writer, its judge or its supervised rows. One body for every such ask, out of line, so each
+/// ask pays a call and no copy of the log and of the refusal's drop.
+#[cold]
+#[inline(never)]
+fn handle_refused(message: usize, why: HandleError) -> ZResult {
+    refused(Z_ERR_CONFIG_INVALID_VALUE, message, "", &why)
+}
+
 /// The frame writer of a message the node publishes, and the room its frames are written in.
 struct Sending {
     sender: StreamSender,
@@ -175,10 +185,33 @@ impl SendRow {
 struct ReceiveRow {
     key: Box<str>,
     receiver: Mutex<Receiver>,
-    /// The supervisor's number of each of the judge's streams, in their order; none for a
-    /// message the catalog does not supervise.
+    /// The supervisor's numbers of the judge's streams; none for a message the catalog does not
+    /// supervise.
     #[cfg(feature = "e2e-supervision")]
-    streams: Box<[u32]>,
+    streams: Streams,
+}
+
+/// The supervisor's numbers of one message's streams, `count` numbers from `first`. The
+/// supervisor numbers its streams by their place, in the order they are added
+/// (`wz_session_core::stream_supervisor::StreamSupervisor::add`), and the session's is made with
+/// room for exactly the streams [`Supervision::over`] adds, a message's together: so a message's
+/// numbers are a run, and no list of them is kept.
+#[cfg(feature = "e2e-supervision")]
+#[derive(Clone, Copy, Default)]
+struct Streams {
+    first: usize,
+    count: usize,
+}
+
+#[cfg(feature = "e2e-supervision")]
+impl Streams {
+    /// The supervisor's number of the judge's stream `stream`; none past the message's streams.
+    fn number(self, stream: usize) -> Option<u32> {
+        if stream >= self.count {
+            return None;
+        }
+        u32::try_from(self.first.saturating_add(stream)).ok()
+    }
 }
 
 /// The row of `key` among `rows`, which are sorted by key.
@@ -240,8 +273,6 @@ impl SessionE2e {
                 return Err(refused(ZEXT_ERR_UNSUPPORTED, index, member, &why));
             }
             let max_bytes = max_bytes.unwrap_or_default();
-            let invalid =
-                |why: &dyn core::fmt::Display| refused(Z_ERR_CONFIG_INVALID_VALUE, index, "", why);
             if publishes {
                 // A session runs for as long as the program does: its streams count on past the
                 // largest value, which the judges read as a step of one.
@@ -251,7 +282,7 @@ impl SessionE2e {
                 };
                 let sender = catalog
                     .sender(index, node, options)
-                    .map_err(|why| invalid(&why))?;
+                    .map_err(|why| handle_refused(index, why))?;
                 sends.push(SendRow {
                     key: message.key_expr.as_str().into(),
                     sending: Mutex::new(Sending {
@@ -264,15 +295,13 @@ impl SessionE2e {
             if subscribes {
                 let receiver = catalog
                     .receiver(index, node, slot_limit())
-                    .map_err(|why| invalid(&why))?;
+                    .map_err(|why| handle_refused(index, why))?;
                 #[cfg(feature = "e2e-supervision")]
                 {
                     let rows = match catalog.supervision_rows(index, node) {
                         Ok(rows) => rows,
-                        Err(wz_app_frame::message_catalog::HandleError::NotSupervised) => {
-                            Vec::new()
-                        }
-                        Err(why) => return Err(invalid(&why)),
+                        Err(HandleError::NotSupervised) => Vec::new(),
+                        Err(why) => return Err(handle_refused(index, why)),
                     };
                     if !rows.is_empty() {
                         value_cell = value_cell.max(max_bytes);
@@ -283,7 +312,7 @@ impl SessionE2e {
                     key: message.key_expr.as_str().into(),
                     receiver: Mutex::new(receiver),
                     #[cfg(feature = "e2e-supervision")]
-                    streams: Box::default(),
+                    streams: Streams::default(),
                 });
             }
         }
@@ -292,14 +321,9 @@ impl SessionE2e {
             catalog.supervision_start_delay_ms(),
             &supervised,
             value_cell,
+            &mut receives,
         ) {
-            Ok(Some((supervision, numbers))) => {
-                for (row, numbers) in receives.iter_mut().zip(numbers) {
-                    row.streams = numbers;
-                }
-                Some(supervision)
-            }
-            Ok(None) => None,
+            Ok(supervision) => supervision,
             Err(code) => {
                 wz_session_core::diag_error!(
                     "zext/e2e/catalog: the supervisor of its streams is refused ({})",
@@ -308,8 +332,8 @@ impl SessionE2e {
                 return Err(Z_ERR_CONFIG_INVALID_VALUE);
             }
         };
-        sends.sort_unstable_by(|a, b| Ord::cmp(&*a.key, &*b.key));
-        receives.sort_unstable_by(|a, b| Ord::cmp(&*a.key, &*b.key));
+        in_key_order(&mut sends, |row| &*row.key);
+        in_key_order(&mut receives, |row| &*row.key);
         Ok(Self {
             sends: sends.into_boxed_slice(),
             receives: receives.into_boxed_slice(),
@@ -339,7 +363,7 @@ impl SessionE2e {
         let (Some(supervision), Some(stream)) = (self.supervision.as_ref(), verdict.stream) else {
             return;
         };
-        let Some(&number) = row.streams.get(stream) else {
+        let Some(number) = row.streams.number(stream) else {
             return;
         };
         if !received(verdict) {
@@ -408,21 +432,18 @@ unsafe impl Send for Supervision {}
 #[cfg(feature = "e2e-supervision")]
 unsafe impl Sync for Supervision {}
 
-/// The numbers of each message's streams, a list for each message in the order of its rows.
-#[cfg(feature = "e2e-supervision")]
-type MessageStreams = Vec<Box<[u32]>>;
-
 #[cfg(feature = "e2e-supervision")]
 impl Supervision {
     /// A supervisor over `rows`, each the rows of one message, started `start_delay_ms` after its
-    /// first poll and keeping last values of `value_cell` bytes where the build keeps them, with
-    /// the numbers of each message's streams in the same order; `None` for no row. `Err` with a
-    /// code of the supervisor's doors.
+    /// first poll and keeping last values of `value_cell` bytes where the build keeps them, each
+    /// message's streams written to the receive row of the same place in `receives`; `None` for
+    /// no row. `Err` with a code of the supervisor's doors.
     fn over(
         start_delay_ms: u32,
         rows: &[Vec<wz_app_frame::message_catalog::StreamRow>],
         value_cell: usize,
-    ) -> Result<Option<(Self, MessageStreams)>, ZResult> {
+        receives: &mut [ReceiveRow],
+    ) -> Result<Option<Self>, ZResult> {
         use crate::stream_supervision::{
             zext_owned_stream_supervisor_t, zext_stream_slot_t, zext_stream_supervisor_add,
             zext_stream_supervisor_new,
@@ -462,12 +483,11 @@ impl Supervision {
             _slots: slots,
             _values: values,
         };
-        let mut numbers = Vec::with_capacity(rows.len());
-        for streams in rows {
-            let mut these = Vec::with_capacity(streams.len());
+        let mut first = 0usize;
+        for (streams, receive) in rows.iter().zip(receives) {
             for row in streams {
-                let mut stream = 0u32;
-                // SAFETY: the supervisor `held` holds, and a number of this frame.
+                // SAFETY: the supervisor `held` holds; its number is not asked for, as it is the
+                // stream's place (`Streams`).
                 let code = unsafe {
                     zext_stream_supervisor_add(
                         held.loan(),
@@ -475,17 +495,20 @@ impl Supervision {
                         row.factor,
                         row.sender,
                         row.awaited,
-                        &mut stream,
+                        core::ptr::null_mut(),
                     )
                 };
                 if code != Z_OK {
                     return Err(code);
                 }
-                these.push(stream);
             }
-            numbers.push(these.into_boxed_slice());
+            receive.streams = Streams {
+                first,
+                count: streams.len(),
+            };
+            first = first.saturating_add(streams.len());
         }
-        Ok(Some((held, numbers)))
+        Ok(Some(held))
     }
 
     /// The supervisor, loaned: a pointer cast, as its doors' loans are. Its doors that change it
@@ -610,12 +633,74 @@ pub(crate) const SYNTHETIC_CATALOG: &str = r#"{
   ],
 }"#;
 
+/// `rows` laid out in the order of their keys. The order is found by one sort of positions,
+/// compiled once for every row type, and the rows are moved into it in place: a sort of each row
+/// type's own would compile a sort for each, and the two kinds of rows here differ in size.
+fn in_key_order<R>(rows: &mut [R], key: impl Fn(&R) -> &str) {
+    let keys: Vec<&str> = rows.iter().map(key).collect();
+    let order = key_order(&keys);
+    permute(rows, &order);
+}
+
+/// The positions of `keys` in the order of the keys, each placed by a binary search among those
+/// placed before it. Not the library's sort: over positions, a type it sorts with networks of
+/// compares unrolled, it compiles to more than a session's few rows are worth.
+#[inline(never)]
+fn key_order(keys: &[&str]) -> Vec<usize> {
+    let mut order: Vec<usize> = Vec::with_capacity(keys.len());
+    for (at, key) in keys.iter().enumerate() {
+        let place = order.partition_point(|placed| keys.get(*placed).is_some_and(|k| k <= key));
+        order.push(at);
+        if let Some(after) = order.get_mut(place..) {
+            after.rotate_right(1.min(after.len()));
+        }
+    }
+    order
+}
+
+/// `rows` rearranged so that the row at each place is the one that stood at `order`'s position
+/// for it, by swaps: the row that stood at a place already passed was swapped away along
+/// `order`, so it is followed there.
+fn permute<R>(rows: &mut [R], order: &[usize]) {
+    for at in 0..rows.len() {
+        let mut from = order.get(at).copied().unwrap_or(at);
+        while from < at {
+            from = order.get(from).copied().unwrap_or(at);
+        }
+        if let Some((head, tail)) = rows.split_at_mut_checked(from) {
+            if let (Some(here), Some(there)) = (head.get_mut(at), tail.first_mut()) {
+                core::mem::swap(here, there);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use alloc::vec;
     use wz_app_frame::e2e_receiver::Status;
     use wz_session_core::reliability::Reliability;
+
+    /// Rows come out in the order of their keys whatever order they were made in, each with its
+    /// own payload. Turned red by `permute` following the wrong chain or `key_order` comparing
+    /// anything but the keys.
+    #[test]
+    fn rows_are_laid_out_in_the_order_of_their_keys() {
+        let made = ["m/c", "m/a", "m/d", "m/b", "a"];
+        let mut rows: Vec<(&str, usize)> = made.iter().copied().zip(0..).collect();
+        in_key_order(&mut rows, |row| row.0);
+        assert_eq!(
+            rows,
+            vec![("a", 4), ("m/a", 1), ("m/b", 3), ("m/c", 0), ("m/d", 2)]
+        );
+        let mut none: Vec<(&str, usize)> = Vec::new();
+        in_key_order(&mut none, |row| row.0);
+        assert!(none.is_empty());
+        let mut cycle = ['a', 'b', 'c', 'd'];
+        permute(&mut cycle, &[2, 0, 3, 1]);
+        assert_eq!(cycle, ['c', 'a', 'd', 'b']);
+    }
 
     fn statement(node: &str) -> E2eStatement {
         E2eStatement::read(node, SYNTHETIC_CATALOG).expect("the catalog and the node are read")
@@ -790,9 +875,41 @@ mod tests {
         assert!(dst.supervisor().is_some());
         let streams = |key: &str| {
             row_of(&dst.receives, key, |row| &*row.key)
-                .map(|row| row.streams.len())
+                .map(|row| row.streams.count)
                 .expect("a row")
         };
         assert_eq!((streams("demo/e2e/a"), streams("demo/e2e/b")), (1, 0));
+    }
+
+    /// Each supervised message's streams are numbered on from where the message before it in
+    /// the catalog left off, and a judge's stream past its message's streams has no number.
+    /// Turned red by a run that restarts at each message, or a number given past its count.
+    #[cfg(feature = "e2e-supervision")]
+    #[test]
+    fn a_messages_streams_are_numbered_on_from_the_message_before_it() {
+        let run = Streams { first: 3, count: 2 };
+        assert_eq!(
+            (run.number(0), run.number(1), run.number(2)),
+            (Some(3), Some(4), None)
+        );
+        assert_eq!(Streams::default().number(0), None);
+
+        let both = SYNTHETIC_CATALOG.replace(
+            "subscribers: ['dst'],\n     protection: {profile: 'ev', values: {}}},",
+            "subscribers: ['dst'], period_ms: 20,\n     protection: {profile: 'ev', values: {}}, \
+             supervision: {factor: 2}},",
+        );
+        assert_ne!(
+            both, SYNTHETIC_CATALOG,
+            "the second message is supervised too"
+        );
+        let statement = E2eStatement::read("dst", &both).expect("the catalog is read");
+        let dst = SessionE2e::make(&statement).expect("the table is made");
+        let run = |key: &str| {
+            row_of(&dst.receives, key, |row| &*row.key)
+                .map(|row| (row.streams.first, row.streams.count))
+                .expect("a row")
+        };
+        assert_eq!((run("demo/e2e/a"), run("demo/e2e/b")), ((0, 1), (1, 1)));
     }
 }

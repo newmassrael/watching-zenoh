@@ -1845,6 +1845,10 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     where
         K::Delivery: SampleDelivery<K::Subscriber, K::SubscriberId>,
     {
+        // What the link reads the build's key table by goes into the tables before anything of
+        // its records is read through them.
+        #[cfg(feature = "static-key-ids")]
+        peers.follow_link(event);
         // A record is taken by its kind, by the planes it names alone; an event that carries no
         // record is no plane's, and a build that lends no record holds nothing in one.
         if let IterationEvent::InPlace(record) = event {
@@ -1984,6 +1988,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         answers: &dyn DeclareReplySink,
         replies: &dyn ResponseSink,
     ) {
+        // The link's reading of the build's key table, as in `Self::dispatch_event_among`.
+        #[cfg(feature = "static-key-ids")]
+        peers.follow_link(event);
         // A record is taken by its kind, as in `Self::dispatch_event_among`; an event that carries
         // no record is no plane's.
         if let IterationEvent::InPlace(record) = event {
@@ -2388,7 +2395,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             record,
             peer_table,
             &own,
-            &|key| own_tables.watches_declared(crate::declare::remote::DeclKind::Subscriber, key),
+            crate::declare::remote::KeyMeets::new(&|key| {
+                own_tables.watches_declared(crate::declare::remote::DeclKind::Subscriber, key)
+            }),
         );
         #[cfg(not(feature = "declare-subscriber"))]
         let subscribers = crate::declare::remote::Told::Elsewhere;
@@ -2402,7 +2411,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             record,
             peer_table,
             &own,
-            &|key| own_tables.watches_declared(crate::declare::remote::DeclKind::Queryable, key),
+            crate::declare::remote::KeyMeets::new(&|key| {
+                own_tables.watches_declared(crate::declare::remote::DeclKind::Queryable, key)
+            }),
         );
         #[cfg(not(feature = "declare-queryable"))]
         let queryables = crate::declare::remote::Told::Elsewhere;

@@ -529,8 +529,12 @@ jobs:
   # units no longer listed. The join names any unit that did not reach it, and
   # the `c1cn_part_binding` gate holds the join to the shards. Change the list and
   # the count together.
+  #
+  # The name is counted as written, `${{ }}` and all, since a run records a job
+  # skipped whole by that text; `lane_verdicts.py --check` holds it to the 100
+  # characters a run keeps of a name.
   nondefault:
-    name: non-default feature compile + census (Layer C1cn, shard ${{ matrix.shard }}/${{ strategy.job-total }})
+    name: non-default feature census (Layer C1cn, shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'nondefault')) }}
     runs-on: ubuntu-22.04
@@ -538,9 +542,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42]
     env:
-      WZ_CENSUS_SHARDS: "41"
+      WZ_CENSUS_SHARDS: "43"
       WZ_CENSUS_SHARD: ${{ matrix.shard }}
       # Where this shard writes the units it lists, handed to the join below.
       WZ_CENSUS_OUT: census-units
@@ -2945,6 +2949,11 @@ jobs:
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
+      # The arms' build options are the build configuration reader's (`wz_config.py
+      # --pico-arm-options`), whose profile resolution needs the pinned Kconfig interpreter.
+      - name: The pinned Kconfig interpreter
+        uses: ./.github/actions/kconfig-interpreter
+
       - name: Build zenoh-pico CLI binaries (Layer C1ce foreign-counterparty dep)
         # The FOREIGN half of two C1ce legs: `z_pub` drives upstream's
         # `z_sub_shm.c` and `z_advanced_pub` drives its `z_advanced_sub.c`, so
@@ -3084,20 +3093,16 @@ jobs:
           key: ${{ steps.zenohd-shm-cache.outputs.cache-primary-key }}
 
       - name: Cache the opaque-type size tables
-        # Only the generator's STDERR is cached, not its target dirs. The stderr
-        # IS the artifact — `check-capi-c-opaque-arms.sh` reuses any arm whose
-        # file already carries size records — and it is a few tens of kilobytes
-        # against gigabytes of build output.
+        # The `zenoh-c-opaque-tables` test fixture's store entry: the four
+        # generator stderr files alone, a few tens of kilobytes against the
+        # gigabytes of build output the recipe removes. An entry is complete only
+        # once its marker holds its key, so a restored entry is a whole table.
         id: capi-c-arms-cache
-        # R2872 — restore/save split, for the reason on `zenohd-cache`. The save
-        # sits after the step that GENERATES these tables, gated on its success:
-        # the script reuses a file on "non-empty and carries one size record",
-        # so a truncated table saved from a red run would pass that test and be
-        # restored as though complete.
+        # R2872 — restore/save split, for the reason on `zenohd-cache`.
         uses: actions/cache/restore@v4
         with:
-          path: target/zenoh-c-opaque/*.stderr
-          key: capi-c-opaque-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/check-capi-c-opaque-arms.sh') }}
+          path: ~/.cache/watching-zenoh/oracles/fixtures/zenoh-c-opaque-tables
+          key: zenoh-c-opaque-tables-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/zenoh-c-opaque-tables.sh', 'scripts/install-rust-toolchain.sh', 'scripts/install-zenoh-c.sh', 'scripts/zenoh-c-oracle.pin', 'scripts/lib/artifact-root.sh', 'scripts/lib/fixtures.toml', 'scripts/lib/fixtures.py') }}
 
       - name: Cache Cargo registry + build artifacts
         # Class `rust-capi-c-arms`: a private SAVER (about 8 of 32 minutes cold
@@ -3116,10 +3121,21 @@ jobs:
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
 
+      - name: Provision the opaque-type size tables
+        # On a restored entry this only links it into the tree.
+        id: capi-c-arms-tables
+        run: python3 scripts/lib/fixtures.py ensure zenoh-c-opaque-tables
+
+      - name: Save the opaque-type size tables (cache miss only)
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.capi-c-arms-cache.outputs.cache-hit != 'true' && steps.capi-c-arms-tables.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/watching-zenoh/oracles/fixtures/zenoh-c-opaque-tables
+          key: ${{ steps.capi-c-arms-cache.outputs.cache-primary-key }}
+
       - name: api-compat-c — all four ABI arms against upstream's own size table
-        # WZ_CAPI_C_ARMS_REQUIRE=1 because THIS job provisions what the script
-        # needs: without it an absent checkout is a SKIP, and a skip is green —
-        # the masked-skip burn this tree has taken twice.
+        # Everything the script needs is a fixture the tree makes, so what it
+        # cannot have fails it with the reason; it has no skip to mask.
         #
         # Run directly rather than through `run-ci.sh --layer C1cc`, which is now
         # a step of its own below. The WZ_C1CC_OPAQUE_ARMS flag inside that lane
@@ -3133,20 +3149,7 @@ jobs:
         # same class as the two comments R311y864 fixed in `link.rs`, and the
         # reason this move looked impossible until the step list was read.
         id: capi-c-arms
-        env:
-          WZ_CAPI_C_ARMS_REQUIRE: "1"
         run: bash scripts/check-capi-c-opaque-arms.sh
-
-      - name: Save the opaque-type size tables (cache miss only)
-        # ⚠ Stated rather than hidden: this step both GENERATES and CHECKS, so a
-        # genuine ABI mismatch also withholds the save, and the next run pays the
-        # four arm builds again. That is the conservative side of the choice; the
-        # other side is restoring a table no run has shown to be complete.
-        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.capi-c-arms-cache.outputs.cache-hit != 'true' && steps.capi-c-arms.outcome == 'success'
-        uses: actions/cache/save@v4
-        with:
-          path: target/zenoh-c-opaque/*.stderr
-          key: ${{ steps.capi-c-arms-cache.outputs.cache-primary-key }}
 
       - name: api-compat-c — WHY each footprint is that number (R2239, item 586)
         # The step above answers "is the number right". This answers "is it
@@ -3476,6 +3479,11 @@ jobs:
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
 
+      # The arms' build options are the build configuration reader's (`wz_config.py
+      # --pico-arm-options`), whose profile resolution needs the pinned Kconfig interpreter.
+      - name: The pinned Kconfig interpreter
+        uses: ./.github/actions/kconfig-interpreter
+
       - name: Build zenoh-pico CLI binaries (Layer E3 + E5 dep)
         # Layer E3 drives a pico z_get_liveliness at the router and Layer E5
         # spawns z_pub / z_put / z_sub and a libzenohpico peer against it; both
@@ -3662,6 +3670,11 @@ jobs:
       # No rust-cache in this job, for the reason `e2e-demo` records.
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
+
+      # The arms' build options are the build configuration reader's (`wz_config.py
+      # --pico-arm-options`), whose profile resolution needs the pinned Kconfig interpreter.
+      - name: The pinned Kconfig interpreter
+        uses: ./.github/actions/kconfig-interpreter
 
       - name: Build zenoh-pico CLI binaries (Layer E dep)
         # Layer E spawns target/zenoh-pico-cli/z_put against the wz-ap-demo

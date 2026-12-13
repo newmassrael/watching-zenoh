@@ -8,6 +8,8 @@
 //! name a number. A node reads the description into it when it opens
 //! (`transfer_protocol::TransferProtocol::plan`), or links it as a constant.
 
+use core::num::NonZeroU64;
+
 use crate::layout_table::{Cell, Layout};
 
 /// What a message of a transfer is.
@@ -194,8 +196,8 @@ pub enum To {
 pub enum PieceSize {
     /// As many as its first piece.
     First,
-    /// This many.
-    Bytes(u64),
+    /// This many, never none: the protocol's reader refuses a size of no bytes.
+    Bytes(NonZeroU64),
 }
 
 /// Where each piece of a transfer stands, and what a piece out of its turn does.
@@ -388,8 +390,8 @@ impl<'t> TransferPlan<'t> {
 
     /// The row of `class`.
     #[inline]
-    pub const fn class(&self, class: Class) -> Option<&ClassPlan<'t>> {
-        self.classes[class as usize].as_ref()
+    pub fn class(&self, class: Class) -> Option<&ClassPlan<'t>> {
+        self.classes.get(class as usize)?.as_ref()
     }
 
     /// Whether every message of the protocol states `role`, so that two transfers that differ in

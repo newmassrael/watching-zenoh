@@ -208,11 +208,12 @@ pub fn encode_init_into(
 }
 
 /// [`encode_init_into`] for a build that stages no handshake extension (`ext_chain`): the
-/// chain is the patch level this node announces, [`crate::extpatch::CURRENT_PATCH`], and the
-/// region name after it, presented from the parameters with no chain held for them. The bytes are
-/// those [`encode_init_into`] writes for the chain of that one entry
-/// ([`crate::extpatch::encode_patch_ext`]), which is what such a build staged on both Init
-/// roles.
+/// chain is the patch level this node announces, [`crate::extpatch::CURRENT_PATCH`], the digest
+/// of the build's key table where it has one, and the region name after them, presented from the
+/// parameters with no chain held for them. The bytes are those [`encode_init_into`] writes for
+/// the chain a session's Init roles start with ([`crate::extpatch::encode_patch_ext`], then
+/// `crate::extkeytable::encode_key_table_ext` of the build's digest), which is what such a build
+/// staged on both Init roles.
 #[cfg(any(
     all(
         not(wz_ext_chains),
@@ -243,6 +244,22 @@ pub(crate) fn encode_init_patch_into(
         body: wz_codecs::ext_entry::ExtEntryPartsBody::CodecZenohExtZint(level),
     };
     let region = region_name(params)?;
+    // The digest of the build's key table follows the patch level, as a staged chain holds it
+    // (`crate::extkeytable`).
+    #[cfg(feature = "static-key-ids")]
+    if let Some(table) = crate::extkeytable::own_entry_parts() {
+        return match region.as_ref().map(region_entry) {
+            Some(region) => write_init(
+                buf,
+                params,
+                caps,
+                is_ack,
+                &[patch, table, region],
+                cookie_override,
+            ),
+            None => write_init(buf, params, caps, is_ack, &[patch, table], cookie_override),
+        };
+    }
     match region.as_ref().map(region_entry) {
         Some(region) => write_init(buf, params, caps, is_ack, &[patch, region], cookie_override),
         None => write_init(buf, params, caps, is_ack, &[patch], cookie_override),
@@ -632,12 +649,24 @@ pub fn encode_open_into(
 pub(crate) fn encode_open_head_into(
     buf: &mut crate::tx_buf::EncodeBuf<'_>,
     params: &SessionInitParams,
+    // The lease of the node a taken link answers by its statement, in place of the session's;
+    // a build that answers no node announces the session's and carries no argument for it.
+    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))] lease_ms: u64,
     initial_sn: u64,
     is_ack: bool,
     cookie_override: Option<&[u8]>,
     has_ext: bool,
 ) -> Result<(), CodecError> {
     let message = open_message(params, initial_sn, is_ack, cookie_override, &[])?;
+    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+    let message = {
+        let (lease_in_seconds, lease) = crate::lease::lease_to_wire(lease_ms);
+        OpenMessage {
+            lease_in_seconds,
+            lease,
+            ..message
+        }
+    };
     buf.append_byte(open_head_byte(&message, has_ext))?;
     let body = TransportOpenSource::body(&message);
     body.encode(&mut TxSink::new(&mut *buf))
@@ -1122,6 +1151,24 @@ mod tests {
         }
     }
 
+    /// The entry announcing the build's key table, which a session's Init roles start with beside
+    /// the patch level; none in a build without one.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-init-body",
+        feature = "codec-open-body"
+    ))]
+    fn own_key_table() -> Option<crate::transport_profile::ExtEntryOwned> {
+        #[cfg(feature = "static-key-ids")]
+        {
+            crate::extkeytable::OWN_DIGEST.map(crate::extkeytable::encode_key_table_ext)
+        }
+        #[cfg(not(feature = "static-key-ids"))]
+        {
+            None
+        }
+    }
+
     /// The region a session is opened with closes every Init it writes, the entry before it
     /// gaining the continuation bit and the header its Z when the chain is otherwise empty, with
     /// the rest of the message unchanged; a session opened with none writes no entry, and an Open
@@ -1144,8 +1191,14 @@ mod tests {
             let chain = [encode_patch_ext_at(CURRENT_PATCH)];
             let without = super::encode_init(&bare, is_ack, &chain, None).expect("encodes");
             let with = super::encode_init(&named, is_ack, &chain, None).expect("encodes");
-            // A build that stages no handshake extension writes the same Init from the parameters.
-            for (params, wire) in [(&bare, &without), (&named, &with)] {
+            // A build that stages no handshake extension writes the same Init from the parameters,
+            // the chain it presents being the one a session's Init roles start with: the patch
+            // level and, in a build made with key ids of its own, their table's digest.
+            let seeded: alloc::vec::Vec<_> = core::iter::once(encode_patch_ext_at(CURRENT_PATCH))
+                .chain(own_key_table())
+                .collect();
+            for params in [&bare, &named] {
+                let wire = super::encode_init(params, is_ack, &seeded, None).expect("encodes");
                 let mut direct = alloc::vec::Vec::new();
                 super::encode_init_patch_into(
                     &mut direct,
@@ -1156,7 +1209,7 @@ mod tests {
                 )
                 .expect("encodes");
                 assert_eq!(
-                    &direct, wire,
+                    direct, wire,
                     "is_ack={is_ack}: the patch level written from the parameters is its chain"
                 );
             }
@@ -1447,6 +1500,8 @@ mod tests {
                     super::encode_open_head_into(
                         &mut split,
                         &params,
+                        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+                        params.lease_ms,
                         1234,
                         is_ack,
                         cookie,

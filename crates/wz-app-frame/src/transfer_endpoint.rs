@@ -61,6 +61,29 @@ mod sending;
 #[cfg(all(test, feature = "alloc"))]
 mod tests;
 
+/// A table of places, each empty or holding one row, read by a place a row of it was given: a
+/// place past the table reads as an empty one, as a place given back does.
+trait Slots<T> {
+    /// The row at `at`, when one is there.
+    fn held(&self, at: usize) -> Option<&T>;
+    /// The row at `at`, when one is there, to change.
+    fn held_mut(&mut self, at: usize) -> Option<&mut T>;
+}
+
+impl<T> Slots<T> for [Option<T>] {
+    fn held(&self, at: usize) -> Option<&T> {
+        self.get(at)?.as_ref()
+    }
+
+    fn held_mut(&mut self, at: usize) -> Option<&mut T> {
+        self.get_mut(at)?.as_mut()
+    }
+}
+
+use core::mem::MaybeUninit;
+use core::num::NonZeroUsize;
+use core::ptr::addr_of_mut;
+
 use wz_session_core::transfer_procedure::PeerState;
 
 use crate::message_layout::written_max;
@@ -177,6 +200,16 @@ pub struct Storage<'s, 'w> {
     pub places: &'s mut [Option<PlaceSlot>],
     /// The bytes of the messages being received, shared out evenly between the places.
     pub room: &'s mut [u8],
+}
+
+/// A plan, its options and a storage judged fit for an endpoint ([`Endpoint::fit`]), which
+/// [`Endpoint::new_in`] makes one of and refuses nothing.
+pub struct Admitted<'s, 'w> {
+    plan: TransferPlan<'s>,
+    options: Options,
+    storage: Storage<'s, 'w>,
+    /// The most bytes of a message a piece carries, as judged.
+    piece_bytes: NonZeroUsize,
 }
 
 /// Why no endpoint is made of a plan and a storage.
@@ -488,7 +521,7 @@ pub struct Endpoint<'s, 'w> {
     room: &'s mut [u8],
     place_bytes: usize,
     /// The most bytes of a message a piece carries.
-    piece_bytes: usize,
+    piece_bytes: NonZeroUsize,
     replies: [Option<Reply>; REPLIES],
     written: Option<Owed>,
     /// The message whose piece is put next.
@@ -512,8 +545,19 @@ enum Quiet {
 }
 
 /// The most bytes of a message one piece of `plan`'s protocol carries, `piece` its row, as
-/// `options` asks; `usize::MAX` when nothing bounds it.
+/// `options` asks; `usize::MAX` when nothing bounds it. A piece that carries no byte is refused
+/// here, so every count of pieces after it divides by a size that is not zero.
 fn piece_bytes(
+    plan: &TransferPlan<'_>,
+    piece: &ClassPlan<'_>,
+    options: Options,
+) -> Result<NonZeroUsize, NewRefused> {
+    piece_bytes_asked(plan, piece, options)
+        .and_then(|bytes| NonZeroUsize::new(bytes).ok_or(NewRefused::PieceBytes))
+}
+
+/// [`piece_bytes`], before a size of no bytes is refused.
+fn piece_bytes_asked(
     plan: &TransferPlan<'_>,
     piece: &ClassPlan<'_>,
     options: Options,
@@ -541,7 +585,7 @@ fn piece_bytes(
         .min(cell(Class::Answer, Role::PieceBytes));
     match (plan.piece_size, options.piece_bytes) {
         (Some(PieceSize::Bytes(stated)), asked) => {
-            let stated = usize::try_from(stated).unwrap_or(usize::MAX);
+            let stated = usize::try_from(stated.get()).unwrap_or(usize::MAX);
             match stated <= most && (asked == 0 || asked == stated) {
                 true => Ok(stated),
                 false => Err(NewRefused::PieceBytes),
@@ -554,18 +598,26 @@ fn piece_bytes(
 }
 
 impl<'s, 'w> Endpoint<'s, 'w> {
-    /// An endpoint of `plan`'s protocol, in `storage`.
+    /// An endpoint of `plan`'s protocol, in `storage`: [`Self::fit`], then [`Self::new_in`].
     pub fn new(
         plan: TransferPlan<'s>,
         options: Options,
         storage: Storage<'s, 'w>,
     ) -> Result<Self, NewRefused> {
-        let Storage {
-            messages,
-            receivers,
-            places,
-            room,
-        } = storage;
+        let admitted = Self::fit(plan, options, storage)?;
+        let mut place = MaybeUninit::uninit();
+        Self::new_in(&mut place, admitted);
+        // SAFETY: `new_in` wrote the whole endpoint.
+        Ok(unsafe { place.assume_init() })
+    }
+
+    /// `plan`, `options` and `storage`, judged fit for an endpoint: what [`Self::new_in`] makes
+    /// one of, or why none is made. Nothing is written until it is made.
+    pub fn fit(
+        plan: TransferPlan<'s>,
+        options: Options,
+        storage: Storage<'s, 'w>,
+    ) -> Result<Admitted<'s, 'w>, NewRefused> {
         let piece = plan.class(Class::Piece).ok_or(NewRefused::NoPiece)?;
         let piece_bytes = piece_bytes(&plan, piece, options)?;
         if options.stall_ms == 0 {
@@ -588,32 +640,67 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         {
             return Err(NewRefused::JudgingPastLease);
         }
-        if piece_bytes == usize::MAX && !messages.is_empty() {
+        if piece_bytes.get() == usize::MAX && !storage.messages.is_empty() {
             return Err(NewRefused::NoPieceBytes);
         }
+        Ok(Admitted {
+            plan,
+            options,
+            storage,
+            piece_bytes,
+        })
+    }
+
+    /// The endpoint `admitted` describes, written in `place` field by field, so it is never a
+    /// value whole on the way there: an owner that keeps it in memory of its own makes it there
+    /// without it passing through its frame.
+    pub fn new_in<'p>(
+        place: &'p mut MaybeUninit<Self>,
+        admitted: Admitted<'s, 'w>,
+    ) -> &'p mut Self {
+        let Admitted {
+            plan,
+            options,
+            storage:
+                Storage {
+                    messages,
+                    receivers,
+                    places,
+                    room,
+                },
+            piece_bytes,
+        } = admitted;
         messages.fill_with(|| None);
         receivers.fill_with(|| None);
         places.fill_with(|| Some(PlaceSlot::new()));
         let place_bytes = room.len().checked_div(places.len()).unwrap_or(0);
-        Ok(Self {
-            plan,
-            options,
-            messages,
-            receivers,
-            places,
-            room,
-            place_bytes,
-            piece_bytes,
-            replies: [None; REPLIES],
-            written: None,
-            turn: 0,
-            count: options.first,
-            handle: 0,
-            quiet: match options.continues || options.lease_ms == 0 {
-                true => Quiet::Over,
-                false => Quiet::Unbegun,
-            },
-        })
+        let quiet = match options.continues || options.lease_ms == 0 {
+            true => Quiet::Over,
+            false => Quiet::Unbegun,
+        };
+        let at = place.as_mut_ptr();
+        // SAFETY: `at` is `place`'s, valid for writes of a `Self`; every field is written once
+        // here, each reply of the array among them, before the place is read as an endpoint.
+        unsafe {
+            addr_of_mut!((*at).plan).write(plan);
+            addr_of_mut!((*at).options).write(options);
+            addr_of_mut!((*at).messages).write(messages);
+            addr_of_mut!((*at).receivers).write(receivers);
+            addr_of_mut!((*at).places).write(places);
+            addr_of_mut!((*at).room).write(room);
+            addr_of_mut!((*at).place_bytes).write(place_bytes);
+            addr_of_mut!((*at).piece_bytes).write(piece_bytes);
+            let replies = addr_of_mut!((*at).replies).cast::<Option<Reply>>();
+            for k in 0..REPLIES {
+                replies.add(k).write(None);
+            }
+            addr_of_mut!((*at).written).write(None);
+            addr_of_mut!((*at).turn).write(0);
+            addr_of_mut!((*at).count).write(options.first);
+            addr_of_mut!((*at).handle).write(0);
+            addr_of_mut!((*at).quiet).write(quiet);
+            place.assume_init_mut()
+        }
     }
 
     /// How many bytes a sample it puts has at most.
@@ -621,7 +708,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         let of = |class: Class| match (self.plan.class(class), class) {
             (None, _) => 0,
             (Some(row), Class::Piece) if !self.messages.is_empty() => {
-                written_max(row.layout).saturating_add(self.piece_bytes)
+                written_max(row.layout).saturating_add(self.piece_bytes.get())
             }
             // A node that sends nothing puts no piece.
             (Some(_), Class::Piece) => 0,

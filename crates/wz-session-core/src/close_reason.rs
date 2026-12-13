@@ -89,6 +89,21 @@ impl CloseReason {
         }
     }
 
+    /// The reason a handshake was closed with, in the word a log names a refusal by
+    /// (`crate::transport_refusal::Refusal::cause`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            CloseReason::Generic => "closed_generic",
+            CloseReason::Unsupported => "closed_unsupported",
+            CloseReason::Invalid => "closed_invalid",
+            CloseReason::MaxSessions => "closed_max_sessions",
+            CloseReason::MaxLinks => "closed_max_links",
+            CloseReason::Expired => "closed_expired",
+            CloseReason::Unresponsive => "closed_unresponsive",
+            CloseReason::ConnectionToSelf => "closed_connection_to_self",
+        }
+    }
+
     /// The reason `word` names ([`Self::word_of`]): none for `0` and for a word no reason is.
     #[inline]
     pub fn of_word(word: u64) -> Option<CloseReason> {

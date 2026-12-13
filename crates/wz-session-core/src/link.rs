@@ -3604,6 +3604,13 @@ pub enum LostCause {
     /// that reopens the session also redoes the declaration sync the lost
     /// frames may have carried.
     ReliableGap,
+    /// THIS side's close let go of the link at its due with its peer not yet holding every byte
+    /// or not yet at the end of its stream: what the stack still held for the peer may be thrown
+    /// away when the peer sends again. The close bounds each wait, one keep-alive interval for a
+    /// stream that takes nothing and the build's linger for the peer's end
+    /// ([`crate::caps::LINK_CLOSE_LINGER_US`]), so this is how a close that gave up is told apart
+    /// from one its peer ended.
+    CloseExpired,
     /// The stack that carries the link said why it went: a transport the program supplies, which
     /// names the kind and its own number (`zext_transport_failed`).
     Stated(LinkCause),
@@ -3612,17 +3619,18 @@ pub enum LostCause {
 impl LostCause {
     /// What a face's departure tells a program of the loss: the peer's close, a timeout, the
     /// host's number read by its kind ([`LinkCause::of_os_error`]), what the stack stated, and a
-    /// teardown of this side's own (a certificate's deadline, a frame the session refused) as
-    /// `Other`, there being no number of a stack for it.
+    /// teardown of this side's own (a certificate's deadline, a frame the session refused, a close
+    /// that gave up on its peer) as `Other`, there being no number of a stack for it.
     pub fn link_cause(self) -> LinkCause {
         match self {
             Self::PeerClosed => LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
             Self::Timeout => LinkCause::new(LinkCauseKind::Timeout, 0),
             Self::OsError(0) => LinkCause::new(LinkCauseKind::Other, 0),
             Self::OsError(code) => LinkCause::of_os_error(code),
-            Self::CertificateExpired | Self::UnknownPriority | Self::ReliableGap => {
-                LinkCause::new(LinkCauseKind::Other, 0)
-            }
+            Self::CertificateExpired
+            | Self::UnknownPriority
+            | Self::ReliableGap
+            | Self::CloseExpired => LinkCause::new(LinkCauseKind::Other, 0),
             Self::Stated(cause) => cause,
         }
     }
@@ -3807,6 +3815,7 @@ mod tests {
             LostCause::CertificateExpired,
             LostCause::UnknownPriority,
             LostCause::ReliableGap,
+            LostCause::CloseExpired,
         ] {
             assert_eq!(own.link_cause(), LinkCause::new(LinkCauseKind::Other, 0));
         }

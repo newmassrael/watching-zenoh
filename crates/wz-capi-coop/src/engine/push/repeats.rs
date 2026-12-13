@@ -39,7 +39,7 @@ const KEPT: usize = 4;
 
 /// How many Pushes of one frame are read alone to be kept: past them its records are read through,
 /// so a frame of more publishers than are kept costs these reads and no more.
-pub(super) const KEPT_A_FRAME: usize = KEPT;
+pub(in crate::engine) const KEPT_A_FRAME: usize = KEPT;
 
 /// A call begun on a subscriber's row.
 type SubscriberCall<Abi> = RowCall<EntityLatched<Abi>>;
@@ -49,7 +49,7 @@ type SubscriberCall<Abi> = RowCall<EntityLatched<Abi>>;
 pub(crate) struct RowsMoved(AtomicUsize);
 
 impl RowsMoved {
-    pub(super) const fn new() -> Self {
+    pub(in crate::engine) const fn new() -> Self {
         Self(AtomicUsize::new(0))
     }
 
@@ -60,7 +60,7 @@ impl RowsMoved {
     }
 
     /// The handle the tables move the count by, which names it where it stays.
-    pub(super) fn told(&self) -> MovedTo {
+    pub(in crate::engine) fn told(&self) -> MovedTo {
         MovedTo(Some(NonNull::from(self)))
     }
 }
@@ -130,7 +130,7 @@ impl<Abi: EngineCallbacks> Kept<Abi> {
 
 impl<Abi: EngineCallbacks> PushRepeats<Abi> {
     /// Nothing kept.
-    pub(super) const fn new() -> Self {
+    pub(in crate::engine) const fn new() -> Self {
         Self {
             kept: [Kept::NONE; KEPT],
             reached_at: 0,
@@ -143,7 +143,7 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
 
     /// Keep nothing: a record or event of the link that is no Push may change what those kept
     /// are read by.
-    pub(super) fn forget(&mut self) {
+    pub(in crate::engine) fn forget(&mut self) {
         for kept in &mut self.kept {
             kept.push.forget();
             kept.row = None;
@@ -182,7 +182,7 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
     }
 
     /// The Push noted lay in `wire`.
-    pub(super) fn keep(&mut self, wire: &[u8]) {
+    pub(in crate::engine) fn keep(&mut self, wire: &[u8]) {
         let Some(at) = self.noted.take() else {
             return;
         };
@@ -213,7 +213,7 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
 /// The call the Pushes of a run are handed by, begun on one subscriber's row, while there is one:
 /// ended as another row's begins ([`Self::on`]), by [`Self::end`], and as this drops, with no lock
 /// of the session held.
-pub(super) struct PushRun<
+pub(in crate::engine) struct PushRun<
     'a,
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
@@ -227,7 +227,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     PushRun<'a, L, C, Abi>
 {
     /// No call begun.
-    pub(super) fn none(engine: &'a Session<L, C, Abi>) -> Self {
+    pub(in crate::engine) fn none(engine: &'a Session<L, C, Abi>) -> Self {
         Self { engine, call: None }
     }
 
@@ -250,7 +250,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// End the call, where one is begun.
     #[inline]
-    pub(super) fn end(&mut self) {
+    pub(in crate::engine) fn end(&mut self) {
         if let Some(call) = self.call.take() {
             // SAFETY: the call was begun on its row (`Session::begin_repeat`) and is ended once,
             // with no lock held.
@@ -274,7 +274,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Note the Push `record`, read under `held` and handed as `sample` to the rows `calls` were
     /// begun on, all the rows its key reaches (`whole`), in what its link's read keeps: where it
     /// reaches one row and the key gate asks nothing of it.
-    pub(super) fn note_repeat(
+    pub(in crate::engine) fn note_repeat(
         &self,
         repeats: &mut PushRepeats<Abi>,
         held: &LiveCore<'_, L, C, Abi>,
@@ -301,7 +301,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Hand the Push at the front of `rest`, the records of a frame not read yet, where it repeats
     /// one `repeats` keeps, to its one subscriber through `run`: how many bytes it lies in, `None`
     /// with nothing handed.
-    pub(super) fn hand_repeat(
+    pub(in crate::engine) fn hand_repeat(
         &self,
         repeats: &mut PushRepeats<Abi>,
         run: &mut PushRun<'_, L, C, Abi>,

@@ -364,7 +364,7 @@ impl Keyer {
         let doc = read_json(description).map_err(NewError::Description)?;
         let root = Pointer::text("");
         let entries = root.object(&doc).map_err(NewError::Description)?;
-        root.check_keys(entries, &["message", "fields", "report_interval_ms"])
+        root.check_keys(entries, "message, fields, report_interval_ms")
             .map_err(NewError::Description)?;
         let message_path = root.key("message");
         let name = text(
@@ -650,7 +650,7 @@ fn key_field(
     limits: Limits,
 ) -> Result<KeyField, NewError> {
     let entries = path.object(entry).map_err(NewError::Description)?;
-    path.check_keys(entries, &["path", "values"])
+    path.check_keys(entries, "path, values")
         .map_err(NewError::Description)?;
     let at_path = path.key("path");
     let field_path = text(
@@ -719,7 +719,7 @@ fn values_of_item(
             Ok(alloc::vec![KeyValue::Integer(v)])
         }
         (Kind::Integer { min, max }, Json5Value::Object(entries)) => {
-            path.check_keys(entries, &["range"])
+            path.check_keys(entries, "range")
                 .map_err(NewError::Description)?;
             let range_path = path.key("range");
             let ends = range_path

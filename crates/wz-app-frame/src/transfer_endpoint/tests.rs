@@ -1585,6 +1585,50 @@ fn sample_bytes(
     Endpoint::new(plan(text), options, storage).map(|endpoint| endpoint.sample_bytes())
 }
 
+/// An endpoint is made in place only of what `fit` found fit: a refusal writes nothing in the
+/// storage it was lent, and the endpoint `new_in` makes of what was admitted is the one `new`
+/// makes, its places laid out and its samples as long. Turned red by a judgment that writes the
+/// storage before it has judged it, or a field `new_in` writes otherwise than `new` did.
+#[test]
+fn an_endpoint_is_made_in_place_only_of_what_was_judged_fit() {
+    let mut messages: Vec<Option<MessageSlot<'_>>> = (0..1).map(|_| None).collect();
+    let mut receivers: Vec<Option<ReceiverSlot>> = (0..4).map(|_| None).collect();
+    let mut places: Vec<Option<PlaceSlot>> = (0..2).map(|_| None).collect();
+    let mut room = vec![0u8; 64];
+    let stalled = Options {
+        stall_ms: 0,
+        ..options(1)
+    };
+    let storage = Storage {
+        messages: &mut messages,
+        receivers: &mut receivers,
+        places: &mut places,
+        room: &mut room,
+    };
+    let refused = Endpoint::fit(plan(ASKED), stalled, storage).err();
+    assert_eq!(refused, Some(NewRefused::StallMs));
+    assert!(
+        places.iter().all(Option::is_none),
+        "a refusal writes nothing"
+    );
+    let storage = Storage {
+        messages: &mut messages,
+        receivers: &mut receivers,
+        places: &mut places,
+        room: &mut room,
+    };
+    let admitted = Endpoint::fit(plan(ASKED), options(1), storage).expect("fit");
+    let mut place = MaybeUninit::uninit();
+    let made = Endpoint::new_in(&mut place, admitted);
+    let by_value = endpoint(plan(ASKED), options(1), 1, (2, 32));
+    assert_eq!(made.sample_bytes(), by_value.sample_bytes());
+    assert_eq!(made.place_bytes, 32);
+    assert!(
+        places.iter().all(Option::is_some),
+        "the places are laid out"
+    );
+}
+
 #[test]
 fn an_endpoint_says_how_long_its_samples_are() {
     let sends = |messages, piece_bytes| sample_bytes(ASKED, messages, piece_bytes, 1400);
@@ -2729,4 +2773,20 @@ fn a_time_to_judge_a_message_of_none_is_refused() {
     assert_eq!(made(true, 0), Some(NewRefused::JudgeMs));
     assert_eq!(made(true, 1), None);
     assert_eq!(made(false, 0), None);
+}
+
+/// A row is read by its place, and a place given back or past the table reads as empty. Turned red
+/// by `Slots::held` or `held_mut` reading a place other than the one asked.
+#[test]
+fn a_place_past_the_table_reads_as_an_empty_one() {
+    let mut table = [Some(7u8), None, Some(9)];
+    assert_eq!(table.held(0), Some(&7));
+    assert_eq!(table.held(1), None);
+    assert_eq!(table.held(2), Some(&9));
+    assert_eq!(table.held(3), None);
+    if let Some(row) = table.held_mut(2) {
+        *row = 10;
+    }
+    assert_eq!(table, [Some(7), None, Some(10)]);
+    assert_eq!(table.held_mut(usize::MAX), None);
 }

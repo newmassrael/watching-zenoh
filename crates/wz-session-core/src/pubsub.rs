@@ -496,6 +496,11 @@ struct PeerNaming<P: Storage = Profile> {
     /// own space is, by the engine that opened the session; `None` keeps the two spaces alone.
     #[cfg(feature = "shared-key-ids")]
     shared_key_ids: crate::bounded::ZeroOption<crate::shared_key_ids::SharedKeyIds>,
+    /// How an id neither declared space holds is read in the build's key table: as the receive of
+    /// the link this side reads last told it (`crate::driver_loop::KeyTableReading::follow`),
+    /// unread until it does.
+    #[cfg(feature = "static-key-ids")]
+    key_table: crate::driver_loop::KeyTableReading,
     /// R231 — this session's own zid prefix (1..=16 bytes),
     /// negotiated during the session-FSM open handshake. When set,
     /// [`dispatch_push`](SubscriberTable::dispatch_push) suppresses wire-arrived
@@ -856,6 +861,12 @@ struct InboundSubInterest<P: Storage = Profile> {
     /// ONE id counter — see the allocation site for why a second counter was
     /// a defect rather than a detail.
     aggregate_decl_id: u32,
+    /// Whether the Interest named a key. One that names none asks every key and is kept under
+    /// `**`, but upstream keeps no resource of it
+    /// (`zenoh/src/net/routing/dispatcher/face.rs` @ `pub(crate) fn with_mapped_optional_expr`
+    /// hands its body `None`), so it is listed as no publisher of the peer's and handed over
+    /// with no key.
+    keyed: bool,
     /// The subscription id from which a registration is a FUTURE one for this
     /// interest: the id counter AFTER the row took its own declaration id. A
     /// subscription at or after it came after the interest, and is the one a peer
@@ -2375,7 +2386,7 @@ fn fire_by_selection<C, P: Storage>(
     let selection = catalogue.selection(key, EntityKind::Subscriber);
     let mut fired = 0usize;
     for subscriber in subscribers.iter_mut() {
-        if !subscriber.allowed_origin.allows_remote() || !subscriber.links.admits(face) {
+        if !subscriber.allowed_origin.allows_remote() || !subscriber.links.hears(face) {
             continue;
         }
         let reached = match subscriber.entity {
@@ -3163,6 +3174,8 @@ impl<P: Storage> Default for SubscriberPeer<P> {
                 own_mapping_space: <P::OwnHandle as crate::session_tables::Presence>::empty(),
                 #[cfg(feature = "shared-key-ids")]
                 shared_key_ids: crate::bounded::ZeroOption::NONE,
+                #[cfg(feature = "static-key-ids")]
+                key_table: crate::driver_loop::KeyTableReading::UNAGREED,
                 own_zid: OwnZid::NONE,
                 #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
                 names: 0,
@@ -3206,6 +3219,8 @@ impl SubscriberPeer<crate::bounded::Static> {
                 own_mapping_space: crate::bounded::ZeroOption::NONE,
                 #[cfg(feature = "shared-key-ids")]
                 shared_key_ids: crate::bounded::ZeroOption::NONE,
+                #[cfg(feature = "static-key-ids")]
+                key_table: crate::driver_loop::KeyTableReading::UNAGREED,
                 own_zid: OwnZid::NONE,
                 #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
                 names: 0,
@@ -3434,7 +3449,9 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, SubscriberPeer<P>> {
 
     /// The keys of the subscriber interests this peer asked that the side keeps a row of, one per
     /// interest, in no stated order, until the interest's `Final`. One asked with no key is kept
-    /// under `**`. A linked peer's is kept only where it asks the FUTURE subscribers
+    /// under `**` and not listed, as upstream lists only an Interest that holds a resource
+    /// (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `i.res.as_ref()`). A linked peer's is kept
+    /// only where it asks the FUTURE subscribers
     /// (`SubscriberPeer::take_link_interest`), which makes these keys what upstream's admin space
     /// lists as the peer's publishers (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
     /// `fn sourced_publishers`); a registry's answer keeps a CURRENT-only one's row too, for the
@@ -3447,6 +3464,7 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, SubscriberPeer<P>> {
             .interests
             .rows_ref(keys)
             .into_rows()
+            .filter(|row| row.keyed)
             .map(|row| &*row.keyexpr)
     }
 }
@@ -3709,6 +3727,12 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     #[cfg(feature = "shared-key-ids")]
     pub fn clear_shared_key_ids(&mut self) {
         self.parts().0.clear_shared_key_ids()
+    }
+
+    /// [`SubscriberPeer::follow_link`] for this registry's peer.
+    #[cfg(all(feature = "static-key-ids", feature = "storage-profile"))]
+    pub fn follow_link(&mut self, event: crate::driver_loop::IterationEvent<'_, '_>) {
+        self.parts().0.follow_link(event)
     }
 
     /// Hold the peer's alias table to admit at least the most `quota` states: its quota raised to
@@ -4033,6 +4057,15 @@ impl<P: Storage> SubscriberPeer<P> {
     #[cfg(feature = "shared-key-ids")]
     pub fn clear_shared_key_ids(&mut self) {
         self.naming.shared_key_ids.set(None);
+    }
+
+    /// Read an id neither declared space holds in the build's key table as `event` tells, where
+    /// it is the receive's report of the link this side reads (`IterationEvent::KeyTable`), on
+    /// every plane that resolves through `mapping_spaces`; any other event leaves it. The report
+    /// follows each handshake message, before the records after it.
+    #[cfg(all(feature = "static-key-ids", feature = "storage-profile"))]
+    pub fn follow_link(&mut self, event: crate::driver_loop::IterationEvent<'_, '_>) {
+        self.naming.key_table.follow(event);
     }
 
     /// R311y739 — BOTH id spaces, for this registry and for every consumer the
@@ -4438,8 +4471,10 @@ impl<P: Storage> SubscriberPeer<P> {
     }
 
     /// Every subscriber Interest of the peer's the side keeps the FUTURE half of, as
-    /// `(interest id, key, aggregate)`, in no stated order.
+    /// `(interest id, key, aggregate)`, in no stated order: `None` for one that named no key.
     #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
         feature = "storage-profile",
         feature = "declare-subscriber",
         feature = "interest-future"
@@ -4447,11 +4482,14 @@ impl<P: Storage> SubscriberPeer<P> {
     pub(crate) fn interests_held<'a>(
         &'a self,
         keys: &'a P::Keys,
-    ) -> impl Iterator<Item = (u64, &'a str, bool)> + 'a {
-        self.interests
-            .rows_ref(keys)
-            .into_rows()
-            .map(|row| (row.interest_id, &*row.keyexpr, row.aggregate))
+    ) -> impl Iterator<Item = (u64, Option<&'a str>, bool)> + 'a {
+        self.interests.rows_ref(keys).into_rows().map(|row| {
+            (
+                row.interest_id,
+                row.keyed.then_some(&*row.keyexpr),
+                row.aggregate,
+            )
+        })
     }
 
     /// [`Self::absorb_declare`] for a `Declare` the in-place receive path lends
@@ -4631,6 +4669,8 @@ impl<P: Storage> PeerNaming<P> {
         #[cfg(not(feature = "alloc"))]
         let own = tables;
         let spaces = MappingSpaces::<P, O>::of_aliases(self.aliases_ref(keys), own);
+        #[cfg(feature = "static-key-ids")]
+        let spaces = spaces.reading_key_table(self.key_table);
         #[cfg(feature = "shared-key-ids")]
         if let Some(ids) = self.shared_key_ids.as_ref() {
             return spaces.with_shared(ids);
@@ -4788,6 +4828,7 @@ impl<P: Storage> InterestSide<P> {
                 keyexpr,
                 aggregate,
                 aggregate_decl_id: decl_id,
+                keyed: pattern.is_some(),
                 // A u32 id one up in a u64, which holds it.
                 watermark: u64::from(decl_id).saturating_add(1),
                 #[cfg(feature = "declare-undeclare")]
@@ -5830,6 +5871,12 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberRegistry<C, P, I> {
     #[cfg(feature = "shared-key-ids")]
     pub fn clear_shared_key_ids(&mut self) {
         self.peer.clear_shared_key_ids();
+    }
+
+    /// [`SubscriberPeer::follow_link`] for this registry's peer.
+    #[cfg(all(feature = "static-key-ids", feature = "storage-profile"))]
+    pub fn follow_link(&mut self, event: crate::driver_loop::IterationEvent<'_, '_>) {
+        self.peer.follow_link(event);
     }
 
     /// `SubscriberPeer::mapping_spaces` for this registry's peer.
@@ -11356,30 +11403,47 @@ mod heap_table_interest_answer_tests {
         assert!(retracted.iter().all(|line| line.starts_with("undecl ")));
     }
 
-    /// The side lists the key of each interest it keeps a row of, a keyless one under `**`, a
-    /// CURRENT-only one among them, and none once the interest's `Final` retired it. Turned red
-    /// by a key read off another row or a retired interest still listed.
+    /// The side lists the key of each interest it keeps a row of, a CURRENT-only one among them,
+    /// and none once the interest's `Final` retired it. One that names no key is kept, for the
+    /// subscribers on every key, and listed by none, as upstream lists only an Interest that holds
+    /// a resource (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `i.res.as_ref()`). The CONTROL is
+    /// the count of the rows kept, the keyless one's among them. Turned red by a key read off
+    /// another row, a retired interest still listed, or a keyless row listed under `**`.
     #[test]
     fn the_kept_future_interests_are_listed_by_their_keys() {
         let mut reg: SubscriberRegistry<Noop, Heap> = SubscriberRegistry::default();
         let written = Recorder::default();
-        reg.respond_to_subscriber_interest_borrowed(
-            SubInterestAsk {
-                interest_id: 1,
-                pattern: Some("demo/a"),
-                aggregate: false,
-                current: false,
-                future: true,
-            },
-            &written,
-        );
+        let keyed = |reg: &mut SubscriberRegistry<Noop, Heap>, interest_id, pattern, flags| {
+            let (current, future) = flags;
+            reg.respond_to_subscriber_interest_borrowed(
+                SubInterestAsk {
+                    interest_id,
+                    pattern: Some(pattern),
+                    aggregate: false,
+                    current,
+                    future,
+                },
+                &written,
+            );
+        };
+        keyed(&mut reg, 1, "demo/a", (false, true));
+        keyed(&mut reg, 3, "demo/c", (true, false));
         ask(&mut reg, 2, (false, false, true), &written);
-        ask(&mut reg, 3, (false, true, false), &written);
+        assert_eq!(reg.peer().interest_count(), 3, "CONTROL: each is kept");
         let mut keys: std::vec::Vec<&str> = reg.peer().interest_keys().collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["**", "**", "demo/a"]);
+        assert_eq!(
+            keys,
+            ["demo/a", "demo/c"],
+            "the keyless one is listed by no key"
+        );
+        keyed(&mut reg, 3, "demo/c", (false, false));
         ask(&mut reg, 2, (false, false, false), &written);
-        ask(&mut reg, 3, (false, false, false), &written);
+        assert_eq!(
+            reg.peer().interest_count(),
+            1,
+            "CONTROL: the two are retired"
+        );
         let keys: std::vec::Vec<&str> = reg.peer().interest_keys().collect();
         assert_eq!(keys, ["demo/a"]);
     }
@@ -11573,6 +11637,47 @@ mod local_subscribers_tests {
             2,
             "the session's own publish reaches both"
         );
+    }
+
+    /// A subscriber whose rule hears every link (`LinkRule::HEAR_ALL`) hears a peer through a
+    /// face its set does not name, while the faces it may be told to stay its set's. CONTROL: the
+    /// same set with no rule hears that face's message not. Turned red by `row_reaches_asked`
+    /// judging the face by `RowLinks::admits` again.
+    #[cfg(all(feature = "shared-application-half", feature = "entity-link-rules"))]
+    #[test]
+    fn a_subscriber_that_hears_every_link_hears_a_face_its_set_does_not_name() {
+        use crate::link_restriction::{FaceLink, LinkRestriction, LinkRule, LinkSlot, RowLinks};
+        let mut table = SubscriberTable::<BoxedSink>::new();
+        let near = FaceLink::of(LinkSlot::new(1));
+        let set = LinkRestriction::only([2]).expect("one slot");
+        let rule = LinkRule::of_bits(LinkRule::HEAR_ALL, true).expect("a subscriber's rule");
+        let hearing = RowLinks::ruled(set, rule, 0);
+        let all = table
+            .register_sink_linked("a/b", Locality::Any, hearing, BoxedSink::new(|_| {}))
+            .unwrap();
+        let plain = table
+            .register_sink_linked(
+                "a/b",
+                Locality::Any,
+                RowLinks::of(set),
+                BoxedSink::new(|_| {}),
+            )
+            .unwrap();
+        let mut ids = std::vec::Vec::new();
+        let how = PeerDelivery {
+            face: near,
+            ..PeerDelivery::default()
+        };
+        table.deliver_from_peer("a/b", None, how, |id, _row: RowAccess<'_, BoxedSink>| {
+            ids.push(id)
+        });
+        assert_eq!(
+            ids,
+            std::vec![all],
+            "CONTROL: the row of no rule hears it not"
+        );
+        assert_ne!(all, plain);
+        assert!(!hearing.admits(near), "told to its set alone");
     }
 
     /// A peer's interest is answered with the subscriptions its face may be told of: one

@@ -1,0 +1,471 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The Pushes a session reads and the ones it delivers to its own subscribers: a Push read where
+//! its frame lies handed to each subscriber its key reaches, under the session's lock or with
+//! nothing of it held (`wz_pushes_apart`), and a put of the session's own handed to them.
+
+use super::*;
+use wz_session_core::driver_loop::{InPlaceRecord, OwedToProjection};
+#[cfg(wz_pushes_apart)]
+use wz_session_core::pubsub::{KeptNaming, NotKept};
+use wz_session_core::sample::Sample;
+use wz_session_core::session_tables::PinnedFanOut;
+use wz_session_core::wireexpr_resolve::KeyexprRow;
+
+use super::super::pinned::Walk;
+use super::super::registry::PeerRoom;
+
+/// What the in-place receive cost the peers of every face `faces` holds, summed: among it each key
+/// past the row a face composes keys in, refused where it lay.
+pub(in crate::engine) fn in_place_fallbacks(
+    faces: &dyn FaceSets,
+) -> wz_session_core::pubsub::InPlaceFallbacks {
+    let mut sum = wz_session_core::pubsub::InPlaceFallbacks::default();
+    faces.each(&mut |_, face| {
+        sum = core::mem::take(&mut sum).plus(face.peer.subscribers().in_place_fallbacks());
+    });
+    sum
+}
+
+/// What the read of one link keeps for the Pushes it hands with nothing of the session held
+/// ([`Session::hand_push_apart`]): its peer's naming and the facts of its face a Push's walk
+/// reads, each written by a Push the read handed with the session held
+/// ([`Session::hand_lent_push_held`]) and forgotten at every record or event of the link that
+/// is no Push ([`Self::forget`]). Only the link's own records write its peer's naming, and the read
+/// that keeps this reads them in their order: a face that holds a link of another row beside its
+/// own, whose peer may name over either, keeps none (`DirectSink::one_link`).
+#[cfg(wz_pushes_apart)]
+pub(crate) struct PushApart {
+    pub(in crate::engine) naming: KeptNaming,
+    pub(in crate::engine) face: Option<FaceKept>,
+}
+
+/// What a Push's walk reads of the face its link serves: the class its key gate asks with, the link
+/// the rows' sets of links admit, the node at the link's far end, and the pool of the links'
+/// receive buffers its payload lies in.
+#[cfg(wz_pushes_apart)]
+#[derive(Clone, Copy)]
+pub(in crate::engine) struct FaceKept {
+    pub(in crate::engine) class: Option<wz_session_core::key_gate::ClassId>,
+    pub(in crate::engine) link: wz_session_core::link_restriction::FaceLink,
+    #[cfg(feature = "link-peer")]
+    pub(in crate::engine) link_peer: Option<SessionZid>,
+    #[cfg(wz_links_lent)]
+    pub(in crate::engine) rx_shares:
+        wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>,
+}
+
+#[cfg(wz_pushes_apart)]
+impl PushApart {
+    /// Nothing kept.
+    pub(crate) const fn new() -> Self {
+        Self {
+            naming: KeptNaming::new(),
+            face: None,
+        }
+    }
+
+    /// Forget what was kept: a record or event of the link that is no Push may change it.
+    pub(in crate::engine) fn forget(&mut self) {
+        self.naming.forget();
+        self.face = None;
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Session<L, C, Abi>
+{
+    /// What the in-place receive cost the peers of the faces the session holds now
+    /// ([`InPlaceFallbacks`](wz_session_core::pubsub::InPlaceFallbacks)): a message whose key,
+    /// composed from the peer's declaration and the message's suffix, is past the row a face
+    /// composes keys in is refused where it lies and counted there. A face's counts leave with it;
+    /// a closed session reports none.
+    pub fn in_place_fallbacks(&self) -> wz_session_core::pubsub::InPlaceFallbacks {
+        self.live()
+            .map_or_else(Default::default, |core| in_place_fallbacks(&core.0.faces))
+    }
+
+    /// Hand the Push `record` of face `face`, lent where its frame lies, under `held`, the hold
+    /// the read's dispatch took for it or a group's step is made under, to each subscriber its key
+    /// reaches, one call at a time with the session let go of: the sample over the frame, or, for a
+    /// Push the lent form does not represent, its owned projection. The hold is let go of before
+    /// the first callback, as the subscribers' walk lets it go.
+    ///
+    /// Where `apart` is named, what this read of the peer's naming and of the face is kept there,
+    /// for the Pushes the face's link reads after it with nothing of the session held
+    /// ([`Self::hand_push_apart`]). Where `repeats` is, the Push is kept there for the ones that
+    /// repeat it (`Self::hand_repeat`).
+    // Out of line: the read's two hands of a Push send it through this one body.
+    #[inline(never)]
+    pub(in crate::engine) fn hand_lent_push_held(
+        &self,
+        mut held: LiveCore<'_, L, C, Abi>,
+        face: HeldFace,
+        record: &InPlaceRecord<'_, '_>,
+        #[cfg(wz_pushes_apart)] mut apart: Option<&mut PushApart>,
+        #[cfg(wz_push_runs)] repeats: Option<&mut super::repeats::PushRepeats<Abi>>,
+    ) {
+        let mut room = PeerRoom::default();
+        let mut key = KeyexprRow::new_static();
+        #[cfg(all(test, feature = "std"))]
+        let lookups = held.0.delivery.counts.lookups();
+        let push = held.0.hand().lend_push(
+            face,
+            record,
+            &mut room,
+            &mut key,
+            #[cfg(wz_pushes_apart)]
+            apart.as_deref_mut().map(|apart| &mut apart.naming),
+        );
+        let sample = match push {
+            Ok(Some(sample)) => {
+                // The payload lies in the buffer the link lent it from: a subscriber that keeps it
+                // takes a share of that buffer.
+                #[cfg(wz_links_lent)]
+                let sample = SampleRef {
+                    payload_cell: held.0.payload_cell(sample.payload),
+                    ..sample
+                };
+                Some(sample)
+            }
+            Ok(None) => None,
+            Err(OwedToProjection) => {
+                return self.hand_projected_push_held(
+                    held,
+                    face,
+                    record,
+                    #[cfg(all(test, feature = "std"))]
+                    lookups,
+                    #[cfg(wz_pushes_apart)]
+                    apart,
+                );
+            }
+        };
+        #[cfg(all(test, feature = "std"))]
+        held.0.delivery.counts.counted_push(lookups);
+        let Some(sample) = sample else {
+            return;
+        };
+        self.hand_sample_held(
+            held,
+            face,
+            sample,
+            #[cfg(test)]
+            true,
+            #[cfg(wz_pushes_apart)]
+            apart,
+            #[cfg(wz_push_runs)]
+            repeats.map(|repeats| (repeats, record)),
+        );
+    }
+
+    /// Hand the Push `record` of face `face` that the lent form does not represent
+    /// ([`OwedToProjection`]) through its owned projection, under `held`, as
+    /// [`Self::hand_lent_push_held`] hands a lent one. The projection lies in this body's frame,
+    /// which a lent Push's hand never enters, so the read of every Push does not hold room for it.
+    #[inline(never)]
+    pub(in crate::engine) fn hand_projected_push_held(
+        &self,
+        mut held: LiveCore<'_, L, C, Abi>,
+        face: HeldFace,
+        record: &InPlaceRecord<'_, '_>,
+        #[cfg(all(test, feature = "std"))] lookups: u64,
+        #[cfg(wz_pushes_apart)] apart: Option<&mut PushApart>,
+    ) {
+        let owned: Option<Sample> = held.0.hand().project_push(face, record);
+        #[cfg(all(test, feature = "std"))]
+        held.0.delivery.counts.counted_push(lookups);
+        let Some(owned) = owned else {
+            return;
+        };
+        self.hand_sample_held(
+            held,
+            face,
+            owned.record(),
+            #[cfg(test)]
+            false,
+            #[cfg(wz_pushes_apart)]
+            apart,
+            #[cfg(wz_push_runs)]
+            None,
+        );
+    }
+
+    /// Hand `sample`, a Push of face `face` read under `held`, to each subscriber its key reaches
+    /// ([`Self::pin_and_call`]), stamped where the node's clock stamps, and keep what `apart`
+    /// reads of the face: the one tail of a lent Push's hand and of its owned projection's, inlined
+    /// into each so neither adds a frame. `lent` says which, for the tests' counts.
+    #[inline(always)]
+    pub(in crate::engine) fn hand_sample_held(
+        &self,
+        held: LiveCore<'_, L, C, Abi>,
+        face: HeldFace,
+        sample: SampleRef<'_>,
+        #[cfg(test)] lent: bool,
+        #[cfg(wz_pushes_apart)] apart: Option<&mut PushApart>,
+        #[cfg(wz_push_runs)] repeats: Option<(
+            &mut super::repeats::PushRepeats<Abi>,
+            &InPlaceRecord<'_, '_>,
+        )>,
+    ) {
+        // A node whose clock stamps takes a received Put's time into its clock, or stamps a bare
+        // one, before any subscriber is handed it, as zenoh's node treats a Put it routes
+        // (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `macro_rules! treat_timestamp {`).
+        #[cfg(feature = "stamp-received")]
+        let stamped;
+        #[cfg(feature = "stamp-received")]
+        let sample = match self
+            .node_clock
+            .view()
+            .treat_received(sample.kind == SampleKind::Put, sample.timestamp_hint())
+        {
+            None => return,
+            Some(None) => sample,
+            Some(Some(stamp)) => {
+                stamped = stamp;
+                SampleRef {
+                    timestamp: Some((stamped.time, stamped.zid_prefix())),
+                    plain: false,
+                    ..sample
+                }
+            }
+        };
+        #[cfg(feature = "link-peer")]
+        let sample = SampleRef {
+            link_peer: link_peer_of(&held.0.faces, face),
+            ..sample
+        };
+        let class = super::registry::peer_class(&held.0.faces, face);
+        let link = super::registry::peer_link(&held.0.faces, face);
+        // A Push of a path whose dispatch task runs goes into the path's lane, its callbacks run
+        // there. Neither the Pushes after it handed apart from the session's hold nor a kept run
+        // reads past the lane: every Push of the path comes here, so none overtakes one waiting.
+        #[cfg(feature = "link-dispatch")]
+        let dispatched = self.paths.dispatch_of_row(face.at());
+        #[cfg(feature = "link-dispatch")]
+        if let Some(task) = dispatched {
+            let came = super::path_tasks::Came::new(class, link);
+            if self.dispatch_sample(task, &sample, came) {
+                return;
+            }
+        }
+        #[cfg(all(feature = "link-dispatch", wz_pushes_apart))]
+        let apart = match apart {
+            Some(apart) if dispatched.is_some() => {
+                apart.forget();
+                None
+            }
+            apart => apart,
+        };
+        #[cfg(all(feature = "link-dispatch", wz_push_runs))]
+        let repeats = repeats.filter(|_| dispatched.is_none());
+        #[cfg(wz_pushes_apart)]
+        if let Some(apart) = apart {
+            apart.face = Some(FaceKept {
+                class,
+                link,
+                #[cfg(feature = "link-peer")]
+                link_peer: sample.link_peer,
+                #[cfg(wz_links_lent)]
+                rx_shares: held.0.engine.rx_shares,
+            });
+        }
+        let mut fan = PinnedFanOut::new(sample.keyexpr, class).through(link);
+        #[cfg(not(wz_push_runs))]
+        let reached = self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false);
+        #[cfg(wz_push_runs)]
+        let reached = match repeats {
+            None => self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false),
+            Some((repeats, record)) => {
+                let mut held = held;
+                let mut walk = Walk::Sample(&sample, &mut fan);
+                let mut calls =
+                    wz_session_core::session_tables::PinnedSubscribers::<CoopRows<Abi>>::new();
+                let whole = self.pin_walk(&mut held, &mut walk, &mut calls);
+                self.note_repeat(repeats, &held, record, &sample, &calls, whole);
+                drop(held);
+                self.call_pinned(&mut calls, whole, walk, false)
+            }
+        };
+        #[cfg(test)]
+        if reached > 0 {
+            self.takes.pinned_samples.fetch_add(1, Ordering::Relaxed);
+            if lent {
+                self.takes.pinned_lent.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        #[cfg(not(test))]
+        let _ = reached;
+    }
+
+    /// Hand the Push `record` of a link with nothing of the session held, read over what the
+    /// link's read keeps in `apart` of its peer's naming and of its face, which a Push it read
+    /// before with the session held kept ([`Self::hand_lent_push_held`]), to each subscriber its
+    /// key reaches among the rows the session's tables told (`published`): the sample the hand
+    /// with the session held makes, handed through the same calls in the same order
+    /// ([`Self::call_pinned`]). A list short of a row, and a key gate that asks something of the
+    /// message, leave the pin to the session's hold, which takes it up where the walk stands.
+    /// `false`, with nothing handed, for a Push `apart` keeps nothing to read by: the caller
+    /// hands it with the session held.
+    #[cfg(wz_pushes_apart)]
+    pub(in crate::engine) fn hand_push_apart(
+        &self,
+        apart: &PushApart,
+        record: &InPlaceRecord<'_, '_>,
+    ) -> bool {
+        let Some(face) = apart.face else {
+            return false;
+        };
+        // A closed session hands the record nothing, as `Session::live` refuses it.
+        if self.closed.load(Ordering::Acquire) {
+            return true;
+        }
+        let mut source_info = None;
+        let sample = match apart.naming.lend(record, &mut source_info) {
+            Ok(Some(sample)) => sample,
+            // Nothing to hand anyone, as the hand with the session held finds.
+            Ok(None) => return true,
+            Err(NotKept) => return false,
+        };
+        #[cfg(wz_links_lent)]
+        let sample = SampleRef {
+            payload_cell: super::payload_cell_in(&face.rx_shares, sample.payload),
+            ..sample
+        };
+        // As the hand with the session held stamps it, before any subscriber is handed it.
+        #[cfg(feature = "stamp-received")]
+        let stamped;
+        #[cfg(feature = "stamp-received")]
+        let sample = match self
+            .node_clock
+            .view()
+            .treat_received(sample.kind == SampleKind::Put, sample.timestamp_hint())
+        {
+            None => return true,
+            Some(None) => sample,
+            Some(Some(stamp)) => {
+                stamped = stamp;
+                SampleRef {
+                    timestamp: Some((stamped.time, stamped.zid_prefix())),
+                    plain: false,
+                    ..sample
+                }
+            }
+        };
+        #[cfg(feature = "link-peer")]
+        let sample = SampleRef {
+            link_peer: face.link_peer,
+            ..sample
+        };
+        let mut fan = PinnedFanOut::new(sample.keyexpr, face.class).through(face.link);
+        let mut calls = wz_session_core::session_tables::PinnedSubscribers::<CoopRows<Abi>>::new();
+        let whole = {
+            let reading = self.published.read();
+            let gate_open = reading.gate_open();
+            reading.rows().is_some_and(|rows| {
+                fan.pin_published(gate_open, rows, &mut calls, EntityLatched::<Abi>::begin)
+                    .unwrap_or(false)
+            })
+        };
+        let reached = self.call_pinned(&mut calls, whole, Walk::Sample(&sample, &mut fan), false);
+        #[cfg(test)]
+        {
+            self.takes.pushes_apart.fetch_add(1, Ordering::Relaxed);
+            if reached > 0 {
+                self.takes.pinned_samples.fetch_add(1, Ordering::Relaxed);
+                self.takes.pinned_lent.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        #[cfg(not(test))]
+        let _ = reached;
+        true
+    }
+
+    /// A publish's leg to the session's own subscribers, when its destination admits them: each
+    /// subscriber whose origin admits the session's own messages is handed it here, inside the put
+    /// as zenoh-pico's does (`vendor/zenoh-pico/src/session/subscription.c` @
+    /// `_z_trigger_subscriptions_impl`), one row at a time with the session let go of, so a put a
+    /// callback makes on its own subscriber's key reaches it at once, at any depth. The number of
+    /// subscribers reached. A put whose payload lies in a buffer of shared memory (`shm`) is handed
+    /// as the range of the page a receiver of this session views, which a subscriber that keeps
+    /// it takes a share of, as a peer's descriptor is handed; a buffer that gives no view is
+    /// handed its bytes.
+    #[cfg(feature = "local-subscriber")]
+    pub(in crate::engine) fn publish_to_subscribers(
+        &self,
+        keyexpr: &str,
+        payload: &[u8],
+        opts: &PublishOptions,
+        shm: super::InShm<'_>,
+    ) -> Result<usize, FanoutError> {
+        if !self.local_subscribers || !opts.allowed_destination.allows_local() {
+            return Ok(0);
+        }
+        let Some(held) = self.live() else {
+            return Ok(0);
+        };
+        // The record lends the put's own key, payload and options: nothing is copied for a
+        // subscriber that does not keep the sample.
+        #[cfg(feature = "transport-shm")]
+        let shm = shm.filter(|_| opts.kind == wz_session_core::sample_kind::SampleKind::Put);
+        // A buffer whose put planned no reference for the session's own subscribers had none
+        // matching when the put was decided: one declared since is not handed it.
+        #[cfg(feature = "transport-shm")]
+        if shm.is_some_and(wz_session_core::extshm::ShmSendHandle::planned_out) {
+            return Ok(0);
+        }
+        #[cfg(feature = "transport-shm")]
+        let view = shm.and_then(wz_session_core::extshm::ShmSendHandle::receiver_view);
+        #[cfg(feature = "transport-shm")]
+        let sample = match &view {
+            Some(view) => opts.loopback_record_shared(keyexpr, view),
+            None => opts.loopback_record(keyexpr, payload),
+        };
+        #[cfg(not(feature = "transport-shm"))]
+        let sample = {
+            let _ = shm;
+            opts.loopback_record(keyexpr, payload)
+        };
+        let mut fan = PinnedFanOut::local(keyexpr);
+        Ok(self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false))
+    }
+
+    /// [`Self::publish_to_subscribers`] of a put whose caller hands its buffer of shared memory over
+    /// once the links are done with it: the view the subscribers are handed is made before the
+    /// put's handle is given back, which is before any of them is called, so the view is the
+    /// buffer's one holder unless its owner kept another, as upstream hands the last of its own
+    /// subscribers the put's own payload (`zenoh/src/api/session.rs` @
+    /// `if let Some((cb, key_expr)) = last {`). A buffer that gives no view is handed its bytes.
+    #[cfg(all(feature = "local-subscriber", feature = "transport-shm"))]
+    pub(in crate::engine) fn publish_handed_to_subscribers(
+        &self,
+        keyexpr: &str,
+        payload: wz_session_core::extshm::ShmSendHandle,
+        opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
+        if !self.local_subscribers || !opts.allowed_destination.allows_local() {
+            return Ok(0);
+        }
+        let view = if opts.kind == wz_session_core::sample_kind::SampleKind::Put {
+            // A put that planned no reference for them had no subscriber of the session matching
+            // when it was decided (`Session::plan_shm_uses`): one declared since is not handed it.
+            if payload.planned_out() {
+                return Ok(0);
+            }
+            payload.receiver_view()
+        } else {
+            None
+        };
+        let Some(view) = view else {
+            return self.publish_to_subscribers(keyexpr, payload.bytes(), opts, None);
+        };
+        drop(payload);
+        let Some(held) = self.live() else {
+            return Ok(0);
+        };
+        let sample = opts.loopback_record_shared(keyexpr, &view);
+        let mut fan = PinnedFanOut::local(keyexpr);
+        Ok(self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false))
+    }
+}

@@ -393,6 +393,23 @@ flag_accept_state! {
     CompressionAcceptState
 }
 
+#[cfg(feature = "static-key-ids")]
+flag_accept_state! {
+    /// Whether the peer announced the key table this node was built with
+    /// (`crate::extkeytable`). Not an outcome of a negotiation, and carried
+    /// anyway, for the reason the region name is: it is learned from the
+    /// InitSyn, and an acceptor that held it until the OpenSyn would hold
+    /// link state across the handshake the cookie exists to free it of.
+    KeyTableAcceptState
+}
+
+/// The width the key table's state adds to the group: none in a build
+/// without the table, whose cookie is the bytes it was before.
+#[cfg(feature = "static-key-ids")]
+const KEY_TABLE_WIDTH: usize = KeyTableAcceptState::WIDTH;
+#[cfg(not(feature = "static-key-ids"))]
+const KEY_TABLE_WIDTH: usize = 0;
+
 /// The per-handshake challenges the auth methods issued at InitAck and must
 /// check at OpenSyn: one per method upstream's auth mux knows.
 ///
@@ -608,6 +625,12 @@ pub struct NegotiatedExtensions {
     /// reason: same boundary, same one writer, and upstream's cookie holds
     /// it among its extension states, last.
     pub region: RegionAcceptState,
+    /// Whether the peer announced this build's key table, after the region
+    /// name. The one member gated on a feature: a build without the table
+    /// carries nothing for it, so its cookie, and every image without the
+    /// table, is unchanged by it.
+    #[cfg(feature = "static-key-ids")]
+    pub key_table: KeyTableAcceptState,
 }
 
 impl AcceptState for NegotiatedExtensions {
@@ -617,7 +640,8 @@ impl AcceptState for NegotiatedExtensions {
         + LowlatencyAcceptState::WIDTH
         + CompressionAcceptState::WIDTH
         + PatchAcceptState::WIDTH
-        + RegionAcceptState::WIDTH;
+        + RegionAcceptState::WIDTH
+        + KEY_TABLE_WIDTH;
 
     fn encode<S: SceSink>(&self, sink: &mut S) -> Result<(), CodecError>
     where
@@ -629,7 +653,10 @@ impl AcceptState for NegotiatedExtensions {
         self.lowlatency.encode(sink)?;
         self.compression.encode(sink)?;
         self.patch.encode(sink)?;
-        self.region.encode(sink)
+        self.region.encode(sink)?;
+        #[cfg(feature = "static-key-ids")]
+        self.key_table.encode(sink)?;
+        Ok(())
     }
 
     // A struct expression evaluates its fields in the order they are
@@ -643,6 +670,8 @@ impl AcceptState for NegotiatedExtensions {
             compression: CompressionAcceptState::decode(cursor)?,
             patch: PatchAcceptState::decode(cursor)?,
             region: RegionAcceptState::decode(cursor)?,
+            #[cfg(feature = "static-key-ids")]
+            key_table: KeyTableAcceptState::decode(cursor)?,
         })
     }
 }
@@ -813,6 +842,13 @@ mod tests {
             width_check(CompressionAcceptState(false)),
             CompressionAcceptState::WIDTH
         );
+        #[cfg(feature = "static-key-ids")]
+        for agreed in [true, false] {
+            assert_eq!(
+                width_check(KeyTableAcceptState(agreed)),
+                KeyTableAcceptState::WIDTH
+            );
+        }
         assert_eq!(
             width_check(NegotiatedExtensions::default()),
             NegotiatedExtensions::WIDTH
@@ -861,6 +897,11 @@ mod tests {
             },
             NegotiatedExtensions {
                 region: RegionAcceptState::new(Some(&RegionName::new("eu").unwrap())),
+                ..base
+            },
+            #[cfg(feature = "static-key-ids")]
+            NegotiatedExtensions {
+                key_table: KeyTableAcceptState(true),
                 ..base
             },
         ];

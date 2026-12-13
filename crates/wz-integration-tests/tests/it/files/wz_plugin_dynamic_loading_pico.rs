@@ -433,6 +433,8 @@ fn wz_plugin_config_write_starts_and_stops_a_library_plugin_via_pico() {
         &format!("{:?}", so.display().to_string()),
         &host.addr,
     );
+    // The node's plugin lines are the zenoh family's, which writes upstream's own texts.
+    // barrier-origin: zenohd "Successfully started plugin wz_example" -- `zenoh/src/api/loader.rs` @ `Successfully started plugin`
     host.says("Successfully started plugin wz_example", "start");
     let started = host.plugins();
     let rec = record(&started, &host.root, "wz_example").unwrap_or_else(|| {
@@ -446,6 +448,7 @@ fn wz_plugin_config_write_starts_and_stops_a_library_plugin_via_pico() {
 
     // (3) an edit in place is refused by the running plugin.
     pico_put(&format!("{plugin}/refuse"), "true", &host.addr);
+    // barrier-origin: zenohd "Runtime configuration change not supported" -- `zenoh/src/api/plugins.rs` @ `Runtime configuration change not supported`
     host.says(
         "Runtime configuration change not supported",
         "edit in place",
@@ -459,6 +462,7 @@ fn wz_plugin_config_write_starts_and_stops_a_library_plugin_via_pico() {
 
     // (4) the section drops it: the node stops it.
     delete(&plugin, &host.addr);
+    // barrier-origin: zenohd "Running plugins: []" -- `zenoh/src/net/runtime/adminspace.rs` @ `Running plugins:`
     host.says("Running plugins: []", "stop");
     let stopped = host.plugins();
     host.stop();

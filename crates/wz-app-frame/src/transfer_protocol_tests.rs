@@ -4,6 +4,7 @@
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::num::NonZeroU64;
 
 use crate::e2e_profile::DocError;
 use crate::message_layout::Unread;
@@ -232,7 +233,10 @@ fn unlike_protocols_are_one_language() {
             "pieces":{"size":512},"results":{"accepted":0},"total_max":65536}}"#,
     );
     assert_eq!(blocks.id_count(), None);
-    assert_eq!(blocks.piece_size(), Some(PieceSize::Bytes(512)));
+    assert_eq!(
+        blocks.piece_size(),
+        NonZeroU64::new(512).map(PieceSize::Bytes)
+    );
     let block = message(&blocks, "all", &[3, 0, 0, 1, b'x']).expect("a block");
     assert_eq!(block.role(Role::Id), None);
     assert_eq!((block.role(Role::Index), block.chunk), (Some(1), &b"x"[..]));

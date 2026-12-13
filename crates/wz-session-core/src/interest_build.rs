@@ -567,7 +567,7 @@ pub(crate) const fn interest_body_header(
 /// aggregate is an ordinary declaration on a wild keyexpr, matched by
 /// intersection like any other.
 #[cfg(feature = "alloc")]
-fn build_interest_composed(
+pub(crate) fn build_interest_composed(
     interest_id: u64,
     kinds: InterestKinds,
     current: bool,

@@ -15,6 +15,8 @@
 //! domain must hold: a constant after each type evaluates its domain, so a build that states a
 //! value outside it does not compile. A field holds no byte for a limit whose domain is one value.
 
+use wz_codecs::packed_names::{packed_len, PackedNames};
+
 use crate::caps;
 use crate::limit_binding::{
     limit_defaults_only, word_after, LimitDomain, LimitEntry, LimitField, LimitSpec, Limited,
@@ -4605,7 +4607,11 @@ pub static RUNTIME_LIMITS: [LimitEntry<RuntimeLimits>; RUNTIME_LIMIT_COUNT] = [
 /// snapshot holds it and a document that states it is refused by name. The build's value is
 /// the storage itself, except for those in [`PROCESS_OPEN_COUNTS`], whose build value is the
 /// most the process reserves.
-pub static CAPACITY_LIMITS: [&str; 53] = [
+pub static CAPACITY_LIMITS: PackedNames<54, { packed_len(&CAPACITY_LIMIT_IDS) }> =
+    PackedNames::new(CAPACITY_LIMIT_IDS);
+
+/// The words [`CAPACITY_LIMITS`] packs, in its order.
+const CAPACITY_LIMIT_IDS: [&str; 54] = [
     "MATCH_MEMO_FIXED_SLOTS",
     "MATCH_MEMO_KEY_BYTES",
     "HELD_SESSIONS",
@@ -4628,6 +4634,7 @@ pub static CAPACITY_LIMITS: [&str; 53] = [
     "CONFIG_ENTRIES",
     "MAX_SCOUT_HELLOS",
     "SCOUT_HELLO_LOCATORS",
+    "SCOUT_RECORD_BYTES",
     "CONFIG_DOCUMENT_DEPTH",
     "CONFIG_TEXT_BYTES",
     "STATS_KEY_SERIES",
@@ -4660,6 +4667,15 @@ pub static CAPACITY_LIMITS: [&str; 53] = [
     "QUIC_SEND_RING_BYTES",
     "QUIC_RECEIVE_RING_BYTES",
 ];
+
+/// Every limit that is a constant of the build, by its id: a number the code runs with that
+/// sizes no storage and only the build decides, so neither snapshot holds it, a document that
+/// states it is refused by name, and no reading of what the build reserves counts it.
+pub static BUILD_CONSTANT_LIMITS: PackedNames<1, { packed_len(&BUILD_CONSTANT_LIMIT_IDS) }> =
+    PackedNames::new(BUILD_CONSTANT_LIMIT_IDS);
+
+/// The words [`BUILD_CONSTANT_LIMITS`] packs, in its order.
+const BUILD_CONSTANT_LIMIT_IDS: [&str; 1] = ["LINK_CLOSE_LINGER_US"];
 
 /// The capacities of the process pools whose count the config of the process's first open
 /// states, each up to the build's value, after which the pools are fixed: the build's value is

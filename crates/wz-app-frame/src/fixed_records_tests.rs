@@ -549,7 +549,7 @@ fn corpus() -> Corpus {
         Err(e) => panic!("the corpus is not JSON5: {e}"),
     };
     let entries = ok(object(&root, ""));
-    ok(check_keys(entries, &["format", "layouts", "vectors"], ""));
+    ok(check_keys(entries, "format, layouts, vectors", ""));
     assert_eq!(text(entries, "format", ""), FORMAT, "the corpus's format");
 
     let listed = ok(object(member(entries, "layouts", ""), "/layouts"));
@@ -575,7 +575,7 @@ fn corpus() -> Corpus {
 
 fn read_layout(name: &str, value: &Json5Value, path: &str) -> Layout {
     let entries = ok(object(value, path));
-    ok(check_keys(entries, &["profile", "runs", "expected"], path));
+    ok(check_keys(entries, "profile, runs, expected", path));
     let mut runs = Vec::new();
     if let Some(value) = optional(entries, "runs") {
         let here = child(path, "runs");
@@ -584,7 +584,7 @@ fn read_layout(name: &str, value: &Json5Value, path: &str) -> Layout {
         for (run, spec) in listed {
             let at_run = child(&here, run);
             let spec = ok(object(spec, &at_run));
-            ok(check_keys(spec, &["field", "parts"], &at_run));
+            ok(check_keys(spec, "field, parts", &at_run));
             let at_parts = child(&at_run, "parts");
             let items = ok(array(member(spec, "parts", &at_run), &at_parts));
             let mut parts = Vec::with_capacity(items.len());
@@ -636,7 +636,7 @@ fn read_vector(value: &Json5Value, path: &str, layouts: &[Layout]) -> Vector {
     let bytes = |key: &str| read_bytes(member(entries, key, path), &child(path, key));
     let check = match text(entries, "kind", path) {
         "frame" => {
-            let keys = vector_keys(&["values", "payload", "wire", "opened"]);
+            let keys = vector_keys("values, payload, wire, opened");
             ok(check_keys(entries, &keys, path));
             Check::Frame {
                 values: member(entries, "values", path).clone(),
@@ -646,7 +646,7 @@ fn read_vector(value: &Json5Value, path: &str, layouts: &[Layout]) -> Vector {
             }
         }
         "open" => {
-            let keys = vector_keys(&["wire", "opened", "refused"]);
+            let keys = vector_keys("wire, opened, refused");
             ok(check_keys(entries, &keys, path));
             Check::Open {
                 wire: bytes("wire"),
@@ -654,7 +654,7 @@ fn read_vector(value: &Json5Value, path: &str, layouts: &[Layout]) -> Vector {
             }
         }
         "build" => {
-            let keys = vector_keys(&["values", "payload", "refused"]);
+            let keys = vector_keys("values, payload, refused");
             ok(check_keys(entries, &keys, path));
             Check::Build {
                 values: member(entries, "values", path).clone(),
@@ -663,7 +663,7 @@ fn read_vector(value: &Json5Value, path: &str, layouts: &[Layout]) -> Vector {
             }
         }
         "policy" => {
-            let keys = vector_keys(&["stated", "policy", "refused"]);
+            let keys = vector_keys("stated, policy, refused");
             ok(check_keys(entries, &keys, path));
             let stated = member(entries, "stated", path);
             let at_stated = child(path, "stated");
@@ -682,11 +682,9 @@ fn read_vector(value: &Json5Value, path: &str, layouts: &[Layout]) -> Vector {
     }
 }
 
-/// The members of a vector of a kind whose own members are `own`.
-fn vector_keys<'a>(own: &[&'a str]) -> Vec<&'a str> {
-    let mut keys = Vec::from(["name", "kind", "layout"]);
-    keys.extend_from_slice(own);
-    keys
+/// The members of a vector of a kind whose own members are `own`, as a key list is written.
+fn vector_keys(own: &str) -> String {
+    alloc::format!("name, kind, layout, {own}")
 }
 
 /// What a vector expects of a call that may be refused: the record under `key` or the refusal
@@ -743,21 +741,10 @@ fn read_reading(value: &Json5Value, path: &str) -> Reading {
 
 fn read_opened(value: &Json5Value, path: &str) -> Opened {
     let entries = ok(object(value, path));
-    let keys = [
-        "crc_found",
-        "crc_computed",
-        "crc_ok",
-        "length_found",
-        "length_expected",
-        "length_matches_frame",
-        "counter",
-        "payload_offset",
-        "payload_bytes",
-        "fields",
-        "cell",
-        "ident_matches",
-    ];
-    ok(check_keys(entries, &keys, path));
+    let keys = "crc_found, crc_computed, crc_ok, length_found, length_expected, \
+                length_matches_frame, counter, payload_offset, payload_bytes, fields, cell, \
+                ident_matches";
+    ok(check_keys(entries, keys, path));
     let at_fields = child(path, "fields");
     let listed = ok(object(member(entries, "fields", path), &at_fields));
     ok(check_distinct(listed, &at_fields));
@@ -787,7 +774,7 @@ fn optional_cell(entries: &Entries, path: &str) -> Option<Cell> {
     let value = optional(entries, "cell")?;
     let here = child(path, "cell");
     let named = ok(object(value, &here));
-    ok(check_keys(named, &["kind", "result", "sender"], &here));
+    ok(check_keys(named, "kind, result, sender", &here));
     Some(Cell {
         kind: optional_uint(named, "kind", &here),
         result: optional_uint(named, "result", &here),
@@ -797,15 +784,8 @@ fn optional_cell(entries: &Entries, path: &str) -> Option<Cell> {
 
 fn read_policy(value: &Json5Value, path: &str) -> Policy {
     let entries = ok(object(value, path));
-    let keys = [
-        "max_gap",
-        "timeout_ms",
-        "max_gap_ceiling",
-        "counter_errors",
-        "out_of_range",
-        "length",
-    ];
-    ok(check_keys(entries, &keys, path));
+    let keys = "max_gap, timeout_ms, max_gap_ceiling, counter_errors, out_of_range, length";
+    ok(check_keys(entries, keys, path));
     let max_gap_ceiling = match member(entries, "max_gap_ceiling", path) {
         Json5Value::Null => None,
         _ => Some(uint(entries, "max_gap_ceiling", path)),
@@ -832,7 +812,7 @@ fn read_policy(value: &Json5Value, path: &str) -> Policy {
 
 fn read_refusal(value: &Json5Value, path: &str) -> Refusal {
     let entries = ok(object(value, path));
-    ok(check_keys(entries, &["kind", "at"], path));
+    ok(check_keys(entries, "kind, at", path));
     let pointer = optional_text(entries, "at", path);
     match (text(entries, "kind", path), pointer) {
         ("values", Some(pointer)) => Refusal::Values(String::from(pointer)),

@@ -1230,16 +1230,27 @@ impl Gate for ReducedDocs {
         run(cx, argv)
     }
 
-    /// The settlement Layer C1bzr and the nightly run over the shard files the measurement wrote.
+    /// The settlement Layer C1bzr and the nightly run over the shard files the measurement wrote,
+    /// as a partition that measured the tree's ledger finds them: every finding in the first.
     #[cfg(test)]
     fn lane_runs(&self, scratch: &std::path::Path) -> Vec<LaneRun> {
-        let none = Measured::default().to_json();
+        let ledger = corpus_ledger(&Context::new(crate::gate::this_repository()))
+            .expect("the tree's ledger reads");
+        let mut measured = Measured::default();
+        for ((krate, path, message), count) in &ledger {
+            let found: Vec<Finding> = (0..*count)
+                .map(|at| (path.clone(), format!("{at}:1"), message.clone()))
+                .collect();
+            measured.add(krate, "the lane's configuration", &found);
+        }
+        let findings = [measured.to_json(), Measured::default().to_json()];
         let shards: Vec<String> = (0..2)
-            .map(|shard| {
+            .zip(&findings)
+            .map(|(shard, found)| {
                 lane_file(
                     scratch,
                     &format!("shard-{shard}.json"),
-                    &shard_text(shard, "d", &none),
+                    &shard_text(shard, "d", found),
                 )
             })
             .collect();

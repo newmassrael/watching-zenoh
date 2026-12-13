@@ -761,8 +761,9 @@ def neighbour_runs(fetch: Fetch, repo: str, sha: str, workflow: str, kind: str, 
     return [(RANGE, r) for r in side(later[lo:])] + [(EARLIER, r) for r in side(list(reversed(earlier)))]
 
 
-#: Where the fingerprints of each commit's units are kept between runs (`plan_store.py`): one file
-#: per commit and workflow under the version of the code that reads them (`LocalPrints.version`).
+#: Where the fingerprints of each commit's units are kept between runs (`plan_store.py`): one record
+#: per commit, workflow and unit under the version of the code that reads them
+#: (`LocalPrints.version`), so two readings that made other units write other records.
 PRINTS_STORE = "commit-verdict/prints"
 #: The key of a kept refusal to read a fingerprint, in place of the fingerprint.
 ERROR = "error"
@@ -793,7 +794,7 @@ class LocalPrints:
         self.read_at: dict[tuple[str, str], tuple[object, dict] | None] = {}
         self.lanes_at: dict[tuple[str, str], dict[str, dict]] = {}
         self.kept: dict[tuple[str, str], dict[str, str | dict | None]] = {}
-        self.new: set[tuple[str, str]] = set()
+        self.new: set[tuple[str, str, str]] = set()
         self._version: str | None = None
 
     def version(self) -> str:
@@ -811,28 +812,33 @@ class LocalPrints:
             self._version = mine.hexdigest()
         return self._version
 
-    def _file(self, commit: str, workflow: str) -> Path | None:
+    def _file(self, commit: str, workflow: str, uid: str) -> Path | None:
         if self.dir is None:
             return None
-        return self.dir / self.version()[:16] / f"{commit}-{workflow}.json"
+        import hashlib
 
-    def _table(self, commit: str, workflow: str) -> dict[str, str | dict | None]:
-        key = (commit, workflow)
-        if key not in self.kept:
-            self.kept[key] = {}
-            path = self._file(commit, workflow)
-            if path is not None:
-                import plan_store
+        name = hashlib.sha256(json.dumps([commit, workflow, uid]).encode()).hexdigest()
+        return self.dir / self.version()[:16] / name[:2] / f"{name}.json"
 
-                try:
-                    doc = json.loads(plan_store.read_text(path))
-                    if isinstance(doc, dict) and all(
-                            v is None or isinstance(v, str) or (isinstance(v, dict) and set(v) == {ERROR})
-                            for v in doc.values()):
-                        self.kept[key] = doc
-                except (OSError, ValueError):
-                    pass
-        return self.kept[key]
+    def _known(self, commit: str, workflow: str, uid: str) -> bool:
+        """Whether the unit's fingerprint is held, read from its record where one is kept."""
+        kept = self.kept.setdefault((commit, workflow), {})
+        if uid in kept:
+            return True
+        path = self._file(commit, workflow, uid)
+        if path is None:
+            return False
+        import plan_store
+
+        try:
+            doc = json.loads(plan_store.read_text(path))
+        except (OSError, ValueError):
+            return False
+        got = doc.get("print", False) if isinstance(doc, dict) and doc.get("unit") == uid else False
+        if not (got is None or isinstance(got, str) or (isinstance(got, dict) and set(got) == {ERROR})):
+            return False
+        kept[uid] = got
+        return True
 
     def _read(self, commit: str, workflow: str) -> tuple[object, dict] | None:
         if (commit, workflow) not in self.read_at:
@@ -860,12 +866,12 @@ class LocalPrints:
         wanted: set[str] = set()
         co = None
         for workflow, uids in asks.items():
-            kept = self._table(commit, workflow)
-            got = self._read(commit, workflow) if any(u not in kept for u in uids) else None
+            unknown = [u for u in uids if not self._known(commit, workflow, u)]
+            got = self._read(commit, workflow) if unknown else None
             if got is None:
                 continue
             co, by_id = got
-            wanted |= {by_id[u].lane for u in uids if u not in kept and u in by_id and by_id[u].lane
+            wanted |= {by_id[u].lane for u in unknown if u in by_id and by_id[u].lane
                        and not by_id[u].unkeyed and (commit, by_id[u].lane) not in self.lanes_at}
         if wanted and co is not None:
             found = co.lanes(wanted)
@@ -875,15 +881,15 @@ class LocalPrints:
     def __call__(self, commit: str, workflow: str, uid: str) -> str | None:
         import lane_digest
 
-        kept = self._table(commit, workflow)
-        if uid not in kept:
+        kept = self.kept.setdefault((commit, workflow), {})
+        if not self._known(commit, workflow, uid):
             try:
                 kept[uid] = self._make(commit, workflow, uid)
             except lane_digest.DigestError as err:
                 # The planner's refusal of a tree is a function of the tree and this code, as a
                 # fingerprint is, and is kept as one; any other failure is asked again.
                 kept[uid] = {ERROR: f"{type(err).__name__}: {err}"}
-            self.new.add((commit, workflow))
+            self.new.add((commit, workflow, uid))
         got = kept[uid]
         if isinstance(got, dict):
             raise FingerprintError(str(got.get(ERROR)))
@@ -926,12 +932,13 @@ class LocalPrints:
         import plan_store
 
         new, self.new = self.new, set()
-        for key in sorted(new):
-            path = self._file(*key)
+        for commit, workflow, uid in sorted(new):
+            path = self._file(commit, workflow, uid)
             if path is None:
                 continue
             try:
-                plan_store.write_text(path, json.dumps(self.kept[key], sort_keys=True))
+                plan_store.write_text(path, json.dumps({"unit": uid, "print": self.kept[(commit, workflow)][uid]},
+                                                       sort_keys=True))
             except OSError:
                 pass
         if self.dir is not None:
@@ -1251,20 +1258,6 @@ def culprits_of(statuses: list[dict]) -> list[dict]:
                            "description": status.get("description"), "created_at": status.get("created_at")}
     return sorted((v for v in out.values() if v["state"] == "failure"), key=lambda v: (v["unit"], v["title"]))
 
-
-
-def read_from(root: Path) -> None:
-    """Points the stores of this process at the clone read (`plan_store.ENV`), unless the caller
-    named them: the code may run from a copy outside any clone (`--root`), and every sibling
-    module keeps its records in the store of the clone whose trees it reads."""
-    import os
-
-    import plan_store
-
-    if not os.environ.get(plan_store.ENV):
-        common = plan_store.common_dir(root)
-        if common is not None:
-            os.environ[plan_store.ENV] = str(common / plan_store.SHARED)
 
 
 def origin_repo(root: Path) -> str:
@@ -1632,33 +1625,24 @@ def selftest() -> int:
         other_code = Counted(ROOT, lambda rev, p: None, Path(kept_dir))
         other_code.tag = "v2"
         other_code(replaced, "ci.yml", "test/C1")
+        made_other = Counted.made
+        before = {p: p.read_bytes() for p in Path(kept_dir).rglob("*") if p.is_file()}
+        third = Counted(ROOT, lambda rev, p: None, Path(kept_dir))
+        third.tag = "v1"
+        third(replaced, "ci.yml", "test/X")
+        third.keep()
+        after = {p: p.read_bytes() for p in Path(kept_dir).rglob("*") if p.is_file()}
     # Red if a fingerprint is made twice in one reading, not read back by the next, or read back by
     # code of another version.
     expect("a fingerprint is made once, kept, and read back by a later reading of the same code",
            a1 == ["fp-c-test/C1", "fp-c-test/L", "fp-c-test/C1"] and a2 == a1[:2] and made_then == 2,
            (a1, a2, made_then))
-    expect("code of another version makes it again", Counted.made == 3, Counted.made)
-    import os
-
-    import plan_store
-
-    held = os.environ.pop(plan_store.ENV, None)
-    try:
-        with tempfile.TemporaryDirectory() as clone:
-            (Path(clone) / ".git").mkdir()
-            read_from(Path(clone))
-            given = os.environ.get(plan_store.ENV)
-            os.environ[plan_store.ENV] = "/named/by/caller"
-            read_from(Path(clone))
-            named = os.environ.get(plan_store.ENV)
-    finally:
-        os.environ.pop(plan_store.ENV, None)
-        if held is not None:
-            os.environ[plan_store.ENV] = held
-    # Red if code run from a copy keeps its records beside the copy, not in the clone it reads, or
-    # moves a store its caller named.
-    expect("the stores are the clone's read (--root), unless the caller named them",
-           given == str(Path(clone) / ".git" / plan_store.SHARED) and named == "/named/by/caller", (given, named))
+    expect("code of another version makes it again", made_other == 3, made_other)
+    # Red if a reading that made another unit of the same commit writes a kept file again: one
+    # record a unit, so a name holds one content whichever reading wrote it.
+    expect("a fingerprint's record is written once, whatever else a later reading makes",
+           len(before) == 2 and len(after) == 3 and all(after[p] == b for p, b in before.items()),
+           (sorted(map(str, before)), sorted(map(str, after))))
     # Red if a run whose plan was not made is taken for the whole range: it judged the job it ran
     # whole and skipped every lane step, and the next run that holds the commit judged those.
     expect("past a run whose plan was not made, the next one on that side is read too",
@@ -1778,7 +1762,6 @@ def main(argv: list[str]) -> int:
     if args.selftest:
         return selftest()
     root = args.root.resolve()
-    read_from(root)
     if args.check:
         return check(root)
     try:

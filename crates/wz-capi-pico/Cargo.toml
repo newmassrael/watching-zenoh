@@ -479,16 +479,50 @@ shared-key-ids = [
     "wz-session-core/shared-key-ids",
     "wz-capi-coop?/shared-key-ids",
 ]
+# `static-key-ids`: the key ids the build is made with, a table of read-only data
+# (`wz_session_core::static_key_ids`). wz's own, which zenoh-pico has not, so off as the reference
+# build is; it adds no door, and a build with no heap has it.
+static-key-ids = [
+    "wz-session-core/static-key-ids",
+    "wz-capi-coop?/static-key-ids",
+]
 # `link-settings`: what one link is opened with apart from the session's, the door
 # `zext_config_set_link_settings` (`docs/design/zext-link-settings.md`): the width it offers, its first
 # sequence number and the stack that carries it, stated for its endpoint. wz's own, which zenoh-pico
 # has not, so off as the reference build is, and part of the unstable surface: it implies
-# `unstable-api`. The engine opens each link and group with its statement.
+# `unstable-api`. The engine opens each link and group with its statement. A `tcp/` and a `tls/`
+# endpoint keep the buffers of their socket, zenoh's `#so_sndbuf=` and `#so_rcvbuf=`, which the
+# engine sizes the socket by (`wz-capi-coop`'s and `wz-runtime-posix`'s `stream-socket-buffers`).
 link-settings = [
     "unstable-api",
     "wz-session-core/link-settings",
     "wz-capi-coop?/link-settings",
+    "wz-capi-coop?/stream-socket-buffers",
+    "wz-runtime-posix?/stream-socket-buffers",
 ]
+# `link-tasks`: a path's receive task, asked by `zext_path_tasks_t`'s `receive` at
+# `zext_config_set_path` (`docs/design/link-paths.md` section 4): the path's links are read by a
+# thread of its own, named as the path is, which the session task doors count, name, arm and run
+# beside the read task, as zenoh reads each link on a task of its own. zenoh-pico reads every link
+# on its one read task, so off as the reference build is. The faces of a session then go to threads
+# that own them while its `concurrent-reads` policy is on (`wz-capi-coop`'s `read-team`), which a
+# session that asks the task must have on.
+link-tasks = [
+    "link-settings",
+    "concurrent-reads",
+    "wz-capi-coop?/link-tasks",
+    # On Windows each thread that owns faces waits on a completion port of its own
+    # (`wz-runtime-posix`'s `owner-ports`); elsewhere the kernel's sets serve it.
+    "wz-runtime-posix?/owner-ports",
+]
+# `link-dispatch`: a path's dispatch task, asked by `zext_path_tasks_t`'s `dispatch_bytes` beside
+# its `receive` at `zext_config_set_path` (`docs/design/link-paths.md` section 4): the samples
+# the path's links deliver are copied into a lane of that many bytes and the subscribers' callbacks
+# run, in order, on a thread named `<path>/dispatch`, which the session task doors count, name,
+# arm and run after the path's other tasks; once the bytes waiting reach the bound the path's read
+# waits for it. zenoh runs a link's callbacks inside its receive task's read, so off as the
+# reference build is.
+link-dispatch = ["link-tasks", "wz-capi-coop?/link-dispatch"]
 # `switch-doors`: an entity, a get or a put limited to a set of the session's links, the door
 # `zext_link_set_from_slots` and the `links` member of the declaring doors' options, of `zext_get`'s
 # and of `zext_put`'s (policy `entity-link-restriction`, which refuses a set while it is off).
@@ -554,6 +588,18 @@ link-set-reads = ["switch-doors", "wz-capi-coop?/set-reads"]
 # `switch-doors`', which it implies. The table is read by this ABI before a declaration reaches
 # the engine, which carries nothing of its own for it.
 entity-link-table = ["switch-doors"]
+# `entity-link-rules`: the `link_rule` member of the options of the subscriber's, the queryable's,
+# the querier's and the publisher's declaring doors, how an entity's set is read (`ZEXT_LINK_RULE_*`,
+# `wz-session-core`'s `LinkRule`): the links of the set and the peers a table names as two conditions
+# that must both hold, the registered peers alone, or a subscriber that hears every link while it is
+# declared to its set alone. wz's own; a set is `switch-doors`', which it implies, and the cooperative
+# engine reads the rule with its own `entity-link-rules`. Without it a rule stated is refused by name.
+entity-link-rules = [
+    "switch-doors",
+    "wz-session-core/entity-link-rules",
+    "wz-capi-port/entity-link-rules",
+    "wz-capi-coop?/entity-link-rules",
+]
 # `peer-slots`: `zext_config_set_peer_slots`, a table of a config that gives a node, by its zid, a
 # slot of its own besides its link's, so a set naming the slot reaches that node alone. wz's own
 # and part of the unstable surface; a set is `switch-doors'`, which it implies, and the
@@ -1029,6 +1075,18 @@ advanced-source-retention = [
     "wz-ext-pubsub?/advanced-retention",
     "wz-session-core/carries-advanced-source-retention",
 ]
+# `link-history-gate`: the `link_history` member of `zext_advanced_subscriber_options_t`, each link
+# that comes up after an advanced subscriber's declaration gated on the history of the node at its
+# far end, whose live samples are dropped until that get ends. Off by default, as zenoh-pico's
+# subscriber gates no link. The gate watches the session's faces and reads the node each sample
+# came over, so it selects the connectivity plane and `link-peer`, and `advanced`, whose
+# subscriber it gates.
+link-history-gate = [
+    "advanced",
+    "connectivity",
+    "link-peer",
+    "wz-ext-pubsub/link-history-gate",
+]
 # `advanced-node-clock`: the node clock an advanced publisher stamps from, a hybrid logical clock
 # under the `clock-quality-stamping` policy, which zenoh-pico's publisher does not hold (it stamps
 # each sample with `z_timestamp_new`). On in a build that names nothing, which has had it with
@@ -1302,6 +1360,12 @@ link-peer = ["wz-capi-coop?/link-peer", "wz-session-core/link-peer"]
 # query already carries as the id its replies go back under; zenoh-pico lets no program read it, so
 # off by default. It reads what the engine hands a queryable, so it selects nothing of the engine.
 query-request-id = ["unstable-api"]
+# `entity-settings`: `zext_subscriber_get_settings`, `zext_subscriber_set_settings`,
+# `zext_queryable_get_settings` and `zext_queryable_set_settings`, a standing subscriber's origin and
+# a queryable's completeness and origin read back and changed in place, the entity keeping its id
+# (`wz-capi-coop`'s `entity-change`); zenoh-pico reads them once, as it declares the entity, so
+# off by default.
+entity-settings = ["unstable-api", "wz-capi-port/entity-change", "wz-capi-coop?/entity-change"]
 # wz's own doors that zenoh-pico has no switch for, each its own feature so a build made as
 # zenoh-pico is links none of them (the release's twin, `configs/profiles/host-peer-admin.conf`): on in a
 # build that names nothing, which has had each in every build, off in the zenoh-pico preset.
@@ -1513,11 +1577,13 @@ transport-link-serial = ["wz-capi-coop?/serial-host"]
 # a list that misses one. It reaches both systems, so it is `refused` above.
 pinning-lock = [
     "serialize-quota",
+    "link-history-gate",
     "os-zephyr",
     "os-host",
     "peer",
     "peer-slots",
     "query-request-id",
+    "entity-settings",
     "multicast-transport",
     "multicast-declarations",
     "raweth-transport",
@@ -1540,12 +1606,14 @@ pinning-lock = [
     "key-wire-forms",
     "keyexpr-declare-on-use",
     "shared-key-ids",
+    "static-key-ids",
     "switch-doors",
     "publish-retry",
     "keyexpr-on-links",
     "matching-links",
     "link-set-reads",
     "entity-link-table",
+    "entity-link-rules",
     "e2e-supervision",
     "e2e-sender",
     "e2e-receiver",
@@ -1646,6 +1714,8 @@ pinning-lock = [
     "key-set-closed",
     "token-state",
     "link-settings",
+    "link-tasks",
+    "link-dispatch",
     "gossip",
     "multi-thread",
     "single-thread",

@@ -516,6 +516,58 @@ pub enum IterationEvent<'a, 'f> {
     /// the slot. Ungated, like the other variants; only the producer is gated.
     /// `Copy`.
     InPlaceFragment(InPlaceFragment<'a>),
+    /// How the readers of a unicast link's records read an id of the build's key table that no
+    /// declaration names, as the handshake message the session just took left the link
+    /// ([`KeyTableReading`]): told by the receive after each message the session's machine
+    /// took, before any record that follows it, so every table that reads the link's records
+    /// takes it alike ([`KeyTableReading::follow`]). Gated with the table, unlike the other
+    /// variants: a variant more moves the tables a match over the events compiles to, in every
+    /// build, and a build without the table tells nothing of it. `Copy`.
+    #[cfg(feature = "static-key-ids")]
+    KeyTable(KeyTableReading),
+}
+
+/// How the readers of a link's records read an id of the build's key table that no declaration
+/// names (`static-key-ids`): in the table where the link's handshake agreed it, the two ends
+/// having announced the same table (`crate::extkeytable`), and as nothing otherwise. The session
+/// decides it (`SessionLinkActions::key_table_agreed`) and its receive tells it to the readers in
+/// `IterationEvent::KeyTable`; a reader holds one and takes each report by `Self::follow`, so
+/// no reader decides it apart. Holds nothing in a build without the table, which reads none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyTableReading {
+    #[cfg(feature = "static-key-ids")]
+    agreed: bool,
+}
+
+impl KeyTableReading {
+    /// The table not read: a link before its handshake agreed it, and every link of a build
+    /// without one.
+    pub const UNAGREED: Self = Self {
+        #[cfg(feature = "static-key-ids")]
+        agreed: false,
+    };
+
+    /// The table read where `agreed`.
+    #[cfg(feature = "static-key-ids")]
+    pub const fn of_agreement(agreed: bool) -> Self {
+        Self { agreed }
+    }
+
+    /// Whether the table is read.
+    #[cfg(feature = "static-key-ids")]
+    pub const fn reads_table(self) -> bool {
+        self.agreed
+    }
+
+    /// Take what `event` tells the link's readers where it is the receive's report of the
+    /// reading ([`IterationEvent::KeyTable`]); any other event leaves the reading as it is.
+    #[cfg(feature = "static-key-ids")]
+    #[inline]
+    pub fn follow(&mut self, event: IterationEvent<'_, '_>) {
+        if let IterationEvent::KeyTable(reading) = event {
+            *self = reading;
+        }
+    }
 }
 
 /// One inbound `Fragment` read where its unit lies: what

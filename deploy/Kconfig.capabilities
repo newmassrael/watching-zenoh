@@ -128,6 +128,16 @@ config WZ_CAP_ADVANCED_SOURCE_RETENTION
 	  The advanced subscriber's sweep of its sources: every retention period a source not heard from and whose token is gone lets go of its row. Off, a source keeps its row until the subscriber goes or a new source takes the row met longest ago, as zenoh-pico's subscriber keeps its sources.
 	  Exported by: pico.
 
+config WZ_CAP_LINK_HISTORY_GATE
+	bool "link-history-gate"
+	default n
+	select WZ_CAP_ADVANCED
+	select WZ_CAP_CONNECTIVITY
+	select WZ_CAP_LINK_PEER
+	help
+	  Each new link of an advanced subscriber gated on its history (the link_history member of zext_advanced_subscriber_options_t, wz-own): a link that comes up after the declaration has its far node's history asked of that node alone, and its live samples are dropped until that get ends.
+	  Exported by: pico.
+
 config WZ_CAP_ADVANCED_NODE_CLOCK
 	bool "advanced-node-clock"
 	default n
@@ -434,6 +444,14 @@ config WZ_CAP_QUERY_REQUEST_ID
 	select WZ_CAP_UNSTABLE_API
 	help
 	  The id of the REQUEST a query came in (zext_query_get_request_id, wz-own door).
+	  Exported by: pico.
+
+config WZ_CAP_ENTITY_SETTINGS
+	bool "entity-settings"
+	default n
+	select WZ_CAP_UNSTABLE_API
+	help
+	  A standing subscriber's or queryable's settings read back and changed in place (zext_subscriber_get_settings, zext_subscriber_set_settings, zext_queryable_get_settings, zext_queryable_set_settings, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_GET_TO_PEER
@@ -858,12 +876,36 @@ config WZ_CAP_SHARED_KEY_IDS
 	  Key ids every node of a deployment shares: a dictionary of key expressions and their ids given at open, and the key-wire form of one endpoint stated apart (the zext/key-ids member of a configuration document, and zext_config_set_key_ids and zext_config_set_key_wire_form, wz-own doors over it), so a put, a query, a reply or a declaration names its key by the id with no declaration first, as the key-wire-form policy says.
 	  Exported by: pico, c.
 
+config WZ_CAP_STATIC_KEY_IDS
+	bool "static-key-ids"
+	default n
+	help
+	  Key ids the build is made with: a list of key expressions and their ids every node of a deployment is built with (the table scripts/lib/wz_config.py --static-key-ids writes from a list in the shape of the zext/key-ids member, named to the build as WZ_STATIC_KEY_IDS), placed at build time so a key and an id are each found by one probe of read-only data with nothing allocated. Each Init announces the table's digest, and only on a link whose peer announced the same table is a put's key of the table named by its id with nothing declared, and a received id no declaration names read in the table; a link to any other peer names its keys as a build without the table does.
+	  Exported by: pico, c.
+
 config WZ_CAP_LINK_SETTINGS
 	bool "link-settings"
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number, the stack that carries it (the program's transport or the system's sockets), its batch, lease and keep-alive, and of a group its beacon interval and member cap, stated whole for its endpoint (zext_config_set_link_settings and zext_link_settings_default, wz-own doors).
+	  What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number, the stack that carries it (the program's transport or the system's sockets), its batch, lease and keep-alive, how long its handshake may take, what is made of a link that crossed it, and of a group its beacon interval and member cap, stated whole for its endpoint (zext_config_set_link_settings and zext_link_settings_default, wz-own doors), for every link to one node by its zid (zext_config_set_node_settings), and for a named path of endpoints read as the layer between the session's and each endpoint's (zext_config_set_path); and the buffers of a tcp/ or tls/ link's socket, stated on its endpoint as zenoh states them (so_sndbuf, so_rcvbuf).
+	  Exported by: pico.
+
+config WZ_CAP_LINK_TASKS
+	bool "link-tasks"
+	default n
+	select WZ_CAP_LINK_SETTINGS
+	select WZ_CAP_CONCURRENT_READS
+	help
+	  A path's receive and lease tasks: the links of a path that asks a receive task at zext_config_set_path (zext_path_tasks_t's receive) are read by a thread of the path's own, named as the path is, and by no other reader of the session, so a link outside the path, or a callback that blocks on one, delays none of the path's; the links of a path that asks a lease task (lease_apart) have their keep-alives sent by a thread named <path>/lease apart from whatever reads them, so a callback that blocks the read leaves their peers holding the session. The session task doors count, name, arm, run and withdraw each beside the read task, and the read task's start and stop start and stop them. A session runs a receive task only while its concurrent-reads policy is on.
+	  Exported by: pico.
+
+config WZ_CAP_LINK_DISPATCH
+	bool "link-dispatch"
+	default n
+	select WZ_CAP_LINK_TASKS
+	help
+	  A path's dispatch task: the samples the links of a path that asks one at zext_config_set_path (zext_path_tasks_t's dispatch_bytes, beside its receive) deliver are copied into a lane of that many bytes, and the subscribers' callbacks run, in the order the samples came, on a thread of the path's own named <path>/dispatch; once the bytes waiting reach the bound the path's read waits for the thread to catch up, so a slow callback holds back the path's peers by flow control and loses nothing. The session task doors count, name, arm, run and withdraw it after the path's other tasks.
 	  Exported by: pico.
 
 config WZ_CAP_RX_CALLBACK_OFFLOAD
@@ -923,6 +965,14 @@ config WZ_CAP_ENTITY_LINK_TABLE
 	select WZ_CAP_SWITCH_DOORS
 	help
 	  A config's table of rows that gives an entity declared with no set of links the set of the first row whose key includes its key, lent by the program or stated by the config's document as zext/entity-links (zext_config_set_entity_links, wz-own door).
+	  Exported by: pico.
+
+config WZ_CAP_ENTITY_LINK_RULES
+	bool "entity-link-rules"
+	default n
+	select WZ_CAP_SWITCH_DOORS
+	help
+	  How an entity's set of links is read: the link and the peer as two conditions, the registered peers alone, or a subscriber that hears every link (the link_rule member of the options of zext_declare_subscriber, zext_declare_queryable, zext_declare_querier and zext_declare_publisher, wz-own).
 	  Exported by: pico.
 
 config WZ_CAP_PEER_SLOTS

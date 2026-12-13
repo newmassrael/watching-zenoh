@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A path's dispatch task (`link-dispatch`, `docs/design/link-paths.md` section 4): the samples
+//! the path's links deliver are copied into a lane of the path's own, bounded by the bytes its
+//! statement names (`dispatch_bytes`), and the subscribers' callbacks run on a task
+//! `<path>/dispatch`, in the order the samples came in. Upstream runs a link's callbacks inside its
+//! receive task's read (`io/zenoh-transport/src/unicast/universal/link.rs` @
+//! `transport.read_messages(batch, link,`), so a callback that blocks stops that link's read at
+//! once; here the read goes on until the bytes waiting reach the bound, and then waits for the
+//! task to catch up before it reads again (`Session::wait_dispatched`): a slow callback holds
+//! back its path's peers by the links' own flow control, and the lane loses nothing.
+//!
+//! The lane takes a sample in while the task's body runs (`DispatchHeld::live`); until it does,
+//! and once it ended with nothing left, a Push is handed where it is read, as every other record
+//! of the path's links is. A Push of a path that asks the task is never handed apart from the
+//! session's hold, nor repeated by a kept run (`pinned`), so every one goes through the one check
+//! of the lane and none overtakes one waiting in it. What waits past the area for room is held
+//! beside it, at most what one turn of the path's read brings in, and a sample larger than the
+//! whole area is handed out alone once the lane is empty.
+
+use alloc::vec::Vec;
+
+use wz_session_core::delivery_lane::copied::{Admission, CopiedLane, LaneSample};
+use wz_session_core::key_gate::ClassId;
+use wz_session_core::limits::SessionLimits;
+use wz_session_core::link_restriction::FaceLink;
+use wz_session_core::link_settings::LinkStatements;
+use wz_session_core::policy::SubscriberOverload;
+use wz_session_core::session_tables::PinnedFanOut;
+use wz_session_core::sink::SampleRef;
+
+use super::super::pinned::Walk;
+use super::super::{lock, ClockSource, CoopLinks, EngineCallbacks, Session};
+use super::{asking, PathTask, PathTasks};
+use crate::atomic::Ordering;
+use wz_platform::os;
+
+/// The name of a path's dispatch task below the path's own.
+pub(super) const DISPATCH_TASK: &str = "dispatch";
+
+/// What a sample's fan-out reads of the face it came over, kept beside it in the lane: the key
+/// gate's class of the face's peer and the face's link.
+#[derive(Clone, Copy)]
+pub(in super::super) struct Came {
+    class: Option<ClassId>,
+    link: FaceLink,
+}
+
+impl Came {
+    /// A sample of a face whose peer's class is `class`, over the link `link`.
+    pub(in super::super) const fn new(class: Option<ClassId>, link: FaceLink) -> Self {
+        Self { class, link }
+    }
+}
+
+/// What a path's dispatch task holds under its lock.
+pub(super) struct DispatchHeld {
+    lane: CopiedLane<Came>,
+    /// Whether the task's body takes samples out of the lane: set as it begins, cleared under the
+    /// lock once its run is over and the lane is empty, so a sample goes in only where a body
+    /// will take it out.
+    live: bool,
+}
+
+/// The lanes of the paths that ask a dispatch task, in the order the statements bundle them:
+/// made by the open, which the heap may refuse, and handed to the session's tasks.
+pub(crate) struct DispatchLanes(Vec<CopiedLane<Came>>);
+
+impl DispatchLanes {
+    /// A lane for each path of `statements` that asks a dispatch task, of the bytes it names,
+    /// held to the delivery-lane limits of `limits`: `None` when the heap has no room for one.
+    pub(crate) fn of(statements: &LinkStatements, limits: &SessionLimits) -> Option<Self> {
+        let mut lanes = Vec::new();
+        for path in asking(statements) {
+            let Some(bytes) = path.tasks().dispatch_bytes else {
+                continue;
+            };
+            lanes.try_reserve(1).ok()?;
+            lanes.push(CopiedLane::try_with_bytes(limits, bytes)?);
+        }
+        Some(Self(lanes))
+    }
+
+    /// The lanes, in order.
+    pub(super) fn into_lanes(self) -> impl Iterator<Item = CopiedLane<Came>> {
+        self.0.into_iter()
+    }
+}
+
+impl DispatchHeld {
+    /// A dispatch task's hold of `lane`, no body taking from it yet.
+    pub(super) const fn new(lane: CopiedLane<Came>) -> Self {
+        Self { lane, live: false }
+    }
+}
+
+impl PathTasks {
+    /// The dispatch task of the path `path`, where it asks one.
+    fn dispatch_of(&self, path: u8) -> Option<&PathTask> {
+        self.tasks
+            .get(self.leases_end()..)?
+            .iter()
+            .find(|task| task.path == path)
+    }
+
+    /// The dispatch task of the path the link in row `at` stands at, where it asks one: what
+    /// the hand of the link's Pushes reads.
+    pub(in super::super) fn dispatch_of_row(&self, at: usize) -> Option<&PathTask> {
+        self.dispatch_of(self.of_row(at)?)
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Session<L, C, Abi>
+{
+    /// How many dispatch tasks of its paths the session runs: one for each path that asks one,
+    /// where it runs the paths' receive tasks, whose reads they hold back, and none elsewhere,
+    /// where the session's read reads every link and hands what it reads itself.
+    pub(super) fn dispatches_run(&self) -> usize {
+        if self.reads_run() == 0 {
+            return 0;
+        }
+        self.paths.dispatches
+    }
+
+    /// Copy `sample`, which came as `came` says, into the lane of the dispatch task `task`,
+    /// for the task to hand: `false`, with nothing done, where no body of the task takes from
+    /// the lane, the caller then handing it itself.
+    pub(in super::super) fn dispatch_sample(
+        &self,
+        task: &PathTask,
+        sample: &SampleRef<'_>,
+        came: Came,
+    ) -> bool {
+        let mut held = lock(&task.held);
+        let Some(dispatch) = held.dispatch.as_mut().filter(|dispatch| dispatch.live) else {
+            return false;
+        };
+        // A lane that loses nothing refuses only past its callback budget, which its events
+        // reach first; the sample it refuses it counts.
+        if dispatch
+            .lane
+            .admit_with(sample, SubscriberOverload::Block, came)
+            != Admission::Refused
+        {
+            task.woken.notify_all();
+        }
+        true
+    }
+
+    /// Wait, on the receive task of the path `path` in the run `run`, while samples its links
+    /// delivered wait outside the lane of the path's dispatch task: the path's links are not read
+    /// until the task took them in, or until the run is over or the session ended.
+    #[cfg(wz_owners)]
+    pub(super) fn wait_dispatched(&self, path: u8, run: usize) {
+        let Some(task) = self.paths.dispatch_of(path) else {
+            return;
+        };
+        let mut held = lock(&task.held);
+        while held
+            .dispatch
+            .as_ref()
+            .is_some_and(|dispatch| dispatch.live && dispatch.lane.holds())
+            && self.runs_in(run)
+        {
+            #[cfg(test)]
+            self.takes.dispatch_waits.fetch_add(1, Ordering::Relaxed);
+            held = task.drained.wait(held);
+        }
+    }
+
+    /// The body of the dispatch task `index` in the run `run`: each sample of its lane, in
+    /// order, handed to the subscribers its key reaches, the lane completed and what waited
+    /// beside it taken in after each, until the run is over and the lane is empty, or the session
+    /// ended, which hands nothing more.
+    pub(super) fn run_dispatch(&self, index: usize, run: usize) {
+        let Some(task) = self.paths.tasks.get(index) else {
+            return;
+        };
+        {
+            let mut held = lock(&task.held);
+            let Some(dispatch) = held.dispatch.as_mut() else {
+                return;
+            };
+            if !self.runs_in(run) {
+                return;
+            }
+            dispatch.live = true;
+        }
+        task.on.store(os::current_word(), Ordering::Release);
+        let mut scratch = Vec::new();
+        while let Some((meta, came, in_lane)) = self.next_dispatched(task, run, &mut scratch) {
+            let sample = LaneSample::of(&scratch, &meta);
+            let record = sample.record();
+            if let Some(held) = self.live() {
+                let mut fan = PinnedFanOut::new(record.keyexpr, came.class).through(came.link);
+                let reached = self.pin_and_call(held, Walk::Sample(&record, &mut fan), false);
+                #[cfg(test)]
+                if reached > 0 {
+                    self.takes.pinned_samples.fetch_add(1, Ordering::Relaxed);
+                }
+                #[cfg(not(test))]
+                let _ = reached;
+            }
+            let mut held = lock(&task.held);
+            if let Some(dispatch) = held.dispatch.as_mut() {
+                if in_lane {
+                    dispatch.lane.complete();
+                }
+                dispatch.lane.admit_held();
+            }
+            task.drained.notify_all();
+        }
+        task.on.store(0, Ordering::Release);
+    }
+
+    /// The next sample of the dispatch task `task`'s lane, copied out into `scratch`, and
+    /// whether it holds the lane's head, which the task completes once handed: waited for while
+    /// none is there and the run `run` goes on. `None` once the run is over and the lane
+    /// empty, the body then no longer live, or once the session ended, what waits then lost.
+    fn next_dispatched(
+        &self,
+        task: &PathTask,
+        run: usize,
+        scratch: &mut Vec<u8>,
+    ) -> Option<(
+        wz_session_core::delivery_lane::copied::SampleMeta,
+        Came,
+        bool,
+    )> {
+        let mut held = lock(&task.held);
+        loop {
+            let dispatch = held.dispatch.as_mut()?;
+            if self.closed.load(Ordering::Acquire) {
+                dispatch.lane.lose_held();
+                dispatch.live = false;
+                task.drained.notify_all();
+                return None;
+            }
+            if let Some((meta, came)) = dispatch.lane.take_head_with(scratch) {
+                return Some((meta, came, true));
+            }
+            if let Some((meta, came)) = dispatch.lane.take_alone_with(scratch) {
+                return Some((meta, came, false));
+            }
+            if !self.runs_in(run) {
+                dispatch.live = false;
+                task.drained.notify_all();
+                return None;
+            }
+            held = task.woken.wait(held);
+        }
+    }
+}
