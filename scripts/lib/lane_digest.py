@@ -75,8 +75,8 @@
                                        the same for the change from A to B applied to R
                                        (`plan_for_diff`); with --explain, why that unit
                                        moves there or not
-    python3 scripts/lib/lane_digest.py --check      every declared lane of HEAD has a digest, no
-                                                    presubmit lane is opaque, and a line added to
+    python3 scripts/lib/lane_digest.py --check      every declared lane of HEAD has a digest and
+                                                    names what HEAD holds, no presubmit lane is opaque, and a line added to
                                                     one crate's tests moves some unit and not a
                                                     unit of `_GUARD_UNMOVED`, explaining one it
                                                     moves (`_guard_selection`); prints the plan's
@@ -339,7 +339,8 @@ import jobs as wz_jobs  # noqa: E402  (the one count of every pool's workers)
 import tool_memory  # noqa: E402
 from wz_config import bx_tools, read_decl_toml  # noqa: E402
 import git_tree  # noqa: E402
-from git_tree import Fixture, GitError, GitTree, git, glob_regex, in_scratch, repo_env, scratch_objects  # noqa: E402
+from git_tree import (Fixture, GitError, GitTree, MemoryTree, git, glob_regex, in_scratch, repo_env,  # noqa: E402
+                      scratch_objects)
 
 SCHEMA = "wz-lane-digest/3"
 #: The form of a stored analysis (`_store`): one that holds what its making asked the tree's guard
@@ -4645,7 +4646,8 @@ def declared_forms(text: str, table: str | Sequence[str] | None) -> str:
     unrolled: its body once for each form, `${NAMES[i]}` and `${FEATURES[i]}` in it that form's name and feature list, as the
     lane builds them; any array the table bound is read at the loop's index in it, as bash reads
     it. A loop over an array the text binds another way too, or over a set the table does not
-    hold, is left as it is, and so is a loop whose body binds its index."""
+    hold, is left as it is, and so is a loop whose body binds its index. An array declared empty
+    before the statement that fills it through its name is bound by that statement alone."""
     if table is None or "_runci_forms_into" not in text:
         return text
     parsed = _forms_parsed(table)
@@ -4653,7 +4655,8 @@ def declared_forms(text: str, table: str | Sequence[str] | None) -> str:
         return text
     lines = text.splitlines()
     values: dict[str, list[str] | None] = {}
-    for line in lines:
+    filled_at: dict[str, int] = {}
+    for at, line in enumerate(lines):
         bound = _FORMS_INTO.match(line)
         if not bound:
             continue
@@ -4664,8 +4667,10 @@ def declared_forms(text: str, table: str | Sequence[str] | None) -> str:
         names, features = bound.group(1), bound.group(2)
         for array, held in ((names, got and [n for n, _ in got]), (features, got and [f for _, f in got])):
             values[array] = held if array not in values or values[array] == held else None
-    body = "\n".join(lines)
+            filled_at.setdefault(array, at)
     for array in list(values):
+        empty = re.compile(rf"(?<![\w$]){re.escape(array)}=\(\)(?=\s|$)")
+        body = "\n".join(empty.sub("", line) if at < filled_at[array] else line for at, line in enumerate(lines))
         other = re.search(rf"(?<![\w$]){re.escape(array)}(?:\[[^\]]*\])?\+?=", body) or re.search(
             rf"\b(?:read|mapfile|readarray|unset)\b[^\n]*(?<![\w$]){re.escape(array)}\b", body)
         if other or values[array] is None:
@@ -11791,6 +11796,14 @@ def selftest() -> int:
     expect("an opaque lane is refused presubmit, and only that lane, with why it is opaque",
            len(got) == 1 and got[0].startswith("lane P is presubmit and opaque")
            and got[0].endswith("; no package a; no package b"), got)
+    stale_tree = MemoryTree(lane_graph.FIXTURE, lane_graph.FIXTURE_LINKS)
+    stale = {lane: lane_decl.LaneDecl(lane, "layer_x", "D", "", (), (), (spec,), "", tier) for lane, spec, tier in
+             (("P", "crates:app", "presubmit"), ("Q", "crates:gone", "postsubmit"), ("R", "gone:*", "presubmit"))}
+    got = declaration_findings(stale, stale_tree, lane_graph.workspaces(stale_tree))
+    # Red if a postsubmit lane's stale declaration is passed over, as its opacity is.
+    expect("a package no workspace has is refused in a lane of either tier",
+           [f.split(";")[0] for f in got] == ["lane Q: package `crates:gone` is a local package of no workspace",
+                                              "lane R: package `gone:*` is a local package of no workspace"], got)
     # Red if `--check` reads a lane of legs whole beside the legs, or leaves a lane or a leg unread.
     units_asked = _asked_of_lanes(["C0", "C7", "C1bnl", "C1mc"],
                                   [("C0", "a"), ("C0", "b"), ("C7", None), ("C1bnl", "core.x"), ("C1mc", None)])
@@ -12036,6 +12049,10 @@ def selftest() -> int:
     expect("a loop over a declared set is one build of each form, on its base",
            [c.features for c in cargo_calls(unrolled)] == [("a", "b"), ("a",)]
            and '"b.m"' in unrolled and '"b.n"' in unrolled, unrolled)
+    declared = forms_lane.replace("    local -a names feats\n", "    names=()\n    local -a feats=()\n")
+    expect("an array declared empty before the set fills it is bound by the set alone",
+           [c.features for c in cargo_calls(declared_forms(declared, forms_table))] == [("a", "b"), ("a",)],
+           declared_forms(declared, forms_table))
     two = forms_lane.replace("    for i", "    _runci_forms_into names more planes || return 1\n    for i").replace(
         '"${feats[i]}"', '"${feats[i]}" --target "${more[i]}"')
     two_unrolled = declared_forms(two, forms_table)
@@ -12044,7 +12061,11 @@ def selftest() -> int:
     for what, table_text, lane_text in (
             ("a set the table does not hold", forms_table.replace("planes", "other"), forms_lane),
             ("an array the lane binds another way too", forms_table,
-             forms_lane.replace("    done\n", "    done\n    feats=(z)\n"))):
+             forms_lane.replace("    done\n", "    done\n    feats=(z)\n")),
+            ("an array the lane empties after the set filled it", forms_table,
+             forms_lane.replace("    for i", "    feats=()\n    for i")),
+            ("an array the lane binds to words before the set fills it", forms_table,
+             forms_lane.replace("    _runci_forms_into", "    feats=(z)\n    _runci_forms_into"))):
         kept = declared_forms(lane_text, table_text)
         expect(f"{what} leaves the loop unread", kept == lane_text
                and [c.features_known for c in cargo_calls(kept)] == [False], kept)
@@ -12776,6 +12797,16 @@ def tier_findings(decls: dict[str, lane_decl.LaneDecl], opaque: dict[str, list[s
             for lane, why in opaque.items() if lane in decls and decls[lane].tier == "presubmit"]
 
 
+def declaration_findings(decls: dict[str, lane_decl.LaneDecl], tree, spaces: dict[str, lane_graph.Workspace],
+                         ) -> list[str]:
+    """What an entry of any tier names that the tree does not hold. A package no workspace has makes
+    its lane opaque, which a postsubmit lane may be for a command this reader cannot read; a name
+    that went stale is no such debt, and `tier_findings` says nothing of a postsubmit lane."""
+    return [f"lane {lane}: {why}; its key does not hold what that stood for: correct it in {lane_decl.DECL_PATH}"
+            for lane, entry in decls.items()
+            for why in lane_decl.unresolved(entry, tree, lambda spec: bool(lane_graph.resolve(spaces, spec)))]
+
+
 def _asked_of_lanes(lanes: list[str], units: list[tuple[str, str | None]]) -> dict[str, list[tuple[str, str | None]]]:
     """{lane: the (lane, part) whose analyses say what the lane reads}: a lane parted by its leg
     ledger (`runci_plan.LEG_PARTED`) is read by its parts among `units`, which run every leg of
@@ -12789,7 +12820,7 @@ def _asked_of_lanes(lanes: list[str], units: list[tuple[str, str | None]]) -> di
 
 def check(root: Path) -> int:
     """Every declared lane of HEAD has a digest, read with a fixed machine so the check asks the
-    tree and not this host, and no presubmit lane is opaque; prints how many lanes are opaque,
+    tree and not this host, every entry names what HEAD holds, and no presubmit lane is opaque; prints how many lanes are opaque,
     each a debt of its entry."""
     def fixed(channel: str | None) -> dict[str, str]:
         return {"rustc": "check", "cargo": "check", "cc": "check", "python": "check", "machine": "check"}
@@ -12829,7 +12860,7 @@ def check(root: Path) -> int:
         why = list(dict.fromkeys(reason for rec in recs for reason in rec["opaque"]))
         if why:
             opaque[lane] = why
-    for finding in tier_findings(ctx.decls, opaque):
+    for finding in declaration_findings(ctx.decls, ctx.tree, ctx.spaces) + tier_findings(ctx.decls, opaque):
         print(f"lane_digest: FAIL -- {finding}", file=sys.stderr)
         failed += 1
     step("digesting the lanes")

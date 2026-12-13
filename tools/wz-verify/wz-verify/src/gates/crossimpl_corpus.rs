@@ -152,6 +152,15 @@ static FN_LINE_RE: LazyLock<Re> =
 static FN_ANY_RE: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bfn\s+([A-Za-z0-9_]+)", pyre::NONE));
 static CHUNK_SPLIT_RE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"\n    (?=(?:pub )?fn |impl\b)", pyre::NONE));
+/// A constant of the harness module, its name and what it is made of. A helper reaches a root
+/// through one that holds the resolver as a value (a leg's run names the binary it spawns in a
+/// field of it), so it is a helper of its own name, its text no part of the `fn` written before it.
+static HELPER_CONST_RE: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r"\n    (?:pub )?(?:const|static) ([A-Z][A-Za-z0-9_]*)\s*:([\s\S]*?;)(?=\n)",
+        pyre::NONE,
+    )
+});
 static IMPL_TYPE_RE: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
         r"impl(?:<[^>]*>)?\s+(?:[A-Za-z0-9_:<>']+\s+for\s+)?([A-Za-z0-9_]+)",
@@ -459,7 +468,8 @@ fn shown(corpus: &Corpus, rel: &str) -> String {
 }
 
 /// Every `common::*` helper of the harness library, mapped to its source text: a `fn` at the
-/// module's indent is a helper of its name, an `impl` block one of its type's name.
+/// module's indent is a helper of its name, a constant one of its name, an `impl` block one of
+/// its type's name.
 fn helper_chunks(corpus: &Corpus) -> Result<BTreeMap<String, String>, String> {
     let raw = match corpus.text(LIB_RS) {
         Ok(Some(raw)) => raw,
@@ -472,7 +482,12 @@ fn helper_chunks(corpus: &Corpus) -> Result<BTreeMap<String, String>, String> {
         Err(e) => return Err(format!("crossimpl_corpus: {}: {e}", shown(corpus, LIB_RS))),
     };
     let src = strip_code(raw);
-    let mut chunks: BTreeMap<String, String> = BTreeMap::new();
+    let mut chunks: BTreeMap<String, String> = HELPER_CONST_RE
+        .finditer(&src)
+        .iter()
+        .map(|m| (m.g(1).to_string(), m.g(2).to_string()))
+        .collect();
+    let src = HELPER_CONST_RE.sub(&src, |_| String::new());
     for part in split(&CHUNK_SPLIT_RE, &src).into_iter().skip(1) {
         if let Some(m) = FN_LINE_RE.match_(part) {
             let name = m.g(1);
@@ -1620,7 +1635,8 @@ impl Gate for CrossimplCorpus {
 #[cfg(test)]
 mod tests {
     use super::{
-        attribute_spans, listings, scan_all, selftest, strip_code, unescape_rust_string, LIB_RS,
+        attribute_spans, helper_chunks, listings, scan_all, selftest, strip_code,
+        unescape_rust_string, LIB_RS,
     };
     use wz_corpus::Corpus;
 
@@ -1644,6 +1660,20 @@ mod tests {
             "crossimpl_corpus selftest: 9 reason shape(s) read, 3 of them invisible to a \
              line-oriented reader; 11 claim kind(s) read whole\n"
         );
+    }
+
+    /// The runs of the demo's two engines hold their binary's resolver so. Red when a resolver a
+    /// constant holds is reached by nothing that names the constant, or is credited to the
+    /// function written before it.
+    #[test]
+    fn crossimpl_corpus_reaches_through_a_constant_that_holds_a_resolver() {
+        let lib = "pub mod common {\n    pub fn demo() -> PathBuf {\n        root()\n    }\n\n    fn before() -> u8 {\n        0\n    }\n\n    pub const RUN: Run = Run {\n        demo: demo,\n        args: [0; 2],\n    };\n    const SIZES: [u8; 2] = [1; 2];\n}\n";
+        let corpus = Corpus::in_memory([(LIB_RS, lib)]);
+        let chunks = helper_chunks(&corpus).unwrap();
+        let names: Vec<&str> = chunks.keys().map(String::as_str).collect();
+        assert_eq!(names, ["RUN", "SIZES", "before", "demo"]);
+        assert!(chunks["RUN"].contains("demo: demo"));
+        assert!(!chunks["before"].contains("demo"), "{}", chunks["before"]);
     }
 
     #[test]

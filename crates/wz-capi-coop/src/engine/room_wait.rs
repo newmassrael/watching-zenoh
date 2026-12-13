@@ -413,6 +413,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut pass: impl FnMut(bool, Option<&Again>, &mut DroppedOn) -> O,
         to_reader: impl FnOnce(O) -> O,
     ) -> O {
+        #[cfg(test)]
+        self.takes.room_waits.fetch_add(1, Ordering::Relaxed);
         let mut pass = SendPass::new(&mut pass);
         let (mut out, no_room) = match first {
             Some(made) => made,
@@ -592,7 +594,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// What the reader owes a face's link stands first in its line (`Self::owed_first`): a send
     /// that waits takes the room only once those answers left, since the reader asks the link once
     /// a pass and a send that waits beside it would take each room the link makes.
-    #[cfg(all(wz_send_waits, not(wz_one_link)))]
+    #[cfg(all(
+        wz_send_waits,
+        not(wz_one_link),
+        any(feature = "push", not(wz_send_lock))
+    ))]
     #[inline(always)]
     pub(super) fn passes_over(
         &self,
@@ -600,11 +606,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         again: Option<&Again>,
         keeps_chain: impl FnOnce() -> bool,
     ) -> bool {
+        self.passes_over_owing(at, again, || self.owed_first(at), keeps_chain)
+    }
+
+    /// [`Self::passes_over`], `owed_first` answering whether the session's reader owes the link
+    /// what goes first (`Self::owed_first`): what a send that holds the face reads off it rather
+    /// than finds by its place again.
+    #[cfg(all(wz_send_waits, not(wz_one_link)))]
+    #[inline(always)]
+    pub(super) fn passes_over_owing(
+        &self,
+        at: usize,
+        again: Option<&Again>,
+        owed_first: impl FnOnce() -> bool,
+        keeps_chain: impl FnOnce() -> bool,
+    ) -> bool {
         #[cfg(wz_behind_waiters)]
         {
             let ahead = self.rooms.behind(at, again.map(|again| &again.line));
-            let behind =
-                (ahead || self.owed_first(at)) && !self.reads_here_rarely() && !keeps_chain();
+            let behind = (ahead || owed_first()) && !self.reads_here_rarely() && !keeps_chain();
             #[cfg(test)]
             if behind {
                 self.takes
@@ -615,7 +635,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(wz_behind_waiters))]
         {
-            let _ = (at, again, keeps_chain);
+            let _ = (at, again, owed_first, keeps_chain);
             false
         }
     }
@@ -631,8 +651,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.face_owes(at)
     }
 
-    /// A build that keeps no answer for its link's room sends each as it is made.
-    #[cfg(all(wz_behind_waiters, not(feature = "queryable")))]
+    /// A build that keeps no answer for its link's room sends each as it is made, and one whose
+    /// sends drop behind no wait reads none.
+    #[cfg(all(
+        wz_send_waits,
+        not(wz_one_link),
+        any(feature = "push", not(wz_send_lock)),
+        not(all(wz_behind_waiters, feature = "queryable"))
+    ))]
     fn owed_first(&self, _at: usize) -> bool {
         false
     }
