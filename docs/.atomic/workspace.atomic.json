@@ -7110,6 +7110,23 @@
       "carry_forward_bullets": [
         "the ten router cells of the engine swap table are read again after the landing"
       ]
+    },
+    "Round 5640": {
+      "decision_summary": "Build the pinned walk's test helper in every form, name what a group walk drops, and state a declaration's plane in one expression.",
+      "changes_bullets": [
+        "fix(session-core): State a group declaration's plane in one expression.",
+        "fix(session-core): Name what a group walk drops of a refused message.",
+        "fix(session-core): Build the pinned walk's test helper in every form."
+      ],
+      "verification_bullets": [
+        "clippy of all targets in six forms, 31 named tests, fourteen static gates; size-verdict +8/0/-16 with no symbol moved, the build path of a receipt and not this change, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a push run compiles the two narrow forms of wz-session-core in the next item, so this form cannot break unseen again"
+      ]
     }
   },
   "inventory_entries": {
