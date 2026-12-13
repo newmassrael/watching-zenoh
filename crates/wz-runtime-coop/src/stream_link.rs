@@ -3524,7 +3524,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     }
                 }
                 CloseTurn::Reads { .. } if looks > 0 => {
-                    looks -= 1;
+                    looks = looks.wrapping_sub(1);
                     self.socket.wait_readable(SERVICE_WAIT_MS);
                     SERVICE_WAIT_US
                 }
