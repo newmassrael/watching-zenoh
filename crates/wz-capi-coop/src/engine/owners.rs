@@ -1168,7 +1168,8 @@ impl OwnerPool {
             made.store(true, Ordering::Release);
             return Some(member);
         }
-        let (thread, _) = os::spawn(move || self.run_owner(member))?;
+        static OWNER: os::ThreadRole = os::ThreadRole::new("zext-owner");
+        let (thread, _) = os::spawn_as(&OWNER, move || self.run_owner(member))?;
         if let Some(slot) = state.slots.get_mut(member) {
             slot.run_on(thread);
         }

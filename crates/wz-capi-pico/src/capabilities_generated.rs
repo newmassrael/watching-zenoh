@@ -149,6 +149,10 @@ capabilities! {
     144 "rx-key-plans"
     145 "close-tells-peers"
     146 "initial-final-every-peer-link"
+    147 "prepared-group-puts"
+    148 "thread-names"
+    149 "publication-fallback"
+    150 "unheld-token-retraction"
 }
 
 retired_capabilities! {

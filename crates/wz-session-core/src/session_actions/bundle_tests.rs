@@ -2836,6 +2836,83 @@ mod egress_gate {
         );
     }
 
+    /// A put asked room for from its parts (`SessionLinkActions::promise_push`) and sent under that
+    /// room (`SessionLinkActions::send_promised_push`) is written in the frames the owned message
+    /// of the same parts is under its own (`SessionLinkActions::send_network_message_reserved_chain`),
+    /// one that fits a frame and one cut to a chain alike, the gate asked of it once, by the
+    /// promise; one the gate refuses is answered so and holds no room. The CONTROL is the promise,
+    /// which writes nothing. Turned red by a send that asks the gate again or writes the put in
+    /// another form, or by a promise that keeps a put the gate refused.
+    #[test]
+    fn a_put_promised_room_from_its_parts_is_written_as_the_owned_one() {
+        use crate::session_actions::{PushParts, PushPromise};
+
+        const LONG: &[u8] = &[0x5a; 70_000];
+        let meta = crate::metadata::PushMetadata::default();
+        let key = NamedKey::literal("lab/open/a").expect("a key");
+        for value in [&b"value"[..], LONG] {
+            let parts = PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value,
+                meta: &meta,
+                head: None,
+            };
+            let (actions, link) = established_bundle();
+            let asked = Asked::default();
+            actions.set_egress_gate(Some(gate(&asked)));
+            let Some(Ok(PushPromise::Held(room))) =
+                actions.promise_push(key, parts, SEND, EgressAsk::Admission)
+            else {
+                panic!("the link promises the put room");
+            };
+            assert_eq!(
+                asked_of(&asked),
+                [(
+                    JudgedKind::Push(DataArm::Put),
+                    Some(String::from("lab/open/a"))
+                )],
+                "asked once, as a Push of its literal"
+            );
+            assert_eq!(written(&link), 0, "CONTROL: a promise writes nothing");
+            assert_eq!(actions.send_promised_push(key, parts, room), Some(Ok(())));
+            assert!(
+                asked_of(&asked).is_empty(),
+                "the send asks the gate nothing"
+            );
+
+            let (owned, owned_link) = established_bundle();
+            let push = crate::push_build::build_push_literal("lab/open/a", value).expect("a push");
+            assert_eq!(
+                owned.send_network_message_reserved_chain(
+                    NetworkMessage::Push(Box::new(push)),
+                    SEND.reliable,
+                    SEND.express,
+                    SEND.priority,
+                    crate::link::RoomPermit::trivial()
+                ),
+                Ok(())
+            );
+            let frames =
+                |link: &CountingLink| link.frames.lock().expect("no write panicked").clone();
+            assert_ne!(written(&link), 0, "the put is written under its room");
+            assert!(
+                frames(&link) == frames(&owned_link),
+                "a put of {} bytes is written as the owned message is",
+                value.len()
+            );
+
+            let asked_whole = Arc::new(AtomicUsize::new(1));
+            actions.set_egress_gate(Some(one_message(&asked_whole)));
+            assert!(
+                matches!(
+                    actions.promise_push(key, parts, SEND, EgressAsk::Admission),
+                    Some(Ok(PushPromise::Refused))
+                ),
+                "a put its gate refuses is promised nothing"
+            );
+        }
+    }
+
     /// A gate that gives what it admits a QoS of its own (`EgressVerdict::AdmitWith`) has each
     /// send write the message as the same send of a message that carried that QoS would.
     #[cfg(wz_egress_qos)]
@@ -2851,7 +2928,7 @@ mod egress_gate {
         use crate::qos::Priority;
         use crate::query_parts::{GetParts, QueryParts};
         use crate::sample::QosLevel;
-        use crate::session_actions::{EgressAsk, EgressVerdict, SendAs};
+        use crate::session_actions::{EgressAsk, EgressVerdict, PushParts, PushPromise, SendAs};
         use crate::wire_key::WireKey;
 
         /// The QoS the gate gives: a band and a flag no send below names of itself.
@@ -2921,6 +2998,26 @@ mod egress_gate {
             );
         }
 
+        fn promised_put(actions: &Actions, qos: Option<QosLevel>) {
+            let key = NamedKey::literal("lab/a").expect("a key");
+            let meta = PushMetadata {
+                qos,
+                ..PushMetadata::default()
+            };
+            let parts = PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value: b"value",
+                meta: &meta,
+                head: None,
+            };
+            let Some(Ok(PushPromise::Held(room))) =
+                actions.promise_push(key, parts, sent_as(qos), EgressAsk::Admission)
+            else {
+                panic!("the link promises the put room");
+            };
+            assert_eq!(actions.send_promised_push(key, parts, room), Some(Ok(())));
+        }
+
         fn get(actions: &Actions, qos: Option<QosLevel>) {
             assert_eq!(
                 actions.send_get_parts(GetParts {
@@ -2935,12 +3032,13 @@ mod egress_gate {
             );
         }
 
-        const SENDS: [(Sending, &str); 6] = [
+        const SENDS: [(Sending, &str); 7] = [
             (put, "put"),
             (owned_put, "owned put"),
             (offered_put, "offered put"),
             (literal_put, "literal put"),
             (put_with_meta, "put with metadata"),
+            (promised_put, "put under a promise of its room"),
             (get, "get"),
         ];
 
@@ -4870,10 +4968,13 @@ mod expiry_without_a_run {
             .policy
             .select_tx_expiry_keeps_session(TxExpiryKeepsSession::On)
             .expect("the policy's domain holds on");
-        params
+        // A build that keeps its own count alone has the snapshot hold that one.
+        if let Err(refused) = params
             .limits
             .select_tx_expiry_close_after(Quota::at_most(2))
-            .expect("the limit's domain holds two");
+        {
+            assert!(refused.domain.is_singleton(), "{refused:?}");
+        }
         params.tx_queue = TxQueueConf::of_snapshot(&params.policy, &params.limits);
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(CountingLink::default());
         let actions =
@@ -6240,7 +6341,6 @@ mod facts_lock {
     #[test]
     fn a_reopen_clears_every_handshake_fact_and_closes_the_data_send_gate() {
         let (actions, _link) = bundle();
-        actions.fact_awaiting_open_ack(|slot| *slot = true);
         actions.fact_remote_peer_zid(|slot| *slot = Some([0x0B; 4].into()));
         actions.fact_peer_whatami(|slot| *slot = Some(1));
         actions.set_peer_init_caps(Some(crate::peer_init_caps::PeerInitCaps {
@@ -6256,15 +6356,13 @@ mod facts_lock {
             "the send limits are settled at establishment"
         );
         actions.reset_for_reopen();
-        let (awaiting, zid, whatami, caps) = actions.with_facts(|facts| {
+        let (zid, whatami, caps) = actions.with_facts(|facts| {
             (
-                facts.handshake.awaiting_open_ack,
                 facts.handshake.remote_peer_zid,
                 facts.handshake.peer_whatami,
                 facts.handshake.inbound_peer_init_caps,
             )
         });
-        assert!(!awaiting, "no OpenAck is awaited before the next OpenSyn");
         assert_eq!(zid, None, "the routing zid is the closed transport's");
         assert_eq!(whatami, None, "the role is the closed transport's");
         assert_eq!(caps, None, "the capabilities are the closed transport's");
@@ -6364,32 +6462,28 @@ mod facts_lock {
         assert!(!actions.is_established(), "no handshake ran");
     }
 
-    /// An awaited OpenAck is admitted, ends the wait and takes the peer's lease and bound in one
-    /// hold; a session that does not read the region extensions takes no bound. Turned red by an
-    /// admission that asks whether one is awaited, or writes the bound, in a hold of its own.
+    /// The OpenAck the step awaits is taken, the peer's lease and bound in one hold; a session that
+    /// does not read the region extensions takes no bound. Turned red by an admission that writes
+    /// the bound in a hold of its own.
     #[cfg(feature = "codec-open-body")]
     #[test]
-    fn an_admitted_open_ack_ends_the_wait_and_takes_the_lease() {
+    fn an_admitted_open_ack_takes_the_lease_and_the_bound_in_one_hold() {
         use crate::extbound::{encode_remote_bound_ext, peer_remote_bound, Bound};
-        use crate::session_actions::OpenAckAdmission;
         let (actions, _link) = bundle();
-        actions.fact_awaiting_open_ack(|slot| *slot = true);
         let bound = peer_remote_bound(&[encode_remote_bound_ext(Bound::South)]);
         let mut admitted = None;
         let holds = holds_in(|| admitted = Some(actions.admit_open_ack(5, 10, bound)));
-        assert_eq!(admitted, Some(OpenAckAdmission::Taken));
+        assert_eq!(admitted, Some(true));
         assert_eq!(
             holds, 1,
             "the OpenAck is judged and taken in one hold of the facts"
         );
-        let (awaiting, lease, bound) = actions.with_facts(|facts| {
+        let (lease, bound) = actions.with_facts(|facts| {
             (
-                facts.handshake.awaiting_open_ack,
                 actions.fact_peer_open_lease_ms(|slot| *slot),
                 facts.handshake.peer_remote_bound,
             )
         });
-        assert!(!awaiting, "the one awaited OpenAck has been taken");
         assert_eq!(lease, Some(5), "the lease the OpenAck advertised");
         assert_eq!(
             bound,
@@ -6398,45 +6492,18 @@ mod facts_lock {
         );
     }
 
-    /// An OpenAck no one awaits is dropped and takes nothing, whatever it carries: the wait, the
-    /// lease and the bound stay as they were.
-    #[cfg(feature = "codec-open-body")]
-    #[test]
-    fn an_open_ack_no_one_awaits_takes_nothing() {
-        use crate::extbound::{encode_remote_bound_ext, peer_remote_bound, Bound};
-        use crate::session_actions::OpenAckAdmission;
-        let (actions, _link) = bundle();
-        let bound = peer_remote_bound(&[encode_remote_bound_ext(Bound::South)]);
-        assert_eq!(
-            actions.admit_open_ack(5, 10, bound),
-            OpenAckAdmission::NotAwaited
-        );
-        let (awaiting, lease, bound) = actions.with_facts(|facts| {
-            (
-                facts.handshake.awaiting_open_ack,
-                actions.fact_peer_open_lease_ms(|slot| *slot),
-                facts.handshake.peer_remote_bound,
-            )
-        });
-        assert!(!awaiting, "nothing was awaited, and nothing is now");
-        assert_eq!(lease, None, "an OpenAck not awaited adopts no lease");
-        assert_eq!(bound, None, "an OpenAck not awaited writes no bound");
-    }
-
     /// An awaited OpenAck whose remote bound is present and invalid refuses the handshake and
-    /// takes nothing: it is still awaited, and neither its lease nor a bound is written. A session
-    /// that does not read the region extensions passes the entry over and takes the OpenAck, as
-    /// zenoh-pico's transport, which has none. Turned red by an admission that judges a bound it
-    /// does not read, or takes one it refused.
+    /// takes nothing: neither its lease nor a bound is written. A session that does not read the region
+    /// extensions passes the entry over and takes the OpenAck, as zenoh-pico's transport, which has
+    /// none. Turned red by an admission that judges a bound it does not read, or takes one it
+    /// refused.
     #[cfg(feature = "codec-open-body")]
     #[test]
     fn an_awaited_open_ack_with_an_invalid_bound_takes_nothing() {
         use crate::extbound::{peer_remote_bound, InvalidBound, REMOTE_BOUND_EXT_HEADER};
-        use crate::session_actions::OpenAckAdmission;
         use crate::transport_profile::{ExtEntryOwned, ExtEntryOwnedVariant};
         for reads in [true, false] {
             let (actions, _link) = super::bundle_reading_regions(reads);
-            actions.fact_awaiting_open_ack(|slot| *slot = true);
             let invalid = [ExtEntryOwned {
                 header: REMOTE_BOUND_EXT_HEADER,
                 body: ExtEntryOwnedVariant::CodecZenohExtZint(wz_codecs::ext_zint::ExtZint {
@@ -6449,21 +6516,15 @@ mod facts_lock {
             assert_eq!(reading, reads && cfg!(feature = "handshake-regions"));
             assert_eq!(
                 actions.admit_open_ack(5, 10, bound),
-                if reading {
-                    OpenAckAdmission::BoundRefused
-                } else {
-                    OpenAckAdmission::Taken
-                },
+                !reading,
                 "reads: {reads}"
             );
-            let (awaiting, lease, bound) = actions.with_facts(|facts| {
+            let (lease, bound) = actions.with_facts(|facts| {
                 (
-                    facts.handshake.awaiting_open_ack,
                     actions.fact_peer_open_lease_ms(|slot| *slot),
                     facts.handshake.peer_remote_bound,
                 )
             });
-            assert_eq!(awaiting, reading, "only a refused OpenAck ends no wait");
             assert_eq!(
                 lease,
                 (!reading).then_some(5),
@@ -6530,17 +6591,15 @@ mod facts_lock {
     #[cfg(all(feature = "codec-open-body", feature = "reassembly"))]
     #[test]
     fn the_fragment_rule_is_written_when_the_open_is_admitted() {
-        use crate::session_actions::OpenAckAdmission;
         let (actions, _link) = bundle();
         actions.fact_negotiated_patch(|slot| *slot = Some(u8::MAX));
         assert!(
             !actions.rx_fragment_markers(),
             "no Open admitted, no rule written"
         );
-        actions.fact_awaiting_open_ack(|slot| *slot = true);
         let mut admitted = None;
         let holds = holds_in(|| admitted = Some(actions.admit_open_ack(5, 10, Ok(None))));
-        assert_eq!(admitted, Some(OpenAckAdmission::Taken));
+        assert_eq!(admitted, Some(true));
         assert_eq!(holds, 1, "the rule is read in the admission's hold");
         assert!(
             actions.rx_fragment_markers(),
@@ -8421,15 +8480,10 @@ mod rx_sn_gate {
     #[cfg(feature = "codec-open-body")]
     #[test]
     fn an_admitted_open_ack_seeds_the_gate_on_the_peers_ring() {
-        use crate::session_actions::OpenAckAdmission;
         use crate::sn::{mask_from_res, RxConduits};
         let (actions, _link) = bundle();
         actions.set_peer_init_caps(caps(0x00));
-        actions.fact_awaiting_open_ack(|slot| *slot = true);
-        assert_eq!(
-            actions.admit_open_ack(5, 0, Ok(None)),
-            OpenAckAdmission::Taken
-        );
+        assert!(actions.admit_open_ack(5, 0, Ok(None)));
         let mut expected = RxConduits::default();
         expected.seed(mask_from_res(0x00), 0);
         assert_eq!(
@@ -8457,7 +8511,6 @@ mod rx_sn_gate {
         use crate::multicast_dispatch::{
             JoinBaseline, JoinOutcome, MulticastConfig, MulticastDispatcher,
         };
-        use crate::session_actions::OpenAckAdmission;
         use crate::session_fsm_multicast::SessionFsmMulticastState;
         use crate::session_zid::SessionZid;
         use core::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -8468,11 +8521,7 @@ mod rx_sn_gate {
 
         let (actions, _link) = bundle();
         actions.set_peer_init_caps(caps(0x00));
-        actions.fact_awaiting_open_ack(|slot| *slot = true);
-        assert_eq!(
-            actions.admit_open_ack(5, NEXT, Ok(None)),
-            OpenAckAdmission::Taken
-        );
+        assert!(actions.admit_open_ack(5, NEXT, Ok(None)));
         let mut group = MulticastDispatcher::<1>::new(MulticastConfig::new(5_000));
         assert!(group.create().open(), "the group asks for its link");
         let ready = group.notify_link_ready();
@@ -8957,6 +9006,70 @@ mod unicast_transport {
                 "the Close reads as a refused link exactly on a link its node admits"
             );
         }
+    }
+
+    /// A peer's Close, whatever its reason byte, ends the link marked as a Close: the cause reads
+    /// as the peer's ending the link, the handshake's end as the peer's Close, and a cause told
+    /// before the Close keeps its place, a handshake's end then read as its link lost; with none
+    /// told it reads as unanswered. Turned red by a Close that is not marked (the mark
+    /// `step_session` writes for `PeerClose`), a cause that reads the mark into itself, a Close
+    /// told over an earlier cause, or a told cause read as no end.
+    #[cfg(all(feature = "alloc", feature = "codec-close", feature = "rx-in-place"))]
+    #[test]
+    fn a_peers_close_is_kept_as_why_its_link_ended() {
+        use crate::link::{LinkCause, LinkCauseKind};
+        use crate::transport_refusal::HandshakeLoss;
+
+        for reason in [crate::close_reason::CloseReason::MaxSessions as u8, 0x42] {
+            let (actions, _link) = bundle();
+            let mut engine = engine(&actions);
+            assert_eq!(
+                actions.handshake_loss(),
+                HandshakeLoss::Unanswered,
+                "CONTROL: none told"
+            );
+            let close = [wz_codecs::wire_const::T_MID_CLOSE, reason];
+            let mut reader = crate::drive::DatagramReader::new();
+            let _ = crate::drive::dispatch_datagram(
+                &close,
+                &*actions,
+                &mut engine,
+                &mut reader,
+                0,
+                &mut |_: IterationEvent<'_, '_>| {},
+            );
+            assert_eq!(
+                actions.handshake_loss(),
+                HandshakeLoss::ClosedByPeer,
+                "{reason}"
+            );
+            assert_eq!(
+                actions.end_cause(),
+                LinkCause::new(LinkCauseKind::ClosedByPeer, 0)
+            );
+        }
+        let (actions, _link) = bundle();
+        let mut engine = engine(&actions);
+        actions.note_end_cause(LinkCause::new(LinkCauseKind::Timeout, 0));
+        let close = [wz_codecs::wire_const::T_MID_CLOSE, 0];
+        let mut reader = crate::drive::DatagramReader::new();
+        let _ = crate::drive::dispatch_datagram(
+            &close,
+            &*actions,
+            &mut engine,
+            &mut reader,
+            0,
+            &mut |_: IterationEvent<'_, '_>| {},
+        );
+        assert_eq!(
+            actions.handshake_loss(),
+            HandshakeLoss::LinkLost,
+            "the first cause is kept"
+        );
+        assert_eq!(
+            actions.end_cause(),
+            LinkCause::new(LinkCauseKind::Timeout, 0)
+        );
     }
 
     /// A transport message other than a `Frame` that the in-place receive reads (a KeepAlive
@@ -12577,7 +12690,9 @@ mod stray_init {
     use crate::extpatch::{CURRENT_PATCH, NO_PATCH};
     use crate::policy::HandshakeStrayMessage;
     use crate::session_fsm_unicast::{SessionFsmUnicastEvent as E, SessionFsmUnicastState as S};
-    use wz_codecs::wire_const::{FLAG_T_INIT_A, PROTOCOL_VERSION, T_MID_INIT};
+    use wz_codecs::wire_const::{
+        FLAG_T_INIT_A, FLAG_T_OPEN_A, PROTOCOL_VERSION, T_MID_INIT, T_MID_OPEN,
+    };
 
     type Actions = super::SessionLinkActions<PlainRuntime, StillClock>;
     type Machine = SessionEngine<PlainRuntime, StillClock>;
@@ -12615,13 +12730,16 @@ mod stray_init {
         0x03,
     ];
 
-    /// `INIT_ACK` delivered to the session, and the outcome of its dispatch, `None` where none
-    /// was told.
-    fn deliver(actions: &Actions, engine: &mut Machine) -> Option<bool> {
+    /// An OpenAck with a lease of 5 ms and an initial SN of 10.
+    const OPEN_ACK: [u8; 3] = [T_MID_OPEN | FLAG_T_OPEN_A, 5, 10];
+
+    /// `message` delivered to the session, and whether the machine was stepped with it, `None`
+    /// where no outcome was told.
+    fn deliver(actions: &Actions, engine: &mut Machine, message: &[u8]) -> Option<bool> {
         let mut reader = DatagramReader::default();
         let mut advanced = None;
         dispatch_datagram(
-            &INIT_ACK,
+            message,
             actions,
             engine,
             &mut reader,
@@ -12673,9 +12791,9 @@ mod stray_init {
 
     /// The InitAck the step awaits merges every extension of it, taking each capability it does
     /// not offer off (the CONTROL, which shows each merge reads it); the same InitAck reaching the
-    /// established session is handed to the machine, ends nothing and merges nothing, so the
-    /// session keeps every capability and the patch level it negotiated. Turned red by any merge
-    /// of an Init the step does not take (`drive::decide_admitted`).
+    /// established session is taken by no step, ends nothing and merges nothing, so the session
+    /// keeps every capability and the patch level it negotiated. Turned red by any merge of an
+    /// Init the step does not take (`drive::judge_handshake_step`).
     #[test]
     fn an_init_ack_past_the_establishment_merges_none_of_its_extensions() {
         let Some((actions, mut engine)) = failing_after([E::OutboundStart, E::LinkOpened]) else {
@@ -12683,7 +12801,7 @@ mod stray_init {
         };
         assert_eq!(engine.get_current_state(), S::SentInitSyn);
         negotiated_everything(&actions);
-        deliver(&actions, &mut engine);
+        deliver(&actions, &mut engine, &INIT_ACK);
         assert_eq!(
             actions.fact_negotiated_patch(|slot| *slot),
             Some(NO_PATCH),
@@ -12704,9 +12822,9 @@ mod stray_init {
         assert_eq!(engine.get_current_state(), S::Established);
         negotiated_everything(&actions);
         assert_eq!(
-            deliver(&actions, &mut engine),
-            Some(true),
-            "the InitAck is handed to the machine"
+            deliver(&actions, &mut engine, &INIT_ACK),
+            Some(false),
+            "no step of the machine awaits the InitAck"
         );
         assert_eq!(
             engine.get_current_state(),
@@ -12715,6 +12833,256 @@ mod stray_init {
         );
         for (capability, held) in still_negotiated(&actions) {
             assert!(held, "the session keeps the {capability} it negotiated");
+        }
+    }
+
+    /// The OpenAck the step awaits establishes the session, its lease and its initial SN taken
+    /// (the CONTROL); the same OpenAck reaching the established session is taken by no step, so
+    /// neither the lease nor the RX baseline moves and a frame already delivered stays a
+    /// duplicate. Turned red by an OpenAck admitted where no step awaits one
+    /// (`drive::judge_handshake_step`).
+    #[test]
+    fn an_open_ack_past_the_establishment_takes_nothing() {
+        let lease = |actions: &Actions| actions.fact_peer_open_lease_ms(|slot| *slot);
+        let awaiting = [E::OutboundStart, E::LinkOpened, E::InitAckReceived];
+        let Some((actions, mut engine)) = failing_after(awaiting) else {
+            return;
+        };
+        assert_eq!(engine.get_current_state(), S::GotInitAck);
+        let unseeded = actions.rx_sn();
+        assert_eq!(deliver(&actions, &mut engine, &OPEN_ACK), Some(true));
+        assert_eq!(engine.get_current_state(), S::Established, "CONTROL");
+        assert_eq!(lease(&actions), Some(5), "CONTROL: its lease is taken");
+        assert_ne!(actions.rx_sn(), unseeded, "CONTROL: its initial SN seeds");
+
+        let Some((actions, mut engine)) =
+            failing_after(awaiting.into_iter().chain([E::OpenAckReceived]))
+        else {
+            return;
+        };
+        assert_eq!(engine.get_current_state(), S::Established);
+        assert_eq!(deliver(&actions, &mut engine, &OPEN_ACK), Some(false));
+        assert_eq!(engine.get_current_state(), S::Established);
+        assert_eq!(lease(&actions), None, "no lease is taken");
+        assert_eq!(actions.rx_sn(), unseeded, "the baseline is not moved");
+    }
+}
+
+/// A JOIN and a transport OAM, which a unicast session has no use for, as zenoh's established
+/// receive reads them (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+/// `"Transport: {}. Message handling not implemented: {:?}",`): one read whole on an established
+/// session is read past, and one that does not decode, or that reaches the establishment, ends the
+/// link for a framing error.
+#[cfg(all(
+    wz_frame_admission,
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    feature = "codec-push",
+    feature = "rx-push",
+    not(feature = "tx-lend-only")
+))]
+mod no_unicast_use {
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+
+    use super::{bundle, NoEntropy, PlainRuntime, StillClock};
+    use crate::drive::{dispatch_datagram, step_session, DatagramReader, SessionEngine};
+    use crate::driver_loop::IterationEvent;
+    use crate::session_fsm_unicast::{SessionFsmUnicastEvent as E, SessionFsmUnicastState as S};
+    use wz_codecs::wire_const::{
+        FLAG_T_FRAME_R, FLAG_T_JOIN_S, FLAG_T_Z, T_MID_FRAME, T_MID_JOIN, T_MID_OAM,
+    };
+
+    type Actions = super::SessionLinkActions<PlainRuntime, StillClock>;
+    type Machine = SessionEngine<PlainRuntime, StillClock>;
+
+    /// The steps that take a dialled session to Established.
+    const ESTABLISHED: [E; 4] = [
+        E::OutboundStart,
+        E::LinkOpened,
+        E::InitAckReceived,
+        E::OpenAckReceived,
+    ];
+
+    /// A session taken through `steps` of its machine.
+    fn after(steps: &[E]) -> (Arc<Actions>, Machine) {
+        let (actions, _link) = bundle();
+        let mut engine =
+            crate::drive::new_session_engine::<PlainRuntime, StillClock>(&actions, NoEntropy);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        for event in steps {
+            step_session(&mut engine, *event);
+        }
+        (actions, engine)
+    }
+
+    /// `datagram` read by a session taken through `steps`: the state it is left in, how many
+    /// records the session's sink was handed, and the link's last receipt.
+    fn read(steps: &[E], datagram: &[u8]) -> (S, usize, Option<u64>) {
+        let (actions, mut engine) = after(steps);
+        let mut records = 0;
+        dispatch_datagram(
+            datagram,
+            &actions,
+            &mut engine,
+            &mut DatagramReader::default(),
+            7_000,
+            &mut |event: IterationEvent<'_, '_>| {
+                records += usize::from(matches!(event, IterationEvent::InPlace(_)));
+            },
+        );
+        (
+            engine.get_current_state(),
+            records,
+            actions.link.fact_last_inbound_at(|slot| *slot),
+        )
+    }
+
+    /// Each transport OAM by its body's encoding (a unit, a z64, a byte string), then one whose
+    /// chain holds the QoS extension, mandatory and defined for it, and one whose chain holds an
+    /// extension nobody defines, not mandatory.
+    fn oams() -> Vec<Vec<u8>> {
+        Vec::from([
+            Vec::from([T_MID_OAM, 0x01]),
+            Vec::from([T_MID_OAM | 0x20, 0x01, 0x05]),
+            Vec::from([T_MID_OAM | 0x40, 0x01, 0x02, 0xAB, 0xCD]),
+            Vec::from([T_MID_OAM | FLAG_T_Z, 0x01, 0x31, 0x05]),
+            Vec::from([
+                T_MID_OAM | FLAG_T_Z | 0x20,
+                0x01,
+                0x42,
+                0x02,
+                0xAB,
+                0xCD,
+                0x05,
+            ]),
+        ])
+    }
+
+    /// A JOIN of a peer with a 4-byte zid, its sizes and its lease of 10 s, with no chain, then
+    /// with the QoS extension (mandatory, the eight pairs of sequence numbers).
+    fn joins() -> Vec<Vec<u8>> {
+        let body = [
+            0x09, 0x31, 0xA0, 0xA1, 0xA2, 0xA3, 0x00, 0x00, 0x10, 0x90, 0x4E, 0x07, 0x09,
+        ];
+        let plain = [&[T_MID_JOIN | FLAG_T_JOIN_S][..], &body].concat();
+        let qos = [
+            &[T_MID_JOIN | FLAG_T_JOIN_S | FLAG_T_Z][..],
+            &body,
+            &[0x51, 0x10],
+            &[0x01; 16],
+        ]
+        .concat();
+        Vec::from([plain, qos])
+    }
+
+    /// The messages this build reads that a unicast session has no use for.
+    fn messages() -> Vec<Vec<u8>> {
+        let mut messages = oams();
+        if cfg!(feature = "codec-join") {
+            messages.extend(joins());
+        }
+        messages
+    }
+
+    /// A reliable `Frame` at SN 1 that carries one put.
+    fn frame() -> Vec<u8> {
+        let push = crate::push_build::build_push_literal("a/1", b"v")
+            .expect("a literal put")
+            .encode_to_vec();
+        [&[T_MID_FRAME | FLAG_T_FRAME_R, 0x01][..], &push].concat()
+    }
+
+    /// An established session reads past each of them to the `Frame` behind it in the batch,
+    /// whose record it hands its sink. CONTROL: the `Frame` alone hands the one record. Turned red
+    /// by a message that ends the link, or one that ends the walk of its batch.
+    #[test]
+    fn an_established_session_reads_past_it_to_the_frame_behind_it() {
+        let frame = frame();
+        assert_eq!(
+            read(&ESTABLISHED, &frame),
+            (S::Established, 1, Some(7_000)),
+            "CONTROL"
+        );
+        for message in messages() {
+            let batch = [&message[..], &frame].concat();
+            assert_eq!(
+                read(&ESTABLISHED, &batch),
+                (S::Established, 1, Some(7_000)),
+                "{message:02x?}"
+            );
+        }
+    }
+
+    /// One read past is a sign of the peer's life: it stamps the link's last receipt, as each
+    /// batch zenoh reads renews the lease before its messages are read
+    /// (`io/zenoh-transport/src/unicast/universal/link.rs` @ `lease_tracker.reset();`) and each
+    /// message zenoh-pico decodes marks its peer heard
+    /// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `peer->common._received = true;`). The
+    /// session's clock stands at 0. Turned red by a message read past that stamps nothing.
+    #[test]
+    fn one_read_past_keeps_the_peers_lease() {
+        assert_eq!(read(&ESTABLISHED, &[]).2, None, "CONTROL: nothing received");
+        for message in messages() {
+            assert_eq!(
+                read(&ESTABLISHED, &message),
+                (S::Established, 0, Some(0)),
+                "{message:02x?}"
+            );
+        }
+    }
+
+    /// One cut short anywhere, an OAM of the reserved encoding, and one whose chain holds a
+    /// mandatory extension it does not define do not decode, as upstream's read of each fails
+    /// (`commons/zenoh-codec/src/common/extension.rs` @ `if u.is_mandatory() {`), and end the link.
+    /// Turned red by a read that takes any of them as whole.
+    #[test]
+    fn one_that_does_not_decode_ends_the_link() {
+        let mut broken = Vec::new();
+        for message in messages() {
+            broken.extend((1..message.len()).map(|cut| message[..cut].to_vec()));
+            // The chain, where it has none, made of one mandatory unit extension of id 0xE.
+            if message[0] & FLAG_T_Z == 0 && message[0] & 0x1F == T_MID_JOIN {
+                let mut mandatory = message;
+                mandatory[0] |= FLAG_T_Z;
+                mandatory.push(0x1E);
+                broken.push(mandatory);
+            }
+        }
+        broken.push(Vec::from([T_MID_OAM | FLAG_T_Z, 0x01, 0x1E]));
+        broken.push(Vec::from([T_MID_OAM | 0x60, 0x01]));
+        for message in broken {
+            assert_eq!(read(&ESTABLISHED, &message).0, S::Closing, "{message:02x?}");
+        }
+    }
+
+    /// In the establishment, where each step takes one message and no other, a whole one ends the
+    /// attempt, as zenoh's handshake refuses it
+    /// (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+    /// `"Received an invalid message in response to an InitSyn on {}: {:?}",`). Turned red by a
+    /// message read past whatever state the session is in.
+    #[test]
+    fn one_that_reaches_the_establishment_ends_the_attempt() {
+        for message in messages() {
+            for steps in [&ESTABLISHED[..2], &ESTABLISHED[..3]] {
+                assert_eq!(read(steps, &message).0, S::Closing, "{message:02x?}");
+            }
+            #[cfg(feature = "session-unicast-accept")]
+            assert_eq!(
+                read(&[E::InboundStart], &message).0,
+                S::Closing,
+                "{message:02x?}"
+            );
+        }
+    }
+
+    /// A build without the JOIN's codec cannot read where one ends, so it takes a JOIN as it takes
+    /// an id it does not know. Turned red by a JOIN read past at an extent nothing read.
+    #[cfg(not(feature = "codec-join"))]
+    #[test]
+    fn a_join_a_build_cannot_read_ends_the_link() {
+        for join in joins() {
+            assert_eq!(read(&ESTABLISHED, &join).0, S::Closing, "{join:02x?}");
         }
     }
 }

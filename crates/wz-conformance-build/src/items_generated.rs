@@ -79,10 +79,12 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("get-options", &["core", "pico"]),
     ("link-report", &["core", "pico"]),
     ("callbacks-refused", &["core", "pico"]),
+    ("thread-names", &["core", "pico", "c"]),
     ("locality-check", &["core", "pico"]),
     ("encoding-parts", &["core", "pico"]),
     ("publication-options", &["core", "pico"]),
     ("publication-targets", &["core", "pico"]),
+    ("publication-fallback", &["core", "pico"]),
     ("publisher-settings", &["core", "pico"]),
     ("publisher-metadata", &["core", "pico"]),
     ("link-tls", &["core", "pico"]),
@@ -174,6 +176,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("handshake-sieve", &["core", "pico", "c"]),
     ("interface-list-no-heap", &["core", "pico"]),
     ("face-send-places", &["core", "pico"]),
+    ("prepared-group-puts", &["core", "pico"]),
     ("rx-key-plans", &["core", "pico"]),
     ("concurrent-reads", &["core", "pico", "c"]),
     ("reassembly-router", &["core", "pico", "c"]),
@@ -185,6 +188,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("outbound-key-canon", &["core", "pico"]),
     ("scouting-ext-read-past", &["core", "pico"]),
     ("declaration-refusal-excludes", &["core", "pico"]),
+    ("unheld-token-retraction", &["core", "pico"]),
 ];
 
 /// Each layout switch that is not a capability (`wz_config.arm_switches`) and the ABIs whose

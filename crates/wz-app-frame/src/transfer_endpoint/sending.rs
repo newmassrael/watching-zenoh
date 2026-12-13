@@ -12,7 +12,9 @@ use wz_session_core::transfer_procedure::{
 
 use super::receiving::Reply;
 use super::{End, Endpoint, Event, Node, Outcome, Owed, Receiver, SendRefused, Slots, Written};
-use crate::transfer_message::{self, Class, IdCount, Message, OfferResult, PieceSize, Role, To};
+use crate::transfer_message::{
+    self, Answered, Class, IdCount, Message, OfferResult, PieceSize, Role, To,
+};
 
 /// A message being sent.
 pub struct MessageSlot<'w> {
@@ -798,7 +800,8 @@ impl<'w> Endpoint<'_, 'w> {
     pub(super) fn answered(&mut self, message: &Message<'_, '_>, from: Option<Node>, now_ms: u64) {
         let result = message.role(Role::Result);
         let answer = result.and_then(|value| self.plan.result_of(value));
-        let accepted = answer == Some(OfferResult::Accepted);
+        let said = self.plan.answered(Class::Answer, result);
+        let accepted = said == Some(Answered::Accepted);
         let number = message.role(Role::Receiver);
         let sent = self.sent_as(message);
         let of = sent.and_then(|at| self.receiver_called(at, number));
@@ -830,7 +833,7 @@ impl<'w> Endpoint<'_, 'w> {
         let event = if accepted {
             receiver.piece = message.role(Role::PieceBytes).filter(|bytes| *bytes != 0);
             PeerEvent::AnswerAccepted
-        } else if answer == Some(OfferResult::Busy) && receiver.busy < self.options.busy_retries {
+        } else if said == Some(Answered::Busy) && receiver.busy < self.options.busy_retries {
             receiver.busy += 1;
             PeerEvent::AnswerBusy
         } else {
@@ -897,11 +900,9 @@ impl<'w> Endpoint<'_, 'w> {
             return;
         };
         let result = message.role(Role::Result);
-        let event = match result {
-            Some(result) if self.plan.result_of(result) != Some(OfferResult::Accepted) => {
-                PeerEvent::PeerRefused
-            }
-            _ => PeerEvent::EndConfirmed,
+        let event = match self.plan.answered(Class::EndAnswer, result) {
+            Some(Answered::Accepted) => PeerEvent::EndConfirmed,
+            _ => PeerEvent::PeerRefused,
         };
         let Some(receiver) = self.receivers.held_mut(of) else {
             return;

@@ -476,9 +476,9 @@ pub enum Due {
 pub enum OpenProgress {
     /// Not up yet; the waker given is woken when that changes.
     Opening,
-    /// Up.
+    /// It came up, and may have ended since: that end is the link's, which its reads meet.
     Open,
-    /// It will not come up.
+    /// It never came up and will not.
     Closed,
 }
 
@@ -1030,14 +1030,14 @@ impl Link {
     }
 
     fn is_gone(&self) -> bool {
-        matches!(self.state(), AppLinkState::Closing | AppLinkState::Closed)
+        is_gone(self.state())
     }
 
     /// Whether the link has gone and its row holds nothing due that names it, nor a call of the
     /// program's out on it.
     fn is_done(&self) -> bool {
         self.released
-            && self.state() == AppLinkState::Closed
+            && has_ended(self.state())
             && !self.close_due
             && !self.drained_due
             && self.calls_out == 0
@@ -1146,6 +1146,23 @@ impl Link {
         }
         effects
     }
+}
+
+/// Whether a link in `state` is gone or going: let go of by the session, or ended, whether or not
+/// it came up first.
+fn is_gone(state: AppLinkState) -> bool {
+    matches!(
+        state,
+        AppLinkState::Closing
+            | AppLinkState::Closed
+            | AppLinkState::Withdrawing
+            | AppLinkState::Refused
+    )
+}
+
+/// Whether a link in `state` has ended, whether or not it came up first.
+fn has_ended(state: AppLinkState) -> bool {
+    matches!(state, AppLinkState::Closed | AppLinkState::Refused)
 }
 
 /// Why `event`, which ended a link, ended it: the program's close, and a send it answered closed,
@@ -1318,8 +1335,8 @@ impl LentQueues {
     /// `base` is aligned to [`crate::bounded::ARENA_ALIGN`] and reaches [`Self::bytes`] of
     /// `rows`, `bare` and `queue` bytes, valid for reads and writes, the queues among them
     /// written (an arena's zeroed span is), which nothing reaches but the one table they are lent
-    /// to ([`AppLinkTable::lend_rows`]) from then until the lender withdraws them
-    /// ([`AppLinkTable::withdraw`]).
+    /// to from then until they are withdrawn: for a session, as long as what it keeps the storage
+    /// by is held ([`Self::kept_by`]).
     pub const unsafe fn over(base: NonNull<u8>, rows: usize, bare: usize, queue: Quota) -> Self {
         Self {
             base,
@@ -1362,6 +1379,16 @@ impl LentQueues {
             queue,
             per_link: Some(memory),
         }
+    }
+
+    /// The storage with `hold`, what it stands by: the one form a session lends it in
+    /// (`SessionTransport::lend_rows`), whose lease then keeps the hold until the rows are
+    /// withdrawn.
+    ///
+    /// # Safety
+    /// The storage stands, as [`Self::over`] asks, for as long as `hold` is not dropped.
+    pub const unsafe fn kept_by<K>(self, hold: K) -> KeptQueues<K> {
+        KeptQueues { queues: self, hold }
     }
 
     /// Whether each link takes its queues of a memory of its own as it takes its row, the storage
@@ -1430,6 +1457,14 @@ impl LentQueues {
             None => Link::with_storage(0, 0),
         }
     }
+}
+
+/// A session's storage for the rows of its links and what it stands by
+/// ([`LentQueues::kept_by`]): the storage is there for as long as `hold` is, and the two are lent
+/// together, so no table reaches rows whose memory went back.
+pub struct KeptQueues<K> {
+    pub(crate) queues: LentQueues,
+    pub(crate) hold: K,
 }
 
 /// Storage a test lends a table as an arena's span is lent: aligned as one, zero, given back
@@ -1679,8 +1714,9 @@ impl AppLinkTable {
     /// the program accepts for it or the group it joins ([`Self::reserve_lent`]), each holding what
     /// a link of any kind held to the session's bound takes. A link the session opens takes one of
     /// these rows and nothing of the heap, and none past them. The lender the session opens its
-    /// links by, and withdraws the rows by once its links are let go ([`Self::withdraw`]).
-    pub fn lend_rows(&mut self, queues: LentQueues) -> Lender {
+    /// links by, and withdraws the rows by once its links are let go ([`Self::withdraw`]). A
+    /// session lends them by `SessionTransport::lend_rows` alone, whose lease withdraws them.
+    pub(crate) fn lend_rows(&mut self, queues: LentQueues) -> Lender {
         // A count no table lives long enough to wrap, so no two lends share a lender.
         self.lenders = self.lenders.saturating_add(1);
         let lender = Lender(NonZeroU64::new(self.lenders).unwrap_or(NonZeroU64::MAX));
@@ -1700,13 +1736,19 @@ impl AppLinkTable {
     /// its row with no storage, so what the program hands in on it after is refused. Called once
     /// the lender's links are let go and none of its writers is offering what one holds, before the
     /// storage goes back to whoever gave it.
-    pub fn withdraw(&mut self, lender: Lender) {
+    pub(crate) fn withdraw(&mut self, lender: Lender) {
         self.rows.withdraw(lender);
         for row in self.rows.iter_mut() {
             if row.link.rows_of == Some(lender) {
                 row.link.rows_of = None;
             }
         }
+    }
+
+    /// The rows the table holds in storage sessions lent it ([`Self::lend_rows`]), free and held
+    /// alike: none once every lender has withdrawn its own.
+    pub fn lent_rows(&self) -> usize {
+        self.rows.lent_len()
     }
 
     /// The rows of the heap the table has room for before it must grow, free and held alike.
@@ -1973,7 +2015,9 @@ impl AppLinkTable {
         effects
     }
 
-    /// Where a link the session waits to open stands; `waker` is kept while it is Opening.
+    /// Where a link the session waits to open stands; `waker` is kept while it is Opening. A link
+    /// that came up answers `Open` whatever happened to it since, so the answer does not depend
+    /// on when the session looks: its end is the link's, which its reads meet.
     pub fn poll_open(&mut self, handle: LinkHandle, waker: Option<&Waker>) -> OpenProgress {
         let Some(link) = self.link_mut(handle) else {
             return OpenProgress::Closed;
@@ -1983,8 +2027,11 @@ impl AppLinkTable {
                 keep(&mut link.opener, waker);
                 OpenProgress::Opening
             }
-            AppLinkState::Open | AppLinkState::Blocked => OpenProgress::Open,
-            AppLinkState::Closing | AppLinkState::Closed => OpenProgress::Closed,
+            AppLinkState::Open
+            | AppLinkState::Blocked
+            | AppLinkState::Closing
+            | AppLinkState::Closed => OpenProgress::Open,
+            AppLinkState::Withdrawing | AppLinkState::Refused => OpenProgress::Closed,
         }
     }
 
@@ -1999,7 +2046,7 @@ impl AppLinkTable {
         cause: crate::link::LinkCause,
     ) -> Result<(), InboundRefusal> {
         let link = self.link_mut(handle).ok_or(InboundRefusal::NoSuchLink)?;
-        if link.state() == AppLinkState::Closed {
+        if has_ended(link.state()) {
             return Err(InboundRefusal::Closed);
         }
         link.cause = cause;
@@ -2039,7 +2086,7 @@ impl AppLinkTable {
         event: ProgramEvent,
     ) -> Result<Effects, InboundRefusal> {
         let link = self.link_mut(handle).ok_or(InboundRefusal::NoSuchLink)?;
-        if link.state() == AppLinkState::Closed {
+        if has_ended(link.state()) {
             return Err(InboundRefusal::Closed);
         }
         Ok(match event {
@@ -2083,7 +2130,10 @@ impl AppLinkTable {
         };
         match link.state() {
             AppLinkState::Opening => return Err(InboundRefusal::NotOpen),
-            AppLinkState::Closing | AppLinkState::Closed => return Err(InboundRefusal::Closed),
+            AppLinkState::Closing
+            | AppLinkState::Closed
+            | AppLinkState::Withdrawing
+            | AppLinkState::Refused => return Err(InboundRefusal::Closed),
             AppLinkState::Open | AppLinkState::Blocked => {}
         }
         if remote.len() > SOURCE_MAX {
@@ -2160,7 +2210,10 @@ impl AppLinkTable {
         }
         match link.state() {
             AppLinkState::Opening => return Err(InboundRefusal::NotOpen),
-            AppLinkState::Closing | AppLinkState::Closed => return Err(InboundRefusal::Closed),
+            AppLinkState::Closing
+            | AppLinkState::Closed
+            | AppLinkState::Withdrawing
+            | AppLinkState::Refused => return Err(InboundRefusal::Closed),
             AppLinkState::Open | AppLinkState::Blocked => {}
         }
         if link.kind == AppLinkKind::Group && meta.source.is_none() {
@@ -2370,7 +2423,7 @@ impl AppLinkTable {
         };
         match link.state() {
             AppLinkState::Open if link.remainder.is_empty() => true,
-            AppLinkState::Closing | AppLinkState::Closed => true,
+            state if is_gone(state) => true,
             AppLinkState::Opening => {
                 keep(&mut link.opener, waker);
                 false
@@ -2402,7 +2455,10 @@ impl AppLinkTable {
         match link.state() {
             AppLinkState::Open if link.remainder.is_empty() => true,
             AppLinkState::Open | AppLinkState::Blocked if behind => true,
-            AppLinkState::Closing | AppLinkState::Closed => true,
+            AppLinkState::Closing
+            | AppLinkState::Closed
+            | AppLinkState::Withdrawing
+            | AppLinkState::Refused => true,
             AppLinkState::Opening => {
                 keep(&mut link.opener, waker);
                 false
@@ -2444,7 +2500,10 @@ impl AppLinkTable {
                 keep(&mut link.writer, waker);
                 SendGate::Blocked
             }
-            AppLinkState::Closing | AppLinkState::Closed => SendGate::Closed,
+            AppLinkState::Closing
+            | AppLinkState::Closed
+            | AppLinkState::Withdrawing
+            | AppLinkState::Refused => SendGate::Closed,
             // Another call of the program's is out on the link: a send, or the open the program
             // reported up from inside it.
             AppLinkState::Open if link.calls_out > 0 => SendGate::Busy,
@@ -3591,9 +3650,54 @@ mod tests {
         // The program reporting closed while its close runs closes the link; the row holds the
         // handle until the close returns, so no call of the program's names a freed handle.
         let _ = table.event(handle, ProgramEvent::Closed).unwrap();
-        assert_eq!(table.state(handle), Some(AppLinkState::Closed));
+        assert_eq!(table.state(handle), Some(AppLinkState::Refused));
         assert!(table.close_done(handle).is_empty());
         assert_eq!(table.state(handle), None);
+    }
+
+    /// An open the session waits on answers the same whenever it looks: a link that came up
+    /// answers up after the program said it is gone, and after the session let it go, its end
+    /// read then as a closed stream; a link that never came up answers refused, whether the
+    /// program refused it, said it is gone first, or the session let it go first and the program
+    /// reported it up after. Turned red by an end that turns a link that came up into one that
+    /// will not come up, which a session that looks late reads as a refused dial.
+    #[test]
+    fn an_open_answers_up_for_a_link_that_came_up_whenever_it_is_asked() {
+        let mut table = AppLinkTable::new();
+        let up = open_stream(&mut table);
+        let _ = table.event(up, ProgramEvent::Closed).expect("held");
+        assert_eq!(table.state(up), Some(AppLinkState::Closed));
+        assert_eq!(table.poll_open(up, None), OpenProgress::Open);
+        let mut buf = [0u8; 4];
+        assert_eq!(table.read_stream(up, &mut buf, None), StreamRead::End);
+
+        let let_go = open_stream(&mut table);
+        let _ = table.release(let_go);
+        assert_eq!(table.state(let_go), Some(AppLinkState::Closing));
+        assert_eq!(table.poll_open(let_go, None), OpenProgress::Open);
+
+        let refused = table.reserve(AppLinkKind::StreamDial, QUEUE);
+        let _ = table.opened(refused, ProgramOpen::Refused);
+        assert_eq!(table.state(refused), Some(AppLinkState::Refused));
+        assert_eq!(
+            table.poll_open(refused, None),
+            OpenProgress::Closed,
+            "CONTROL"
+        );
+
+        let withdrawn = table.reserve(AppLinkKind::StreamDial, QUEUE);
+        let _ = table.opened(withdrawn, ProgramOpen::Pending);
+        let _ = table.release(withdrawn);
+        assert_eq!(table.state(withdrawn), Some(AppLinkState::Withdrawing));
+        let _ = table
+            .event(withdrawn, ProgramEvent::Connected)
+            .expect("held");
+        assert_eq!(
+            table.state(withdrawn),
+            Some(AppLinkState::Withdrawing),
+            "an up after the session let go is not heard"
+        );
+        assert_eq!(table.poll_open(withdrawn, None), OpenProgress::Closed);
     }
 
     #[test]

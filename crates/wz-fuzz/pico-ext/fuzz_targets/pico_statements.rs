@@ -526,7 +526,11 @@ fn link_settings(a: &mut Reader) {
     settings.reserved[0] = if reserved & 1 == 1 { reserved } else { 0 };
     settings.initial_sn = a.u64();
     let cut = usize::from(a.u8() % 4);
-    settings.struct_size -= cut;
+    if cut > 0 {
+        // A byte short of the whole is a program built before the members at its end, which is
+        // taken: the first version ends where `batch_size` begins.
+        settings.struct_size = core::mem::offset_of!(zext_link_settings_t, batch_size) - cut;
+    }
     let locator = a.c_field();
     let Some(mut config) = config() else {
         return;
@@ -550,7 +554,7 @@ fn link_settings(a: &mut Reader) {
     if cut > 0 {
         assert_eq!(
             rc, Z_EINVAL,
-            "config_link_settings took a statement short of its struct"
+            "config_link_settings took a statement short of its first version"
         );
     } else if locator.as_bytes().is_empty()
         || settings.sn_resolution > ZEXT_SN_RESOLUTION_BITS_64

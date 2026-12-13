@@ -122,7 +122,7 @@ fn places(count: usize) -> RoomPlaces {
         .expect("the arena has the places")
 }
 
-/// `count` rows of the table of rooms, each place made at its face's first hold, as the open
+/// `count` rows of the table of rooms, each place made as its face's link is placed, as the open
 /// counts them where the tables take their memory on use.
 #[cfg(all(
     wz_on_use,
@@ -513,18 +513,19 @@ fn a_faces_room_lies_at_its_own_place() {
     assert!(answers.asked(90).is_empty());
 }
 
-/// Where the tables take their memory on use, a face's place in the table of rooms is made at its
-/// first hold of a wait and kept for the place's next face: none when the rooms are made, one for
-/// the one face held, still one once it is let go of and its place held again, none past the
-/// table, and the place made is the one a publish asks. Turned red by rooms that make every row's
-/// place when made (`RoomTable::over` making a place for each row, as the forms that lay the
-/// places out write one), by a `forget` that makes a place (`RoomTable::held`
-/// reading through `made_mut`), or by a hold that makes no place (`RoomTable::taken` reading
-/// through `row_mut`).
+/// Where the tables take their memory on use, a face's place in the table of rooms is made as its
+/// link is placed (`LinkRooms::make`), before any hold, and kept for the place's next face: none
+/// when the rooms are made, none for a let-go of a place no link made, one for the one link made,
+/// which its hold makes no other, still one once its face is let go of and its place held again,
+/// one more where a hold finds no place made, none past the table, and the place made is the one
+/// a publish asks. Turned red by rooms that make every row's place when made (`RoomTable::over`
+/// making a place for each row, as the forms that lay the places out write one), by a `forget`
+/// that makes a place (`RoomTable::held` reading through `made_mut`), or by a make or a hold
+/// that makes no place (`RoomTable::taken` reading through `row_mut`).
 #[cfg(wz_on_use)]
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
-fn an_on_use_rooms_place_is_made_at_its_faces_first_hold() {
+fn an_on_use_rooms_place_is_made_as_its_link_is_placed() {
     let answers = Answers::default();
     let rooms = rooms(&answers);
     assert_eq!(
@@ -534,8 +535,14 @@ fn an_on_use_rooms_place_is_made_at_its_faces_first_hold() {
     );
     rooms.forget(2);
     assert_eq!(rooms.places_made(), (0, 4), "letting go makes no place");
+    rooms.make(2);
+    assert_eq!(
+        rooms.places_made(),
+        (1, 4),
+        "the link's place alone, before any hold"
+    );
     rooms.hold(2, answers.face(20, true));
-    assert_eq!(rooms.places_made(), (1, 4), "the face's place alone");
+    assert_eq!(rooms.places_made(), (1, 4), "its hold makes no other");
     rooms.forget(2);
     rooms.hold(2, answers.face(21, true));
     assert_eq!(
@@ -543,10 +550,16 @@ fn an_on_use_rooms_place_is_made_at_its_faces_first_hold() {
         (1, 4),
         "the place is kept for its next face"
     );
+    rooms.hold(3, answers.face(30, true));
+    assert_eq!(
+        rooms.places_made(),
+        (2, 4),
+        "a hold makes the place no making made"
+    );
     rooms.hold(9, answers.face(90, true));
     assert_eq!(
         rooms.places_made(),
-        (1, 4),
+        (2, 4),
         "past the table nothing is made"
     );
     #[cfg(feature = "tx-held-wait")]
@@ -2309,6 +2322,46 @@ mod stalled_link {
                 (after.0 - before.0, after.1 - before.1),
                 (1, 1),
                 "the peer reads the declaration and the query once each (seed {seed:#x})"
+            );
+        });
+    }
+
+    /// A get sent while no face is owed a declaration walks no face for what it is owed, before it
+    /// or after it. CONTROL: the peer reads the query, and one sent while its link owes the peer a
+    /// declaration it had no room for walks the faces. Turned red by a send that walks the faces
+    /// where none is owed anything (`Session::tell_faces_owed`).
+    #[cfg(all(feature = "query", not(wz_plans), not(wz_told_at_once)))]
+    #[test]
+    fn a_get_sent_while_no_face_is_owed_walks_no_face() {
+        use super::super::get::{ask, remote_get};
+        use std::sync::atomic::Ordering::SeqCst;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let asker = opened_on_a_stalling_link(&sim, 0xc5);
+            let walks = || asker.takes.owed_walks.load(SeqCst);
+            let before = walks();
+            assert_eq!(ask(&asker, "demo/q", &remote_get(), None).0, Ok(1));
+            assert_eq!(
+                walks() - before,
+                0,
+                "no face is owed anything (seed {seed:#x})"
+            );
+            sim.rest(&asker);
+            assert_eq!(
+                peer.seen(|seen| seen.queries),
+                1,
+                "CONTROL: the query is read"
+            );
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &asker, seed);
+            subscribe(&asker, "demo/stall/s").expect("the subscriber is declared");
+            let before = walks();
+            let _ = ask(&asker, "demo/q", &remote_get(), None);
+            assert!(
+                walks() > before,
+                "CONTROL: a declaration is owed (seed {seed:#x})"
             );
         });
     }

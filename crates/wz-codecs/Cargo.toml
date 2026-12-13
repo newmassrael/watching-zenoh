@@ -254,3 +254,10 @@ wz-codegen-build = { path = "../wz-codegen-build" }
 
 [lints]
 workspace = true
+
+# The integration tests as one executable (`scripts/lib/merge_tests.py`), named after the crate:
+# a run of several packages prints a test by its executable's name alone, which must say whose
+# test it is (`scripts/lib/test_sets.py`, `--check`).
+[[test]]
+name = "wz_codecs_it"
+path = "tests/it/main.rs"

@@ -93,7 +93,7 @@ use crate::bounded::{BoundedVec, KeyMaker, KeyUnkept, Profile, SeqsGrow, Storage
 const TOKEN: DeclKind = DeclKind::Token;
 use crate::caps;
 #[cfg(feature = "storage-profile")]
-use crate::id_map::{IdMap, IdRead, PeerDeclaration, PeerDeclarations, PeerIds};
+use crate::id_map::{IdRead, PeerDeclaration, PeerDeclarations, PeerIds};
 // Both fan paths ask INTERSECTION and never import `keyexpr_matches`: a token
 // keyexpr may itself be a pattern, and reading it as a literal key would hide a
 // token declared on `demo/*` from a subscriber on `demo/a`.
@@ -608,6 +608,12 @@ pub(crate) const fn wire_token_id(id: u64) -> u64 {
     }
 }
 
+/// Whether a peer's retraction of a token the table does not hold is told under the key the
+/// retraction carries, as zenoh's session tells it (`unheld-token-retraction`), or tells nothing, as
+/// zenoh-pico's drops it.
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+const TELLS_UNHELD_RETRACTION: bool = cfg!(feature = "unheld-token-retraction");
+
 /// What its set lends of the tokens the peer declared, to read: each operation lent the set's key
 /// handle.
 impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
@@ -867,14 +873,6 @@ impl<P: Storage> RemoteTokens<P> {
         keys: &'a P::Keys,
     ) -> <PeerDeclarations<P> as PeerIds<PeerDeclaration<P>, P::Keys>>::Ref<'a> {
         self.0.rows(keys, TOKEN)
-    }
-
-    /// The rows, to unbind.
-    fn tokens_mut<'a>(
-        &'a mut self,
-        keys: &'a P::Keys,
-    ) -> <PeerDeclarations<P> as PeerIds<PeerDeclaration<P>, P::Keys>>::Mut<'a> {
-        self.0.rows_mut(keys, TOKEN)
     }
 }
 
@@ -1341,7 +1339,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         if !self.quota.admits(self.slots.len().saturating_add(1)) {
             return Err(RegisterError::TableFull);
         }
-        if !self.key_quota.admits(keyexpr.len()) {
+        if !self.key_quota.admits_in::<P>(keyexpr.len()) {
             return Err(RegisterError::KeyexprTooLong);
         }
         let pattern = self.keys.key(keyexpr).map_err(|unkept| match unkept {
@@ -2042,7 +2040,7 @@ impl<P: Storage> RemoteTokens<P> {
             // No id left past the ones held: refused and counted as a full table refuses, and
             // not held under an id another token has.
             let Some(next) = self.next_sourced_id(keys) else {
-                self.tokens_mut(keys).count_refused();
+                self.0.count_refused(keys, TOKEN);
                 self.0.miss(TOKEN);
                 return None;
             };
@@ -2087,12 +2085,13 @@ impl<P: Storage> RemoteTokens<P> {
         // holds none of.
         #[cfg(not(feature = "alloc"))]
         let _ = (exts, peer_keyexpr_table);
-        (id, self.tokens_mut(keys).unbind(id).map(|row| row.keyexpr))
+        (id, self.0.unbind(keys, TOKEN, id).map(|row| row.keyexpr))
     }
 
     /// The keyexpr a retraction is told under: the text `removed`, the row it unbound, held, or,
     /// for an id the table never held, the one the retraction carries (`exts` against
-    /// `peer_keyexpr_table`), composed in `composed`. `None` when it carries none either.
+    /// `peer_keyexpr_table`), composed in `composed`, where the build tells such a retraction
+    /// (`unheld-token-retraction`). `None` when it carries none either, or the build tells none.
     /// `KeyText` is a `String` on the growable backing and a bounded buffer on the fixed one, so
     /// both are read as a `&str` and neither allocates here.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
@@ -2104,6 +2103,10 @@ impl<P: Storage> RemoteTokens<P> {
     ) -> Option<&'r str> {
         match removed {
             Some(s) => Some(s.as_ref()),
+            // Without `unheld-token-retraction`, as zenoh-pico's session drops a retraction of an
+            // id it does not hold (`vendor/zenoh-pico/src/session/liveliness.c` @
+            // `z_result_t _z_liveliness_process_remote_token_undeclare(_z_session_t *zn, uint32_t id,`).
+            None if !TELLS_UNHELD_RETRACTION => None,
             // R311y769 — the id is unknown, so FALL BACK to the keyexpr
             // the retraction carries itself. zenoh reaches its
             // `else if m.ext_wire_expr.wire_expr != WireExpr::empty()`
@@ -2355,9 +2358,8 @@ impl<P: Storage> RemoteTokens<P> {
     /// retracted in, whether the rows are told at once or by a caller handed each.
     #[cfg(feature = "storage-profile")]
     fn unbind_lowest(&mut self, keys: &P::Keys) -> Option<(u64, crate::id_map::KeyText<P>)> {
-        let mut tokens = self.tokens_mut(keys);
-        let id = tokens.entries().map(|(id, _)| id).min()?;
-        tokens.unbind(id).map(|row| (id, row.keyexpr))
+        let id = self.tokens(keys).into_entries().map(|(id, _)| id).min()?;
+        self.0.unbind(keys, TOKEN, id).map(|row| (id, row.keyexpr))
     }
 
     /// [`LivelinessSubscriberTable::flush_peer_tokens_on_link_loss`] for a caller whose subscribers take a bounded
@@ -3831,7 +3833,7 @@ mod tests {
     /// `Delete` for the other three. Turned red by the reading's choice of holding swapped for a
     /// retraction (`told_undeclared`), or a lost link's token written as anything but let go of
     /// (`take_lost`).
-    #[cfg(feature = "storage-profile")]
+    #[cfg(all(feature = "storage-profile", feature = "unheld-token-retraction"))]
     #[test]
     fn a_tokens_news_tells_a_retraction_no_table_held_apart_from_one_it_held() {
         let keys = crate::bounded::InlineKeys;
@@ -4181,7 +4183,10 @@ mod tests {
     /// The message is built by the PRODUCTION builder
     /// [`build_undeclare_token_with_keyexpr`](crate::declare_build::build_undeclare_token_with_keyexpr),
     /// not a hand-rolled fixture, so what the reader accepts is what wz emits.
-    #[cfg(feature = "keyexpr-wildcard-double")]
+    #[cfg(all(
+        feature = "keyexpr-wildcard-double",
+        feature = "unheld-token-retraction"
+    ))]
     #[test]
     fn an_undecl_token_for_an_unknown_id_falls_back_to_its_ext_keyexpr() {
         use crate::declare_build::build_undeclare_token_with_keyexpr;
@@ -4223,6 +4228,46 @@ mod tests {
             (captured[0].0, captured[0].1.as_str()),
             (LivelinessSampleKind::Delete, "liveliness/svc/api"),
             "the Delete names the keyexpr the ext_wire_expr carried",
+        );
+    }
+
+    /// A build without `unheld-token-retraction` (the zenoh-pico preset's) tells nothing of a
+    /// retraction of a token it does not hold, even one whose extension names its key, as
+    /// zenoh-pico's session drops it; a held token's retraction is still told. The CONTROL is the
+    /// held token's `Put` and `Delete` around it. Turned red by the fallback reached in such a
+    /// build (the `TELLS_UNHELD_RETRACTION` arm of `retracted_key` dropped).
+    #[cfg(not(feature = "unheld-token-retraction"))]
+    #[test]
+    fn an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it() {
+        use crate::declare_build::build_undeclare_token_with_keyexpr;
+
+        let mut reg = LivelinessSubscriberRegistry::new();
+        let sink: Arc<Mutex<Vec<_>>> = Arc::new(Mutex::new(Vec::new()));
+        reg.register(1, "t/a", false, make_subscriber(sink.clone()))
+            .unwrap();
+        let declared = DeclareOwnedVariant::CodecZenohDeclToken(decl_token(7, 0, Some("t/a")));
+        let unheld =
+            build_undeclare_token_with_keyexpr(crate::policy::DeclareQosExt::Stamped, "t/a")
+                .expect("build sourced undeclare")
+                .body;
+        let retracted = DeclareOwnedVariant::CodecZenohUndeclToken(undecl_token(7));
+        for record in [&unheld, &declared, &retracted, &unheld] {
+            reg.dispatch_declare(record, &HashMap::new());
+        }
+
+        let told: Vec<(LivelinessSampleKind, String)> = sink
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(kind, key, ..)| (*kind, key.clone()))
+            .collect();
+        assert_eq!(
+            told,
+            [
+                (LivelinessSampleKind::Put, "t/a".to_string()),
+                (LivelinessSampleKind::Delete, "t/a".to_string()),
+            ],
+            "the unheld retractions told nothing around the held token's two samples"
         );
     }
 
@@ -4306,7 +4351,8 @@ mod tests {
     ///
     /// The second leg is the anti-vacuity one: the SAME message against an EMPTY
     /// table fires nothing, so the first leg measures the table rather than the
-    /// suffix bytes.
+    /// suffix bytes. A build without `unheld-token-retraction` has no fallback.
+    #[cfg(feature = "unheld-token-retraction")]
     #[test]
     fn the_fallback_resolves_an_aliased_ext_through_the_peer_table() {
         use crate::declare_ext_keyexpr::KEYEXPR_EXT_HEADER;

@@ -45,8 +45,7 @@ pub enum HandshakeMessage {
 /// What the dispatcher does with one handshake message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StrayVerdict {
-    /// The message is the one the step awaits, or the session is in no handshake step: it goes
-    /// on to the checks and the machine as before.
+    /// The message is the one the step awaits: it goes on to the checks and the machine.
     Pass,
     /// The message is out of its step and the attempt ends (`fail`).
     Reject,
@@ -70,16 +69,14 @@ pub const fn repeats_answered_step(awaited: HandshakeMessage, got: HandshakeMess
     )
 }
 
-/// The verdict on `got` in a step that awaits `awaited` (`None` outside the establishment, where
-/// this policy says nothing), under `policy`.
+/// The verdict on `got` in the step that awaits `awaited`, under `policy`. Outside the
+/// establishment no step awaits a message and there is no verdict to give: the dispatcher drops it
+/// there.
 pub const fn judge(
-    awaited: Option<HandshakeMessage>,
+    awaited: HandshakeMessage,
     got: HandshakeMessage,
     policy: HandshakeStrayMessage,
 ) -> StrayVerdict {
-    let Some(awaited) = awaited else {
-        return StrayVerdict::Pass;
-    };
     if awaited as u8 == got as u8 {
         return StrayVerdict::Pass;
     }
@@ -127,14 +124,12 @@ mod tests {
 
     const ALL: [HandshakeMessage; 4] = [InitSyn, InitAck, OpenSyn, OpenAck];
 
-    /// The awaited message passes in every step under both values, and outside the
-    /// establishment every message passes, since the policy says nothing there.
+    /// The awaited message passes in every step under both values.
     #[test]
-    fn the_awaited_message_and_any_message_outside_a_handshake_step_pass() {
+    fn the_awaited_message_passes() {
         for policy in [HandshakeStrayMessage::Fail, HandshakeStrayMessage::Ignore] {
             for message in ALL {
-                assert_eq!(judge(Some(message), message, policy), StrayVerdict::Pass);
-                assert_eq!(judge(None, message, policy), StrayVerdict::Pass);
+                assert_eq!(judge(message, message, policy), StrayVerdict::Pass);
             }
         }
     }
@@ -147,12 +142,12 @@ mod tests {
         for awaited in ALL {
             for got in ALL.into_iter().filter(|got| *got != awaited) {
                 assert_eq!(
-                    judge(Some(awaited), got, HandshakeStrayMessage::Fail),
+                    judge(awaited, got, HandshakeStrayMessage::Fail),
                     StrayVerdict::Reject,
                     "{awaited:?} given {got:?}"
                 );
                 assert_eq!(
-                    judge(Some(awaited), got, HandshakeStrayMessage::Ignore),
+                    judge(awaited, got, HandshakeStrayMessage::Ignore),
                     StrayVerdict::Drop,
                     "{awaited:?} given {got:?}"
                 );
@@ -193,21 +188,17 @@ mod tests {
     #[test]
     fn ignore_and_replay_answers_only_a_repeat_of_the_answered_step() {
         let policy = HandshakeStrayMessage::IgnoreAndReplay;
-        assert_eq!(judge(Some(OpenSyn), InitSyn, policy), StrayVerdict::Replay);
-        assert_eq!(judge(Some(OpenAck), InitAck, policy), StrayVerdict::Replay);
+        assert_eq!(judge(OpenSyn, InitSyn, policy), StrayVerdict::Replay);
+        assert_eq!(judge(OpenAck, InitAck, policy), StrayVerdict::Replay);
         for awaited in ALL {
-            assert_eq!(judge(Some(awaited), awaited, policy), StrayVerdict::Pass);
+            assert_eq!(judge(awaited, awaited, policy), StrayVerdict::Pass);
             for got in ALL.into_iter().filter(|got| *got != awaited) {
                 let expected = if repeats_answered_step(awaited, got) {
                     StrayVerdict::Replay
                 } else {
                     StrayVerdict::Drop
                 };
-                assert_eq!(
-                    judge(Some(awaited), got, policy),
-                    expected,
-                    "{awaited:?} {got:?}"
-                );
+                assert_eq!(judge(awaited, got, policy), expected, "{awaited:?} {got:?}");
             }
         }
         assert!(

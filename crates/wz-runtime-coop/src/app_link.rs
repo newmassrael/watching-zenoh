@@ -72,10 +72,11 @@ use alloc::sync::Arc;
 use core::ffi::c_int;
 use core::marker::PhantomData;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+use core::ptr::{addr_of_mut, NonNull};
 
 use wz_session_core::app_link_table::{
-    AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, InboundRefusal, LentQueues, LinkHandle,
-    LinkInterest, OpenProgress, SendGate, SendStep, StreamRead, DATAGRAM_MAX,
+    AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, InboundRefusal, LinkHandle, LinkInterest,
+    OpenProgress, SendGate, SendStep, StreamRead, DATAGRAM_MAX,
 };
 use wz_session_core::app_transport::{AppTransport, RowsLease, SessionTransport};
 use wz_session_core::byte_cells::{ByteBuf, CellFlag};
@@ -91,11 +92,12 @@ use crate::group_transport::{
 };
 use crate::ip_link::{owned_open_opened, BodyOf, OwnedLink};
 use crate::ip_stack::heap_link;
+use crate::kept::KeptHold;
 use crate::link_body::LinkBody;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
 use crate::session_drive::{
-    Dialled, LinkListener, LinkProto, LinkWait, LinkWaits, Locator, NoWaits, OpenedLink,
+    Dialled, LentRows, LinkListener, LinkProto, LinkWait, LinkWaits, Locator, NoWaits, OpenedLink,
     PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LONGEST_LOCATOR_LEN, LOOK_US,
 };
 use crate::stream_link::{
@@ -658,6 +660,8 @@ impl Held {
                     state,
                     wz_session_core::app_link::AppLinkState::Closing
                         | wz_session_core::app_link::AppLinkState::Closed
+                        | wz_session_core::app_link::AppLinkState::Withdrawing
+                        | wz_session_core::app_link::AppLinkState::Refused
                 )
             })
     }
@@ -1542,7 +1546,7 @@ impl AppGroupTransport {
     /// session gave the group
     /// (`SessionLinks::lend_groups`): a buffer it lent, or one of the group's own of the length it
     /// sized or of the widest datagram. A buffer of its own the heap refuses is
-    /// [`LinkOpenError::Exhausted`], before the program is asked.
+    /// [`LinkOpenError::NoMemory`], before the program is asked.
     pub fn join_bounded(
         transport: &SessionTransport,
         waits: &AppWaits,
@@ -1550,7 +1554,7 @@ impl AppGroupTransport {
         bound: Option<&OpenBound>,
         rx: GroupBuffer,
     ) -> Result<GroupHalves<Self>, LinkOpenError> {
-        let rx = GroupRx::of_heap(rx, DATAGRAM_MAX).ok_or(LinkOpenError::Exhausted)?;
+        let rx = GroupRx::of_heap(rx, DATAGRAM_MAX).ok_or(LinkOpenError::NoMemory)?;
         // A join the program of a bound transport answers later is kept under way, and no session
         // is seated on the group until its receive says it joined (`GroupReceive::opening`).
         let Port { held, under_way } =
@@ -1685,6 +1689,7 @@ impl GroupTransport for AppGroupTransport {
         match held.send_datagram(datagram) {
             Ok(taken) if taken == datagram.len() => GroupSend::Sent,
             Ok(0) => GroupSend::Full,
+            Err(_) if !held.carries() => GroupSend::Lost,
             Ok(_) | Err(_) => GroupSend::Failed,
         }
     }
@@ -1807,6 +1812,18 @@ impl GroupReceive for AppGroupReceive {
 /// `P` is the place every link holds its socket in ([`crate::erased_socket`]): the links' own two
 /// sockets' ([`AppSockets`]) until the composer of these links and a host's beside them, whose
 /// drivers share one body, states one place for all ([`AppLinks::placed_in`]).
+/// How [`AppLinks::make_in`] sets the links it makes: what the builders of [`AppLinks`] set one
+/// by one.
+pub struct AppMaking {
+    /// The length of each datagram link's receive buffer ([`AppLinks::with_rx_capacity`]).
+    pub rx_capacity: usize,
+    /// Whether the links' owner waits for their input ([`AppLinks::waited_by_owner`]).
+    pub owner_waits: bool,
+    /// The sleep every bounded open of the links waits on, on the session's clock
+    /// ([`AppLinks::with_open_bound`]); `None` for the wall clock's.
+    pub open_bound: Option<OpenBound>,
+}
+
 pub struct AppLinks<N: CountKind = OneTask, P = AppSockets> {
     transport: SessionTransport,
     /// The waits of the transport, made with the links: every link they open shares its wake.
@@ -1834,8 +1851,8 @@ pub struct AppLinks<N: CountKind = OneTask, P = AppSockets> {
     /// The place the links hold their sockets in.
     place: PhantomData<fn() -> P>,
     /// The session's lend of rows to the transport's table ([`SessionLinks::lend_program_queues`]),
-    /// given back as the links are dropped, before the storage the rows lie in.
-    rows: Option<RowsLease>,
+    /// given back as the links are dropped, and a count of the memory the rows lie in after them.
+    rows: Option<RowsLease<KeptHold>>,
 }
 
 /// The place of the sockets of [`AppLinks`]: the longest and most aligned of its stream and its
@@ -2007,6 +2024,73 @@ impl<N: CountKind, P> AppLinks<N, P> {
             joined: self.joined,
             place: PhantomData,
             rows: self.rows,
+        }
+    }
+
+    /// Make links over `transport` where they lie, at `at`, set as `making` says: the links
+    /// [`AppLinks::new`] then [`Self::counted_by`], [`Self::placed_in`],
+    /// [`Self::with_rx_capacity`], [`Self::waited_by_owner`] and [`Self::with_open_bound`] make,
+    /// each field written once where it stays, so the links are never a value on the stack of what
+    /// makes them, however many groups' ports they hold room for. A place that does not hold both
+    /// sockets of these links is refused at compile time.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self` and aligned for it.
+    pub unsafe fn make_in(at: NonNull<Self>, transport: SessionTransport, making: AppMaking) {
+        const {
+            assert!(
+                ErasedSocket::<P>::fits::<AppSockets>(),
+                "the place holds both sockets of the program's links"
+            );
+        }
+        let AppMaking {
+            rx_capacity,
+            owner_waits,
+            open_bound,
+        } = making;
+        let mut waits = AppWaits::new(Arc::clone(&transport.transport));
+        // The links' every bounded wait counts on the clock the bound sleeps on: a session has one.
+        if let Some(bound) = &open_bound {
+            waits.wake.count_on(bound);
+        }
+        // Every field named, so a field added to the links and not written here does not compile.
+        let _every_field = |links: &Self| {
+            let Self {
+                transport: _,
+                waits: _,
+                dial: _,
+                datagram_rx: _,
+                open_bound: _,
+                lent: _,
+                making: _,
+                cells: _,
+                group_rx: _,
+                joined: _,
+                place: _,
+                rows: _,
+            } = links;
+        };
+        let mut link_making = LinkMaking::DEFAULT;
+        link_making.owner_waits = owner_waits;
+        let at = at.as_ptr();
+        // SAFETY: the caller's: each field is written once through a pointer to it.
+        unsafe {
+            addr_of_mut!((*at).dial).write(AppStreamDial {
+                transport: transport.clone(),
+                waits: waits.clone(),
+                open_bound: open_bound.as_ref().map(Arc::clone),
+            });
+            addr_of_mut!((*at).transport).write(transport);
+            addr_of_mut!((*at).waits).write(waits);
+            addr_of_mut!((*at).datagram_rx).write(rx_capacity.clamp(1, DEFAULT_LINK_MTU));
+            addr_of_mut!((*at).open_bound).write(open_bound);
+            addr_of_mut!((*at).lent).write(Default::default());
+            addr_of_mut!((*at).making).write(link_making);
+            addr_of_mut!((*at).cells).write(Default::default());
+            addr_of_mut!((*at).group_rx).write(Default::default());
+            addr_of_mut!((*at).joined).write(JoinedPorts::default());
+            addr_of_mut!((*at).place).write(PhantomData);
+            addr_of_mut!((*at).rows).write(None);
         }
     }
 
@@ -2197,7 +2281,7 @@ where
     /// Every link opened from now on, its stream dial's among them, and every one the program
     /// accepts on a listener, takes a row of `queues` in the transport's table and none of the
     /// heap; the rows go back as the links are dropped.
-    fn lend_program_queues(&mut self, queues: LentQueues) {
+    fn lend_program_queues(&mut self, queues: LentRows) {
         // The rows a lend before took go back first: the table holds one lend of the session's.
         self.rows = None;
         self.transport.rows = None;
@@ -3065,6 +3149,27 @@ mod tests {
         );
     }
 
+    /// A send refused on a link the program closed loses the group's link, and one refused on a
+    /// link it still carries (the CONTROL) loses the datagram alone. Turned red by a send that
+    /// answers every refusal as the datagram's loss.
+    #[test]
+    fn a_group_send_the_program_refuses_loses_the_link_once_it_closed_it() {
+        let (script, transport) = transport();
+        let mut group = AppGroupTransport::join(
+            &session(&transport, 64),
+            &AppWaits::new(Arc::clone(&transport)),
+            "udp/239.7.7.7:7447#iface=lan7",
+        )
+        .expect("joined");
+        let handle = group.held.as_ref().unwrap().handle;
+        *script.answers.lock().unwrap() = vec![ProgramSend::Wrote(1)];
+        assert_eq!(group.try_send_to_group(b"part"), GroupSend::Failed);
+        assert!(group.carrier_up(), "CONTROL: the program carries the link");
+        transport.event(handle, ProgramEvent::Closed).unwrap();
+        assert_eq!(group.try_send_to_group(b"late"), GroupSend::Lost);
+        assert!(!group.carrier_up(), "the link is lost");
+    }
+
     #[test]
     fn a_group_is_joined_read_by_member_and_left_on_close() {
         let (script, transport) = transport();
@@ -3401,6 +3506,42 @@ mod tests {
             refused.answer_wait(),
             None,
             "an answered dial names nothing"
+        );
+    }
+
+    /// A dial the program reported up and then said is gone before the session asked it is made
+    /// all the same, its link ended by the peer's close, as a socket's connect that succeeded is
+    /// whose peer closed at once: the session then meets that end in its handshake, however late
+    /// it asks. The CONTROL is a dial the program said is gone before it came up, refused. Turned
+    /// red by a dial's answer that depends on when the session asks it, which a session that asks
+    /// late reads as a dial the other end did not take.
+    #[test]
+    fn a_dial_that_came_up_and_ended_before_it_was_asked_is_made() {
+        let (script, transport) = deferred();
+        let links = AppLinks::new(session(&transport, 64));
+        let mut late = links
+            .begin_initiator(Locator::tcp(PEER))
+            .expect("the program is asked");
+        let handle = script.opens.lock().unwrap()[0].0;
+        transport.event(handle, ProgramEvent::Connected).unwrap();
+        transport.event(handle, ProgramEvent::Closed).unwrap();
+        let made = late.poll().expect("the dial answered");
+        assert!(made.is_ok(), "the dial came up before it ended");
+        assert!(late.poll().is_none(), "a dial answers once");
+        assert_eq!(
+            transport.with(|table| table.end_cause(handle)),
+            Some(LostCause::PeerClosed),
+            "its link ended by the peer's close"
+        );
+
+        let mut refused = links
+            .begin_initiator(Locator::tcp(PEER))
+            .expect("the program is asked");
+        let never_up = script.opens.lock().unwrap()[1].0;
+        transport.event(never_up, ProgramEvent::Closed).unwrap();
+        assert!(
+            matches!(refused.poll(), Some(Err(LinkOpenError::Refused))),
+            "CONTROL"
         );
     }
 
@@ -4058,6 +4199,89 @@ mod tests {
             "each open let it go once it ended"
         );
         assert_eq!(until.armed_ms.load(ordering), OPEN_WAIT_MS);
+    }
+
+    /// Links made where they lie are set as the builders set them: the receive buffer cut to a
+    /// link's MTU, the owner waiting, and every bounded open, the stream dial's among them, arming
+    /// the one sleep they were given. The CONTROL makes the same links by the builders. Turned red
+    /// by a field `AppLinks::make_in` leaves at the default the builders do not, or a dial that
+    /// bounds its open by another sleep.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn links_made_where_they_lie_are_set_as_the_builders_set_them() {
+        let transport = Arc::new(AppTransport::new(
+            Box::new(HostLock::new()),
+            Box::new(Unanswered),
+        ));
+        let until = Arc::new(Until::default());
+        until.pass();
+        let built = AppLinks::new(session(&transport, 64))
+            .with_rx_capacity(usize::MAX)
+            .waited_by_owner()
+            .with_open_bound(Arc::clone(&until) as OpenBound);
+        let mut place = core::mem::MaybeUninit::<AppLinks>::uninit();
+        // SAFETY: the place is an `AppLinks`'s, aligned for it, and read once made.
+        let made = unsafe {
+            <AppLinks>::make_in(
+                NonNull::from(&mut place).cast(),
+                session(&transport, 64),
+                AppMaking {
+                    rx_capacity: usize::MAX,
+                    owner_waits: true,
+                    open_bound: Some(Arc::clone(&until) as OpenBound),
+                },
+            );
+            place.assume_init()
+        };
+        assert_eq!(made.datagram_rx, DEFAULT_LINK_MTU);
+        assert_eq!(made.datagram_rx, built.datagram_rx);
+        assert!(made.making.owner_waits && built.making.owner_waits);
+        assert!(made.open_bound.is_some() && made.dial.open_bound.is_some());
+        assert!(
+            made.open_initiator(Locator::tcp(PEER)).is_err(),
+            "a stream dial past its bound is refused"
+        );
+        assert!(
+            made.open_initiator(Locator::udp(PEER)).is_err(),
+            "a datagram dial past its bound is refused"
+        );
+        let ordering = std::sync::atomic::Ordering::SeqCst;
+        assert_eq!(
+            until.arms.load(ordering),
+            2,
+            "each open armed the one sleep"
+        );
+    }
+
+    /// Links made where they lie with nothing asked are the links `AppLinks::new` makes: a
+    /// receive buffer of at least one byte, waited on in their loop, bounded by the wall clock.
+    /// Turned red by a making that sets what was not asked.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn links_made_where_they_lie_with_nothing_asked_are_the_new_ones() {
+        let transport = Arc::new(AppTransport::new(
+            Box::new(HostLock::new()),
+            Box::new(Unanswered),
+        ));
+        let fresh = AppLinks::new(session(&transport, 64));
+        let mut place = core::mem::MaybeUninit::<AppLinks>::uninit();
+        // SAFETY: the place is an `AppLinks`'s, aligned for it, and read once made.
+        let made = unsafe {
+            <AppLinks>::make_in(
+                NonNull::from(&mut place).cast(),
+                session(&transport, 64),
+                AppMaking {
+                    rx_capacity: 0,
+                    owner_waits: false,
+                    open_bound: None,
+                },
+            );
+            place.assume_init()
+        };
+        assert_eq!(made.datagram_rx, 1, "a buffer is at least one byte");
+        assert!(!made.making.owner_waits && !fresh.making.owner_waits);
+        assert!(made.open_bound.is_none() && made.dial.open_bound.is_none());
+        assert!(fresh.open_bound.is_none());
     }
 
     /// The links open each link held by its session's sink, the one owner, and read by its pump

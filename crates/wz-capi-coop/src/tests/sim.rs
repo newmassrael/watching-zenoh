@@ -1287,6 +1287,17 @@ pub(super) fn turn_beside() {
     WORLD.with(World::moved);
 }
 
+/// The datagrams sent to `at` on this thread's world, as `Sim::addressed_to` counts them, where no
+/// borrow of the simulation reaches: inside a callback of the session.
+#[cfg(all(
+    feature = "queryable",
+    feature = "query-replies-with-final",
+    any(feature = "threads", feature = "listen", feature = "group")
+))]
+pub(super) fn addressed_beside(at: SocketAddr) -> usize {
+    WORLD.with(World::net).addressed_to(at)
+}
+
 /// Give the streams to `peer`, whose room is withheld (`Sim::withhold_room`), room for one write
 /// on this thread's world, where no borrow of the simulation reaches: inside what a test set beside
 /// a wait (`Sim::beside_withheld_room`). The write takes all its bytes and the room is withheld
@@ -3202,6 +3213,21 @@ impl Sim {
         zid: u8,
         whatami: WhatAmI,
     ) -> StandIn {
+        self.tcp_stand_in_dialling_with(host, to, zid, whatami, CatchAll::None)
+    }
+
+    /// [`Self::tcp_stand_in_dialling`] holding a catch-all subscriber or none (`catch_all`), which
+    /// records each message that reaches the node whole, one that crossed as a chain of fragments
+    /// among them.
+    #[cfg(feature = "listen")]
+    pub(super) fn tcp_stand_in_dialling_with(
+        &self,
+        host: IpAddr,
+        to: SocketAddr,
+        zid: u8,
+        whatami: WhatAmI,
+        catch_all: CatchAll,
+    ) -> StandIn {
         let batch = usize::from(super::params(whatami, zid).batch_size);
         let links = IpLinks::<SimUdpSocket, SimTcpDial>::new(host, SimTcpDial::on(host))
             .with_tx_buffers(ROUTER_TX_SLOTS, batch);
@@ -3222,7 +3248,7 @@ impl Sim {
                 zid,
                 whatami,
                 role: SessionRole::Initiator,
-                catch_all: CatchAll::None,
+                catch_all,
             },
             Arc::new(Mutex::new(Seen::default())),
             SeededEntropy(self.seed ^ STAND_IN_STREAM),

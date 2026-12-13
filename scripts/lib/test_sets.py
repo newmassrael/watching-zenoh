@@ -99,6 +99,20 @@ logs the receipts of runs at REV keep, as `--pend` pends a log, into the branch 
 REV must be HEAD or an ancestor of it, since rows of a commit off that line could name tests the
 landing tree never had.
 
+## An ignored test no leg runs is no verdict (`reach`, `--reach`)
+
+An `#[ignore]`d test runs only where a leg asks for it, so one no leg asks for is a test no run
+ever judges. `reach_items` reads every ignored test of the packages of `crates/Cargo.toml` at a
+commit, and `reach` says, of each, whether a record or a pending file holds a run of it: what a
+leg ran, never what a command is read to select. A name of a command that names one package
+carries the package, one of several only the binary's stem, and a stem two packages print alike
+(`it|tests/it/main.rs`) is no answer, and `--check` refuses one
+(`alike_findings`): each package names its merged targets after itself. A test run only as a child of another (it ends the process
+the parent watches) is run where its parent is, and only through `CHILD_HELPER`, whose literal
+argument is the child's path: a name merely written in the parent's body is no run. The verdict
+ledger holds a row of each (`verdict_ledger.py`, family `reach`), and `--reach` names the ones
+no record runs.
+
 ## Timings
 
 A lane that times its pieces prints `test-sets timed: <layer> <tier> <key> <stamp> <seconds>`
@@ -155,6 +169,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -900,20 +915,25 @@ def census_rows(text: str) -> list[int] | None:
     return None if count is None else list(range(count))
 
 
-def census_rows_at(root: pathlib.Path, rev: str | None) -> list[int] | str:
-    """`census_rows` of the shards file of commit `rev` (the checkout's file for None), or why it
-    cannot be read."""
+def git_show(root: pathlib.Path, rev: str, rel: str) -> tuple[str | None, str]:
+    """The text of the file `rel` of commit `rev`, and what git says where it has none."""
+    shown = subprocess.run(["git", "show", f"{rev}:{rel}"], cwd=root, capture_output=True, text=True, check=False)
+    return (shown.stdout if shown.returncode == 0 else None), shown.stderr.strip()
+
+
+def census_rows_at(root: pathlib.Path, rev: str | None,
+                   show: Callable[[pathlib.Path, str, str], tuple[str | None, str]]) -> list[int] | str:
+    """`census_rows` of the shards file of commit `rev`, read by `show` (`git_show`), or of the
+    checkout's file for None, or why it cannot be read."""
     if rev is None:
         path = root / _SHARDS_FILE
         if not path.is_file():
             return f"{_SHARDS_FILE} is not there"
         text = path.read_text(encoding="utf-8")
     else:
-        shown = subprocess.run(["git", "show", f"{rev}:{_SHARDS_FILE}"], cwd=root, capture_output=True,
-                               text=True, check=False)
-        if shown.returncode != 0:
-            return f"{_SHARDS_FILE} of {rev} does not read: {shown.stderr.strip()}"
-        text = shown.stdout
+        text, why = show(root, rev, _SHARDS_FILE)
+        if text is None:
+            return f"{_SHARDS_FILE} of {rev} does not read: {why}"
     rows = census_rows(text)
     return rows if rows is not None else f"{_SHARDS_FILE}: its one row is not \"{CENSUS_TIER}\" = \"<jobs>\""
 
@@ -1075,6 +1095,379 @@ def recorded(records: pathlib.Path, layer: str) -> set[str]:
                 for row in row_table.parse(removed.read_text(encoding="utf-8")).rows
                 if row.key.partition(SEP)[0] == escape(layer)}
     return names - gone
+
+
+# ---------------------------------------------------------------------------
+# reach: an ignored test is run by a layer only where a record holds its name
+# ---------------------------------------------------------------------------
+
+#: The helper a test runs one test of its own binary through as a child process
+#: (`wz-host-test-support`): the one call whose literal argument names the child, so that a run
+#: of the parent is a run of the child.
+CHILD_HELPER = "child_test"
+WORKSPACE = "crates/Cargo.toml"
+_ATTR = re.compile(r"#\s*\[")
+_IS_TEST = re.compile(r"#\s*\[\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*test\s*(?:\]|\()")
+_IS_IGNORE = re.compile(r"#\s*\[\s*(?:ignore\b|cfg_attr\s*\(.*\bignore\b)", re.S)
+_FN_AFTER = re.compile(r"(?:pub(?:\s*\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?"
+                       r"(?:extern\s+\S*\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)")
+_MOD_BEFORE = re.compile(r"\bmod\s+([A-Za-z_][A-Za-z0-9_]*)\s*\Z")
+_FN_NAME = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)")
+_CHILD_CALL = re.compile(rf"\b{CHILD_HELPER}\s*\(")
+_RUST_STRING = re.compile(r'\s*"((?:\\.|[^"\\])*)"')
+_REACH_GREP = rf"#\s*\[\s*ignore|cfg_attr\s*\(.*\bignore\b|\b{CHILD_HELPER}\s*\("
+
+
+class Ignored(NamedTuple):
+    """An ignored test of a package of the workspace."""
+
+    package: str
+    #: the file, from the repository's root
+    file: str
+    #: the inline modules around it and its name, `::`-joined: a file's own module is not read,
+    #: since a `#[path]` names it as the including file likes
+    path: str
+    line: int
+    #: the keys `<stem>|<target>` a cargo run of the file's binary prints (`test_legs.binaries`)
+    keys: frozenset[str]
+    #: the modules the file's place under its target names (`file_modules`)
+    modules: tuple[str, ...] = ()
+
+    @property
+    def id(self) -> str:
+        return f"{self.package}/{self.file}:{self.path}"
+
+
+class ChildRun(NamedTuple):
+    """A call of `CHILD_HELPER`: the test whose body makes it and the child it names."""
+
+    package: str
+    file: str
+    #: the inline path of the fn whose body makes the call, empty for a call in no fn
+    parent: str
+    #: the test path the call's literal names, empty for an argument that is no literal
+    child: str
+    keys: frozenset[str]
+
+
+def _attribute_end(code: str, start: int) -> int:
+    """The offset past the `]` that closes the attribute whose `#` is at `start`."""
+    depth = 0
+    for k in range(code.index("[", start), len(code)):
+        if code[k] == "[":
+            depth += 1
+        elif code[k] == "]":
+            depth -= 1
+            if depth == 0:
+                return k + 1
+    return len(code)
+
+
+def rust_items(raw: str) -> tuple[list[tuple[str, int]], list[tuple[str, str]]]:
+    """The ignored tests of a Rust text as (inline path, line), and each call of `CHILD_HELPER` as
+    (the inline path of the fn whose body makes it, the child its literal names). Read from the
+    comment- and string-blanked view, which keeps every offset (`crossimpl_corpus.strip_code`), so
+    neither a literal nor a comment opens a scope or an attribute."""
+    import crossimpl_corpus  # noqa: PLC0415 -- the one Rust blanker
+
+    code = crossimpl_corpus.strip_code(raw)
+    marked: set[int] = set()
+    at = 0
+    while (m := _ATTR.search(code, at)) is not None:
+        end, test, ignore = m.start(), False, False
+        while (a := _ATTR.match(code, end)) is not None:
+            close = _attribute_end(code, a.start())
+            test = test or bool(_IS_TEST.match(code, a.start(), close))
+            ignore = ignore or bool(_IS_IGNORE.match(code, a.start(), close))
+            end = close
+            while end < len(code) and code[end].isspace():
+                end += 1
+        fn = _FN_AFTER.match(code, end)
+        if fn is not None and test and ignore:
+            marked.add(fn.start(1))
+        at = max(end, m.end())
+    fns = [(f.start(), f.group(1)) for f in _FN_NAME.finditer(code)]
+    children = {c.start(): c.end() for c in _CHILD_CALL.finditer(code)}
+    tests: list[tuple[str, int]] = []
+    calls: list[tuple[str, str]] = []
+    # The scope each open brace began: a `mod X {` or a fn's body, by name; any other none.
+    scopes: list[tuple[str, str] | None] = []
+    last_stop, fn_i, line = -1, 0, 1
+    for k, ch in enumerate(code):
+        if ch == "\n":
+            line += 1
+        elif k in marked:
+            mods = [s[1] for s in scopes if s is not None and s[0] == "mod"]
+            name = _FN_NAME.match(code, code.rfind("fn", 0, k))
+            tests.append(("::".join([*mods, name.group(1) if name else ""]), line))
+        if k in children:
+            lit = _RUST_STRING.match(raw, children[k])
+            inner = max((i for i, s in enumerate(scopes) if s is not None and s[0] == "fn"), default=None)
+            parent = "" if inner is None else "::".join(
+                [s[1] for s in scopes[:inner] if s is not None and s[0] == "mod"] + [scopes[inner][1]])
+            calls.append((parent, lit.group(1) if lit else ""))
+        if ch == "{":
+            while fn_i < len(fns) and fns[fn_i][0] < k:
+                fn_i += 1
+            mod = _MOD_BEFORE.search(code, max(0, k - 256), k)
+            if mod is not None:
+                scopes.append(("mod", mod.group(1)))
+            elif fn_i and fns[fn_i - 1][0] > last_stop:
+                scopes.append(("fn", fns[fn_i - 1][1]))
+            else:
+                scopes.append(None)
+            last_stop = k
+        elif ch == "}":
+            if scopes:
+                scopes.pop()
+            last_stop = k
+        elif ch == ";":
+            last_stop = k
+    return tests, calls
+
+
+def manifest_tables(text: str) -> list[tuple[str, dict[str, str]]]:
+    """Each table of a Cargo manifest, in order, with its keys whose values are plain strings or
+    booleans (as the words `true`, `false`)."""
+    out: list[tuple[str, dict[str, str]]] = []
+    for line in text.splitlines():
+        s = line.strip()
+        head = re.match(r"^\[\[?\s*([^\]]+?)\s*\]\]?\s*(?:#.*)?$", s)
+        if head:
+            out.append((head.group(1), {}))
+            continue
+        kv = re.match(r'^([A-Za-z0-9_-]+)\s*=\s*(?:"([^"]*)"|(true|false))\s*(?:#.*)?$', s)
+        if kv and out:
+            out[-1][1][kv.group(1)] = kv.group(2) if kv.group(2) is not None else kv.group(3)
+    return out
+
+
+def workspace_members(text: str) -> list[str]:
+    """The member directories `crates/Cargo.toml` lists, from `crates/`."""
+    m = re.search(r"^members\s*=\s*\[(.*?)^\]", text, re.M | re.S)
+    if not m:
+        return []
+    body = "\n".join(line.split("#", 1)[0] for line in m.group(1).splitlines())
+    return re.findall(r'"([^"]+)"', body)
+
+
+class Package(NamedTuple):
+    name: str
+    #: its directory, from the repository's root
+    root: str
+    #: the stem its library's test binary prints, and the target path cargo names it by
+    lib: tuple[str, str]
+    #: the stem of each test target, by the target's path from `root`
+    tests: dict[str, str]
+    #: whether the library is built as a test (`[lib] test = false` says it is not)
+    lib_tested: bool = True
+
+
+def manifest_package(root_dir: str, manifest: str) -> Package | None:
+    """The package a member's manifest declares, or None for one that declares none."""
+    tables = manifest_tables(manifest)
+    pkg = next((keys for name, keys in tables if name == "package"), {})
+    if "name" not in pkg:
+        return None
+    lib = next((keys for name, keys in tables if name == "lib"), {})
+    tests = {keys["path"]: keys["name"] for name, keys in tables if name == "test" and "path" in keys and "name" in keys}
+    return Package(pkg["name"], root_dir, ((lib.get("name") or pkg["name"]).replace("-", "_"),
+                                           lib.get("path", "src/lib.rs")), tests, lib.get("test") != "false")
+
+
+def binary_keys(pkg: Package, rel: str) -> frozenset[str]:
+    """The keys of the binaries a file of `pkg` (`rel` from its root) is built into, as a run
+    prints them: the library's and a main's for a file under `src/`, a bin's under `src/bin/`, a
+    test target's under `tests/`, none for any other place; each as cargo names it and as a run of
+    the binary by itself does (`<stem>|bin`, `test_legs.binary_key`)."""
+    parts = rel.split("/")
+    if parts[0] == "tests" and len(parts) >= 2:
+        target = rel if len(parts) == 2 else f"tests/{parts[1]}/main.rs"
+        built = {(pkg.tests.get(target) or (parts[1].removesuffix(".rs") if len(parts) == 2 else parts[1]), target)}
+    elif parts[0] == "src" and len(parts) >= 3 and parts[1] == "bin":
+        built = {(parts[2].removesuffix(".rs"), rel if len(parts) == 3 else f"src/bin/{parts[2]}/main.rs")}
+    elif parts[0] == "src":
+        built = {pkg.lib, (pkg.name, "src/main.rs")}
+    else:
+        return frozenset()
+    named = {(stem.replace("-", "_"), target) for stem, target in built}
+    return frozenset({f"{stem}|{target}" for stem, target in named} | {f"{stem}|bin" for stem, _ in named})
+
+
+def _all_keys(pkg: Package, files: list[str]) -> set[str]:
+    """Every key a binary of `pkg` prints, from the files its tree holds (`files` from its root)."""
+    out = {f"{pkg.lib[0]}|{pkg.lib[1]}", f"{pkg.lib[0]}|bin"} if pkg.lib_tested and pkg.lib[1] in files else set()
+    for rel in files:
+        parts = rel.split("/")
+        if rel == "src/main.rs" or (parts[0] == "tests" and (len(parts) == 2 and rel.endswith(".rs")
+                                                         or len(parts) == 3 and parts[2] == "main.rs")) \
+                or (parts[0] == "src" and len(parts) >= 3 and parts[1] == "bin"
+                    and (len(parts) == 3 or parts[3] == "main.rs")):
+            out |= binary_keys(pkg, rel)
+    return out
+
+
+class _Tree:
+    """The tracked files of a checkout: at a commit, as the index holds them (`rev` ":"), or as
+    the worktree has them (`rev` None)."""
+
+    def __init__(self, root: pathlib.Path, rev: str | None) -> None:
+        self.root, self.rev = root, rev
+
+    def _git(self, *args: str, data: bytes | None = None) -> bytes:
+        return subprocess.run(["git", *args], cwd=self.root, check=True, input=data, stdout=subprocess.PIPE).stdout
+
+    def listed(self, where: str) -> list[str]:
+        out = (self._git("ls-files", "-z", "--cached", "--", where) if self.rev in (None, ":")
+               else self._git("ls-tree", "-r", "-z", "--name-only", self.rev, "--", where))
+        return [p for p in out.decode("utf-8", "replace").split("\0") if p]
+
+    def texts(self, paths: list[str]) -> dict[str, str]:
+        if self.rev is None:
+            return {p: (self.root / p).read_text(encoding="utf-8", errors="replace")
+                    for p in paths if (self.root / p).is_file()}
+        spec = "".join(f"{self.rev}:{p}\n" if self.rev != ":" else f":{p}\n" for p in paths)
+        return batch_texts(paths, self._git("cat-file", "--batch", data=spec.encode()))
+
+
+def workspace_packages(tree: _Tree) -> tuple[list[Package], dict[str, list[str]]]:
+    """The packages of `crates/Cargo.toml`'s members, and the files of each, from its root."""
+    members = [f"crates/{m}".rstrip("/") for m in workspace_members(tree.texts([WORKSPACE]).get(WORKSPACE, ""))]
+    manifests = tree.texts([f"{m}/Cargo.toml" for m in members])
+    packages = [p for m in members if (p := manifest_package(m, manifests.get(f"{m}/Cargo.toml", ""))) is not None]
+    by_root = sorted(packages, key=lambda p: len(p.root), reverse=True)
+    files_of: dict[str, list[str]] = {}
+    for path in tree.listed("crates"):
+        pkg = next((p for p in by_root if path.startswith(p.root + "/")), None)
+        if pkg is not None:
+            files_of.setdefault(pkg.name, []).append(path[len(pkg.root) + 1:])
+    return packages, files_of
+
+
+def alike_binaries(packages: list[Package], files_of: dict[str, list[str]]) -> dict[str, set[str]]:
+    """Each key two or more packages print alike (`_all_keys`), with those packages."""
+    printers: dict[str, set[str]] = {}
+    for pkg in packages:
+        for key in _all_keys(pkg, files_of.get(pkg.name, [])):
+            printers.setdefault(key, set()).add(pkg.name)
+    return {key: names for key, names in printers.items() if len(names) > 1}
+
+
+def reach_items(root: pathlib.Path, rev: str) -> tuple[list[Ignored], list[ChildRun], dict[str, set[str]]]:
+    """The ignored tests of every package of the workspace at `rev`, the calls of `CHILD_HELPER`,
+    and each binary key two or more packages print alike, with those packages."""
+    tree = _Tree(root, rev)
+    packages, files_of = workspace_packages(tree)
+    by_root = sorted(packages, key=lambda p: len(p.root), reverse=True)
+    found = subprocess.run(["git", "grep", "-l", "-z", "-E", _REACH_GREP, rev, "--", "crates/*.rs"],
+                           cwd=root, stdout=subprocess.PIPE).stdout.decode("utf-8", "replace").split("\0")
+    paths = [p.removeprefix(f"{rev}:") for p in found if p]
+    ignored: list[Ignored] = []
+    calls: list[ChildRun] = []
+    for path, text in tree.texts(paths).items():
+        pkg = next((p for p in by_root if path.startswith(p.root + "/")), None)
+        if pkg is None:
+            continue
+        rel = path[len(pkg.root) + 1:]
+        keys = binary_keys(pkg, rel)
+        tests, made = rust_items(text)
+        ignored += [Ignored(pkg.name, path, name, line, keys, file_modules(rel)) for name, line in tests]
+        calls += [ChildRun(pkg.name, path, parent, child, keys) for parent, child in made]
+    return ignored, calls, alike_binaries(packages, files_of)
+
+
+def alike_findings(root: pathlib.Path, rev: str | None) -> list[str]:
+    """A test binary whose name two packages of the workspace give alike: a record of a run of
+    several packages cannot say whose test it ran, so each package names its targets apart."""
+    packages, files_of = workspace_packages(_Tree(root, rev))
+    stems: dict[str, set[str]] = {}
+    for key, names in alike_binaries(packages, files_of).items():
+        stems.setdefault(key.partition("|")[0], set()).update(names)
+    return [f"TARGET {stem}: the test binaries of {', '.join(sorted(names))} are named alike, so a record of a run "
+            f"of several packages cannot say whose test it ran; name each after its package ([[test]] name)"
+            for stem, names in sorted(stems.items())]
+
+
+def _row_runs(rows: dict[str, set[str]], keys: frozenset[str], path: str, segments: tuple[str, ...] = ()) -> bool:
+    """Whether a row under one of `keys` names a test whose path ends in `path` and, where
+    `segments` are given, begins with them."""
+    lead = "::".join(segments)
+    return any(name == path or name.endswith(f"::{path}")
+               for key in keys for name in rows.get(key, ())
+               if not lead or name.startswith(f"{lead}::"))
+
+
+def file_modules(rel: str) -> tuple[str, ...]:
+    """The modules a file's place under its target names (`rel` from its package's root):
+    `src/a/b.rs` is `a::b`, `tests/it/files/x.rs` is `files::x`, and a target's root or a
+    `mod.rs` names nothing of its own."""
+    parts = rel.removesuffix(".rs").split("/")
+    if parts[:2] == ["src", "bin"] or parts[0] == "tests":
+        under = parts[3:] if parts[0] == "src" else parts[2:]
+    elif parts[0] == "src":
+        under = parts[1:]
+    else:
+        return ()
+    if under and under[-1] in ("mod", "lib", "main"):
+        under = under[:-1]
+    return tuple(under)
+
+
+def reach(ignored: list[Ignored], calls: list[ChildRun], shared: dict[str, set[str]],
+          names: set[str]) -> dict[str, str | None]:
+    """Why each ignored test (by `Ignored.id`) has no run a record holds, None for one that has.
+    `names` are the records' names (`<package>|<target>|<path>` of a leg whose command names one
+    package, `<stem>|<target>|<path>` of any other, as written; `test_legs.judge`). A test is run
+    where a name under its package's or its binary's key ends in its path; where two ignored tests
+    of one binary share that path, the name must begin with the modules of its file too. A key two
+    packages print alike (`it|tests/it/main.rs`) is no answer: such a row cannot say whose test
+    ran. A child is run where a `CHILD_HELPER` call in its binary names it from a test that is run."""
+    rows: dict[str, set[str]] = {}
+    for name in names:
+        first, _, rest = name.partition("|")
+        target, _, path = rest.partition("|")
+        rows.setdefault(f"{first}|{target}", set()).add(path)
+    alike: dict[tuple[frozenset[str], str], int] = {}
+    for t in ignored:
+        alike[(t.keys, t.path)] = alike.get((t.keys, t.path), 0) + 1
+
+    def own(package: str, keys: frozenset[str]) -> frozenset[str]:
+        return frozenset({f"{package}|{k.partition('|')[2]}" for k in keys} | {k for k in keys if k not in shared})
+
+    out: dict[str, str | None] = {}
+    for t in ignored:
+        modules = t.modules if alike[(t.keys, t.path)] > 1 else ()
+        if not t.keys:
+            out[t.id] = "it is in no test binary of its package (only src/ and tests/ are read)"
+            continue
+        if _row_runs(rows, own(t.package, t.keys), escape(t.path), modules):
+            out[t.id] = None
+            continue
+        parents = [c for c in calls if c.package == t.package and c.keys & t.keys and c.child
+                   and (c.child == t.path or c.child.endswith(f"::{t.path}"))]
+        if any(c.parent and _row_runs(rows, own(c.package, c.keys), escape(c.parent)) for c in parents):
+            out[t.id] = None
+            continue
+        blind = sorted(k for k in t.keys if k in shared and _row_runs(rows, frozenset({k}), escape(t.path), modules))
+        if blind:
+            out[t.id] = (f"only a command of several packages ran a test of its name, under {blind[0]}, which "
+                         f"{', '.join(sorted(shared[blind[0]]))} print alike: no record row says whose test ran")
+        elif parents:
+            out[t.id] = (f"no record holds a run of {', '.join(sorted({c.parent or '(no fn)' for c in parents}))}, "
+                         f"the test(s) that run it through {CHILD_HELPER}")
+        else:
+            out[t.id] = "no record holds a run of it: no leg of any layer ran it"
+    return out
+
+
+def reach_at(root: pathlib.Path, rev: str) -> dict[str, str | None]:
+    """`reach` at `rev`, over the names its records and pending files hold."""
+    import gate_ledger  # noqa: PLC0415 -- the records' reader at a commit
+
+    ignored, calls, shared = reach_items(root, rev)
+    names = {name for rows in gate_ledger.recorded_at(root, rev).values() for _, name in rows}
+    return reach(ignored, calls, shared, names)
+
 
 
 # ---------------------------------------------------------------------------
@@ -1484,8 +1877,10 @@ def batch_texts(wanted: list[str], blob: bytes) -> dict[str, str]:
     return out
 
 
-def check(root: pathlib.Path = ROOT, texts: dict[str, str] | None = None) -> list[str]:
-    """The findings over the checked files: `texts` (path -> text) when given, else the checkout's."""
+def check(root: pathlib.Path = ROOT, texts: dict[str, str] | None = None, tree: str | None | bool = False) -> list[str]:
+    """The findings over the checked files: `texts` (path -> text) when given, else the checkout's;
+    and over the test binaries of the workspace (`alike_findings`), read from `tree` (None the
+    worktree, ":" the index, False, the default, not read)."""
     files = worktree_texts(root) if texts is None else texts
     findings = []
     me = f"scripts/lib/{pathlib.Path(__file__).name}"
@@ -1511,6 +1906,8 @@ def check(root: pathlib.Path = ROOT, texts: dict[str, str] | None = None) -> lis
                                     files["deploy/test-sets/removed.toml"], True)
     findings += unjudged_findings(files)
     findings += census_shard_findings(files)
+    if tree is not False:
+        findings += alike_findings(root, tree)
     return findings
 
 
@@ -1989,14 +2386,20 @@ def selftest() -> int:
            and "lists its shards as [0, 1, 2, 3, 4]" in drifted[1][1]
            and len(drifted[2]) == 1 and "timeout-minutes 20" in drifted[2][0]
            and any(f.startswith("2 workflow job(s)") for f in drifted[3]), drifted)
-    # Red if the plan job's reading names other shards than the count in force, or reads a file out
-    # of its form as some count.
     # Red if the plan job's reading of a commit is not that commit's file, or a commit it cannot
     # read gives some count rather than why.
-    at_head, at_none = census_rows_at(ROOT, "HEAD"), census_rows_at(ROOT, "0" * 40)
+    commits = {("c", _SHARDS_FILE): render_shards(4), ("odd", _SHARDS_FILE): "x\n"}
+
+    def show(_root: pathlib.Path, rev: str, rel: str) -> tuple[str | None, str]:
+        text = commits.get((rev, rel))
+        return text, "" if text is not None else f"fatal: bad object {rev}"
+
+    at = [census_rows_at(ROOT, rev, show) for rev in ("c", "odd", "gone")]
     expect("the plan job reads a commit's shards file, and says why of a commit it cannot read",
-           isinstance(at_head, list) and at_head == list(range(len(at_head))) and len(at_head) >= 1
-           and isinstance(at_none, str) and "does not read" in at_none, (at_head, at_none))
+           at[0] == [0, 1, 2, 3] and isinstance(at[1], str) and "its one row is not" in at[1]
+           and isinstance(at[2], str) and at[2].endswith("of gone does not read: fatal: bad object gone"), at)
+    # Red if the plan job's reading names other shards than the count in force, or reads a file out
+    # of its form as some count.
     expect("the shards the plan job reads are 0 to the count less one, and a file out of its form none",
            census_rows(render_shards(3)) == [0, 1, 2] and census_rows("x\n") is None
            and census_rows(render_shards(3).replace('"3"', '"0"')) is None, census_rows(render_shards(3)))
@@ -2078,6 +2481,85 @@ def selftest() -> int:
            [f.split(": ", 1)[0] for f in unjudged_findings({"scripts/x.sh": "cargo test -p q x\n"})]
            == ["scripts/x.sh:1"], unjudged_findings({"scripts/x.sh": "cargo test -p q x\n"}))
 
+
+    # reach: the ignored tests of a text, the binaries a file prints under, and whether a record
+    # holds a run of each.
+    src = ('/// a doc comment that says #[ignore] opens nothing\n'
+           '#[test]\n#[ignore = "a reason, with } and { in it"]\nfn top() {}\n'
+           '#[cfg(test)]\nmod tests {\n'
+           '    #[test]\n    fn plain() {}\n'
+           '    #[ignore]\n    #[tokio::test]\n    async fn above() {}\n'
+           '    #[test]\n    #[cfg_attr(not(feature = "x"), ignore)]\n    fn sometimes() {}\n'
+           '    #[ignore]\n    fn not_a_test() {}\n'
+           '    mod inner {\n        #[test]\n        #[ignore = "child"]\n        fn kid() {}\n    }\n'
+           '    #[test]\n    fn parent() {\n        let s = "child_test(\\"no\\")";\n'
+           '        child_test("tests::inner::kid").output();\n    }\n'
+           '}\n'
+           'fn outside() { child_test(name()); }\n')
+    tests, made = rust_items(src)
+    expect("an ignored test is read with its inline modules and line, whatever order its attributes",
+           tests == [("top", 4), ("tests::above", 11), ("tests::sometimes", 14), ("tests::inner::kid", 20)], tests)
+    expect("a child call is read with the fn whose body makes it, a literal in a string is none",
+           made == [("tests::parent", "tests::inner::kid"), ("outside", "")], made)
+    expect("a manifest's members, its package, library and test targets are read",
+           workspace_members('[workspace]\nmembers = [\n    "a", # "b"\n    "c/d",\n]\nexclude = ["e"]\n')
+           == ["a", "c/d"]
+           and manifest_package("crates/a", '[package]\nname = "wz-a"\n[lib]\nname = "liba"\n'
+                          '[[test]]\nname = "big"\npath = "tests/big/main.rs"\n')
+           == Package("wz-a", "crates/a", ("liba", "src/lib.rs"), {"tests/big/main.rs": "big"}))
+    pkg = Package("wz-a", "crates/a", ("wz_a", "src/lib.rs"), {"tests/big/main.rs": "large"})
+    expect("a file's binaries: the library's and main's under src/, a bin's, a test target's",
+           [sorted(binary_keys(pkg, rel)) for rel in
+            ("src/x/y.rs", "src/bin/tool.rs", "tests/one.rs", "tests/big/files/f.rs", "benches/b.rs")]
+           == [["wz_a|bin", "wz_a|src/lib.rs", "wz_a|src/main.rs"], ["tool|bin", "tool|src/bin/tool.rs"],
+               ["one|bin", "one|tests/one.rs"], ["large|bin", "large|tests/big/main.rs"], []])
+    expect("a file's modules under its target",
+           [file_modules(rel) for rel in ("src/lib.rs", "src/a/b.rs", "src/a/mod.rs", "tests/it/files/x.rs",
+                                          "tests/one.rs", "src/bin/t/m.rs")]
+           == [(), ("a", "b"), ("a",), ("files", "x"), (), ("m",)])
+    lib = frozenset({"wz_a|src/lib.rs", "wz_a|bin"})
+    it_a, it_b = frozenset({"it|tests/it/main.rs"}), frozenset({"it|tests/it/main.rs"})
+    ign = [Ignored("wz-a", "crates/a/src/lib.rs", "tests::run", 1, lib),
+           Ignored("wz-a", "crates/a/tests/it/files/x.rs", "t", 2, it_a, ("files", "x")),
+           Ignored("wz-b", "crates/b/tests/it/files/y.rs", "u", 3, it_b, ("files", "y")),
+           Ignored("wz-a", "crates/a/src/one.rs", "tests::same", 4, lib, ("one",)),
+           Ignored("wz-a", "crates/a/src/two.rs", "tests::same", 5, lib, ("two",)),
+           Ignored("wz-a", "crates/a/src/lib.rs", "tests::kid", 6, lib),
+           Ignored("wz-a", "crates/a/benches/b.rs", "b", 7, frozenset())]
+    shared = {"it|tests/it/main.rs": {"wz-a", "wz-b"}}
+    calls = [ChildRun("wz-a", "crates/a/src/lib.rs", "tests::parent", "tests::kid", lib)]
+    got = reach(ign, calls, shared, {"wz_a|src/lib.rs|tests::run", "wz-a|tests/it/main.rs|files::x::t",
+                                     "it|tests/it/main.rs|files::y::u", "wz_a|src/lib.rs|one::tests::same"})
+    expect("a run under the binary's key or the package's is a run; a shared key's is not",
+           got["wz-a/crates/a/src/lib.rs:tests::run"] is None and got["wz-a/crates/a/tests/it/files/x.rs:t"] is None
+           and "print alike" in (got["wz-b/crates/b/tests/it/files/y.rs:u"] or ""), got)
+    expect("two ignored tests of one path in a binary are told apart by their files' modules",
+           got["wz-a/crates/a/src/one.rs:tests::same"] is None
+           and "no leg" in (got["wz-a/crates/a/src/two.rs:tests::same"] or ""), got)
+    expect("a child whose parent no record runs says so, and a test in no binary says that",
+           "tests::parent" in (got["wz-a/crates/a/src/lib.rs:tests::kid"] or "")
+           and "no test binary" in (got["wz-a/crates/a/benches/b.rs:b"] or ""), got)
+    expect("a run of the test binary by itself is a run",
+           reach(ign, calls, shared, {"wz_a|bin|tests::run"})["wz-a/crates/a/src/lib.rs:tests::run"] is None)
+    got2 = reach(ign, calls, shared, {"wz-a|src/lib.rs|tests::parent"})
+    expect("a child is run where a record runs its parent",
+           got2["wz-a/crates/a/src/lib.rs:tests::kid"] is None
+           and got2["wz-a/crates/a/src/lib.rs:tests::run"] is not None, got2)
+    got3 = reach(ign, [calls[0]._replace(package="wz-b")], shared, {"wz-a|src/lib.rs|tests::parent"})
+    expect("a parent of another package runs no child", got3["wz-a/crates/a/src/lib.rs:tests::kid"] is not None, got3)
+
+    pa = Package("wz-a", "crates/a", ("wz_a", "src/lib.rs"), {})
+    pb = Package("wz-b", "crates/b", ("wz_b", "src/lib.rs"), {"tests/it/main.rs": "wz_b_it"})
+    pc = Package("wz-c", "crates/c", ("wz_a", "src/lib.rs"), {}, False)
+    files = {"wz-a": ["src/lib.rs", "tests/it/main.rs"], "wz-b": ["src/lib.rs", "tests/it/main.rs"],
+             "wz-c": ["src/lib.rs"]}
+    expect("a test binary two packages name alike is found, a named one and an untested library are not",
+           alike_binaries([pa, pb, pc], files) == {}
+           and alike_binaries([pa, pb._replace(tests={})], files) == {"it|tests/it/main.rs": {"wz-a", "wz-b"},
+                                                                      "it|bin": {"wz-a", "wz-b"}},
+           alike_binaries([pa, pb._replace(tests={})], files))
+    expect("a manifest's boolean is read, and an untested library is said so",
+           not manifest_package("crates/c", '[package]\nname = "c"\n[lib]\ntest = false\n').lib_tested)
     print(f"  test-sets selftest: {ok}/{ok + bad} arm(s) pass")
     return 1 if bad else 0
 
@@ -2096,6 +2578,8 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--pend-kept", metavar="REV",
                       help="pend the tests the logs the receipts of runs at REV keep printed (--pending DIR)")
     mode.add_argument("--file-pending", type=pathlib.Path, metavar="DIR")
+    mode.add_argument("--reach", metavar="REV",
+                      help="name each ignored test of the workspace at REV no record holds a run of")
     mode.add_argument("--timed", metavar="LAYER",
                       help="print each timed key of LAYER and its seconds on --tier, rounded up")
     mode.add_argument("--harvest", metavar="RUN",
@@ -2135,6 +2619,13 @@ def main(argv: list[str]) -> int:
         for line in findings:
             print(f"test-sets: FAIL {line}")
         return 1 if findings else 0
+    if args.reach:
+        reached = reach_at(ROOT, args.reach)
+        left = {test: why for test, why in sorted(reached.items()) if why}
+        for test, why in left.items():
+            print(f"test-sets: UNREACHED {test}: {why}")
+        print(f"test-sets: {len(reached) - len(left)} of {len(reached)} ignored test(s) run by a recorded leg")
+        return 1 if left else 0
     if args.pend_kept:
         return pend_kept(ROOT, args.pend_kept, RECORD_DIR, args.pending or PENDING_DIR)
     if args.timed:
@@ -2154,7 +2645,7 @@ def main(argv: list[str]) -> int:
             print("test-sets: --list prints the count in force and writes nothing; drop --write",
                   file=sys.stderr)
             return 2
-        rows = census_rows_at(ROOT, args.rev)
+        rows = census_rows_at(ROOT, args.rev, git_show)
         if isinstance(rows, str):
             print(f"test-sets: FAIL {rows}", file=sys.stderr)
             return 1
@@ -2190,13 +2681,14 @@ def main(argv: list[str]) -> int:
             print(f"test-sets: FAIL {line}")
         return 1 if findings else 0
     if args.check:
-        findings = check(ROOT, index_texts(ROOT) if args.tree == ":" else None)
+        findings = check(ROOT, index_texts(ROOT) if args.tree == ":" else None, args.tree)
         for line in findings:
             print(f"test-sets: FAIL {line}")
         if findings:
             return 1
         print("test-sets: PASS -- no count guard, a label to each leg, no test run no judge reads, "
-              "the records are in their form, and the census runs the count its record derives")
+              "the records are in their form, the census runs the count its record "
+              "derives, and no two packages name a test binary alike")
         return 0
     return 2
 

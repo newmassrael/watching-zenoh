@@ -980,9 +980,11 @@ pub(crate) unsafe fn marshal_query(
     session: &EngineHandle,
 ) {
     let answering = RowCall { row, session };
-    // SAFETY: the marshal is dropped at the end of this call, inside the borrows of `view`,
+    // Never dropped: every part of a borrowed marshal is lent, so its drop would let go of nothing
+    // (`QueryMarshal::new`).
+    // SAFETY: the marshal is read no later than this call's end, inside the borrows of `view`,
     // `answering` and `session`.
-    let mut marshal = unsafe { QueryMarshal::new(view) };
+    let mut marshal = core::mem::ManuallyDrop::new(unsafe { QueryMarshal::new(view) });
     // Lent where the marshal lies, so it is not moved again before it is bound.
     // SAFETY: as above.
     unsafe {
@@ -997,7 +999,7 @@ pub(crate) unsafe fn marshal_query(
     unsafe {
         crate::ffi::InCallback::call(
             call,
-            core::ptr::from_ref(&marshal).cast::<c_void>(),
+            core::ptr::from_ref::<QueryMarshal>(&marshal).cast::<c_void>(),
             context,
         );
     }
@@ -3433,6 +3435,8 @@ mod tests {
         };
         // SAFETY: the marshal is dropped before `view`.
         let marshal = unsafe { QueryMarshal::new(&view.record()) };
+        // What `marshal_query` never drops owns nothing a drop would let go of.
+        assert!(marshal.deferred.is_none() && marshal.block.is_none());
         assert_eq!(marshal.payload.as_slice().as_ptr(), view.payload.as_ptr());
         assert_eq!(
             marshal.attachment.as_slice().as_ptr(),

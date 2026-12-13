@@ -72,6 +72,168 @@ fn a_listener_at_the_builds_limits_opens_over_the_programs_transport() {
     });
 }
 
+/// The rows a session lends the program's transport for its links go back before the memory they
+/// lie in, whichever way the session ends.
+mod lent_rows {
+    use core::alloc::Layout;
+    use core::ptr::NonNull;
+
+    use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
+    use wz_session_core::policy::{SessionPolicy, ZidDerivation};
+
+    use super::*;
+    use crate::arena::{AllocatorMemory, ArenaMemory, OpenStorage, PlanFrom};
+    use crate::tests::sim::SetClock;
+    use crate::{EngineHold, OpenError, OpenKeyIds};
+
+    /// The allocator, which notes how many rows of sessions' storage the table of `transport`
+    /// still reaches each time a block is given back. The block itself is kept until the test lets
+    /// it go ([`Self::free`]), so a table that still reached it would read it whole: what the test
+    /// judges is the number, never what memory given back holds.
+    struct Noting {
+        transport: Arc<AppTransport>,
+        reached: Mutex<Vec<usize>>,
+        kept: Mutex<Vec<(usize, Layout)>>,
+    }
+
+    impl Noting {
+        /// Give the allocator the blocks given back so far.
+        ///
+        /// # Safety
+        /// No table reaches one.
+        unsafe fn free(&self) {
+            for (base, layout) in self.kept.lock().unwrap().drain(..) {
+                let base = NonNull::new(base as *mut u8).expect("a block given back has a base");
+                // SAFETY: the allocator's own block, given back here once, which nothing uses any
+                // more: its session let it go and no table reaches it, by the caller.
+                unsafe { AllocatorMemory.release(base, layout) }
+            }
+        }
+    }
+
+    impl ArenaMemory for Noting {
+        fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+            AllocatorMemory.reserve(layout)
+        }
+
+        unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
+            let rows = self.transport.with(|table| table.lent_rows());
+            self.reached.lock().unwrap().push(rows);
+            self.kept
+                .lock()
+                .unwrap()
+                .push((base.as_ptr() as usize, layout));
+        }
+    }
+
+    /// A source with no randomness to give.
+    struct Dry;
+
+    impl EntropySource for Dry {
+        fn try_fill_bytes(&mut self, _: &mut [u8]) -> Result<(), EntropyUnavailable> {
+            Err(EntropyUnavailable)
+        }
+    }
+
+    /// A session listening over `memory`'s transport, its block reserved there, its zid drawn of
+    /// `entropy`.
+    fn open(
+        sim: &Sim,
+        memory: &'static Noting,
+        entropy: impl EntropySource + Send + 'static,
+    ) -> Result<EngineHold<Session<crate::tests::AppLinks, SetClock>>, OpenError> {
+        let config = CoopConfig {
+            listen: vec!["tcp/127.0.0.1:7447".to_owned()],
+            zid: None,
+            // Two faces and one handshake: the count of rows is judged, not its size.
+            max_faces: 2,
+            accept_pending: 1,
+            ..client_config()
+        };
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_zid_derivation(ZidDerivation::Random)
+            .expect("a host build allows every value of the zid derivation");
+        let links = app_links(SessionTransport::new(
+            Arc::clone(&memory.transport),
+            &config.limits,
+        ));
+        Session::open_made_in(
+            links,
+            sim.clock(),
+            entropy,
+            move || config,
+            policy,
+            OpenKeyIds::none(),
+            OpenStorage {
+                memory,
+                plan: PlanFrom::config(),
+            },
+        )
+    }
+
+    /// An open refused once it lent the transport's table its rows gives its block back with none
+    /// of them left in the table, while another session's links go on over the same transport in
+    /// rows of their own. CONTROL: an open the same but for its source's randomness stands with
+    /// its rows lent, where the session's form lays its tables out, and gives its block back the
+    /// same way when it is let go. Turned red by a lend whose storage may go back before its rows
+    /// are withdrawn (`RowsLease` holding nothing of the block they lie in): the refusal lets go
+    /// of the arena before the links, and the table then walks memory given back.
+    #[test]
+    fn a_refused_open_gives_its_memory_back_with_no_row_of_it_in_the_table() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let transport = Arc::new(AppTransport::new(
+                Box::new(Table(Mutex::new(AppLinkTable::new()))),
+                Box::new(Taking),
+            ));
+            let lent = || transport.with(|table| table.lent_rows());
+            let memory = || -> &'static Noting {
+                Box::leak(Box::new(Noting {
+                    transport: Arc::clone(&transport),
+                    reached: Mutex::default(),
+                    kept: Mutex::default(),
+                }))
+            };
+            let beside = memory();
+            let standing = open(&sim, beside, sim.entropy())
+                .unwrap_or_else(|refused| panic!("CONTROL: the open is refused: {refused:?}"));
+            let rows = lent();
+            assert_eq!(
+                rows > 0,
+                cfg!(not(wz_on_use)),
+                "CONTROL: a session whose tables are laid out lends its links' rows"
+            );
+
+            let refused = memory();
+            assert_eq!(
+                open(&sim, refused, Dry).err(),
+                Some(OpenError::EntropyUnavailable)
+            );
+            assert_eq!(
+                refused.reached.lock().unwrap().as_slice(),
+                [rows],
+                "the refused open's block went back once, the other session's rows alone in the \
+                 table"
+            );
+            assert_eq!(lent(), rows, "the other session's rows stand");
+
+            drop(standing);
+            assert_eq!(
+                beside.reached.lock().unwrap().as_slice(),
+                [0],
+                "CONTROL: a session let go gives its rows back before its block"
+            );
+            assert_eq!(lent(), 0);
+            // SAFETY: the table reaches no row of any session, read just above.
+            unsafe {
+                refused.free();
+                beside.free();
+            }
+        });
+    }
+}
+
 /// The ports of a transport an application drives.
 mod under_way {
     use wz_capi_port::{SessionDrive, StepRefused};

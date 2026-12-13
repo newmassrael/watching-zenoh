@@ -139,7 +139,7 @@ impl<E> EngineHandle<E> {
     ///
     /// # Safety
     /// `at` is what [`Self::at`] answered of a handle of an engine of type `E` in this process,
-    /// or names row zero, as a vacant handle does.
+    /// or names no row, as a vacant handle does.
     #[cfg(feature = "link-accessors")]
     pub const unsafe fn at_row(at: wz_capi_port::cancellation::EngineAt) -> Self {
         Self::reaching(ReachEngine::named(at))
