@@ -496,9 +496,10 @@ pub(crate) fn resolve_open(
 /// for. Each table holds what that value admits, as zenoh-pico grows its lists until its heap has
 /// no room, so an unmodified zenoh-pico program that declares a second subscriber, or more keys
 /// than zenoh-pico's examples, runs as it is, and one past the bound is refused as zenoh-pico's
-/// allocation fails. A build that needs fewer, an MCU's, states fewer in its Kconfig; the pico
-/// preset's Kconfig (`CONFIG_WZ_LIMITS_ZENOH_PICO`) states zenoh-pico's own bounds, such as the
-/// ten peers of `Z_LISTEN_MAX_CONNECTION_NB`. A config only lowers them (`crate::config_limits`).
+/// allocation fails. What zenoh-pico itself bounds, such as the ten peers of
+/// `Z_LISTEN_MAX_CONNECTION_NB`, is that bound (`[limit.pico_preset]` of deploy/wz-config.toml). A
+/// build that needs fewer, an MCU's, states fewer in its Kconfig. A config only lowers them
+/// (`crate::config_limits`).
 /// A parameter with an opening is the one a session opens under the build's value, its capacity
 /// (the group batch, `PICO_MULTICAST_BATCH_BYTES`): its build value is that opening.
 /// The process pools are sized by the same (`crate::process_pool`).

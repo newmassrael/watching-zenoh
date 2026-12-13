@@ -144,8 +144,10 @@
 # examples or tests happen to hold) has none: the preset does not lower it below the build's value
 # (owner decision of 2026-12-01, superseding decision Q3 of docs/c-abi-engine-and-memory.md). It
 # only lowers the default, and a limit a zenoh-pico value switch anchors to has none, as its default
-# is pico's own constant. The generated Kconfig makes each preset the limit's default under one
-# switch, which zenoh-pico's defconfig turns on; a build that does not turn it on keeps the defaults.
+# is pico's own constant. Both routes to a build read it: a session core that serves the pico ABI
+# alone compiles it where the build states no value (`original-zenoh-pico` and no other original's
+# feature), and the generated Kconfig makes it the limit's default under one switch, which every
+# defconfig but zenoh-pico's turns off.
 #
 # `[limit.no_os]` states a default for a build whose target has no operating system (`target_os =
 # "none"`, a microcontroller's image): `value`, under `default`, which sizes a host's session, and

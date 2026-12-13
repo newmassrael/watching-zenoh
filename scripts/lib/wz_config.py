@@ -1972,9 +1972,10 @@ def pico_limit_values(decl: dict, text: str,
                       macros: dict[str, str]) -> tuple[dict[str, int], list[str]]:
     """The value of every declared limit in the build a zenoh-pico `config.h` states, and the
     problems. A limit one of the header's value switches maps to takes the header's number; every
-    other limit, and one whose macro the header does not define, keeps its default, which is
-    pico's own. A macro defined to something that is not a number is a problem, never a default."""
-    values = {lim["id"]: lim["default"] for lim in decl["limits"]}
+    other limit, and one whose macro the header does not define, is at pico's own, as the drop-in
+    built in no environment has it (`built_limit_values`). A macro defined to something that is not
+    a number is a problem, never a default."""
+    values: dict[str, int] = {}
     stated: dict[str, str] = {}
     for line in text.splitlines():
         if m := VALUE_DEFINE_RE.match(line):
@@ -1993,7 +1994,7 @@ def pico_limit_values(decl: dict, text: str,
                 problems.append(f"{macro} is defined to something that is not a number")
             continue
         values[lid] = int(stated[macro], 0)
-    return values, problems
+    return built_limit_values(decl["limits"], values, pico=True), problems
 
 
 def pico_value_env(decl: dict, text: str, macros: dict[str, str]) -> tuple[list[str], list[str]]:
@@ -2268,6 +2269,11 @@ LIMIT_ZENOH_BUILD = "default"
 SESSION_CORE = "wz-session-core"
 ZENOH_LIMITS_FEATURE = "limits-zenoh"
 ZENOH_LIMITS_STATED_BY = "DEP_WZ_SESSION_CORE_LIMITS_ZENOH"
+# The same for the pico presets (`[limit.pico_preset]`): the `cfg` the session core's build script
+# sets where the core serves the pico ABI alone (`original-zenoh-pico` on, no other original's),
+# under which each limit with one defaults to it, and the name it states that by.
+PICO_LIMITS_CFG = "wz_limits_pico"
+PICO_LIMITS_STATED_BY = "DEP_WZ_SESSION_CORE_LIMITS_PICO"
 LIMIT_UPSTREAM_NONE = "none"
 # The pico preset (`[limit.pico_preset]`) states only a bound zenoh-pico itself has, a constant or a
 # structure of its build that no value switch of its own sets: `value`, under the default, and
@@ -2275,10 +2281,12 @@ LIMIT_UPSTREAM_NONE = "none"
 # (`vendor/zenoh-pico/<path>` @ `<needle>`, `validate_limit_presets`). A limit zenoh-pico bounds
 # by no count (a list on its heap, what its examples or tests happen to hold) has no preset and
 # keeps the build's value: the owner's decision of 2026-12-01, superseding decision Q3 of
-# docs/c-abi-engine-and-memory.md. One switch of the generated Kconfig makes every preset the
-# limit's default. It is on by default, as every default of the Kconfig is zenoh-pico's own build
-# (`limit_presets_by_default`), and the defconfig of every other original turns it off, so a build
-# of the pico preset holds them and a build of another preset keeps the declared defaults.
+# docs/c-abi-engine-and-memory.md. A build that states no value of the limit takes it on either
+# route: a session core that serves the pico ABI alone compiles it (`PICO_LIMITS_CFG`), and one
+# switch of the generated Kconfig makes every preset the limit's default. The switch is on by
+# default, as every default of the Kconfig is zenoh-pico's own build (`limit_presets_by_default`),
+# and the defconfig of every other original turns it off, so a build of another preset keeps the
+# declared defaults.
 LIMIT_PRESET_KEYS = {"value", "derived", "reason"}
 LIMIT_PRESET_SWITCH = "WZ_LIMITS_ZENOH_PICO"
 # The zenoh preset (`[limit.zenoh_preset]`) raises a bound upstream zenoh has none of, where the
@@ -2302,13 +2310,9 @@ LIMIT_NO_OS_SWITCH = "WZ_LIMITS_NO_OS"
 # this one (the threads of a process, so many for each session it holds); then `plus`, what it
 # holds beyond that, and `reason`. The floor is no number a build states: the one resolver
 # computes it from the configuration's own values of what it is derived from (`derive_limits`),
-# raises an unstated value to it and refuses a stated value under it, and the generated Rust
-# refuses a build whose environment no resolver wrote that states it under the floor
-# (`rust_floor_asserts`). A pico preset of such a limit is its floor at the presets of its sources
-# (`derived = true` in place of a `value`), so no preset number is written by hand either. A
-# `per` source may be a bound with no most: the limit's default holds the floor at the source's
-# default, and a build that states the source past it states this limit too, as the resolver does
-# for a configuration of Kconfig.
+# raises an unstated value to it and refuses a stated value under it, and so does the generated Rust
+# for a build whose environment no resolver wrote (`rust_raised`, `rust_floor_asserts`). A pico preset of such a limit is its floor at the presets of its sources
+# (`derived = true` in place of a `value`), so no preset number is written by hand either.
 LIMIT_DERIVED_KEYS = {"max_of", "per", "each", "plus", "reason"}
 # A limit whose default is the value another limit takes (`default_from = "<id>"`): its Kconfig
 # symbol defaults to the other's, so a configuration that states the other and not this one gets
@@ -2640,6 +2644,8 @@ def validate_limit_presets(data: dict) -> list[str]:
             continue
         for key in sorted(set(preset) - LIMIT_PRESET_KEYS):
             out.append(f"{where}: `pico_preset.{key}` is not a key a pico preset has")
+        for key in limit_pico_preset_beside(lim):
+            out.append(f"{where}: it states a pico preset beside `{key}`, which would not take it")
         value = preset.get("value")
         default = lim.get("default")
         if "derived" in preset:
@@ -2668,6 +2674,17 @@ def validate_limit_presets(data: dict) -> list[str]:
             out.append(f"{where}: a zenoh-pico value switch anchors to it, so its default is "
                        f"pico's own constant and it has no preset")
     return out
+
+
+def limit_pico_preset_beside(lim: dict) -> list[str]:
+    """What `lim` states that gives it another default than the declared one, or leaves it without a
+    value in some build, so that a pico preset beside it would have no one place: a build takes
+    one value of a limit it states nothing of (`built_limit_values`)."""
+    beside = [key for key in ("crate", "zenoh_preset", "no_os", "default_from", "read_by", "read_by_feature")
+              if key in lim]
+    if isinstance(lim.get("upstream"), dict) and "zenoh_build" in lim["upstream"]:
+        beside.append("upstream.zenoh_build")
+    return beside
 
 
 def validate_limit_zenoh_presets(data: dict) -> list[str]:
@@ -2754,6 +2771,27 @@ def no_os_defaults(limits: list[dict]) -> dict[str, int]:
     value, in the order the limits are declared."""
     return {lim["id"]: lim["no_os"]["value"] for lim in limits
             if isinstance(lim.get("no_os"), dict) and "value" in lim["no_os"]}
+
+
+def built_limit_values(limits: list[dict], stated: dict[str, int], *, pico: bool = False,
+                       zenoh: bool = False, no_os: bool = False) -> dict[str, int]:
+    """Each limit's value in a build that states `stated` (limit id to value): that value, else the
+    one `caps_generated.rs` compiles where the environment states none. That is zenoh's own in a
+    core built for a zenoh preset (`zenoh`), the pico preset's in one that serves the pico ABI
+    alone (`pico`), the one for no operating system on such a target (`no_os`), and otherwise the
+    declared default, a derived limit's raised to the floor the build's own values make."""
+    own: dict[str, int] = {}
+    if no_os:
+        own |= no_os_defaults(limits)
+    if pico:
+        own |= limit_presets(limits)
+    if zenoh:
+        own |= zenoh_build_defaults(limits)
+    values = {lim["id"]: stated.get(lim["id"], own.get(lim["id"], lim["default"])) for lim in limits}
+    for lim in limits:
+        if "derived" in lim and lim["id"] not in stated:
+            values[lim["id"]] = max(values[lim["id"]], derived_floor(lim, values.__getitem__))
+    return values
 
 
 def validate_limit_crates(data: dict) -> list[str]:
@@ -5449,8 +5487,9 @@ def with_wz_features(decl: dict, enabled: set[str], rendered: str, platform: str
 
 
 def limit_build_values(decl: dict, env: dict[str, str]) -> dict[str, int]:
-    """Each limit's value in a cargo build run in `env`, as the build reads it
-    (`caps_generated.rs`): the `WZ_LIMIT_<ID>` the environment states, else the declared default.
+    """Each limit's value in a cargo build of the pico ABI run in `env`, as the build reads it
+    (`caps_generated.rs`): the `WZ_LIMIT_<ID>` the environment states, else what that build takes
+    with none stated (`built_limit_values`).
     A stated value that is not decimal digits, or that 64 bits do not hold, is a `ValueError`, as
     the build refuses it when it compiles: a header states no number its library was not built
     with."""
@@ -5458,13 +5497,13 @@ def limit_build_values(decl: dict, env: dict[str, str]) -> dict[str, int]:
     for lim in decl["limits"]:
         text = env.get(lim["kconfig"])
         if text is None:
-            values[lim["id"]] = lim["default"]
-        elif text.isascii() and text.isdigit() and int(text) < 1 << 64:
+            continue
+        if text.isascii() and text.isdigit() and int(text) < 1 << 64:
             values[lim["id"]] = int(text)
         else:
             raise ValueError(f"a WZ_LIMIT_* value is not a 64-bit decimal number "
                              f"({lim['kconfig']}={text})")
-    return values
+    return built_limit_values(decl["limits"], values, pico=True)
 
 
 def with_wz_limits(decl: dict, env: dict[str, str], rendered: str) -> str:
@@ -5731,6 +5770,51 @@ def rust_floor_asserts(lim: dict) -> list[str]:
     return out
 
 
+def rust_raised_fn() -> list[str]:
+    """The step a derived limit's unstated value is raised by, once for each of its sources."""
+    return [
+        "/// `value`, raised to `each` of `of` and `plus` more: what a derived limit the build states no",
+        "/// value of holds at the least.",
+        "const fn raised(value: usize, of: usize, each: usize, plus: usize) -> usize {",
+        "    let least = of.saturating_mul(each).saturating_add(plus);",
+        "    if value < least {",
+        "        least",
+        "    } else {",
+        "        value",
+        "    }",
+        "}",
+        "",
+    ]
+
+
+def rust_raised(lim: dict, default: object) -> list[str]:
+    """`<ID>_UNSTATED`, the value of a derived limit the build states none of: `default`, raised to the
+    floor the build's values of its sources make, as the resolver raises it (`derive_limits`)."""
+    rule = lim["derived"]
+    steps = [f"raised(value, {source}, {rule.get('each', 1)}, {rule['plus']})"
+             for source in derivation_sources(lim)]
+    return ([f"const {lim['id']}_UNSTATED: usize = {{", f"    let value = {default};"]
+            + [f"    let value = {step};" for step in steps[:-1]]
+            + [f"    {steps[-1]}", "};"])
+
+
+def rust_pico_or() -> list[str]:
+    """The default a limit with a pico preset is compiled with: the preset's value where the session
+    core serves the pico ABI alone (`PICO_LIMITS_CFG`), else the declared default."""
+    return [
+        "/// The default of a limit zenoh-pico bounds itself (`pico_preset`): that bound in a session core",
+        "/// that serves the pico ABI alone, as its Kconfig defaults to it, else the declared `own`.",
+        "const fn pico_or(pico: usize, own: usize) -> usize {",
+        f"    if cfg!({PICO_LIMITS_CFG}) {{",
+        "        pico",
+        "    } else {",
+        "        own",
+        "    }",
+        "}",
+        "",
+    ]
+
+
 def rust_zenoh_or() -> list[str]:
     """The default a limit that states `zenoh_build` or a zenoh preset is compiled with: the zenoh
     preset's value where the session core is built with `ZENOH_LIMITS_FEATURE`, else the declared
@@ -5824,10 +5908,15 @@ def emit_rust_limits(decl: dict) -> str:
         "",
     ]
     bare = no_os_defaults(decl["limits"])
+    presets = limit_presets(decl["limits"])
     if zenoh:
         out += rust_zenoh_or()
+    if presets:
+        out += rust_pico_or()
     if bare:
         out += rust_no_os_or()
+    if any("derived" in lim for lim in decl["limits"]):
+        out += rust_raised_fn()
     for lim in decl["limits"]:
         default: object = lim["default"]
         if lim["id"] in zenoh:
@@ -5836,8 +5925,13 @@ def emit_rust_limits(decl: dict) -> str:
             default = f"zenoh_or({zenoh[lim['id']]}, {lim['default']})"
         elif lim["id"] in bare:
             default = f"no_os_or({bare[lim['id']]}, {lim['default']})"
+        elif lim["id"] in presets:
+            default = f"pico_or({presets[lim['id']]}, {lim['default']})"
         elif "default_from" in lim:
             default = lim["default_from"]
+        if "derived" in lim:
+            out += rust_raised(lim, default)
+            default = f"{lim['id']}_UNSTATED"
         out += rust_limit_const(lim["id"], lim["kconfig"], default)
         reader = limit_reader_feature(lim)
         if reader:
@@ -6684,6 +6778,27 @@ def emit_rust_conformance_items(decl: dict) -> str:
                             for lid, value in zenoh_build_defaults(decl["limits"]).items()])
     out += [
         "",
+        "/// The name the session core states by whether it serves the pico ABI alone (`1`) or not (`0`),",
+        "/// as a crate that depends on it directly reads it.",
+        f"pub const PICO_LIMITS_STATED_BY: &str = {rust_word(PICO_LIMITS_STATED_BY)};",
+        "/// Each limit zenoh-pico bounds itself, whose default is that bound in such a core: its",
+        "/// environment name and that value.",
+    ]
+    out += rust_const_rows("pub const PICO_LIMITS: &[(&str, u64)] =",
+                           [[rust_word(by_id[lid]["kconfig"]), str(value)]
+                            for lid, value in limit_presets(decl["limits"]).items()])
+    out += [
+        "",
+        "/// Each limit derived from others, the environment names of those, and the `each` and `plus` of",
+        "/// its floor: with none stated it is at least the widest of them times `each`, plus `plus`.",
+    ]
+    out += rust_const_rows("pub const LIMIT_FLOORS: &[(&str, &[&str], u64, u64)] =",
+                           [[rust_word(lim["kconfig"]),
+                             rust_word_list([by_id[lid]["kconfig"] for lid in derivation_sources(lim)]),
+                             str(lim["derived"].get("each", 1)), str(lim["derived"]["plus"])]
+                            for lim in decl["limits"] if "derived" in lim])
+    out += [
+        "",
         "/// Each limit whose default is its own in a build for a platform with no operating system,",
         "/// as the session core compiles it on such a target: its environment name and that value.",
     ]
@@ -6796,9 +6911,11 @@ def statement_vectors(decl: dict) -> list[dict]:
 
     every = sorted({name for abi in ABIS for name in names(abi)})
     for abi in ABIS:
-        # The value each policy runs at in this build when nothing is stated
-        # (`unstated_policy_value`): its engine's, else its original's own, else upstream's.
-        defaults = {**{lim["kconfig"]: str(lim["default"]) for lim in decl["limits"]},
+        # The value each limit and policy has in this build when nothing is stated
+        # (`built_limit_values`, `unstated_policy_value`): a policy's is its engine's, else its
+        # original's own, else upstream's.
+        unstated = built_limit_values(decl["limits"], {}, pico=abi == "pico")
+        defaults = {**{lim["kconfig"]: str(unstated[lim["id"]]) for lim in decl["limits"]},
                     **{pol["kconfig"]: unstated_policy_value(pol, abi, [], {})
                        for pol in decl["policies"]}}
         add("nothing stated", abi, [], {})
@@ -6819,12 +6936,24 @@ def statement_vectors(decl: dict) -> list[dict]:
         {ZENOH_LIMITS_STATED_BY: "1"})
     add("a session core built for a zenoh preset, in a graph with the pico ABI", "pico",
         ["os-host"], {ZENOH_LIMITS_STATED_BY: "1"})
+    # The session core's statement that it does not serve the pico ABI alone, in a graph that holds
+    # another original's: no limit is at its pico preset there. A derived limit with none stated
+    # holds what its sources make it hold.
+    add("a session core that serves another original's ABI beside the pico one", "pico", ["os-host"],
+        {PICO_LIMITS_STATED_BY: "0"})
     by_id = {lim["id"]: lim for lim in decl["limits"]}
+    for lim in decl["limits"]:
+        if "derived" in lim:
+            source = by_id[derivation_sources(lim)[-1]]
+            add(f"{source['id']} stated at its most, under {lim['id']} unstated", "pico", ["os-host"],
+                {source["kconfig"]: str(source["range"][1])})
     for lid, zenoh_value in zenoh_build_defaults(decl["limits"]).items():
         add(f"{lid} stated under zenoh's in a zenoh preset's build", "c", [],
             {ZENOH_LIMITS_STATED_BY: "1", by_id[lid]["kconfig"]: str(zenoh_value - 1)})
     refuse("a session core's statement in no word of it", "c", [], {ZENOH_LIMITS_STATED_BY: "2"},
            "neither `0` nor `1`")
+    refuse("a session core's statement of whom it serves in no word of it", "pico", [],
+           {PICO_LIMITS_STATED_BY: "2"}, "neither `0` nor `1`")
     for i, lim in enumerate(decl["limits"]):
         if lim["kind"] == "parameter" and lim["default"] == lim["range"][1]:
             add(f"{lim['id']} one below its default", ABIS[i % len(ABIS)], [],
@@ -7326,13 +7455,17 @@ def served_alone_rust(pols: list[dict]) -> list[str]:
 def rust_const_rows(head: str, rows: list[list[str]]) -> list[str]:
     """`<head> &[<rows>];`, a slice of tuples, as rustfmt lays it out: on one line when it fits; else
     the slice alone on the next line when its rows fit rustfmt's array width; else one row a line
-    (`rust_tuple_rows`)."""
+    (`rust_tuple_rows`), a single row's tuple opened on the line of the slice."""
     inner = ", ".join(f"({', '.join(row)})" for row in rows)
     one = f"{head} &[{inner}];"
     if len(inner) <= RUST_ARRAY_WIDTH and len(one) <= RUST_MAX_WIDTH:
         return [one]
     if len(inner) <= RUST_ARRAY_WIDTH and len(f"    &[{inner}];") <= RUST_MAX_WIDTH:
         return [head, f"    &[{inner}];"]
+    if len(rows) == 1:
+        # One row past a line: rustfmt opens the tuple where the slice opens.
+        opened, *elements, _ = (line[4:] for line in rust_tuple_rows(rows))
+        return [f"{head} &[{opened}"] + elements + [")];"]
     return [f"{head} &["] + rust_tuple_rows(rows) + ["];"]
 
 
@@ -9173,12 +9306,14 @@ def resolved_limit(kconf, lim: dict) -> int:
 
 
 def resolved_limit_env(decl: dict, kconf) -> list[str]:
-    """`WZ_LIMIT_<NAME>=<value>` for every limit the configuration sets off its default; a limit
-    whose symbol the configuration gives no value states nothing."""
+    """`WZ_LIMIT_<NAME>=<value>` for every limit the configuration sets off its default, and for
+    every limit with a pico preset, whose default is not one in every build the configuration
+    names (`built_limit_values`); a limit whose symbol the configuration gives no value states
+    nothing."""
     out: list[str] = []
     for lim in decl["limits"]:
         value = resolved_limit(kconf, lim)
-        if value != lim["default"]:
+        if value != lim["default"] or "pico_preset" in lim:
             out.append(f"{lim['kconfig']}={value}")
     return out
 
@@ -9631,15 +9766,15 @@ def env_statement(decl: dict, abi: str, features: list[str], env: dict[str, str]
     limits = {lim["kconfig"]: lim for lim in decl["limits"]}
     policies = {pol["kconfig"]: pol for pol in decl["policies"]}
     allowances = {policy_allows_symbol(pol, value) for pol in decl["policies"] for value in policy_values(pol)}
-    unknown = sorted(set(env) - limits.keys() - policies.keys() - allowances - {ZENOH_LIMITS_STATED_BY})
+    core = {ZENOH_LIMITS_STATED_BY: "0", PICO_LIMITS_STATED_BY: "1" if abi == "pico" else "0"}
+    unknown = sorted(set(env) - limits.keys() - policies.keys() - allowances - core.keys())
     if unknown:
         raise ValueError(f"{', '.join(unknown)}: not a limit or policy the declaration reads")
-    zenoh_core = env.get(ZENOH_LIMITS_STATED_BY, "0")
-    if zenoh_core not in ("0", "1"):
-        raise ValueError(f"{ZENOH_LIMITS_STATED_BY} is neither `0` nor `1` ({zenoh_core})")
-    zenoh = zenoh_build_defaults(decl["limits"]) if zenoh_core == "1" else {}
     for name, text in env.items():
-        if name == ZENOH_LIMITS_STATED_BY:
+        if name in core:
+            if text not in ("0", "1"):
+                raise ValueError(f"{name} is neither `0` nor `1` ({text})")
+            core[name] = text
             continue
         if name in allowances and text not in ("on", "off"):
             raise ValueError(f"a WZ_POLICY_*_ALLOWS_* value is neither `on` nor `off` ({name}={text})")
@@ -9653,12 +9788,14 @@ def env_statement(decl: dict, abi: str, features: list[str], env: dict[str, str]
             raise ValueError(f"{name}={text} turns on what capability {carried} carries, which the "
                              "build does not have")
     # A platform other than the host is a target with no operating system, as for a policy's domain.
-    bare = no_os_defaults(decl["limits"]) if statement_platform(abi, set(features)) != "host" else {}
-    unstated = {lim["id"]: zenoh.get(lim["id"], bare.get(lim["id"], lim["default"]))
-                for lim in decl["limits"]}
     return conformance_statement(
         decl, abi, features,
-        {lim["id"]: int(env.get(lim["kconfig"], unstated[lim["id"]])) for lim in decl["limits"]},
+        built_limit_values(decl["limits"],
+                           {lim["id"]: int(env[lim["kconfig"]]) for lim in decl["limits"]
+                            if lim["kconfig"] in env},
+                           pico=core[PICO_LIMITS_STATED_BY] == "1",
+                           zenoh=core[ZENOH_LIMITS_STATED_BY] == "1",
+                           no_os=statement_platform(abi, set(features)) != "host"),
         {pol["id"]: (env[pol["kconfig"]] if pol["kconfig"] in env
                      else unstated_policy_value(pol, abi, features, env))
          for pol in decl["policies"]},
@@ -9922,11 +10059,8 @@ def default_build_findings(decl: dict, tables: dict[str, dict] | None = None) ->
     from its manifest when not given) against its original's defconfig resolved on the Kconfig tree,
     and, for the Kconfig's ABI, that defconfig against the tree's defaults alone. Each is compared as
     the conformance statement of its build says it: the features both turn on in the crate, and every
-    policy the build runs. A limit differs only where the pico ABI's defconfig holds a pico preset
-    (`LIMIT_PRESET_SWITCH`): the limits are the build environment's, so a cargo build that states
-    none holds the declared values. Needs the pinned kconfiglib."""
+    policy and limit the build runs. Needs the pinned kconfiglib."""
     out: list[str] = []
-    presets = limit_presets(decl["limits"])
     for abi in UPSTREAM_DEFAULT_ABIS:
         original = ORIGINAL_OF_ABI[abi]
         table = (tables or {}).get(abi) or manifest_features(MANIFESTS[abi])
@@ -9947,14 +10081,10 @@ def default_build_findings(decl: dict, tables: dict[str, dict] | None = None) ->
             if mine["value"] != theirs["value"]:
                 out.append(f"{where}: policy {mine['id']} runs {mine['value']} in the cargo default "
                            f"and {theirs['value']} from the defconfig")
-        held = presets if abi == KCONFIG_ABI and original == LIMIT_PRESET_ORIGINAL else {}
         for mine, theirs in zip(cargo["limits"], kconfig["limits"]):
-            lid = mine["id"]
-            want = held.get(lid, mine["value"])
-            if theirs["value"] != want:
-                out.append(f"{where}: limit {lid} is {theirs['value']} from the defconfig, and "
-                           f"{'its pico preset is' if lid in held else 'the cargo default holds'} "
-                           f"{want}")
+            if mine["value"] != theirs["value"]:
+                out.append(f"{where}: limit {mine['id']} is {mine['value']} in the cargo default and "
+                           f"{theirs['value']} from the defconfig")
     plain = resolved_build(decl, KCONFIG_ABI, resolve([]))
     own = resolved_build(decl, KCONFIG_ABI, resolve([], original=kconfig_original()))
     if plain != own:
@@ -10728,13 +10858,14 @@ def cmd_selftest() -> int:
     lim0 = decl["limits"][0]
     with_limits = with_wz_limits(decl, {lim0["kconfig"]: str(lim0["default"] + 1)},
                                  "#ifndef G\n#define G\n#endif /* G */\n")
+    built = built_limit_values(decl["limits"], {}, pico=True)
     expect("every limit is stated inside the guard, at the value its build reads",
            f"#define ZEXT_LIMIT_{lim0['id']} {lim0['default'] + 1}\n" in with_limits
-           and all(f"#define ZEXT_LIMIT_{lim['id']} {lim['default']}" in with_limits
+           and all(f"#define ZEXT_LIMIT_{lim['id']} {built[lim['id']]}" in with_limits
                    for lim in decl["limits"][1:])
            and with_limits.endswith("#endif /* G */\n"))
     expect("a limit whose 0 is no bound says so beside its value",
-           all((f"#define ZEXT_LIMIT_{lim['id']} {lim['default']} /* 0: no bound */\n" in with_limits)
+           all((f"#define ZEXT_LIMIT_{lim['id']} {built[lim['id']]} /* 0: no bound */\n" in with_limits)
                == bool(lim.get("zero_unbounded")) for lim in decl["limits"][1:]))
     expect("a limit past long long is written with the suffix that gives it a type",
            f"#define ZEXT_LIMIT_{lim0['id']} {1 << 63}ULL\n"
@@ -11849,6 +11980,27 @@ def cmd_selftest() -> int:
            "\tdefault 1000\n" in derived_kconfig
            and "At least the widest of BATCH_A and BATCH_B plus 2" in derived_kconfig)
     derived_rust = emit_rust_limits({"limits": derived_limits})
+    expect("a limit with a pico preset is compiled at it in a core that serves the pico ABI alone, "
+           "and a derived one is raised to the floor of each of its sources",
+           'limit(option_env!("WZ_LIMIT_BATCH_A"), pico_or(8, 20))' in derived_rust
+           and f"    if cfg!({PICO_LIMITS_CFG}) {{\n        pico\n" in derived_rust
+           and "const QUEUE_UNSTATED: usize = {\n    let value = pico_or(12, 1000);\n"
+           "    let value = raised(value, BATCH_A, 1, 2);\n    raised(value, BATCH_B, 1, 2)\n};\n"
+           in derived_rust
+           and "pico_or" not in emit_rust_limits(sdecl) and "raised" not in emit_rust_limits(sdecl))
+    expect("a build's values take the preset in the pico ABI's alone, keep what it states, and "
+           "raise a derived one with none stated",
+           built_limit_values(derived_limits, {}) == {"BATCH_A": 20, "BATCH_B": 10, "QUEUE": 1000}
+           and built_limit_values(derived_limits, {}, pico=True)
+           == {"BATCH_A": 8, "BATCH_B": 10, "QUEUE": 12}
+           and built_limit_values(derived_limits, {"BATCH_B": 90}, pico=True)["QUEUE"] == 92
+           and built_limit_values(derived_limits, {"BATCH_B": 90, "QUEUE": 40}, pico=True)["QUEUE"] == 40)
+    expect("a pico preset beside another default of the limit is refused",
+           all(any(f"beside `{key}`" in p for p in validate_limit_presets(
+               {"limit": [{**batch_a, **other}], "upstream_switch": []}))
+               for key, other in (("no_os", {"no_os": {"value": 2, "reason": "r"}}),
+                                  ("read_by", {"read_by": "query"}),
+                                  ("upstream.zenoh_build", {"upstream": {"zenoh_build": "default"}}))))
     expect("a derived limit under any of what it is derived from plus its plus does not compile",
            all(f"const _: () = assert!(\n    QUEUE >= {s}.saturating_add(2),\n" in derived_rust
                for s in ("BATCH_A", "BATCH_B"))
@@ -11909,10 +12061,11 @@ def cmd_selftest() -> int:
     per_rust = emit_rust_limits({"limits": per_limits})
     # Red if the assert is left out, or a build stating the source past its default is read alike.
     expect("a limit derived per another under that one times its each, plus its plus, does not "
-           "compile, and its default is the declared one",
+           "compile where stated, and its default is the declared one raised to that",
            "const _: () = assert!(\n    POOL >= HELD.saturating_mul(2).saturating_add(16),\n"
            in per_rust
-           and 'pub(super) const POOL: usize = limit(option_env!("WZ_LIMIT_POOL"), 24);' in per_rust)
+           and "const POOL_UNSTATED: usize = {\n    let value = 24;\n    raised(value, HELD, 2, 16)\n};\n"
+           'pub(super) const POOL: usize = limit(option_env!("WZ_LIMIT_POOL"), POOL_UNSTATED);' in per_rust)
     expect("a limit derived per another states its floor in its Kconfig help",
            "At least HELD times 2 plus 16" in emit_kconfig_limits({"limits": per_limits}))
     expect("its domain's least is the floor at the build's value of what it is derived per",
@@ -14689,10 +14842,16 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                        f"catalog: {decl['catalog_version']}", "catalog: 0"))], "catalogue"))
             first = preset(d, "first.conf", "CONFIG_WZ_LIMIT_MAX_TASKS=4\n")
             later = preset(d, "later.conf", "CONFIG_WZ_LIMIT_MAX_TASKS=6\n")
+            # A limit with a pico preset is stated at its default too: the pico ABI's build
+            # would take the preset with nothing stated.
+            bounded = {lim["kconfig"]: str(lim["default"]) for lim in decl["limits"]
+                       if "pico_preset" in lim}
             expect("a limit set off its default reaches the environment",
-                   resolved_limit_env(decl, resolve([first])) == ["WZ_LIMIT_MAX_TASKS=4"])
+                   env_of_lines(resolved_limit_env(decl, resolve([first])))
+                   == {**bounded, "WZ_LIMIT_MAX_TASKS": "4"})
             expect("a later preset overrides an earlier one",
-                   resolved_limit_env(decl, resolve([first, later])) == ["WZ_LIMIT_MAX_TASKS=6"])
+                   env_of_lines(resolved_limit_env(decl, resolve([first, later])))
+                   == {**bounded, "WZ_LIMIT_MAX_TASKS": "6"})
             declared = {lim["id"]: lim for lim in decl["limits"]}
             expect("zenoh-pico's defconfig alone gives --original-env every pico preset value "
                    "that differs from its limit's default",
@@ -14923,7 +15082,8 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                            decl, abi, resolve([], original=original), {})["policies"]))
             expect("a preset that changes nothing resolves to its original's own default build",
                    original_differences(decl, "zenoh-c", resolve([preset(d, "empty.conf", "")])) == []
-                   and resolved_limit_env(decl, resolve([preset(d, "empty2.conf", "")])) == [])
+                   and env_of_lines(resolved_limit_env(decl, resolve([preset(d, "empty2.conf", "")])))
+                   == bounded)
             expect("a preset that turns on what its original leaves off differs from the original",
                    any("advanced" in x for x in original_differences(
                        decl, "zenoh-c", resolve([preset(d, "adv.conf", "CONFIG_WZ_CAP_ADVANCED=y\n")]))))
