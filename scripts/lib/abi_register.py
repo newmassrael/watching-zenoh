@@ -154,6 +154,14 @@ The comments of a header the family ships are read by the same author and hold n
 (header_word_findings). There the headers of a library a release ships beside the family's are public
 too, and the examples its package ships (Family.beside), which a comment may send the author to.
 
+The libraries a release ships beside them that no register numbers (Family.unnumbered: the dissection
+and the replay) have an author of their own, and their headers say no name inside this repository
+either: a path, a file, a module or an item, a round, a commit, a debt item, or a name of wz's that no
+shipped header holds (unnumbered_word_findings). They describe zenoh's messages and cite its sources,
+so a type (`KeepAlive`), a citation of a file of zenoh's public repository with the text it cites, a
+value of hexadecimal digits in quotes or cut short (a1b2c3d4...) and an address are no finding there
+(NOT_A_NAME).
+
 ## Thread names
 
 The names the library gives its threads are public too: a debugger and the host's process tools show
@@ -250,7 +258,9 @@ For each family:
 6c. each thread the sources of a library start is named by a role, and each role is a name a shipped
    library may hold (section Thread names): role_findings.
 6d. each comment of a header the family ships holds public names alone (section Public words):
-   header_word_findings. A header no package ships (UNSHIPPED) is not read.
+   header_word_findings. A header no package ships (UNSHIPPED) is not read. A header of a library
+   beside them that no register numbers says no name inside this repository:
+   unnumbered_word_findings.
 
    The merge base's corrections are the first rows of the register's, as its revisions are;
    What a revision says reaches no package: a manual carries no revision history (owner,
@@ -286,6 +296,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from wz_config import read_decl_toml  # noqa: E402
 import capi_c_wz_door_header  # noqa: E402  the reader of wz_capi_c.h's declared functions
 import shipped_names  # noqa: E402  the names no shipped library may hold
+from upstream_citation_anchor_gate import UPSTREAM_ROOTS  # noqa: E402  the directories of zenoh's sources
 
 ROOT = Path(__file__).resolve().parents[2]
 PENDING = Path("docs/abi/pending")
@@ -327,6 +338,16 @@ INTERNAL_WORDS = (
     (re.compile(r"(?<![\w-])(?:R[0-9]{3,5}(?:[a-z][0-9]*)?|[Rr]ound [0-9]{3,5}[a-z]?)(?![\w-])"), "a round"),
     (re.compile(r"(?<![\w-])debt-[a-z][\w-]*|\b[Oo]pen[- ]debt\b|\bdebt item\b"), "an item of the debt register"),
 )
+#: What the header of a library no register numbers (Family.unnumbered) never says: the names inside
+#: this repository. The types and options of those headers are zenoh's and a program's that ships.
+UNNUMBERED_WORDS = tuple(row for row in INTERNAL_WORDS
+                         if row[1] not in ("a type or a value of the sources", "an option of a program"))
+#: What those headers hold that has the shape of an internal name and is none: a citation of zenoh's
+#: public sources and the text it cites, a value of hexadecimal digits in quotes or cut short by dots,
+#: and an address.
+ZENOH_ROOTS = tuple(root for root in UPSTREAM_ROOTS if root != "examples")
+NOT_A_NAME = re.compile(rf"`(?:{'|'.join(ZENOH_ROOTS)})/[\w/.-]+(?::[0-9]+)?`|@[\s*]+`[^`]*`"
+                        r"|\"[0-9a-f]{7,}\"|\b[0-9a-f]{7,}\.\.\.|(?<![\w:])(?=[0-9a-f:]*[0-9])[0-9a-f]{1,4}(?:::?[0-9a-f]{1,4})+(?![\w:])")
 #: The programs that are not wz's whose options a text may say, right after the program's name: a
 #: program's author runs them.
 FOREIGN_PROGRAMS = ("protoc",)
@@ -464,6 +485,9 @@ class Family:
     beside: tuple[tuple[Path, str], ...]
     # The directory capi_abi_baseline_gate.py --write writes at filing, or None.
     baselines: Path | None
+    # The directories of the headers of the libraries a release ships beside the family's that no
+    # register numbers.
+    unnumbered: tuple[Path, ...] = ()
 
     @property
     def numbered(self) -> bool:
@@ -585,12 +609,14 @@ def _public_word(text: str, word: re.Match, public: frozenset[str]) -> bool:
     return before is not None and before.group(1) in FOREIGN_PROGRAMS
 
 
-def internal_words(text: str, public: frozenset[str]) -> list[str]:
+def internal_words(text: str, public: frozenset[str],
+                   words: tuple[tuple[re.Pattern, str], ...] = INTERNAL_WORDS) -> list[str]:
     """Each internal name of 'text' (section Public words) as '<name>, <what it is>', once each, in
-    the order 'text' first says them; 'public' is public_names of its family."""
+    the order 'text' first says them; 'public' is public_names of its family and 'words' what is
+    judged beside the names of wz's."""
     found: dict[str, int] = {}
     taken: list[range] = []
-    for pattern, what in INTERNAL_WORDS:
+    for pattern, what in words:
         for m in pattern.finditer(text):
             if any(m.start() in span for span in taken) or _public_word(text, m, public):
                 continue
@@ -1065,7 +1091,8 @@ CAPI_C = Family(
     headers=Path("crates/wz-capi-c/include"),
     thread_sources=CRATES,
     beside=((Path("crates/wz-capi-dissect/include"), ".h"),),
-    baselines=None)
+    baselines=None,
+    unnumbered=(Path("crates/wz-capi-dissect/include"), Path("crates/wz-capi-replay/include")))
 FAMILIES = (PICO, CAPI_C)
 BY_NAME = {family.name: family for family in FAMILIES}
 
@@ -1179,7 +1206,8 @@ def documents_fs(root: Path, family: Family | None = None) -> list[str]:
 
 
 def _documents(family: Family) -> list[tuple[Path, str]]:
-    return [(family.headers, ".h"), *family.beside] + ([(family.baselines, ".json")] if family.baselines else [])
+    kinds = [(family.headers, ".h"), *family.beside, *((directory, ".h") for directory in family.unnumbered)]
+    return list(dict.fromkeys(kinds)) + ([(family.baselines, ".json")] if family.baselines else [])
 
 
 def shipped_headers(documents: dict[str, str], family: Family) -> dict[str, str]:
@@ -1198,6 +1226,16 @@ def header_word_findings(register: dict, family: Family, documents: dict[str, st
     public = public_names({**headers, **beside}, register)
     return [f"{path}: a comment tells a reader {word}: say it in public names" for path, text in sorted(headers.items())
             for word in internal_words("\n".join(C_COMMENT.findall(text)), public)]
+
+
+def unnumbered_word_findings(register: dict, family: Family, documents: dict[str, str]) -> list[str]:
+    """Each name inside this repository in the comments of a header of Family.unnumbered (check 6d),
+    once a header; 'documents' are the texts of documents_fs, by path."""
+    headers = {path: text for path, text in documents.items() if path.endswith(".h")}
+    public = public_names(headers, register)
+    return [f"{path}: a comment tells a reader {word}: say it in public names" for path, text in sorted(headers.items())
+            if any(Path(path).is_relative_to(directory) for directory in family.unnumbered)
+            for word in internal_words(NOT_A_NAME.sub(" ", "\n".join(C_COMMENT.findall(text))), public, UNNUMBERED_WORDS)]
 
 
 def growth_findings(base: dict, now: dict, family: Family | None = None) -> list[str]:
@@ -1342,6 +1380,7 @@ def check(read, names: list[str], notes: dict[str, list[str]], bases: dict[str, 
         held = {path: read(Path(path)) or "" for path in documents.get(family.name, [])}
         findings += told_word_findings(register, mine, family, held)
         findings += header_word_findings(register, family, held)
+        findings += unnumbered_word_findings(register, family, held)
         # Two families' libraries share an engine, whose role is one finding.
         findings += [finding for finding in role_findings(
             {path: text for path, text in held.items() if path.endswith(".rs")}) if finding not in findings]
@@ -2447,6 +2486,25 @@ def word_arms(arm, base: dict) -> None:
                                               REVISION_H.as_posix(): "/* As zext_hold and periodic.c do. */\n",
                                               "crates/wz-capi-pico/examples/c/periodic.c": "int main(void);\n"})
     arm("headers: one no package ships is not read, and an example the package ships may be named", found == [], found)
+
+    other = "crates/wz-capi-replay/include/wz_replay.h"
+    quiet = ("`KeepAlive` and --select; (`io/zenoh-transport/src/common/seq_num.rs` @\n"
+             " * `const RES: u64 = u64::MAX;`, the same file @ `sn::mask()`), `zenoh/src/lib.rs:12`,\n"
+             " * {\"zid\":\"a1b2c3d4\",\"of\":\"cbf383be...\"}, a1b2c3d4..., fe80::1, wz_replay.h, WZ_REPLAY_* and wz_capi_c_word")
+    texts = {header: C_HEADER_FIXTURE + "int wz_capi_c_word;\n"}
+    found = unnumbered_word_findings(c_base, CAPI_C, {**texts, other: f"/* {quiet} */\n#define WZ_REPLAY_OK 0\n"})
+    arm("headers: one no register numbers may name zenoh's messages, cite its sources and show a value or an address",
+        found == [], found)
+    for what, word in (("a path of the repository", "scripts/lib/wz_x.py"), ("a file of its tests", "tests/wz_x.c"),
+                       ("a file of its gates", "wz_x.py"), ("an item", "InboundFrame::kind_code"),
+                       ("a crate", "wz-capture"), ("a function no header declares", "wz_replay_gone"),
+                       ("a round", "Round 4506"), ("a commit", "6605fe6922"), ("a debt item", "debt-not-frozen")):
+        found = unnumbered_word_findings(c_base, CAPI_C, {**texts, other: f"/* As {word}\n * says. */\n"})
+        arm(f"headers: one no register numbers that names {what} is a finding of that header",
+            len(found) == 1 and found[0].startswith(f"{other}: a comment tells a reader '{word}', "), found)
+    arm("headers: check reads those of the libraries no register numbers, beside the family that names them",
+        {Path(path) for path in documents_fs(ROOT, CAPI_C)} >=
+        {path.relative_to(ROOT) for directory in CAPI_C.unnumbered for path in (ROOT / directory).rglob("*.h")} != set())
 
     headers = {header: C_HEADER_FIXTURE}
     named = dict(c_base, revisions=[dict(c_base["revisions"][0], summary="A sender (`crate::sender`).\n"),

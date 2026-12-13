@@ -241,7 +241,11 @@ verification to minutes):
    unless it is listed with why no library holds it (`NAMED_PAST_A_ROLE`). The comments of
    the headers a family ships are held to public names too, where the headers of a library shipped
    beside them and the package's examples are public as well; a header no package ships
-   (`zext_testing.h`) is not read;
+   (`zext_testing.h`) is not read. The headers of the libraries a release ships beside them that no
+   register numbers (the dissection's and the replay's) name no path, file, module, round, commit or
+   debt item of this repository and no name of wz's that no shipped header holds; they describe
+   zenoh's messages, so a type, a citation of a file of zenoh's public repository, a value of
+   hexadecimal digits in quotes or cut short and an address are public there;
 7. **main holds no pending record**: pre-push gate 1b (`abi_register.py --landed <sha>:`)
    refuses a push to `main` whose commit holds a file under `docs/abi/pending/`.
 
