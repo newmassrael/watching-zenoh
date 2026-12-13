@@ -8428,6 +8428,120 @@
       "carry_forward_bullets": [
         "the bytes of a build with its log on were not read"
       ]
+    },
+    "Round 5716": {
+      "decision_summary": "Name every library thread by its role, and refuse a name given past one.",
+      "changes_bullets": [
+        "docs(abi): Record the names of the engine's other threads.",
+        "feat(abi-register): Refuse a library thread named past its role.",
+        "fix(capi-c): Name a made certificate by the extension.",
+        "refactor(runtime): Name every library thread by its role.",
+        "refactor(host-sync): Name a std thread by its role in every build."
+      ],
+      "verification_bullets": [
+        "tests in four crates, abi_register selftest 282; clippy in nine crates before the merge; check of wz-capi-c and abi_register on it; size nostd and pdef 0, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the api size is read after this landing"
+      ]
+    },
+    "Round 5717": {
+      "decision_summary": "Let the size register take a landed change by its commit, and refuse one that is not on main.",
+      "changes_bullets": [
+        "build(size): File GK5a, GK5b and GK5c by the commits that landed them.",
+        "feat(size): File a step whose change landed before its record."
+      ],
+      "verification_bullets": [
+        "size_register_gate selftest and check, three mutations red; 5 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a late row may give its reason in place of a number"
+      ]
+    },
+    "Round 5718": {
+      "decision_summary": "Run a retried put over a group in each form that sends one.",
+      "changes_bullets": [
+        "test(capi-coop): Run a retried put over a group in each send form."
+      ],
+      "verification_bullets": [
+        "two new tests that take the retry path, red with a write each pass or with none; 50 runs at a JOIN each millisecond; clippy in five forms; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the time of the two new legs is not measured"
+      ]
+    },
+    "Round 5719": {
+      "decision_summary": "Define again the check that each C library build ends with, which its six callers could not find.",
+      "changes_bullets": [
+        "fix(ci): Define the check each C library build ends with."
+      ],
+      "verification_bullets": [
+        "the script sources and names the function; Layer Epico runs on this commit"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5720": {
+      "decision_summary": "Take this repository's own paths and module names out of the dissector and replay headers, and hold both headers to that rule.",
+      "changes_bullets": [
+        "feat(abi-register): Read the headers no register numbers.",
+        "docs(dissect): Say the dissection and replay headers in public names."
+      ],
+      "verification_bullets": [
+        "11 and 6 findings before the change and none after; 15, 1 and 7 named tests; abi_register selftest 293; clippy of wz-verify; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5721": {
+      "decision_summary": "Build the base of a size verdict with its lints as warnings where the head's compiler builds it, so a newer compiler does not refuse it.",
+      "changes_bullets": [
+        "fix(size): Build the head first when the toolchain moved.",
+        "docs(size): Say what serialize-quota is of the DLL rows' growth.",
+        "fix(size): Build a moved toolchain's base with its lints as warnings."
+      ],
+      "verification_bullets": [
+        "four images of one commit built both ways are the same line by line, the shipped one among them; size_verdict selftest; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5722": {
+      "decision_summary": "Hold every function a shipped header's comment names to one that exists, and mend the two that did not.",
+      "changes_bullets": [
+        "feat(abi-register): Hold the names headers tell to what exists.",
+        "docs(capi-c): Name the group join a program can call."
+      ],
+      "verification_bullets": [
+        "abi_register check and selftest 320, 27 cases of them new; 2 findings before and none after; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "uppercase constants in comments are not read"
+      ]
     }
   },
   "inventory_entries": {

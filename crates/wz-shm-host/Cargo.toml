@@ -47,6 +47,8 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 zenoh-shm = { path = "../wz-zenoh-shm" }
 zenoh-result = { path = "../wz-zenoh-result" }
 zenoh-core = { path = "../wz-zenoh-core" }
+# The roles its threads are named by (`ThreadRole`), the one place a thread of a library is named.
+wz-host-sync = { path = "../wz-host-sync", features = ["std-thread"] }
 getrandom = { version = "0.2", optional = true }
 # The advanced plane's seam for a chunk it puts. Behind `advanced-publisher`.
 wz-ext-pubsub = { path = "../wz-ext-pubsub", optional = true }

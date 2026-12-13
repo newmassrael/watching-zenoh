@@ -75,7 +75,10 @@ model = ["std-thread"]
 
 # `std-thread`: a thread of `std`'s (`src/std_thread.rs`), named and as many as the host gives, a
 # panic of its body kept for its join, for a library with `std` whose thread is not one of the
-# pool's (the engine's keep-alive turns, a router's chain of fragments, a scout's survey).
+# pool's (the engine's keep-alive turns, a router's chain of fragments, a scout's survey). A role
+# (`ThreadRole`) then names the threads of `std` and the workers of a runtime a library starts for
+# itself (`ThreadRole::builder`, `next_name`) with or without `thread-names`, which says only whether
+# the engine's own threads (`spawn_as`, `std_thread::spawn`) carry the name of theirs.
 std-thread = []
 
 # The POSIX hosts' calls: the futex (`syscall`), the threads and `nanosleep`, and on a host with
