@@ -33,8 +33,10 @@ pub enum EndedAs {
     Open,
     /// The receiver was busy and has not been offered the transfer again.
     Busy,
-    /// It refused the transfer, or at its end did not have the message.
+    /// It refused the transfer.
     Refused,
+    /// It said at the end that it does not have the message.
+    NotReceived,
     /// Either side gave the transfer up with it.
     Aborted,
     /// It said it has the message.
@@ -46,10 +48,11 @@ pub enum EndedAs {
 
 impl EndedAs {
     /// Every one.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Open,
         Self::Busy,
         Self::Refused,
+        Self::NotReceived,
         Self::Aborted,
         Self::Released,
         Self::Sent,
@@ -61,6 +64,7 @@ impl EndedAs {
             Self::Open => "open",
             Self::Busy => "busy",
             Self::Refused => "refused",
+            Self::NotReceived => "not_received",
             Self::Aborted => "aborted",
             Self::Released => "released",
             Self::Sent => "sent",
@@ -77,6 +81,9 @@ pub struct Part {
     heard: Vec<PeerEvent>,
     state: PeerState,
     reopened: u64,
+    /// Whether it is refused by its word on the end: the machine, which then has
+    /// no more to do with it, does not keep which of its words it was.
+    refused_the_end: bool,
 }
 
 impl Part {
@@ -84,6 +91,7 @@ impl Part {
     pub fn ended_as(&self) -> EndedAs {
         match self.state {
             PeerState::Waiting | PeerState::Deferred => EndedAs::Busy,
+            PeerState::Refused if self.refused_the_end => EndedAs::NotReceived,
             PeerState::Refused => EndedAs::Refused,
             PeerState::Aborted | PeerState::Cancelled => EndedAs::Aborted,
             PeerState::Released => EndedAs::Released,
@@ -143,10 +151,12 @@ impl Part {
         self.offered();
         self.raise(PeerEvent::AnswerAccepted);
         self.raise(PeerEvent::ReleaseDue);
+        let over = self.state == PeerState::Refused;
         self.raise(match said {
             Answered::Accepted => PeerEvent::EndConfirmed,
             Answered::Busy | Answered::Refused => PeerEvent::PeerRefused,
         });
+        self.refused_the_end |= !over && self.state == PeerState::Refused;
     }
 
     /// `by` gives the transfer up with it.
@@ -211,15 +221,16 @@ mod tests {
         part.answered(Answered::Accepted);
         assert_eq!((part.ended_as(), part.reopened()), (EndedAs::Open, 1));
         part.end_answered(Answered::Refused);
-        assert_eq!(part.ended_as(), EndedAs::Refused);
+        assert_eq!(part.ended_as(), EndedAs::NotReceived);
     }
 
     /// Every end is the last: nothing said after it moves the part.
     #[test]
     fn a_part_comes_to_one_end() {
         type Come = fn(&mut Part);
-        let ends: [(EndedAs, Come); 5] = [
+        let ends: [(EndedAs, Come); 6] = [
             (EndedAs::Refused, |p| p.answered(Answered::Refused)),
+            (EndedAs::NotReceived, |p| p.end_answered(Answered::Refused)),
             (EndedAs::Aborted, |p| p.given_up(Side::Receiver)),
             (EndedAs::Aborted, |p| p.given_up(Side::Sender)),
             (EndedAs::Released, |p| p.end_answered(Answered::Accepted)),

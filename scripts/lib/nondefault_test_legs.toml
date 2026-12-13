@@ -902,12 +902,16 @@
 # is the shipped one), with the release profile's listening (`udp-listen`,
 # `listen-in-background`) and the program's transport (`app-transport`): a port listened on
 # again, over the host's stack or the program's, a face accepted and a link dialled again after
-# the open each take nothing of the heap (`tests::*_heap`). Layer C1nh's concern, read here on
+# the open, and a put sent under promises of its faces' room (to a set of nodes, as the release
+# profile's `publication-targets` sends one, `publish-targets`, and to all of its faces or none,
+# `atomic-tx`) each take nothing of the heap (`tests::*_heap`). Layer C1nh's concern, read here on
 # the engine's own sessions.
 "wz-capi-coop:_heap:::977d9828" = "wz-capi-coop|hook|_heap::|"
 "wz-capi-coop:_heap:::977d9828 app-transport" = ""
+"wz-capi-coop:_heap:::977d9828 atomic-tx" = ""
 "wz-capi-coop:_heap:::977d9828 c-library-form" = ""
 "wz-capi-coop:_heap:::977d9828 listen-in-background" = ""
+"wz-capi-coop:_heap:::977d9828 publish-targets" = ""
 "wz-capi-coop:_heap:::977d9828 udp-listen" = ""
 
 # The open plan with the runtime admin space carried (`admin-space`): the statement reaches the

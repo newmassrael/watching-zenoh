@@ -402,6 +402,7 @@ enum Round {
     SwitchDoors,
     PublishRetry,
     PublicationOptions,
+    PublicationTargets,
     GetToPeer,
     KeyexprOnLinks,
     EntityLinkTable,
@@ -438,7 +439,7 @@ enum Round {
 
 impl Round {
     /// Every round, in the order they are counted.
-    const ALL: [Round; 96] = [
+    const ALL: [Round; 97] = [
         Round::Idle,
         Round::PublisherDeclare,
         Round::PutSmall,
@@ -503,6 +504,7 @@ impl Round {
         Round::SwitchDoors,
         Round::PublishRetry,
         Round::PublicationOptions,
+        Round::PublicationTargets,
         Round::GetToPeer,
         Round::KeyexprOnLinks,
         Round::EntityLinkTable,
@@ -574,6 +576,7 @@ impl Round {
             Round::SwitchDoors
             | Round::PublishRetry
             | Round::PublicationOptions
+            | Round::PublicationTargets
             | Round::GetToPeer
             | Round::KeyexprOnLinks
             | Round::EntityLinkTable => Stage::Stated,
@@ -680,6 +683,10 @@ impl Round {
                 feature = "config-policy",
                 feature = "publication-options"
             )),
+            Round::PublicationTargets => cfg!(all(
+                feature = "config-policy",
+                feature = "publication-targets"
+            )),
             Round::GetToPeer => cfg!(all(
                 feature = "config-policy",
                 feature = "get-to-peer",
@@ -767,7 +774,7 @@ enum Part {
 }
 
 /// The operation families the gate holds, each named as `deploy/no_heap_ratchet.json` names it.
-const FAMILIES: [(&str, Round, Part); 104] = [
+const FAMILIES: [(&str, Round, Part); 105] = [
     ("idle", Round::Idle, Part::All),
     ("publisher-declare", Round::PublisherDeclare, Part::All),
     ("put-small", Round::PutSmall, Part::Calling),
@@ -870,6 +877,7 @@ const FAMILIES: [(&str, Round, Part); 104] = [
     ("switch-doors", Round::SwitchDoors, Part::All),
     ("publish-retry", Round::PublishRetry, Part::All),
     ("publication-options", Round::PublicationOptions, Part::All),
+    ("publication-targets", Round::PublicationTargets, Part::All),
     ("get-to-peer", Round::GetToPeer, Part::All),
     ("keyexpr-on-links", Round::KeyexprOnLinks, Part::All),
     ("entity-link-table", Round::EntityLinkTable, Part::All),
@@ -6766,6 +6774,10 @@ impl Stated {
                 #[cfg(feature = "publication-options")]
                 self.put_addressed();
             }
+            Round::PublicationTargets => {
+                #[cfg(feature = "publication-targets")]
+                self.put_to_nodes();
+            }
             Round::GetToPeer => {
                 #[cfg(all(feature = "get-to-peer", feature = "query"))]
                 self.get_addressed();
@@ -6833,6 +6845,17 @@ impl Stated {
             ..Default::default()
         });
         assert_eq!(report.outcome, ZEXT_SEND_SENT, "the put is reported sent");
+    }
+
+    /// Put to a set of nodes, the listening session the one it names, and wait for it to hear the
+    /// put: the link is promised room for the put before any of it is sent.
+    #[cfg(feature = "publication-targets")]
+    unsafe fn put_to_nodes(&self) {
+        self.put_stated(wz_capi_pico::publication::zext_put_options_t {
+            targets: &self.listener_id,
+            target_count: 1,
+            ..Default::default()
+        });
     }
 
     /// Ask the listener's queryable through a get addressed to the listening session, and wait
