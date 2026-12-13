@@ -8667,6 +8667,22 @@
       "carry_forward_bullets": [
         "the decode differential against pico runs in its own lane"
       ]
+    },
+    "Round 5730": {
+      "decision_summary": "Resolve a group's interface by the adapter table on Windows and send an unpinned group by the routing, not the loopback.",
+      "changes_bullets": [
+        "fix(multicast): Send an unpinned group by the routing on Windows.",
+        "fix(multicast): Resolve #iface= on Windows from the adapter table."
+      ],
+      "verification_bullets": [
+        "named tests 54 and 26; clippy on Linux and for the Windows target; size 0/0/0; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "not run on Windows yet"
+      ]
     }
   },
   "inventory_entries": {
