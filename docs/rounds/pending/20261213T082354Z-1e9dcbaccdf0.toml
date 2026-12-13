@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read the release's Windows size rows in one declared run, and let the Windows commands bring their results back.
+'''
+changes = '''
+- build(git): Ignore what the Windows commands bring back.
+- feat(bx): Declare the run that reads the Windows size rows.
+- feat(bx): Read the release's Windows size rows in one run.
+'''
+verification = '''
+- selftest 28 of 28, bx --explain-declaration, eighteen static gates; the first real run waits for the one Windows host
+'''
+carry = '''
+- the 34 blank size rows are filled from the first runs of both widths
+'''
