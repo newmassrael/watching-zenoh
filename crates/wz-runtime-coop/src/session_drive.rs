@@ -5016,12 +5016,6 @@ mod wake_budget_tests {
         actions.set_app_wake_deadline_ms(Some(now_ms + 5));
         assert_eq!(
             pump.due_ms(now_ms),
-            Some(now_ms),
-            "a deadline given has the link's due read anew"
-        );
-        hand_time(&mut pump, now_ms);
-        assert_eq!(
-            pump.due_ms(now_ms),
             Some(now_ms + 5),
             "the pump is due at the deadline it was given"
         );
@@ -5686,7 +5680,6 @@ mod wake_budget_tests {
         pump.session
             .actions
             .set_app_wake_deadline_ms(Some(now_ms + 3));
-        hand_time(&mut pump, now_ms);
         assert_eq!(
             wz_session_core::transport_timers::due_ms(&pump.session.actions, now_ms),
             Some(now_ms + 3)
@@ -5694,8 +5687,8 @@ mod wake_budget_tests {
     }
 
     /// A session stepped with a transport its owner keeps is due as that transport's timers last
-    /// held its link's due: at once before a turn read it, at once again once a deadline of the
-    /// application layer's is stated, then at that deadline, the nearer, once a turn read it. Turned red by a `LinkSession::due_ms` that leaves
+    /// held its link's due: at once before a turn read it, then at the application layer's
+    /// deadline its actions hold, the nearer. Turned red by a `LinkSession::due_ms` that leaves
     /// the link's word out, or reads deadlines of its own between the turns.
     #[test]
     fn a_session_stepped_with_its_owners_transport_is_due_as_its_turn_held() {
@@ -5740,17 +5733,6 @@ mod wake_budget_tests {
             "nothing of the session's is due at that instant yet"
         );
         session.actions.set_app_wake_deadline_ms(Some(now_ms + 3));
-        assert_eq!(
-            session.due_ms(now_ms),
-            Some(now_ms),
-            "a deadline stated has the link's due read anew by the next turn"
-        );
-        transport.on_time(
-            &mut session.engine,
-            &session.actions,
-            now_ms,
-            &mut |_event: IterationEvent<'_, '_>| {},
-        );
         assert_eq!(
             session.due_ms(now_ms),
             Some(now_ms + 3),
