@@ -9537,6 +9537,36 @@
       "carry_forward_bullets": [
         "108 empty places are written as rows by name; the legs to fill them have an owner"
       ]
+    },
+    "Round 5781": {
+      "decision_summary": "Write the session core's model from its manifest.",
+      "changes_bullets": [
+        "build(features): Write the session core's model from its manifest."
+      ],
+      "verification_bullets": [
+        "sce_feature_model wrote it"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5782": {
+      "decision_summary": "File each new foreign witness at its landing.",
+      "changes_bullets": [
+        "feat(land): File each new foreign witness at its landing."
+      ],
+      "verification_bullets": [
+        "the filing command puts back a row taken away, leaves a whole list alone and refuses a lost witness; selftest; derive_outputs_gate; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the action itself first runs at the landing after this one"
+      ]
     }
   },
   "inventory_entries": {
