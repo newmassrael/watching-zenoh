@@ -517,10 +517,28 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
     /// [`Self::release`]. A query not kept lets go of nothing, so a keep given back twice takes no
     /// hold of its callback's.
     pub fn release_kept(&mut self, generation: u64, rid: RequestId) -> Option<QosLevel> {
-        if !self.kept.let_go(generation_key(generation), rid) {
+        self.let_go(generation, rid, true, false)
+    }
+
+    /// Let go of one hold of the query of `rid` on link `generation`, and of one keep of it where
+    /// `kept` ([`Self::release_kept`]), else as [`Self::release`]; the Final that leaves kept in its
+    /// row, owed, where `keep_finals` ([`Self::keeping_finals`]). The one body an engine ends a turn
+    /// of an answer by, whichever of these it lets go of.
+    pub fn let_go(
+        &mut self,
+        generation: u64,
+        rid: RequestId,
+        kept: bool,
+        keep_finals: bool,
+    ) -> Option<QosLevel> {
+        if kept && !self.kept.let_go(generation_key(generation), rid) {
             return None;
         }
-        self.release(generation, rid)
+        let keeps = self.keeps;
+        self.keeps = keeps || keep_finals;
+        let due = self.release(generation, rid);
+        self.keeps = keeps;
+        due
     }
 
     /// Let go of one hold of a queryable's call or a program's keep: the Final the query owes when

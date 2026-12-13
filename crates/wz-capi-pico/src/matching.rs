@@ -39,7 +39,7 @@
 
 use core::ffi::c_void;
 
-use crate::ffi::{catch, guarded, InCallback};
+use crate::ffi::{guarded, InCallback};
 use crate::pubsub::{publisher_filter, z_closure_drop_callback_t, z_loaned_publisher_t};
 use crate::refusal::{refusal_code, Door};
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
@@ -121,18 +121,9 @@ pub(crate) unsafe fn marshal_matching(
     context: *mut c_void,
     matching: bool,
 ) {
-    // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
-    let call = unsafe {
-        core::mem::transmute::<
-            wz_capi_port::CCall,
-            unsafe extern "C" fn(*const z_matching_status_t, *mut c_void),
-        >(call)
-    };
     let status = z_matching_status_t { matching };
-    InCallback::run(&mut || {
-        // SAFETY: the caller's.
-        let _ = catch(|| unsafe { call(&status, context) });
-    });
+    // SAFETY: the caller's; the status outlives the call.
+    unsafe { InCallback::call(call, core::ptr::from_ref(&status).cast::<c_void>(), context) };
 }
 
 /// The engine's callback of the C closure `closure`, taken from the program: the row holds it, calls

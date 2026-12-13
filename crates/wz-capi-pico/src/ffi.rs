@@ -413,6 +413,25 @@ impl InCallback {
         callback_depth::within(call);
     }
 
+    /// Call the program's C function `call` with `argument`, the plane's lent value, and
+    /// `context`, as one of the program's callbacks: every plane whose port erased its callback
+    /// hands its value through this one body, so no plane holds a closure and a mark of its own.
+    ///
+    /// # Safety
+    /// `call` was erased from a function whose first argument `argument` points at, `context`
+    /// is its closure's, the call may be made from here, now, and `argument` outlives the call.
+    #[inline(never)]
+    pub(crate) unsafe fn call(
+        call: wz_capi_port::CCall,
+        argument: *const core::ffi::c_void,
+        context: *mut core::ffi::c_void,
+    ) {
+        Self::run(|| {
+            // SAFETY: the caller's.
+            let _ = catch(|| unsafe { call(argument, context) });
+        });
+    }
+
     /// Whether the calling thread is inside one of the program's callbacks.
     #[cfg(any(test, feature = "supervision"))]
     pub(crate) fn here() -> bool {

@@ -574,3 +574,53 @@ fn a_final_owed_in_picos_dialect_carries_no_qos_of_its_query() {
         );
     }
 }
+
+/// An engine ends a turn of an answer by one body (`FinalHolds::let_go`): one hold let go of,
+/// and one keep with it where the query is kept, its Final kept owed in its row where the turn asks
+/// so, and the table keeping no Final after it. The CONTROL is a keep let go of for a query not
+/// kept, which takes no hold of its callback's. Turned red by a `let_go` that lets go of a hold
+/// for a keep the query does not hold, ignores `keep_finals`, or leaves the table keeping Finals.
+#[test]
+fn a_turns_end_lets_go_of_its_hold_and_its_keep_by_one_body() {
+    let answer = (ReplyKeyExpr::Any, QosLevel::DEFAULT);
+    let mut holds = keeping(2, 1);
+    assert!(holds.arrive(1, 7, 3));
+    assert!(holds.admit(1, 7), "the callback's hold");
+    assert_eq!(
+        holds.let_go(1, 7, true, true),
+        None,
+        "CONTROL: a query not kept lets go of nothing"
+    );
+    assert_eq!(holds.keep(1, 7, answer), Some(answer));
+    holds.owe(1, 7, QosLevel::DEFAULT);
+    assert_eq!(
+        holds.end_arrival(1, 7),
+        None,
+        "the call and the keep hold the Final"
+    );
+    assert_eq!(
+        holds.let_go(1, 7, true, true),
+        None,
+        "the keep let go of, the call holds the Final still"
+    );
+    assert_eq!(
+        holds.kept_answer(1, 7),
+        None,
+        "the answer went with the keep"
+    );
+    assert_eq!(
+        holds.let_go(1, 7, false, true),
+        Some(QosLevel::DEFAULT),
+        "the call's hold was the last"
+    );
+    assert_eq!(holds.len(), 1, "the Final is owed in its row");
+    assert!(holds.owes_at(3));
+    assert!(holds.arrive(1, 8, 4));
+    holds.owe(1, 8, QosLevel::DEFAULT);
+    assert_eq!(holds.end_arrival(1, 8), Some(QosLevel::DEFAULT));
+    assert_eq!(
+        holds.len(),
+        1,
+        "past the turn's end the table keeps no Final: the second row went with its own"
+    );
+}

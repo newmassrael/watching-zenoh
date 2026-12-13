@@ -373,6 +373,10 @@ enum Command {
         &'static str,
         wz_session_core::sample::QosLevel,
     ),
+    /// Ask a query of request id `.0` on the key `.1` that accepts replies under any key
+    /// (`_anyke`).
+    #[cfg(feature = "queryable")]
+    QueryAnyke(wz_session_core::wire_id::RequestId, &'static str),
     /// Ask a query of request id `.0` on the key `.1` whose parameters take `.2` bytes: past a
     /// batch, the Request crosses as a chain of fragments. Sent only in the forms that read a
     /// datagram with no lock of the session's held, and compiled where they are.
@@ -1768,6 +1772,21 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             key,
                             query: wz_session_core::query_parts::QueryParts {
                                 qos,
+                                ..wz_session_core::query_parts::QueryParts::PLAIN
+                            },
+                        });
+                }
+            }
+            #[cfg(feature = "queryable")]
+            Command::QueryAnyke(rid, key) => {
+                if let Some(key) = wz_session_core::wire_key::WireKey::from_parts(0, Some(key)) {
+                    let _ = self
+                        .actions
+                        .send_get_parts(wz_session_core::query_parts::GetParts {
+                            rid,
+                            key,
+                            query: wz_session_core::query_parts::QueryParts {
+                                anyke: true,
                                 ..wz_session_core::query_parts::QueryParts::PLAIN
                             },
                         });

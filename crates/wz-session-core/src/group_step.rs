@@ -54,6 +54,19 @@ pub trait GroupLink {
     }
     /// Keep the datagram lent last, to be lent again at the next receive.
     fn keep(&mut self) {}
+    /// Wait in the socket's receive itself for at most `timeout_us` microseconds past `since_us`,
+    /// the caller's last reading of the clock `now_us` reads, for a member's datagram, kept for the
+    /// next [`Self::recv_with`] to lend with no receive of its own: whether one was kept. The
+    /// provided form waits for nothing, for a socket whose receive returns at once.
+    fn await_input(
+        &mut self,
+        timeout_us: u64,
+        since_us: u64,
+        now_us: &mut dyn FnMut() -> u64,
+    ) -> bool {
+        let _ = (timeout_us, since_us, now_us);
+        false
+    }
 }
 
 /// What a step sends of its own at its due ([`GroupHost::write_own`]).
@@ -979,6 +992,64 @@ where
     }
 }
 
+/// The reads of one begun step as a reader that waits in the socket's receive between two
+/// datagrams goes on with them: a run of datagrams read in the one step, whose bookkeeping is made
+/// once around the whole run ([`GroupStep::begin`], [`StepReads::settle`]), as zenoh-pico's read
+/// task receives datagram after datagram with no look at its session's timers between them
+/// (`vendor/zenoh-pico/src/transport/multicast/read.c` @
+/// `ret = _z_transport_message_decode(&t_msg, &zbuf);`).
+#[cfg(feature = "session-unicast")]
+pub trait GroupStepReads: FaceRx {
+    /// Wait in the socket's receive ([`GroupLink::await_input`]): whether a datagram was kept.
+    fn await_input(
+        &mut self,
+        timeout_us: u64,
+        since_us: u64,
+        now_us: &mut dyn FnMut() -> u64,
+    ) -> bool;
+
+    /// Go on at `now_ms`, the reading after a wait, for another bound of datagrams: each read from
+    /// here is stamped with it, and the step's end judges the leases at it. A run that ends at a
+    /// wait that kept nothing goes on at its reading too, so the step reads as one that found the
+    /// socket empty.
+    fn go_on_at(&mut self, now_ms: u64);
+
+    /// Whether the reads stopped inside a datagram the socket keeps, which the next step goes on
+    /// from.
+    fn stopped_inside(&self) -> bool;
+}
+
+#[cfg(feature = "session-unicast")]
+impl<W, P, L, H, Q, R, const MAX_PEERS: usize, G, W2> GroupStepReads
+    for StepReads<'_, '_, '_, '_, W, P, L, H, Q, R, MAX_PEERS, G, W2>
+where
+    W: WordCell,
+    P: Copy,
+    L: GroupLink + ?Sized,
+    Q: GroupChains<MAX_PEERS, G, W2, Resume = P>,
+    R: MulticastStatsRecorder + ?Sized,
+    G: TableGrowth,
+    W2: WordCell,
+{
+    fn await_input(
+        &mut self,
+        timeout_us: u64,
+        since_us: u64,
+        now_us: &mut dyn FnMut() -> u64,
+    ) -> bool {
+        self.parts.link.await_input(timeout_us, since_us, now_us)
+    }
+
+    fn go_on_at(&mut self, now_ms: u64) {
+        self.begun.now_ms = now_ms;
+        self.read = 0;
+    }
+
+    fn stopped_inside(&self) -> bool {
+        self.kept
+    }
+}
+
 #[cfg(feature = "session-unicast")]
 impl<W, P, L, H, Q, R, const MAX_PEERS: usize, G, W2> FaceRx
     for StepReads<'_, '_, '_, '_, W, P, L, H, Q, R, MAX_PEERS, G, W2>
@@ -1070,10 +1141,12 @@ mod tests {
         encode_join(&p, &MulticastTxConduits::new(mask_from_res(p.seq_num_res)))
     }
 
-    /// An in-memory socket: what it was handed to read, and what it sent.
+    /// An in-memory socket: what it was handed to read, what a wait in its receive keeps next,
+    /// one a wait, and what it sent.
     #[derive(Default)]
     struct Wire {
         inbound: VecDeque<(Vec<u8>, SocketAddr)>,
+        waiting: VecDeque<(Vec<u8>, SocketAddr)>,
         sent: Vec<Vec<u8>>,
     }
 
@@ -1094,6 +1167,18 @@ mod tests {
                 return false;
             };
             f(&datagram, from);
+            true
+        }
+        fn await_input(
+            &mut self,
+            _timeout_us: u64,
+            _since_us: u64,
+            _now_us: &mut dyn FnMut() -> u64,
+        ) -> bool {
+            let Some(next) = self.waiting.pop_front() else {
+                return false;
+            };
+            self.inbound.push_back(next);
             true
         }
     }
@@ -1510,6 +1595,75 @@ mod tests {
             "the silent member's lease passed at 5,001"
         );
         assert_eq!(parts.1.inbound.len(), 0, "every datagram read");
+    }
+
+    /// A step's reads go on past each wait in the socket's receive that kept a datagram, a bound of
+    /// one after each, every datagram stamped with the reading after its wait, and the step is
+    /// begun and settled once for the whole run: one beacon, and a run that ends at a wait that
+    /// kept nothing reads as a step that found the socket empty. A member first heard at the
+    /// run's first reading after a wait keeps its lease from there at a later step that judges the leases.
+    /// The CONTROL is the bound of one, which a walk reads no datagram past. Turned red by reads that go
+    /// on unstamped (`GroupStepReads::go_on_at` leaving `begun.now_ms`), that stay at their bound
+    /// (`read` not reset), or a socket whose wait is not the link's (`GroupLink::await_input`).
+    #[cfg(feature = "session-unicast")]
+    #[test]
+    fn a_steps_reads_go_on_past_each_wait_stamped_at_its_reading() {
+        use crate::face_read::FaceRead;
+        let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let mut wire = Wire::default();
+        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+            GroupStep::opened(&mut dispatcher, &mut wire, None);
+        let early = join_of([0x11, 0x22, 0x33, 0x44]);
+        let late = join_of([0x55, 0x66, 0x77, 0x88]);
+        wire.waiting = [(early, at(7447)), (late, at(7448))].into_iter().collect();
+        let mut hand = Count::default();
+        {
+            let one = NonZeroUsize::MIN;
+            let mut table = TableRef::of(&mut dispatcher);
+            let mut parts = StepParts {
+                table: &mut table,
+                link: &mut wire,
+                host: &mut Beacon,
+                chains: &mut NoChains,
+            };
+            let input = StepInput {
+                params: &mine,
+                now_ms: 0,
+                most: one,
+                stop: false,
+            };
+            let begun = step.begin(input, &mut parts, &()).expect("the step begins");
+            let mut reads = step.reads(begun, one, parts, &());
+            let mut clock = || 0;
+            for now_ms in [100, 1_000] {
+                assert!(reads.await_input(1_000, 0, &mut clock), "a datagram kept");
+                reads.go_on_at(now_ms);
+                let mut read = FaceRead::over(&mut reads);
+                read.walk_on(now_ms, &mut hand);
+                assert_eq!(read.taken(), 1, "CONTROL: one read, the bound");
+                assert!(!reads.holds_input(), "CONTROL: at the bound after it");
+                assert!(!reads.stopped_inside());
+            }
+            assert!(!reads.await_input(1_000, 0, &mut clock), "nothing left");
+            reads.go_on_at(1_500);
+            reads.settle(&mut hand);
+        }
+        assert_eq!(wire.sent.len(), 1, "one beacon for the whole run");
+        assert!(wire.inbound.is_empty() && wire.waiting.is_empty());
+        assert!(
+            !step.read_to_bound(),
+            "the run ended on a wait that kept none"
+        );
+        assert_eq!(dispatcher.active_peers(), 2);
+        let mut quiet = |_: IterationEvent<'_, '_>| {};
+        assert!(step_at(&mut dispatcher, &mut wire, &mut step, 5_050, 1, &mut quiet).is_none());
+        let left: Vec<SocketAddr> = dispatcher.members().map(|m| m.locator).collect();
+        assert_eq!(
+            left,
+            [at(7447), at(7448)],
+            "each heard at its own reading, the earlier at 100, so neither lapsed by 5,050"
+        );
     }
 
     /// A walk of a step's reads reads no datagram past a hand that takes no other, and the step is
