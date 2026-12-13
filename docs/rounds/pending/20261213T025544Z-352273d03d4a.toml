@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Keep receive key plans behind rx-key-plans, off by default, so the images carry no plan where none is kept.
+'''
+changes = '''
+- build(config): Regenerate vectors and fixtures with rx-key-plans.
+- refactor: Read a row's origin and alias rows the way main now keeps them.
+- refactor(session-core): Hold no plan lookup or count where none is kept.
+- refactor(session-core): Carry no plan where the build keeps none.
+- test(session-core): Hold the no-match tests to a build with key plans.
+- build(capi-pico): Register rx-key-plans, off, on in the perf profiles.
+- feat(session-core): Keep receive key plans behind rx-key-plans.
+- refactor(session-core): Compile a plan and forget plans in one body.
+- test(session-core): Show a face forgets the plan of each alias it holds.
+- fix(session-core): Forget every face's plans as the count of moves turns.
+- test(session-core): Count both compiles of a message at the last count.
+- refactor(session-core): Keep a key's delivery plan in its alias's row.
+'''
+verification = '''
+- named tests in six forms 30/30; clippy in five forms; static gates; size-verdict -16/-496/-192 against origin/main
+'''
+carry = '''
+- Ir gain read in the host-peer-all profiles next
+'''
