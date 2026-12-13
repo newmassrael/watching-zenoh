@@ -1693,18 +1693,16 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
 
     /// The DeclFinal of the snapshot `interest_id` names on face `face` came: its leg there ends,
     /// as a query's leg ends at its Final ([`Self::end_get_leg`]). An id of the snapshots' range
-    /// whose snapshot is no longer pending is a late answer: dropped, and counted.
+    /// whose snapshot is no longer pending is a late answer: dropped.
     #[cfg(feature = "liveliness-get")]
     fn end_snapshot_leg(&mut self, face: HeldFace, interest_id: u64) {
         let tables = &mut self.app.tables;
-        match tables.snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id)) {
-            Ok(get) => {
-                // A Final of a face the snapshot was not asked of is stray: nothing to say.
-                let _ = tables.answer_leg(get, face.at());
-            }
-            Err(wz_session_core::session_tables::NotPending::Stale) => tables.count_stale_answer(),
-            // An Interest of another kind (a subscriber's, a filter's) is no snapshot's.
-            Err(wz_session_core::session_tables::NotPending::NotOurs) => {}
+        // An Interest of another kind (a subscriber's, a filter's) is no snapshot's.
+        if let Ok(get) =
+            tables.snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id))
+        {
+            // A Final of a face the snapshot was not asked of is stray: nothing to say.
+            let _ = tables.answer_leg(get, face.at());
         }
     }
 

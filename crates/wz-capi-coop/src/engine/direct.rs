@@ -1127,13 +1127,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let Some(mut held) = self.take_session() else {
             return;
         };
-        let ended = self
-            .engine
+        self.engine
             .dispatch_records(&mut held, &self.records, event);
         // What the event owes the program is called by this read with the session free: the gets
-        // it ended, a group's member that came or went, what the declaration watches heard.
-        drop(held);
-        self.engine.end_gets(ended);
+        // it ended, a Final of it ending a get's last leg, handed out now and not at a later look
+        // at the face, which a face that brings nothing more may not make before the get's
+        // deadline; a group's member that came or went, what the declaration watches heard.
+        self.engine.end_held(held);
         self.engine.tell_faces();
         self.engine.tell_decl_watches();
     }
@@ -1177,21 +1177,21 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             self.end_push_run(true);
         }
         #[cfg(test)]
-        let before = self.engine.takes.core.load(Ordering::Relaxed);
+        let holds = || {
+            let takes = &self.engine.takes;
+            let walked = takes.ended_walk_holds.load(Ordering::Relaxed);
+            takes.core.load(Ordering::Relaxed).wrapping_sub(walked)
+        };
+        #[cfg(test)]
+        let before = holds();
         let owed = self.on_record(kind, &record);
         #[cfg(test)]
         {
-            let took = self
-                .engine
-                .takes
-                .core
-                .load(Ordering::Relaxed)
-                .wrapping_sub(before);
+            let took = holds().wrapping_sub(before);
             let takes = &self.engine.takes;
             takes.record_hands[kind as usize].fetch_add(1, Ordering::Relaxed);
             takes.record_holds[kind as usize].fetch_max(took, Ordering::Relaxed);
         }
-        self.engine.end_gets(owed.gets_ended);
         if owed.watches {
             self.engine.tell_decl_watches();
         }
@@ -1387,8 +1387,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 let face = self.records.face;
                 #[cfg(wz_group_senders)]
                 let sender = self.sender();
-                let gets_ended = if kind == RecordKind::Response {
-                    let gets_ended = self.engine.ended_gets(&mut held.0);
+                if kind == RecordKind::Response {
+                    let ended = self.engine.ended_gets(&mut held.0);
                     self.engine.hand_reply(
                         held,
                         face,
@@ -1396,7 +1396,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                         sender,
                         record,
                     );
-                    gets_ended
+                    self.engine.end_gets(ended);
                 } else {
                     held.0.hand().dispatch_reply(
                         face,
@@ -1404,24 +1404,24 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                         sender,
                         record,
                     );
-                    self.engine.ended_gets(&mut held.0)
-                };
-                AfterRecord {
-                    gets_ended,
-                    watches: false,
+                    self.engine.end_held(held);
                 }
+                AfterRecord::NOTHING
             }
             #[cfg(feature = "liveliness")]
-            RecordKind::Declare => AfterRecord::watched(self.declare(held, record)),
+            RecordKind::Declare => {
+                self.declare(held, record);
+                AfterRecord::WATCHED
+            }
             // The Declare's own entry: the peer's aliases and the declaration planes, and what
             // they staged sent after it.
             #[cfg(not(feature = "liveliness"))]
             RecordKind::Declare => {
                 let mut held = held;
-                AfterRecord::watched(
-                    self.engine
-                        .dispatch_declare(&mut held, &self.records, record),
-                )
+                self.engine
+                    .dispatch_declare(&mut held, &self.records, record);
+                self.engine.end_held(held);
+                AfterRecord::WATCHED
             }
             // The Interest's own arm: answered from the session's tables as it is read.
             #[cfg(all(feature = "interest-answer", not(all(wz_plans, wz_face_places))))]
@@ -1643,22 +1643,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// which lends its peer token as it reads the face (`Session::dispatch_declare`). An alive token
     /// answering a pending liveliness get is then handed to that get as a reply is (`replies`);
     /// any other token is handed to each liveliness subscriber it reaches once the lock is let go
-    /// of (`tokens`). Whether the hold ended a get, which the caller hands out
-    /// (`Session::end_gets`).
+    /// of (`tokens`). A DeclFinal lends none, and the get it ended is handed out as the lock is
+    /// let go of (`Session::end_held`).
     #[cfg(feature = "liveliness")]
     // Out of line, as each kind's own arm: its room stays in its own frame, so the dispatch's frame
     // holds no kind's room.
     #[inline(never)]
-    fn declare(
-        &mut self,
-        mut held: LiveCore<'_, L, C, Abi>,
-        record: &InPlaceRecord<'_, '_>,
-    ) -> Option<EndedGets> {
+    fn declare(&mut self, mut held: LiveCore<'_, L, C, Abi>, record: &InPlaceRecord<'_, '_>) {
         use super::registry::TokenLent;
         let face = self.records.face;
         let mut token = super::registry::TokenRoom::default();
-        let ended = self
-            .engine
+        self.engine
             .dispatch_declare(&mut held, &self.records, record, &mut token);
         match token.lent {
             #[cfg(feature = "liveliness-get")]
@@ -1674,9 +1669,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     false,
                 );
             }
-            TokenLent::Nothing => {}
+            TokenLent::Nothing => self.engine.end_held(held),
         }
-        ended
     }
 }
 
@@ -1684,8 +1678,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 /// session is let go of and apart from the record's own hold (`DirectSink::hand_record`).
 #[derive(Clone, Copy)]
 struct AfterRecord {
-    /// The gets the hold ended (`Session::ended_gets`), whose ends are called first.
-    gets_ended: Option<EndedGets>,
     /// The record was dispatched to the planes the declaration watches hear, which may have held
     /// events for them (`Session::tell_decl_watches`).
     watches: bool,
@@ -1693,18 +1685,9 @@ struct AfterRecord {
 
 impl AfterRecord {
     /// A record that left nothing owed.
-    const NOTHING: Self = Self {
-        gets_ended: None,
-        watches: false,
-    };
-    /// A record dispatched to the planes the declaration watches hear, its hold having ended a
-    /// get or not.
-    const fn watched(gets_ended: Option<EndedGets>) -> Self {
-        Self {
-            gets_ended,
-            watches: true,
-        }
-    }
+    const NOTHING: Self = Self { watches: false };
+    /// A record dispatched to the planes the declaration watches hear.
+    const WATCHED: Self = Self { watches: true };
 }
 
 /// How many kinds of record there are (`RecordKind`): what the tests count the hands of each by.
@@ -12869,19 +12852,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Dispatch `event`, an event of the face `records` reads that is no record, under the hold
-    /// `held`: the gets that same hold ended, a Final of it ending a get's last leg
-    /// (`Self::ended_gets`), which the caller hands out once it lets the hold go
-    /// (`Self::end_gets`), not a later look at the face, which a face that brings nothing more
-    /// may not make before the get's deadline.
+    /// `held`, whose caller hands out the gets it ended (`Self::end_held`).
     #[inline(always)]
     fn dispatch_records<X: RecordActions>(
         &self,
         held: &mut LiveCore<'_, L, C, Abi>,
         records: &RecordsLent<'_, X, Abi>,
         event: IterationEvent<'_, '_>,
-    ) -> Option<EndedGets> {
+    ) {
         records.dispatch(&mut held.0.hand(), event);
-        self.ended_gets(&mut held.0)
     }
 
     /// [`Self::dispatch_records`] for one Declare of the face `records` reads, lent where its
@@ -12894,7 +12873,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         records: &RecordsLent<'_, X, Abi>,
         record: &InPlaceRecord<'_, '_>,
         #[cfg(feature = "liveliness")] token: &mut super::registry::TokenRoom,
-    ) -> Option<EndedGets> {
+    ) {
         #[cfg(test)]
         self.takes.record_entries[RecordKind::Declare as usize].fetch_add(1, Ordering::Relaxed);
         records.dispatch_record_by(&mut held.0.hand(), |hand, face| {
@@ -12905,7 +12884,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 token,
             );
         });
-        self.ended_gets(&mut held.0)
     }
 
     /// A linked peer's Interest of the face `records` reads, lent where its frame lies, answered

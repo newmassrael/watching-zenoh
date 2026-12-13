@@ -106,10 +106,9 @@ use wz_session_core::session_tables::own_key::{
 #[cfg(feature = "open-plan")]
 use wz_session_core::session_tables::EntityAsk;
 use wz_session_core::session_tables::{
-    kind, DeclaredRow, DeclaredTable, EndedGets, FilterInterest, FilterJudging, InterestKind,
-    InterestName, KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle, Plane, Refused,
-    Retracting, RowCallbacks, RowKey, SessionTables, Watching, WriteFilterHandle,
-    WRITE_FILTERS_KEEP_PEERS,
+    kind, DeclaredRow, DeclaredTable, FilterInterest, FilterJudging, InterestKind, InterestName,
+    KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle, Plane, Refused, Retracting,
+    RowCallbacks, RowKey, SessionTables, Watching, WriteFilterHandle, WRITE_FILTERS_KEEP_PEERS,
 };
 use wz_session_core::slot_map::Handle;
 #[cfg(any(
@@ -606,6 +605,7 @@ use {
     wz_session_core::registry_error::RegisterError,
     wz_session_core::reply_acceptance::ReplyAcceptance,
     wz_session_core::reply_sink::{DeadlineTold, ReplyRef},
+    wz_session_core::session_tables::EndedGets,
     wz_session_core::session_tables::{
         GetEnd, GetKind, GetPick, LegEnded, PendingGetAsk, PendingGetHandle,
     },
@@ -3454,7 +3454,7 @@ pub(crate) struct Takes {
     /// through its kind's one entry (`direct`).
     pub(crate) record_hands: [core::sync::atomic::AtomicUsize; direct::RECORD_KINDS],
     /// The most takes of the session's lock one record's hand made, by kind as
-    /// [`Self::record_hands`] counts them, what the read hands out after the record apart
+    /// [`Self::record_hands`] counts them, the holds that hand out the gets it ended apart
     /// (`direct`).
     pub(crate) record_holds: [core::sync::atomic::AtomicUsize; direct::RECORD_KINDS],
     /// The records handed to the face's tables by the entry of their kind the one dispatch matched
@@ -6445,8 +6445,9 @@ type TakenEntity<Abi> = (
 /// The next get at or after `cursor` that `ender` ends, and how it stands, read off `tables` under
 /// the hold its walk is made under (`Session::retire_gets_by`): the one get a token's cancellation
 /// names, read once with no walk of the table, whose end the walk does not read; else the next
-/// ended get of a claim, or the next of one owner's or of every one, standing or ended. `None` once the walk
-/// is through: the cursor moves past every get it reads, so a walk carried across holds ends.
+/// ended get of a claim, or the next of one owner's or of every one, standing or ended. `None`
+/// once the walk is through: the cursor moves past every get it reads, so a walk carried across
+/// holds ends.
 // Out of line: a walk finds its first get and each next one, in the hold that ended the one
 // before, by this one body.
 #[cfg(feature = "query")]
@@ -6456,10 +6457,11 @@ fn next_get_to_end<Abi: EngineCallbacks>(
     ender: GetsEnder,
     cursor: &mut usize,
 ) -> Option<(PendingGetHandle, GetEnd)> {
-    let picks = |row: &ReplyRow<Abi>| match ender {
-        GetsEnder::Owner(owner) => row.owned_by(owner),
-        GetsEnder::Close | GetsEnder::One(_) | GetsEnder::Ended(_) => true,
+    let owner = match ender {
+        GetsEnder::Owner(owner) => Some(owner),
+        GetsEnder::Close | GetsEnder::One(_) | GetsEnder::Ended(_) => None,
     };
+    let picks = |row: &ReplyRow<Abi>| owner.is_none_or(|owner| row.owned_by(owner));
     let pick: GetPick<'_, ReplyRow<Abi>> = match ender {
         GetsEnder::One(get) => {
             return (core::mem::replace(cursor, 1) == 0).then_some((get, GetEnd::Standing));
@@ -6469,6 +6471,11 @@ fn next_get_to_end<Abi: EngineCallbacks>(
     };
     tables.next_get(cursor, pick)
 }
+
+/// The gets a hold ended, in a build that asks none: no value of it is ever made.
+#[cfg(not(feature = "query"))]
+#[derive(Clone, Copy)]
+enum EndedGets {}
 
 /// Who ends a walk of the session's gets (`Session::retire_gets_by`), which says the gets it
 /// picks, the end each is told and the hold the walk is made under.
@@ -17311,6 +17318,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ends that one get alone, and once; what an earlier hold of it took is kept, the tables'
     /// next hold taking what this one left.
     #[cfg(feature = "query")]
+    #[inline(never)]
     fn note_ended_gets(
         &self,
         session: &mut EngineState<L, C, Abi>,
@@ -17346,6 +17354,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Let go of `held`, then hand out the gets its hold ended ([`Self::end_gets`]).
+    // Out of line: a hold that ends with nothing else to do after it is let go of by this one body.
+    #[cfg(feature = "query")]
+    #[inline(never)]
+    fn end_held(&self, mut held: LiveCore<'_, L, C, Abi>) {
+        let ended = self.ended_gets(&mut held.0);
+        drop(held);
+        self.end_gets(ended);
+    }
+
+    /// See the build with gets: one without lets go of the hold alone.
+    #[cfg(not(feature = "query"))]
+    #[inline(always)]
+    fn end_held(&self, held: LiveCore<'_, L, C, Abi>) {
+        drop(held);
+    }
+
     /// See the build with gets: one without hands none out.
     #[cfg(not(feature = "query"))]
     #[inline(always)]
@@ -17354,11 +17379,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Hand out the gets `ended` names, by the one walk of the gets to end
     /// (`Self::retire_gets_by`), as a delivery of this thread's, so a callback it calls reads
     /// nothing and finds its own call. A get ended meanwhile is handed out by the thread whose hold
-    /// ended it (`Self::end_gets`). A step that ended the session (its link
-    /// lost with nothing to dial) ended the gets asked over that link with it, and the delivery
-    /// after the step hands them out as one of a session that goes on does, as it hands that
-    /// loss's retractions: the session is reached past its end until the program's close
-    /// ([`Self::unreleased`]). Out of line: every producer of a get's end calls this one body.
+    /// ended it (`Self::end_gets`). A step that ended the session (its link lost with nothing to
+    /// dial) ended the gets asked over that link with it, and the delivery after the step hands
+    /// them out as one of a session that goes on does, as it hands that loss's retractions: the
+    /// session is reached past its end until the program's close ([`Self::unreleased`]). Out of
+    /// line: every producer of a get's end calls this one body.
     #[cfg(feature = "query")]
     #[inline(never)]
     fn hand_ended_gets(&self, ended: EndedGets) {
@@ -19808,12 +19833,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     };
                     let core = &mut guard.0;
                     // Cancelled, or past its deadline, since its first hold: no group is asked, the
-                    // get having been ended by what ended it.
+                    // get being handed out by the hold that ended it.
                     let stands = tables(&core.app)
                         .pending_get(rid)
                         .is_some_and(|(_, row)| row.end() == GetEnd::Standing);
                     if !stands {
-                        self.note_ended_gets(core, ended);
                         return Ok(issued);
                     }
                     let group = core
@@ -20070,10 +20094,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         refused: bool,
     ) {
         let over = tables_mut(&mut core.app).settle_get(get) == Some(LegEnded::Over);
-        if over && refused {
-            refuse_get_in(&core.app, get);
+        if over {
+            if refused {
+                refuse_get_in(&core.app, get);
+            }
+            self.note_ended_gets(core, ended);
         }
-        self.note_ended_gets(core, ended);
     }
 
     /// [`Takes::hands_out_mid_issue`]: what the issue's holds ended so far (`ended`) handed out here,

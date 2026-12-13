@@ -41,11 +41,10 @@ use alloc::sync::Arc;
 
 use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::ClockSource;
-use wz_session_core::session_tables::EndedGets;
 
 use super::keep_alive_judge::OnLease;
 use super::replay::SendTo;
-use super::{CoopLinks, DynSink, FaceWires, LinkActions, Session, Timing};
+use super::{CoopLinks, DynSink, EndedGets, FaceWires, LinkActions, Session, Timing};
 
 /// What a turn of the keep-alives did ([`Session::lease_turn`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

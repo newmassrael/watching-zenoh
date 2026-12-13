@@ -12799,9 +12799,6 @@ fn a_snapshots_interest_id_names_its_get_and_a_stale_one_is_dropped() {
         Err(NotPending::Stale),
         "a query's row answers no snapshot"
     );
-    assert_eq!(tables.stale_answers(), 0);
-    tables.count_stale_answer();
-    assert_eq!(tables.stale_answers(), 1, "a dropped answer is counted");
 }
 
 /// The tables' one-call reads (`keyexpr`, `subscriber`, `write_filter`, `matching_listener`)
