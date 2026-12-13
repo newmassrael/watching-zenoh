@@ -527,6 +527,9 @@ pub trait PeerIds<V, H>: Default {
     unsafe fn lend_ref<'a>(&'a self, keys: &'a H, slot: crate::row_pool::PeerSlot)
         -> Self::Ref<'a>;
 
+    /// Whether the table holds no id, which every table says itself, lent nothing.
+    fn holds_none(&self) -> bool;
+
     /// Give back the rows the table holds where they lie apart from it, through `keys`: what its
     /// owner does before it drops the table or changes its handle. Nothing for a table that keeps
     /// its own rows, which its own drop gives back.
@@ -656,6 +659,10 @@ impl<V, const N: usize, H> PeerIds<V, H> for FixedIdMap<V, N> {
     unsafe fn lend_ref<'a>(&'a self, _: &'a H, _: crate::row_pool::PeerSlot) -> &'a Self {
         self
     }
+
+    fn holds_none(&self) -> bool {
+        self.rows.is_empty()
+    }
 }
 
 #[cfg(feature = "alloc")]
@@ -679,6 +686,10 @@ impl<V, H> PeerIds<V, H> for GrowableIdMap<V> {
 
     unsafe fn lend_ref<'a>(&'a self, _: &'a H, _: crate::row_pool::PeerSlot) -> &'a Self {
         self
+    }
+
+    fn holds_none(&self) -> bool {
+        self.map.is_empty()
     }
 }
 
@@ -713,6 +724,10 @@ impl<V, const N: usize> PeerIds<V, crate::key_arena::LentKeys> for PooledIdMap<V
         let space = crate::row_pool::lent_space::<crate::row_pool::Keyed<V>>(keys, slot);
         // SAFETY: as `lend`'s.
         unsafe { PooledIdMap::lend_ref(self, &space) }
+    }
+
+    fn holds_none(&self) -> bool {
+        self.rows.is_empty()
     }
 
     #[inline]
@@ -1059,6 +1074,10 @@ impl<V, const N: usize> PeerIds<V, crate::on_use::BudgetKeys> for CountedIdMap<V
         _: crate::row_pool::PeerSlot,
     ) -> CountedIdsRef<'a, V, N> {
         CountedIdsRef(self)
+    }
+
+    fn holds_none(&self) -> bool {
+        self.rows.as_slice().is_empty()
     }
 
     unsafe fn release(
@@ -2359,6 +2378,36 @@ mod tests {
                 "a table is held to its own count too"
             );
         }
+    }
+
+    /// A table that keeps its own rows says whether it holds no id: none when made, some once an id
+    /// is bound, none again once it is let go of, whichever backing keeps the rows. Turned red by a
+    /// backing that answers of the memory it took rather than of the ids it holds.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_table_says_whether_it_holds_no_id() {
+        use crate::bounded::InlineKeys;
+        use crate::on_use::BudgetKeys;
+        use crate::row_pool::PeerSlot;
+
+        fn said<H: Default, T: PeerIds<u32, H>>() -> [bool; 3] {
+            let keys = H::default();
+            let slot = PeerSlot::Subscribers;
+            let mut table = T::default();
+            let made = table.holds_none();
+            // SAFETY: the table keeps its own rows, and the handle names no space.
+            let bound = unsafe { table.bind_lent(&keys, slot, 1, 10, |_| true) };
+            assert!(bound.is_ok(), "a table of no row has room for one");
+            let held = table.holds_none();
+            // SAFETY: as above.
+            let let_go = unsafe { table.unbind_lent(&keys, slot, 1) };
+            assert_eq!(let_go, Some(10));
+            [made, held, table.holds_none()]
+        }
+        let as_held = [true, false, true];
+        assert_eq!(said::<InlineKeys, FixedIdMap<u32, 2>>(), as_held);
+        assert_eq!(said::<InlineKeys, GrowableIdMap<u32>>(), as_held);
+        assert_eq!(said::<BudgetKeys, CountedIdMap<u32, 2>>(), as_held);
     }
 
     /// The on-use table of a peer's ids is counted anew while it holds no id, giving back the

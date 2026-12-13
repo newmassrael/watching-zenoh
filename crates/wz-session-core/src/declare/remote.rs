@@ -860,14 +860,42 @@ impl<P: Storage> RemoteDeclPeer<P> {
         feature = "codec-declare"
     ))]
     fn told_as(&self, keys: &P::Keys, kind: DeclKind, key: &str, complete: bool) -> Option<u64> {
+        let held = self.held_as(keys, kind, key, complete)?;
+        Some(
+            Self::aliases_ref(&self.aliases, keys, kind)
+                .and_then(|aliases| aliases.told_as(held))
+                .unwrap_or(held),
+        )
+    }
+
+    /// The id of a row of `kind` that names the entity on `key` of completeness `complete`. A
+    /// peer that holds no row of the kind, as one whose one declaration of it comes and goes, is
+    /// answered without its rows' space.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "alloc",
+        feature = "codec-declare"
+    ))]
+    #[inline]
+    fn held_as(&self, keys: &P::Keys, kind: DeclKind, key: &str, complete: bool) -> Option<u64> {
+        if PeerIds::<PeerDeclaration<P>, P::Keys>::holds_none(self.declared.of(kind)) {
+            return None;
+        }
+        self.held_among(keys, kind, key, complete)
+    }
+
+    /// The walk of [`Self::held_as`], one body for a declaration and an undeclaration.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "alloc",
+        feature = "codec-declare"
+    ))]
+    #[inline(never)]
+    fn held_among(&self, keys: &P::Keys, kind: DeclKind, key: &str, complete: bool) -> Option<u64> {
         Self::declared_ref(&self.declared, keys, kind)
             .into_entries()
             .find(|(_, held)| held.complete == complete && held.keyexpr.as_ref() == key)
-            .map(|(other, _)| {
-                Self::aliases_ref(&self.aliases, keys, kind)
-                    .and_then(|aliases| aliases.told_as(other))
-                    .unwrap_or(other)
-            })
+            .map(|(id, _)| id)
     }
 }
 
@@ -1346,10 +1374,13 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         keys: &Q::Keys,
         local_matching: &dyn Fn(&Criterion) -> bool,
     ) -> usize {
-        let held = RemoteDeclPeer::<Q>::declared_ref(&peer.declared, keys, kind);
+        // The rows are lent to each watch's consult, so a change nothing watches lends none.
         self.matching_watches.reevaluate(
             peer.voter(),
-            |c| declared_reach(&held, peer.misses(kind), c),
+            |c| {
+                let held = RemoteDeclPeer::<Q>::declared_ref(&peer.declared, keys, kind);
+                declared_reach(&held, peer.misses(kind), c)
+            },
             local_matching,
         )
     }
@@ -1599,14 +1630,16 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             }
         }
         // The key as the row just bound keeps it, so a holder that reads it past the call holds
-        // its block rather than copy it.
-        let view = BorrowedDecl {
-            id,
-            keyexpr: resolved,
-            held: RemoteDeclPeer::<Q>::declared_find(&peer.declared, keys, kind, id)
-                .and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr)),
-        };
-        self.dispatch_declared_borrowed(&view);
+        // its block rather than copy it: found again for an observer alone.
+        if self.on_decl_len() != 0 {
+            let view = BorrowedDecl {
+                id,
+                keyexpr: resolved,
+                held: RemoteDeclPeer::<Q>::declared_find(&peer.declared, keys, kind, id)
+                    .and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr)),
+            };
+            self.dispatch_declared_borrowed(&view);
+        }
         // The rows changed: flip-fire the matching watches.
         #[cfg(feature = "session-matching")]
         self.reread_reach(kind, peer, keys, local_matching);
@@ -1633,19 +1666,6 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             meets,
         } = reads;
         let _ = &local_matching;
-        // Whether another declaration still names the entity `id` named, read before the row
-        // goes and by reference (the receive of a record costs the heap nothing).
-        #[cfg(feature = "alloc")]
-        let remains = {
-            let declared = RemoteDeclPeer::<Q>::declared_ref(&peer.declared, keys, kind);
-            declared.find(id).is_some_and(|row| {
-                declared.into_entries().any(|(other, held)| {
-                    other != id
-                        && held.complete == row.complete
-                        && held.keyexpr.as_ref() == row.keyexpr.as_ref()
-                })
-            })
-        };
         // An id the table does not hold changes nothing, so neither the observers nor the
         // matching watches hear of it and the counter stands. The row is kept to the end of the
         // call: the observers are told the key the id was declared on, which a holder that reads
@@ -1659,11 +1679,15 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         };
         peer.changed(kind);
         let met = meets.call(row.keyexpr.as_ref());
-        // Told gone when the entity's last declaration goes, under the id it was told by.
+        // Told gone when the entity's last declaration goes, under the id it was told by: while
+        // one of the rows left still names it, it is not.
         #[cfg(feature = "alloc")]
         let report = {
             let told = peer.alias_remove(keys, kind, id);
-            if remains {
+            if peer
+                .held_as(keys, kind, row.keyexpr.as_ref(), row.complete)
+                .is_some()
+            {
                 return met;
             }
             told.unwrap_or(id)
