@@ -287,6 +287,11 @@ pub mod byte_cells;
 // session's arena, bytes a program lent. Unconditional, as `byte_cells` is: it allocates nothing.
 pub mod chunks;
 
+// A block reserved whole whose rows past a table's guaranteed count are committed as the table first
+// adds a slot there. Documented from inside.
+#[cfg(feature = "commit-rows")]
+pub mod late_commit;
+
 // `try_update` on portable-atomic's words, for the modules that take one where the core has none
 // (`counter` on a core without compare-and-swap); the 64-bit word of `atomic64` has its own.
 // Documented in its own `//!`.

@@ -292,10 +292,22 @@ pub fn unicast_addresses_of_interface(name: &str) -> Result<Vec<IpAddr>, IfaceRe
     Ok(addrs)
 }
 
-/// Non-unix: no `getifaddrs`. [`IfaceResolveError::Undetermined`] rather than
-/// `NotFound`, so the caller warns instead of rejecting a locator that a unix
-/// host would have accepted.
-#[cfg(not(unix))]
+/// Windows: the unicast addresses of the adapters that answer to `name` and are up, read from the
+/// adapter table. Refused as the unix reading refuses, where upstream joins by whatever address
+/// the table holds (`commons/zenoh-util/src/net/mod.rs` @
+/// `pub fn get_interface(name: &str) -> ZResult<Option<IpAddr>> {`): a group joined on an adapter
+/// that is down hears nothing and says nothing.
+#[cfg(windows)]
+pub fn unicast_addresses_of_interface(name: &str) -> Result<Vec<IpAddr>, IfaceResolveError> {
+    use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
+    let rows = read_adapter_rows(u32::from(AF_UNSPEC)).ok_or(IfaceResolveError::Undetermined)?;
+    adapter_unicast_of_name(&rows, name)
+}
+
+/// Neither `getifaddrs` nor the Windows adapter table. [`IfaceResolveError::Undetermined`] rather
+/// than `NotFound`, so the caller warns instead of rejecting a locator that another host would have
+/// accepted.
+#[cfg(not(any(unix, windows)))]
 pub fn unicast_addresses_of_interface(_name: &str) -> Result<Vec<IpAddr>, IfaceResolveError> {
     Err(IfaceResolveError::Undetermined)
 }
@@ -391,6 +403,9 @@ pub(crate) struct AdapterRow {
     /// `Ipv6IfIndex`, which is the index upstream's `get_index_of_interface` returns for an
     /// IPv4 address too.
     pub(crate) ipv6_if_index: u32,
+    /// Whether `OperStatus` says the adapter can pass packets, which an adapter that is disabled
+    /// or has no carrier does not.
+    pub(crate) up: bool,
     /// Every unicast address, in the table's order.
     pub(crate) unicast: Vec<IpAddr>,
 }
@@ -450,6 +465,64 @@ pub(crate) fn adapter_names_for(rows: &[AdapterRow], addr: IpAddr) -> Vec<String
         .collect()
 }
 
+/// The adapters that answer to `name` by any of their three names and are up, or why there are
+/// none: no adapter of the name, or none of them up. The adapter table states one status, which
+/// stands for both an interface that is up and one that is running.
+#[cfg(any(windows, test))]
+fn usable_adapters<'r>(
+    rows: &'r [AdapterRow],
+    name: &str,
+) -> Result<Vec<&'r AdapterRow>, IfaceResolveError> {
+    let named: Vec<&AdapterRow> = rows
+        .iter()
+        .filter(|row| {
+            row.adapter_name == name || row.friendly_name == name || row.description == name
+        })
+        .collect();
+    if named.is_empty() {
+        return Err(IfaceResolveError::NotFound);
+    }
+    let up: Vec<&AdapterRow> = named.into_iter().filter(|row| row.up).collect();
+    if up.is_empty() {
+        return Err(IfaceResolveError::NotUp);
+    }
+    Ok(up)
+}
+
+/// What [`unicast_addresses_of_interface`] answers of a Windows adapter table: the addresses of the
+/// adapters `name` names, once each and in the table's order, no group's among them.
+#[cfg(any(windows, test))]
+pub(crate) fn adapter_unicast_of_name(
+    rows: &[AdapterRow],
+    name: &str,
+) -> Result<Vec<IpAddr>, IfaceResolveError> {
+    let mut addrs: Vec<IpAddr> = Vec::new();
+    for row in usable_adapters(rows, name)? {
+        for ip in &row.unicast {
+            if !ip.is_multicast() && !addrs.contains(ip) {
+                addrs.push(*ip);
+            }
+        }
+    }
+    Ok(addrs)
+}
+
+/// What [`interface_index_of_name`] answers of a Windows adapter table: the `Ipv6IfIndex` of the
+/// first adapter `name` names that holds an IPv6 address, the one whose address
+/// [`adapter_unicast_of_name`] gives first. A name whose adapters hold none has no index an IPv6
+/// group could be joined on.
+#[cfg(any(windows, test))]
+pub(crate) fn adapter_index_of_name(
+    rows: &[AdapterRow],
+    name: &str,
+) -> Result<u32, IfaceResolveError> {
+    usable_adapters(rows, name)?
+        .into_iter()
+        .find(|row| row.unicast.iter().any(IpAddr::is_ipv6))
+        .map(|row| row.ipv6_if_index)
+        .ok_or(IfaceResolveError::NotFound)
+}
+
 /// The index of every adapter that carries `addr`, as `Ipv6IfIndex`: upstream's
 /// `get_index_of_interface` on Windows answers the first carrier's `Ipv6IfIndex` for an IPv4
 /// address too (`commons/zenoh-util/src/net/mod.rs` @ `pub fn get_index_of_interface(addr: IpAddr) -> ZResult<u32> {`).
@@ -474,6 +547,7 @@ fn read_adapter_rows(family: u32) -> Option<Vec<AdapterRow>> {
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH,
     };
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 
     const START_BYTES: u32 = 8192;
     const MAX_RETRIES: u32 = 3;
@@ -526,6 +600,7 @@ fn read_adapter_rows(family: u32) -> Option<Vec<AdapterRow>> {
             friendly_name: wide_string(adapter.FriendlyName),
             description: wide_string(adapter.Description),
             ipv6_if_index: adapter.Ipv6IfIndex,
+            up: adapter.OperStatus == IfOperStatusUp,
             unicast,
         });
         cursor = adapter.Next;
@@ -934,8 +1009,17 @@ pub fn interface_index_of_name(name: &str) -> Result<u32, IfaceResolveError> {
     }
 }
 
-/// Non-unix: no `if_nametoindex` here, so the index is undetermined.
-#[cfg(not(unix))]
+/// Windows: the `Ipv6IfIndex` of the first adapter that answers to `name`, is up and holds an IPv6
+/// address, read from the adapter table.
+#[cfg(windows)]
+pub fn interface_index_of_name(name: &str) -> Result<u32, IfaceResolveError> {
+    use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
+    let rows = read_adapter_rows(u32::from(AF_UNSPEC)).ok_or(IfaceResolveError::Undetermined)?;
+    adapter_index_of_name(&rows, name)
+}
+
+/// Neither `if_nametoindex` nor the Windows adapter table, so the index is undetermined.
+#[cfg(not(any(unix, windows)))]
 pub fn interface_index_of_name(_name: &str) -> Result<u32, IfaceResolveError> {
     Err(IfaceResolveError::Undetermined)
 }
@@ -977,13 +1061,14 @@ pub fn interface_indices_of_address(addr: IpAddr) -> Result<Vec<u32>, IfaceResol
     Ok(indices)
 }
 
-/// Windows (R3140): the `Ipv6IfIndex` of every adapter that carries `addr`, read from the IPv4
-/// adapter table as upstream's `get_index_of_interface` reads it there. A table that cannot be read
-/// is undetermined, not "no carrier".
+/// Windows (R3140): the `Ipv6IfIndex` of every adapter that carries `addr`, the index upstream's
+/// `get_index_of_interface` answers with. A table that cannot be read is undetermined, not "no
+/// carrier". The table of both families, where upstream reads the IPv4 one alone, which lists no
+/// IPv6 address, so that an `#iface=` that is one would name an address no adapter holds.
 #[cfg(windows)]
 pub fn interface_indices_of_address(addr: IpAddr) -> Result<Vec<u32>, IfaceResolveError> {
-    use windows_sys::Win32::Networking::WinSock::AF_INET;
-    let rows = read_adapter_rows(u32::from(AF_INET)).ok_or(IfaceResolveError::Undetermined)?;
+    use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
+    let rows = read_adapter_rows(u32::from(AF_UNSPEC)).ok_or(IfaceResolveError::Undetermined)?;
     Ok(adapter_indices_of(&rows, addr))
 }
 
