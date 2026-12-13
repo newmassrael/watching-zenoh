@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Name the form C1cn checks of the zenoh package in a declaration the form gate reads.
+'''
+changes = '''
+- build(ci): Name the form C1cn builds the family's zenoh in.
+'''
+verification = '''
+- the configuration tool's selftest, fifteen static gates; on the merge, form_coverage_gate --check
+'''
+carry = '''
+- none
+'''

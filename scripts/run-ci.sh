@@ -14525,17 +14525,15 @@ layer_c1nh_no_heap_after_open() {
 
 # The build a lane gives the environment `wz_config.py --resolve-stand-in-env` resolves: the family's
 # zenoh on the cooperative engine with the features of the cooperative arm of pico-compare.sh's Rust
-# examples (`parity_stand_in_env`), compiled under that environment. A policy it states of code the
+# examples (`parity_stand_in_env`; the form `zenoh-examples coop`, which `wz_config.py --write`
+# derives from the same reader), compiled under that environment. A policy it states of code the
 # build lacks, or a default its allowances leave out, stops the compile (`default_is_allowed` of the
 # session core's generated policies); `wz_config.py --check` reads the same of the environment alone,
 # and this is the compiler's word on it, which no other lane asks of that environment.
 _c1cn_stand_in_build() {
     local feats resolved
     local -a env_lines=()
-    if ! feats="$(python3 scripts/lib/z8_upstream_suite.py examples-features --arm wz --engine coop)"; then
-        echo "  C1cn FAIL: the features of the family's zenoh on the cooperative engine were not read" >&2
-        return 1
-    fi
+    _runci_form_of feats zenoh-examples coop || return 1
     if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-stand-in-env core wz-zenoh "$feats")"; then
         echo "  C1cn FAIL: configs/zenoh_defconfig gave no environment for zenoh with $feats" >&2
         return 1
