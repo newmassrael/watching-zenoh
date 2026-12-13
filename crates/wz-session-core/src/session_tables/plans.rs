@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The delivery plan of each key a peer declared: which rows of the one table of entities a
-//! message, a token or a query on the key reaches, compiled by the control plane and read, never
-//! worked out, where the message arrives, as a forwarding element's RIB compiles its FIB (RFC
+//! The delivery plan of each key a peer declared, where the build keeps plans (`rx-key-plans`):
+//! which rows of the one table of entities a message on the key reaches, compiled by the control
+//! plane and read, never worked out, where the message arrives, as a forwarding element's RIB compiles its FIB (RFC
 //! 3746, the ForCES framework): no message pays for a match while nothing moves
 //! (`docs/design/one-message-paths.md`, Receive).
 //!
@@ -14,9 +14,11 @@
 //! and goes with: a key two peers declare has a plan in each alias's row, each compiled on its
 //! own. A declaration and an undeclaration write no plan: each moves the tables' count of moves,
 //! and a plan compiled under another count is compiled again as it is next read, so a move costs
-//! one compile for each key read after it. A key no alias names is compiled for its message alone.
-//! The count comes to its end once in `u32::MAX` moves: the holder of the faces then forgets the
-//! plan of every alias of every face and the count starts again (`SessionTables::turn_plans`).
+//! one compile for each key read after it. A key no alias names, a token and a query walk the rows,
+//! each row's pattern matched against the key, and compile no plan; so does every message of a
+//! build that keeps no plan. The count comes to its end once in `u32::MAX` moves: the holder of the
+//! faces then forgets the plan of every alias of every face and the count starts again
+//! (`SessionTables::turn_plans`).
 
 use core::cell::Cell;
 

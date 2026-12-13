@@ -639,27 +639,25 @@ impl QueryableRef<'_> {
         heard: HeardFrom,
         target: Option<QueryTarget>,
     ) -> bool {
-        // A query reaches a queryable iff their keyexprs INTERSECT (zenoh query routing): the
-        // query selector may carry wildcards itself, so it cannot be read as a literal key.
-        self.hears(heard, target)
-            && crate::keyexpr_match::keyexpr_intersects_text_with(
-                self.pattern,
-                self.facts,
-                keyexpr,
-                keyexpr_facts,
-            )
-    }
-
-    /// The part of [`Self::reaches`] the queryable alone decides, its pattern left out: its
-    /// locality admits the query's origin, its links the face a peer's query came over, and it is
-    /// as complete as `target` asks. What a pin reads off each queryable its key's plan names.
-    pub(crate) fn hears(&self, heard: HeardFrom, target: Option<QueryTarget>) -> bool {
         let allowed = match heard {
             HeardFrom::Peer(face) => self.origin.allows_remote() && self.links.admits(face),
             HeardFrom::Session => self.origin.allows_local(),
         };
+        if !allowed {
+            return false;
+        }
         // zenoh session.rs:2430 — `queryable.complete || target != AllComplete`.
-        allowed && (self.complete || target != Some(QueryTarget::AllComplete))
+        if !self.complete && target == Some(QueryTarget::AllComplete) {
+            return false;
+        }
+        // A query reaches a queryable iff their keyexprs INTERSECT (zenoh query routing): the
+        // query selector may carry wildcards itself, so it cannot be read as a literal key.
+        crate::keyexpr_match::keyexpr_intersects_text_with(
+            self.pattern,
+            self.facts,
+            keyexpr,
+            keyexpr_facts,
+        )
     }
 }
 

@@ -1035,18 +1035,16 @@ fn a_sample_reaches_the_subscribers_its_key_and_origin_admit() {
 // its table, so these deliver nothing there.
 #[cfg(not(feature = "key-set-closed"))]
 /// The callbacks a peer's message on `key` is handed through its plan `plan`, read as the message
-/// is ([`SessionTables::read_plan`], [`crate::pubsub::LocalSubscribers::deliver_from_peer_planned`]),
-/// or, with no plan, as a message read in place is delivered, in the order they are handed it.
+/// is ([`crate::pubsub::LocalSubscribers::read_plan`],
+/// [`crate::pubsub::LocalSubscribers::deliver_from_peer_planned`]), or, with no plan or in a build
+/// that reads none, as a message read in place is delivered, in the order they are handed it.
 fn delivered_planned(tables: &mut Tables, key: &str, plan: Option<&KeyPlan>) -> Vec<u32> {
     use crate::pubsub::{LocalSubscribers, PeerDelivery};
     let mut seen = Vec::new();
-    let fired = match plan {
-        Some(plan) => {
-            let read = tables.read_plan(key, plan);
-            tables.deliver_from_peer_planned(key, None, PEER_LINK, read, |_, row| {
-                seen.push(*row.row())
-            })
-        }
+    let read = plan.and_then(|plan| LocalSubscribers::read_plan(&*tables, key, plan));
+    let fired = match read {
+        Some(read) => tables
+            .deliver_from_peer_planned(key, None, PEER_LINK, read, |_, row| seen.push(*row.row())),
         None => tables.deliver_from_peer(
             key,
             None,
@@ -1198,7 +1196,7 @@ fn a_plan_names_every_link_and_a_message_reaches_the_rows_its_face_hears() {
 /// nothing of the gate. Turned red by a move that leaves a plan read as current (the count of moves
 /// not moved by `write_listener` or `undeclare_listener`), or a plan compiled again with nothing
 /// moved (`KeyPlan::read` comparing no count).
-#[cfg(not(feature = "key-set-closed"))]
+#[cfg(all(feature = "rx-key-plans", not(feature = "key-set-closed")))]
 #[test]
 fn a_plan_is_compiled_again_at_the_first_read_after_a_move_and_only_then() {
     let mut tables = of_build::<Calls>();
@@ -1228,7 +1226,7 @@ fn a_plan_is_compiled_again_at_the_first_read_after_a_move_and_only_then() {
 /// compiled at its own first read, and after a move each is compiled again once, at its own next
 /// read, and not again. Turned red by one peer's read answered from the other's plan, or a move
 /// that compiles a plan more than once or not at all.
-#[cfg(not(feature = "key-set-closed"))]
+#[cfg(all(feature = "rx-key-plans", not(feature = "key-set-closed")))]
 #[test]
 fn two_peers_planning_one_key_compile_it_each_once_and_again_once_after_a_move() {
     let mut tables = of_build::<Calls>();
@@ -1279,7 +1277,7 @@ fn two_peers_planning_one_key_compile_it_each_once_and_again_once_after_a_move()
 /// CONTROL is a turn asked short of the last value, which forgets nothing. Turned red by a turn that
 /// leaves the plans as they stood (the old plan's rows read under the count handed out again), or a
 /// plan read as current at the last value (`plans::current`).
-#[cfg(not(feature = "key-set-closed"))]
+#[cfg(all(feature = "rx-key-plans", not(feature = "key-set-closed")))]
 #[test]
 fn a_turn_of_the_count_of_moves_forgets_every_plan_and_plans_are_kept_again() {
     let mut tables = of_build::<Calls>();
@@ -1335,11 +1333,44 @@ fn a_turn_of_the_count_of_moves_forgets_every_plan_and_plans_are_kept_again() {
     }
 }
 
+/// Where the build keeps no plan (`rx-key-plans` off), the tables read none for a key a peer's
+/// alias names, its count of moves never comes to a turn, and each message walks the rows, its key
+/// matched against each: the rows reached are the ones a plan would name, and no plan is compiled
+/// however often the key is named. The CONTROL is the rows each message reaches. Turned red by a
+/// plan read where none is kept (`LocalSubscribers::read_plan` answering one, or
+/// `SessionTables::walk_rows` reading one), or a count of moves kept where no plan is.
+#[cfg(all(not(feature = "rx-key-plans"), not(feature = "key-set-closed")))]
+#[test]
+fn a_build_without_key_plans_reads_none_and_walks_the_rows() {
+    use crate::pubsub::LocalSubscribers;
+    let mut tables = of_build::<Calls>();
+    subscribe(&mut tables, "a/b", Locality::Any, 1);
+    subscribe(&mut tables, "a/*", Locality::Any, 2);
+    subscribe(&mut tables, "c", Locality::Any, 3);
+    let plan = KeyPlan::default();
+    assert!(
+        LocalSubscribers::read_plan(&tables, "a/b", &plan).is_none(),
+        "no plan is read"
+    );
+    tables.plan_moves_at(u32::MAX);
+    assert!(!tables.plans_turn_due(), "no count of moves is kept");
+    let start = compiles();
+    for _ in 0..3 {
+        assert_eq!(
+            delivered_planned(&mut tables, "a/b", Some(&plan)),
+            std::vec![1, 2],
+            "CONTROL: the rows the key meets"
+        );
+    }
+    assert_eq!(compiles() - start, 0, "each message walks the rows");
+}
+
 /// A face forgets the plan of every alias its peer declared as the count of moves turns
 /// (`PeerTables::forget_plans`): each is compiled again once at its next read, then kept. The
 /// CONTROL is the reads before, each plan kept. Turned red by a walk that passes an alias, or one
 /// that forgets nothing (the reads after it compile nothing).
 #[cfg(all(
+    feature = "rx-key-plans",
     feature = "alloc",
     feature = "codec-declare",
     feature = "storage-profile",
@@ -1423,20 +1454,18 @@ fn a_key_named_by_its_text_reaches_its_subscriber_past_other_keys() {
 /// The numbers of the rows a peer's message on `key` reaches through its plan `plan`, each row's
 /// call begun and ended at once.
 fn latched_planned(tables: &mut LatchedTables, key: &str, plan: &KeyPlan) -> Vec<u32> {
+    use crate::pubsub::{LocalSubscribers, PeerDelivery};
     let mut calls = Vec::new();
-    let read = tables.read_plan(key, plan);
-    crate::pubsub::LocalSubscribers::deliver_from_peer_planned(
-        tables,
-        key,
-        None,
-        PEER_LINK,
-        read,
-        |_, row| {
-            if let Some(call) = begun_in_place(&row) {
-                calls.push(call);
-            }
-        },
-    );
+    let begin = |_, row: RowAccess<'_, _>| {
+        if let Some(call) = begun_in_place(&row) {
+            calls.push(call);
+        }
+    };
+    // A build that reads no plan delivers the message as one named by its text.
+    match LocalSubscribers::read_plan(&*tables, key, plan) {
+        Some(read) => tables.deliver_from_peer_planned(key, None, PEER_LINK, read, begin),
+        None => tables.deliver_from_peer(key, None, PeerDelivery::default(), begin),
+    };
     calls
         .into_iter()
         .map(|call| {
@@ -7075,12 +7104,13 @@ fn a_pair_reads_each_half_under_the_policy_that_keeps_it() {
     );
 }
 
-/// A key delivered by its text alone, which no peer's alias names, has its rows compiled for each
-/// delivery, and so reaches a subscriber declared in the place an undeclared one left. Turned red
-/// by a delivery read off rows compiled for another (a plan kept by the key's text alone).
+/// A key delivered by its text alone, which no peer's alias names, walks the rows at each delivery,
+/// no plan compiled for it, and so reaches a subscriber declared in the place an undeclared one
+/// left. Turned red by a delivery read off rows compiled for another (a plan kept by the key's text
+/// alone), or a plan compiled for a key no alias names (`SessionTables::walk_rows`).
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
-fn a_key_delivered_by_its_text_is_compiled_for_each_delivery_as_the_subscribers_change() {
+fn a_key_delivered_by_its_text_walks_the_rows_at_each_delivery_as_the_subscribers_change() {
     use crate::bounded::Heap;
     use crate::pubsub::LocalSubscribers;
     let count = |_, row: RowAccess<'_, Counted>| row.row().hear();
@@ -7092,7 +7122,7 @@ fn a_key_delivered_by_its_text_is_compiled_for_each_delivery_as_the_subscribers_
     for _ in 0..3 {
         assert_eq!(tables.fire_matching("a/x", false, false, count), 1);
     }
-    assert_eq!(compiles() - start, 3, "compiled for each delivery");
+    assert_eq!(compiles() - start, 0, "walked, no plan compiled");
     let gone = tables.undeclare_subscriber(first.handle).unwrap();
     assert_eq!(gone.taken.unwrap().0.get(), 3);
     let second = tables
@@ -7153,13 +7183,13 @@ fn a_retired_subscriber_is_neither_delivered_to_nor_counted_as_matching() {
     );
 }
 
-/// A peer's message on a key no alias names is delivered by rows compiled for it alone, whether the
+/// A peer's message on a key no alias names walks the rows, no plan compiled for it, whether the
 /// delivery may allocate or not (the in-place receive path), and reaches only the subscribers that
-/// hear peers. Turned red by a delivery that keeps rows by the key's text, or hands a peer's message
+/// hear peers. Turned red by a plan compiled for a key no alias names, or a peer's message handed
 /// to a subscriber of the session's own.
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
-fn a_peers_message_on_a_key_no_alias_names_is_compiled_for_alone() {
+fn a_peers_message_on_a_key_no_alias_names_walks_the_rows() {
     use crate::bounded::Heap;
     use crate::pubsub::{LocalSubscribers, PeerDelivery};
     let count = |_, row: RowAccess<'_, Counted>| row.row().hear();
@@ -7188,7 +7218,7 @@ fn a_peers_message_on_a_key_no_alias_names_is_compiled_for_alone() {
     for how in [lent, lent, PeerDelivery::default(), PeerDelivery::default()] {
         assert_eq!(tables.deliver_from_peer("a/x", None, how, count), 1);
     }
-    assert_eq!(compiles() - start, 4, "each delivery compiles its own");
+    assert_eq!(compiles() - start, 0, "each delivery walks the rows");
     assert_eq!(
         tables
             .subscribers()

@@ -24130,6 +24130,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         tables_mut(&mut self.lock().0.app).entity_ids_from(next);
     }
 
+    /// Set the count of moves the session's delivery plans are read under to `count`
+    /// (`SessionTables::plan_moves_at`): how a test reaches the count's turn without that many
+    /// moves.
+    #[cfg(all(test, feature = "std", feature = "rx-key-plans"))]
+    pub(crate) fn plan_moves_at(&self, count: u32) {
+        tables_mut(&mut self.lock().0.app).plan_moves_at(count);
+    }
+
     /// Mint key expression ids from `next` on: how a test reaches the wrap of the id space
     /// without spending it. Compiled with the key arena's tests that ask it (`tests::held_keys`),
     /// which a build of the on-use form leaves out.

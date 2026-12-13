@@ -68,8 +68,9 @@ A frame whose records hit none of the four learns at most four of them and reads
 
 ### The delivery plan of a key a peer declared
 
-Past the four Pushes a reader keeps, a Push on a key its peer declared and names by its id alone is
-handed to the rows its key's delivery plan names, with no row matched: the session's tables are
+Where the build carries the receive key plans (`rx-key-plans`, off by default), past the four
+Pushes a reader keeps, a Push on a key its peer declared and names by its id alone is handed to the
+rows its key's delivery plan names, with no row matched: the session's tables are
 split into a control plane, which writes the rows, and a data plane, which reads what the rows
 compiled to for the key (RFC 3746, the ForCES framework: the RIB decides and the FIB it compiles
 forwards).
@@ -97,15 +98,24 @@ plan in each alias's row, each compiled on its own and again on its own after a 
 two compiles where one key row shared by the aliases would hold one, the price of keeping no row
 for keys no alias names. The static policy, whose alias rows hold their keys' whole buffers inline,
 keeps no plan (`Storage::PlanPresence`), and its peers' messages walk the rows. A message that
-names its key by its text, the session's own put, a token and a query are compiled for alone.
+names its key by its text, the session's own put, a token and a query walk the rows, each row's
+pattern matched against the key, and compile no plan.
+
+A build without `rx-key-plans` keeps no plan under any policy (`bounded::KeyPlans` is `Absent`):
+the plan's field of an alias row, the count of moves and its turn take no byte, the reading and
+forgetting of plans compile to nothing, and every message walks the rows by the one body a build
+with plans walks a key no alias names by (`SessionTables::walk_rows`, `WalkRows::Matched`). The
+plans buy time per message at a cost in code, so no image that holds its size against zenoh-pico
+carries them, and the profiles that measure time turn them on.
 
 ## Size
 
 The caches are host forms': the MCU images must not grow, which each step's reading of the three
 images (`size_verdict`) says. P1 is the common code's and is weighed there; P2 and P3 are the
 form's whose faces each keep a place to send under. The receive's plans are every form's but the
-static policy's: their code replaces the matcher's walk on a declared key, and their memory is the
-plans' table above.
+static policy's, in a build that carries them: their code is beside the matcher's walk, which
+every message that names no plan still takes, and their memory is the plans' table above. The
+images held against zenoh-pico are built without them and pay neither.
 
 ## What is left
 
