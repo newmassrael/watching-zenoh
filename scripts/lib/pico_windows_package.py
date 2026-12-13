@@ -8181,7 +8181,7 @@ def selftest() -> int:
         symbols = {lim["id"]: lim["kconfig"] for lim in twin_decl["limits"]}
         value_ids = {lid for _, lid in wz_config.limit_rows(twin_decl)}
         value_ids |= {lim["id"] for lim in twin_decl["limits"]
-                      if "derived" in lim and set(lim["derived"]["max_of"]) <= value_ids}
+                      if "derived" in lim and set(wz_config.derivation_sources(lim)) <= value_ids}
         value_ids |= {lim["id"] for lim in twin_decl["limits"] if lim.get("default_from") in value_ids}
         value_symbols = {symbols[lid] for lid in value_ids}
         arm_values = {}

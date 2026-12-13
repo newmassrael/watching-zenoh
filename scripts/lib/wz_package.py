@@ -149,7 +149,7 @@ import unwind_debug_frame  # noqa: E402  (the frame descriptions a release-form 
 import wz_config  # noqa: E402
 import wz_node  # noqa: E402
 from artifact_root import ENV as ARTIFACT_ROOT_ENV  # noqa: E402  (the one rule of where products are)
-from artifact_root import artifact_dir  # noqa: E402
+from artifact_root import artifact_dir, root_set  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MANIFEST_NAME = "wz-target-manifest.json"
@@ -1092,13 +1092,11 @@ def verify_dir(out: pathlib.Path, decl: dict, resolver=None) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def command_output(argv: list[str], cwd: pathlib.Path | None = None,
-                   env: Mapping[str, str] | None = None) -> str | None:
+def command_output(argv: list[str], cwd: pathlib.Path | None = None) -> str | None:
     """What `argv` printed, or None when it could not run or failed. Not named for the module
     `run_text`, which its name would hide."""
     try:
-        run = subprocess.run(argv, capture_output=True, text=True, check=False, cwd=cwd,
-                             env=None if env is None else dict(env))
+        run = subprocess.run(argv, capture_output=True, text=True, check=False, cwd=cwd)
     except OSError:
         return None
     return run.stdout if run.returncode == 0 else None
@@ -1380,10 +1378,10 @@ def check_toolchain_env(platform: dict, cross: bool) -> None:
 
 def git_state() -> dict:
     # `git status` refreshes the checkout's index as a side effect; git's own switch turns that
-    # optional write off (scripts/lib/artifact-root.sh), and nothing read here needs it.
-    quiet = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
-    commit = (command_output(["git", "rev-parse", "HEAD"], ROOT, quiet) or "").strip()
-    dirty = command_output(["git", "status", "--porcelain", "--untracked-files=no"], ROOT, quiet)
+    # optional write off (scripts/lib/artifact-root.sh), and nothing read here needs it. The
+    # switch is git's option and not its variable, so the run reads no name of the environment.
+    commit = (command_output(["git", "rev-parse", "HEAD"], ROOT) or "").strip()
+    dirty = command_output(["git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=no"], ROOT)
     return {"commit": commit or None, "tree_clean": dirty is not None and dirty.strip() == ""}
 
 
@@ -1596,9 +1594,9 @@ def workspace_target_dir(cwd: pathlib.Path, env: Mapping[str, str] | None = None
     else the workspace's `target`, at its product location (`artifact_root`): under
     `WZ_ARTIFACT_ROOT` a directory of the checkout is its mirror under the root, so the build writes
     nothing into the checkout, which a consumer may mount read-only."""
-    env = os.environ if env is None else env
-    named = env.get("CARGO_TARGET_DIR") or env.get("CARGO_BUILD_TARGET_DIR")
-    return artifact_dir(cwd / named if named else cwd / "target", dict(env), ROOT)
+    named = ((os.environ if env is None else env).get("CARGO_TARGET_DIR")
+             or (os.environ if env is None else env).get("CARGO_BUILD_TARGET_DIR"))
+    return artifact_dir(cwd / named if named else cwd / "target", None if env is None else dict(env), ROOT)
 
 
 def library_target_dir(row: dict, platform: dict, env: Mapping[str, str] | None = None) -> pathlib.Path | None:
@@ -1615,9 +1613,8 @@ def build_target_dir(row: dict, platform: dict, env: Mapping[str, str] | None = 
     library's release form its own (`library_target_dir`); under an artifact root any other build
     the workspace's at its place under the root, which cargo, not knowing the root, would put in the
     checkout; else none, the build being cargo's own."""
-    env = os.environ if env is None else env
     formed = library_target_dir(row, platform, env)
-    if formed is not None or not env.get(ARTIFACT_ROOT_ENV):
+    if formed is not None or not root_set(env):
         return formed
     return workspace_target_dir(build_cwd(row), env)
 
@@ -1626,11 +1623,11 @@ def checkout_write_refusal(named: dict[str, pathlib.Path | None], env: Mapping[s
     """Why the paths a caller `named` (by the option that names each) cannot be written, or an empty
     text: under an artifact root nothing is written into the checkout, so a path inside it is refused
     by its option, as the cargo shim refuses a target directory there (scripts/lib/artifact-root-bin)."""
-    env = os.environ if env is None else env
-    if not env.get(ARTIFACT_ROOT_ENV):
+    if not root_set(env):
         return ""
+    given = None if env is None else dict(env)
     inside = [f"{option} {path}" for option, path in named.items()
-              if path is not None and artifact_dir(path, dict(env), ROOT) != pathlib.Path(
+              if path is not None and artifact_dir(path, given, ROOT) != pathlib.Path(
                   os.path.normpath(os.path.abspath(path)))]
     if not inside:
         return ""
@@ -3126,7 +3123,8 @@ def _selftest_cases() -> int:
 
     nostd = str(ROOT / "crates" / ".cargo" / "capi-nostd.toml")
     form_files = [str(ROOT / "crates" / ".cargo" / f"{name}.toml")
-                  for name in (capi_library_build.DISCARD_UNWIND, capi_library_build.RUN_TEXT)]
+                  for name in (capi_library_build.DISCARD_UNWIND, capi_library_build.SORT_SECTIONS,
+                               capi_library_build.RUN_TEXT)]
     expect("the ship rule's configuration is named after the library's own and its form's, before the features",
            configs_of(shipped_lib) == [nostd, *form_files, str(pathlib.Path("/t/ship.toml"))]
            and shipped_lib[-2:] == ["--features", "abi/os-host"])
@@ -3140,7 +3138,8 @@ def _selftest_cases() -> int:
         where = library_target_dir(pico_row, plat)
         expect(f"the pico C library for {plat['id']} is built in the release form less its packed relocations, "
                "in a target directory of its own",
-               library_form(plat) == (capi_library_build.DISCARD_UNWIND, capi_library_build.RUN_TEXT)
+               library_form(plat) == (capi_library_build.DISCARD_UNWIND, capi_library_build.SORT_SECTIONS,
+                                      capi_library_build.RUN_TEXT)
                and configs_of(formed) == [nostd, *form_files] and all(pathlib.Path(f).is_file() for f in form_files)
                and where is not None and where.name == FORM_TARGET
                and formed[formed.index("--target-dir") + 1] == str(where)
@@ -3167,8 +3166,8 @@ def _selftest_cases() -> int:
                         pathlib.Path("/t/ship.toml"), own_list=True, laid_out=laid)
     expect("a first link leaves the committed list out, and the link by a list of its own is that link's "
            "compilation with the list handed to the library alone",
-           library_form(host_plat, True) == (capi_library_build.DISCARD_UNWIND,)
-           and configs_of(first) == [nostd, form_files[0], str(pathlib.Path("/t/ship.toml"))]
+           library_form(host_plat, True) == (capi_library_build.DISCARD_UNWIND, capi_library_build.SORT_SECTIONS)
+           and configs_of(first) == [nostd, *form_files[:2], str(pathlib.Path("/t/ship.toml"))]
            and first[1] == "build" and second[1] == "rustc" and second[2:-4] == first[2:]
            and second[-4:] == ["--lib", "--", *laid]
            and library_form(android, True) == ())
@@ -3453,7 +3452,8 @@ def _selftest_artifact_root(decl: dict, expect, refuses) -> None:
         expect("a refused package left nothing in the checkout", not inside.exists())
         probe = subprocess.run(
             [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import wz_package; "
-             "print(sys.modules['build_normalization'].__cached__)", str(pathlib.Path(__file__).resolve().parent)],
+             "import build_normalization; print(build_normalization.__cached__)",
+             str(pathlib.Path(__file__).resolve().parent)],
             capture_output=True, text=True, check=False,
             env={**{k: v for k, v in os.environ.items() if k != "PYTHONPYCACHEPREFIX"}, ARTIFACT_ROOT_ENV: str(root)})
         expect("under an artifact root the bytecode of the modules the entry imports is kept under the root "
@@ -3550,8 +3550,8 @@ def _selftest_packed_relocs(decl: dict, expect) -> None:
     host = next(p for p in decl["platforms"] if p["id"] == "linux-x86_64-glibc")
     board = next(p for p in decl["platforms"] if p["id"] == "linux-aarch64-glibc")
     android = next(p for p in decl["platforms"] if p["libc"] == "bionic")
-    packed, unwind, listed = (capi_library_build.PACKED_RELOCS, capi_library_build.DISCARD_UNWIND,
-                              capi_library_build.RUN_TEXT)
+    packed, unwind, sort, listed = (capi_library_build.PACKED_RELOCS, capi_library_build.DISCARD_UNWIND,
+                                    capi_library_build.SORT_SECTIONS, capi_library_build.RUN_TEXT)
     # Red when a row that states no floor, or one older than the first loader of DT_RELR, packs them.
     expect("a row that states no floor leaves them unpacked, and its linker is not probed",
            "states no libc_floor" in packed_relocs_refusal(host, probe("")) and asked == [])
@@ -3576,11 +3576,11 @@ def _selftest_packed_relocs(decl: dict, expect) -> None:
                "links (GNU ld, cc where no linker is named)",
                packed_relocs_refusal(newer, probe("")) == ""
                and asked == [(("cc",), (capi_library_build.GNU_LD,), "x86_64", "glibc")]
-               and library_form(newer, probe=probe("")) == (packed, unwind, listed)
-               and library_form(newer, True, probe("")) == (packed, unwind))
+               and library_form(newer, probe=probe("")) == (packed, unwind, sort, listed)
+               and library_form(newer, True, probe("")) == (packed, unwind, sort))
         expect("a linker that does not write them leaves them unpacked, by its own words",
                packed_relocs_refusal(newer, probe("old ld")) == "old ld"
-               and library_form(newer, probe=probe("old ld")) == (unwind, listed))
+               and library_form(newer, probe=probe("old ld")) == (unwind, sort, listed))
         os.environ[linker_variable(host)] = "gcc -m64"
         asked.clear()
         packed_relocs_refusal({**newer, "libc_floor": "2.40"}, probe(""))

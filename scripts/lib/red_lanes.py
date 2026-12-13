@@ -47,6 +47,8 @@ each closing and reopening.
           "evidence": {               optional: where it was seen red first
             "run": 123, "job": "...", "unit": "<hosted unit id>", "line": "<first failing line>",
             "tests": ["<package>|<target>|<test path>", ...]   the tests its leg failed (test_legs FAILED)
+            "legs": ["<leg>", ...]      the legs of a part of a lane parted by its legs that
+                                        its ledger failed (runci_plan.failed_legs)
           }
         }
       ],
@@ -133,9 +135,14 @@ ABOUT = ("The units red on main until a run sees them go: hosted CI's, landed by
 REQUIRED = ("lane", "digest", "tip", "culprit", "since")
 OPTIONAL = ("note", "owner", "source", "evidence")
 SOURCES = ("hosted", "postsubmit")
-EVIDENCE = {"run": int, "job": str, "unit": str, "line": str, "tests": list}
+EVIDENCE = {"run": int, "job": str, "unit": str, "line": str, "tests": list, "legs": list}
 #: The most failed tests a row's evidence names.
 TESTS_MAX = 20
+#: The most failed legs a row's evidence names: a part of a lane parted by its legs holds a gate and
+#: the legs it leans on (runci_plan.leg_parts), seventeen at most when this was written.
+LEGS_MAX = 20
+#: A leg's name as a leg ledger takes it (`_runci_leg`, scripts/run-ci.sh).
+LEG_NAME = r"[a-z0-9][a-z0-9._-]*"
 #: The prefix of a hosted job unit's id: a job that runs no lane step (lane_verdicts.py, "Units").
 JOB = "job"
 #: A test case: `<unit> :: <name>`, the unit that runs it (a lane, or a part of one) and the test's
@@ -207,9 +214,11 @@ def check_row(i: int, row, lane_ids: set[str], job_ids: dict[str, list[str]] | N
         if not isinstance(seen, dict) or not {"run", "job"} <= set(seen) or not set(seen) <= set(EVIDENCE) \
                 or any(type(seen[k]) is not EVIDENCE[k] for k in seen) \
                 or ("tests" in seen and not (0 < len(seen["tests"]) <= TESTS_MAX and all(
-                    isinstance(t, str) and re.fullmatch(TEST_NAME, t) for t in seen["tests"]))):
-            out.append(f"FIELD {tag}: `evidence` is {{run (a number), job, and optionally unit, line, and tests "
-                       f"(1 to {TESTS_MAX} names a test leg writes)}}")
+                    isinstance(t, str) and re.fullmatch(TEST_NAME, t) for t in seen["tests"]))) \
+                or ("legs" in seen and not (0 < len(seen["legs"]) <= LEGS_MAX and all(
+                    isinstance(g, str) and re.fullmatch(LEG_NAME, g) for g in seen["legs"]))):
+            out.append(f"FIELD {tag}: `evidence` is {{run (a number), job, and optionally unit, line, tests "
+                       f"(1 to {TESTS_MAX} names a test leg writes) and legs (1 to {LEGS_MAX} ledger leg names)}}")
     shapes = (("digest", DIGEST, "64 hex digits"), ("tip", COMMIT, "a commit id, 40 hex digits"),
               ("since", DATE, "an ISO date"))
     for key, shape, what in shapes:
@@ -562,6 +571,13 @@ def selftest() -> int:
     hosted = dict(good, owner="reds-1210", source="hosted", evidence=seen)
     # Red when a hosted row's owner, source or evidence is not read, or a malformed one is.
     expect("a hosted row with its owner, source and evidence holds", kinds(hosted) == [], check({"rows": [hosted]}, lanes))
+    # Red when the legs a part failed are refused in its row's evidence, or a malformed list of them
+    # is read: none, a name no ledger leg can have, or more than a row keeps.
+    part_row = dict(hosted, lane="C1cs:shard-0-of-2", evidence=dict(seen, legs=["a.check", "b_2-x"]))
+    expect("a part's row may name the legs it failed", kinds(part_row) == [], check({"rows": [part_row]}, lanes))
+    for bad in ([], ["Bad"], ["a b"], [3], ["a"] * (LEGS_MAX + 1)):
+        expect(f"evidence legs {bad!r:.40} are refused", kinds(dict(part_row, evidence=dict(seen, legs=bad))) == ["FIELD"],
+               kinds(dict(part_row, evidence=dict(seen, legs=bad))))
     for key, bad in (("owner", ""), ("source", "night"), ("evidence", {"run": "48530782076", "job": "j"}),
                      ("evidence", {"run": 1, "job": "j", "colour": "red"}), ("evidence", {"job": "j"}),
                      ("evidence", dict(seen, tests=[])), ("evidence", dict(seen, tests=["a::two"])),

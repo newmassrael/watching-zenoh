@@ -4080,6 +4080,14 @@ impl<
         self.stepped = None;
     }
 
+    /// Whether the last step read as many datagrams as it was bound to, so the group may hold more:
+    /// asked by a thread of the read team under the row's slot, where the mark the seat's wait reads
+    /// (`GroupFace::took_input`) is the session's, under its lock.
+    #[cfg(wz_owners)]
+    pub(super) fn read_to_bound(&self) -> bool {
+        self.place().read_to_bound()
+    }
+
     /// Whether the slot holds a session a read steps: from a join to the session's end.
     pub(super) fn holds_session(&self) -> bool {
         self.place().holds()
