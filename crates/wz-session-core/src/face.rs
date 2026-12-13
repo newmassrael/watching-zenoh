@@ -430,7 +430,7 @@ impl FaceSnapshot {
     #[cfg(feature = "transport-multilink")]
     pub fn of_link_row(told: &NumberedRow) -> Self {
         let mut face = Self::of_face_row(&told.row);
-        if let Some(link) = LinkSnapshot::of_row(&told.row, &told.texts) {
+        if let Some(link) = told.link() {
             face.links.push(link);
         }
         face
@@ -1342,6 +1342,40 @@ pub struct NumberedRow {
     pub row: FaceLinkRow,
     /// The texts the row names.
     pub texts: LinkTexts,
+    /// What the row's link said beyond the row, where its maker says it ([`Self::saying`]).
+    #[cfg(feature = "told-link-facts")]
+    pub said: Option<SnapshotFacts>,
+}
+
+impl NumberedRow {
+    /// `row`, the texts it names in `texts`, told as the change numbered `at`.
+    pub fn new(at: u64, row: FaceLinkRow, texts: LinkTexts) -> Self {
+        Self {
+            at,
+            row,
+            texts,
+            #[cfg(feature = "told-link-facts")]
+            said: None,
+        }
+    }
+
+    /// This row, with what its link said beyond it.
+    #[cfg(feature = "told-link-facts")]
+    pub fn saying(self, said: SnapshotFacts) -> Self {
+        Self {
+            said: Some(said),
+            ..self
+        }
+    }
+
+    /// The link the row tells of, with what it said beyond the row where that is told.
+    fn link(&self) -> Option<LinkSnapshot> {
+        #[cfg(feature = "told-link-facts")]
+        if let Some(said) = &self.said {
+            return LinkSnapshot::of_row_with(&self.row, &self.texts, said);
+        }
+        LinkSnapshot::of_row(&self.row, &self.texts)
+    }
 }
 
 /// What a watcher of snapshots told through a watch of rows holds between rows: the face whose
@@ -1355,7 +1389,8 @@ pub struct RowGathering {
 
 impl RowGathering {
     /// Gather `told` into the face it is a row of: the face whole at its last row, `None` before
-    /// it. What a row does not hold reads as not known in the snapshot ([`LinkSnapshot::of_row`]).
+    /// it. What a row does not hold, and its maker does not say beside it, reads as not known in
+    /// the snapshot ([`LinkSnapshot::of_row`]).
     /// A row met with no face begun, whose face's first row was not seen, is let go of, and so is
     /// its face.
     pub fn row(&mut self, told: &NumberedRow) -> Option<FaceSnapshot> {
@@ -1363,9 +1398,7 @@ impl RowGathering {
         if row.link == 0 {
             self.face = Some(FaceSnapshot::of_face_row(row));
         }
-        if let (Some(face), Some(link)) =
-            (self.face.as_mut(), LinkSnapshot::of_row(row, &told.texts))
-        {
+        if let (Some(face), Some(link)) = (self.face.as_mut(), told.link()) {
             // A face's rows are its links, no more than a snapshot of it holds.
             face.links.push(link);
         }
@@ -1679,7 +1712,7 @@ mod tests {
             let made = tcp_face(first, links);
             let mut whole = alloc::vec::Vec::new();
             FaceLinkRow::each_of_snapshot(&made, |row, texts| {
-                whole.push(gathering.row(&NumberedRow { at: 0, row, texts }));
+                whole.push(gathering.row(&NumberedRow::new(0, row, texts)));
             });
             let last = whole
                 .pop()
@@ -1695,6 +1728,45 @@ mod tests {
                 made.links.iter().map(|link| link.src.clone()).collect();
             assert_eq!(srcs, made_srcs);
         }
+    }
+
+    /// A face gathered from a row told with what its link said beyond it says the same, and so
+    /// does the face one link's row is told by. CONTROL: the same row told with nothing beside it
+    /// says none of it. Turned red by a gathering that reads the row alone.
+    #[cfg(all(feature = "told-link-facts", feature = "transport-multilink"))]
+    #[test]
+    fn a_gathered_face_says_what_its_link_said_beyond_its_row() {
+        let said = SnapshotFacts {
+            interfaces: InterfaceNames::one(crate::link::InterfaceBounds::BUILD, "eth0"),
+            cert_common_name: None,
+            priorities: Some((1, 7)),
+            reliable: Some(true),
+        };
+        let mut rows = alloc::vec::Vec::new();
+        FaceLinkRow::each_of_snapshot(&tcp_face(3, 1), |row, texts| {
+            rows.push(NumberedRow::new(0, row, texts));
+        });
+        let bare = rows.swap_remove(0);
+        let telling = bare.clone().saying(said.clone());
+        let facts_of = |face: FaceSnapshot| {
+            let link = &face.links[0];
+            SnapshotFacts {
+                interfaces: link.interfaces.clone(),
+                cert_common_name: link.cert_common_name.clone(),
+                priorities: link.priorities,
+                reliable: link.reliable,
+            }
+        };
+        let gathered = |told: &NumberedRow| {
+            facts_of(
+                RowGathering::default()
+                    .row(told)
+                    .expect("a face of one link"),
+            )
+        };
+        assert_eq!(gathered(&bare), SnapshotFacts::default(), "CONTROL");
+        assert_eq!(gathered(&telling), said);
+        assert_eq!(facts_of(FaceSnapshot::of_link_row(&telling)), said);
     }
 
     /// The kinds of one link of a face that stands are of no face, a join an arrival and a loss
@@ -1716,7 +1788,7 @@ mod tests {
         );
         let mut rows = alloc::vec::Vec::new();
         FaceLinkRow::each_of_snapshot(&tcp_face(5, 2), |row, texts| {
-            rows.push(NumberedRow { at: 0, row, texts });
+            rows.push(NumberedRow::new(0, row, texts));
         });
         let face = FaceSnapshot::of_link_row(&rows[1]);
         assert_eq!(face.zid[0], 5);
@@ -1735,7 +1807,7 @@ mod tests {
         let mut rows = alloc::vec::Vec::new();
         FaceLinkRow::each_of_snapshot(&member, |row, texts| rows.push((row, texts)));
         let (row, texts) = rows.swap_remove(0);
-        let first = NumberedRow { at: 0, row, texts };
+        let first = NumberedRow::new(0, row, texts);
         let mut gathering = RowGathering::default();
         let told = gathering
             .row(&first)

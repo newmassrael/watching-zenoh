@@ -230,10 +230,9 @@ impl IgnoredCounts {
 pub struct ScoutedHello {
     /// Protocol version byte, verbatim from the wire.
     pub version: u8,
-    /// The peer's role, decoded from the low 2 bits of the Hello `cbyte`. `None` when those bits
-    /// carry a value no role maps to, kept DISTINCT from a role rather than defaulted, so "the
-    /// peer said something we do not understand" cannot read as "the peer said peer".
-    pub whatami: Option<WhatAmI>,
+    /// The peer's role, decoded from the low 2 bits of the Hello `cbyte`. A Hello whose bits name
+    /// none of the three is not decoded into one ([`decode_scouted_hello`]).
+    pub whatami: WhatAmI,
     /// The peer's zid, verbatim. Its length rides the `cbyte` high nibble; the codec has already
     /// applied that, so this is the id bytes alone, and a Hello naming no zid a node can have is
     /// not decoded into one ([`decode_scouted_hello`]).
@@ -274,13 +273,14 @@ pub fn decode_scouted_hello_by(
     rule: ScoutingExtRule,
     rules: crate::ext_admit::ChainRules,
 ) -> Option<ScoutedHello> {
-    let hello = read_hello(bytes, rule, rules)?.body;
+    let (whatami, hello) = read_hello(bytes, rule, rules)?;
+    let hello = hello.body;
     // A Hello naming a zid no node has is no Hello, as for zenoh's decoder
     // (`crate::scouting_message::parse_scouting` cites it).
     let zid = SessionZid::new(hello.zid.into_inner().as_slice()).ok()?;
     Some(ScoutedHello {
         version: hello.version,
-        whatami: WhatAmI::from_wire(hello.cbyte),
+        whatami,
         zid,
         locators: hello
             .locators
@@ -290,22 +290,26 @@ pub fn decode_scouted_hello_by(
     })
 }
 
-/// The Hello `bytes` hold, read as a participant reads it: each entry of its chain shown to the
-/// chain admission as the read decodes it by `rules`, and the message refused where `rule`
-/// refuses the verdict. `None` for bytes that are no well-formed Hello, or whose chain `rule`
-/// refuses. The
-/// one read of a Hello for both forms a window keeps it in, and the one hook its chain is shown
-/// to, which the session's control reads show theirs to as well.
+/// The Hello `bytes` hold and the role it names, read as a participant reads it: each entry of its
+/// chain shown to the chain admission as the read decodes it by `rules`, and the message refused
+/// where `rule` refuses the verdict. `None` for bytes that are no well-formed Hello, whose chain
+/// `rule` refuses, or whose role bits name no role, as zenoh's decoder refuses them
+/// (`commons/zenoh-codec/src/scouting/hello.rs` @ `_ => return Err(DidntRead),`). The one read of a
+/// Hello for both forms a window keeps it in, and the one hook its chain is shown to, which the
+/// session's control reads show theirs to as well.
 #[inline(never)]
 fn read_hello(
     bytes: &[u8],
     rule: ScoutingExtRule,
     rules: crate::ext_admit::ChainRules,
-) -> Option<ScoutingHelloView<'_>> {
+) -> Option<(WhatAmI, ScoutingHelloView<'_>)> {
     let mut hook = ChainAdmission::new(rules, ExtCarrier::Scouting(wire_const::S_MID_HELLO));
     let mut view = ScoutingHelloView::default();
     ScoutingHelloView::decode_with(&mut SceCursor::new(bytes), &mut view, &mut hook).ok()?;
-    (!rule.refuses(hook.verdict())).then_some(view)
+    if rule.refuses(hook.verdict()) {
+        return None;
+    }
+    Some((WhatAmI::from_wire(view.body.cbyte)?, view))
 }
 
 /// The id the scouting machine is built under (the host gives a machine its id, and the generated
@@ -501,10 +505,18 @@ fn hello_wire(whatami: u8, zid: &[u8], locators: &[&str]) -> Vec<u8> {
         (whatami & 0x03) | (zid_len_m1 << 4)
     ];
     bytes.extend_from_slice(zid);
+    // A length as the wire writes it: seven bits a byte, the low ones first.
+    let push_length = |bytes: &mut Vec<u8>, mut length: usize| {
+        while length >= 0x80 {
+            bytes.push(u8::try_from(length & 0x7f).expect("seven bits") | 0x80);
+            length >>= 7;
+        }
+        bytes.push(u8::try_from(length).expect("seven bits"));
+    };
     if !locators.is_empty() {
-        bytes.push(u8::try_from(locators.len()).expect("fewer than 128 locators"));
+        push_length(&mut bytes, locators.len());
         for locator in locators {
-            bytes.push(u8::try_from(locator.len()).expect("a locator shorter than 128 bytes"));
+            push_length(&mut bytes, locator.len());
             bytes.extend_from_slice(locator.as_bytes());
         }
     }

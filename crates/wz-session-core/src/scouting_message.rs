@@ -117,10 +117,14 @@ pub fn parse_scouting(bytes: &[u8]) -> Result<ScoutingFrame, InboundParseError> 
     // zenoh's decoder refuses it: it reads the id's bytes and refuses the message
     // when they are not a non-zero id (`commons/zenoh-codec/src/core/zenohid.rs` @
     // `ZenohIdProto::try_from(&id[..size]).map_err(|_| DidntRead)`).
-    match frame.names_no_zid() {
-        Some(refused) => Err(InboundParseError::InvalidZid(refused)),
-        None => Ok(frame),
+    if let Some(refused) = frame.names_no_zid() {
+        return Err(InboundParseError::InvalidZid(refused));
     }
+    #[cfg(feature = "codec-hello")]
+    if let ScoutingFrame::Hello { body, .. } = &frame {
+        crate::inbound::refuse_undefined_role(body.whatami())?;
+    }
+    Ok(frame)
 }
 
 /// [`parse_scouting`], and how many bytes of `bytes` the message took: the
@@ -503,6 +507,28 @@ mod tests {
         // Control: one byte that is not zero makes the same Hello a zid's.
         let named = hello_of(&[0, 0, 0, 1]);
         assert!(parse_scouting(&named).is_ok());
+    }
+
+    /// A Hello whose role bits name no role is refused by a participant, as zenoh's decoder refuses
+    /// it, and read by an observer, which has a capture to read past. CONTROL: the same Hello of a
+    /// role is read by both. Turned red by a participant's read that hands the bits on unjudged.
+    #[cfg(feature = "codec-hello")]
+    #[test]
+    fn a_hello_of_no_role_is_refused_by_a_participant_and_read_by_an_observer() {
+        // The role in the low two bits of the flags byte, a zid of one byte behind it.
+        let wire = |role: u8| [wire_const::S_MID_HELLO, 0x09, role, 0xAA];
+        assert!(
+            matches!(parse_scouting(&wire(0b01)), Ok(ScoutingFrame::Hello { .. })),
+            "CONTROL"
+        );
+        assert!(matches!(
+            parse_scouting(&wire(0b11)),
+            Err(InboundParseError::UndefinedRole)
+        ));
+        match parse_scouting_observed(&wire(0b11)) {
+            Ok((ScoutingFrame::Hello { body, .. }, 4)) => assert_eq!(body.whatami(), 0b11),
+            other => panic!("an observer read {other:?}"),
+        }
     }
 
     /// An observer refuses a Hello and a Scout of another protocol version; a

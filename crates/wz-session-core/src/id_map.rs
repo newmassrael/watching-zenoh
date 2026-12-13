@@ -87,6 +87,21 @@ pub trait IdMap<V> {
         admits: F,
     ) -> Result<Option<V>, CapacityFull<V>>;
 
+    /// [`Self::bind_within`] for a table its owner reserved `rows` rows for, past the capacity its
+    /// type declares: where its rows lie in a pool (`PooledIdMap`) that capacity sizes none of
+    /// them, so a NEW id is admitted under `rows` as well as under `admits` and the declared
+    /// capacity holds it to nothing. Any other table keeps its own room.
+    fn bind_reserved<F: FnOnce(usize) -> bool>(
+        &mut self,
+        id: u64,
+        value: V,
+        admits: F,
+        rows: usize,
+    ) -> Result<Option<V>, CapacityFull<V>> {
+        let _ = rows;
+        self.bind_within(id, value, admits)
+    }
+
     /// Drop the binding of `id`, returning what it held.
     fn unbind(&mut self, id: u64) -> Option<V>;
 
@@ -187,6 +202,16 @@ impl<V, T: IdMap<V> + ?Sized> IdMap<V> for &mut T {
         admits: F,
     ) -> Result<Option<V>, CapacityFull<V>> {
         T::bind_within(self, id, value, admits)
+    }
+
+    fn bind_reserved<F: FnOnce(usize) -> bool>(
+        &mut self,
+        id: u64,
+        value: V,
+        admits: F,
+        rows: usize,
+    ) -> Result<Option<V>, CapacityFull<V>> {
+        T::bind_reserved(self, id, value, admits, rows)
     }
 
     fn unbind(&mut self, id: u64) -> Option<V> {
@@ -1186,6 +1211,26 @@ impl<V, const N: usize> IdMap<V> for LentIds<'_, V, N> {
         tallied(bound, self.rows.len(), self.refused, self.high)
     }
 
+    fn bind_reserved<F: FnOnce(usize) -> bool>(
+        &mut self,
+        id: u64,
+        value: V,
+        admits: F,
+        rows: usize,
+    ) -> Result<Option<V>, CapacityFull<V>> {
+        // Asked of the count before the walk, as `bind_within` asks it.
+        let count = self.rows.len().saturating_add(1);
+        let bound = if count <= rows {
+            rows
+        } else if admits(count) {
+            N
+        } else {
+            0
+        };
+        let bound = self.rows.bind_up_to(id, value, bound);
+        tallied(bound, self.rows.len(), self.refused, self.high)
+    }
+
     fn unbind(&mut self, id: u64) -> Option<V> {
         self.rows.remove_id(id)
     }
@@ -2010,6 +2055,41 @@ mod tests {
     ) -> LentIds<'a, V, N> {
         // SAFETY: each test lends every table the one pool its rows lie in.
         unsafe { table.lend(space) }
+    }
+
+    /// A lent table its owner reserved more rows for than its type declares binds an id in each of
+    /// them and refuses the next, whatever its quota admits of one peer's, while one it reserved
+    /// none for stays at its declared capacity in the same pool. Turned red by a reservation the
+    /// declared capacity or the quota cuts, or one that binds past its rows.
+    #[test]
+    fn a_pooled_table_binds_up_to_the_rows_reserved_for_it() {
+        let pool = pool_of::<crate::row_pool::Keyed<u32>>(8);
+        let space = pool.space();
+        let (mut reserved, mut plain): (PooledIdMap<u32, 2>, PooledIdMap<u32, 2>) =
+            (PooledIdMap::new(), PooledIdMap::new());
+        let one_peers = |count: usize| count <= 2;
+        {
+            let mut reserved = lent_ids(&mut reserved, &space);
+            for id in 0..5 {
+                assert!(reserved.bind_reserved(id, 0, one_peers, 5).is_ok(), "{id}");
+            }
+            assert_eq!(
+                reserved.bind_reserved(4, 9, one_peers, 5).ok(),
+                Some(Some(0))
+            );
+            assert!(reserved.bind_reserved(5, 0, one_peers, 5).is_err());
+            assert_eq!((reserved.count(), reserved.refusals()), (5, 1));
+        }
+        {
+            let mut plain = lent_ids(&mut plain, &space);
+            for id in 0..2 {
+                assert!(plain.bind_within(id, 0, |_| true).is_ok(), "{id}");
+            }
+            assert!(plain.bind_within(2, 0, |_| true).is_err(), "its own bound");
+            plain.reset();
+        }
+        assert_eq!(pool.counts().refused, 0, "CONTROL: the pool had a row left");
+        lent_ids(&mut reserved, &space).reset();
     }
 
     /// A lent table refuses a NEW id as a fixed one of its capacity does, and as one whose pool

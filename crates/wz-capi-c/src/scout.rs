@@ -635,9 +635,7 @@ pub unsafe extern "C" fn z_scout(
             };
             let mut state = HelloState::new(
                 z_id_t::from_wire(&hello.zid),
-                hello
-                    .whatami
-                    .map_or(Z_WHATAMI_PEER, |w| c_int::from(w.to_api())),
+                c_int::from(hello.whatami.to_api()),
                 hello.locators.clone(),
             );
             // Bound where it stays: the callback's argument is the state itself, the first word

@@ -570,7 +570,7 @@ mod tests {
         let corpus = Corpus::in_memory([
             ("crates/a/src/lib.rs", "fn f() {}\n"),
             ("crates/a/vendor/x.rs", "fn f() {}\n"),
-            ("crates/target/y.rs", "fn f() {}\n"),
+            ("target/y.rs", "fn f() {}\n"),
             ("tools/z.rs", "fn f() {}\n"),
         ]);
         let paths: Vec<&str> = crate_sources(&corpus)

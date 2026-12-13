@@ -722,7 +722,7 @@ fn judge(texts: &BTreeMap<String, Vec<String>>) -> Report {
             findings.push(format!(
                 "{rel}:{}: a BUILD discards both streams, so its failure will carry no evidence \
                  and reading it means running the build again by hand. Redirect to a file under \
-                 ${{RUNCI_LOG_DIR:-crates/target/run-ci-logs}} (or a mktemp file) and print \
+                 ${{RUNCI_LOG_DIR:-target/run-ci-logs}} (or a mktemp file) and print \
                  `wz_build_evidence` on the failure path.\n      {}",
                 at + 1,
                 head(&segment)
@@ -955,7 +955,7 @@ mod tests {
         let discard = concat!(
             "  - scripts/x.sh:2: a BUILD discards both streams, so its failure will carry no ",
             "evidence and reading it means running the build again by hand. Redirect to a file ",
-            "under ${RUNCI_LOG_DIR:-crates/target/run-ci-logs} (or a mktemp file) and print ",
+            "under ${RUNCI_LOG_DIR:-target/run-ci-logs} (or a mktemp file) and print ",
             "`wz_build_evidence` on the failure path.\n      cargo build >/dev/null 2>&1\n",
         );
         assert!(report.stderr.contains(discard), "{}", report.stderr);

@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 86,
+ "revision": 88,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -2774,7 +2774,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 86",
+  "ZEXT_ABI_REVISION": "= 88",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -2928,6 +2928,7 @@
   "ZEXT_CAP_UDP_LISTEN": "= 92",
   "ZEXT_CAP_UNHELD_TOKEN_RETRACTION": "= 150",
   "ZEXT_CAP_UNSTABLE_API": "= 26",
+  "ZEXT_CAP_WINDOW_JOINS": "= 155",
   "ZEXT_CHANNEL_FULL_DROP_OLDEST": "= 1",
   "ZEXT_CHANNEL_FULL_REFUSE": "= 0",
   "ZEXT_CLOCK_HOLDOVER_EXPIRED": "= 2",
@@ -3195,6 +3196,7 @@
   "ZEXT_FEATURE_TX_HELD_WAIT": "= 0",
   "ZEXT_FEATURE_UDP_LISTEN": "= 0",
   "ZEXT_FEATURE_UNHELD_TOKEN_RETRACTION": "= 0",
+  "ZEXT_FEATURE_WINDOW_JOINS": "= 0",
   "ZEXT_GET_ANSWERED": "= 0",
   "ZEXT_GET_CANCELLED": "= 2",
   "ZEXT_GET_CLOSED": "= 3",

@@ -51,7 +51,7 @@
 //! and the same binary, exactly as R311y270 did for E6b. That matters because
 //! cargo keys a binary's final path on (target dir, profile, bin name) ONLY —
 //! every feature variant of `wz-ap-demo` uplifts to the SAME
-//! `crates/target/debug/wz-ap-demo` (R311y269) — so a variant is only ever safe
+//! `target/debug/wz-ap-demo` (R311y269) — so a variant is only ever safe
 //! to use inside the lane that built it, which is the convention every E6* lane
 //! already follows (build, then test, self-contained).
 

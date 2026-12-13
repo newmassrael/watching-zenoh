@@ -30,7 +30,7 @@
 # `regress` is what Layer Fz of scripts/run-ci.sh runs: it passes when every
 # input ran and none failed, and it counts what ran, so a target that read no
 # input is a failure and not a pass. `run` keeps its corpus between runs under
-# $WZ_FUZZ_HOME (default crates/target/fuzz) and writes a crash to
+# $WZ_FUZZ_HOME (default target/fuzz) and writes a crash to
 # $WZ_FUZZ_HOME/artifacts/TARGET/; a crash is made a regression by copying the
 # file into crates/wz-fuzz/regressions/TARGET/ in the commit that fixes it.
 #
@@ -62,7 +62,7 @@ fuzz_dir="$repo_root/crates/wz-fuzz"
 source "$repo_root/scripts/lib/artifact-root.sh"
 wz_artifact_root_init "$repo_root" || exit 2
 # Absolute, because `run` starts the fuzzer in a directory of its own.
-fuzz_home="$(realpath -m "${WZ_FUZZ_HOME:-$WZ_ARTIFACTS/crates/target/fuzz}")"
+fuzz_home="$(realpath -m "${WZ_FUZZ_HOME:-$WZ_ARTIFACTS/target/fuzz}")"
 build_dir="$fuzz_home/build"
 seeds_py="$repo_root/scripts/lib/fuzz_seeds.py"
 triple="x86_64-unknown-linux-gnu"
