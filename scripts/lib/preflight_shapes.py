@@ -3297,7 +3297,7 @@ def legs_provider(tree: Tree, args: list, here: str) -> tuple[list, list]:
     calls: list[Call] = []
     unread: list[Unread] = []
     mode = args[0] if args else ""
-    if mode in ("--list", "--list-legs", "--selftest"):
+    if mode in ("--list", "--list-legs", "--records", "--selftest"):
         return calls, unread
     if mode == "--census":
         unread.append(Unread(here, f"{LEGS_GATE} --census lists every member's tests at its largest "

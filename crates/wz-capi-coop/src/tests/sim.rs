@@ -2904,7 +2904,7 @@ impl Sim {
 
     /// The entropy the seed gives a session on `host`: the seed itself on the session's host, a
     /// stream of its own on every other, so two sessions of one world draw apart.
-    fn entropy_on(&self, host: IpAddr) -> SeededEntropy {
+    pub(super) fn entropy_on(&self, host: IpAddr) -> SeededEntropy {
         SeededEntropy(self.seed ^ host_stream(host) ^ host_stream(SESSION_HOST))
     }
 

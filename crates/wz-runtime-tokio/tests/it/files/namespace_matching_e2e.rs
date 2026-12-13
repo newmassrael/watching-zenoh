@@ -34,7 +34,9 @@ use wz_runtime_tokio::session_open::{
 use wz_runtime_tokio_test_support::fixture_params_with_zid;
 use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
 use wz_session_core::locator::parse_any_locator;
+use wz_session_core::namespace::Namespace;
 use wz_session_core::session_timeouts::SessionTimeouts;
+use wz_session_core::table_hasher::TableHasher;
 
 use std::sync::Arc;
 
@@ -42,8 +44,11 @@ const ITER_CAP: usize = 512;
 /// The BARE (application) keyexpr both participants name.
 const KEYEXPR: &str = "zenoh/data";
 
-fn ns(s: &str) -> OwnedNonWildKeyExpr {
-    OwnedNonWildKeyExpr::new(s).expect("valid non-wild namespace")
+fn ns(s: &str) -> Namespace {
+    Namespace::with_keys(
+        OwnedNonWildKeyExpr::new(s).expect("valid non-wild namespace"),
+        TableHasher::from_seeds(1, 2),
+    )
 }
 
 /// The initiator A (namespace `a_ns`) declares a PUBLISHER on `KEYEXPR`; the
