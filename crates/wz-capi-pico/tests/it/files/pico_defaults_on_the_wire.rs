@@ -12,98 +12,100 @@
 //!   for it (`vendor/zenoh-pico/src/link/multicast/udp.c` @ `if (iface == NULL) {`), where zenoh
 //!   joins it (the policy `multicast-link-requires-iface`).
 //!
-//! ```text
-//! cargo test -p wz-capi-pico --features object-pool --test wz_capi_pico_it files::pico_defaults_on_the_wire::
-//! ```
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the program's
+//! transport (`crate::streams`), so what a listener writes on a link is what its program is handed,
+//! the same on every host. No socket is opened.
 #![cfg(feature = "link-tcp")]
-#![cfg(all(feature = "os-host", feature = "peer", feature = "multi-thread"))]
-
-use std::ffi::{CStr, CString};
-use std::io::{ErrorKind, Read, Write};
-use std::net::TcpStream;
-use std::time::Duration;
+#![cfg(all(
+    feature = "peer",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
 use wz_capi_pico::{
-    z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
-    z_owned_session_t, z_session_drop, z_session_loan_mut, z_session_move, zp_config_insert,
-    ZResult, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
+    z_config_default, z_config_loan_mut, z_owned_config_t, zp_config_insert, Z_CONFIG_MODE_KEY,
+    Z_OK,
 };
-use wz_host_test_support::free_port;
 
-/// How long the refused peer waits for what the listener does: past the time a Close is given
-/// before its link is let go of.
-const READ_WITHIN: Duration = Duration::from_secs(5);
+use crate::streams::{Handed, Streams};
+use crate::world::World;
 
-/// A peer that listens on `endpoint` and states nothing else, or what its open answered.
-fn listen(endpoint: &CStr) -> Result<z_owned_session_t, ZResult> {
-    // SAFETY: the config is made here and moved into the open, which fills the session it answers
-    // `Z_OK` for.
+/// A peer's config that states nothing else.
+fn peer() -> z_owned_config_t {
+    // SAFETY: the config is made here; the value is a C string.
     unsafe {
         let mut cfg: z_owned_config_t = std::mem::zeroed();
         assert_eq!(z_config_default(&mut cfg), Z_OK);
-        for (key, value) in [
-            (Z_CONFIG_MODE_KEY, c"peer"),
-            (Z_CONFIG_LISTEN_KEY, endpoint),
-        ] {
-            assert_eq!(
-                zp_config_insert(z_config_loan_mut(&mut cfg), key, value.as_ptr()),
-                Z_OK
-            );
-        }
-        let mut session: z_owned_session_t = std::mem::zeroed();
-        match z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) {
-            Z_OK => Ok(session),
-            refused => Err(refused),
-        }
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                Z_CONFIG_MODE_KEY,
+                c"peer".as_ptr()
+            ),
+            Z_OK
+        );
+        cfg
     }
 }
 
-/// A bare client sends an OpenSyn where the listener awaits an InitSyn, and reads what the listener
-/// writes until it lets go of the connection: nothing. Turned red by a listener whose sessions open
-/// at zenoh's value, which writes a Close with the reason INVALID first.
+/// A bare peer sends an OpenSyn where the listener awaits an InitSyn: the listener lets go of the
+/// link and that is all its program is handed on it, no byte before the close. Turned red by a
+/// listener whose sessions open at zenoh's value, which writes a Close with the reason INVALID
+/// first.
 #[test]
 fn a_connection_whose_handshake_fails_is_closed_with_nothing_written_on_it() {
     /// An OpenSyn of a cookie one byte long, behind the two bytes a stream gives its length.
     const OPEN_SYN: [u8; 7] = [5, 0, 0x02, 0x0a, 0x00, 0x01, 0x5a];
     let _program = crate::programs::admit();
-    let port = free_port();
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-    let mut listener =
-        listen(&endpoint).unwrap_or_else(|rc| panic!("the listener opens on {endpoint:?}: {rc}"));
+    let world = World::new();
+    let streams = Streams::new();
+    streams.record_next();
+    // SAFETY: a fresh config, which the open consumes.
+    let listener = unsafe { streams.open_listening(&world, &mut peer()) };
 
-    let mut refused = TcpStream::connect(("127.0.0.1", port)).expect("the port takes a connection");
-    refused
-        .set_read_timeout(Some(READ_WITHIN))
-        .expect("a read timeout");
-    refused.write_all(&OPEN_SYN).expect("the link stands");
-    let mut told = Vec::new();
-    match refused.read_to_end(&mut told) {
-        Ok(_) => {}
-        Err(e) if e.kind() == ErrorKind::ConnectionReset => {}
-        Err(e) => panic!("the listener let the connection stand: {e}, having written {told:?}"),
-    }
-    assert_eq!(told, [], "what the refused peer was told");
+    let refused = streams.dial_bare(&OPEN_SYN);
+    let handed = || -> Vec<Handed> {
+        let all = streams.handed().into_iter();
+        all.filter_map(|(link, what)| (link == refused).then_some(what))
+            .collect()
+    };
+    world.until("the listener lets the refused link go", || {
+        handed().contains(&Handed::Closed)
+    });
+    assert_eq!(handed(), [Handed::Closed], "what the refused peer was told");
 
-    // SAFETY: the session is open, closed and let go of once, here.
-    unsafe {
-        let _ = z_close(z_session_loan_mut(&mut listener), std::ptr::null());
-        z_session_drop(z_session_move(&mut listener));
-    }
+    world.close(listener);
 }
 
 /// A session told to listen on a group whose locator names no interface is refused with the code
-/// zenoh-pico's listen answers a locator it has no link for. Turned red by a library whose sessions
-/// open at zenoh's value, which joins the group on an interface of the host's.
+/// zenoh-pico's listen answers a locator it has no link for. The CONTROL is the same group with an
+/// interface named, which is past that judgement: its open asks the program for the link, which
+/// these streams refuse. Turned red by a library whose sessions open at zenoh's value, which asks
+/// for a link of the first group too.
 #[cfg(feature = "multicast-transport")]
 #[test]
 fn a_group_to_listen_on_that_names_no_interface_is_no_link() {
+    use wz_capi_pico::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;
+    use wz_capi_pico::Z_CONFIG_LISTEN_KEY;
+
     let _program = crate::programs::admit();
-    let endpoint = CString::new(format!("udp/224.0.0.224:{}", free_port())).unwrap();
-    match listen(&endpoint) {
-        Err(rc) => assert_eq!(
-            rc,
-            wz_capi_pico::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
-        ),
-        Ok(_) => panic!("the session joined {endpoint:?}"),
-    }
+    let world = World::new();
+    let streams = Streams::new();
+    let refused = |group| {
+        // SAFETY: a fresh config, which the open consumes.
+        unsafe { streams.open_with(&world, &mut peer(), &[(Z_CONFIG_LISTEN_KEY, group)]) }
+            .err()
+            .expect("no session of these streams joins a group")
+    };
+    assert_eq!(
+        refused(c"udp/224.0.0.224:7447"),
+        Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
+    );
+    assert_ne!(
+        refused(c"udp/224.0.0.224:7447#iface=lan7"),
+        Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+        "CONTROL: a group on an interface is one the session has a link for"
+    );
 }
