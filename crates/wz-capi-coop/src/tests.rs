@@ -316,7 +316,7 @@ enum Command {
     /// Push `.1` naming id `.0` of the router's space with no suffix, as a peer that declared the
     /// key by alias does. Sent only by the tests of the receive key plans (`tests::in_place`), and
     /// compiled where they are.
-    #[cfg(feature = "rx-key-plans")]
+    #[cfg(all(feature = "push", feature = "rx-key-plans"))]
     PushAlias(wz_session_core::wire_id::ExprId, &'static [u8]),
     /// In one batch window, so that one frame carries all three: push `.1` naming id `.0` of the
     /// router's space with no suffix, undeclare the id, and push `.1` on it again, which the
@@ -1683,7 +1683,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     .send_network_message(aliased(second), true, false);
                 let _ = self.actions.batch_stop();
             }
-            #[cfg(feature = "rx-key-plans")]
+            #[cfg(all(feature = "push", feature = "rx-key-plans"))]
             Command::PushAlias(id, value) => {
                 let push = wz_session_core::push_build::build_push_aliased(id, None, value)
                     .expect("a Push naming an id");
