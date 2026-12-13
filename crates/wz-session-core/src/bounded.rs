@@ -3075,6 +3075,10 @@ pub struct LaidLine {
     seq: u32,
     at: u32,
     room: u32,
+    /// The bytes of a row of a column whose rows may be committed late ([`SeqPlace::late`]); zero
+    /// for any other line.
+    #[cfg(feature = "commit-rows")]
+    late_stride: u32,
 }
 
 impl LaidLine {
@@ -3088,6 +3092,8 @@ impl LaidLine {
         seq: 0,
         at: 0,
         room: 0,
+        #[cfg(feature = "commit-rows")]
+        late_stride: 0,
     };
 }
 
@@ -3117,6 +3123,8 @@ pub const fn fold_laid_out(
                 seq: line.seq,
                 at: 0,
                 room: LaidLine::HANDLE,
+                #[cfg(feature = "commit-rows")]
+                late_stride: 0,
             },
             Shape::Column => {
                 if bytes > u32::MAX as usize || line.room == LaidLine::HANDLE {
@@ -3134,6 +3142,8 @@ pub const fn fold_laid_out(
                     seq: line.seq,
                     at: start,
                     room: line.room,
+                    #[cfg(feature = "commit-rows")]
+                    late_stride: if line.late { line.stride } else { 0 },
                 }
             }
             Shape::Seq => return Err(LayoutRefused::OwnSequence),
@@ -3227,6 +3237,61 @@ pub unsafe fn write_laid_out(base: NonNull<u8>, laid: &[LaidLine], rows: NonNull
             unsafe { at.cast::<Span>().write(span) };
         }
     }
+}
+
+/// Commit the rows `laid` lends its sets, by `walk`, which has walked to the first of them: each
+/// column whose rows may be committed late ([`SeqPlace::late`]) its first `kept` rows and what it
+/// keeps of the rest written beside its span, every other column whole, and each in its place, so
+/// the walk is at the last late column's end. `false`, the walk stopped there, when the memory has no
+/// page to give. Run once after [`write_laid_out`], before any table makes a slot.
+///
+/// # Safety
+/// As [`write_laid_out`]'s of `base` and `laid`, and `rows` lie `rows_at` bytes into the block
+/// `walk` commits.
+#[cfg(feature = "commit-rows")]
+#[inline(never)]
+pub unsafe fn commit_laid_out(
+    base: NonNull<u8>,
+    laid: &[LaidLine],
+    rows_at: usize,
+    kept: usize,
+    walk: &mut crate::late_commit::OpenCommit,
+) -> bool {
+    for line in laid {
+        if line.late_stride == 0 {
+            continue;
+        }
+        let at = rows_at.saturating_add(line.at as usize);
+        // SAFETY: the caller's contract: the columns lie in the block in the lines' order, each on
+        // a span's alignment.
+        let late = unsafe { walk.column(at, line.late_stride as usize, line.room as usize, kept) };
+        let Some(late) = late else {
+            return false;
+        };
+        let place = base
+            .as_ptr()
+            .wrapping_add(line.seq as usize)
+            .wrapping_add(crate::slot_map::LATE_AFTER_ROWS);
+        // SAFETY: the caller's contract: `seq` is the rows' span of a slot map's columns, which keep
+        // what is written here beside it ([`SeqPlace::late`]), through the raw pointer.
+        unsafe { place.cast::<crate::late_commit::LateRows>().write(late) };
+    }
+    true
+}
+
+/// The most rows `laid` lends a column whose rows may be committed late: none of them waits
+/// under a guarantee of so many.
+#[cfg(feature = "commit-rows")]
+pub const fn late_room(laid: &[LaidLine]) -> usize {
+    let mut most = 0;
+    let mut rest = laid;
+    while let [line, tail @ ..] = rest {
+        if line.late_stride != 0 && line.room > most {
+            most = line.room;
+        }
+        rest = tail;
+    }
+    most as usize
 }
 
 /// `BYTES` bytes a build lays out for the rows of its sets ([`laid_out_bytes`]), aligned as an
@@ -3446,6 +3511,11 @@ pub struct SeqPlace {
     pub count: RowCount,
     /// What the line writes at `seq`.
     pub shape: Shape,
+    /// Whether the column is a slot map's rows, which its table reaches one slot after another, so
+    /// the rows past a guaranteed count may be committed as the table first adds a slot there
+    /// ([`commit_laid_out`]).
+    #[cfg(feature = "commit-rows")]
+    pub late: bool,
 }
 
 /// What a line of a description ([`SeqPlace`]) writes where it names: the one walk of a
@@ -3482,6 +3552,8 @@ impl SeqPlace {
             stride: Self::offset(core::mem::size_of::<T>()),
             count: RowCount::Bound,
             shape: Shape::Seq,
+            #[cfg(feature = "commit-rows")]
+            late: false,
         }
     }
 
@@ -3507,6 +3579,8 @@ impl SeqPlace {
             stride: 0,
             count: RowCount::Bound,
             shape: Shape::Handle,
+            #[cfg(feature = "commit-rows")]
+            late: false,
         }
     }
 
@@ -3518,6 +3592,12 @@ impl SeqPlace {
             "a description lays out less than 4 GiB"
         );
         at as u32
+    }
+
+    /// This line, its rows committed as its table first reaches them where `late` ([`Self::late`]).
+    #[cfg(feature = "commit-rows")]
+    pub(crate) const fn late(self, late: bool) -> Self {
+        Self { late, ..self }
     }
 
     /// This line, lent by a plan the rows `count` states, at most its room.
@@ -4000,6 +4080,8 @@ impl<const MAX: usize> RegionLines<MAX> {
             stride: 0,
             count: RowCount::Bound,
             shape: Shape::Seq,
+            #[cfg(feature = "commit-rows")]
+            late: false,
         }; MAX],
         seq_count: 0,
         keys: [0; MAX],

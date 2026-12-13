@@ -1078,7 +1078,7 @@ pub(crate) async fn scout_for_peer_locator(
                         format!(
                             "v{} {} zid={} locators=[{}]",
                             h.version,
-                            h.whatami.map(|w| w.to_str()).unwrap_or("unknown"),
+                            h.whatami.to_str(),
                             wz::runtime_tokio::zid_hex::zid_to_zenoh_hex(&h.zid),
                             h.locators.join(","),
                         )
