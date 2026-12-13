@@ -871,13 +871,18 @@ instructions a message not above their parent's. It is reached by the end this n
 
 ### 14.4 The target of the four bodies, and the steps
 
-| body | now | target | by |
-|---|---:|---:|---|
-| `Session::look` | 9,083 | 8,100 | LR-1, LR-2 |
-| `SessionState::look` | 7,329 | 6,000 | LR-1 to LR-4 |
-| `session_turn` | 6,161 | 5,000 | LR-1, LR-5 |
-| `pump` | 4,693 | 4,500 | LR-1 |
-| **sum** | **27,266** | **23,600** | |
+| body | before | target | after LR-1 to LR-5 | by |
+|---|---:|---:|---:|---|
+| `Session::look` | 9,083 | 8,100 | 8,081 | LR-1, LR-2 |
+| `SessionState::look` | 7,329 | 6,000 | 5,813 | LR-1 to LR-4 |
+| `session_turn` | 6,161 | 5,000 | 5,089 | LR-1, LR-5 |
+| `pump` | 4,693 | 4,500 | 4,523 | LR-1 |
+| **sum** | **27,266** | **23,600** | **23,506** | |
+
+The four lost 3,760 B and the api image 5,476 of flash, its RAM unmoved: what went out of line is in
+the image once, and is counted there. `link_wait`, which `pump` calls, lost 433 of it. The target of
+section 14.3 is not claimed: the whole image lost less than the 5,634 B entering and leaving were to
+give, and no reading by line of this image says how much of it was theirs.
 
 With the group's arms at zenoh-pico's 2,814, which is the group's lane's
 (`docs/size/steps/group-face-kind.md` 7), the sum is 22,000 against zenoh-pico's 21,635.
@@ -890,7 +895,23 @@ With the group's arms at zenoh-pico's 2,814, which is the group's lane's
 | LR-4 | `own_batch_advertisement` one body | five copies | the Init's and the mtu's tests unchanged | 400 to 800 |
 | LR-5 | the due jobs taken at one place of their loop, the wait's dues read once in a wait, a link's buffers claimed by one body | the second `take_next_due`, the second `dues`, the second claim | a job that stops another still finds it not started; the wait's tests unchanged | 500 to 1,000 |
 
-LR-1 and LR-2 count some of the same finds, so their estimates do not add. The steps touch no
+LR-1 and LR-2 count some of the same finds, so their estimates do not add. One measurement judged
+the five, so they land as LR-1, with the others carried in it.
+
+| step | what stands | what was left |
+|---|---|---|
+| LR-1 | one body each for a hold's let-go (the session's with the send lock, a group's row's with its place, a placing's), `live_to_send`, `hold_face`, `retracting`, `end_with_links` and a kept wait taken out; a row's kind read as one bit | the slot map's and the row pool's `next`, the once-taken rows' `get` in line beside its body, the unlock and `carry_next` in line |
+| LR-2 | a refusal kept by one body, why a link ended read once in a look, and one place reached where a link comes up and one where it is lost | the row lent to the life's duties: a duty takes the whole state to change, so a row borrowed from that state cannot be held across it. Each find left is a call to the table's one body and a look at what it gave |
+| LR-3 | the facts built in the face's place, `names_into` gone; what a link said beyond its row is written there by the same hold | nothing |
+| LR-4 | one body | nothing |
+| LR-5 | one take of a due job in its loop, one read of the dues in a wait, one claim of a link's buffers | nothing |
+
+What was left is LR-6. Read in the image of 14.1 with a call counted 20 B, its ceiling is 2,760 B (the
+unlock 524, `get` 477, the two `next` 665, `carry_next` 305, the members' chain step 287, the face
+plane's hold 263, `placed` 240); its low figure is a fifth of that, what estimates of this kind came
+to (`docs/size/steps/step-choice.md` 2).
+
+The steps touch no
 declaration's, send's or group's own body: what the same reading found there (`planned_told`'s entry
 in nine bodies, 1,221 B; a token told three times in `call_pinned`, 310 B beyond one; the told
 sets' walks, 833 B beyond one of each; the group's duties three times in one body, 294 B) is their lanes'.
