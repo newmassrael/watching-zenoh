@@ -4981,6 +4981,7 @@ impl McastGroupOptions {
 #[cfg(all(test, feature = "transport-multicast", feature = "transport-link-udp"))]
 mod udp_multicast_config_tests {
     use super::*;
+    use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
     /// A group and port nothing else on this host is expected to use, so two
     /// cases in one test binary do not collide on the membership.
@@ -4994,6 +4995,16 @@ mod udp_multicast_config_tests {
     #[tokio::test]
     #[cfg(target_os = "linux")]
     async fn an_unpinned_link_socket_leaves_by_the_chosen_interface() {
+        // The group is joined with no interface named, which takes a multicast route the host
+        // need not have: the network made for it has one.
+        if enter_network(
+            "multicast-loopback",
+            &libtest_name!(an_unpinned_link_socket_leaves_by_the_chosen_interface),
+            &[],
+        ) == NetworkRun::RanInChild
+        {
+            return;
+        }
         let d = UdpDriver::bind_multicast(GROUP, 0, defaults())
             .await
             .expect("bind the group");
@@ -5173,6 +5184,16 @@ mod udp_multicast_config_tests {
     /// the driver writes to `group:port` of its bound socket, as the locator it lists says.
     #[tokio::test]
     async fn a_link_named_with_port_zero_is_addressed_by_the_port_it_was_given() {
+        // The group is joined with no interface named, which takes a multicast route the host
+        // need not have: the network made for it has one.
+        if enter_network(
+            "multicast-loopback",
+            &libtest_name!(a_link_named_with_port_zero_is_addressed_by_the_port_it_was_given),
+            &[],
+        ) == NetworkRun::RanInChild
+        {
+            return;
+        }
         let link = UdpDriver::bind_multicast_link(GROUP, 0, defaults())
             .await
             .expect("bind the link");
@@ -5276,6 +5297,16 @@ mod udp_multicast_config_tests {
     /// the build's domain allows is run, so a host build runs both.
     #[tokio::test]
     async fn a_link_with_no_interface_is_refused_or_opened_as_the_snapshot_says() {
+        // The group is joined with no interface named, which takes a multicast route the host
+        // need not have: the network made for it has one.
+        if enter_network(
+            "multicast-loopback",
+            &libtest_name!(a_link_with_no_interface_is_refused_or_opened_as_the_snapshot_says),
+            &[],
+        ) == NetworkRun::RanInChild
+        {
+            return;
+        }
         use crate::policy::MulticastLinkRequiresIface as Requires;
         if let Some(on) = requiring_iface(Requires::On) {
             let opened =
@@ -5334,6 +5365,16 @@ mod udp_multicast_config_tests {
     #[tokio::test]
     #[cfg(target_os = "linux")]
     async fn an_unpinned_links_send_socket_leaves_by_the_chosen_interface() {
+        // The group is joined with no interface named, which takes a multicast route the host
+        // need not have: the network made for it has one.
+        if enter_network(
+            "multicast-loopback",
+            &libtest_name!(an_unpinned_links_send_socket_leaves_by_the_chosen_interface),
+            &[],
+        ) == NetworkRun::RanInChild
+        {
+            return;
+        }
         let link = UdpDriver::bind_multicast_link(GROUP, 0, defaults())
             .await
             .expect("bind the link");
@@ -5366,6 +5407,16 @@ mod udp_multicast_config_tests {
 
     #[tokio::test]
     async fn a_multicast_socket_leaves_the_local_subnet_only_when_asked() {
+        // The group is joined with no interface named, which takes a multicast route the host
+        // need not have: the network made for it has one.
+        if enter_network(
+            "multicast-loopback",
+            &libtest_name!(a_multicast_socket_leaves_the_local_subnet_only_when_asked),
+            &[],
+        ) == NetworkRun::RanInChild
+        {
+            return;
+        }
         // THE MEASUREMENT THIS ROUND STARTED FROM. A multicast datagram's reach
         // is its TTL, and the OS default is 1 — one subnet. zenoh exposes the
         // knob as the locator config key `ttl`
@@ -5512,6 +5563,16 @@ mod udp_multicast_config_tests {
     #[tokio::test]
     #[cfg(target_os = "linux")]
     async fn the_commons_socket_keys_reach_the_multicast_sockets() {
+        // The group is joined with no interface named, which takes a multicast route the host
+        // need not have: the network made for it has one.
+        if enter_network(
+            "multicast-loopback",
+            &libtest_name!(the_commons_socket_keys_reach_the_multicast_sockets),
+            &[],
+        ) == NetworkRun::RanInChild
+        {
+            return;
+        }
         let d = UdpDriver::bind_multicast_tx(GROUP, 7446, defaults())
             .await
             .expect("bind a sender");

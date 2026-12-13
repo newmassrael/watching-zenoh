@@ -21,6 +21,9 @@ every file that states a number is generated from the register.
                                  catalogs and the tokens (section Check), of the checkout, or of
                                  the index (S ':', the pre-commit hook) or a commit (S '<rev>:');
                                  reads no compiler
+    abi_register.py --added A..B the findings of --check on the commit B that the commit A, what B
+                                 grew from, has not: what the change between them brings, judged
+                                 before it is submitted (scripts/lib/land_preflight.py)
     abi_register.py --landed S   refuse a commit (S '<rev>:') that holds a pending record: main
                                  never does, because the landing filed them (pre-push gate 1b)
     abi_register.py --shown [S]  print, as JSON by family, what each revision says to a reader
@@ -143,7 +146,11 @@ project's, a module, an item, a type or a value of the sources (a::b, `AbCd`), a
 program, a commit, a round or an item of the debt register, and a name of wz's (wz_*, WZ_*, wz-*)
 that is not public. What is public is read from the family's shipped headers and no list kept here
 (public_names): each name their code holds, comments apart, each file of them, and the functions the
-register has rows of, which those headers declared. A name before a '*' is the prefix of one.
+register has rows of, which those headers declared. The names the library gives its threads are
+public too, since a debugger and the host's process tools show them to whoever runs a program: they
+are read from the roles the library's sources declare (thread_names), the role and its thread's
+number, so a role named nowhere else is as internal as any other name. A name before a '*' is the
+prefix of one.
 
 ## How a landing numbers the pending records (assign)
 
@@ -161,7 +168,10 @@ A landing runs `file` on the candidate: for each family that has a pending recor
 the baselines with `capi_abi_baseline_gate.py --write` from the headers as filed (the breaks'
 reasons are the baseline's reason). Then it deletes the records. The baselines need the pinned
 compiler, which bx places the action by; when the gate refuses, every file the filing wrote is put
-back as it was and the item is returned. A tree with
+back as it was and the item is returned. A record whose words check 6a or 6b refuses is refused
+before anything is written (filing_findings): once filed they are a frozen row, which only a
+correction record answers. What those checks already find of the rows on main is not the records'
+and refuses no filing, so the correction that answers it lands. A tree with
 no pending record writes nothing.
 
 It writes no source. A note of a header or a source that says since which revision a declaration
@@ -296,6 +306,13 @@ WZ_NAME = re.compile(r"(?<![\w.-])(?P<name>(?:wz|WZ)(?:_\w*|-[\w-]+))(?P<header>
 #: A name in the code of a header, and the comments that are not its code.
 C_NAME = re.compile(r"[A-Za-z_]\w*")
 C_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+#: Where a role of the library's threads is made (`ThreadRole` of crates/wz-host-sync), and the static
+#: that declares one, from the start of its line, so one in a comment declares none.
+ROLE_WORD = "ThreadRole::new("
+ROLE_RE = re.compile(r"^[ \t]*(?:pub(?:\([^)\n]*\))?[ \t]+)?static[ \t]+\w+:[ \t]*(?:\w+::)*ThreadRole\s*=\s*"
+                     r"(?:\w+::)*ThreadRole::new\(\s*\"([^\"\\\n]+)\"\s*,?\s*\)", re.M)
+#: How many numbers a role's threads take, each two hexadecimal digits of the name (`name_of` there).
+ROLE_NUMBERS = 0x100
 REVISION_KEYS = ("revision", "major", "records", "summary")
 REVISION_REQUIRED = ("revision", "major", "summary")
 CAPABILITY_KEYS = ("id", "name", "since", "retired")
@@ -380,6 +397,8 @@ class Family:
     token_dirs: tuple[Path, ...]
     # The directory of the headers the family's library ships, which its public names are read from.
     headers: Path
+    # The sources whose threads the family's library starts, which the names it gives them are read from.
+    thread_sources: tuple[Path, ...]
     # The directory capi_abi_baseline_gate.py --write writes at filing, or None.
     baselines: Path | None
 
@@ -455,6 +474,13 @@ def public_names(headers: dict[str, str], register: dict) -> frozenset[str]:
     return frozenset(names)
 
 
+def thread_names(sources: dict[str, str]) -> frozenset[str]:
+    """The names the threads of the roles 'sources' (path -> text) declare are given: the role and,
+    past a dash, the thread's number among the role's."""
+    roles = {role for text in sources.values() for role in ROLE_RE.findall(text)}
+    return frozenset(f"{role}-{number:02x}" for role in roles for number in range(ROLE_NUMBERS))
+
+
 def internal_words(text: str, public: frozenset[str]) -> list[str]:
     """Each internal name of 'text' (section Public words) as '<name>, <what it is>', once each, in
     the order 'text' first says them; 'public' is public_names of its family."""
@@ -470,7 +496,7 @@ def internal_words(text: str, public: frozenset[str]) -> list[str]:
         name = m.group("name") + (m.group("header") or "")
         known = any(have.startswith(name) for have in public) if m.group("rest") else name in public
         if not known and not any(m.start() in span for span in taken):
-            found.setdefault(f"{m.group(0)!r}, a name no shipped header holds", m.start())
+            found.setdefault(f"{m.group(0)!r}, a name no shipped header holds and no thread is given", m.start())
     return sorted(found, key=lambda word: found[word])
 
 
@@ -919,6 +945,7 @@ PICO = Family(
                              CAPABILITIES_RS: render_capabilities_rs(register)},
     token_dirs=(Path("crates/wz-capi-core/include"), Path("crates/wz-capi-pico/src")),
     headers=Path("crates/wz-capi-core/include"),
+    thread_sources=(Path("crates/wz-capi-coop/src"), Path("crates/wz-capi-pico/src")),
     baselines=BASELINES)
 CAPI_C = Family(
     name="capi-c", register=C_REGISTER, rows="symbol", head=C_HEAD, catalog=C_HEADER,
@@ -927,6 +954,7 @@ CAPI_C = Family(
                              C_REVISION_RS: render_c_revision_rs(register)},
     token_dirs=(Path("crates/wz-capi-c/include"), Path("crates/wz-capi-c/src")),
     headers=Path("crates/wz-capi-c/include"),
+    thread_sources=(Path("crates/wz-capi-c/src"), Path("crates/wz-capi-coop/src")),
     baselines=None)
 FAMILIES = (PICO, CAPI_C)
 BY_NAME = {family.name: family for family in FAMILIES}
@@ -1029,11 +1057,14 @@ def notes_fs(root: Path, family: Family | None = None) -> list[str]:
 
 
 def documents_fs(root: Path, family: Family | None = None) -> list[str]:
-    """The files check 6b reads beside the register: the shipped headers of 'family' and its baselines."""
+    """The files check 6b reads beside the register: the shipped headers of 'family', its baselines and
+    the sources that declare a role of its library's threads."""
     family = family or PICO
-    return sorted(path.relative_to(root).as_posix()
-                  for directory, suffix in _documents(family)
-                  for path in (root / directory).rglob(f"*{suffix}") if path.is_file())
+    found = [path for directory, suffix in _documents(family)
+             for path in (root / directory).rglob(f"*{suffix}") if path.is_file()]
+    found += [path for directory in family.thread_sources for path in (root / directory).rglob("*.rs")
+              if path.is_file() and ROLE_WORD in path.read_text(encoding="utf-8", errors="replace")]
+    return sorted(path.relative_to(root).as_posix() for path in found)
 
 
 def _documents(family: Family) -> list[tuple[Path, str]]:
@@ -1197,11 +1228,12 @@ def told_word_findings(register: dict, records: list[dict], family: Family, docu
     """Each internal name (section Public words) in what a revision of 'family' says to a reader,
     'register' with the corrections among 'records' filed, in the reasons its baselines record for
     it, the corrections' own in their place, and in what each of 'records' will say (check 6b);
-    'documents' are the texts of the shipped headers and the baselines (documents_fs), by path."""
+    'documents' are the texts of documents_fs, by path."""
     headers = {path: text for path, text in documents.items() if path.endswith(".h")}
     if not headers:
         return [f"{family.headers}: no shipped header to read the public names of {family.name} from"]
-    public = public_names(headers, register)
+    public = public_names(headers, register) | thread_names(
+        {path: text for path, text in documents.items() if path.endswith(".rs")})
     out = []
     for record in records:
         said = "\n".join(text for text in (record["summary"], approval(record), record["baseline_reason"]) if text)
@@ -1229,6 +1261,15 @@ def told_word_findings(register: dict, records: list[dict], family: Family, docu
             f"{word}: a correction states another (baseline_reason)"
             for (revision, word), count in sorted(recorded.items(), key=str)]
     return out
+
+
+def filing_findings(register: dict, records: list[dict], family: Family, documents: dict[str, str]) -> list[str]:
+    """What filing 'records' would bring of checks 6a and 6b, that the filed rows of 'register' do not
+    say already: the words a filing refuses, since the row they make is never written again."""
+    def found(filed: list[dict]) -> list[str]:
+        return told_findings(register, filed, family) + told_word_findings(register, filed, family, documents)
+    before = found([])
+    return [finding for finding in found(records) if finding not in before]
 
 
 def shown_revisions(register: dict) -> list[dict]:
@@ -1289,6 +1330,11 @@ def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILI
     records = pending_records(read, pending_fs(root), trees)
     if not records:
         return []
+    added = [finding for family in families if (mine := [r for r in records if r["family"] == family.name])
+             for finding in filing_findings(trees[family.name]["register"], mine, family,
+                                            {path: read(Path(path)) or "" for path in documents_fs(root, family)})]
+    if added:
+        raise Refusal("; ".join(added))
     writes: dict[Path, str] = {}
     filed_rows: list[tuple[str, dict]] = []
     baselines: list[tuple[Path, str | None]] = []
@@ -1383,49 +1429,70 @@ def merge_base_register(family: Family, head: str = "HEAD") -> tuple[str | None,
     return shown.stdout, f"the register grew from the merge base {base[:10]}"
 
 
-def read_git(spec: str):
+def read_git(spec: str, root: Path = ROOT):
     """The reader of the index (spec ':') or of a commit ('<rev>:'), by `git show`."""
     def read_blob(path: Path) -> str | None:
-        done = subprocess.run(["git", "show", f"{spec}{path.as_posix()}"], cwd=ROOT,
+        done = subprocess.run(["git", "show", f"{spec}{path.as_posix()}"], cwd=root,
                               capture_output=True, text=True, encoding="utf-8")
         return done.stdout if done.returncode == 0 else None
     return read_blob
 
 
-def pending_git(spec: str) -> list[str]:
+def pending_git(spec: str, root: Path = ROOT) -> list[str]:
     if spec == ":":
         command = ["git", "ls-files", "--", PENDING.as_posix()]
     else:
         command = ["git", "ls-tree", "-r", "--name-only", spec[:-1], "--", PENDING.as_posix()]
-    done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+    done = subprocess.run(command, cwd=root, capture_output=True, text=True)
     if done.returncode != 0:
         raise Refusal(f"{' '.join(command)} exited {done.returncode}")
     paths = [Path(line) for line in done.stdout.splitlines() if line]
     return sorted(path.stem for path in paths if path.parent == PENDING and path.suffix == ".toml")
 
 
-def notes_git(spec: str, family: Family | None = None) -> list[str]:
+def _holding_git(spec: str, words: tuple[str, ...], directories: tuple[Path, ...], root: Path) -> list[str]:
+    """The files of 'directories' that hold one of 'words' in the index (spec ':') or a commit."""
     index, rev = (["--cached"], []) if spec == ":" else ([], [spec[:-1]])
-    words = [arg for word in NOTE_WORDS for arg in ("-e", word)]
-    done = subprocess.run(["git", "grep", "-l", *index, "-F", *words, *rev, "--",
-                           *(d.as_posix() for d in (family or PICO).token_dirs)],
-                          cwd=ROOT, capture_output=True, text=True)
+    done = subprocess.run(["git", "grep", "-l", *index, "-F", *(arg for word in words for arg in ("-e", word)),
+                           *rev, "--", *(directory.as_posix() for directory in directories)],
+                          cwd=root, capture_output=True, text=True)
     if done.returncode not in (0, 1):
-        raise Refusal(f"git grep for {' and '.join(NOTE_WORDS)} exited {done.returncode}")
-    found = [line.split(":", 1)[1] if spec != ":" else line for line in done.stdout.splitlines() if line]
-    return sorted(path for path in found if Path(path).suffix in TOKEN_SUFFIXES)
+        raise Refusal(f"git grep for {' and '.join(words)} exited {done.returncode}")
+    return [line.split(":", 1)[1] if spec != ":" else line for line in done.stdout.splitlines() if line]
+
+
+def notes_git(spec: str, family: Family | None = None, root: Path = ROOT) -> list[str]:
+    return sorted(path for path in _holding_git(spec, NOTE_WORDS, (family or PICO).token_dirs, root)
+                  if Path(path).suffix in TOKEN_SUFFIXES)
 
 
 def documents_git(spec: str, family: Family | None = None, root: Path = ROOT) -> list[str]:
     """documents_fs of the index (spec ':') or of a commit ('<rev>:') of the repository at 'root'."""
-    kinds = _documents(family or PICO)
+    family = family or PICO
+    kinds = _documents(family)
     listing = ["ls-files"] if spec == ":" else ["ls-tree", "-r", "--name-only", spec[:-1]]
     command = ["git", *listing, "--", *(directory.as_posix() for directory, _ in kinds)]
     done = subprocess.run(command, cwd=root, capture_output=True, text=True)
     if done.returncode != 0:
         raise Refusal(f"{' '.join(command)} exited {done.returncode}")
-    return sorted(path for path in done.stdout.splitlines()
-                  if any(Path(path).is_relative_to(directory) and path.endswith(suffix) for directory, suffix in kinds))
+    shipped = [path for path in done.stdout.splitlines()
+               if any(Path(path).is_relative_to(directory) and path.endswith(suffix) for directory, suffix in kinds)]
+    return sorted(shipped + [path for path in _holding_git(spec, (ROLE_WORD,), family.thread_sources, root)
+                             if path.endswith(".rs")])
+
+
+def added_findings(root: Path, base: str, head: str, families: tuple[Family, ...] = FAMILIES) -> list[str]:
+    """The findings of the commit 'head' of the repository at 'root' that the commit 'base' it grew
+    from has not (--added): a finding of both is the base's, and refuses no change that stands on it."""
+    def found(rev: str, bases: dict[str, str | None]) -> list[str]:
+        spec = f"{rev}:"
+        return check(read_git(spec, root), pending_git(spec, root),
+                     {family.name: notes_git(spec, family, root) for family in families}, bases,
+                     {family.name: documents_git(spec, family, root) for family in families}, families)
+    at_base = read_git(f"{base}:", root)
+    before = found(base, {})
+    return [finding for finding in found(head, {family.name: at_base(family.register) for family in families})
+            if finding not in before]
 
 
 def landed_findings(names: list[str]) -> list[str]:
@@ -1885,6 +1952,32 @@ def filing_arms(arm, base: dict, text: str) -> None:
             refused = True
         arm("file: a refused filing leaves every file as it was", refused and tree() == held)
 
+        def filing() -> str:
+            try:
+                file_tree(root, writer, (PICO,))
+            except Refusal as err:
+                return str(err)
+            return ""
+
+        crate = record_text(adds=["delta"]).replace("What it does.", "What wz-x does.")
+        lay(("lane", crate))
+        held, written = tree(), len(reasons)
+        why = filing()
+        arm("file: a record whose words are no public names is refused before anything is written",
+            "lane.toml: tells a reader 'wz-x'" in why and tree() == held and len(reasons) == written, why)
+        red = dict(base, revisions=[dict(base["revisions"][0], summary="What wz-y does.\n"), *base["revisions"][1:]])
+        lay(("lane", record_text(adds=["delta"])))
+        (root / PICO_REGISTER).write_text(render_register(red), encoding="utf-8")
+        why = filing()
+        arm("file: what a filed row of main already says refuses no other record", why == "" and pending_fs(root) == [],
+            why)
+        role = Path("crates/wz-capi-coop/src/pool.rs")
+        lay(("lane", record_text(adds=["delta"]).replace("What it does.", "Its threads read wz-pool-00 and on.")))
+        (root / role).parent.mkdir(parents=True, exist_ok=True)
+        (root / role).write_text('static POOL: os::ThreadRole = os::ThreadRole::new("wz-pool");\n', encoding="utf-8")
+        why = filing()
+        arm("file: a record that names a thread of a role the tree declares is filed", why == "", why)
+
 
 def correction_arms(arm, base: dict, text: str) -> None:
     """A correction of a filed revision's words: read, numbered, judged, grown and filed."""
@@ -2138,6 +2231,16 @@ def word_arms(arm, base: dict) -> None:
         arm(f"words: {name} is found, once and as it is said",
             [word.split("', ")[0].lstrip("'") for word in found] == words, found)
 
+    declares = '    static POOL: os::ThreadRole = os::ThreadRole::new("wz-pool");\n'
+    threads = thread_names({"a.rs": declares, "b.rs": "// static A: ThreadRole = ThreadRole::new(\"wz-gone\");\n"
+                                                     "pub(crate) static B: ThreadRole =\n"
+                                                     '    ThreadRole::new("wz-tick");\n'})
+    arm("words: a thread of a role the sources declare has a public name, by its number",
+        internal_words("wz-pool-00, wz-tick-ff and wz-pool-* name them", threads) == [], sorted(threads)[:4])
+    for name, text in (("a role no source declares", "wz-other-00"), ("a role a comment alone declares", "wz-gone-00"),
+                       ("a role without its thread's number", "wz-pool"), ("a number no thread takes", "wz-pool-100")):
+        arm(f"words: {name} is found", len(internal_words(text, threads)) == 1, internal_words(text, threads))
+
     headers = {header: C_HEADER_FIXTURE}
     named = dict(c_base, revisions=[dict(c_base["revisions"][0], summary="A sender (`crate::sender`).\n"),
                                     c_base["revisions"][1]])
@@ -2152,6 +2255,11 @@ def word_arms(arm, base: dict) -> None:
         len(found) == 1 and "revision 1 tells a reader 'crate::sender'" in found[0], found)
     approved = {"reason": "why", "approved_by": "the owner"}
     fix = c_record(CORRECTION, "A sender.", corrects=1, reason="It named crate::sender.", approved_by="the owner")
+    worker = c_record("addition", "Its threads read wz-pool-00 and on.", adds=[])
+    said = [told_word_findings(c_base, [worker], CAPI_C, documents)
+            for documents in (headers, dict(headers, **{"crates/wz-capi-coop/src/pool.rs": declares}))]
+    arm("words: a record that names a thread is judged by the roles the family's sources declare",
+        len(said[0]) == 1 and "'wz-pool-00'" in said[0][0] and said[1] == [], said)
     found = told_word_findings(named, [fix], CAPI_C, headers)
     arm("words: a pending correction in public names clears it, and why it was made is not judged", found == [], found)
     crate = c_record(CORRECTION, "A sender of wz-x.", corrects=1, **approved)
@@ -2253,6 +2361,28 @@ def landing_arms(arm, base: dict, text: str) -> None:
         arm("landing: the headers of the index and of a commit are the ones git holds there, the checkout's "
             "every one", listed == [[REVISION_H.as_posix()]] * 2 and len(documents_fs(repo)) == 2, listed)
         (repo / REVISION_H.parent / "unkept.h").unlink()
+
+        # An item on a trunk whose own register already says a name that is not public.
+        red = dict(base, revisions=[dict(base["revisions"][0], summary="What wz-y does.\n"), *base["revisions"][1:]])
+        steps = [git("checkout", "-q", "-b", "red", "trunk")]
+        put(PICO_REGISTER, render_register(red))
+        steps += [git("commit", "-q", "-a", "-m", "red")]
+        for item, words in (("red-item", "What it does."), ("worded", "What wz-x does.")):
+            steps += [git("checkout", "-q", "-b", item, "red")]
+            put(CATALOG, catalog_text.replace(lanes["lane-a"][1], lanes["lane-a"][2]))
+            put(PENDING / f"{item}.toml", record_text(adds=["delta"]).replace("What it does.", words))
+            steps += [git("add", "-A"), git("commit", "-q", "-m", item)]
+        steps += [git("checkout", "-q", "-b", "unrecorded", "red")]
+        put(CATALOG, catalog_text.replace(lanes["lane-a"][1], lanes["lane-a"][2]))
+        steps += [git("commit", "-q", "-a", "-m", "unrecorded")]
+        added = {item: added_findings(repo, "red", item, (PICO,)) for item in ("red-item", "worded", "unrecorded")}
+        arm("added: a finding the base has is not the item's, and its own words and its unrecorded capability are",
+            steps == [0] * len(steps) and added["red-item"] == []
+            and len(added["worded"]) == 1 and "worded.toml: tells a reader 'wz-x'" in added["worded"][0]
+            and len(added["unrecorded"]) == 1 and added["unrecorded"][0].startswith("delta: "), (steps, added))
+        whole = check(read_git("red:", repo), pending_git("red:", repo), {PICO.name: notes_git("red:", PICO, repo)}, {},
+                      {PICO.name: documents_git("red:", PICO, repo)}, (PICO,))
+        arm("added: CONTROL: the base's own finding is one", len(whole) == 1 and "'wz-y'" in whole[0], whole)
 
         def land(order: list[str]) -> tuple[list[int], list[str], list[tuple[str, int, int]]]:
             codes = [git("checkout", "-q", "-B", "landed-" + "-".join(order), "trunk")]
@@ -2521,7 +2651,7 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
             file_tree(root, broken, (PICO, CAPI_C, Family(
                 name="capi-x", register=Path("docs/abi/capi-x/register.toml"), rows="symbol", head="",
                 catalog=C_HEADER, read_catalog=catalog_capi_c, catalog_noun="function", row_re=C_DOOR_RE,
-                render=lambda register: {}, token_dirs=(), headers=C_HEADER.parent, baselines=None)))
+                render=lambda register: {}, token_dirs=(), headers=C_HEADER.parent, thread_sources=(), baselines=None)))
             gone = False
         except Refusal:
             gone = True
@@ -2594,6 +2724,21 @@ def main(argv: list[str]) -> int:
             print(f"abi_register: PASS {family.name} revision {last['revision']}, major {last['major']}, "
                   f"{len(register['rows'])} {family.rows} row(s), "
                   f"{sum(r['family'] == family.name for r in records)} pending record(s)")
+        return 0
+    if len(argv) == 2 and argv[0] == "--added":
+        base, dots, head = argv[1].partition("..")
+        if not base or not dots or not head or head.startswith("."):
+            print("abi_register: --added takes '<base>..<commit>'", file=sys.stderr)
+            return 2
+        try:
+            findings = added_findings(ROOT, base, head)
+        except Refusal as err:
+            findings = [str(err)]
+        for finding in findings:
+            print(f"abi_register: FAIL {finding}", file=sys.stderr)
+        if findings:
+            return 1
+        print(f"abi_register: PASS {head[:12]} adds no finding to {base[:12]}'s")
         return 0
     if argv[:1] == ["--shown"] and len(argv) <= 2 and (len(argv) == 1 or argv[1].endswith(":")):
         read = read_fs(ROOT) if len(argv) == 1 else read_git(argv[1])
