@@ -70,7 +70,7 @@ fn subscriber_sink(dropped: &Arc<AtomicUsize>) -> SubscriberSink {
     })
 }
 
-fn declare_subscriber<L: CoopLinks + 'static>(
+pub(super) fn declare_subscriber<L: CoopLinks + 'static>(
     engine: &Session<L, SetClock>,
     key: &str,
     dropped: &Arc<AtomicUsize>,

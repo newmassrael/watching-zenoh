@@ -8576,6 +8576,58 @@
       "carry_forward_bullets": [
         "the time saved is not measured, nor is the Windows path run"
       ]
+    },
+    "Round 5725": {
+      "decision_summary": "Commit the rows a session does not guarantee only when they are used, in the host-peer-all profiles, and report committed bytes apart from reserved.",
+      "changes_bullets": [
+        "docs(capi-core): Name the guaranteed pool slots as the headers do.",
+        "feat(capi-pico): Commit the process pools' slots as they are taken.",
+        "feat(capi-coop): Commit a session's rows as they are first used.",
+        "feat(config): Declare commit-rows and the counts it guarantees.",
+        "feat(host-sync): Reserve a block's addresses and commit its pages.",
+        "feat(session-core): Commit a pool's chunks as they are taken.",
+        "feat(session-core): Commit a table's rows past a count on use."
+      ],
+      "verification_bullets": [
+        "named tests 41, 8, 4, 3, 14 and 7; clippy in 11 forms; off builds 0/0/0 in flash and RAM; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the Windows door is not compiled by the author; the gain of the switched-on build is not measured"
+      ]
+    },
+    "Round 5726": {
+      "decision_summary": "Say an endpoint's replies through one body each and compile the instruments' clock readings once: the release library is 4,948 bytes smaller.",
+      "changes_bullets": [
+        "refactor(node-time): Compile the instruments' clock readings once.",
+        "refactor(app-frame): Say an endpoint's replies through one body each."
+      ],
+      "verification_bullets": [
+        "named tests 77, 14, 7, 14, 5 and 1; clippy in seven forms; 16 static gates; size 0/0/0; the Linux release library .text -4,928, .text.run -16, .rodata -4"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5727": {
+      "decision_summary": "Hand a publisher's Pushes as runs under a capability of its own, in the builds whose send takes one lock too.",
+      "changes_bullets": [
+        "feat(capi-coop): Hand a publisher's Pushes as runs under push-runs."
+      ],
+      "verification_bullets": [
+        "named tests 7, 51, 51 and 44, one red before the change; clippy in eight forms; size 0/0/0 with the capability off; 15 of 16 static gates, the last red on main already"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the shipped profile does not turn it on yet"
+      ]
     }
   },
   "inventory_entries": {

@@ -171,6 +171,8 @@ impl ProcessRows {
 
     /// The rows `limits` give, each value lent under the build's: refused, naming the limit, where
     /// a value is over the build's or the build states none.
+    // Out of line: the statement of the limits and the snapshot each judge them by it.
+    #[inline(never)]
     pub const fn of(limits: &RuntimeLimits) -> Result<Self, ProcessRefused> {
         let supervision_checkpoints = match lent::<{ caps::SUPERVISION_CHECKPOINTS }>(
             "SUPERVISION_CHECKPOINTS",
