@@ -4148,6 +4148,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     express: meta.is_express(),
                     priority: opts.priority_band(),
                 };
+                let reach = named.reach_of(
+                    Reach::new(
+                        statements::of_put(
+                            link_sets::of_set(statements::of_publish(&opts)),
+                            named.links,
+                        ),
+                        named.matching,
+                    )
+                    .of_row(named.node)
+                    .of_publish(&opts),
+                );
                 // The caller was answered when the publish was kept.
                 let _ = self.fan_out(
                     core,
@@ -4161,17 +4172,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             send,
                             head: None,
                             shm: InShm::default(),
-                            reach: named.reach_of(
-                                Reach::new(
-                                    statements::of_put(
-                                        link_sets::of_set(statements::of_publish(&opts)),
-                                        named.links,
-                                    ),
-                                    named.matching,
-                                )
-                                .of_row(named.node)
-                                .of_publish(&opts),
-                            ),
+                            reach,
                         },
                     },
                     Some(leg.dropped_on()),
