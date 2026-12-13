@@ -8774,6 +8774,53 @@ mod unicast_transport {
         );
     }
 
+    /// An owner about to wait reads the due where it is to be read anew, and judges nothing: before
+    /// any turn the due is the first of the deadlines, not now; where a deadline is reached the
+    /// due is left to be read anew, now, by the turn that judges it, and the wake is left unspent.
+    /// CONTROL: the word alone reads as due at once. Turned red by a due read from the word alone,
+    /// or by a read that holds a reached deadline, or spends it.
+    #[test]
+    fn an_owner_about_to_wait_reads_the_due_in_place() {
+        use crate::due_word::DUE_READ_ANEW;
+
+        let (actions, _link) = bundle();
+        let engine = engine(&actions);
+        let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
+        let transport =
+            UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
+                slot.write(())
+            })
+            .expect("built");
+        actions.set_app_wake_deadline_ms(Some(30));
+        assert_eq!(
+            crate::transport_timers::due_ms(&*actions, 5),
+            Some(5),
+            "CONTROL: the word alone is due at once"
+        );
+        assert_eq!(
+            transport.due_ms(&engine, &*actions, 5),
+            Some(30),
+            "read in place, the first deadline"
+        );
+        assert_eq!(actions.link.wait_due_ms(), 30, "and held");
+        actions.link.rearm();
+        assert_eq!(
+            transport.due_ms(&engine, &*actions, 30),
+            Some(30),
+            "a reached deadline is due now"
+        );
+        assert_eq!(
+            actions.link.wait_due_ms(),
+            DUE_READ_ANEW,
+            "left to be read anew by the turn"
+        );
+        assert_eq!(
+            actions.app_wake_deadline_ms(),
+            Some(30),
+            "and nothing judged: the wake unspent"
+        );
+    }
+
     /// A datagram handed to the transport is read after the application layer's deadline is raised,
     /// and the receive counts the path it took. Turned red by an `on_datagram` that reads the
     /// datagram first, leaves the deadline out, or dispatches past the receive's count.

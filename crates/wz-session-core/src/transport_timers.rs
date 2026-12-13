@@ -8,7 +8,9 @@
 //! A drive loop hands the session the time once something may have come ([`TransportTimers::fire_due`]),
 //! the one body that reads the deadlines: it judges what came and holds the first instant the next
 //! is to be judged in the link's due word. The loop asks when that is ([`due_ms`]), which is how
-//! long it may wait for input, and reads the word and nothing else. The loop holds no deadline and
+//! long it may wait for input, and reads the word and nothing else; a loop that holds the timers
+//! reads the deadlines where the word is to be read anew before it waits
+//! ([`TransportTimers::due_ms`]), so no wait is a turn spent only reading them. The loop holds no deadline and
 //! judges none, so every driver of the session (a cooperative pump, a thread of its own, an async
 //! task) keeps the same timers, in the same order, and a driver is the wait and nothing else.
 //!
@@ -98,6 +100,52 @@ impl TransportTimers {
     }
 }
 
+impl TransportTimers {
+    /// When the link `actions` holds is next due at `now_ms`, read where it lies: [`due_ms`],
+    /// with the deadlines read and their earliest held first where the due is to be read anew, so
+    /// that a wait begun then waits for what is due and not for a turn that only reads it. Nothing
+    /// is judged here: a deadline already reached leaves the due to be read anew, at once, by the
+    /// turn that judges it after the input the link holds ([`Self::fire_due`]). The handshake's
+    /// deadline is armed as `fire_due` arms it, from the first instant a state is seen.
+    pub fn due_ms<R: SessionRuntime, T: TimeSource>(
+        &mut self,
+        engine: &SessionEngine<R, T>,
+        actions: &SessionLinkActions<R, T>,
+        now_ms: u64,
+    ) -> Option<u64> {
+        if actions.link.wait_due_ms() == DUE_READ_ANEW {
+            let handshake = self.handshake.poll(engine.get_current_state(), now_ms);
+            actions.link.begin_due_read();
+            let due = link_deadlines_ms(actions, handshake.is_some())
+                .min(handshake.map_or(u64::MAX, |(deadline_ms, _)| deadline_ms));
+            actions
+                .link
+                .hold_due(if due > now_ms { due } else { DUE_READ_ANEW });
+        }
+        due_ms(actions, now_ms)
+    }
+}
+
+/// The first instant the link's lease (left out while a handshake deadline stands) or its
+/// keep-alive falls due, or the application layer's wake: `u64::MAX` with none armed. Read and not
+/// judged, so a deadline already past is named as it stands.
+fn link_deadlines_ms<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    handshake: bool,
+) -> u64 {
+    let mut due_ms = actions.app_wake_deadline_ms().unwrap_or(u64::MAX);
+    if !handshake {
+        if let Some(lease_ms) = crate::drive::lease_wake_deadline(actions) {
+            due_ms = due_ms.min(lease_ms);
+        }
+    }
+    #[cfg(feature = "transport-keepalive")]
+    if let Some(keepalive_ms) = crate::drive::keepalive_wake_deadline(actions) {
+        due_ms = due_ms.min(keepalive_ms);
+    }
+    due_ms
+}
+
 /// When the link `actions` holds is next due, on the session's clock in milliseconds: the due its
 /// timers held at their last step ([`TransportTimers::fire_due`]), the earliest of the transport's
 /// deadlines and the application layer's wake; `now_ms` where the due is to be read anew
@@ -142,7 +190,7 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>
                 on_event.event(IterationEvent::Lease(outcome));
                 judged = true;
             } else {
-                due_ms = wake_ms;
+                due_ms = due_ms.min(wake_ms);
             }
         }
     }

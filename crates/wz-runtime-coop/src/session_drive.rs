@@ -3274,7 +3274,7 @@ impl<
 
     /// The first instant at which this session's bookkeeping falls due ([`LinkSession::due_ms`]).
     pub fn due_ms(&mut self, now_ms: u64) -> Option<u64> {
-        self.session.due_ms(now_ms)
+        self.session.due_ms(&mut self.transport, now_ms)
     }
 
     /// The session's clock now, in the milliseconds its timers count ([`LinkSession::now_ms`]).
@@ -3413,7 +3413,7 @@ impl<
         transport: &mut UnicastTransport<R>,
         on_event: &mut F,
     ) -> Option<DriverOutcome> {
-        match self.open_step() {
+        match self.open_step(transport) {
             Opened::Ended(outcome) => return Some(outcome),
             Opened::Raised => return None,
             Opened::Ready => {}
@@ -3446,7 +3446,7 @@ impl<
         now_ms: u64,
         on_event: &mut F,
     ) -> Option<DriverOutcome> {
-        match self.open_step() {
+        match self.open_step(transport) {
             Opened::Ended(outcome) => return Some(outcome),
             Opened::Raised => return None,
             Opened::Ready => {}
@@ -3476,9 +3476,9 @@ impl<
     }
 
     /// The first instant, in the session's monotonic milliseconds, at which this session's
-    /// bookkeeping falls due ([`Self::service_due`]): its link's due as its timers last held it,
-    /// the application layer's wake with the transport's deadlines, or now where it is to be read
-    /// anew ([`wz_session_core::transport_timers::due_ms`]), and the runtime's next timer. A Router the
+    /// bookkeeping falls due ([`Self::service_due`]): its link's due as `transport`'s timers hold
+    /// it, the application layer's wake with the transport's deadlines, read here where it is to
+    /// be read anew ([`UnicastTransport::due_ms`]), and the runtime's next timer. A Router the
     /// transport is lent keeps the deadline of its chains with its owner, which sweeps it. `None`
     /// when nothing is armed. A session whose machine finished is due at once: the service that
     /// ends it is all it owes ([`Self::service_due`]), and a step that finished it by what it took
@@ -3486,11 +3486,11 @@ impl<
     // Out of line: a link's look asks it before the walk and the walk again after, and at each
     // unit the walk takes.
     #[inline(never)]
-    pub fn due_ms(&mut self, now_ms: u64) -> Option<u64> {
+    pub fn due_ms<R>(&mut self, transport: &mut UnicastTransport<R>, now_ms: u64) -> Option<u64> {
         if self.engine.is_in_final_state() {
             return Some(now_ms);
         }
-        let session = wz_session_core::transport_timers::due_ms(&self.actions, now_ms);
+        let session = transport.due_ms(&self.engine, &self.actions, now_ms);
         let runtime = self
             .runtime
             .time_to_next_timer_us()
@@ -3579,7 +3579,7 @@ impl<
     /// The part of an iteration before the clock is read: the role's deferred activation, the end
     /// of a finished session or of the test iteration cap, a request from outside the loop, which
     /// ends the iteration once raised, and the link's own service.
-    fn open_step(&mut self) -> Opened {
+    fn open_step<R>(&mut self, transport: &mut UnicastTransport<R>) -> Opened {
         // The role's activation, deferred from the pump's making (`session-slot`).
         #[cfg(feature = "session-slot")]
         if let Some(role) = self.pending_role.take() {
@@ -3610,7 +3610,7 @@ impl<
             // the due it was read from: none past the session's due, `u64::MAX` for none.
             let now_ms = self.clock.now_monotonic_ms();
             let wake_budget_ms = self
-                .due_ms(now_ms)
+                .due_ms(transport, now_ms)
                 .map_or(u64::MAX, |due_ms| due_ms.saturating_sub(now_ms));
             self.link.service_within(wake_budget_ms);
         } else {
@@ -3731,7 +3731,10 @@ impl<
         let now_ms = self.session.now_ms();
         // A request from outside the loop is the opening's to raise, which the walk does not
         // make: the next step raises it, after the run of units the link already holds.
-        let due = self.session.due_ms(now_ms).is_some_and(|due| due <= now_ms);
+        let due = self
+            .session
+            .due_ms(self.transport, now_ms)
+            .is_some_and(|due| due <= now_ms);
         (now_ms, due)
     }
 
@@ -5709,10 +5712,11 @@ mod wake_budget_tests {
         );
     }
 
-    /// A session stepped with a transport its owner keeps is due as that transport's timers last
-    /// held its link's due: at once before a turn read it, then at the application layer's
-    /// deadline its actions hold, the nearer. Turned red by a `LinkSession::due_ms` that leaves
-    /// the link's word out, or reads deadlines of its own between the turns.
+    /// A session stepped with a transport its owner keeps is due as that transport's timers hold
+    /// its link's due: read in place where no turn read it yet, so not at once, then at the
+    /// application layer's deadline its actions hold, the nearer. Turned red by a
+    /// `LinkSession::due_ms` that leaves the link's word out, or that is due at once for a word
+    /// no turn read, a wait spent on nothing.
     #[test]
     fn a_session_stepped_with_its_owners_transport_is_due_as_its_turn_held() {
         let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
@@ -5739,10 +5743,10 @@ mod wake_budget_tests {
             |slot| slot.write(()),
         )
         .expect("built");
-        assert_eq!(
-            session.due_ms(now_ms),
+        assert_ne!(
+            session.due_ms(transport, now_ms),
             Some(now_ms),
-            "due at once: no turn read the link's due yet"
+            "not due at once where no turn read the link's due yet: the due is read in place"
         );
         transport.on_time(
             &mut session.engine,
@@ -5751,13 +5755,13 @@ mod wake_budget_tests {
             &mut |_event: IterationEvent<'_, '_>| {},
         );
         assert_ne!(
-            session.due_ms(now_ms),
+            session.due_ms(transport, now_ms),
             Some(now_ms + 3),
             "nothing of the session's is due at that instant yet"
         );
         session.actions.set_app_wake_deadline_ms(Some(now_ms + 3));
         assert_eq!(
-            session.due_ms(now_ms),
+            session.due_ms(transport, now_ms),
             Some(now_ms + 3),
             "the application layer's deadline, nearer than what the turn held"
         );
