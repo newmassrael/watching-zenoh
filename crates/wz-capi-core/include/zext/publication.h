@@ -519,10 +519,15 @@ typedef struct zext_publisher_options_t {
  * reading answers, nothing sent, and its counts are written on every path
  * that read it; an engine that cannot say what became of each send apart, or
  * a write sent all or none, with a retry or to a set, answers
- * ZEXT_ERR_UNSUPPORTED, nothing sent. Congestion is met link by link, as by a write to every
- * node: a dropping write a congested link drops is ZEXT_SEND_DROPPED, and a
- * blocking one whose wait for room on a link ends is sent to the links that
- * had room. The payload, the attachment and the options' moved values are
+ * ZEXT_ERR_UNSUPPORTED, nothing sent. The write to a set begins once the link
+ * of every node of it has room for the write, or for as much of it as the
+ * link's queue holds, and is sent to none while one has not: a dropping write
+ * is ZEXT_SEND_DROPPED then, and a blocking one is refused as the upstream call
+ * is once its wait for room ends. Once begun it goes on to its end on every
+ * link, however long that takes. A link lost on the way is a lost link as any
+ * other, as one lost with a short write still in its stack is: the code does
+ * not count it, and the node at its end may have received none of the write.
+ * The payload, the attachment and the options' moved values are
  * consumed on every path that read the struct, as the upstream call consumes
  * them; each refusal sends nothing. In this order:
  * the struct's size rule, a reserved member, a member of a capability the

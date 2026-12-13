@@ -1219,11 +1219,24 @@ fn digest_tier_findings_refuse_an_opaque_presubmit_lane() {
             .into_iter()
             .map(|(id, tier)| (id.to_string(), decl(id, tier)))
             .collect();
-    let opaque: Vec<String> = ["P", "Q", "Z"].iter().map(|s| s.to_string()).collect();
+    let opaque: IndexMap<String, Vec<String>> = [
+        ("P", vec!["no package a", "no package b"]),
+        ("Q", vec!["w"]),
+        ("Z", vec!["w"]),
+    ]
+    .into_iter()
+    .map(|(lane, why)| {
+        (
+            lane.to_string(),
+            why.into_iter().map(str::to_string).collect(),
+        )
+    })
+    .collect();
     let got = tier_findings(&decls, &opaque);
     assert_eq!(got.len(), 1, "{got:?}");
     assert!(
-        got[0].starts_with("lane P is presubmit and opaque"),
+        got[0].starts_with("lane P is presubmit and opaque")
+            && got[0].ends_with("; no package a; no package b"),
         "{got:?}"
     );
 }

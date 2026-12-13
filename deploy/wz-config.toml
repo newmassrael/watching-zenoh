@@ -10278,6 +10278,43 @@ whose read task starts with its open, and one the application drives, open
 their links at the open under either value.
 '''
 
+[[policy]]
+id = "lease-expiry"
+kind = "choice"
+kconfig = "WZ_POLICY_LEASE_EXPIRY"
+choices = ["after-last-receipt", "once-a-lease"]
+default = "after-last-receipt"
+upstream = "Ends a link whose peer has sent nothing for the lease since the last batch it read: a link's reader restarts a tracker on each batch, and the tracker, woken at its last restart plus the lease, finds no restart since and expires the link (`io/zenoh-transport/src/unicast/universal/link.rs` @ `bail!(\"{link}: expired after {} milliseconds\", lease_tracker.timeout().as_millis());`)."
+scope = "link"
+binding = "build"
+mutability = "fixed"
+# `wire` is visible: when a quiet peer's link is ended is what that peer sees of it.
+wire = "visible"
+since = 2
+help = '''
+When a link whose peer has gone quiet, or a group member that has, is let go for
+its lease. `after-last-receipt` is zenoh's: a message received stamps its time,
+the lease counts from the later of the establishment and the last message, and
+ends once it has passed. `once-a-lease` is zenoh-pico's: the lease is judged a
+lease after the judgment before, the establishment standing for the first one
+before (for a group, its first walk of the members), and a judgment keeps a peer
+heard since the one before and lets go of one that was not. A message received
+stamps its time under either value. So a peer is let go after between one and
+two leases of quiet. Either way the lease is the one the two ends adopted, or a
+member's capped by the group's; under `once-a-lease` a group judges its members
+together, the least of their leases apart.
+The library is built with one value, which no session or document chooses.
+'''
+
+[policy.original_default]
+# zenoh-pico's lease task wakes once a lease, drops each peer it heard nothing from since its last
+# wake and marks the others unheard (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+# `return !peer->common._received;` and its filter's call, `_zp_unicast_peer_is_expired, NULL);`, made once a lease),
+# and a message read marks its peer heard (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+# `peer->common._received = true;`). Its group's lease task does the same to each member
+# (`vendor/zenoh-pico/src/transport/multicast/lease.c` @ `return !peer->common._received;`).
+zenoh-pico = "once-a-lease"
+
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
 # values in a `[profile.policies]` table, policy id = value; each value is one of its policy's, and

@@ -12,6 +12,10 @@
 # The products bx places in the checkout (bx.toml, `products` of an action; bx RFC 0105).
 /products/
 
+# A profile kept outside this tree, put here for a run bx sends (profile_input.py --carry; bx.toml,
+# `[[untracked_input]]`).
+/profile-input/
+
 # R2624 — build output of the wz-AUTHORED oracles under `oracles/`, a cargo
 # workspace apart from the root one (its members link against the pinned
 # upstream, so they cannot be wz members). Both spellings are here for the reason

@@ -48,8 +48,7 @@
 //!   batch of its own, made of the allocator as it opens and given back with it, as zenoh-pico's
 //!   transport takes its buffers (`TransportRows::lent_from`);
 //! - with `group`, a receive buffer for each group the session may join, of the largest batch a
-//!   group it names sends under the build's `PICO_MULTICAST_BATCH_BYTES`, which a group claims
-//!   when it is joined, lent after the links' tables (`TransportRows::group_rx_from`); where the
+//!   group it names sends, which a group claims when it is joined, lent after the links' tables (`TransportRows::group_rx_from`); where the
 //!   tables take their memory on use none is laid out, each group taking its own of that length
 //!   as it is joined (`HeapGroups`);
 //! - with `udp-listen`, for a session that listens on a `udp/` endpoint, the slots its udp ports
@@ -2374,14 +2373,15 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
         // A receive buffer for each group the session may join, lent after the links' tables
         // (`TransportRows::group_rx_from`): as many as the plan counts groups, each of
-        // `GROUP_RX_SLOTS` slots of the largest batch a group the config names sends, held to the
-        // build's multicast batch. A group's datagram longer than a slot is dropped and counted by
-        // its transport. A config that names no group has no table of them in its plan.
+        // `GROUP_RX_SLOTS` slots of the largest batch a group the config names states in its Join.
+        // Every member states the same one, so each may send that much, and a datagram longer than a
+        // slot is dropped: a batch past what an ABI admits is that ABI's to refuse (zenoh-pico's
+        // `PICO_MULTICAST_BATCH_BYTES`), and is not shortened here. A config that names no group has
+        // no table of them.
         #[cfg(feature = "group")]
         if shape.groups > 0 {
             let buffers = group_rows(shape.groups);
-            let bytes = least(shape.group_batch, limits.pico_multicast_batch_bytes())
-                .saturating_mul(GROUP_RX_SLOTS);
+            let bytes = shape.group_batch.saturating_mul(GROUP_RX_SLOTS);
             self.transport.group_rx = (buffers, bytes);
             // A row of the face table's peers for each member each group may hold, lent apart
             // from the table (`Self::face_peer_rows`).
