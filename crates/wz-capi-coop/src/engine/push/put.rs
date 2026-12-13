@@ -2995,14 +2995,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // one's is, and takes the place as one does.
                 let first_droppable = droppable && again.is_none();
                 // Under `every-face` the first pass of a put that may be dropped judges every face
-                // before any is sent (`Self::held_anywhere`), and sends to none where one drops it.
-                // Once none does, each face's place is waited for, so no face drops it behind a
-                // sender that took a place since.
+                // before any is sent, the first by the try its own leg is sent under
+                // (`Self::held_past_first`), and sends to none where one drops it. Once none does,
+                // each further face's place is waited for, so no face drops it behind a sender that
+                // took a place since.
                 #[cfg(wz_drops_whole)]
-                let whole = first_droppable && self.drops_whole();
-                #[cfg(wz_drops_whole)]
-                if whole {
-                    if let Some(told) = self.held_anywhere(reached) {
+                let places = if first_droppable && self.drops_whole() {
+                    if let Some(told) = self.held_past_first(reached) {
                         return if told {
                             Err(FanoutError::HeldConduit)
                         } else {
@@ -3019,15 +3018,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     {
                         run();
                     }
-                }
+                    direct::LegPlaces::FirstTried
+                } else if first_droppable {
+                    direct::LegPlaces::Tried
+                } else {
+                    direct::LegPlaces::Waited
+                };
                 #[cfg(not(wz_drops_whole))]
-                let whole = false;
-                let pass = self.on_face_legs(
-                    first_droppable && !whole,
-                    reached,
-                    again.map(Again::faces),
-                    &mut on,
-                );
+                let places = if first_droppable {
+                    direct::LegPlaces::Tried
+                } else {
+                    direct::LegPlaces::Waited
+                };
+                let pass = self.walk_face_legs(places, reached, again.map(Again::faces), &mut on);
                 if pass.is_err() {
                     outcome = pass;
                 }

@@ -3337,9 +3337,9 @@ pub(crate) struct Takes {
     #[cfg(all(feature = "query", feature = "std"))]
     pub(crate) mid_issue: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Set by a test: what the first pass of a droppable put judged on every face
-    /// (`held-publish-drop = every-face`) runs once, every face found to take the put and none
-    /// sent it yet, with nothing held, as another thread's send may take a face's place then
-    /// (`Session::legs_unheld`).
+    /// (`held-publish-drop = every-face`) runs once, every face past the first found to take the
+    /// put and none sent it yet, with nothing held, as another thread's send may take a face's
+    /// place then (`Session::legs_unheld`).
     #[cfg(all(feature = "std", wz_face_places, wz_drops_whole))]
     pub(crate) judged_whole: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The steps of a group's session that owe its beacon, each of which waited for the group's

@@ -4023,7 +4023,7 @@ mod stalled_link {
     /// any is sent. The CONTROL is the same publish under `held-faces`, which reaches the other
     /// face (`under_the_pico_profile_a_publish_held_on_one_face_still_reaches_the_other`). Turned
     /// red by a face sent the publish before another face dropped it, in any form of the engine's
-    /// locks (`Session::held_anywhere`, `BehindWaiters::judges_whole`).
+    /// locks (`Session::held_past_first`, `BehindWaiters::judges_whole`).
     #[cfg(feature = "listen")]
     #[test]
     fn under_every_face_a_publish_held_on_one_face_reaches_no_face() {
