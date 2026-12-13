@@ -1607,6 +1607,35 @@ pub(crate) unsafe fn take_sample_closure(callback: *mut z_moved_closure_sample_t
     closure
 }
 
+/// What an advanced subscriber's declaration answers for the cause its host refused it by, where
+/// `entity` is the code a plain declaration it is made of was refused with, the generic error where
+/// none was.
+///
+/// Out of line: the declaration reaches it on its refusal path alone.
+#[cold]
+#[inline(never)]
+fn subscriber_refusal_code(refused: &HostError, entity: ZResult) -> ZResult {
+    match refused {
+        // A bound that asks for nothing is the caller's, as upstream's own builder refuses it.
+        HostError::HistoryBoundZero { .. } => Z_EINVAL,
+        // The session's cache memory has no share free for the subscriber's hold-back.
+        HostError::HoldBackSpent => Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        // A link's gate waits on the history, which the caller's options do not ask.
+        #[cfg(feature = "link-history-gate")]
+        HostError::LinkGateWithoutHistory => Z_EINVAL,
+        // The engine's own refusal, as a plain entity's door answers its cause.
+        HostError::Declined(refusal) => {
+            crate::refusal::refusal_code(*refusal, crate::refusal::Door::Entity)
+        }
+        // A plain declaration the subscriber is made of, refused with its own code, as
+        // zenoh-pico's subscriber answers it
+        // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+        // `_Z_CLEAN_RETURN_IF_ERR(z_declare_subscriber(zs, &sub->_val._subscriber, keyexpr,`);
+        // the generic error for what the host refused itself.
+        _ => entity,
+    }
+}
+
 /// What an advanced subscriber's two entry points, owned and background, both make: the
 /// subscriber on the session's engine, and its state in a place of the session's, taken before
 /// anything is declared, so a session with every place held refuses it and declares nothing. The
@@ -1767,26 +1796,7 @@ unsafe fn declare_subscriber_state(
             // part, whose place goes back once nothing holds it; the owner lets go of the place
             // with the state.
             retire_state(state);
-            Err(match refused {
-                // A bound that asks for nothing is the caller's, as upstream's own builder
-                // refuses it.
-                HostError::HistoryBoundZero { .. } => Z_EINVAL,
-                // The session's cache memory has no share free for the subscriber's hold-back.
-                HostError::HoldBackSpent => Z_ERR_SYSTEM_OUT_OF_MEMORY,
-                // A link's gate waits on the history, which the caller's options do not ask.
-                #[cfg(feature = "link-history-gate")]
-                HostError::LinkGateWithoutHistory => Z_EINVAL,
-                // The engine's own refusal, as a plain entity's door answers its cause.
-                HostError::Declined(refusal) => {
-                    crate::refusal::refusal_code(refusal, crate::refusal::Door::Entity)
-                }
-                // A plain declaration the subscriber is made of, refused with its own code, as
-                // zenoh-pico's subscriber answers it
-                // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
-                // `_Z_CLEAN_RETURN_IF_ERR(z_declare_subscriber(zs, &sub->_val._subscriber, keyexpr,`);
-                // the generic error for what the host refused itself.
-                _ => entities.refused.get(),
-            })
+            Err(subscriber_refusal_code(&refused, entities.refused.get()))
         }
     }
 }

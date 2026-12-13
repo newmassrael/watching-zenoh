@@ -871,11 +871,12 @@ impl Block {
                 }
             },
         );
-        if sent != Z_OK {
-            return sent;
-        }
         if let Err(refused) = published {
-            return unsent_code(refused);
+            return if sent == Z_OK {
+                unsent_code(refused)
+            } else {
+                sent
+            };
         }
         if let Some(cache) = &self.cache {
             cache.key_cached.store(true, Ordering::Relaxed);
