@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read all of an item's merges before it is submitted, keep a merge judged once, and give a merged tree's generator the pinned kconfiglib.
+'''
+changes = '''
+- fix(landing): Read all of an item's merges before it is submitted.
+- fix(merge): Give a merged tree's generator the pinned kconfiglib.
+'''
+verification = '''
+- derived_merge, merge gate and land_preflight selftests; a false refusal reproduced and gone; 16 static gates
+'''
+carry = '''
+- the integrator's time is read from its log after this landing
+'''
