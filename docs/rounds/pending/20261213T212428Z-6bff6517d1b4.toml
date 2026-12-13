@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Keep one body for a put's walk over its links and lock.
+'''
+changes = '''
+- test(capi-coop): Give a full link room before its session closes.
+- docs(census): Give the held puts' verdicts their row.
+- fix(session-core): Keep one body of every send's pass.
+- fix(capi-coop): Build a promised leg's answer where it is used.
+- fix(capi-coop): Plan a lone leg's uses of a shared buffer at its send.
+- refactor(capi-coop): Take every leg's place in one body.
+- refactor(session-core): Dispatch every send through one call.
+- refactor(capi-coop): Write a put's record and its lines in one place.
+- refactor(capi-coop): Ask a kept group put at the door of a put.
+- refactor(capi-coop): Send one thread's put on one link in one body.
+- refactor(capi-coop): Send a put in one body under the send lock.
+'''
+verification = '''
+- 161 coop named tests after the merge and 435 before it; clippy in three forms; 14 static gates; size -772, -8,742, -9,790 with main's own; put +9.7 of 3,344
+'''
+carry = '''
+- the 9.7 instructions are read stage by stage next
+'''

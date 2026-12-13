@@ -968,7 +968,7 @@ fn a_put_from_a_callback_leaves_while_the_frame_is_lent() {
 /// bring the answer to the router, as zenoh-pico's callback writes its answer in its put's own call.
 /// The CONTROL is the sample, handed once, and the put, which the session took. Turned red by a put
 /// from a callback held for a later read or handed to another thread rather than written on the
-/// link in its own call (`Session::wait_leg` and the link's send), which turns of the world
+/// link in its own call (`Session::face_leg` and the link's send), which turns of the world
 /// alone never bring to the router.
 #[test]
 #[cfg(feature = "push")]

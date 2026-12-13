@@ -252,8 +252,8 @@ fn a_put_with_no_link_up_is_answered_with_nothing_taken() {
 /// Where one thread sends on the dial role's one face, the take of a put's one leg decides every
 /// put: with that face's link lost, a put by options to any node and one to the session alone are
 /// each answered as sent under one take of the session, and nothing is sent. Turned red by a leg
-/// not made where the face's place holds no link (`Session::on_dial_unheld`), or not made for a
-/// put that reaches no peer (`Session::put_legs`): no take then decides the put.
+/// not made where the face's place holds no link (`Session::on_dial`), or not made for a put that
+/// reaches no peer (`Session::put_on_dial`): no take then decides the put.
 #[cfg(all(wz_one_link, not(feature = "local-subscriber")))]
 #[test]
 fn with_its_link_lost_a_put_is_decided_by_the_take_of_its_one_leg() {
@@ -427,7 +427,8 @@ fn face_marks(engine: &IpEngine) -> usize {
 /// it, as a publish is: a droppable publish that finds the session held by it reads which face the
 /// send holds, and not a step it waits behind. Where each face's leg is sent apart
 /// (`wz_face_places`), no put sends with the session held, and neither marks a face: a droppable
-/// publish meets the send in the face's own place. CONTROL: the general publish marks as the
+/// publish meets the send in the face's own place. Where one thread runs the one link
+/// (`wz_one_link`), no publish finds another's send, and neither marks one. CONTROL: the general publish marks as the
 /// filtered put does. Turned red by a filtered put that sends to the links unmarked, or by a put
 /// that sends under the session where each face's leg is sent apart.
 #[test]
@@ -445,7 +446,7 @@ fn a_plain_put_through_a_write_filter_marks_its_send_on_each_face() {
             !engine.write_filter_active(filter)
         });
 
-        let marked = usize::from(!cfg!(wz_face_places));
+        let marked = usize::from(!cfg!(any(wz_face_places, wz_one_link)));
         let before = face_marks(&engine);
         let published =
             engine.publish_on_wire_all("demo/x", &WireKey::literal(), b"v", &PublishOptions::put());
@@ -1075,9 +1076,9 @@ fn ways(engine: &IpEngine) -> usize {
 }
 
 /// A publisher's bare put is asked for as prepared before its way is read where each face's place
-/// is apart, and under the session's send lock where the build names `window-joins`: the plan a
-/// take found standing says what its filter's word would, so a prepared put reads no word. A
-/// send-lock build without the switch reads the word of every put and sends as many prepared.
+/// is apart: the plan a take found standing says what its filter's word would, so a prepared put
+/// reads no word. A send-lock build reads the word of every put before it takes that lock, as a
+/// put held back takes none, and sends as many prepared.
 /// CONTROL: the put that plans and the one that prepares read it once each, and every put reaches
 /// the router. Turned red by a build that reads a put's way before it asks for the prepared put
 /// (`Session::put_on_links`), or that never asks for it (`Session::put_on_faces`).
@@ -1101,7 +1102,7 @@ fn a_prepared_put_reads_no_way_where_it_is_asked_for_first() {
             3,
             "each put after the one that plans and the one that prepares"
         );
-        let first = cfg!(any(wz_face_places, wz_window_joins));
+        let first = cfg!(wz_face_places);
         assert_eq!(
             ways(&engine) - read,
             if first { 2 } else { 5 },
