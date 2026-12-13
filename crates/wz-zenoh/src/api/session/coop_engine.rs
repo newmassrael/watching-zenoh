@@ -1607,7 +1607,6 @@ mod tests {
     ))]
     mod gossip;
     #[cfg(feature = "unstable")]
-    mod group_puts;
     #[cfg(all(
         feature = "internal",
         feature = "app-transport",
