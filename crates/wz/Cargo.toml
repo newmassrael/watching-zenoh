@@ -1424,6 +1424,7 @@ api-compat-c = [
     "wz-capi-c/timestamping",
     "wz-capi-c/peer",
     "wz-capi-c/scout",
+    "wz-capi-c/peer-scouting",
     "wz-capi-c/query",
     "wz-capi-c/queryable",
     "wz-capi-c/liveliness",

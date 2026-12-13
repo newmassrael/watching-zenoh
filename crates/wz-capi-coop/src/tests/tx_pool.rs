@@ -170,8 +170,11 @@ fn stepped_probing(config: CoopConfig) -> EngineHold<Engine> {
 #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
 fn a_slow_link_fills_its_own_ring_and_a_publish_reaches_the_good_peer_at_once() {
     // A droppable publish waits a millisecond for the slow peer's own stream, extended by no more
-    // than the fragments' cap; a blocking one waits long past the test's steps.
+    // than the fragments' cap; a blocking one waits long past the test's steps. A lane holds one
+    // batch, as a link of the arena does whatever its queue says, so the frame the slow link owes
+    // leaves no room where a link has lanes of its own (`link-pipeline`) too.
     let tx_queue = TxQueueConf {
+        sizes: [1; wz_session_core::qos::Priority::NUM],
         wait_before_drop_us: DROP_WAIT_US,
         wait_before_close_us: 30_000_000,
         ..client_config().tx_queue

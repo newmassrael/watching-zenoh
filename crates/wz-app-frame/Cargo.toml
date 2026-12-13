@@ -79,9 +79,9 @@ fixtures = ["alloc"]
 replay = ["alloc"]
 
 # `transfer_endpoint`: a node that sends and receives messages larger than a sample as a transfer
-# protocol's description says, over the session core's three machines of that procedure. It needs
-# no allocator: what it holds is lent to it. Off, a node links none of it.
-transfer-endpoint = ["wz-session-core/transfer-endpoint"]
+# protocol's description says. It is `wz-app-schema`'s, behind its own `transfer-endpoint`, and
+# needs no allocator. Off, a node links none of it.
+transfer-endpoint = ["wz-app-schema/transfer-endpoint"]
 
 # What the end-to-end receiver costs per frame under sender keying and what naming a slot's sender
 # costs (benches/e2e_receiver_cost.rs): the instrument a move of its logic into SCE documents is

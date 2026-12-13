@@ -51,20 +51,25 @@
 //!
 //! ## On both engines
 //!
-//! The leg stands twice: on the tokio storage host and on the cooperative engine's
-//! (`--coop-engine`), whose admin space is the zenoh crate's and reads
-//! `adminspace/permissions/read` off its live configuration on every query, as
-//! upstream's does. The probe revokes it there by upstream's key, and since that node
-//! logs no line when the permit moves, the form reads that it moved with a second
-//! probe's GET, on a session of its own, after the first probe is done.
+//! The tokio storage host's permit is written from outside by wz's own `admin-read` key. The
+//! cooperative engine's (`--coop-engine`) is not: its admin space is the zenoh crate's, whose
+//! configuration takes a write of a key under `plugins/` alone, as upstream's does
+//! (`zenoh/src/api/config.rs` @ `fn ensure_config_key_is_dynamically_writable`), so a client granted
+//! the write permission cannot grant itself the read one. Its form drives the same script with
+//! upstream's key and witnesses the other half: the write is refused by name, and the session that
+//! made it, and one opened after the refusal, are served as before. That the node reads the permit
+//! at each query is `wz-zenoh`'s `a_node_reads_its_read_permission_at_each_get_of_one_session`,
+//! which moves the permit inside the process.
 
+use std::fs::File;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, graceful_terminate, read_captured, wait_for_substring,
-    wz_e2e_admin_probe_binary, ChildGuard, DemoRun, PortReservation, COOP_ENGINE, COOP_RUN,
-    TOKIO_RUN,
+    assert_demo_binary_newer_than_sources, config_write_refusal, graceful_terminate, read_captured,
+    wait_for_capture_alive, wait_for_substring, wz_e2e_admin_probe_binary, ChildGuard, DemoRun,
+    PortReservation, COOP_RUN, TOKIO_RUN,
 };
 
 /// How long the probe's whole script may take. Generous against the host's
@@ -85,185 +90,45 @@ const SCRIPT_TIMEOUT: Duration = Duration::from_secs(30);
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features adminspace-config-hotreload,adminspace-read,adminspace-write + wz-e2e-admin-probe); Layer E6j runs via --ignored"]
 fn wz_storage_host_admin_read_permit_is_resolved_per_get_not_per_connection() {
-    the_permit_is_resolved_per_get(TOKIO_RUN);
-}
-
-/// The same script on the cooperative engine's storage host, the permit revoked by upstream's key.
-#[test]
-#[ignore = "binary-dep e2e (wz-ap-demo --features engine-coop,zenoh-config + wz-e2e-admin-probe); Layer E6j runs via --ignored"]
-fn wz_storage_host_admin_read_permit_is_resolved_per_get_not_per_connection_coop_engine() {
-    the_permit_is_resolved_per_get(COOP_RUN);
-}
-
-/// The leg's script on `run`'s storage host.
-fn the_permit_is_resolved_per_get(run: DemoRun) {
-    let coop = run.args.contains(&COOP_ENGINE);
-    // wz's `admin-read` intent on the tokio host; upstream's own key on the cooperative node.
-    let revoke = if coop {
-        "config/adminspace/permissions/read=false"
-    } else {
-        "config/admin-read=false"
-    };
-    let demo = (run.demo)();
-    // The host must be the build that parses `--config-write-permit` and
-    // compiles both gates in; an older binary would ignore the flag, refuse
-    // the PUT, and the failure would read as "the permit never moved" rather
-    // than "the binary is stale".
-    assert_demo_binary_newer_than_sources(&demo);
-    let probe = wz_e2e_admin_probe_binary();
-    let port_res = PortReservation::pick();
-    let addr = format!("127.0.0.1:{}", port_res.port());
-
-    let h_stderr = tempfile::tempfile().expect("tempfile for storage-host stderr");
-    let h_writer = h_stderr
-        .try_clone()
-        .expect("dup storage-host stderr handle");
-    let mut h_reader = h_stderr;
-
-    // Starts PERMISSIVE (no `--no-admin-read`): the wire takes the permit
-    // away mid-session, which is the event the second GET must see.
-    let mut h_child = ChildGuard::wrap(
-        "wz-ap-demo storage host (--storage-host --config-write-permit)",
-        run.command(&demo)
-            .arg("--storage-host")
-            .arg(&addr)
-            .arg("--config-write-permit")
-            .env("RUST_LOG", "info")
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(h_writer))
-            .spawn()
-            .expect("spawn wz-ap-demo storage host"),
-    );
-
-    let h_captured = match wait_for_substring(
-        &mut h_reader,
-        "adminspace config GET at ",
-        Duration::from_secs(5),
-    ) {
-        Ok(c) => c,
-        Err(c) => {
-            let _ = h_child.child_mut().kill();
-            let _ = h_child.child_mut().wait();
-            panic!("storage host never registered its admin host within 5s\n--- host ---\n{c}");
-        }
-    };
-    // Both gates ACTIVE and in the state this test needs, asserted rather than
-    // assumed: with `adminspace-read` compiled out the permit line reads
-    // `= true` whatever happens, and the revoke below would prove nothing.
-    assert!(
-        h_captured.contains("adminspace read permit = true"),
-        "this host must START permissive\n--- host ---\n{h_captured}"
-    );
-    assert!(
-        h_captured.contains("adminspace write permit = true"),
-        "--config-write-permit must grant the write gate; without it the PUT below is \
-         refused and the permit never moves\n--- host ---\n{h_captured}"
-    );
-    let config_key = h_captured
-        .lines()
-        .find_map(|l| {
-            l.split_once("adminspace config GET at ")
-                .map(|(_, rest)| rest.trim().to_string())
-        })
-        .expect("the storage host logged its admin config keyexpr");
-    let root = config_key
-        .strip_suffix("/config")
-        .expect("config key ends with /config")
-        .to_string();
-    drop(port_res);
+    let mut host = Host::permissive(TOKIO_RUN);
+    let root = host.root.clone();
 
     // ── ONE probe process: GET, revoke, GET. All three on one session. ──
-    let p_stderr = tempfile::tempfile().expect("tempfile for probe stderr");
-    let p_writer = p_stderr.try_clone().expect("dup probe stderr handle");
-    let mut p_reader = p_stderr;
-
-    let mut p_child = ChildGuard::wrap(
-        "wz-e2e-admin-probe (get -> revoke -> get on one session)",
-        Command::new(&probe)
-            .arg("--connect")
-            .arg(&addr)
-            .arg("--get")
-            .arg(format!("{root}/**"))
-            .arg("--put")
-            .arg(format!("{root}/{revoke}"))
-            .arg("--get")
-            .arg(format!("{root}/**"))
-            .env("RUST_LOG", "info")
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(p_writer))
-            .spawn()
-            .expect("spawn wz-e2e-admin-probe"),
-    );
-
-    let p_captured =
-        match wait_for_substring(&mut p_reader, "SCRIPT COMPLETE steps=3", SCRIPT_TIMEOUT) {
-            Ok(c) => c,
-            Err(c) => {
-                let host = read_captured(&mut h_reader);
-                let _ = p_child.child_mut().kill();
-                let _ = p_child.child_mut().wait();
-                let _ = h_child.child_mut().kill();
-                let _ = h_child.child_mut().wait();
-                panic!(
-                    "the probe never finished its three-step script\n--- probe ---\n{c}\n\
-                 --- host ---\n{host}"
-                );
-            }
-        };
+    let (mut probe, script) = host.probed(&[
+        ("--get", format!("{root}/**")),
+        ("--put", format!("{root}/config/admin-read=false")),
+        ("--get", format!("{root}/**")),
+    ]);
 
     // The host must have APPLIED the revoke. Read from the host rather than
     // inferred from the probe's PUT succeeding: a Push that left the probe and
     // a permit that moved are different facts, and only the second one makes
     // the second GET's count mean anything.
-    let h_after = if coop {
-        // The cooperative node logs no line when its permit moves: a second probe, on a
-        // session of its own, is denied once the first probe's write is applied.
-        let denied = probe_gets_after_the_revoke(&probe, &addr, &root);
-        let host = read_captured(&mut h_reader);
-        if denied != 0 {
-            let _ = p_child.child_mut().kill();
-            let _ = p_child.child_mut().wait();
-            let _ = h_child.child_mut().kill();
-            let _ = h_child.child_mut().wait();
-            panic!(
-                "the node never applied the revoke the probe PUT: a later session still read \
-                 {denied} replies\n--- host ---\n{host}\n--- probe ---\n{p_captured}"
-            );
-        }
-        host
-    } else {
-        match wait_for_substring(
-            &mut h_reader,
-            // R2864 — the library handler's line since R2860 (`admin_space.rs`).
-            "adminspace config-write: read permit set to false",
-            Duration::from_secs(10),
-        ) {
-            Ok(c) => c,
-            Err(c) => {
-                let _ = p_child.child_mut().kill();
-                let _ = p_child.child_mut().wait();
-                let _ = h_child.child_mut().kill();
-                let _ = h_child.child_mut().wait();
-                panic!(
-                    "the host never applied the admin-read revoke the probe PUT\n--- host ---\n{c}\n\
-                     --- probe ---\n{p_captured}"
-                );
-            }
-        }
+    let h_after = match wait_for_substring(
+        &mut host.log,
+        // R2864 — the library handler's line since R2860 (`admin_space.rs`).
+        "adminspace config-write: read permit set to false",
+        Duration::from_secs(10),
+    ) {
+        Ok(c) => c,
+        Err(c) => panic!(
+            "the host never applied the admin-read revoke the probe PUT\n--- host ---\n{c}\n\
+             --- probe ---\n{script}"
+        ),
     };
 
-    let first = step_reply_count(&p_captured, 1);
-    let third = step_reply_count(&p_captured, 3);
+    let first = step_reply_count(&script, 1);
+    let third = step_reply_count(&script, 3);
 
-    graceful_terminate(p_child.child_mut(), Duration::from_secs(5));
-    graceful_terminate(h_child.child_mut(), Duration::from_secs(5));
+    graceful_terminate(probe.child_mut(), Duration::from_secs(5));
+    graceful_terminate(host.child.child_mut(), Duration::from_secs(5));
 
     // THE POPULATION. Without this the absence below is satisfied by a probe
     // that reached nothing.
     assert!(
         first >= 1,
         "the permissive host must serve its admin surface to the probe's FIRST GET, \
-         or the second GET's absence is asserted against nothing\n--- probe ---\n{p_captured}\n\
+         or the second GET's absence is asserted against nothing\n--- probe ---\n{script}\n\
          --- host ---\n{h_after}"
     );
     // THE WITNESS. Same session, same connection, permit revoked in between.
@@ -273,49 +138,170 @@ fn the_permit_is_resolved_per_get(run: DemoRun) {
          first, must be denied. A non-zero count here is the permit being resolved \
          once per CONNECTION (or once per process) rather than per request — the \
          distinction open-debt item 665 exists for, and the one a one-shot pico \
-         client cannot see.\n--- probe ---\n{p_captured}\n--- host ---\n{h_after}"
+         client cannot see.\n--- probe ---\n{script}\n--- host ---\n{h_after}"
     );
 }
 
-/// The replies a fresh probe's one GET of `<root>/**` reads on a session of its own, polled for up
-/// to 10 s until it reads none: the count the last GET read.
-fn probe_gets_after_the_revoke(probe: &std::path::Path, addr: &str, root: &str) -> usize {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let stderr = tempfile::tempfile().expect("tempfile for the later probe's stderr");
-        let writer = stderr
-            .try_clone()
-            .expect("dup the later probe's stderr handle");
-        let mut reader = stderr;
+/// The cooperative engine's storage host, granted the write permission, refuses a client's write of
+/// its read permission as upstream does and goes on serving: the session that wrote it, and a
+/// session a second probe opens beside it once the refusal is logged. Turned red by a node that
+/// applies the write, one that drops it without the refusal, or one that refuses the second probe.
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo --features engine-coop,zenoh-config + wz-e2e-admin-probe); Layer E6j runs via --ignored"]
+fn wz_storage_host_serves_a_session_whose_write_of_the_read_permit_it_refused_coop_engine() {
+    const PERMIT: &str = "adminspace/permissions/read";
+    let mut host = Host::permissive(COOP_RUN);
+    let root = host.root.clone();
+
+    let (mut probe, script) = host.probed(&[
+        ("--get", format!("{root}/**")),
+        ("--put", format!("{root}/config/{PERMIT}=false")),
+        ("--get", format!("{root}/**")),
+    ]);
+    let refusal = config_write_refusal(&root, PERMIT, "false");
+    if let Err(c) = wait_for_substring(&mut host.log, &refusal, Duration::from_secs(10)) {
+        panic!(
+            "the node never said it refused the write\n--- expected ---\n{refusal}\n\
+             --- host ---\n{c}\n--- probe ---\n{script}"
+        );
+    }
+    // The write is judged by now, so a permit it moved would deny this GET. The first probe still
+    // holds its session: the two are two nodes to the host.
+    let (mut later, after) = host.probed(&[("--get", format!("{root}/**"))]);
+    let log = read_captured(&mut host.log);
+
+    graceful_terminate(later.child_mut(), Duration::from_secs(5));
+    graceful_terminate(probe.child_mut(), Duration::from_secs(5));
+    graceful_terminate(host.child.child_mut(), Duration::from_secs(5));
+
+    for (said, step) in [(&script, 1), (&script, 3), (&after, 1)] {
+        assert!(
+            step_reply_count(said, step) >= 1,
+            "the node's read permission is what its document states, so it serves each GET\n\
+             --- probe ---\n{said}\n--- host ---\n{log}"
+        );
+    }
+}
+
+/// A storage host of one leg, granted the write permission and serving its admin space.
+struct Host {
+    child: ChildGuard,
+    /// What it logs.
+    log: File,
+    addr: String,
+    /// Its admin root, `@/<zid>/<whatami>`.
+    root: String,
+}
+
+impl Host {
+    /// Start `run`'s storage host with both permissions granted and wait until it serves. It
+    /// starts PERMISSIVE (no `--no-admin-read`): the write from outside comes mid-session, which is
+    /// the event the second GET must see.
+    fn permissive(run: DemoRun) -> Self {
+        let demo = (run.demo)();
+        // The host must be the build that parses `--config-write-permit` and
+        // compiles both gates in; an older binary would ignore the flag, refuse
+        // the PUT, and the failure would read as "the permit never moved" rather
+        // than "the binary is stale".
+        assert_demo_binary_newer_than_sources(&demo);
+        let port_res = PortReservation::pick();
+        let addr = format!("127.0.0.1:{}", port_res.port());
+        let mut log = tempfile::tempfile().expect("tempfile for storage-host stderr");
+        let writer = log.try_clone().expect("dup storage-host stderr handle");
         let mut child = ChildGuard::wrap(
-            "wz-e2e-admin-probe (one get on a later session)",
-            Command::new(probe)
-                .arg("--connect")
-                .arg(addr)
-                .arg("--get")
-                .arg(format!("{root}/**"))
+            "wz-ap-demo storage host (--storage-host --config-write-permit)",
+            run.command(&demo)
+                .arg("--storage-host")
+                .arg(&addr)
+                .arg("--config-write-permit")
                 .env("RUST_LOG", "info")
                 .stdout(Stdio::null())
                 .stderr(Stdio::from(writer))
                 .spawn()
-                .expect("spawn the later wz-e2e-admin-probe"),
+                .expect("spawn wz-ap-demo storage host"),
         );
-        let captured =
-            match wait_for_substring(&mut reader, "SCRIPT COMPLETE steps=1", SCRIPT_TIMEOUT) {
-                Ok(c) => c,
-                Err(c) => {
-                    let _ = child.child_mut().kill();
-                    let _ = child.child_mut().wait();
-                    panic!("the later probe never finished its one GET\n--- probe ---\n{c}");
-                }
-            };
-        graceful_terminate(child.child_mut(), Duration::from_secs(5));
-        let replies = step_reply_count(&captured, 1);
-        if replies == 0 || std::time::Instant::now() >= deadline {
-            return replies;
+        let (said, root) = wait_for_capture_alive(
+            child.child_mut(),
+            &mut log,
+            Duration::from_secs(5),
+            "the storage host's admin space",
+            |said| {
+                let (_, rest) = said.split_once("adminspace config GET at ")?;
+                let (key, _) = rest.split_once('\n')?;
+                Some((
+                    said.to_owned(),
+                    key.trim().strip_suffix("/config")?.to_owned(),
+                ))
+            },
+        )
+        .unwrap_or_else(|why| panic!("{why}"));
+        // Both gates ACTIVE and in the state this test needs, asserted rather than
+        // assumed: with `adminspace-read` compiled out the permit line reads
+        // `= true` whatever happens, and the revoke below would prove nothing.
+        assert!(
+            said.contains("adminspace read permit = true"),
+            "this host must START permissive\n--- host ---\n{said}"
+        );
+        assert!(
+            said.contains("adminspace write permit = true"),
+            "--config-write-permit must grant the write gate; without it the PUT is \
+             refused for another reason\n--- host ---\n{said}"
+        );
+        drop(port_res);
+        Self {
+            child,
+            log,
+            addr,
+            root,
         }
-        std::thread::sleep(Duration::from_millis(200));
     }
+
+    /// Run a probe's `steps` on one session of its own to their end: the probe, which holds that
+    /// session until it is dropped, and what it logged. A probe that ends before its script does,
+    /// its session refused for one, or that gives its script up, fails the test there with what it
+    /// said.
+    fn probed(&mut self, steps: &[(&str, String)]) -> (ChildGuard, String) {
+        let mut log = tempfile::tempfile().expect("tempfile for probe stderr");
+        let writer = log.try_clone().expect("dup probe stderr handle");
+        let mut probe = ChildGuard::wrap(
+            "wz-e2e-admin-probe (its steps on one session)",
+            probe_command(&wz_e2e_admin_probe_binary(), &self.addr, steps)
+                .stdout(Stdio::null())
+                .stderr(Stdio::from(writer))
+                .spawn()
+                .expect("spawn wz-e2e-admin-probe"),
+        );
+        let complete = format!("SCRIPT COMPLETE steps={}", steps.len());
+        let ended = wait_for_capture_alive(
+            probe.child_mut(),
+            &mut log,
+            SCRIPT_TIMEOUT,
+            "the end of the probe's script",
+            |said| {
+                if said.contains(&complete) {
+                    return Some(Ok(said.to_owned()));
+                }
+                said.contains("SCRIPT ABORTED")
+                    .then(|| Err(format!("the probe gave its script up\n{said}")))
+            },
+        );
+        match ended {
+            Ok(Ok(said)) => (probe, said),
+            Ok(Err(why)) | Err(why) => {
+                panic!("{why}\n--- host ---\n{}", read_captured(&mut self.log))
+            }
+        }
+    }
+}
+
+/// The command of a probe at `binary` that runs `steps`, in their order, against `addr`.
+fn probe_command(binary: &Path, addr: &str, steps: &[(&str, String)]) -> Command {
+    let mut command = Command::new(binary);
+    command.arg("--connect").arg(addr).env("RUST_LOG", "info");
+    for (flag, value) in steps {
+        command.arg(flag).arg(value);
+    }
+    command
 }
 
 /// The `replies=<n>` the probe printed for a given step.

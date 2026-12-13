@@ -195,8 +195,8 @@ def build(named: tuple[str, str], only: list[str] | None) -> int:
     package = importlib.import_module("pico_windows_package")
     library = importlib.import_module("capi_library_build")
     try:
-        dll, capabilities, link_map, file = link(package, library, named, only,
-                                                 Path("target/ship-image").resolve())
+        scratch = importlib.import_module("artifact_root").artifact("target/ship-image")
+        dll, capabilities, link_map, file = link(package, library, named, only, scratch)
         sections = package.pe_sections(dll.read_bytes())
     except (Unbuilt, package.Refusal, OSError) as err:
         print(f"ship-image: {err}", file=sys.stderr)
@@ -333,10 +333,8 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    # Run as text in the tree measured (`python3 -c`), it is no file of that tree's and bx bounds it.
-    if "__file__" in globals():
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        import tool_memory
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import tool_memory
 
-        tool_memory.hold(__file__)
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

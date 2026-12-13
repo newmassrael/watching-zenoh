@@ -5,7 +5,7 @@
 
 use super::*;
 use wz_capi_port::{FilteredPut, FilteredWrite};
-use wz_session_core::face_send::{self, after_probe, AfterProbe, FaceSend, ProbeAnswer};
+use wz_session_core::face_send::{self, FaceSend};
 use wz_session_core::filter_verdicts::{PutBrings, PutWay};
 use wz_session_core::lent_push;
 use wz_session_core::link_restriction::RowLinks;
@@ -31,9 +31,12 @@ pub(in crate::engine) mod statements;
 // The subscribers' rows a read team hands a Push to with nothing of the session held.
 #[cfg(wz_pushes_apart)]
 pub(in crate::engine) mod published;
-// The Pushes of one publisher on one link such a read knows by their bytes and hands as a run.
+// The Pushes of one publisher on one link a read knows by their bytes and hands as a run, and the
+// count of the subscribers' rows a run stands on.
 #[cfg(wz_push_runs)]
 pub(in crate::engine) mod repeats;
+#[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
+pub(in crate::engine) mod rows_moved;
 
 pub(in crate::engine) use deciding::Fresh;
 pub(in crate::engine) use put::*;

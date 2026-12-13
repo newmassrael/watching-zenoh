@@ -11,14 +11,15 @@ use std::collections::VecDeque;
 use std::io;
 use std::sync::{Arc, Mutex};
 
+use wz_runtime_tokio::policy::EstablishmentFailure;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_fsm_unicast::{
     SessionFsmUnicastEvent as FsmEvent, SessionFsmUnicastMachine,
 };
 use wz_runtime_tokio::session_glue::{
     drive_session_until_terminal, new_session_actions, new_session_engine, poll_and_dispatch_one,
-    BoxedLinkDriver, IterationEvent, LinkSendOutcome, SessionActionsBinding, SessionInitParams,
-    SessionLinkActions, SessionTimeouts, SessionZid, SigningKey, WhatAmI,
+    BoxedLinkDriver, CloseReason, IterationEvent, LinkSendOutcome, SessionActionsBinding,
+    SessionInitParams, SessionLinkActions, SessionTimeouts, SessionZid, SigningKey, WhatAmI,
 };
 use wz_runtime_tokio::{LinkDriver, LinkEvent, LostCause, Reliability, RxFrame, TxFrame};
 
@@ -79,6 +80,34 @@ pub fn fixture_session_init_params() -> SessionInitParams {
             .into(),
         region: None,
         key_gate: wz_runtime_tokio::session_glue::OutboundKeyGate::Canon,
+    }
+}
+
+/// Every value of `establishment-failure` this build's domain keeps, each with
+/// [`fixture_session_init_params`] at it: what a test of an establishment that fails runs under.
+/// What the peer reads differs by the value ([`close_the_peer_reads`]); the state the session
+/// ends in and the reason it recorded do not.
+pub fn fixture_params_of_each_establishment_failure(
+) -> Vec<(EstablishmentFailure, SessionInitParams)> {
+    [
+        EstablishmentFailure::CloseWithReason,
+        EstablishmentFailure::Fin,
+    ]
+    .into_iter()
+    .filter_map(|failure| {
+        let mut params = fixture_session_init_params();
+        params.policy.select_establishment_failure(failure).ok()?;
+        Some((failure, params))
+    })
+    .collect()
+}
+
+/// The reason byte of the Close the peer of an establishment that failed for `reason` reads
+/// under `failure`, `None` where it reads the end of the stream alone.
+pub fn close_the_peer_reads(failure: EstablishmentFailure, reason: CloseReason) -> Option<u8> {
+    match failure {
+        EstablishmentFailure::CloseWithReason => Some(reason as u8),
+        EstablishmentFailure::Fin => None,
     }
 }
 

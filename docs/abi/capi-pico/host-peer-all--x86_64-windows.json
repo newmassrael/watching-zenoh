@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 89,
+ "revision": 90,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -54,6 +54,14 @@
    "breaks": [
     "macro ZEXT_CAP_ADVANCED_MISS_SELF_RETRACT removed",
     "macro ZEXT_FEATURE_ADVANCED_MISS_SELF_RETRACT removed"
+   ]
+  },
+  {
+   "major": 1,
+   "revision": 90,
+   "reason": "pico-defaults-1215: A break, approved by the owner's delegate, 2026-12-14: The header's value was false: it stated a receive cache no session of the library keeps. The owner\nruled on 2026-12-14 that the core's defaults are zenoh-pico's, whose default of this switch is 0;\nthe delegate applied that ruling to this macro, which was not put to the owner by itself.",
+   "breaks": [
+    "macro Z_FEATURE_RX_CACHE: = 1 -> = 0"
    ]
   }
  ],
@@ -2812,7 +2820,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 89",
+  "ZEXT_ABI_REVISION": "= 90",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -3581,7 +3589,7 @@
   "Z_FEATURE_QUERY": "= 1",
   "Z_FEATURE_QUERYABLE": "= 1",
   "Z_FEATURE_RAWETH_TRANSPORT": "= 0",
-  "Z_FEATURE_RX_CACHE": "= 1",
+  "Z_FEATURE_RX_CACHE": "= 0",
   "Z_FEATURE_SCOUTING": "= 1",
   "Z_FEATURE_SESSION_CHECK": "= 1",
   "Z_FEATURE_SUBSCRIPTION": "= 1",

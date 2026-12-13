@@ -219,6 +219,82 @@ impl<'a> Pointer<'a> {
         })
     }
 
+    /// The refusal of what stands here for something `name` is, between what a sentence says
+    /// `before` it and `after`. One call of few words, as most refusals name one thing.
+    #[inline(never)]
+    pub fn refuse_named(&self, before: &str, name: &str, after: &str) -> Refused {
+        refusal![self, before, name, after]
+    }
+
+    /// Refuse a list of `len` items where `whole` has 1 to `most` `items`.
+    #[inline(never)]
+    pub fn check_count(
+        &self,
+        len: usize,
+        most: usize,
+        whole: &str,
+        items: &str,
+    ) -> Result<(), Refused> {
+        match (1..=most).contains(&len) {
+            true => Ok(()),
+            false => Err(refusal![
+                self,
+                whole,
+                " has 1 to ",
+                most,
+                " ",
+                items,
+                ", this one has ",
+                len
+            ]),
+        }
+    }
+
+    /// `value` where `what` is 1 to `most` of `unit`, and refused otherwise.
+    #[inline(never)]
+    pub fn check_range(
+        &self,
+        value: u64,
+        most: u64,
+        what: &str,
+        unit: &str,
+    ) -> Result<u64, Refused> {
+        match (1..=most).contains(&value) {
+            true => Ok(value),
+            false => Err(refusal![
+                self,
+                what,
+                " 1 to ",
+                most,
+                unit,
+                ", this one is ",
+                value
+            ]),
+        }
+    }
+
+    /// The members of the object this points at, which holds no key but those of `allowed`
+    /// ([`key_names`]) and none twice.
+    #[inline(never)]
+    pub fn members<'b>(
+        &'b self,
+        value: &'b Json5Value,
+        allowed: &str,
+    ) -> Result<Members<'b>, Refused> {
+        let entries = self.object(value)?;
+        self.check_keys(entries, allowed)?;
+        Ok(Members { at: self, entries })
+    }
+
+    /// The members of the object this points at, whose keys are the document's own names, none
+    /// twice.
+    #[inline(never)]
+    pub fn named<'v>(&self, value: &'v Json5Value) -> Result<&'v Entries, Refused> {
+        let entries = self.object(value)?;
+        self.check_distinct(entries)?;
+        Ok(entries)
+    }
+
     /// Which of `words`, listed as a refusal lists keys ([`key_names`]), the string this points at
     /// is, by its place in the list; any other is refused for what it is `not`.
     #[inline(never)]
@@ -340,6 +416,71 @@ impl<'a> Pointer<'a> {
     }
 }
 
+/// The members of an object, read by their keys: each is refused at its own place, and a missing one
+/// at the object's. One call a member, whatever it is read as.
+#[derive(Debug, Clone, Copy)]
+pub struct Members<'a> {
+    at: &'a Pointer<'a>,
+    entries: &'a Entries,
+}
+
+impl<'a> Members<'a> {
+    /// An object at `at` that is left out, and so has no member.
+    pub const fn none(at: &'a Pointer<'a>) -> Self {
+        Self { at, entries: &[] }
+    }
+
+    /// Where the object stands.
+    pub const fn at(&self) -> &'a Pointer<'a> {
+        self.at
+    }
+
+    /// The members themselves.
+    pub const fn entries(&self) -> &'a Entries {
+        self.entries
+    }
+
+    /// Where the member `key` stands.
+    pub fn key<'b>(&self, key: &'b str) -> Pointer<'b>
+    where
+        'a: 'b,
+    {
+        self.at.key(key)
+    }
+
+    /// The member `key`, when there is one.
+    pub fn get(&self, key: &str) -> Option<&'a Json5Value> {
+        optional(self.entries, key)
+    }
+
+    /// The member `key`.
+    pub fn required(&self, key: &str) -> Result<&'a Json5Value, Refused> {
+        self.at.required(self.entries, key)
+    }
+
+    /// The number `key` is.
+    #[inline(never)]
+    pub fn uint(&self, key: &str) -> Result<u64, Refused> {
+        self.key(key).read_uint(self.required(key)?)
+    }
+
+    /// The string `key` is.
+    #[inline(never)]
+    pub fn string(&self, key: &str) -> Result<&'a str, Refused> {
+        self.key(key).read_string(self.required(key)?)
+    }
+
+    /// Which of `words` the member `key` is, by its place in the list
+    /// ([`Pointer::choose`]): the first where it is left out.
+    #[inline(never)]
+    pub fn choice(&self, key: &str, words: &str, not: &str) -> Result<usize, Refused> {
+        match self.get(key) {
+            Some(value) => self.key(key).choose(value, words, not),
+            None => Ok(0),
+        }
+    }
+}
+
 /// `path` with the member `key` below it, written out. A reader holds a
 /// [`Pointer`] instead, which is written out only for a refusal.
 pub fn child(path: &str, key: &str) -> String {
@@ -455,7 +596,7 @@ mod tests {
 
     use wz_session_core::json5::Json5Value;
 
-    use super::{at, check_keys, child, key_names, DocError, Pointer};
+    use super::{at, check_keys, child, key_names, DocError, Members, Pointer};
 
     /// A key the list names is taken and another is refused with the list as written; a name is
     /// matched whole, not as the start of a longer one. Turned red by a list split at other than
@@ -476,6 +617,64 @@ mod tests {
                 reason: String::from("unknown key `bytes` (allowed here: name, byte)"),
             }))
         );
+    }
+
+    /// A member is read at its own place, one left out refused at the object's or, where a word is
+    /// chosen, read as the first; a count and a number past their bounds name the bound. Turned red
+    /// by a place or a sentence of another shape, or a bound taken for its neighbour.
+    #[test]
+    fn a_member_is_read_and_refused_at_its_own_place() {
+        let refused = |path: &str, reason: &str| DocError::Invalid {
+            path: String::from(path),
+            reason: String::from(reason),
+        };
+        let here = Pointer::text("/o");
+        let value = Json5Value::Object(Vec::from([
+            (String::from("n"), Json5Value::Number(String::from("7"))),
+            (String::from("w"), Json5Value::String(String::from("b"))),
+        ]));
+        let o = here.members(&value, "n, w, z").expect("an object");
+        assert_eq!((o.uint("n"), o.string("w")), (Ok(7), Ok("b")));
+        assert_eq!(o.choice("w", "a, b", "a letter"), Ok(1));
+        assert_eq!(o.choice("z", "a, b", "a letter"), Ok(0));
+        assert_eq!(
+            o.uint("w").map_err(DocError::from),
+            Err(refused(
+                "/o/w",
+                "`b` is not an unsigned integer: write decimal digits with no sign or leading \
+                 zero, or `0x` and hex digits"
+            ))
+        );
+        assert_eq!(
+            o.string("z").map_err(DocError::from),
+            Err(refused("/o", "the key `z` is required"))
+        );
+        let none = Members::none(&here);
+        assert_eq!((none.get("n"), none.choice("w", "a, b", "")), (None, Ok(0)));
+        assert_eq!(
+            here.members(&value, "n")
+                .map(|_| ())
+                .map_err(DocError::from),
+            Err(refused("/o/w", "unknown key `w` (allowed here: n)"))
+        );
+        assert_eq!(*here.refuse_named("a ", "b", " c"), refused("/o", "a b c"));
+
+        let count = |len| {
+            here.check_count(len, 2, "a box", "lids")
+                .map_err(DocError::from)
+        };
+        assert_eq!((count(1), count(2)), (Ok(()), Ok(())));
+        let wrong = "a box has 1 to 2 lids, this one has 3";
+        assert_eq!(count(3), Err(refused("/o", wrong)));
+        assert!(count(0).is_err());
+        let range = |value| {
+            here.check_range(value, 9, "a lid is", " bytes wide")
+                .map_err(DocError::from)
+        };
+        assert_eq!((range(1), range(9)), (Ok(1), Ok(9)));
+        let wrong = "a lid is 1 to 9 bytes wide, this one is 10";
+        assert_eq!(range(10), Err(refused("/o", wrong)));
+        assert!(range(0).is_err());
     }
 
     /// A word is its place in the list, matched whole; another word, and what is no string, is

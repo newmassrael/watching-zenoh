@@ -23,6 +23,10 @@
 (* Withdrawing and Refused), so the answer to an open the session waits on *)
 (* is the same however late it asks (OpenAnswerKept).                      *)
 (*                                                                         *)
+(* The program may tell a link's end before the session lets the link go,  *)
+(* and no close is owed, or while it does, and the close owed stays        *)
+(* (CloseOwedByLetGo, CloseOwedUntilClosed).                               *)
+(*                                                                         *)
 (* Parts, each a constant a configuration sets FALSE and must fail without *)
 (* (README.md says what each keeps and what fails):                       *)
 (*   SeeWritables, ResumeAtOffset, OneCallPerLink, RefuseTakesNothing,     *)
@@ -897,6 +901,23 @@ OpenAnswer(l) ==
 OpenAnswerKept ==
     [][\A l \in Links : OpenAnswer(l) # "opening" => OpenAnswer(l)' = OpenAnswer(l)]_vars
 
+\* The session owes the program a close on l, or the program's close is out: due in the table,
+\* taken by the host and not yet called, or called and not returned.
+CloseOwed(l) == closeDue[l] \/ (hostPh = "close" /\ hostL = l) \/ closeOut[l]
+\* Who closes a link is settled in the step that lets it go, by whether the table had heard its
+\* end: a link not ended owes a close from that step, one that ended owes none, and at no other
+\* step does a close come to be owed. What settles it is the table hearing the end, not the
+\* program telling it: a send the program answered closed and the table has not heard yet leaves
+\* its link not ended.
+CloseOwedByLetGo ==
+    [][\A l \in Links : (~CloseOwed(l) /\ CloseOwed(l)')
+                          <=> (~released[l] /\ released'[l] /\ m[l] \notin Ended)]_vars
+\* A close owed stays owed until the program's close returns, whatever the program says of the link
+\* meanwhile: an end told on a link the session is letting go (Closing, Withdrawing) ends it and
+\* takes nothing from what it owes. With CloseOnce, such a link is closed once.
+CloseOwedUntilClosed ==
+    [][\A l \in Links : (CloseOwed(l) /\ ~CloseOwed(l)') => closeOut[l]]_vars
+
 (***************************************************************************)
 (* Invariants                                                              *)
 (***************************************************************************)
@@ -1387,6 +1408,22 @@ ProgramClosedForgetsUp(l) ==
     /\ freed' = [freed EXCEPT ![l] = Done(l, "Refused", released[l], closeDue[l], drainDue[l],
                                          hostPh, hostL, tcalls[l])]
     /\ UNCHANGED <<released, closeDue, drainDue, sending, writables, sinceBegin>>
+    /\ UNCHANGED <<taken, blocks, owesWritable, spurious>>
+    /\ UNCHANGED <<calls, openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns,
+                      hostPh, hostL, wanted, off, offEnd, tk, blockedAns, writableSince, fatal,
+                      handed, read, refusedFull, waitsDrained, given>>
+    /\ UNCHANGED <<waiting, lent>>
+
+\* For ProgramClosed: an end told on a link the session is letting go takes back the close the link
+\* owes, as a table that reads every end the program tells as one told first.
+ProgramClosedTakesBackClose(l) ==
+    /\ Held(l) /\ m[l] \notin Ended /\ Named(l)
+    /\ m' = [m EXCEPT ![l] = EndOf(l)]
+    /\ pendingOpen' = [pendingOpen EXCEPT ![l] = FALSE]
+    /\ closeDue' = [closeDue EXCEPT ![l] = FALSE]
+    /\ freed' = [freed EXCEPT ![l] = Done(l, EndOf(l), released[l], FALSE, drainDue[l],
+                                         hostPh, hostL, tcalls[l])]
+    /\ UNCHANGED <<released, drainDue, sending, writables, sinceBegin>>
     /\ UNCHANGED <<taken, blocks, owesWritable, spurious>>
     /\ UNCHANGED <<calls, openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns,
                       hostPh, hostL, wanted, off, offEnd, tk, blockedAns, writableSince, fatal,

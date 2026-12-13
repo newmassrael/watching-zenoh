@@ -53,7 +53,7 @@
 //! takes the file's options and NOT those of the message around it.
 //!
 //! The same merge gives the `int_size` in force for one field, which is what
-//! [`crate::proto_range`] judges a field's integer range by: one reader of the
+//! `wz_app_frame::proto_range` judges a field's integer range by: one reader of the
 //! options for the size and the range, so the two cannot read a schema apart. The
 //! options of a file are read through [`FileOptions`], so the merge is the same
 //! over the linker a schema is read with and over the schema set a payload keeps.

@@ -72,6 +72,7 @@ _RAN = re.compile(r"^test (.+?) \.\.\. ")
 _FAILED = re.compile(r"^test (.+?) \.\.\. FAILED\s*$")
 _SUMMARY = re.compile(r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed")
 _IGNORED = re.compile(r"^test result: (?:ok|FAILED)\. \d+ passed; \d+ failed; (\d+) ignored")
+_COUNTED = re.compile(r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored")
 _HASH = re.compile(r"-[0-9a-f]{16}$")
 
 
@@ -244,6 +245,17 @@ def summed(text: str) -> tuple[int, int]:
     return p, f
 
 
+def counted(lines: list[str]) -> int | None:
+    """How many tests a binary's own summaries count, passed, failed and ignored together; None
+    where it printed none."""
+    out = None
+    for line in lines:
+        m = _COUNTED.match(line)
+        if m:
+            out = (out or 0) + sum(int(n) for n in m.groups())
+    return out
+
+
 def none_passed_because(text: str, failed_count: int) -> str:
     """Why no test of a run passed, as far as its libtest summaries say: a cause the run did not
     print is not named, so a run cut short is not read as one whose tests were ignored."""
@@ -297,6 +309,12 @@ def judge(list_text: str, run_text: str, rc: int, argv: list[str]) -> tuple[list
                                 "started the binary")
             continue
         seen, stray = ran(lines, listed_here)
+        # A test's result line is one write among others': a thread the test left printing, or the
+        # standard error a panic's backtrace goes to, lands inside it, and the line no longer reads.
+        # The binary's summary counts what it ran, and the run selects what the listing did, so a
+        # count equal to the listing's is every listed test run.
+        if not stray and counted(lines) == len(listed_here):
+            seen = set(listed_here)
         for name in sorted(listed_here - seen):
             findings.append(f"{key}: listed and not run: {name}")
         for name in sorted(stray):
@@ -547,9 +565,21 @@ def selftest() -> int:
     _, by_crate = judge(LIST_OUT, RUN_OUT, 0, ["cargo", "test", "--workspace"])
     expect("without one named package the binary's crate names it",
            "wz_x|src/lib.rs|a::one" in by_crate and "e2e|tests/e2e.rs|walks" in by_crate, by_crate)
-    skipped = RUN_OUT.replace("test a::two ... ok\n", "")
+    skipped = RUN_OUT.replace("test a::two ... ok\n", "").replace("2 passed; 0 failed; 1 ignored",
+                                                                   "1 passed; 0 failed; 1 ignored")
     findings, _ = judge(LIST_OUT, skipped, 0, argv)
     expect("a listed test the run never printed is red",
+           any("listed and not run: a::two" in f for f in findings), findings)
+    torn = RUN_OUT.replace("test a::two ... ok\n", "   8: test a::two ... ok.\n\\src\\sync.rs:164\n")
+    findings, names = judge(LIST_OUT, torn, 0, argv)
+    expect("a result line another write landed in is the test the binary's summary counts",
+           torn != RUN_OUT and findings == [] and "wz-x|src/lib.rs|a::two" in names, (findings, names))
+    findings, _ = judge(LIST_OUT, torn.replace("2 passed; 0 failed; 1 ignored", "1 passed; 1 failed; 1 ignored"),
+                        101, argv)
+    expect("a torn line of a test that failed is red by the summary's count and the exit",
+           any("exited 101" in f for f in findings) and "libtest reports 1 failed" in findings, findings)
+    findings, _ = judge(LIST_OUT, torn.split("test result:")[0], 0, argv)
+    expect("a torn line with no summary to count it is red",
            any("listed and not run: a::two" in f for f in findings), findings)
     failing = RUN_OUT.replace("test a::two ... ok", "test a::two ... FAILED").replace(
         "2 passed; 0 failed; 1 ignored", "1 passed; 1 failed; 1 ignored")

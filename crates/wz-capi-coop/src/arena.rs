@@ -4864,8 +4864,9 @@ impl SessionArena {
     }
 
     /// The arena, to lend from: by the open, where it lends the arena more than its placer's
-    /// tables (the faces' spans and pools, the ports' rows), and by the tests that lend its rows.
-    #[cfg(any(test, wz_face_spans))]
+    /// tables (the faces' spans and pools, the ports' rows, the queues of a program's links), and
+    /// by the tests that lend its rows.
+    #[cfg(any(test, wz_face_spans, feature = "app-transport"))]
     pub(crate) fn arena_mut(&mut self) -> &mut Arena {
         &mut self.arena
     }

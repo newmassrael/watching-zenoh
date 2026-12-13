@@ -124,7 +124,6 @@
       "device_requires": [
         "entropy",
         "interface-list",
-        "multicast",
         "name-resolution",
         "sockets-tcp",
         "sockets-udp",
@@ -137,7 +136,6 @@
       ],
       "may_require": [
         "interface-list",
-        "multicast",
         "name-resolution",
         "sockets-tcp",
         "sockets-udp",
@@ -154,7 +152,7 @@
     },
     {
       "path": "include/zenoh-pico/config.h",
-      "sha256": "130eab7e85ffc65f19ec9110efc01fd313e4d01e23e3e3d4cbb85c85858bb897",
+      "sha256": "024b2a89b26f0262da020fb9c4943c62479acc3a0afab51eec8dfce512029baa",
       "size": 23006
     }
   ]

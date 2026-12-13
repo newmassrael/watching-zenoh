@@ -2542,7 +2542,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     // Out of line: inlined in the walk of the faces, the put's bytes would be counted by a writer of
     // their own.
     #[inline(never)]
-    pub(super) fn publish(&self, put: GroupPut<'_>) -> GroupsSent {
+    pub(super) fn publish(&self, put: &GroupPut<'_>) -> GroupsSent {
         let Some(link) = self.link else {
             return GroupsSent::NONE;
         };
@@ -2563,7 +2563,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     /// Write `put` on the group's open link ([`Self::publish`]).
     #[inline]
-    fn write_put(&self, put: GroupPut<'_>) -> Result<usize, FanoutError> {
+    fn write_put(&self, put: &GroupPut<'_>) -> Result<usize, FanoutError> {
         // A put the egress rules of a governed group refuse is not written, and answers as one
         // that was, as a link's refused put does; one they give a QoS of its own leaves with it.
         #[cfg(feature = "access-acl-multicast")]
@@ -2589,17 +2589,20 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         #[cfg(all(feature = "access-acl-multicast", feature = "access-qos-overwrite"))]
         let overwritten;
         #[cfg(all(feature = "access-acl-multicast", feature = "access-qos-overwrite"))]
+        let judged;
+        #[cfg(all(feature = "access-acl-multicast", feature = "access-qos-overwrite"))]
         let put = match verdict {
             EgressVerdict::AdmitWith(qos) => {
                 overwritten = PushMetadata {
                     qos: Some(qos),
                     ..put.meta.clone()
                 };
-                GroupPut {
+                judged = GroupPut {
                     meta: &overwritten,
                     priority: qos.priority(),
-                    ..put
-                }
+                    ..*put
+                };
+                &judged
             }
             _ => put,
         };
@@ -2649,7 +2652,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     #[cfg(feature = "transport-shm")]
     fn publish_shm(
         &self,
-        put: GroupPut<'_>,
+        put: &GroupPut<'_>,
         mapping_id: wz_session_core::wire_id::ExprId,
         suffix: Option<&str>,
         buffer: &wz_session_core::extshm::ShmSendHandle,
@@ -6509,8 +6512,9 @@ mod place_tests {
         let chains = wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
             .expect("the allocator has the chain table's count");
         #[cfg(wz_on_use)]
-        let mut table =
-            Table::counted(2, &chains, member_keys()).expect("the allocator holds both rows");
+        // Counted as the plan counts the groups a config names, the one way an open counts them.
+        let mut table = Table::counted(crate::arena::group_rows(2), &chains, member_keys())
+            .expect("the allocator holds the rows");
         let first = table.slot(0).expect("the first group's row");
         #[cfg(feature = "multicast-beside-unicast")]
         assert!(table.slot(1).is_some(), "the second group's row");

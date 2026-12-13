@@ -14,9 +14,13 @@ from /proc while it runs; a cap stops the group, so a measurement cannot take a 
 not call `hold`; where a table names no script, a flag its script does not name, or a value out of
 its form; and, for each `--selftest` table of a tool the change touches (all of them with `--all`),
 where that run held more than its budget or failed. A selftest is the tool's representative
-input and takes seconds, so the check is a gate a push can run.
+input and takes seconds, so the check is a gate a push can run. `--range A..B` runs no selftest and
+says only what the table and the `__main__` blocks say of the tools that range changes: what a
+landing is asked (`land_preflight.py`), since a tool added with no row or no hold is refused
+otherwise by a lane after it.
 
     python3 scripts/lib/tool_memory_gate.py --check [--all] [--base REV]
+    python3 scripts/lib/tool_memory_gate.py --range A..B
     python3 scripts/lib/tool_memory_gate.py --measure [--cap-mb N] [--timeout S] -- SCRIPT [ARGS...]
     python3 scripts/lib/tool_memory_gate.py --census [--cap-mb N] [--timeout S] [--out FILE] [--also 'SCRIPT ARGS']...
     python3 scripts/lib/tool_memory_gate.py --selftest
@@ -236,11 +240,13 @@ def holds_first(block: list[ast.stmt]) -> bool:
     return False
 
 
-def tools(root: pathlib.Path) -> dict[str, tuple[str, bool]]:
+def tools(root: pathlib.Path, only: set[str] | None = None) -> dict[str, tuple[str, bool]]:
     """Each tool of scripts/lib (a module with a `__main__` block of its own), its text, and whether
-    the block holds it first."""
+    the block holds it first; of those `only` names, where it is given."""
     out = {}
     for path in sorted((root / LIB).glob("*.py")):
+        if only is not None and path.name not in only:
+            continue
         text = path.read_text(encoding="utf-8", errors="replace")
         block = main_block(text)
         if block is not None:
@@ -248,9 +254,10 @@ def tools(root: pathlib.Path) -> dict[str, tuple[str, bool]]:
     return out
 
 
-def table_findings(root: pathlib.Path, budgets: dict[str, Budget]) -> list[str]:
+def table_findings(root: pathlib.Path, budgets: dict[str, Budget], only: set[str] | None = None) -> list[str]:
+    """What the table and the tools say against each other; of the tools `only` names, where it is given."""
     found = []
-    texts = tools(root)
+    texts = tools(root, only)
     for name, (text, held) in texts.items():
         if name not in budgets:
             found.append(f'{name}: a tool with no [tool."{name}"] in {TABLE}')
@@ -259,6 +266,8 @@ def table_findings(root: pathlib.Path, budgets: dict[str, Budget]) -> list[str]:
         if "--selftest" in _FLAG.findall(text) and f"{name} --selftest" not in budgets:
             found.append(f'{name}: has a --selftest and no [tool."{name} --selftest"] in {TABLE}')
     for b in budgets.values():
+        if only is not None and b.script not in only:
+            continue
         if b.script not in texts:
             found.append(f"{b.name}: names no tool of {LIB}")
         elif b.flag is not None and b.flag not in _FLAG.findall(texts[b.script][0]):
@@ -274,6 +283,17 @@ def changed_tools(root: pathlib.Path, base: str) -> set[str] | None:
     if done.returncode != 0:
         return None
     return {pathlib.PurePosixPath(p).name for p in done.stdout.split()}
+
+
+def range_findings(root: pathlib.Path, range_: str) -> list[str]:
+    """What the table says of the tools the commits of `range_` change, no selftest run."""
+    touched = changed_tools(root, range_)
+    if touched is None:
+        return [f"git says nothing of what {range_} changes"]
+    try:
+        return table_findings(root, read_table(root / TABLE), touched)
+    except (OSError, Malformed) as e:
+        return [f"{TABLE}: {e}"]
 
 
 def check(root: pathlib.Path = ROOT, every: bool = True, base: str = "origin/main",
@@ -867,6 +887,15 @@ def selftest() -> int:
             over = check(root, say=said.append)
         expect("a selftest over its budget is a finding", any(f.startswith("holds.py --selftest: ") for f in over),
                over)
+        # Red if a landing is refused for a tool it does not change, or passes one it adds with no row.
+        budgets_now = read_table(lib / "tool_budgets.toml")
+        of_two = table_findings(root, budgets_now, {"norow.py", "holds.py"})
+        expect("the findings of a range are those of the tools it changes", len(of_two) >= 1
+               and all(f.startswith("norow.py: ") for f in of_two), of_two)
+        expect("a tool a range removes leaves its rows as findings", table_findings(root, budgets_now, {"missing.py"})
+               == [f"missing.py: names no tool of {LIB}"], table_findings(root, budgets_now, {"missing.py"}))
+        expect("a range of no tool has no finding", table_findings(root, budgets_now, set()) == [])
+        expect("a range git cannot read is a finding", len(range_findings(root.parent / "no-such-tree", "a..b")) == 1)
         expect("a check of a table that is no table is one finding",
                len(check(root.parent / "no-such-tree")) == 1)
         listed = [c for c in census_commands(root) if c[0].endswith("nohold.py")]
@@ -888,6 +917,7 @@ def main(argv: list[str]) -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--selftest", action="store_true")
     mode.add_argument("--check", action="store_true")
+    mode.add_argument("--range", dest="range_", metavar="A..B", help="the table's findings of the tools A..B changes")
     mode.add_argument("--measure", action="store_true")
     mode.add_argument("--census", action="store_true")
     parser.add_argument("--all", action="store_true", help="with --check: measure every selftest")
@@ -916,11 +946,14 @@ def main(argv: list[str]) -> int:
         return 0 if got.rc == 0 else 1
     if args.command:
         parser.error("--check takes no command")
-    found = check(every=args.all, base=args.base)
+    found = range_findings(ROOT, args.range_) if args.range_ else check(every=args.all, base=args.base)
     for line in found:
         print(f"tool_memory_gate: FAIL {line}")
     if found:
         return 1
+    if args.range_:
+        print(f"tool_memory_gate: PASS -- each tool {args.range_} changes has its budget and holds itself to it")
+        return 0
     print(f"tool_memory_gate: PASS -- every tool of {LIB} has its budget in {TABLE} and holds itself to it")
     return 0
 

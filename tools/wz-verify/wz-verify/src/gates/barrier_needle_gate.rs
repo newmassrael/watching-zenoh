@@ -18,7 +18,9 @@
 //! a finding. The producers are the string literals of the non-test `crates/*/src/**` code of every
 //! crate that is not test support, of the tracked C sources and the vendored zenoh-pico tree, and
 //! the C probes embedded in tests, each read as a template whose placeholders print one token. A
-//! needle that is no substring of what some template can print is a finding.
+//! needle that is no substring of what some template can print is a finding. The crates of the zenoh
+//! family print upstream's words, so the search leaves them out and a barrier on a node of that API
+//! names its line there by a `barrier-producer` declaration.
 //!
 //! # Differences from the script
 //!
@@ -774,6 +776,9 @@ fn is_test_support(krate: &str) -> bool {
     krate == "wz-integration-tests" || krate.ends_with("test-support") || krate.ends_with("-tests")
 }
 
+/// The crates that print upstream zenoh's words as their own (the drop-in of its API). What they
+/// print says nothing of a needle meant for a program of wz, so the search leaves them out; a
+/// `barrier-producer` declaration may name one, for a barrier on a program built over them.
 fn is_family(krate: &str) -> bool {
     krate == "wz-zenoh" || krate.starts_with("wz-zenoh-")
 }
@@ -1907,8 +1912,9 @@ fn report(findings: &[String], pop: &Population) -> Report {
     report
 }
 
-/// The literals of a producer file (not test support, not test code), and for a Rust file the
-/// template of each of its part arrays; none when it is no producer file.
+/// The literals of a file a declaration may name as its needle's producer (not test support, not
+/// test code), and for a Rust file the template of each of its part arrays; none when it is no such
+/// file.
 fn producer_literals(corpus: &Corpus, rel: &str) -> Option<Vec<String>> {
     let text = corpus.text(rel).ok().flatten()?;
     if ends_with_c(rel) {
@@ -1920,7 +1926,7 @@ fn producer_literals(corpus: &Corpus, rel: &str) -> Option<Vec<String>> {
                 .collect(),
         );
     }
-    if !rel.contains("/src/") || not_a_producer(&crate_of(rel)) {
+    if !rel.contains("/src/") || is_test_support(&crate_of(rel)) {
         return None;
     }
     let v = views(text);
@@ -2662,6 +2668,32 @@ mod tests {
     fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
         assert!(super::GATE.wired());
         assert_eq!(super::GATE.name(), "barrier_needle_gate");
+    }
+
+    /// The search reads no crate of the zenoh family, whose words are upstream's; a declaration
+    /// may name one, and a crate of test support stays no producer to either.
+    #[test]
+    fn barrier_needle_gate_reads_a_family_crate_for_a_declaration_alone() {
+        let line = "fn f() { error!(\"Error inserting {} : {} - {}\", k, v, e); }\n";
+        let corpus = Corpus::in_memory([
+            ("crates/wz-zenoh/src/api/admin.rs", line),
+            ("crates/wz-host-test-support/src/lib.rs", line),
+        ]);
+        let read = |rel: &str| producer_literals(&corpus, rel);
+        assert!(!is_producer_source("crates/wz-zenoh/src/api/admin.rs"));
+        assert!(read("crates/wz-host-test-support/src/lib.rs").is_none());
+        let named = |krate: &str| {
+            format!(
+                "// barrier-producer: crates/{krate} @ \"Error inserting {{}} : {{}} - {{}}\" for \
+                 \" - Error inserting \"\n"
+            )
+        };
+        let family = named("wz-zenoh/src/api/admin.rs");
+        let mut d = Declarations::new(&[("a.rs", family.as_str())]);
+        assert!(d.producer(" - Error inserting ", &read) && d.stale().is_empty());
+        let support = named("wz-host-test-support/src/lib.rs");
+        let mut d = Declarations::new(&[("a.rs", support.as_str())]);
+        assert!(!d.producer(" - Error inserting ", &read));
     }
 
     fn run_rows(group: fn(&mut Rows)) -> Rows {

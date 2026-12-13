@@ -70,14 +70,20 @@ const _: () = assert!(
     "a link's end is held whole"
 );
 
-/// `text` held in place, whole: every text a snapshot or a row is handed was held to the bound of
-/// its place before it, by the engine that admitted the link (`LinkEnds::held_whole`) or by the
-/// join of the group, each of which refuses a longer one.
+/// `text` held in a place of its own, as [`hold_in`] holds it.
 fn held<const N: usize>(text: &str) -> PlacedText<N> {
     let mut held = PlacedText::new();
-    let whole = held.push_str(text).is_ok();
-    debug_assert!(whole, "a text past the bound its door held it to: {text}");
+    hold_in(&mut held, text);
     held
+}
+
+/// `text` held in `place`, whole, in place of what it held: every text a snapshot or a row is
+/// handed was held to the bound of its place before it, by the engine that admitted the link
+/// (`LinkEnds::held_whole`) or by the join of the group, each of which refuses a longer one.
+fn hold_in<const N: usize>(place: &mut PlacedText<N>, text: &str) {
+    place.clear();
+    let whole = place.push_str(text).is_ok();
+    debug_assert!(whole, "a text past the bound its door held it to: {text}");
 }
 
 /// One PHYSICAL link of an established face, held in place: a snapshot takes nothing of the heap
@@ -581,6 +587,14 @@ impl LentEnd {
             Self::Named(name) => LinkEnd::Named(texts.text(name)),
         }
     }
+
+    /// The handle the end is named by, to be named anew; `None` for an address.
+    fn named_mut(&mut self) -> Option<&mut TextId> {
+        match self {
+            Self::Ip(_) => None,
+            Self::Named(name) => Some(name),
+        }
+    }
 }
 
 /// The two ends of a link as a [`FaceLinkRow`] holds them: the facts their locators are written
@@ -617,6 +631,18 @@ pub enum RowEnds {
     },
 }
 
+impl RowEnds {
+    /// The handles the two ends are named by, this end's and the peer's, to be named anew;
+    /// `None` for an end that names no text.
+    fn named_mut(&mut self) -> [Option<&mut TextId>; 2] {
+        match self {
+            Self::None | Self::Member { .. } => [None, None],
+            Self::Lent { src, dst, .. } => [src.named_mut(), dst.named_mut()],
+            Self::Written { src, dst } => [Some(src), Some(dst)],
+        }
+    }
+}
+
 /// The texts of a link's two ends held in place, entry `0` the source's and `1` the peer's, each
 /// the empty text until one is held. Plain bytes, so it is dropped with nothing to free.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -636,7 +662,7 @@ impl EndTexts {
     #[inline(never)]
     fn hold(&mut self, at: usize, text: &str) {
         if let Some(entry) = self.texts.get_mut(at) {
-            *entry = held(text);
+            hold_in(entry, text);
         }
     }
 }
@@ -720,26 +746,23 @@ impl LinkTexts {
     }
 
     /// `row`, read through `from`, the table of texts of its maker, as a reader is handed it: the
-    /// texts its handles name copied here, and the row naming them here.
+    /// texts its handles name copied here, and the row naming them here. Out of line: each reader
+    /// handed a row takes it through this one body.
+    #[inline(never)]
     pub fn copied<T: RowTexts + ?Sized>(row: &FaceLinkRow, from: &T) -> (FaceLinkRow, Self) {
-        let mut texts = Self::none();
-        let mut copy = *row;
-        copy.ends = match row.ends {
-            RowEnds::Lent { kind, src, dst } => RowEnds::Lent {
-                kind,
-                src: texts.copy_end(0, src, from),
-                dst: texts.copy_end(1, dst, from),
-            },
-            RowEnds::Written { src, dst } => RowEnds::Written {
-                src: texts.hold(0, from.text(src)),
-                dst: texts.hold(1, from.text(dst)),
-            },
-            ends @ (RowEnds::None | RowEnds::Member { .. }) => ends,
-        };
-        copy.group = row
-            .group
-            .map(|group| texts.hold_endpoint(from.endpoint(group)));
-        (copy, texts)
+        // The row is copied whole and its handles named anew where they lie: a row put together
+        // again, end by end, was a copy of the reading and the holding at each of them.
+        let mut copied = (*row, Self::none());
+        let (copy, texts) = &mut copied;
+        for (at, named) in (0u16..).zip(copy.ends.named_mut()) {
+            if let Some(id) = named {
+                *id = texts.hold(at, from.text(*id));
+            }
+        }
+        if let Some(group) = &mut copy.group {
+            *group = texts.hold_endpoint(from.endpoint(*group));
+        }
+        copied
     }
 
     /// Two locators written whole and the endpoint of the group under their link, as a snapshot
@@ -758,14 +781,6 @@ impl LinkTexts {
         (ends, group, texts)
     }
 
-    /// `end` as the row copied names it, its name copied into entry `at`.
-    fn copy_end<T: RowTexts + ?Sized>(&mut self, at: u16, end: LentEnd, from: &T) -> LentEnd {
-        match end {
-            LentEnd::Ip(addr) => LentEnd::Ip(addr),
-            LentEnd::Named(name) => LentEnd::Named(self.hold(at, from.text(name))),
-        }
-    }
-
     /// `text`, held in entry `at`, by the handle that names it. Out of line: each end and each
     /// written locator a row is copied with holds its text through it, and the copy of a text into
     /// its place is one body for them all.
@@ -777,7 +792,7 @@ impl LinkTexts {
 
     /// `endpoint`, held as the group's, by the handle that names it.
     fn hold_endpoint(&mut self, endpoint: &str) -> EndpointId {
-        self.group = Some(held(endpoint));
+        hold_in(self.group.insert(GroupRowText::new()), endpoint);
         EndpointId(0)
     }
 }
@@ -2390,6 +2405,22 @@ mod tests {
         let (copy, texts) = LinkTexts::copied(&ip, &names);
         assert_eq!(copy, ip, "an IP link's row names no text");
         assert_eq!(texts, LinkTexts::none());
+        let mut held = EndTexts::default();
+        held.hold(0, "tcp/a:1");
+        held.hold(1, "tcp/b:2");
+        let table = EndNames { names: held };
+        // The ends name the table's entries the other way round, so a copy that kept the handles
+        // would read them crossed.
+        let written = FaceLinkRow {
+            ends: RowEnds::Written {
+                src: TextId::new(1),
+                dst: TextId::new(0),
+            },
+            ..row
+        };
+        let (copy, texts) = LinkTexts::copied(&written, &table);
+        assert_eq!(copy.src_text(&texts).as_str(), "tcp/b:2");
+        assert_eq!(copy.dst_text(&texts).as_str(), "tcp/a:1");
         #[cfg(feature = "session-multicast")]
         {
             let member = crate::face_table::PeerFacts {

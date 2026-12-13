@@ -6,8 +6,10 @@
 //!
 //! The gate three callers run, as `scripts/wz-verify.sh upstream_citation_anchor_gate`: the C0
 //! form leg and the Layer Z resolution leg of `scripts/run-ci.sh`, and the prose check of
-//! `scripts/append-round.sh`. No hook runs it, so those legs judge a landing after it is on main
-//! (the deferred row of `hook_default_region_gate`). It is the port of the script of the same
+//! `scripts/append-round.sh`. Those legs judge a landing after it is on main (the deferred row of
+//! `hook_default_region_gate`). What a commit or an item does to the ratchets of the form arm is
+//! asked before that, by `wz-verify change` (`Gate::change`); whether a path and a needle still
+//! exist upstream is Layer Z's alone. It is the port of the script of the same
 //! name, whose output it gave byte for byte on a tree where the two readers agreed.
 //! That script now keeps only the resolver of the pinned checkout and the citation forms its
 //! importers use; the rule, the ratchets and every budget are this file's. The functions other gates
@@ -112,9 +114,9 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::{Outside, LOCATION};
-use wz_corpus::{py, SourceFile, Tracer};
+use wz_corpus::{py, Corpus, SourceFile, Tracer};
 
-use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+use crate::gate::{prog, Context, Found, Gate, Moved, Origin, Reads, Report};
 use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::jobs::par_map;
 
@@ -1845,7 +1847,7 @@ impl Budgets {
             rootless_total: 442,
             pico_line: 295,
             pico_bare: 117,
-            basename_line: 1002,
+            basename_line: 1001,
         }
     }
 
@@ -1853,6 +1855,40 @@ impl Budgets {
     pub fn undeclared(&self) -> usize {
         self.residue.values().sum()
     }
+}
+
+/// The budgets `text`, this file as some tree has it, states: what [`Budgets::tree`] is in a build
+/// of it. None where it states none in this form.
+fn stated(text: &str) -> Option<Budgets> {
+    let part = |from: &str, to: &str| Some(text.split_once(from)?.1.split_once(to)?.0);
+    let figures = part("pub fn tree() -> Budgets {\n", "\n    }\n")?;
+    let figure = |name: &str| {
+        figures.lines().find_map(|line| {
+            let rest = line.trim().strip_prefix(name)?.strip_prefix(": ")?;
+            rest.strip_suffix(',')?.parse().ok()
+        })
+    };
+    let row = |line: &str| {
+        let row = line.trim().strip_prefix("(\"")?.strip_suffix("),")?;
+        let (seg, n) = row.split_once("\", ")?;
+        Some((seg.to_string(), n.parse().ok()?))
+    };
+    Some(Budgets {
+        line: figure("line")?,
+        bare: figure("bare")?,
+        rootless_line: figure("rootless_line")?,
+        rootless_bare: figure("rootless_bare")?,
+        rootless_stale_line: figure("rootless_stale_line")?,
+        residue: part("const RESIDUE_ROWS: ", "\n];\n")?
+            .lines()
+            .skip(1)
+            .map(row)
+            .collect::<Option<_>>()?,
+        rootless_total: figure("rootless_total")?,
+        pico_line: figure("pico_line")?,
+        pico_bare: figure("pico_bare")?,
+        basename_line: figure("basename_line")?,
+    })
 }
 
 /// The tree a run reads: the tracked files, their cited texts and what else `run` asks of it.
@@ -1868,41 +1904,48 @@ pub struct Tree {
     pub runci: Option<String>,
 }
 
-/// `git ls-files` of the tree at `cx`, split on whitespace as the script splits it: the index's
+/// `git ls-files` of the tree `corpus` holds, split on whitespace as the script splits it: the index's
 /// paths, gitlinks among them, in its order.
-fn listing(cx: &Context) -> Result<Vec<String>, String> {
-    let corpus = cx.corpus().map_err(|e| e.to_string())?;
-    Ok(corpus
+fn listing(corpus: &Corpus) -> Vec<String> {
+    corpus
         .entries()
         .keys()
         .flat_map(|path| py::split_ws(path))
         .map(String::from)
-        .collect())
+        .collect()
+}
+
+/// Whether `path` is in a subtree that is not this tree's prose.
+fn skipped(path: &str) -> bool {
+    SKIP_PREFIXES.iter().any(|skip| path.starts_with(skip))
 }
 
 /// The paths of a listing outside the skipped subtrees.
 fn unskipped(listed: Vec<String>) -> Vec<String> {
-    listed
-        .into_iter()
-        .filter(|f| !SKIP_PREFIXES.iter().any(|skip| f.starts_with(skip)))
-        .collect()
+    listed.into_iter().filter(|f| !skipped(f)).collect()
 }
 
 /// `tracked_files`: the tracked paths of the tree at `cx`, the skipped subtrees left out.
 pub fn tracked_files(cx: &Context) -> Result<Vec<String>, String> {
-    Ok(unskipped(listing(cx)?))
+    let corpus = cx.corpus().map_err(|e| e.to_string())?;
+    Ok(unskipped(listing(corpus)))
 }
 
 impl Tree {
     /// The work tree of `cx`, each file read once through its corpus.
     pub fn of_work_tree(cx: &Context) -> Result<Tree, String> {
-        let listed = listing(cx)?;
+        let corpus = cx.corpus().map_err(|e| e.to_string())?;
+        Ok(Tree::of_corpus(corpus, pico_checkout(cx)?))
+    }
+
+    /// The tree `corpus` holds, its pico axis resolved against `pico`.
+    fn of_corpus(corpus: &Corpus, pico: PicoCheckout) -> Tree {
+        let listed = listing(corpus);
         let names = listed
             .iter()
             .map(|p| p.rsplit('/').next().unwrap_or(p).to_string())
             .collect();
         let files = unskipped(listed);
-        let corpus = cx.corpus().map_err(|e| e.to_string())?;
         let present: Vec<&SourceFile> = files.iter().filter_map(|f| corpus.file(f)).collect();
         let cited = corpus
             .par_map(&present, |file| {
@@ -1918,13 +1961,13 @@ impl Tree {
             .ok()
             .flatten()
             .map(py::universal_newlines);
-        Ok(Tree {
+        Tree {
             files,
             cited,
             names,
-            pico: pico_checkout(cx)?,
+            pico,
             runci,
-        })
+        }
     }
 
     /// A tree of the files handed in, tracked in path order, with `runci` beside them untracked
@@ -2504,6 +2547,273 @@ pub fn run(tree: &Tree, pin: Option<&Pin>, resolve: bool, budgets: &Budgets) -> 
     report
 }
 
+/// This file, which holds the budgets.
+const SOURCE: &str = "tools/wz-verify/wz-verify/src/gates/upstream_citation_anchor_gate.rs";
+
+/// What holds the form arm's deferral to a lane ([`resolution_arm_is_wired`]).
+const RUNCI: &str = "scripts/run-ci.sh";
+
+/// The directory names of `path`.
+fn directories(path: &str) -> Vec<&str> {
+    let mut comps = parts(path);
+    comps.pop();
+    comps
+}
+
+/// Whether a basename citation can name the file at `path`.
+fn nameable(path: &str) -> bool {
+    [".rs", ".c", ".h"].contains(&suffix(path))
+}
+
+/// Every occurrence of every form in `text`, in its order.
+fn occurrences(text: &str) -> String {
+    let mut hits: Vec<Hit> = resolved_forms()
+        .into_iter()
+        .chain([
+            &*ANY_TOKEN,
+            &*PICO_ANCHOR_CITE,
+            &*PICO_LINE_CITE,
+            &*PICO_BARE_CITE,
+            &*BASENAME_LINE_CITE,
+        ])
+        .flat_map(|form| form.finditer(text))
+        .collect();
+    hits.sort_by_key(|hit| (hit.start, hit.end));
+    hits.iter()
+        .map(|hit| hit.g(0))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The budgets of the tree `corpus` holds, which a parent of a change has of its own; `built`, those
+/// of this build, where it states none.
+fn budgets_of(corpus: &Corpus, built: &Budgets) -> Result<Budgets, String> {
+    let text = corpus.text(SOURCE).map_err(|e| e.to_string())?;
+    Ok(text.and_then(stated).unwrap_or_else(|| built.clone()))
+}
+
+/// What of the paths `moved` the form arm's counts depend on, as `corpus` has it: the same here and
+/// in a parent, the counts did not move. Nothing but the moved files is read.
+fn screen(
+    corpus: &Corpus,
+    moved: &BTreeSet<String>,
+    built: &Budgets,
+) -> Result<Vec<Found>, String> {
+    let listed = listing(corpus);
+    let names: HashSet<String> = listed
+        .iter()
+        .map(|p| p.rsplit('/').next().unwrap_or(p).to_string())
+        .collect();
+    let dirs = own_directory_names(&unskipped(listed));
+    let mut said = BTreeSet::new();
+    for path in moved {
+        if nameable(path) {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            said.insert(format!("{name} is tracked: {}", names.contains(name)));
+        }
+        if skipped(path) {
+            continue;
+        }
+        for dir in directories(path) {
+            said.insert(format!("{dir}/ is tracked: {}", dirs.contains(dir)));
+        }
+        let cited = match corpus.read(path).map_err(|e| e.to_string())? {
+            Some(bytes) => Cited::of_bytes(path, bytes),
+            None => None,
+        };
+        let cites = cited
+            .map(|file| occurrences(&file.text))
+            .unwrap_or_default();
+        said.insert(format!("{path} cites:\n{cites}"));
+    }
+    if moved.contains(SOURCE) {
+        let budgets = budgeted(&budgets_of(corpus, built)?);
+        said.insert(format!("the budgets are {budgets:?}"));
+    }
+    if moved.contains(RUNCI) {
+        let text = corpus.text(RUNCI).map_err(|e| e.to_string())?;
+        let wired = resolution_arm_is_wired(text.map(py::universal_newlines).as_deref());
+        said.insert(format!("the resolution arm is wired: {wired}"));
+    }
+    Ok(said
+        .into_iter()
+        .map(|key| Found {
+            text: key.clone(),
+            key,
+        })
+        .collect())
+}
+
+/// The ratchets of the form arm, each with its count over `files`.
+fn tallies(
+    files: &[Cited],
+    names: &HashSet<String>,
+    candidates: &BTreeSet<String>,
+) -> BTreeMap<String, usize> {
+    let (counts, _) = scan(files, None, None);
+    let (pico, _) = scan_pico(files, None);
+    let residue: BTreeMap<String, usize> = first_segment_occurrences(files)
+        .into_iter()
+        .filter(|(seg, _)| candidates.contains(seg))
+        .collect();
+    ratchets(
+        [
+            counts.line,
+            counts.bare,
+            counts.rootless_line,
+            counts.rootless_bare,
+        ],
+        [pico.line, pico.bare, scan_basenames(files, names)],
+        &residue,
+        counts.rootless_line + counts.rootless_bare + residue.values().sum::<usize>(),
+    )
+}
+
+/// The budget of each ratchet [`tallies`] counts.
+fn budgeted(budgets: &Budgets) -> BTreeMap<String, usize> {
+    ratchets(
+        [
+            budgets.line,
+            budgets.bare,
+            budgets.rootless_line,
+            budgets.rootless_bare,
+        ],
+        [budgets.pico_line, budgets.pico_bare, budgets.basename_line],
+        &budgets.residue,
+        budgets.rootless_total,
+    )
+}
+
+/// The figures of the form arm's ratchets under their names.
+fn ratchets(
+    [line, bare, rootless_line, rootless_bare]: [usize; 4],
+    [pico_line, pico_bare, basename]: [usize; 3],
+    residue: &BTreeMap<String, usize>,
+    rootless_total: usize,
+) -> BTreeMap<String, usize> {
+    [
+        ("line-form", line),
+        ("bare", bare),
+        ("root-less line-form", rootless_line),
+        ("root-less bare", rootless_bare),
+        ("root-less, of every segment,", rootless_total),
+        ("pico line-form", pico_line),
+        ("pico bare", pico_bare),
+        ("foreign basename line-form", basename),
+    ]
+    .into_iter()
+    .map(|(name, n)| (name.to_string(), n))
+    .chain(
+        residue
+            .iter()
+            .map(|(seg, n)| (format!("root-less `{seg}`"), *n)),
+    )
+    .collect()
+}
+
+/// The verdict of the form arm over `corpus`, as findings a parent's can be taken off of: one for
+/// each citation a ratchet is off the budget of its own tree by, so a tree that stands no farther
+/// from its budget than its parent did has no finding of its own, and a budget set off the count has.
+/// Both trees are counted by the rules of this build: what a change of those rules does to the counts
+/// is Layer Z's to say.
+fn off_budget(
+    corpus: &Corpus,
+    moved: &BTreeSet<String>,
+    built: &Budgets,
+) -> Result<Vec<Found>, String> {
+    let tree = Tree::of_corpus(corpus, PicoCheckout::unrecorded());
+    let taught = rootless_candidates(&tree.cited, &own_directory_names(&tree.files));
+    let candidates: BTreeSet<String> = taught
+        .iter()
+        .filter(|seg| !ROOTLESS_SEGMENTS.contains(&seg.as_str()))
+        .cloned()
+        .collect();
+    let mut found = Vec::new();
+    let mut say = |key: String, text: String| found.push(Found { key, text });
+
+    let (counts, _) = scan(&tree.cited, None, None);
+    let pico_anchored = scan_pico(&tree.cited, None).0.anchored;
+    for (empty, what) in [
+        (counts.anchored == 0, "no citation uses the anchored form"),
+        (
+            counts.gone == 0,
+            "no citation uses the `path` @ REMOVED form",
+        ),
+        (
+            taught.is_empty(),
+            "no rooted citation teaches a root-less segment",
+        ),
+        (
+            corpus.gitlinks().contains_key(PICO_ROOT) && pico_anchored == 0,
+            "no pico citation uses the anchored form",
+        ),
+    ] {
+        if empty {
+            let text = format!("{what}, so the arm that grades it could never fail");
+            say(what.to_string(), text);
+        }
+    }
+    if !resolution_arm_is_wired(tree.runci.as_deref()) {
+        let text = format!("no live line of {RUNCI} runs this gate with `--check --resolve`");
+        say("unwired".to_string(), text);
+    }
+
+    let got = tallies(&tree.cited, &tree.names, &candidates);
+    let budget = budgeted(&budgets_of(corpus, built)?);
+    let of_file: Vec<(&str, BTreeMap<String, usize>)> = tree
+        .cited
+        .iter()
+        .filter(|file| moved.contains(&file.rel))
+        .map(|file| {
+            let one = tallies(std::slice::from_ref(file), &tree.names, &candidates);
+            (file.rel.as_str(), one)
+        })
+        .collect();
+    for name in got.keys().chain(budget.keys()).collect::<BTreeSet<_>>() {
+        let (got, budget) = (
+            got.get(name).copied().unwrap_or(0),
+            budget.get(name).copied().unwrap_or(0),
+        );
+        if got > budget {
+            let holders: Vec<String> = of_file
+                .iter()
+                .filter_map(|(rel, n)| {
+                    n.get(name)
+                        .filter(|n| **n > 0)
+                        .map(|n| format!("{rel} x{n}"))
+                })
+                .collect();
+            let where_ = if holders.is_empty() {
+                "none of the files it moves holds one, so a rooted citation, a tracked name or a \
+                 budget it moves did"
+                    .to_string()
+            } else {
+                format!("the files it moves hold {}", holders.join(", "))
+            };
+            for k in 1..=got - budget {
+                say(
+                    format!("{name} over by {k}"),
+                    format!(
+                        "{got} {name} citation(s), budget {budget}: this change added one; {where_}. \
+                         Write it as `path` @ `needle`, the path with its root; never raise the \
+                         budget."
+                    ),
+                );
+            }
+        }
+        for k in 1..=budget.saturating_sub(got) {
+            say(
+                format!("{name} under by {k}"),
+                format!(
+                    "{got} {name} citation(s), budget {budget}: this change removed one. Lower the \
+                     budget to {got} in {SOURCE} in the same commit."
+                ),
+            );
+        }
+    }
+    Ok(found)
+}
+
 /// `check_prose`: a round's own prose, graded before it is appended to the ledger.
 pub fn check_prose(cx: &Context, paths: &[String]) -> Report {
     let mut report = Report::default();
@@ -2674,6 +2984,16 @@ impl Gate for UpstreamCitationAnchor {
 
     fn selftest(&self, cx: &Context) -> Report {
         selftest(cx)
+    }
+
+    fn change(&self, tree: &Corpus, moved: &Moved) -> Option<Result<Vec<Found>, String>> {
+        let asked = moved.paths.iter().any(|p| !skipped(p) || nameable(p));
+        asked.then(|| screen(tree, &moved.paths, &Budgets::tree()))
+    }
+
+    /// Every file of the tree is read: a count is the tree's, whichever files moved it.
+    fn change_whole(&self, tree: &Corpus, moved: &Moved) -> Option<Result<Vec<Found>, String>> {
+        Some(off_budget(tree, &moved.paths, &Budgets::tree()))
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
@@ -4322,6 +4642,237 @@ mod tests {
     #[test]
     fn empty_fixture_counts_nothing() {
         holds("empty_fixture");
+    }
+
+    /// What a change from `before` to `after` is told, its parent's findings taken off: nothing
+    /// where the screen has nothing new, as `change.rs` asks it.
+    fn told(before: &[(&str, &str)], after: &[(&str, &str)], budgets: &Budgets) -> Vec<String> {
+        let of = |files: &[(&str, &str)]| -> BTreeMap<String, String> {
+            let own = |(p, t): &(&str, &str)| (p.to_string(), t.to_string());
+            files.iter().map(own).collect()
+        };
+        let (was, is) = (of(before), of(after));
+        let moved: BTreeSet<String> = was
+            .keys()
+            .chain(is.keys())
+            .filter(|path| was.get(*path) != is.get(*path))
+            .cloned()
+            .collect();
+        let (was, is) = (Corpus::in_memory(was), Corpus::in_memory(is));
+        let fresh = |ask: &dyn Fn(&Corpus) -> Vec<Found>| -> Vec<Found> {
+            let had: BTreeSet<String> = ask(&was).into_iter().map(|f| f.key).collect();
+            let mut found = ask(&is);
+            found.retain(|f| !had.contains(&f.key));
+            found
+        };
+        if fresh(&|corpus| screen(corpus, &moved, budgets).unwrap()).is_empty() {
+            return Vec::new();
+        }
+        let mut said: Vec<String> = fresh(&|corpus| off_budget(corpus, &moved, budgets).unwrap())
+            .into_iter()
+            .map(|f| f.text)
+            .collect();
+        said.dedup();
+        said
+    }
+
+    /// A line-form citation of line `n`, assembled as every path of these fixtures is.
+    fn line_cite(n: usize) -> String {
+        format!(
+            "{}:{n}\n",
+            p(&["io", "zenoh-link-commons", "src", "unicast.rs"])
+        )
+    }
+
+    #[test]
+    fn change_refuses_the_citation_it_adds_and_names_its_file() {
+        let (one, two) = (line_cite(1), line_cite(1) + &line_cite(2));
+        let said = told(
+            &[("docs/a.md", &one), ("docs/b.md", "prose\n")],
+            &[("docs/a.md", &one), ("docs/b.md", &line_cite(2))],
+            &zero(1, 0),
+        );
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with("2 line-form citation(s), budget 1: this change added one; the files it moves hold docs/b.md x1."),
+            "{said:?}"
+        );
+        // Red when the excess a parent has is laid on a change that adds none, or on one that repays some.
+        let none: Vec<String> = Vec::new();
+        let more = format!("Moved.\n{two}");
+        assert_eq!(
+            told(&[("docs/a.md", &two)], &[("docs/a.md", &more)], &zero(0, 0)),
+            none
+        );
+        assert_eq!(
+            told(&[("docs/a.md", &two)], &[("docs/a.md", &one)], &zero(0, 0)),
+            none
+        );
+        // Red when an excess of the parent hides the one added to it.
+        assert_eq!(
+            told(&[("docs/a.md", &one)], &[("docs/a.md", &two)], &zero(0, 0)).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn change_refuses_a_removed_citation_whose_budget_stayed() {
+        let one = line_cite(1);
+        for after in [&[("docs/a.md", "prose\n")][..], &[][..]] {
+            let said = told(&[("docs/a.md", &one)], after, &zero(1, 0));
+            // Red when a file taken away, or one left with no citation, is asked nothing.
+            assert!(
+                said.iter().any(|s| s.starts_with(
+                    "0 line-form citation(s), budget 1: this change removed one. Lower the budget to 0 in"
+                )),
+                "{said:?}"
+            );
+        }
+    }
+
+    /// This file as a tree whose budgets are `budgets` has it.
+    fn stating(budgets: &Budgets) -> String {
+        let rows: String = budgets
+            .residue
+            .iter()
+            .map(|(seg, n)| format!("\n    (\"{seg}\", {n}),"))
+            .collect();
+        let figures: String = [
+            ("line", budgets.line),
+            ("bare", budgets.bare),
+            ("rootless_line", budgets.rootless_line),
+            ("rootless_bare", budgets.rootless_bare),
+            ("rootless_stale_line", budgets.rootless_stale_line),
+            ("rootless_total", budgets.rootless_total),
+            ("pico_line", budgets.pico_line),
+            ("pico_bare", budgets.pico_bare),
+            ("basename_line", budgets.basename_line),
+        ]
+        .iter()
+        .map(|(name, n)| format!("            {name}: {n},\n"))
+        .collect();
+        format!(
+            "const RESIDUE_ROWS: [(&str, usize); {}] = [{rows}\n];\n\nimpl Budgets {{\n    \
+             pub fn tree() -> Budgets {{\n        Budgets {{\n{figures}        }}\n    }}\n}}\n",
+            budgets.residue.len()
+        )
+    }
+
+    #[test]
+    fn stated_reads_the_budgets_this_file_was_built_with() {
+        let own = stated(OWN).expect("this file states its budgets");
+        assert_eq!(budgeted(&own), budgeted(&Budgets::tree()));
+        assert_eq!(own.rootless_stale_line, Budgets::tree().rootless_stale_line);
+        let budgets = with(zero(3, 1), |b| b.residue = row(OTHER, 2));
+        let read = stated(&stating(&budgets)).expect("the fixture states its budgets");
+        assert_eq!(budgeted(&read), budgeted(&budgets));
+        // Red when a text that leaves one out is read as stating some.
+        assert!(stated("before").is_none());
+        assert!(stated(&stating(&budgets).replace("            bare: 1,\n", "")).is_none());
+        assert!(stated(&stating(&budgets).replace(", 2),", ", two),")).is_none());
+    }
+
+    #[test]
+    fn change_answers_for_a_budget_it_sets_off_the_count() {
+        let one = line_cite(1);
+        let none: Vec<String> = Vec::new();
+        let of = |line: usize| stating(&zero(line, 0));
+        let asked = |was: &str, is: &str| {
+            told(
+                &[("docs/a.md", &one), (SOURCE, was)],
+                &[("docs/a.md", &one), (SOURCE, is)],
+                &zero(0, 0),
+            )
+        };
+        // Red when a budget set off the count passes because the parent is off the new one too.
+        let said = asked(&of(1), &of(0));
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with("1 line-form citation(s), budget 0: this change added one"),
+            "{said:?}"
+        );
+        // The parent is one over, the change two under.
+        let said = asked(&of(0), &of(3));
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with("1 line-form citation(s), budget 3: this change removed one"),
+            "{said:?}"
+        );
+        // Red when the change that sets a budget right is told of the one it stood on.
+        assert_eq!(asked(&of(0), &of(1)), none);
+    }
+
+    #[test]
+    fn change_leaves_the_excess_of_a_parent_whatever_else_of_this_file_it_moves() {
+        let (one, two) = (line_cite(1), line_cite(1) + &line_cite(2));
+        let three = format!("{two}{}", line_cite(3));
+        let none: Vec<String> = Vec::new();
+        let of = |line: usize| stating(&zero(line, 0));
+        let edited = of(1) + "// More.\n";
+        // Red when an edit of this file that moves no budget answers for the parent's count.
+        let was = of(1);
+        let before = [("docs/a.md", two.as_str()), (SOURCE, was.as_str())];
+        let after = |text| [("docs/a.md", text), (SOURCE, edited.as_str())];
+        assert_eq!(told(&before, &after(&two), &zero(1, 0)), none);
+        assert_eq!(told(&before, &after(&three), &zero(1, 0)).len(), 1);
+        // Red when a parent that has no such file yet has no excess to take off.
+        assert_eq!(
+            told(&[("docs/a.md", &two)], &after(&two), &zero(1, 0)),
+            none
+        );
+        // Red when the parent's excess is of its count and not of its distance: the change repays
+        // one citation with its budget, and the one over is still the parent's.
+        let repaid = of(0);
+        let after = [("docs/a.md", one.as_str()), (SOURCE, repaid.as_str())];
+        assert_eq!(told(&before, &after, &zero(1, 0)), none);
+    }
+
+    #[test]
+    fn change_sees_the_counts_a_tracked_name_and_a_rooted_citation_move() {
+        let cites = format!("{}:3\n", ["unique", "rs"].join("."));
+        let named = p(&["crates", "x", &["unique", "rs"].join(".")]);
+        let budgets = with(zero(0, 0), |b| b.basename_line = 1);
+        let said = told(
+            &[("docs/a.md", &cites)],
+            &[("docs/a.md", &cites), (&named, "fn f() {}\n")],
+            &budgets,
+        );
+        // Red when only the moved files' own citations are screened: this one moved none.
+        assert!(
+            said.iter()
+                .any(|s| s.starts_with("0 foreign basename line-form citation(s), budget 1")),
+            "{said:?}"
+        );
+        let n = Names::new();
+        let token = format!("{}\n", n.rl_other);
+        let rooted = format!("`{}` @ `needle`\n", n.rooted_other);
+        let said = told(
+            &[("docs/a.md", &token), ("docs/b.md", "prose\n")],
+            &[("docs/a.md", &token), ("docs/b.md", &rooted)],
+            &zero(0, 0),
+        );
+        // Red when a citation that exposes a token of another file is told of no file at all.
+        let opening = format!(
+            "1 root-less `{OTHER}` citation(s), budget 0: this change added one; none of the files"
+        );
+        assert!(said.iter().any(|s| s.starts_with(&opening)), "{said:?}");
+    }
+
+    #[test]
+    fn change_is_not_asked_of_what_is_no_prose_of_the_tree() {
+        let moved = |path: &str| Moved {
+            paths: BTreeSet::from([path.to_string()]),
+            added: BTreeSet::new(),
+        };
+        let corpus = Corpus::in_memory([("docs/a.md", "prose\n")]);
+        assert!(GATE
+            .change(&corpus, &moved("docs/.atomic/store.json"))
+            .is_none());
+        assert!(GATE.change(&corpus, &moved("docs/a.md")).is_some());
+        // Red when a generated file whose name a citation can hold is passed over.
+        assert!(GATE
+            .change(&corpus, &moved(&p(&["out", "unique.rs"])))
+            .is_some());
     }
 
     #[test]

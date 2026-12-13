@@ -117,14 +117,37 @@ pub(crate) fn is_group_endpoint(endpoint: &str) -> bool {
 /// zenoh-pico's listen has no link for. Its multicast link takes a group only with `#iface=`
 /// (`vendor/zenoh-pico/src/link/multicast/udp.c` @ `if (iface == NULL) {`) and its listen has no
 /// unicast UDP link, so the listen's last arm answers `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN`
-/// (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_listen_link(`). zenoh's link would join
-/// such a group on one interface of the host's choosing; the pico preset's contract is pico's.
+/// (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_listen_link(`). The policy
+/// `multicast-link-requires-iface` decides: on, zenoh-pico's own value, the open refuses it
+/// ([`read_open`]); off, it is joined on one interface of the host's choosing, as zenoh's link
+/// joins it ([`is_listened_group`]).
+// Out of line, as the question above is and for its reason, where a config may select the policy:
+// the listened locator is asked it there too ([`is_listened_group`]), and elsewhere the open alone
+// asks it.
+#[cfg_attr(feature = "config-policy", inline(never))]
 pub(crate) fn is_unpinned_group_endpoint(endpoint: &str) -> bool {
     let parts = wz_session_core::endpoint::read_endpoint(endpoint);
     parts.scheme == wz_session_core::endpoint::Scheme::Udp
         && !is_group_endpoint(endpoint)
         && wz_session_core::address_text::read_socket_addr(parts.address.as_bytes())
             .is_some_and(|address| address.ip().is_multicast())
+}
+
+/// Whether an open of this build may join a group that names no interface: the build listens
+/// (`peer`) and allows the policy value that takes one.
+const JOINS_UNPINNED: bool = {
+    use wz_session_core::policy::MulticastLinkRequiresIface as Requires;
+    use wz_session_core::policy_binding::PolicyValue;
+    cfg!(feature = "peer") && Requires::DOMAIN.contains_index(Requires::Off as usize)
+};
+
+/// Whether `endpoint`, the locator a config listens on, names a group the open joins: one that
+/// names its interface ([`is_group_endpoint`]), or one that names none, which an open whose policy
+/// requires one refused before it got here ([`JOINS_UNPINNED`]).
+// Out of line where it asks both questions, for their reason.
+#[cfg_attr(feature = "config-policy", inline(never))]
+fn is_listened_group(endpoint: &str) -> bool {
+    is_group_endpoint(endpoint) || (JOINS_UNPINNED && is_unpinned_group_endpoint(endpoint))
 }
 
 #[cfg(test)]
@@ -158,35 +181,41 @@ mod group_endpoint_tests {
     }
 }
 
-/// The endpoint of the group a session joins as its one transport, read once for both engines: the
-/// locator pico opens its one transport on, the listen locator when there is one and the connect
-/// locator otherwise (`vendor/zenoh-pico/src/net/session.c` @
+/// The endpoint of the group a session joins as its one transport, read once for every reader of an
+/// open's locators: the first locator pico's open opens a transport on, the listen locator when there
+/// is one and the connect locators otherwise (`vendor/zenoh-pico/src/net/session.c` @
 /// `// First, try to open the optional listen locator.`), when that locator names a group
-/// ([`is_group_endpoint`]). pico opens a multicast or raweth transport on it whichever role
-/// named it, a client's connect too (`vendor/zenoh-pico/src/transport/manager.c` @
+/// ([`is_listened_group`], [`is_group_endpoint`]). pico opens a multicast or raweth transport on
+/// it whichever role named it, a client's connect too (`vendor/zenoh-pico/src/transport/manager.c` @
 /// `case Z_LINK_CAP_TRANSPORT_RAWETH:`, in both its client and its peer open). A connect locator
 /// beside a listen locator is a peer pico adds to the transport the listen locator opened, never a
-/// group of its own.
-pub(crate) fn group_endpoint<'a>(
-    listen: Option<&'a str>,
-    connect: Option<&'a str>,
-) -> Option<&'a str> {
-    listen
-        .or(connect)
-        .filter(|endpoint| is_group_endpoint(endpoint))
-}
-
-/// The group a session joins of the locators `listen` and `connect` ([`group_endpoint`]), read
-/// of the first locator pico's open opens a transport on: the cooperative engine's open passes
-/// over a unicast locator pico's reading refuses ([`opens`]), so a group after one is the
-/// session's transport, as pico's walk goes on to it (`vendor/zenoh-pico/src/net/session.c` @
-/// `peer->_state = _Z_PENDING_PEER_STATE_FAILED;`). The tokio engine's runtime passes over none.
+/// group of its own. The open passes over a unicast locator pico's reading refuses ([`opens`]), so a
+/// group after one is the session's transport, as pico's walk goes on to it
+/// (`vendor/zenoh-pico/src/net/session.c` @ `peer->_state = _Z_PENDING_PEER_STATE_FAILED;`).
+// Out of line, as the questions it asks are: the open reads it at each step that tells a group from
+// the endpoints dialled, and each reading inlined carried the walk of its own.
+#[inline(never)]
 pub(crate) fn opened_group<'a>(
     listen: Option<&'a str>,
     connect: crate::config::KeyValues<'a>,
 ) -> Option<&'a str> {
-    let opened = |endpoint: &&str| is_group_endpoint(endpoint) || opens(endpoint);
-    group_endpoint(listen.filter(opened), connect.iter().find(opened))
+    if let Some(endpoint) = listen {
+        if is_listened_group(endpoint) {
+            return listen;
+        }
+        if opens(&endpoint) {
+            return None;
+        }
+    }
+    for endpoint in connect.iter() {
+        if is_group_endpoint(endpoint) {
+            return Some(endpoint);
+        }
+        if opens(&endpoint) {
+            break;
+        }
+    }
+    None
 }
 
 /// The batch size a unicast session of this ABI advertises in its InitSyn, on either engine:
@@ -496,9 +525,10 @@ pub(crate) fn resolve_open(
 /// for. Each table holds what that value admits, as zenoh-pico grows its lists until its heap has
 /// no room, so an unmodified zenoh-pico program that declares a second subscriber, or more keys
 /// than zenoh-pico's examples, runs as it is, and one past the bound is refused as zenoh-pico's
-/// allocation fails. A build that needs fewer, an MCU's, states fewer in its Kconfig; the pico
-/// preset's Kconfig (`CONFIG_WZ_LIMITS_ZENOH_PICO`) states zenoh-pico's own bounds, such as the
-/// ten peers of `Z_LISTEN_MAX_CONNECTION_NB`. A config only lowers them (`crate::config_limits`).
+/// allocation fails. What zenoh-pico itself bounds, such as the ten peers of
+/// `Z_LISTEN_MAX_CONNECTION_NB`, is that bound (`[limit.pico_preset]` of deploy/wz-config.toml). A
+/// build that needs fewer, an MCU's, states fewer in its Kconfig. A config only lowers them
+/// (`crate::config_limits`).
 /// A parameter with an opening is the one a session opens under the build's value, its capacity
 /// (the group batch, `PICO_MULTICAST_BATCH_BYTES`): its build value is that opening.
 /// The process pools are sized by the same (`crate::process_pool`).
@@ -1564,9 +1594,10 @@ pub(crate) fn read_open<'cfg>(
     if open.listen.is_some() || open.dial_whatami != WhatAmI::Client {
         return Err(OpenRefused::Role);
     }
-    // Whatever the build listens on over `udp/`, a group with no interface is none of it: a
-    // listener bound on a group's address joins nothing and hears nothing.
-    if open.listen.is_some_and(is_unpinned_group_endpoint) {
+    // A group that names no interface is none the session joins where its policy requires one, as
+    // zenoh-pico's listen has no link for it.
+    if policy.multicast_link_requires_iface() && open.listen.is_some_and(is_unpinned_group_endpoint)
+    {
         return Err(OpenRefused::UnpinnedGroup);
     }
     // The locator pico opens its one transport on is that transport when it names a group, which
@@ -2086,7 +2117,7 @@ pub(crate) fn dialled_endpoints<'a>(
 /// pico's open passes it over ([`opens`]), which an open that is not told to fail on it does
 /// ([`judged_endpoints`]).
 pub(crate) fn listened_endpoint(listen: Option<&str>) -> Option<&str> {
-    listen.filter(|endpoint| is_group_endpoint(endpoint) || opens(endpoint))
+    listen.filter(|endpoint| is_listened_group(endpoint) || opens(endpoint))
 }
 
 /// What pico's open does with the unicast endpoints of `open` it cannot read, under
@@ -2771,6 +2802,25 @@ mod read_open_tests {
         assert_eq!(read(&[dial]), Ok(()));
     }
 
+    /// A peer of a build that does not scout listens, dials and does both, as zenoh-pico's peer
+    /// without `Z_FEATURE_SCOUTING` does, and is refused as one whose scout found nobody where it
+    /// names no locator at all. Turned red by a peer whose open needs the scout.
+    #[cfg(all(
+        feature = "peer",
+        feature = "link-tcp",
+        not(any(feature = "scout", feature = "scout-mcu"))
+    ))]
+    #[test]
+    fn a_peer_that_does_not_scout_listens_and_dials() {
+        let mode = (Z_CONFIG_MODE_KEY, "peer");
+        let dial = (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
+        let listen = (super::Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0");
+        assert_eq!(read(&[mode, listen]), Ok(()));
+        assert_eq!(read(&[mode, dial]), Ok(()));
+        assert_eq!(read(&[mode, listen, dial]), Ok(()));
+        assert_eq!(read(&[mode]), Err(OpenRefused::NoLocator));
+    }
+
     /// Each refusal is answered by `z_open` with its step's code, the steps a build has no
     /// capability for among them: no locator where the build does not scout, a listener or the
     /// peer mode in a client build, a group without the multicast transport. Turned red by a step
@@ -2857,6 +2907,44 @@ mod read_open_tests {
             Err(OpenRefused::UnpinnedGroup),
             "CONTROL: a group address to dial is pico's unicast UDP link"
         );
+    }
+
+    /// The same locator under a session that states `multicast-link-requires-iface` off is the
+    /// group the session joins, as zenoh's listen joins it, and is refused no more: what a build
+    /// with no multicast transport refuses there is the group itself. The CONTROL is the session
+    /// that states nothing, refused at zenoh-pico's own value. Turned red by an open that refuses
+    /// the locator whatever the policy, and by one that binds a unicast listener on it.
+    #[cfg(all(feature = "peer", feature = "config-policy"))]
+    #[test]
+    fn a_session_whose_policy_takes_any_interface_joins_the_group_it_listens_on() {
+        use crate::config::Z_CONFIG_LISTEN_KEY;
+        use crate::session::{listened_endpoint, opened_group};
+        use wz_session_core::policy::MulticastLinkRequiresIface as Requires;
+        use wz_session_core::policy_binding::PolicyValue;
+
+        const GROUP: &str = "udp/224.0.0.224:7447";
+        if !Requires::DOMAIN.contains(Requires::Off) {
+            return;
+        }
+        let mut cfg = ConfigState::default();
+        cfg.insert(Z_CONFIG_MODE_KEY, "peer");
+        cfg.insert(Z_CONFIG_LISTEN_KEY, GROUP);
+        let open = |cfg: &ConfigState| {
+            let mut stated = Stated::OPENING;
+            read_open(cfg, &mut stated).map(|reading| {
+                let open = reading.open;
+                opened_group(open.listen, open.connect) == Some(GROUP)
+            })
+        };
+        assert_eq!(open(&cfg), Err(OpenRefused::UnpinnedGroup), "CONTROL");
+        cfg.policies
+            .state_policy("multicast-link-requires-iface", "off")
+            .expect("a policy of the build at a value of its domain");
+        #[cfg(feature = "multicast-transport")]
+        assert_eq!(open(&cfg), Ok(true));
+        #[cfg(not(feature = "multicast-transport"))]
+        assert_eq!(open(&cfg), Err(OpenRefused::Group));
+        assert_eq!(listened_endpoint(Some(GROUP)), Some(GROUP));
     }
 }
 
@@ -5705,12 +5793,12 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
 
 /// What pico's open answers for a handshake that ended with no Close of this end's, by how. The
 /// link lost before the far end answered is pico's read of the answer that finds the link gone
-/// (`vendor/zenoh-pico/src/transport/common/rx.c:59` @ `return _Z_ERR_TRANSPORT_RX_FAILED;`).
+/// (`vendor/zenoh-pico/src/transport/common/rx.c` @ `return _Z_ERR_TRANSPORT_RX_FAILED;`).
 /// The far end's Close where its answer should come is the Close pico's open reads where it waits
-/// (`vendor/zenoh-pico/src/transport/unicast/transport.c:117` @
+/// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `_Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);`). A far end that held the link and did not answer
 /// by the open's deadline is pico's read that runs out of its time
-/// (`vendor/zenoh-pico/src/transport/common/rx.c:96` @
+/// (`vendor/zenoh-pico/src/transport/common/rx.c` @
 /// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`).
 const fn handshake_code(how: wz_session_core::transport_refusal::HandshakeLoss) -> ZResult {
     use wz_session_core::transport_refusal::HandshakeLoss;
@@ -5730,7 +5818,7 @@ fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
     use wz_session_core::transport_refusal::LinkOpenError;
     match *why {
         // A link the memory had no room for is pico's out of memory, as its open answers a link
-        // it cannot allocate (`vendor/zenoh-pico/src/transport/manager.c:71-73` @
+        // it cannot allocate (`vendor/zenoh-pico/src/transport/manager.c` @
         // `return _Z_ERR_SYSTEM_OUT_OF_MEMORY;`), and its retry ends there
         // (`UnicastLink::end_retry`). A build whose links meet no such refusal holds no arm of it.
         Refusal::Link(LinkOpenError::NoMemory) if wz_capi_coop::LINK_MEMORY_REFUSES => {
@@ -5833,8 +5921,9 @@ mod coop_open_refusal_tests {
 
     /// A link the memory had no room for answers pico's out of memory wherever the open met it,
     /// as pico's open answers a link it cannot allocate
-    /// (`vendor/zenoh-pico/src/transport/manager.c:71-73`); a stack out of sockets stays a
-    /// failed open, which pico retries (`vendor/zenoh-pico/src/transport/manager.c:261-272`), the
+    /// (`vendor/zenoh-pico/src/transport/manager.c` @ `return _Z_ERR_SYSTEM_OUT_OF_MEMORY;`); a
+    /// stack out of sockets stays a failed open, which pico retries
+    /// (`vendor/zenoh-pico/src/transport/manager.c` @ `case _Z_ERR_TRANSPORT_OPEN_FAILED:`), the
     /// CONTROL. A build whose links meet no want of memory (`wz_capi_coop::LINK_MEMORY_REFUSES`)
     /// answers it as the failed open it never meets. Turned red by the arm of a link with no
     /// memory left to the failed open's in a build that meets one.
@@ -5866,10 +5955,12 @@ mod coop_open_refusal_tests {
     }
 
     /// A handshake the far end closed answers pico's unexpected message
-    /// (`vendor/zenoh-pico/src/transport/unicast/transport.c:117`), one whose link was lost
-    /// before an answer pico's failed read (`vendor/zenoh-pico/src/transport/common/rx.c:59`),
-    /// and one unanswered by its deadline pico's read past its time
-    /// (`vendor/zenoh-pico/src/transport/common/rx.c:96`); a dial nothing answered in time stays a
+    /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+    /// `_Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);`), one whose link was lost before an answer
+    /// pico's failed read (`vendor/zenoh-pico/src/transport/common/rx.c` @
+    /// `return _Z_ERR_TRANSPORT_RX_FAILED;`), and one unanswered by its deadline pico's read past
+    /// its time (`vendor/zenoh-pico/src/transport/common/rx.c` @
+    /// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`); a dial nothing answered in time stays a
     /// failed open (the CONTROL). Turned red by any of the three left to the failed open's arm, or
     /// a dial unanswered read as a handshake unanswered.
     #[test]

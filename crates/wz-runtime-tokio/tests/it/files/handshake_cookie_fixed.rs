@@ -26,10 +26,11 @@ use wz_runtime_tokio::session_fsm_unicast::{
 use wz_runtime_tokio::session_glue::CloseReason;
 use wz_runtime_tokio::session_glue::{
     new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver,
-    SessionActionsBinding, SessionLinkActions,
+    SessionActionsBinding, SessionInitParams, SessionLinkActions,
 };
 use wz_runtime_tokio::{LinkEvent, RxFrame};
 use wz_runtime_tokio_test_support::{
+    close_the_peer_reads, fixture_params_of_each_establishment_failure,
     fixture_session_init_params, LifecycleRecordingDriver, QueueDriver,
 };
 use wz_session_core::inbound::{parse_inbound, InboundFrame};
@@ -59,7 +60,21 @@ async fn accepting(
     TestEngine,
     Vec<u8>,
 )> {
-    let mut params = fixture_session_init_params();
+    accepting_of(fixture_session_init_params(), value, cookie, stray).await
+}
+
+/// [`accepting`], of `params`.
+async fn accepting_of(
+    mut params: SessionInitParams,
+    value: HandshakeCookie,
+    cookie: &[u8],
+    stray: Option<HandshakeStrayMessage>,
+) -> Option<(
+    Arc<LifecycleRecordingDriver>,
+    Arc<SessionLinkActions>,
+    TestEngine,
+    Vec<u8>,
+)> {
     params.policy.select_handshake_cookie(value).ok()?;
     if let Some(stray) = stray {
         params.policy.select_handshake_stray_message(stray).ok()?;
@@ -149,26 +164,38 @@ async fn under_fixed_an_echoed_empty_cookie_draws_no_close_under_fail() {
 }
 
 /// `fixed` with a configured cookie, under `handshake-stray-message = fail`: an OpenSyn with
-/// another cookie ends the accept with a Close(INVALID), as upstream's acceptor answers a cookie
-/// it did not issue, and no OpenAck goes out.
+/// another cookie ends the accept and records INVALID, no OpenAck goes out, and the peer reads
+/// the Close(INVALID) upstream's acceptor answers a cookie it did not issue with, or under
+/// `establishment-failure = fin` no Close.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn under_fixed_another_cookie_ends_the_accept_invalid_under_fail() {
-    let Some((driver, actions, mut engine, _)) = accepting(
-        HandshakeCookie::Fixed,
-        &[0x5A, 0x5B, 0x5C],
-        Some(HandshakeStrayMessage::Fail),
-    )
-    .await
-    else {
-        return;
-    };
-    let before = driver.snapshot().sends.len();
-    deliver(&actions, &mut engine, craft_opensyn_wire(&[0x5A, 0x5B])).await;
-    assert_eq!(engine.get_current_state(), S::Closing);
-    assert_eq!(actions.trace_snapshot().send_open_ack, 0);
-    let closes = closes_after(&driver, before);
-    assert_eq!(closes.len(), 1, "one Close: {closes:?}");
-    assert_eq!(closes[0].get(1).copied(), Some(CloseReason::Invalid as u8));
+    for (failure, params) in fixture_params_of_each_establishment_failure() {
+        let Some((driver, actions, mut engine, _)) = accepting_of(
+            params,
+            HandshakeCookie::Fixed,
+            &[0x5A, 0x5B, 0x5C],
+            Some(HandshakeStrayMessage::Fail),
+        )
+        .await
+        else {
+            return;
+        };
+        let before = driver.snapshot().sends.len();
+        deliver(&actions, &mut engine, craft_opensyn_wire(&[0x5A, 0x5B])).await;
+        assert_eq!(engine.get_current_state(), S::Closing);
+        assert_eq!(actions.trace_snapshot().send_open_ack, 0);
+        let closes = closes_after(&driver, before);
+        assert_eq!(actions.close_reason(), Some(CloseReason::Invalid));
+        let told = close_the_peer_reads(failure, CloseReason::Invalid);
+        assert_eq!(
+            closes
+                .iter()
+                .map(|close| close.get(1).copied())
+                .collect::<Vec<_>>(),
+            told.map(Some).into_iter().collect::<Vec<_>>(),
+            "{failure:?}: {closes:?}"
+        );
+    }
 }
 
 /// `fixed` with a configured cookie, under `handshake-stray-message = ignore`: the InitAck
