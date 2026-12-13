@@ -1519,7 +1519,7 @@ fn a_table_reached_before_its_region_opens_stops_at_its_handle() {
     map.table_mut().cols.cols = SpanCols {
         meta: far,
         rows: far,
-        slots: 0,
+        ..SpanCols::default()
     };
     assert_eq!(map.lend().get(), None, "no open wrote the handle");
     assert!(map.insert(9).is_err(), "no slot is made without the handle");
@@ -2616,8 +2616,130 @@ fn a_lent_row_read_in_place_stands_while_later_lends_change_the_table() {
 /// a pointer to their rows, or the build's bound, in their bytes.
 #[test]
 fn a_set_column_holds_its_span_not_a_pointer() {
-    assert_eq!(core::mem::size_of::<SpanSlots<u64, 8>>(), 20);
-    assert_eq!(core::mem::size_of::<SpanSlots<[u8; 3], 1000>>(), 20);
+    // With `commit-rows`, beside them how far the rows are committed: a word and two counts.
+    #[cfg(feature = "commit-rows")]
+    let bytes = 24 + core::mem::size_of::<usize>() + 8;
+    #[cfg(not(feature = "commit-rows"))]
+    let bytes = 20;
+    assert_eq!(core::mem::size_of::<SpanSlots<u64, 8>>(), bytes);
+    assert_eq!(core::mem::size_of::<SpanSlots<[u8; 3], 1000>>(), bytes);
+}
+
+/// The tests of a table whose rows past a guaranteed count are committed as it first reaches them.
+#[cfg(feature = "commit-rows")]
+mod late {
+    use super::*;
+    use crate::bounded::{commit_laid_out, fold_laid_out, late_room, write_laid_out, LaidLine};
+    use crate::late_commit::recorded::{door, refuse_after, taken, Block};
+    use crate::late_commit::{LateBlock, LateRef, OpenCommit, CHUNK, PAGE};
+
+    /// A row of 1 KiB with its `Option`'s tag.
+    type Row = [u8; 1023];
+    /// 200 rows of them: the slots' metadata takes 1,600 bytes and the rows 50 pages after it.
+    type Rows = RegionMap<Row, 200>;
+    const ROWS_AT: usize = 1600;
+    const BYTES: usize = ROWS_AT + 200 * 1024;
+
+    /// A table over `block`, its first `kept` rows committed and the rest waiting in `account`.
+    fn opened(block: &Block, account: &LateBlock, kept: usize) -> Option<Rows> {
+        let map = unlent::<Row, 200>();
+        let base = map.block.cast::<u8>();
+        let mut laid = [LaidLine::EMPTY; 3];
+        assert_eq!(fold_laid_out(&Rows::lines(), &mut laid), Ok(BYTES));
+        assert_eq!(late_room(&laid), 200, "the rows' column alone may wait");
+        // SAFETY: the table is the fixture's and holds nothing; the block holds its rows, and both
+        // it and the account are dropped after the table (the callers').
+        unsafe {
+            write_laid_out(base, &laid, block.0);
+            let account = LateRef::new(NonNull::from(account));
+            let mut walk = OpenCommit::new(block.0, 0, account);
+            let kept = commit_laid_out(base, &laid, 0, kept, &mut walk);
+            (kept && walk.finish(BYTES)).then_some(map)
+        }
+    }
+
+    /// An open commits the metadata, the guaranteed rows and the page the column ends in, and no
+    /// page between; a table that fills asks for a chunk where it first adds a slot past them, and
+    /// a slot that was given back and is taken again asks for nothing. Turned red by a slot added
+    /// before its row is committed, by a commit for a slot taken from the free list, or by an open
+    /// that commits the waiting rows.
+    #[test]
+    fn a_table_commits_a_chunk_at_its_first_slot_past_the_guaranteed_rows() {
+        let block = Block::of(BYTES.div_ceil(PAGE));
+        let account = LateBlock::new(door);
+        let mut map = opened(&block, &account, 4).expect("the door answers");
+        assert_eq!(
+            taken(),
+            [(0, 2 * PAGE), (50 * PAGE, BYTES - 50 * PAGE)],
+            "four rows end in the second page"
+        );
+        assert_eq!(account.waiting(), 48 * PAGE);
+        let held = (2 * PAGE - ROWS_AT) / 1024;
+        let mut first = None;
+        for at in 0..held {
+            first = first.or(map.insert([at as u8; 1023]).ok());
+        }
+        assert_eq!((map.slots(), taken()), (held, std::vec![]));
+        assert!(map.insert([9; 1023]).is_ok());
+        assert_eq!(taken(), [(2 * PAGE, CHUNK)]);
+        assert_eq!(account.waiting(), 48 * PAGE - CHUNK);
+        assert!(map.remove(first.expect("a row put")).is_some());
+        assert!(map.insert([8; 1023]).is_ok(), "the slot given back");
+        assert_eq!((map.slots(), taken()), (held + 1, std::vec![]));
+        while map.insert([7; 1023]).is_ok() {}
+        assert_eq!(map.len(), 200, "every row is taken in the end");
+        assert_eq!(account.waiting(), 0);
+        drop(map);
+    }
+
+    /// A slot whose row's pages the system refuses is not added, by each of the three ways a table
+    /// adds one: the call is refused as by a full table, nothing of the table or the account moves,
+    /// and the next call that the system answers takes the row. Turned red by a way that skips the
+    /// commit, or that counts a slot before it.
+    #[test]
+    fn a_refused_commit_refuses_the_slot_and_changes_nothing() {
+        let block = Block::of(BYTES.div_ceil(PAGE));
+        let account = LateBlock::new(door);
+        let mut map = opened(&block, &account, 0).expect("the door answers");
+        while taken().len() != 1 {
+            map.insert([1; 1023]).expect("the table has room");
+        }
+        let (slots, waiting) = (map.slots(), account.waiting());
+        // Fill the chunk, so the next slot lies past it.
+        let held = (PAGE + CHUNK - ROWS_AT) / 1024;
+        for _ in slots..held {
+            map.insert([2; 1023]).expect("the table has room");
+        }
+        assert_eq!((account.waiting(), taken()), (waiting, std::vec![]));
+        let lend = map.lend();
+        for way in 0..3 {
+            refuse_after(Some(0));
+            let refused = match way {
+                0 => map.insert([3; 1023]).is_err(),
+                1 => map.vacant().is_none(),
+                _ => !map.table_mut().cols.grow(lend),
+            };
+            assert!(refused, "way {way} is refused");
+            assert_eq!((map.slots(), map.len()), (held, held), "way {way}");
+            assert_eq!((account.waiting(), taken()), (waiting, std::vec![]));
+        }
+        assert!(map.insert([4; 1023]).is_ok(), "the system answers again");
+        assert_eq!(account.waiting(), waiting - CHUNK);
+        drop(map);
+    }
+
+    /// An open whose memory refuses a step stops there and hands no table back. Turned red by a
+    /// walk that goes on past a refusal.
+    #[test]
+    fn an_open_whose_memory_refuses_a_step_hands_no_table_back() {
+        for refused in 0..2 {
+            let block = Block::of(BYTES.div_ceil(PAGE));
+            let account = LateBlock::new(door);
+            refuse_after(Some(refused));
+            assert!(opened(&block, &account, 4).is_none());
+            assert_eq!(taken().len(), refused);
+        }
+    }
 }
 
 /// A table of the region policy takes its room from the spans its description lent it, not from

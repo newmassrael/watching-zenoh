@@ -160,6 +160,13 @@ const _: () = assert!(
     "KEY_ARENA_BYTES must be at least 1 and within what a key arena addresses"
 );
 
+/// The rows of each table of a session whose memory is committed at its open, in a build that commits
+/// a reservation in two steps (`commit-rows`, [`crate::late_commit`]): the rest of each table is
+/// committed a chunk at a time as its rows are first used. The default is every row. It sizes no
+/// table, and is read only by a build with that feature: a build without it that states a count does
+/// not compile.
+pub const OPEN_COMMITTED_ROWS: usize = generated::OPEN_COMMITTED_ROWS;
+
 /// Maximum number of concurrently-registered local subscriptions in a
 /// [`crate::pubsub::SubscriberRegistry`]. Bounds the registry's
 /// subscriber table on the no-alloc backing; a `register` past this is
@@ -315,6 +322,12 @@ pub const CALLBACK_THREADS: usize = generated::CALLBACK_THREADS;
 /// memory; the open of one more is refused. On the heap policy it bounds nothing: an open takes a
 /// row of the heap when none is vacant, and the table keeps it for the next open.
 pub const ENGINE_ROWS: usize = generated::ENGINE_ROWS;
+
+/// The slots of each pool of the objects a program holds through the C ABI whose memory is committed
+/// as the pools are reserved, in a build that commits a reservation in two steps (`commit-rows`):
+/// the rest of each is committed a chunk at a time as its slots are first taken. The default is every
+/// slot, as a build without that feature commits whatever this states.
+pub const HELD_COMMITTED_SLOTS: usize = generated::HELD_COMMITTED_SLOTS;
 
 /// The owned samples a program holds through the C ABI at once: the slots of the process's pool of
 /// samples, reserved as [`HELD_SESSIONS`]'s is.
@@ -606,6 +619,11 @@ pub const MAX_GATED_LINKS: usize = generated::MAX_GATED_LINKS;
 /// takes before it moves the session's links, timers and sweeps again (the deploy
 /// `GROUP_READS_PER_MOVE` limit): what they are late by while a group's burst is read.
 pub const GROUP_READS_PER_MOVE: usize = generated::GROUP_READS_PER_MOVE;
+
+/// How many datagrams of a multicast group the host's receive half takes off the group's joined
+/// socket in one call where the host's sockets take several at once, and the slots of the group's
+/// batch each group's receive buffer holds for them (the deploy `GROUP_RECEIVE_BURST` limit).
+pub const GROUP_RECEIVE_BURST: usize = generated::GROUP_RECEIVE_BURST;
 
 /// Maximum byte length of the keyexpr one admin reply is stamped with:
 /// `@/<zid>/<whatami>/<leg>` and, for a per-entity leg, the entity's own

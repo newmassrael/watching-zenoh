@@ -460,6 +460,10 @@ pub enum JoinOutcome {
     /// A validated Join from a new peer was admitted: a Free slot went
     /// Free -> Discovered (`init_rx_seq`) -> Active.
     Admitted,
+    /// Admitted as [`Self::Admitted`], a member that was let go of for a gap on its reliable
+    /// channel since the session's link came up, or one that may have been: the table had no row
+    /// left to tell one such member by, so any member admitted since is taken for it.
+    Returned,
     /// The Join was from a peer already in the table; its `last_seen` was
     /// refreshed and the advertised baselines (RX SN pair + lease window)
     /// re-stored from the fresh announcement (the peer stays Active;
@@ -567,8 +571,10 @@ impl MulticastPeerActions for PeerBinding {
 }
 
 /// One peer-table slot: the engine-free per-peer FSM plus the Router-owned
-/// membership state (peer ZID + last_seen). `zid` is `Some` while the slot
-/// holds a live peer (FSM != Free) and `None` when the slot is free.
+/// membership state (peer ZID + last_seen). `src` is `Some` while the slot
+/// holds a live peer (FSM != Free) and `None` when the slot is free. A free
+/// slot's `zid` names the peer that left it for a gap on its reliable channel,
+/// until that peer returns or the slot is needed for another.
 struct PeerSlot<W: WordCell> {
     engine: MulticastPeerMachine<PeerBinding>,
     /// The peer's transport SOURCE ADDRESS — the slot's primary key. `Some`
@@ -583,7 +589,8 @@ struct PeerSlot<W: WordCell> {
     /// before the JOIN-advertised `next_sn` (§3.2 `init_rx_seq`) and moved by each admitted
     /// frame, the patch level its chains are read under, and when it was last heard against the
     /// lease its JOIN advertised (zenoh-pico `entry->_lease = msg->_lease`,
-    /// multicast/rx.c:393/456). Holds a peer iff `src.is_some()`.
+    /// multicast/rx.c:393/456). Holds a peer iff `src.is_some()`; a free slot's
+    /// keeps at most the zid of the peer that left it for a gap.
     rx: crate::peer_rx::PeerRx<W>,
     /// Whether the JOIN that admitted the member offered next numbers per priority.
     #[cfg(feature = "transport-qos")]
@@ -838,9 +845,19 @@ impl<W: WordCell> PeerSlot<W> {
     /// no peer left to name, and answered when `peer.lost` performed `emit_peer_lost`. The
     /// caller tells it: no observer is compiled into the slot's eviction, so every departure
     /// shares this one body.
+    ///
+    /// A row freed for a gap on the reliable channel keeps its member's zid, which its return is
+    /// told by ([`MulticastDispatcher::free_row`]).
     fn evict(&mut self, reason: MulticastPeerLostReason, sender: u64) -> Option<MulticastPeerLost> {
         let departure = self.departure(reason, sender);
-        self.leave().then_some(departure)
+        let left = self.rx.zid().copied();
+        let owed = self.leave();
+        if sn::GAPS_ARE_REACTED_TO && reason == MulticastPeerLostReason::ReliableGap {
+            if let Some(left) = left {
+                self.rx.keep_id(left);
+            }
+        }
+        owed.then_some(departure)
     }
 
     /// Free the row its member stands in: its machine through `peer.lost` and `peer.recycle`
@@ -918,6 +935,11 @@ pub struct MulticastDispatcher<
     /// asks it to know whether a sweep is due, and every Join asks it against the cap, so neither
     /// walks the rows.
     members: usize,
+    /// Whether a row that told a member let go of for a gap was given to another member since the
+    /// session's link came up, so any member admitted after it may be that one's return
+    /// ([`JoinOutcome::Returned`]): an ask too many costs its answers, and an ask not made leaves
+    /// what the member declared unknown. No byte in a build that lets no member go for a gap.
+    gaps_untold: [bool; sn::GAPS_ARE_REACTED_TO as usize],
     config: MulticastConfig,
     /// Set by the session machine's `enter_running` duty and cleared by its
     /// `release_multicast_link`: whether peers, frames and fragments are
@@ -1520,6 +1542,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                 by_src: _,
                 last_row: _,
                 members: _,
+                gaps_untold: _,
                 config: _,
                 running: _,
                 join_refusals: _,
@@ -1557,6 +1580,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             );
             addr_of_mut!((*at).last_row).write(W::new(0));
             addr_of_mut!((*at).members).write(0);
+            addr_of_mut!((*at).gaps_untold).write([false; sn::GAPS_ARE_REACTED_TO as usize]);
             addr_of_mut!((*at).config).write(config);
             addr_of_mut!((*at).running).write(false);
             addr_of_mut!((*at).join_refusals).write(0);
@@ -1814,7 +1838,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     pub fn peer_state(&self, zid: &[u8]) -> Option<MulticastPeerState> {
         self.peers
             .iter()
-            .find(|p| p.matches_zid(zid))
+            .find(|p| p.stands() && p.matches_zid(zid))
             .map(|p| p.engine.get_current_state())
     }
 
@@ -1931,7 +1955,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     ///
     /// The release frees every row a member stands in, by the body a departure frees one by
     /// ([`PeerSlot::leave`]): the peers belonged to the session being released, and a departure
-    /// is a Close's or a lease's, so none is reported for them.
+    /// is a Close's or a lease's, so none is reported for them. A row that names a member let go
+    /// of for a gap is emptied by it too: the next session asks its members anew.
     // Out of line: each of the four lifecycle calls inlined a copy, and a step and a join hold
     // two of them each.
     #[inline(never)]
@@ -1948,7 +1973,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             self.peers.shed_grown();
             self.by_src.cleared();
             self.members = 0;
-            for peer in self.peers.iter_mut().filter(|peer| peer.stands()) {
+            self.gaps_untold.fill(false);
+            for peer in self.peers.iter_mut().filter(|peer| {
+                peer.stands() || (sn::GAPS_ARE_REACTED_TO && peer.rx.zid().is_some())
+            }) {
                 // A departure owed is dropped: the release is the one fact the host is told.
                 let _ = peer.leave();
             }
@@ -2048,12 +2076,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             return JoinOutcome::Refreshed;
         }
         let row = if self.has_room() {
-            self.free_row()
+            self.free_row(&zid)
         } else {
             None
         };
         // A free row is one of the table's, so its slot is there.
-        let Some((idx, peer)) = row.and_then(|idx| Some((idx, self.peers.get_mut(idx)?))) else {
+        let Some((idx, returned, peer)) =
+            row.and_then(|(idx, returned)| Some((idx, returned, self.peers.get_mut(idx)?)))
+        else {
             self.count_refusal();
             return JoinOutcome::Refused(JoinRefuse::PeerTableFull);
         };
@@ -2061,7 +2091,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         self.by_src.admitted(src, idx);
         self.members = self.members.saturating_add(1);
         self.lapse_rearmed = true;
-        JoinOutcome::Admitted
+        if returned {
+            JoinOutcome::Returned
+        } else {
+            JoinOutcome::Admitted
+        }
     }
 
     /// Judge a JOIN of the member at source address `src` by zenoh's rule
@@ -2130,6 +2164,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             by_src: _,
             last_row: _,
             members,
+            // Cleared by the release of the session before, as each row it left is.
+            gaps_untold: _,
             config: held,
             running,
             join_refusals,
@@ -2220,19 +2256,46 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         true
     }
 
-    /// A free row for a new member: the first free one, or, when there is none and the table
-    /// grows, a row added past the last. `None` when every row of a table that does not grow is
-    /// live.
-    fn free_row(&mut self) -> Option<usize> {
-        if let Some(idx) = self.peers.iter().position(PeerSlot::is_free) {
-            return Some(idx);
+    /// A free row for the new member `zid`, and whether that member was let go of for a gap, or
+    /// may have been ([`JoinOutcome::Returned`]): the row that names it, else the first free one
+    /// that names no member, else, when there is none and the table grows, a row added past the
+    /// last. `None` when every row of a table that does not grow is live.
+    ///
+    /// A row that names another member let go of for a gap is given last, and before a row past
+    /// the fixed ones is added, so members that leave by a gap and never return hold no more than
+    /// the fixed rows; the table then no longer tells the one it named, and says so from then on.
+    fn free_row(&mut self, zid: &SessionZid) -> Option<(usize, bool)> {
+        let returned = self.gaps_untold.contains(&true);
+        let mut free = None;
+        let mut names_another = None;
+        for (idx, row) in self
+            .peers
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.is_free())
+        {
+            if !sn::GAPS_ARE_REACTED_TO {
+                return Some((idx, false));
+            }
+            match row.rx.zid() {
+                Some(left) if left == zid => return Some((idx, true)),
+                Some(_) => names_another = names_another.or(Some(idx)),
+                None => free = free.or(Some(idx)),
+            }
         }
-        // SAFETY: `PeerSlot::init_in` writes a whole slot into the cell it is given.
-        unsafe {
-            self.peers.grow_with(|cell| {
-                PeerSlot::init_in(cell);
-            })
+        if free.is_none() && (names_another.is_none() || self.peers.has_fixed_left()) {
+            // SAFETY: `PeerSlot::init_in` writes a whole slot into the cell it is given.
+            free = unsafe {
+                self.peers.grow_with(|cell| {
+                    PeerSlot::init_in(cell);
+                })
+            };
         }
+        if free.is_none() && names_another.is_some() {
+            self.gaps_untold.fill(true);
+            free = names_another;
+        }
+        free.map(|idx| (idx, returned))
     }
 
     /// How many JOINs the node's rule refused for what they advertise: another protocol version,
@@ -4459,6 +4522,156 @@ mod tests {
         assert_eq!(d.last_row.get(), 1, "the hint names the freed row");
         assert_eq!(row(&d, SRC_B, 3), None, "a freed row is not the hint's");
         assert_eq!(d.peer_index_by_src(SRC_B), None);
+    }
+
+    /// Let the member at `src` go for `reason`.
+    fn let_go<const N: usize, Grow: TableGrowth>(
+        d: &mut MulticastDispatcher<N, Grow>,
+        src: SocketAddr,
+        reason: MulticastPeerLostReason,
+    ) {
+        assert!(
+            d.drop_by_src_with(src, reason, |_| {}),
+            "CONTROL: a member stood at {src}"
+        );
+    }
+
+    /// A member let go of for a gap is told as returning at its next JOIN, once, from whatever
+    /// address it comes, and takes the row it left; one let go of for any other reason, and a
+    /// member never let go of, are admitted as new. Meanwhile the table reads no member in the row
+    /// that names it. Turned red by a departure that keeps no id (`PeerSlot::evict`) or keeps one
+    /// for another reason, by a return that is not told (`MulticastDispatcher::free_row`), or by a
+    /// reader that takes the row's id for a member's (`peer_state`).
+    #[test]
+    fn a_member_let_go_for_a_gap_is_told_as_returning_once() {
+        if !sn::GAPS_ARE_REACTED_TO {
+            return;
+        }
+        let mut d = running_dispatcher::<3>(5_000);
+        for reason in [
+            MulticastPeerLostReason::Closed,
+            MulticastPeerLostReason::LeaseExpired,
+            MulticastPeerLostReason::CapabilitiesChanged,
+            MulticastPeerLostReason::Replaced,
+        ] {
+            assert_eq!(
+                d.ingest_join(ZID_A, SRC_A, sn0(), 0),
+                JoinOutcome::Admitted,
+                "before {reason:?}"
+            );
+            let_go(&mut d, SRC_A, reason);
+        }
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 0), JoinOutcome::Admitted);
+        let_go(&mut d, SRC_A, MulticastPeerLostReason::ReliableGap);
+        assert_eq!(d.active_peers(), 1);
+        assert_eq!(d.members().count(), 1);
+        assert_eq!(d.peer_state(&ZID_A), None, "no member of that id stands");
+        assert_eq!(d.peer_zid_by_src(SRC_A), None);
+
+        assert_eq!(
+            d.ingest_join(ZID_C, SRC_C, sn0(), 1),
+            JoinOutcome::Admitted,
+            "another member takes a row that names none"
+        );
+        assert_eq!(
+            d.ingest_join(ZID_A, SRC_A, sn0(), 1),
+            JoinOutcome::Returned,
+            "and the member let go of finds its own"
+        );
+        assert_eq!(d.peer_index_by_src(SRC_A), Some(0));
+        let_go(&mut d, SRC_A, MulticastPeerLostReason::Closed);
+        assert_eq!(
+            d.ingest_join(ZID_A, SRC_A, sn0(), 2),
+            JoinOutcome::Admitted,
+            "its return is told once"
+        );
+    }
+
+    /// More members let go of for a gap than the table has rows: the row of one is given to
+    /// another member, and from then on every member admitted is told as returning, the one the
+    /// table can no longer tell among them, until the group's next session, which tells none. The
+    /// CONTROL is the member that took the row, admitted as new. Turned red by a row given away
+    /// without `gaps_untold`, or by a release that leaves it or a row's id standing
+    /// (`session_duties`).
+    #[test]
+    fn a_member_whose_row_was_given_away_is_still_told_as_returning() {
+        if !sn::GAPS_ARE_REACTED_TO {
+            return;
+        }
+        let mut d = running_dispatcher::<2>(5_000);
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 0), JoinOutcome::Admitted);
+        let_go(&mut d, SRC_A, MulticastPeerLostReason::ReliableGap);
+        let_go(&mut d, SRC_B, MulticastPeerLostReason::ReliableGap);
+        assert_eq!(
+            d.ingest_join(ZID_C, SRC_C, sn0(), 1),
+            JoinOutcome::Admitted,
+            "CONTROL: a member never let go of, given the row that named the first"
+        );
+        let_go(&mut d, SRC_C, MulticastPeerLostReason::ReliableGap);
+        for (zid, src) in [(ZID_A, SRC_A), (ZID_B, SRC_B)] {
+            assert_eq!(
+                d.ingest_join(zid, src, sn0(), 2),
+                JoinOutcome::Returned,
+                "the member at {src} is asked again"
+            );
+        }
+        let_go(&mut d, SRC_A, MulticastPeerLostReason::ReliableGap);
+
+        d.renew(MulticastConfig::new(5_000));
+        assert!(d.peers.iter().all(|peer| peer.rx.zid().is_none()));
+        assert_eq!(d.create(), OPEN_LINK);
+        assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 0), JoinOutcome::Admitted);
+    }
+
+    /// Members that leave by a gap and never return hold no row past the fixed ones: a table that
+    /// grows gives such a row to the next member rather than adding one. Turned red by a row added
+    /// while one names a member that left.
+    #[test]
+    #[cfg(feature = "alloc")]
+    fn a_table_that_grows_adds_no_row_for_members_let_go_of_for_a_gap() {
+        if !sn::GAPS_ARE_REACTED_TO {
+            return;
+        }
+        let mut d = running_growing::<1>(MulticastConfig::new(5_000).with_max_sessions(Some(4)));
+        for (zid, src) in [(ZID_A, SRC_A), (ZID_B, SRC_B), (ZID_C, SRC_C)] {
+            assert!(matches!(
+                d.ingest_join(zid, src, sn0(), 0),
+                JoinOutcome::Admitted | JoinOutcome::Returned
+            ));
+            let_go(&mut d, src, MulticastPeerLostReason::ReliableGap);
+        }
+        assert_eq!(d.peers.len(), 1);
+    }
+
+    /// A table whose fixed rows are made on use makes the next one for a new member while one is
+    /// left to make, rather than give it a row that names a member let go of for a gap, so that
+    /// member is still told by its row and no later arrival for it. Turned red by a row given away
+    /// while a fixed one is left (`PeerRows::has_fixed_left`).
+    #[test]
+    #[cfg(feature = "alloc")]
+    fn a_table_made_on_use_makes_a_row_before_it_gives_away_one_that_names_a_member() {
+        if !sn::GAPS_ARE_REACTED_TO {
+            return;
+        }
+        let mut d = running_table::<2, crate::table_growth::OnUseTable>(
+            MulticastConfig::new(5_000),
+            NoKeys,
+        );
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        let_go(&mut d, SRC_A, MulticastPeerLostReason::ReliableGap);
+        assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 0), JoinOutcome::Admitted);
+        assert_eq!(d.peer_index_by_src(SRC_B), Some(1));
+        let_go(&mut d, SRC_B, MulticastPeerLostReason::Closed);
+        assert_eq!(
+            d.ingest_join(ZID_C, SRC_C, sn0(), 0),
+            JoinOutcome::Admitted,
+            "no row was given away"
+        );
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Returned);
     }
 
     /// A released link frees each row a member stood in by the body a departure frees one by,

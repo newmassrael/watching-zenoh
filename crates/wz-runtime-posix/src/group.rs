@@ -68,6 +68,21 @@ impl<E: CallFailure> fmt::Display for CallText<E> {
     }
 }
 
+/// How many datagrams a group's receive half takes in one call of the host, and the slots of a
+/// group's batch its buffer is cut into, on a host whose sockets take more than one at once
+/// in a build with `group-rx-burst`: the `GROUP_RECEIVE_BURST` limit on Linux and Android
+/// (`recvmmsg`), one elsewhere, whose sockets read a datagram a call, and in a build without it,
+/// which reads a datagram a call on every host.
+#[cfg(feature = "host-multicast")]
+pub const GROUP_RX_SLOTS: usize = if cfg!(all(
+    feature = "group-rx-burst",
+    any(target_os = "linux", target_os = "android")
+)) {
+    wz_session_core::caps::GROUP_RECEIVE_BURST
+} else {
+    1
+};
+
 /// A host's datagram socket that can be a member of a multicast group: what [`GroupSockets`]
 /// asks of it beyond the link's own seam. Each host answers with its own calls; the rules of the
 /// two sockets and of the join are [`GroupSockets`]'s, written once. A member is opened by its
@@ -133,6 +148,38 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
         Ok(self
             .recv_waiting(buf)?
             .map(|got| Arrival::untold(got.len, got.from, got.cut)))
+    }
+
+    /// Whether this host's sockets take several datagrams in one call ([`Self::recv_burst`]). A
+    /// host whose sockets do not reads a datagram a call, the provided form.
+    #[cfg(feature = "group-rx-burst")]
+    const RECEIVES_BURSTS: bool = false;
+
+    /// Up to [`GROUP_RX_SLOTS`] datagrams queued on the socket in one call of the host: the `i`th
+    /// into the `i`th of the slots of `width` bytes `buf` is cut into, told to `each` with `i` as
+    /// [`Self::try_recv_to`] tells one, in the order taken. How many were taken, 0 when none is
+    /// queued. `wait`: the first waits as [`Self::recv_waiting_to`] does, the rest are taken only
+    /// where queued already. The provided form takes one, into the first slot.
+    #[cfg(feature = "group-rx-burst")]
+    fn recv_burst(
+        &self,
+        buf: &mut [u8],
+        width: usize,
+        wait: bool,
+        mut each: impl FnMut(usize, Arrival),
+    ) -> Result<usize, Self::Error> {
+        let Some(slot) = buf.get_mut(..width) else {
+            return Ok(0);
+        };
+        let one = if wait {
+            self.recv_waiting_to(slot)?
+        } else {
+            self.try_recv_to(slot)?
+        };
+        Ok(one.map_or(0, |arrival| {
+            each(0, arrival);
+            1
+        }))
     }
 
     /// Make a receive that passes no flag of its own wait, for at most the socket's receive
@@ -397,6 +444,26 @@ impl MulticastSocket for PosixUdpSocket {
     ))]
     fn recv_waiting_to(&self, buf: &mut [u8]) -> Result<Option<Arrival>, PosixNetError> {
         self.receive_to(buf, true)
+    }
+
+    #[cfg(all(
+        feature = "group-rx-burst",
+        any(target_os = "linux", target_os = "android")
+    ))]
+    const RECEIVES_BURSTS: bool = true;
+
+    #[cfg(all(
+        feature = "group-rx-burst",
+        any(target_os = "linux", target_os = "android")
+    ))]
+    fn recv_burst(
+        &self,
+        buf: &mut [u8],
+        width: usize,
+        wait: bool,
+        each: impl FnMut(usize, Arrival),
+    ) -> Result<usize, PosixNetError> {
+        self.receive_burst(buf, width, wait, each)
     }
 
     // A receive that asks not to wait passes `MSG_DONTWAIT`, which holds whatever the socket's

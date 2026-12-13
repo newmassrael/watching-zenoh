@@ -4,13 +4,13 @@
 //! The worst-case memory of a session through its C doors (`zext_session_get_memory`,
 //! `zext_session_get_memory_row`): a session that listens and one that dials it.
 //!
-//! What is held: the total is the sum of the rows that are bounded, and a report is bounded only
-//! when every row is; the rows of the tables are the session core's for the limits the session
-//! opened under, entry for entry; a session that dials holds one link, whose queue, buffer and
-//! reassembly are the numbers its open handed the engine; a listener's links are bounded as its
-//! engine bounds them; a row past the last and the null arguments are refused by name. With the
-//! document door, a session opened with a document that lowers the batch size reports its link's
-//! queue at the lowered size, as its snapshot holds it, and not at the build's.
+//! What is held: the total is the sum of the rows, each its count times its entry; the session's
+//! rows are the engine's, the state first, each table counted as the session's limits count it; a
+//! session that dials holds the buffers of one link, and a listener those of as many as its engine
+//! admits; a row past the last and the null arguments are refused by name. With the document door,
+//! a session opened with a document that lowers the batch size reports its link's buffers at the
+//! lowered size, and not at the build's. That the rows add up to what an open took of the host is
+//! held where the host is asked (`tests/region_pages.rs`) and by the engine's own tests.
 //!
 //! The sessions are of the simulated world (`crate::world`), the dialler reaching the listener
 //! over streams of the program's transport (`crate::streams`): the report is the subject, and no
@@ -37,8 +37,8 @@ use wz_capi_pico::{
     z_config_default, z_loaned_session_t, z_owned_config_t, z_session_loan, Z_CONFIG_CONNECT_KEY,
     Z_CONFIG_LISTEN_KEY, Z_ERR_NULL, Z_OK,
 };
+use wz_session_core::caps;
 use wz_session_core::limits::SessionLimits;
-use wz_session_core::session_memory::{session_tables, Captures};
 
 use crate::streams::Streams;
 use crate::world::{Node, World};
@@ -86,14 +86,6 @@ fn row<'a>(rows: &'a [Row], part: &str) -> &'a Row {
         .unwrap_or_else(|| panic!("the report has no {part:?}"))
 }
 
-/// The batches one link holds to transmit from on the cooperative engine: the slots its arena
-/// lends each link, whatever queue sizes `limits` states.
-fn queued_batches(_limits: &SessionLimits) -> usize {
-    wz_capi_coop::arena::LINK_TX_SLOTS
-}
-
-const TX_BASIS: &str = "LINK_TX_SLOTS";
-
 /// Opens a listener and a session that dials it, runs `check` on both, and lets them go.
 fn with_two_sessions(check: impl FnOnce(*const z_loaned_session_t, *const z_loaned_session_t)) {
     let world = World::new();
@@ -111,12 +103,11 @@ fn with_two_sessions(check: impl FnOnce(*const z_loaned_session_t, *const z_loan
 /// what that build's open reserves, row by row, which the heap cells of the parity matrix are read
 /// against.
 #[test]
-fn the_total_is_the_sum_of_the_bounded_rows() {
+fn the_total_is_the_sum_of_the_rows() {
     let _program = crate::programs::admit();
     with_two_sessions(|listener, dialer| {
         for (role, session) in [("listener", listener), ("dialer", dialer)] {
             let (summary, rows) = unsafe { report(session) };
-            assert!(!rows.is_empty(), "a session holds something");
             let mut sum = 0usize;
             for row in &rows {
                 let door = &row.door;
@@ -124,40 +115,56 @@ fn the_total_is_the_sum_of_the_bounded_rows() {
                     "session memory {role}: {} ({}): {} x {} = {}",
                     row.part, row.basis, door.count, door.entry_bytes, door.total_bytes
                 );
-                if door.bounded {
-                    assert_eq!(door.total_bytes, door.count * door.entry_bytes, "{row:?}");
-                    sum += door.total_bytes;
-                } else {
-                    assert_eq!((door.count, door.total_bytes, door.enforced), (0, 0, false));
-                }
+                assert!(door.bounded, "{row:?}");
+                assert_eq!(door.total_bytes, door.count * door.entry_bytes, "{row:?}");
+                sum += door.total_bytes;
             }
             eprintln!("session memory {role}: total {}", summary.total_bytes);
             assert_eq!(summary.total_bytes, sum);
-            assert_eq!(summary.bounded, rows.iter().all(|row| row.door.bounded));
-            assert!(!summary.enforced || summary.bounded);
+            // The build guarantees every row, so nothing of the session waits to be committed.
+            assert_eq!(summary.committed_bytes, summary.total_bytes);
+            assert!(summary.bounded);
+            assert_eq!(summary.enforced, rows.iter().all(|row| row.door.enforced));
         }
     });
 }
 
+/// The session's rows are its engine's: its state, once and sized by no limit, then each table the
+/// engine keeps, as many rows of it as the limits the session opened under admit, and the place of
+/// its handle among the ABI's. Turned red by a report that prices a table the engine does not
+/// open, or that reads a count off anything but the session's own.
 #[test]
-fn the_tables_are_the_session_cores_rows_for_the_limits_the_session_opened_under() {
+fn the_rows_are_the_engines_for_the_limits_the_session_opened_under() {
     let _program = crate::programs::admit();
     with_two_sessions(|_listener, dialer| {
         let (_, rows) = unsafe { report(dialer) };
+        let state = &rows[0];
+        assert_eq!(
+            (state.part.as_str(), state.basis.as_str(), state.door.count),
+            ("session state", "", 1)
+        );
         // A config that states no limit opens at the build's values, as every session of the ABI
         // does.
-        let tables = session_tables(&SessionLimits::BUILD, &Captures::default());
-        assert!(
-            rows.len() > tables.rows().len(),
-            "the ABI adds its own rows"
+        assert_eq!(
+            row(&rows, "declared key expressions").door.count,
+            caps::MAX_DECLARED_KEYEXPRS
         );
-        for (door, core) in rows.iter().zip(tables.rows()) {
-            assert_eq!(door.part.as_bytes(), core.part.to_bytes());
-            assert_eq!(door.basis.as_bytes(), core.basis.to_bytes());
-            assert_eq!(door.door.entry_bytes, core.entry_bytes, "{door:?}");
-            assert_eq!(door.door.count, core.total().and(core.count).unwrap_or(0));
-            assert_eq!(door.door.bounded, core.total().is_some());
+        if cfg!(feature = "query") {
+            let gets = row(&rows, "pending queries");
+            let liveliness = if cfg!(feature = "liveliness-get") {
+                caps::MAX_PENDING_LIVELINESS_GETS
+            } else {
+                0
+            };
+            assert_eq!(gets.door.count, caps::MAX_PENDING_QUERIES + liveliness);
+            assert!(gets.door.enforced, "a get past them is refused");
         }
+        assert_eq!(row(&rows, "session keys").door.count, caps::KEY_ARENA_BYTES);
+        assert!(
+            rows.iter()
+                .any(|row| row.part == "ABI places" && row.basis.is_empty() && row.door.count == 1),
+            "the session's own place is among the ABI's"
+        );
     });
 }
 
@@ -166,39 +173,28 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
     let _program = crate::programs::admit();
     with_two_sessions(|listener, dialer| {
         let (_, dialled) = unsafe { report(dialer) };
-        let handle = row(&dialled, "session handle");
-        assert_eq!((handle.door.bounded, handle.door.count), (true, 1));
-        assert!(handle.basis.is_empty());
-
         // A config that states no limit opens at the build's values.
         let limits = SessionLimits::BUILD;
-        let queue = row(&dialled, "link transmit queues");
-        assert_eq!(queue.basis, TX_BASIS);
+        let batch = limits.pico_unicast_batch_bytes();
+        let transmit = row(&dialled, "link transmit slots");
         assert_eq!(
-            (queue.door.bounded, queue.door.count, queue.door.entry_bytes),
-            (
-                true,
-                queued_batches(&limits),
-                limits.pico_unicast_batch_bytes()
-            )
+            (transmit.door.count, transmit.door.entry_bytes),
+            (wz_capi_coop::arena::LINK_TX_SLOTS, batch)
         );
         let message = limits
             .pico_frag_max_bytes()
             .most()
             .expect("the build bounds a rejoined message");
-        let (chains, rx_bytes) = (
-            // Its links are streams (`tcp/`), whose slots hold the whole batch.
-            wz_capi_coop::arena::link_buffers(
-                1,
-                u16::try_from(limits.pico_unicast_batch_bytes()).expect("a batch is a u16"),
-                true,
-                &limits,
-            )
-            .expect("the build's batch and pools")
-            .chains,
-            limits.pico_unicast_batch_bytes(),
-        );
-        let reassembly = row(&dialled, "link reassembly");
+        // Its links are streams (`tcp/`), whose slots hold the whole batch.
+        let chains = wz_capi_coop::arena::link_buffers(
+            1,
+            u16::try_from(batch).expect("a batch is a u16"),
+            true,
+            &limits,
+        )
+        .expect("the build's batch and pools")
+        .chains;
+        let reassembly = row(&dialled, "reassembly buffers");
         assert_eq!(
             (reassembly.door.count, reassembly.door.entry_bytes),
             (chains, message)
@@ -212,50 +208,46 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
         assert!(chains <= stated, "{chains} chains past the stated {stated}");
         assert_eq!(reassembly.basis.as_str(), "REASSEMBLY_CHAINS");
         let buffer = row(&dialled, "link receive buffers");
-        assert_eq!((buffer.door.count, buffer.door.entry_bytes), (1, rx_bytes));
+        assert_eq!((buffer.door.count, buffer.door.entry_bytes), (1, batch));
 
-        let (listening, listened) = unsafe { report(listener) };
-        let reassembly = row(&listened, "link reassembly");
-        {
-            let _ = listening;
-            let batch = limits.pico_unicast_batch_bytes();
-            // The listener dials nothing: its links are its faces, and the one pool they share
-            // is the session's, which grows with the faces that claim it up to the stated count.
-            let faces = wz_capi_coop::arena::admitted_faces(&limits).expect("the build's faces");
-            let shared = wz_capi_coop::arena::link_buffers(
-                faces,
-                u16::try_from(batch).expect("a batch is a u16"),
-                true,
-                &limits,
-            )
-            .expect("the build's batch and pools")
-            .chains;
+        let (_, listened) = unsafe { report(listener) };
+        let reassembly = row(&listened, "reassembly buffers");
+        // The listener dials nothing: its links are its faces, and the one pool they share
+        // is the session's, which grows with the faces that claim it up to the stated count.
+        let faces = wz_capi_coop::arena::admitted_faces(&limits).expect("the build's faces");
+        let shared = wz_capi_coop::arena::link_buffers(
+            faces,
+            u16::try_from(batch).expect("a batch is a u16"),
+            true,
+            &limits,
+        )
+        .expect("the build's batch and pools")
+        .chains;
+        assert!(
+            chains <= shared && shared <= stated,
+            "one pool, {shared} chains, between the dialler's {chains} and the stated {stated}"
+        );
+        assert_eq!(
+            (reassembly.door.bounded, reassembly.door.count),
+            (true, shared),
+            "a listener's links share the session's one pool"
+        );
+        // The listener's links read and encode into buffers of the advertised batch; where
+        // they share a receive pool, the pool's and not one for each of its faces.
+        let (receive, transmit) = (
+            row(&listened, "link receive buffers"),
+            row(&listened, "link transmit slots"),
+        );
+        assert_eq!(
+            (receive.door.entry_bytes, transmit.door.entry_bytes),
+            (batch, batch)
+        );
+        if wz_capi_coop::arena::LINKS_SHARE_POOLS {
+            assert!(receive.door.count <= limits.rx_pool_buffers());
             assert!(
-                chains <= shared && shared <= stated,
-                "one pool, {shared} chains, between the dialler's {chains} and the stated {stated}"
+                receive.door.total_bytes <= limits.rx_pool_buffers() * batch,
+                "the links' receive buffers are the pool's bytes"
             );
-            assert_eq!(
-                (reassembly.door.bounded, reassembly.door.count),
-                (true, shared),
-                "a listener's links share the session's one pool"
-            );
-            // The listener's links read and encode into buffers of the advertised batch; where
-            // they share a receive pool, the pool's and not one for each of its faces.
-            let (receive, transmit) = (
-                row(&listened, "link receive buffers"),
-                row(&listened, "link transmit queues"),
-            );
-            assert_eq!(
-                (receive.door.entry_bytes, transmit.door.entry_bytes),
-                (batch, batch)
-            );
-            if wz_capi_coop::arena::LINKS_SHARE_POOLS {
-                assert!(receive.door.count <= limits.rx_pool_buffers());
-                assert!(
-                    receive.door.total_bytes <= limits.rx_pool_buffers() * batch,
-                    "the links' receive buffers are the pool's bytes"
-                );
-            }
         }
     });
 }
@@ -298,8 +290,8 @@ fn a_row_past_the_last_and_null_arguments_are_refused() {
 const LOWERED_BATCH_BYTES: usize = 1031;
 
 /// A session opened with a document that lowers `PICO_UNICAST_BATCH_BYTES` reports its link's
-/// queue at the lowered size, as the snapshot its open resolved holds it; the rest of the report
-/// is the build's, and the total is still the sum of the rows. A build whose domain keeps the
+/// buffers at the lowered size, as the snapshot its open resolved holds it; its tables are the
+/// build's still. A build whose domain keeps the
 /// batch size to its own value refuses the document at the door, by name.
 #[cfg(feature = "config-document")]
 #[test]
@@ -344,37 +336,78 @@ fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
         streams.carry(&mut cfg);
         let dialer = world.open(&mut cfg).expect("the dialler opens");
         let (_, at_build) = report(z_session_loan(&*listener));
-        let (summary, rows) = report(z_session_loan(&*dialer));
+        let (_, rows) = report(z_session_loan(&*dialer));
 
-        let queue = row(&rows, "link transmit queues");
-        assert_eq!(
-            (queue.door.bounded, queue.door.count, queue.door.entry_bytes),
-            (true, queued_batches(&lowered), LOWERED_BATCH_BYTES)
-        );
-        assert_eq!(
-            queue.door.total_bytes,
-            queued_batches(&lowered) * LOWERED_BATCH_BYTES
-        );
-        // The tables are the session core's rows for the lowered snapshot, which states no table
-        // other than the build does.
-        let tables = session_tables(&lowered, &Captures::default());
-        for (door, core) in rows.iter().zip(tables.rows()) {
-            assert_eq!(door.door.entry_bytes, core.entry_bytes, "{door:?}");
+        for part in ["link transmit slots", "link receive buffers"] {
+            // Where the open places its buffers it lays each at the arena's alignment.
+            let entry = row(&rows, part).door.entry_bytes;
+            let laid = LOWERED_BATCH_BYTES.next_multiple_of(wz_session_core::bounded::ARENA_ALIGN);
+            assert!(
+                [LOWERED_BATCH_BYTES, laid].contains(&entry),
+                "{part}: {entry}"
+            );
+            // The listener, opened with no document, still counts them at the build's size.
+            assert_eq!(
+                row(&at_build, part).door.entry_bytes,
+                SessionLimits::BUILD.pico_unicast_batch_bytes(),
+                "{part}"
+            );
         }
-        // The listener, opened with no document, still counts its queues at the build's size.
+        let gets = |rows: &[Row]| {
+            rows.iter()
+                .find(|row| row.part == "pending queries")
+                .map(|row| (row.door.count, row.door.entry_bytes))
+        };
+        assert_eq!(gets(&rows), gets(&at_build), "the document states no table");
+
+        world.close(dialer);
+        world.close(listener);
+    }
+}
+
+/// A session opened with a document that guarantees one row of each table reports what it reserved
+/// and, apart, the less it committed; the listener opened with no document commits all it reserves.
+/// Turned red by a limit the open does not read, or by a report that states the reserved bytes as committed.
+#[cfg(all(
+    feature = "config-document",
+    feature = "commit-rows",
+    not(feature = "tables-on-use")
+))]
+#[test]
+fn a_document_that_guarantees_one_row_leaves_the_rest_to_commit() {
+    let _program = crate::programs::admit();
+    use std::ffi::CString;
+    use wz_capi_pico::config_policy::zext_config_apply_document;
+    use wz_capi_pico::{z_config_loan_mut, zp_config_insert};
+
+    let world = World::new();
+    let streams = Streams::new();
+    unsafe {
+        let listener = open_role(&world, &streams, Z_CONFIG_LISTEN_KEY);
+        let document = CString::new("{ zext: { limits: { OPEN_COMMITTED_ROWS: 1 } } }").unwrap();
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
         assert_eq!(
-            row(&at_build, "link transmit queues").door.entry_bytes,
-            SessionLimits::BUILD.pico_unicast_batch_bytes()
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                Z_CONFIG_CONNECT_KEY,
+                Streams::LOCATOR.as_ptr()
+            ),
+            Z_OK
         );
-
-        let sum: usize = rows
-            .iter()
-            .filter(|row| row.door.bounded)
-            .map(|row| row.door.total_bytes)
-            .sum();
-        assert_eq!(summary.total_bytes, sum);
-        assert_eq!(summary.bounded, rows.iter().all(|row| row.door.bounded));
-
+        assert_eq!(
+            zext_config_apply_document(z_config_loan_mut(&mut cfg), document.as_ptr()),
+            Z_OK
+        );
+        streams.carry(&mut cfg);
+        let dialer = world.open(&mut cfg).expect("the dialler opens");
+        let (whole, _) = report(z_session_loan(&*listener));
+        let (kept, _) = report(z_session_loan(&*dialer));
+        assert_eq!(whole.committed_bytes, whole.total_bytes);
+        assert!(
+            kept.committed_bytes > 0 && kept.committed_bytes < kept.total_bytes,
+            "{kept:?}"
+        );
         world.close(dialer);
         world.close(listener);
     }

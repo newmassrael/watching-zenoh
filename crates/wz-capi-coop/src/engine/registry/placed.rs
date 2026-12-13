@@ -22,10 +22,14 @@ use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
 use wz_capi_port::EngineCallbacks;
 
+#[cfg(wz_rows_late)]
+use wz_session_core::bounded::{commit_laid_out, late_room};
 use wz_session_core::bounded::{
     laid_out_bytes, write_laid_out, LaidLine, LaidLines, LayoutRefused, RegionLines, ZeroEmpty,
 };
 use wz_session_core::key_arena::{KeySpace, LentKeys};
+#[cfg(wz_rows_late)]
+use wz_session_core::late_commit::{LateRef, OpenCommit};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::session_tables::{TableRows, SESSION_TABLE_LINES};
 use wz_session_core::slot_observer::SLOT_OBSERVER_LINES;
@@ -68,6 +72,27 @@ pub(crate) const fn app_row_bytes<Abi: EngineCallbacks>() -> usize {
             Err(_) => 0,
         }
     }
+}
+
+/// The rows the application's half of callback set `Abi` lays out for the table `count` counts, and
+/// the bytes of one over the table's columns, read off the description [`app_row_bytes`] sums
+/// ([`app_lines`]): what a report of the session's memory states of them. Watchers of every list
+/// are the rows of one table here, as one limit counts each list's.
+#[cfg(feature = "memory-rows")]
+pub(crate) const fn app_table<Abi: EngineCallbacks>(
+    count: wz_session_core::bounded::RowCount,
+) -> (usize, usize) {
+    let described = app_lines::<Abi>();
+    let mut lines = described.seq_lines();
+    let (mut rows, mut bytes) = (0, 0_usize);
+    while let [line, rest @ ..] = lines {
+        if line.count as u8 == count as u8 {
+            rows = line.room as usize;
+            bytes = bytes.saturating_add(line.stride as usize);
+        }
+        lines = rest;
+    }
+    (rows, bytes)
 }
 
 /// The application's half of a session of the build's shape, a field of the session's region, and,
@@ -132,6 +157,42 @@ impl<Rec, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
         unsafe {
             let app = &mut *half.cast::<AppHold<Abi>>();
             app.tables.keep_keys_in(LentKeys::from(keys));
+        }
+    }
+
+    /// The most rows of a table of the half that waits for its pages (`commit-rows`): an open that
+    /// guarantees so many leaves none of them waiting.
+    #[cfg(wz_rows_late)]
+    pub(in crate::engine) const LATE_ROOM: usize = late_room(Self::APP_LAID);
+
+    /// Commit the rows the open lent the half of the placed registry region at `at`
+    /// ([`Self::open`]): of each table its first `kept`, and what lies beside the tables' rows,
+    /// the rest of each a chunk at a time as the table first adds a row there. `false` when the
+    /// memory has no page to give, and then the open is refused.
+    ///
+    /// # Safety
+    /// `at` points at a `RegistryRegion` [`Self::open`] lent the rows `rows_at` bytes into the
+    /// block at `block`, whose pages `account` commits, before any table adds a row; the block and
+    /// its account stand while the half does.
+    #[cfg(wz_rows_late)]
+    pub(in crate::engine) unsafe fn commit_rows(
+        at: NonNull<Self>,
+        (block, account): (NonNull<u8>, LateRef),
+        rows_at: usize,
+        kept: usize,
+    ) -> bool {
+        // SAFETY: the caller's contract: a field of a region at a pointer that is not null, lent
+        // its rows by these very writes, and the block is the account's.
+        unsafe {
+            let half = addr_of_mut!((*at.as_ptr()).app).cast::<u8>();
+            let mut walk = OpenCommit::new(block, rows_at, account);
+            commit_laid_out(
+                NonNull::new_unchecked(half),
+                Self::APP_LAID,
+                rows_at,
+                kept,
+                &mut walk,
+            ) && walk.finish(rows_at.saturating_add(app_row_bytes::<Abi>()))
         }
     }
 

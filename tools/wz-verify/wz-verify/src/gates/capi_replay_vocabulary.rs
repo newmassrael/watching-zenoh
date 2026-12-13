@@ -12,7 +12,7 @@
 //! The replay ABI names what `wz-replay` says. The compiler holds Rust to the ABI; nothing but this
 //! holds the ABI to its header. Every variant of every `pub enum` in `wz-replay`'s plan half
 //! (`src/lib.rs` and every `pub mod` it declares without the `live` feature) must be `#define`d in
-//! `wz_replay.h` under the prefix its `WZ-ABI-MIRRORS: <Enum> -> <PREFIX>` line names, with no
+//! `wz_replay.h` under the prefix its `@mirrors <Enum> -> <PREFIX>` line names, with no
 //! exemption. The `pub const WZ_REPLAY_*` of `wz-capi-replay` and the header's `#define
 //! WZ_REPLAY_*` must be equal sets, except that a constant a function of the header answers (its
 //! lowercased name is an exported function) is not defined under its own name and must have its
@@ -72,7 +72,7 @@ static VARIANT: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^\s{4}([A-Z][A-Za-z0-9_]*)\s*(?:\{|\(|,|$)", pyre::M));
 static MIRRORS: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
-        r"WZ-ABI-MIRRORS:\s*([A-Za-z_][A-Za-z0-9_]*)\s*->\s*(WZ_REPLAY_[A-Z0-9_]*)",
+        r"@mirrors\s+([A-Za-z_][A-Za-z0-9_]*)\s*->\s*(WZ_REPLAY_[A-Z0-9_]*)",
         pyre::NONE,
     )
 });
@@ -224,7 +224,7 @@ fn problems(corpus: &Corpus, root: &str) -> Result<(Vec<String>, String), String
         let Some(prefix) = mirrors.get(name.as_str()) else {
             problems.push(format!(
                 "wz-replay's plan half declares `pub enum {name}` and {HEADER_NAME} carries no \
-                 `WZ-ABI-MIRRORS: {name} -> ...` line. Every plan-half enum is mirrored by this \
+                 `@mirrors {name} -> ...` line. Every plan-half enum is mirrored by this \
                  ABI; if this one genuinely must not be, that is a decision to write down in \
                  tools/wz-verify/wz-verify/src/gates/capi_replay_vocabulary.rs rather than a line \
                  to leave out."
@@ -401,8 +401,8 @@ mod tests {
                             pub const WZ_REPLAY_TIMING_FIXED: i32 = 1;\n\
                             pub const WZ_REPLAY_ABI_VERSION: u32 = 3;\n";
     const HEADER_TEXT: &str = "#ifndef WZ_REPLAY_H\n#define WZ_REPLAY_H\n\
-                               /* WZ-ABI-MIRRORS: Mutation -> WZ_REPLAY_MUTATION_ */\n\
-                               /* WZ-ABI-MIRRORS: Timing -> WZ_REPLAY_TIMING_ */\n\
+                               /* @mirrors Mutation -> WZ_REPLAY_MUTATION_ */\n\
+                               /* @mirrors Timing -> WZ_REPLAY_TIMING_ */\n\
                                #define WZ_REPLAY_MUTATION_FLIP_BIT 0\n\
                                #define WZ_REPLAY_MUTATION_DROP 1\n\
                                #define WZ_REPLAY_TIMING_RECORDED 0\n\
@@ -472,7 +472,7 @@ mod tests {
     #[test]
     fn capi_replay_vocabulary_refuses_an_unmirrored_enum_and_a_stray_define() {
         let header = HEADER_TEXT
-            .replace("/* WZ-ABI-MIRRORS: Timing -> WZ_REPLAY_TIMING_ */\n", "")
+            .replace("/* @mirrors Timing -> WZ_REPLAY_TIMING_ */\n", "")
             .replace("#endif\n", "#define WZ_REPLAY_EXTRA 9\n#endif\n");
         let got = findings(ABI_TEXT, &header);
         assert_eq!(got.len(), 2, "{got:?}");

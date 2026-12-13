@@ -171,8 +171,13 @@ typedef struct zext_object_pool_counts_t {
 
 /* The report of one size class of the pools, written by
  * zext_object_pool_get_class: the bytes of its largest slot, its slots, those
- * in use, the most in use at once, the objects it refused and the bytes its
- * slots take. */
+ * in use, the most in use at once, the objects it refused, the bytes its
+ * slots take and how many of those are committed. A library with the
+ * commit-rows capability commits the slots of a pool past the ones its build
+ * guarantees (HELD_COMMITTED_SLOTS) as they are first taken, and
+ * refuses the object whose slot the system has no memory for; in every other
+ * library, and for counts a program reserved itself, committed_bytes is
+ * bytes. */
 typedef struct zext_object_pool_class_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   size_t slot_bytes;
@@ -181,6 +186,9 @@ typedef struct zext_object_pool_class_t {
   size_t high_water;
   size_t refused;
   size_t bytes;
+  /* Written only when struct_size holds it (THE SIZE). Since revision
+   * @abi-revision(commit-rows). */
+  size_t committed_bytes; /* of bytes, the ones committed */
 } zext_object_pool_class_t;
 
 /* The bytes the pools of counts take with the library's context at their
@@ -511,6 +519,9 @@ typedef struct zext_object_pool_kind_t {
   size_t high_water;
   size_t refused;
   size_t bytes;
+  /* Written only when struct_size holds it (THE SIZE). Since revision
+   * @abi-revision(commit-rows). */
+  size_t committed_bytes; /* of bytes, the ones committed */
 } zext_object_pool_kind_t;
 
 /* The pool of one kind (a ZEXT_OBJECT_POOL_KIND_*) alone, in out: the bytes
@@ -633,51 +644,64 @@ zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
 
 /* ================================================ the most memory a session holds
  *
- * What a session holds at most, part by part, computed from the limits it
- * opened under: the snapshot its open resolved from the config, the limits of
- * a document handed to zext_config_apply_document included. A program reads it
- * once its session is open, to know what the limits it chose cost before the
- * session runs. Part of the unstable surface,
- * and present only in a build with the session-memory capability.
+ * What a session holds at most, part by part, read off the layout its open
+ * reserved by under the limits it opened with: the snapshot its open resolved
+ * from the config, the limits of a document handed to
+ * zext_config_apply_document included. A program reads it once its session is
+ * open, to know what the limits it chose cost before the session runs. Part
+ * of the unstable surface, and present only in a build with the
+ * session-memory capability.
  *
- * THE ROWS. Each table the session keeps to a limit is two rows: the
- * table's storage (its entries, each the size of the table's own row type
- * as the library is built) and what each entry keeps beside the storage (a
- * key's text where the row does not hold it, a callback's box). Then the
- * session's handle, and each link's transmit queue, receive buffer and
- * reassembly, from the numbers the session's links were opened with. A row
- * names the limit, or the build's value, that sizes it (basis; empty for a
- * part every session has once).
+ * THE ROWS. First the session's state, then each table it keeps to a limit,
+ * its keys, its links' receive buffers, transmit slots and reassembly
+ * buffers, and the places of the objects the library keeps for it, the
+ * session's own among them; then the machines the process holds apart from
+ * any session, each counted once. A row names the limit, or the build's
+ * value, that sizes it (basis; empty for a part every session has once). A
+ * part's name is for a reader: a later library may name or split a part
+ * another way.
  *
- * THE BOUNDS. A fixed table counts its capacity; a growable one its quota,
- * and the storage a vector that doubles as it fills may reach (twice the
- * entries, at least four), and a key's text up to the session's
- * MAX_KEYEXPR_BYTES, written as a string that doubles. A session that only
- * dials holds one link. A row the session holds to no bound (a quota of no
- * bound, a listener that accepts links to no bound, a PICO_FRAG_MAX_BYTES of
- * no bound) has bounded false, and then so has the report: total_bytes is
- * the sum of the rows that are bounded.
+ * THE SUM. A library that takes a session's memory at its open takes it as
+ * one block, and the session's rows add up to that block: the bytes the open
+ * asked for, which the host rounds up to its pages. Two kinds of row lie
+ * outside the block: the queues of the links over a program's transport,
+ * where the library gives each link its own as the link opens, and the
+ * process's machines. A library whose tables take their memory on use states
+ * for each table, buffer and place the most it takes.
+ *
+ * COMMITTED. total_bytes is what the session has reserved. A library with the
+ * commit-rows capability commits the rows of each table past the ones the open
+ * guarantees (OPEN_COMMITTED_ROWS) as they are first used, and committed_bytes
+ * counts what is committed now; it rises as the session uses more rows and
+ * never falls while the session is open. Every other library commits the whole
+ * at the open, and committed_bytes is total_bytes.
+ *
+ * THE BOUNDS. bounded is false for a row past the address space, and then for
+ * the report, whose total_bytes is 0.
  *
  * ENFORCED. true when the build also refuses past every row's count and
- * entry size, so that total_bytes is a bound the session cannot pass. Every
- * table refuses a key longer than the session's MAX_KEYEXPR_BYTES, whatever
- * its storage.
+ * entry size, so that total_bytes is a bound the session cannot pass.
  *
- * What an engine makes beside the tables (its runtime, its threads, the
- * closures' captures) is sized by no limit and is outside the rows, as are
- * the objects behind the handles a program holds. */
+ * What an engine makes beside the tables (its threads, the closures'
+ * captures) is sized by no limit and is outside the rows, as are the objects
+ * behind the handles a program holds, whose pools
+ * zext_object_pool_get_kind reports, and, where the tables take their memory
+ * on use, what a peer's declarations take. */
 
 /* The report of what a session holds, written by zext_session_get_memory:
- * the bytes of its bounded rows, how many rows there are, and whether every
- * row is bounded and enforced. */
+ * the bytes of its rows, how many rows there are, whether every row is
+ * bounded and enforced, and how many of the bytes are committed. */
 typedef struct zext_session_memory_t {
   size_t struct_size; /* sizeof this struct, set by the program */
-  size_t total_bytes; /* the sum of the rows that are bounded */
+  size_t total_bytes; /* the sum of the rows; 0 when bounded is false */
   size_t rows;        /* rows zext_session_get_memory_row reports */
   bool bounded;       /* true when every row is: total_bytes is then the
                          most */
   bool enforced;      /* true when the build refuses past every row as well */
   uint8_t reserved[6]; /* zero */
+  /* Written only when struct_size holds it (THE SIZE). Since revision
+   * @abi-revision(commit-rows). */
+  size_t committed_bytes; /* of total_bytes, the ones committed */
 } zext_session_memory_t;
 
 /* One row of that report, written by zext_session_get_memory_row: what holds

@@ -59,6 +59,11 @@ one-thread = []
 # thread of a role is one `spawn_fn` starts, so it carries what that needs.
 thread-names = ["alloc"]
 
+# `commit-rows`: addresses reserved with no page of them committed, and their pages committed a part
+# at a time (`pages::reserve_addresses`, `pages::commit`), for a block whose owner commits the rows
+# past its tables' guaranteed counts as they are first used (`wz-session-core`'s `commit-rows`).
+commit-rows = []
+
 # `model`: the model checker (`src/model.rs`). A test runs a scenario of threads under every
 # schedule of them up to a bound, one at a time on a clock of the model's own that moves only when
 # every thread sleeps, and a deadlock, a panic or a schedule the scenario does not reproduce fails
@@ -70,7 +75,10 @@ model = ["std-thread"]
 
 # `std-thread`: a thread of `std`'s (`src/std_thread.rs`), named and as many as the host gives, a
 # panic of its body kept for its join, for a library with `std` whose thread is not one of the
-# pool's (the engine's keep-alive turns, a router's chain of fragments, a scout's survey).
+# pool's (the engine's keep-alive turns, a router's chain of fragments, a scout's survey). A role
+# (`ThreadRole`) then names the threads of `std` and the workers of a runtime a library starts for
+# itself (`ThreadRole::builder`, `next_name`) with or without `thread-names`, which says only whether
+# the engine's own threads (`spawn_as`, `std_thread::spawn`) carry the name of theirs.
 std-thread = []
 
 # The POSIX hosts' calls: the futex (`syscall`), the threads and `nanosleep`, and on a host with

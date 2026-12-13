@@ -365,10 +365,18 @@ const DEL_HEADER: u8 = 0x02;
 /// (`routing-namespace`), and the network counters, which classify a publication by its owned
 /// message (`transport-stats`). A build with neither sends every publication from its parts, so a
 /// sender that reads this links no owned form of one.
-pub const LENT_PUBLICATION_MAY_DECLINE: bool = cfg!(any(
-    feature = "routing-namespace",
-    feature = "transport-stats"
-));
+pub const LENT_PUBLICATION_MAY_DECLINE: bool =
+    <DeclinedPublications as crate::session_tables::Presence>::KEPT;
+
+/// [`LENT_PUBLICATION_MAY_DECLINE`] as a kind: what a sender keeps of a publication its link
+/// declined is a value of it (`crate::session_tables::Presence::Record`), so a build whose sends
+/// decline none has no such value, nothing to drop of one, and no arm that would send it.
+#[cfg(any(feature = "routing-namespace", feature = "transport-stats"))]
+pub type DeclinedPublications = crate::session_tables::Present;
+/// [`LENT_PUBLICATION_MAY_DECLINE`] as a kind, of which a build that declines no publication
+/// keeps none.
+#[cfg(not(any(feature = "routing-namespace", feature = "transport-stats")))]
+pub type DeclinedPublications = crate::session_tables::Absent;
 
 /// The body fields of a publication the build writes, read from its metadata under the build's
 /// feature for each, as the owned builders read them (`push_build`'s gated fields and its body
