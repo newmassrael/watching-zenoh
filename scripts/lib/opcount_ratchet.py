@@ -13,7 +13,8 @@ unsaid: each is held to the least it was read at.
     opcount_ratchet.py --selftest
 
 A RUN is what one scripts/pico-compare.sh opcount or opcount-pair left: a directory with its record.txt and
-per-op.tsv, or the full log of the bx run that brought it back (`bx --command pico-opcount`, whose files stand in `<log>.artifacts`).
+per-op.tsv (`bx --command pico-opcount` puts it at target/pico-compare/opcount-last/<host>/ of the tree it was called
+from), or the full log of a bx run whose files stand in `<log>.artifacts`.
 The count is callgrind's and not a time, so any machine reads it (docs/pico-perf-matrix.md section 3.1).
 
 ## The table
@@ -551,7 +552,8 @@ def run_directory(said: Path) -> Path:
     brought = said if said.is_dir() else Path(f"{said}.artifacts")
     found = sorted(path.parent for path in brought.rglob("record.txt") if path.parent.parent.name == "opcount-last")
     if len(found) != 1:
-        raise Refused(f"{said}: {len(found)} opcount run(s) under {brought}")
+        raise Refused(f"{said}: {len(found)} opcount run(s) under {brought}: name the run's directory, "
+                      "target/pico-compare/opcount-last/<host> of the tree bx was called from")
     return found[0]
 
 

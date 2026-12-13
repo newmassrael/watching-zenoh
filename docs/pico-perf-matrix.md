@@ -477,9 +477,9 @@ reading and its instrument. zenoh-pico's figures are not in it: the gap to them 
 nothing when a figure that was already short of it grows. `scripts/lib/opcount_ratchet.py` reads a run against it:
 
 ```sh
-bx --command pico-opcount                                  # prints its full log's path
-python3 scripts/lib/opcount_ratchet.py --judge <full log>  # 0 held, 1 a cell rose, 3 a cell could not be judged
-python3 scripts/lib/opcount_ratchet.py --write <full log>  # a first row, or with --raise a higher one
+bx --command pico-opcount          # leaves the run in target/pico-compare/opcount-last/<host>/
+python3 scripts/lib/opcount_ratchet.py --judge <run>  # 0 held, 1 a cell rose, 3 a cell could not be judged
+python3 scripts/lib/opcount_ratchet.py --write <run>  # a first row, or with --raise a higher one
 ```
 
 A row goes down with no person. A lane of main that reads a cell below its row keeps a receipt: the figure, the commit,
@@ -489,7 +489,7 @@ round, the landing's filing writes them as rows of `deploy/opcount-ratchet/lower
 that file. A receipt of a run made by hand takes the same road:
 
 ```sh
-python3 scripts/lib/opcount_ratchet.py --judge <full log> --receipt <file>
+python3 scripts/lib/opcount_ratchet.py --judge <run> --receipt <file>
 python3 scripts/lib/opcount_lowered.py --pend --base origin/main <file>   # names the file to commit
 ```
 
