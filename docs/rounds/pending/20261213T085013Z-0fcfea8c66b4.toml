@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Give a router node its link weights and its bound on an interest, and turn its interest broker on.
+'''
+changes = '''
+- feat(coop): Give a router node its link weights and interest bound.
+'''
+verification = '''
+- the tests of wz-capi-coop named router, south_bound, access_rules_host and session_roles on the merge; open_plan in its forms; capi-c config-surface in three; clippy of the zenoh package; size-verdict +8/0/-16 with no symbol moved, the build path of a receipt and not this change, RAM 0
+'''
+carry = '''
+- the ten router cells of the engine swap table are read again after the landing
+'''
