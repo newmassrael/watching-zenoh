@@ -371,21 +371,11 @@ mod tests {
         use std::os::unix::process::ExitStatusExt;
         // The signal an abort ends a process with on every unix host.
         const SIGABRT: i32 = 6;
-        let ran = std::process::Command::new(
-            std::env::current_exe().expect("the test binary has a path"),
-        )
-        .args([
-            "sync::tests::retake_while_unwinding_child",
-            "--exact",
-            "--ignored",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env(RETAKE_CHILD, "1")
-        .env("RUST_BACKTRACE", "0")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .expect("the child run starts");
+        let ran = wz_host_test_support::child_test("sync::tests::retake_while_unwinding_child")
+            .env(RETAKE_CHILD, "1")
+            .env("RUST_BACKTRACE", "0")
+            .output()
+            .expect("the child run starts");
         let said = std::string::String::from_utf8_lossy(&ran.stderr);
         assert_eq!(
             ran.status.signal(),
