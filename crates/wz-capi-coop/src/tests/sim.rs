@@ -4069,12 +4069,33 @@ fn stand_in_node(zid: u8, whatami: WhatAmI, catch_all: CatchAll) -> StandInNode 
 /// The links a stand-in of the world listens on TCP with ([`Sim::tcp_stand_in`]): the engine's
 /// own IP links over the world's sockets, counted for the stand-in's one task and each held by the
 /// stand-in's session, its one owner.
+#[cfg(any(
+    feature = "queryable",
+    all(feature = "declaration-refusal-excludes", feature = "query"),
+    feature = "push",
+    feature = "listen",
+    wz_initial_final
+))]
 type StandInLinks = IpLinks<SimUdpSocket, SimTcpDial>;
 
 /// The link a stand-in's listener takes off its port.
+#[cfg(any(
+    feature = "queryable",
+    all(feature = "declaration-refusal-excludes", feature = "query"),
+    feature = "push",
+    feature = "listen",
+    wz_initial_final
+))]
 type StandInPump = <StandInLinks as SessionLinks<OneTask>>::Pump;
 
 /// The port a stand-in listens on: one of its links' own ports.
+#[cfg(any(
+    feature = "queryable",
+    all(feature = "declaration-refusal-excludes", feature = "query"),
+    feature = "push",
+    feature = "listen",
+    wz_initial_final
+))]
 type StandInListener = <StandInLinks as SessionLinks<OneTask>>::Listener;
 
 /// A stand-in listening for the stream it starts its session over: its listener, who it is, and
