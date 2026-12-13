@@ -2359,6 +2359,16 @@
 "wz-capi-coop:tests::router_group:::70a0d5ca queryable" = ""
 "wz-capi-coop:tests::router_group:::70a0d5ca router" = ""
 
+# A node's group under a member that names keys by the dictionary of key ids
+# (`tests::router_group::key_ids::`, `shared-key-ids`): the member names its put on the group
+# whole, so a client hears it through a node that holds no dictionary. A leg of its own, so that
+# the node's other group tests keep running in the form without the dictionary.
+"wz-capi-coop:tests::router_group::key_ids:::50a0b38c" = "wz-capi-coop|hook|tests::router_group::key_ids::|"
+"wz-capi-coop:tests::router_group::key_ids:::50a0b38c app-transport" = ""
+"wz-capi-coop:tests::router_group::key_ids:::50a0b38c group" = ""
+"wz-capi-coop:tests::router_group::key_ids:::50a0b38c router" = ""
+"wz-capi-coop:tests::router_group::key_ids:::50a0b38c shared-key-ids" = ""
+
 # The router role over each link of the host a node listens on (`tests::router_links::`): a node
 # holds the two clients that dial it and routes a put between them, over `tcp/`, a
 # `unixsock-stream/` path, `udp/` (`udp-listen`) and `quic/`, streamed and of datagrams alone

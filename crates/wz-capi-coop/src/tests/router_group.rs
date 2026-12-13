@@ -4,8 +4,9 @@
 //! A node's group as a face of its router, over a transport the program supplies: a node
 //! (`CoopConfig::node`) that listens for a client and joins a group a member of its own joins
 //! routes between them, every session stepped by the test's turns on the simulated world's clock
-//! and entropy (`group_stack::Turns`), so a run is a function of its seed and the test's calls. The client and the member hold no
-//! link to each other, so what each puts reaches the other only through the node's router.
+//! and entropy (`group_stack::Turns`), so a run is a function of its seed and the test's calls.
+//! The client and the member hold no link to each other, so what each puts reaches the other only
+//! through the node's router.
 
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
@@ -197,6 +198,25 @@ fn open_under(
     config: CoopConfig,
     policy: wz_session_core::policy::SessionPolicy,
 ) -> Result<EngineHold<Engine>, OpenError> {
+    open_holding(
+        turns,
+        program,
+        side,
+        config,
+        policy,
+        crate::OpenKeyIds::none(),
+    )
+}
+
+/// [`open_under`], the session holding `key_ids`.
+fn open_holding(
+    turns: &Turns,
+    program: &Arc<Program>,
+    side: Side,
+    config: CoopConfig,
+    policy: wz_session_core::policy::SessionPolicy,
+    key_ids: crate::OpenKeyIds,
+) -> Result<EngineHold<Engine>, OpenError> {
     let transport = Arc::new(AppTransport::new(
         Box::new(Table(Mutex::new(AppLinkTable::new()))),
         Box::new(End(Arc::clone(program), side)),
@@ -207,7 +227,7 @@ fn open_under(
         .unwrap()
         .insert(side, Arc::downgrade(&transport));
     let links = app_links(SessionTransport::new(transport, &config.limits));
-    turns.open_links_begun(links, config, policy)
+    turns.open_links_begun(links, config, policy, key_ids)
 }
 
 /// The join of `endpoint` in the slot `row`, as the member joins its group.
@@ -734,3 +754,6 @@ fn a_node_that_joins_a_second_group_is_refused_by_its_row() {
     assert_eq!(program.groups_of(Side::Member), 2, "the peer joined both");
     SessionDrive::close(&*peer);
 }
+
+#[cfg(feature = "shared-key-ids")]
+mod key_ids;

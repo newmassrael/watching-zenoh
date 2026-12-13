@@ -6313,6 +6313,75 @@
       "carry_forward_bullets": [
         "api head build is read on the next size verdict"
       ]
+    },
+    "Round 5595": {
+      "decision_summary": "Mark the router key wire form rows closed by the steps that landed them.",
+      "changes_bullets": [
+        "docs(router): Close the key form rows of the coop router plan."
+      ],
+      "verification_bullets": [
+        "docs only; reason_citation, prose_dep_graph, row_table, gate_provenance, prose_feature, facade_forward 0; size-verdict 0/0/0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5596": {
+      "decision_summary": "Read a get answer in one row and end its turn by one release body.",
+      "changes_bullets": [
+        "refactor(capi-coop): End a turn of an answer by one release body.",
+        "refactor(capi-coop): Write a reply and a turn's end by one place body.",
+        "refactor(capi-coop): Write a query's answer by the engine's responder.",
+        "test(capi-coop): Guard a query's answer facts before its rewrite."
+      ],
+      "verification_bullets": [
+        "session-core and coop named tests; three mutations of the new test observed red; clippy four forms; size-verdict 0/-640/-880"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5597": {
+      "decision_summary": "Call the decoder once per body.",
+      "changes_bullets": [
+        "refactor(capi-pico): Call each plane's C callback through one body.",
+        "test(capi-pico): Read a lent sample, query and reply via accessors."
+      ],
+      "verification_bullets": [
+        "named tests; clippy; size-verdict -112/-352/-160"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5598": {
+      "decision_summary": "Close the group face key form: no member names a key on a group by the shared dictionary, and a test in its own leg holds it.",
+      "changes_bullets": [
+        "test(capi-coop): Run the node's group key-id test in its own leg.",
+        "docs(logic-census): Place the node's group key-id test file.",
+        "test(capi-coop): Keep the node's group leg in the form without ids.",
+        "test(capi-coop): Give a node's group key-id test a module of its own.",
+        "docs(router): Settle that a node's group face keeps no key form.",
+        "test(capi-coop): A node reads a group put of a member under shared."
+      ],
+      "verification_bullets": [
+        "key_ids test 1 passed and red when the group put goes out by dictionary id; router_group 5 passed; clippy two forms; deterministic test layer gate and test_sets --check pass; test and docs only"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
