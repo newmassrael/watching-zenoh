@@ -26,7 +26,8 @@ use crate::session_actions::{SessionActionsBinding, SessionLinkActions, SESSION_
 use crate::session_fsm_unicast::{
     SessionFsmUnicastActions, SessionFsmUnicastMachine, SessionFsmUnicastPolicy,
 };
-#[cfg(feature = "codec-frame")]
+#[cfg(all(feature = "codec-frame", feature = "transport-lowlatency"))]
+use wz_codecs::wire_const;
 
 /// Count one record the in-place walk lent, by its class read off the record as it was decoded
 /// (`network_message::RecordClass`): the received network message counters and the payload
@@ -1121,6 +1122,8 @@ pub enum DatagramPath {
     RouterHeld,
 }
 
+/// Why [`dispatch_datagram`] refused a `Frame` or a `Fragment` whole
+/// ([`DatagramPath::Refused`]), which a group member's walk reads by too.
 #[cfg(feature = "codec-frame")]
 pub use crate::unit_walk::Refused;
 
@@ -1371,15 +1374,16 @@ pub fn dispatch_datagram_in<
     let path = dispatch_units(
         unit,
         &mut reader.resume,
-        &mut LinkUnits::new(
-            frame,
-            kept,
-            now_ms,
-            actions,
-            engine,
-            &mut NoRouter,
-            on_event,
-        ),
+        kept,
+        on_event,
+        |unit, from, on_event| {
+            let step = UnitStep {
+                resume: from,
+                may_stop: kept,
+                received_ms: now_ms,
+            };
+            dispatch_unit(unit, frame, step, actions, engine, &mut NoRouter, on_event)
+        },
     );
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
     if let Some(batch) = inflated {
@@ -1475,137 +1479,50 @@ fn inflate_datagram<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Eve
 }
 
 /// The dispatch of a datagram: its transport messages one after the other where the datagram
-/// lies, each read by `units` ([`LinkUnits`]), by the walk a group member's datagram is walked
-/// by too ([`crate::unit_walk::walk_units`]), and the path of the first. A datagram that holds more
-/// than one message is read on a message at a time, as upstream's batch walk does: nothing of it is
-/// copied to wait for a later turn.
+/// lies, `unit_at` reading each (its unit, where the next record of a `Frame` stopped in
+/// starts), and the path of the first. A datagram that holds more than one message is read on a
+/// message at a time, as upstream's batch walk does: nothing of it is copied to wait for a later
+/// turn.
 ///
-/// A datagram its link keeps ([`LinkUnits::kept`], [`crate::driver_loop::EventSink::holds_datagram`])
-/// is read from where the last step stopped (`resume`, taken), and before each message after the
+/// A datagram its link keeps (`kept`, [`crate::driver_loop::EventSink::holds_datagram`]) is
+/// read from where the last step stopped (`resume`, taken), and before each message after the
 /// first, and inside a `Frame` before each record after the first, the host is asked whether it
 /// takes another; where it does not, the dispatch notes where it stopped in `resume`
 /// ([`DatagramReader::resumes`]) and the link keeps the datagram for a later step, in its own
 /// buffer, which it does not read into again until the dispatch has gone through it.
+///
+/// `unit_at` is handed the unit, where the next record of a `Frame` an earlier step stopped in
+/// starts, and the sink, and answers the path the unit took, the bytes of the datagram it went
+/// through, and whether it stopped before a record. A type of its own and not a trait object: a
+/// build links one receive of the two, so the walk and the read of a unit are one body there. The
+/// walk is a group member's too ([`crate::unit_walk::walk_units`]).
 #[cfg(feature = "codec-frame")]
-fn dispatch_units<R, T, G, F>(
+fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
     datagram: &[u8],
     resume: &mut DatagramResume,
-    units: &mut LinkUnits<'_, '_, R, T, G, F>,
-) -> DatagramPath
-where
-    R: SessionRuntime,
-    T: TimeSource,
-    G: UnitStage<R, T>,
-    F: crate::driver_loop::EventSink + ?Sized,
-{
-    let kept = units.step.may_stop;
+    kept: bool,
+    on_event: &mut F,
+    mut unit_at: impl FnMut(&[u8], Option<usize>, &mut F) -> (DatagramPath, usize, bool),
+) -> DatagramPath {
     // Only a kept datagram has a step to go on from, and only a build with an allocator keeps one.
     #[cfg(feature = "alloc")]
     let from = if kept { resume.at.take() } else { None };
     #[cfg(not(feature = "alloc"))]
-    let from: Option<crate::unit_walk::UnitsStop> = None;
-    let stop = crate::unit_walk::walk_units(datagram, from, kept, &mut *units);
+    let from: Option<(usize, Option<usize>)> = None;
+    // The walk a group member's datagram is walked by too, inlined here.
+    let (path, stop) = crate::unit_walk::walk_units(datagram, from, kept, on_event, unit_at);
     #[cfg(feature = "alloc")]
     {
         // A dispatch that stopped inside a unit for a fragment that waits for a chain buffer, not
         // because the host took no further record.
-        resume.for_buffer = units.for_buffer && stop.is_some();
-        if stop.is_some() {
-            resume.at = stop;
+        resume.for_buffer = matches!(stop, Some((_, _, Some(DatagramPath::FragmentHeld))));
+        if let Some((unit, record, _)) = stop {
+            resume.at = Some((unit, record));
         }
     }
     #[cfg(not(feature = "alloc"))]
     let _ = (stop, resume);
-    units.first.unwrap_or(DatagramPath::InPlace)
-}
-
-/// The receive of a link's datagram as the walk of its units reads it ([`dispatch_units`]): each
-/// unit dispatched by [`dispatch_unit`] in the frame the datagram lies in, with what the receive
-/// stages its fragments in (`stage`), the path the first unit took, and whether a unit the walk
-/// stopped in waits for a chain buffer.
-#[cfg(feature = "codec-frame")]
-struct LinkUnits<'a, 'u, R: SessionRuntime, T: TimeSource, G, F: ?Sized> {
-    frame: UnitFrame<'u>,
-    /// How each unit is read: `resume` set per unit by the walk, `may_stop` where the link keeps
-    /// the datagram, `received_ms` when it was received.
-    step: UnitStep,
-    actions: &'a SessionLinkActions<R, T>,
-    engine: &'a mut SessionEngine<R, T>,
-    stage: &'a mut G,
-    on_event: &'a mut F,
-    /// The path of the first unit read.
-    first: Option<DatagramPath>,
-    /// Whether the unit the walk stopped inside is a fragment that waits for a chain buffer
-    /// (`DatagramPath::FragmentHeld`), not one whose host took no further record. Only a build
-    /// with an allocator keeps a datagram to read on from.
-    #[cfg(feature = "alloc")]
-    for_buffer: bool,
-}
-
-#[cfg(feature = "codec-frame")]
-impl<'a, 'u, R: SessionRuntime, T: TimeSource, G, F: ?Sized> LinkUnits<'a, 'u, R, T, G, F> {
-    /// The units of a datagram in `frame`, received at `now_ms`, read for `actions` and
-    /// `engine`, kept by its link where `kept`.
-    fn new(
-        frame: UnitFrame<'u>,
-        kept: bool,
-        now_ms: u64,
-        actions: &'a SessionLinkActions<R, T>,
-        engine: &'a mut SessionEngine<R, T>,
-        stage: &'a mut G,
-        on_event: &'a mut F,
-    ) -> Self {
-        Self {
-            frame,
-            step: UnitStep {
-                resume: None,
-                may_stop: kept,
-                received_ms: now_ms,
-            },
-            actions,
-            engine,
-            stage,
-            on_event,
-            first: None,
-            #[cfg(feature = "alloc")]
-            for_buffer: false,
-        }
-    }
-}
-
-#[cfg(feature = "codec-frame")]
-impl<R, T, G, F> crate::unit_walk::Units for LinkUnits<'_, '_, R, T, G, F>
-where
-    R: SessionRuntime,
-    T: TimeSource,
-    G: UnitStage<R, T>,
-    F: crate::driver_loop::EventSink + ?Sized,
-{
-    fn unit(&mut self, unit: &[u8], record: Option<usize>) -> (usize, bool) {
-        let step = UnitStep {
-            resume: record,
-            ..self.step
-        };
-        let (path, used, stopped) = dispatch_unit(
-            unit,
-            self.frame,
-            step,
-            self.actions,
-            self.engine,
-            self.stage,
-            self.on_event,
-        );
-        self.first.get_or_insert(path);
-        #[cfg(feature = "alloc")]
-        if stopped {
-            self.for_buffer = path == DatagramPath::FragmentHeld;
-        }
-        (used, stopped)
-    }
-
-    fn takes_another(&mut self) -> bool {
-        self.on_event.takes_another()
-    }
+    path.unwrap_or(DatagramPath::InPlace)
 }
 
 /// The one dispatch of the unit at the front of `unit`, whichever receive reads the datagram
@@ -1937,7 +1854,16 @@ fn dispatch_datagram_staged_in<
     let path = dispatch_units(
         unit,
         &mut reader.resume,
-        &mut LinkUnits::new(frame, kept, now_ms, actions, engine, &mut *stage, on_event),
+        kept,
+        on_event,
+        |unit, from, on_event| {
+            let step = UnitStep {
+                resume: from,
+                may_stop: kept,
+                received_ms: now_ms,
+            };
+            dispatch_unit(unit, frame, step, actions, engine, &mut *stage, on_event)
+        },
     );
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
     if let Some(batch) = inflated {
@@ -2852,9 +2778,9 @@ fn read_unit<R: SessionRuntime, T: TimeSource>(
     #[cfg(feature = "transport-lowlatency")]
     if actions.is_lowlatency() && actions.is_established() {
         return match unit.first().map(|header| header & 0x1F) {
-            None | Some(wz_codecs::wire_const::T_MID_KEEP_ALIVE) => Unit::Control,
+            None | Some(wire_const::T_MID_KEEP_ALIVE) => Unit::Control,
             #[cfg(feature = "codec-close")]
-            Some(wz_codecs::wire_const::T_MID_CLOSE) => Unit::Control,
+            Some(wire_const::T_MID_CLOSE) => Unit::Control,
             Some(_) => Unit::Lean,
         };
     }

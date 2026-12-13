@@ -2,15 +2,17 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The walk of a datagram's transport messages one after the other where the datagram lies, and
-//! the read of each message's head: one body for a link's receive (`drive`) and a group
-//! member's (`multicast_rx`), each reading the messages the walk hands it ([`Units`]).
+//! the read of each message's head: one source for a link's receive (`drive`) and a group
+//! member's (`multicast_rx`).
 //!
-//! The walk is generic over its reader and inlined into each receive, so a message is read by a
-//! direct call; where a build reads both kinds (`wz_group_walk`) the head read is out of line,
-//! one body in the image.
+//! The walk is generic over the receive's read of a message and inlined into each receive, so a
+//! build that reads only a link's datagrams compiles the walk and the head read as if written in
+//! its dispatch. Where a build reads both kinds (`wz_group_walk`) the head read is out of line,
+//! one body for both.
 
 use wz_codecs::wire_const;
 
+use crate::driver_loop::EventSink;
 use crate::ext_admit::ExtAdmission;
 use crate::inbound::{FrameHead, InPlaceExtChain};
 
@@ -80,49 +82,45 @@ pub(crate) fn read_head(rules: crate::ext_admit::ChainRules, unit: &[u8]) -> Hea
     }
 }
 
-/// The receive a walk of a datagram ([`walk_units`]) hands each transport message to.
-pub(crate) trait Units {
-    /// Read the message at the front of `unit`, the rest of the datagram from it, its records
-    /// read from `record` where an earlier walk stopped inside it (the first message alone):
-    /// how many bytes of the datagram the message was, and whether the read stopped inside it
-    /// before a record. A message that reads to the end of its unit, or whose extent is unknown,
-    /// answers the rest or nothing, and the walk ends there.
-    fn unit(&mut self, unit: &[u8], record: Option<usize>) -> (usize, bool);
-
-    /// Whether the host takes another message, asked between two of them where the receive keeps
-    /// its datagram.
-    fn takes_another(&mut self) -> bool;
-}
-
 /// Where a walk of a datagram stopped before its end ([`walk_units`]): the message to read next,
-/// as its offset in the datagram, and where its next record starts, as an offset in that message,
-/// when the walk stopped inside a `Frame`.
-pub(crate) type UnitsStop = (usize, Option<usize>);
+/// as its offset in the datagram; where its next record starts, as an offset in that message,
+/// when the walk stopped inside a `Frame`; and what the read of that message answered, when it
+/// stopped there and not before it.
+pub(crate) type UnitsStop<P> = (usize, Option<usize>, Option<P>);
 
-/// Walk `datagram`'s transport messages one after the other where it lies, `units` reading
-/// each, as upstream's batch walk reads a batch: nothing of it is copied to wait for a later turn.
+/// Walk `datagram`'s transport messages one after the other where it lies, `unit_at` reading
+/// each: handed the rest of the datagram from the message, where the next record of a `Frame` an
+/// earlier walk stopped in starts (for the first message alone), and the sink, it answers what it
+/// made of the message, how many bytes of the datagram the message was, and whether it stopped
+/// inside it before a record. A message that reads to the end of its unit, or whose extent is
+/// unknown, answers the rest or nothing, and the walk ends there.
 ///
 /// `from` is where an earlier walk of the same datagram stopped. With `may_stop` (a receive that
 /// keeps its datagram) the host is asked before each message after the first whether it takes
 /// another, and a datagram read to its end has nothing left; without it the first message is read
-/// whatever the datagram holds, an empty one too. Answers where the walk stopped, `None` where it
-/// went to the end.
+/// whatever the datagram holds, an empty one too. Answers what the first message read came to and
+/// where the walk stopped, `None` where it went to the end.
+// Inlined into each receive, so a message is read by a direct call and a link's walk is the loop
+// its dispatch wrote before the group shared it.
 #[inline]
-pub(crate) fn walk_units<U: Units + ?Sized>(
+pub(crate) fn walk_units<F: EventSink + ?Sized, P: Copy>(
     datagram: &[u8],
-    from: Option<UnitsStop>,
+    from: Option<(usize, Option<usize>)>,
     may_stop: bool,
-    units: &mut U,
-) -> Option<UnitsStop> {
+    on_event: &mut F,
+    mut unit_at: impl FnMut(&[u8], Option<usize>, &mut F) -> (P, usize, bool),
+) -> (Option<P>, Option<UnitsStop<P>>) {
     let mut at = from.map_or(0, |(unit, _)| unit);
     let mut next_record = from.and_then(|(_, record)| record);
     if may_stop && at >= datagram.len() {
-        return None;
+        return (None, None);
     }
+    let mut first = None;
     while let Some(rest) = datagram.get(at..) {
-        let (used, stopped) = units.unit(rest, next_record.take());
+        let (read_by, used, stopped) = unit_at(rest, next_record.take(), &mut *on_event);
+        first.get_or_insert(read_by);
         if stopped {
-            return Some((at, Some(used)));
+            return (first, Some((at, Some(used), Some(read_by))));
         }
         if used == 0 {
             break;
@@ -131,9 +129,9 @@ pub(crate) fn walk_units<U: Units + ?Sized>(
         if at >= datagram.len() {
             break;
         }
-        if may_stop && !units.takes_another() {
-            return Some((at, None));
+        if may_stop && !on_event.takes_another() {
+            return (first, Some((at, None, None)));
         }
     }
-    None
+    (first, None)
 }

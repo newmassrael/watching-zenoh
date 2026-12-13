@@ -1624,7 +1624,10 @@ where
 }
 
 /// The walk behind [`dispatch_multicast_inbound_kept`], which lends a group's records: the walk of
-/// a link's datagram (`unit_walk::walk_units`), each message read by [`MemberUnits`].
+/// a link's datagram (`unit_walk::walk_units`) with each message's head read by a link's reader
+/// (`unit_walk::read_head`), whose `Frame` and `Fragment` arms read the member at `src` and
+/// whose control arm is the group's (a JOIN, a KeepAlive, a Close). A head refused whole ends the
+/// walk: a member has no session to tell.
 #[cfg(feature = "reassembly")]
 fn walk_kept<const MAX_PEERS: usize, M: MemberChains, R, Grow, W: crate::runtime_cell::WordCell>(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
@@ -1639,148 +1642,89 @@ where
     R: MulticastStatsRecorder + ?Sized,
     Grow: TableGrowth,
 {
+    use crate::unit_walk::Head;
     let GroupDatagram { bytes, src, now_ms } = datagram;
     let GroupWalk { resume, may_stop } = walk;
     let rules = dispatcher.get().chain_rules();
-    let mut units = MemberUnits {
-        dispatcher,
-        reasm,
-        params,
-        src,
-        now_ms,
-        rules,
-        lets_go: gap_lets_go(params),
-        may_stop,
-        on_event,
-        stats,
-    };
+    let lets_go = gap_lets_go(params);
     let from = resume.map(|resume| (resume.message, resume.record));
-    let stop = crate::unit_walk::walk_units(bytes, from, may_stop, &mut units);
-    stop.map(|(message, record)| GroupResume { message, record })
-}
-
-/// A member's datagram as the walk of its units reads it ([`walk_kept`]): each message's head read
-/// by a link's reader (`unit_walk::read_head`), whose `Frame` and `Fragment` arms read the member
-/// at `src` and whose control arm is the group's (a JOIN, a KeepAlive, a Close). A head refused
-/// whole ends the walk: a member has no session to tell.
-#[cfg(feature = "reassembly")]
-struct MemberUnits<'a, 't, const MAX_PEERS: usize, M, R: ?Sized, Grow: TableGrowth, W>
-where
-    W: crate::runtime_cell::WordCell,
-{
-    dispatcher: &'a mut TableRef<'t, MAX_PEERS, Grow, W>,
-    reasm: &'a mut M,
-    params: &'a MulticastParams,
-    src: SocketAddr,
-    now_ms: u64,
-    rules: crate::ext_admit::ChainRules,
-    /// Whether a gap in a reliable channel lets its member go ([`gap_lets_go`]).
-    lets_go: bool,
-    may_stop: bool,
-    on_event: &'a mut dyn crate::driver_loop::EventSink,
-    stats: &'a R,
-}
-
-#[cfg(feature = "reassembly")]
-impl<const MAX_PEERS: usize, M, R, Grow, W> crate::unit_walk::Units
-    for MemberUnits<'_, '_, MAX_PEERS, M, R, Grow, W>
-where
-    M: MemberChains,
-    R: MulticastStatsRecorder + ?Sized,
-    Grow: TableGrowth,
-    W: crate::runtime_cell::WordCell,
-{
-    fn unit(&mut self, msg: &[u8], record: Option<usize>) -> (usize, bool) {
-        use crate::unit_walk::Head;
-        let message = GroupDatagram {
-            bytes: msg,
-            src: self.src,
-            now_ms: self.now_ms,
-        };
-        let used = match crate::unit_walk::read_head(self.rules, msg) {
-            Head::Frame(head, payload_at) => {
-                let reasm = &mut *self.reasm;
-                let read = member_frame_in_place::<_, _, _, _, MAX_PEERS, true, _>(
-                    self.dispatcher,
-                    message,
-                    (head, payload_at),
-                    FrameWalk {
-                        resume: record,
-                        may_stop: self.may_stop,
-                        lets_go: self.lets_go,
-                    },
-                    self.on_event,
-                    &mut |idx: usize| reasm.let_go(idx),
-                    self.stats,
-                );
-                if let Some(stopped) = read.stopped_at {
-                    return (stopped, true);
-                }
-                match read.next {
-                    MulticastRxNext::Done => read.end,
-                    // A frame the SN gate refused clears its channel's chain and ends the walk.
-                    MulticastRxNext::FrameOutOfOrder { reliable, priority } => {
-                        clear_member_channel(
-                            self.dispatcher,
-                            self.reasm,
-                            self.src,
-                            priority,
-                            reliable,
-                        );
-                        msg.len()
+    let (_, stop) =
+        crate::unit_walk::walk_units(bytes, from, may_stop, on_event, |msg, record, on_event| {
+            let message = GroupDatagram {
+                bytes: msg,
+                src,
+                now_ms,
+            };
+            let used = match crate::unit_walk::read_head(rules, msg) {
+                Head::Frame(head, payload_at) => {
+                    let read = member_frame_in_place::<_, _, _, _, MAX_PEERS, true, _>(
+                        dispatcher,
+                        message,
+                        (head, payload_at),
+                        FrameWalk {
+                            resume: record,
+                            may_stop,
+                            lets_go,
+                        },
+                        on_event,
+                        &mut |idx: usize| reasm.let_go(idx),
+                        stats,
+                    );
+                    if let Some(stopped) = read.stopped_at {
+                        return ((), stopped, true);
                     }
-                    MulticastRxNext::Close | MulticastRxNext::Fragment => msg.len(),
-                }
-            }
-            Head::Fragment(head, payload_at) => {
-                self.stats.transport_message_received();
-                stage_member_fragment::<_, MAX_PEERS, _, _, _, true, _>(
-                    self.dispatcher,
-                    self.reasm,
-                    message,
-                    (head, payload_at),
-                    self.lets_go,
-                    self.on_event,
-                    self.stats,
-                );
-                msg.len()
-            }
-            Head::Control => {
-                // A member the message drops takes its chains with it, as in the walk of a
-                // whole datagram; a Close ends the walk with its member gone.
-                let reasm = &mut *self.reasm;
-                let read = group_control::<_, _, _, _, MAX_PEERS, true, _>(
-                    self.dispatcher,
-                    self.params,
-                    message,
-                    self.on_event,
-                    &mut |idx: usize| reasm.let_go(idx),
-                    self.stats,
-                );
-                match read.next {
-                    MulticastRxNext::Close => {
-                        member_closed::<_, MAX_PEERS, _, _, true, _>(
-                            self.dispatcher,
-                            self.reasm,
-                            self.src,
-                            self.on_event,
-                        );
-                        msg.len()
+                    match read.next {
+                        MulticastRxNext::Done => read.end,
+                        // A frame the SN gate refused clears its channel's chain and ends the walk.
+                        MulticastRxNext::FrameOutOfOrder { reliable, priority } => {
+                            clear_member_channel(dispatcher, reasm, src, priority, reliable);
+                            msg.len()
+                        }
+                        MulticastRxNext::Close | MulticastRxNext::Fragment => msg.len(),
                     }
-                    _ => read.step(msg).unwrap_or(msg.len()),
                 }
-            }
-            Head::Refused(..) => msg.len(),
-            // Only a link's receive reads a unit as a lean batch.
-            #[cfg(all(feature = "transport-lowlatency", feature = "session-unicast"))]
-            Head::Lean => msg.len(),
-        };
-        (used, false)
-    }
-
-    fn takes_another(&mut self) -> bool {
-        self.on_event.takes_another()
-    }
+                Head::Fragment(head, payload_at) => {
+                    stats.transport_message_received();
+                    stage_member_fragment::<_, MAX_PEERS, _, _, _, true, _>(
+                        dispatcher,
+                        reasm,
+                        message,
+                        (head, payload_at),
+                        lets_go,
+                        on_event,
+                        stats,
+                    );
+                    msg.len()
+                }
+                Head::Control => {
+                    // A member the message drops takes its chains with it, as in the walk of a
+                    // whole datagram; a Close ends the walk with its member gone.
+                    let read = group_control::<_, _, _, _, MAX_PEERS, true, _>(
+                        dispatcher,
+                        params,
+                        message,
+                        on_event,
+                        &mut |idx: usize| reasm.let_go(idx),
+                        stats,
+                    );
+                    match read.next {
+                        MulticastRxNext::Close => {
+                            member_closed::<_, MAX_PEERS, _, _, true, _>(
+                                dispatcher, reasm, src, on_event,
+                            );
+                            msg.len()
+                        }
+                        _ => read.step(msg).unwrap_or(msg.len()),
+                    }
+                }
+                Head::Refused(..) => msg.len(),
+                // Only a link's receive reads a unit as a lean batch.
+                #[cfg(all(feature = "transport-lowlatency", feature = "session-unicast"))]
+                Head::Lean => msg.len(),
+            };
+            ((), used, false)
+        });
+    stop.map(|(message, record, _)| GroupResume { message, record })
 }
 
 /// The reassembly-aware multicast sweep tick: reclaim stalled reassembly chains
