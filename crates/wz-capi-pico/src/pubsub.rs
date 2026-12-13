@@ -5001,10 +5001,17 @@ unsafe fn send_on_session<'a>(
         return Z_ERR_TRANSPORT_NOT_AVAILABLE;
     }
     // A write addressed to a node no established link reaches is sent nothing, and is not widened
-    // to the others.
+    // to the others; one that falls back to its groups is the engine's to send where a group the
+    // session joined holds the node, as the engine reads its members.
     #[cfg(feature = "publication-options")]
     if let Some(node) = stated.destination() {
-        if !opts.allowed_destination.allows_remote() || !crate::publication::reaches(engine, node) {
+        #[cfg(feature = "publication-fallback")]
+        let held = stated.falls_back() && crate::publication::held_by_a_group(engine, node);
+        #[cfg(not(feature = "publication-fallback"))]
+        let held = false;
+        if !opts.allowed_destination.allows_remote()
+            || !(crate::publication::reaches(engine, node) || held)
+        {
             stated.no_route();
             return Z_OK;
         }

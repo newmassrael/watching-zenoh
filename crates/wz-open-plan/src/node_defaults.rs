@@ -32,6 +32,11 @@ pub const ACCEPT_TIMEOUT_MS: u64 = 10_000;
 /// be mid-handshake at once.
 pub const ACCEPT_PENDING: usize = 100;
 
+/// Upstream's default `routing/interests/timeout`, in milliseconds
+/// (`commons/zenoh-config/src/defaults.rs` @ `pub const timeout: u64 = 10000;`): how long a
+/// current interest waits for its end.
+pub const INTERESTS_TIMEOUT_MS: u64 = 10_000;
+
 /// Upstream's `scouting/multicast/address`, the group and port a config that states none scouts
 /// on (`commons/zenoh-config/src/defaults.rs` @
 /// `pub const address: ([u8; 4], u16) = ([224, 0, 0, 224], 7446);`).

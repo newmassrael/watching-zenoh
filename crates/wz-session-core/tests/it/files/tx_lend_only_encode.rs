@@ -60,7 +60,7 @@ use wz_session_core::session_init_params::{
 #[cfg(feature = "accept-cookie")]
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::signing_key::SigningKey;
-use wz_session_core::tx_buf::{SliceTxBuf, TxBuf};
+use wz_session_core::tx_buf::{EncodeBuf, SliceTxBuf, TxBuf};
 
 fn params(zid: &[u8], cookie: &[u8]) -> SessionInitParams {
     SessionInitParams {
@@ -215,11 +215,11 @@ fn oracle_open(
 /// success, the refusal otherwise.
 fn into_fixed(
     len: usize,
-    f: impl FnOnce(&mut SliceTxBuf<'_>) -> Result<(), CodecError>,
+    f: impl FnOnce(&mut EncodeBuf<'_>) -> Result<(), CodecError>,
 ) -> Result<Vec<u8>, CodecError> {
     let mut storage = vec![0u8; len];
     let mut buf = SliceTxBuf::new(&mut storage);
-    f(&mut buf)?;
+    f(&mut EncodeBuf::from(&mut buf))?;
     Ok(buf.as_slice().to_vec())
 }
 
@@ -229,12 +229,12 @@ fn into_fixed(
 fn assert_refuses_the_chain_unwritten(
     what: &str,
     expected: &[u8],
-    write: impl FnOnce(&mut SliceTxBuf<'_>) -> Result<(), CodecError>,
+    write: impl FnOnce(&mut EncodeBuf<'_>) -> Result<(), CodecError>,
 ) {
     let mut storage = vec![0u8; expected.len()];
     let mut buf = SliceTxBuf::new(&mut storage);
     assert_eq!(
-        write(&mut buf),
+        write(&mut EncodeBuf::from(&mut buf)),
         Err(CodecError::CapacityExceeded),
         "{what}: a chain past the build's bound is refused"
     );
@@ -249,7 +249,7 @@ fn assert_refuses_the_chain_unwritten(
 fn assert_refuses_every_shorter_buffer(
     what: &str,
     expected: &[u8],
-    write: impl Fn(&mut SliceTxBuf<'_>) -> Result<(), CodecError>,
+    write: impl Fn(&mut EncodeBuf<'_>) -> Result<(), CodecError>,
 ) {
     assert_eq!(
         into_fixed(expected.len(), &write),

@@ -59,6 +59,8 @@ pub enum MakeRefused {
     },
 }
 
+wz_session_core::nested_pieces!(MakeRefused);
+
 impl Pieces for MakeRefused {
     fn put_to(&self, out: &mut dyn PieceOut) {
         match self {
@@ -120,6 +122,8 @@ pub enum SendRefused {
         have: usize,
     },
 }
+
+wz_session_core::nested_pieces!(SendRefused);
 
 impl Pieces for SendRefused {
     fn put_to(&self, out: &mut dyn PieceOut) {

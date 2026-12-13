@@ -822,7 +822,7 @@ mod tests {
             // which cannot compose its key: no queryable runs and nothing is staged, and the
             // query is owed its Final, as one that matched nobody is.
             let refused = cfg!(feature = "rx-lent-only")
-                && crate::bounded::ENFORCES_CAPACITY
+                && crate::wireexpr_resolve::KEYEXPR_BUF_IS_FIXED
                 && i == cases.len() - 1;
             if refused {
                 assert!(lent.0.is_empty() && lent.1.is_empty(), "case {i}: {lent:?}");
@@ -901,7 +901,7 @@ mod tests {
             &mut replies,
             &mut told,
         );
-        let arrivals = if crate::bounded::ENFORCES_CAPACITY {
+        let arrivals = if crate::wireexpr_resolve::KEYEXPR_BUF_IS_FIXED {
             2
         } else {
             1
@@ -1205,13 +1205,13 @@ mod tests {
                 }
                 Ok(None) => assert_eq!(staged, lent.2, "case {i}"),
                 Err(OwedToProjection) => assert!(
-                    crate::bounded::ENFORCES_CAPACITY && i == cases.len() - 1,
+                    crate::wireexpr_resolve::KEYEXPR_BUF_IS_FIXED && i == cases.len() - 1,
                     "case {i}: only a key past the buffer is left to the owned projection"
                 ),
             }
         }
         // The growable backing composes the long key too, and pins its query.
-        let routed = if crate::bounded::ENFORCES_CAPACITY {
+        let routed = if crate::wireexpr_resolve::KEYEXPR_BUF_IS_FIXED {
             2
         } else {
             3
