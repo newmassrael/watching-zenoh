@@ -724,6 +724,14 @@ struct DirectSink<
 #[cfg(feature = "group")]
 struct GroupHold<'a, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
     notes: super::group::GroupNotes<'a, SinkOf<L>, C, GroupOf<L>, Abi>,
+    /// Whether the engine's router holds the group (`Session::routes_groups`): its members'
+    /// Pushes are the router's to route, not the session's to hand.
+    #[cfg(feature = "router")]
+    routes: bool,
+    /// The member the records being handed came from, as the read named it ahead of their
+    /// datagram: what the router is told a Push it routes came from.
+    #[cfg(feature = "router")]
+    source: Option<wz_session_core::multicast_peer_lost::MulticastPeerId>,
 }
 
 impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -766,7 +774,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         Self {
             engine,
             records: records.lend(FaceSink::Group),
-            group: Some(GroupHold { notes }),
+            group: Some(GroupHold {
+                notes,
+                #[cfg(feature = "router")]
+                routes: engine.routes_groups(),
+                #[cfg(feature = "router")]
+                source: None,
+            }),
             #[cfg(feature = "threads")]
             held: Some(engine.lock()),
             #[cfg(wz_push_runs)]
@@ -925,6 +939,44 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cfg(wz_group_senders)]
     fn sender(&self) -> Option<wz_session_core::multicast_peer_lost::MulticastPeerId> {
         self.group.as_ref().and_then(|group| group.notes.sender())
+    }
+
+    /// Route `record` where it is a Push a member sent on a group the engine's router holds
+    /// (`Session::routes_groups`), as the router routes what its multicast face brings in
+    /// (`FaceRouter::route_mcast_ingress`): to the subscribers of the session it hosts, to the
+    /// node's clients and on to the nodes it federates with, and to no group. Routed with the
+    /// session's lock let go of, as the router's tables are never taken under it. Whether the
+    /// record was the router's: a Push of such a group always is, one the owned projection refuses
+    /// dropped as the router would drop it; any other record, and every record of a link or of a
+    /// group the router does not hold, is handed by its kind.
+    #[cfg(all(feature = "group", feature = "router"))]
+    fn routes_group_record(&mut self, record: &InPlaceRecord<'_, '_>) -> bool {
+        let Some(source) = self
+            .group
+            .as_ref()
+            .filter(|group| group.routes)
+            .map(|group| group.source)
+        else {
+            return false;
+        };
+        if record.kind() != RecordKind::Push {
+            return false;
+        }
+        let engine = self.engine;
+        let Some(router) = engine.router() else {
+            return false;
+        };
+        let Some(wz_session_core::network_message::NetworkMessage::Push(push)) =
+            record.to_message()
+        else {
+            return true;
+        };
+        #[cfg(feature = "threads")]
+        let held = self.let_go();
+        router.route_mcast_ingress(record.priority(), record.reliable(), &push, source.as_ref());
+        #[cfg(feature = "threads")]
+        self.hold_again(held);
+        true
     }
 
     /// Whether this is a group's sink whose step holds the session's lock: what the tests count
@@ -1623,6 +1675,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(group) = &self.group {
             group.notes.note(&event);
         }
+        #[cfg(all(feature = "group", feature = "router"))]
+        if let (Some(group), IterationEvent::MulticastSource(member)) = (&mut self.group, &event) {
+            group.source = Some(*member);
+        }
         // One no plane reads is handed nothing and calls nothing: the lock stays held across it,
         // so the member named ahead of each datagram's records costs no let-go and no take again.
         if passed_over(&event) {
@@ -1661,6 +1717,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         if let Some(group) = &self.group {
             group.notes.note(&IterationEvent::InPlace(record));
+        }
+        #[cfg(all(feature = "group", feature = "router"))]
+        if self.routes_group_record(&record) {
+            return;
         }
         // A Push is handed under the hold the step is made under, which its hand lets go of
         // before the first callback: the session is taken once for it, not let go of and taken
@@ -5078,6 +5138,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     }
 }
 
+/// A group's row as the engine's router reaches it (`router_role::CoopHost::group_push`).
+#[cfg(all(feature = "router", feature = "group"))]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> DirectFace<L, C, Abi> {
+    /// Send `send`, what the router routes to the group whose row this is, through the group's
+    /// send part with the row's send place waited for, as the session's own put on the group
+    /// waits for it (`Session::group_leg`): whether the group took it. `false` while the place
+    /// holds no group's send part, before the group's first join is seated.
+    pub(super) fn relay_to_group(&self, send: &wz_session_core::owned_send::OwnedSend) -> bool {
+        self.site
+            .lend(|held| held.lend(|parts| parts.tx.group().is_some_and(|group| group.relay(send))))
+            .unwrap_or(false)
+    }
+}
+
 // What the read of a face in the plan form writes it of the declarations it is owed tries the
 // face's place and waits for no other holder.
 #[cfg(wz_plans)]
@@ -6676,9 +6750,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Each group is joined in its row of the reads (`Self::open_groups`), and its first step
         // sends its first JOIN, with the session let go of as a read steps it; a group whose link
         // did not open fails the open.
+        // A node's router, made before the links are opened, holds the groups as faces before
+        // their first step reads what a member sends (`Self::route_groups`).
         #[cfg(feature = "group")]
         {
             self.open_groups()?;
+            #[cfg(feature = "router")]
+            self.route_groups();
             self.first_group_steps()?;
         }
         let face = self.direct.dial();
@@ -13976,6 +14054,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reach: Reach<'_>,
         skip: Option<&DroppedOn>,
     ) -> GroupsSent {
+        // A node's router sends its groups the session's puts once it holds them
+        // (`Self::route_groups`).
+        #[cfg(feature = "router")]
+        if self.routes_groups() {
+            return GroupsSent::NONE;
+        }
         let mut sent = GroupsSent::NONE;
         let reached = core.groups_reached(reach);
         for (at, row) in self.direct.group_rows() {
@@ -14001,6 +14085,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reach: Reach<'_>,
         skip: Option<&DroppedOn>,
     ) -> GroupsSent {
+        // As where groups lie beside the links.
+        #[cfg(feature = "router")]
+        if self.routes_groups() {
+            return GroupsSent::NONE;
+        }
         let at = super::GROUP_PLACE;
         let Some(row) = self.direct.get(at) else {
             return GroupsSent::NONE;

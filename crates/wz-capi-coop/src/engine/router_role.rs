@@ -75,9 +75,11 @@ use wz_session_core::query_sink::ReplyOut;
 /// What this engine names to run the router over the host's family: its sessions' runtime, a send
 /// run where it is asked (no thread of the engine's waits for a link's room on the router's
 /// behalf), and the bound of a message its sessions rejoin.
-pub(super) struct CoopHost<L, C>(Infallible, core::marker::PhantomData<fn() -> (L, C)>);
+pub(super) struct CoopHost<L, C, Abi>(Infallible, core::marker::PhantomData<fn() -> (L, C, Abi)>);
 
-impl<L: CoopLinks + 'static, C: ClockSource + 'static> HostSide for CoopHost<L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> HostSide
+    for CoopHost<L, C, Abi>
+{
     type Runtime = LinkRuntime<C, SinkOf<L>>;
     type OffloadRefused = std::io::Error;
 
@@ -95,12 +97,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> HostSide for CoopHost<L, 
             .map(drop)
     }
 
-    // No group of the engine is a face of its router yet (the group faces are T4's, section 2 of
-    // docs/design/t5-router-on-coop.md): the handle has no value, so the router holds no group.
-    #[cfg(wz_router_multicast_faces)]
+    // A group the session joined is a face of its router (`Session::route_groups`), reached
+    // through the group's row as the session's own put on the group reaches it.
+    #[cfg(all(wz_router_multicast_faces, feature = "group"))]
+    type GroupTx = CoopFace<L, C, Abi>;
+
+    #[cfg(all(wz_router_multicast_faces, feature = "group"))]
+    fn group_push(tx: &CoopFace<L, C, Abi>, send: wz_session_core::owned_send::OwnedSend) -> bool {
+        tx.face().relay_to_group(&send)
+    }
+
+    // A build that joins no group hands its router none: the handle has no value.
+    #[cfg(all(wz_router_multicast_faces, not(feature = "group")))]
     type GroupTx = Infallible;
 
-    #[cfg(wz_router_multicast_faces)]
+    #[cfg(all(wz_router_multicast_faces, not(feature = "group")))]
     fn group_push(tx: &Infallible, _: wz_session_core::owned_send::OwnedSend) -> bool {
         match *tx {}
     }
@@ -138,7 +149,8 @@ fn router_clock<C: ClockSource + Clone>(clock: C) -> RouterClock {
 }
 
 /// The router of a session over `L`, its faces handles on the session's rows.
-pub(super) type CoopRouter<L, C, Abi> = FaceRouter<CoopFace<L, C, Abi>, HostRouter<CoopHost<L, C>>>;
+pub(super) type CoopRouter<L, C, Abi> =
+    FaceRouter<CoopFace<L, C, Abi>, HostRouter<CoopHost<L, C, Abi>>>;
 
 /// The router the engine owns, with what drives it beside the faces' reads: the router's own
 /// wake, the turn it is owed, and when its next tick is due. Its tick and its offer of what it
@@ -170,6 +182,10 @@ pub(super) struct RouterRole<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// of.
     #[cfg(feature = "gossip")]
     dials: Option<Mutex<std::sync::mpsc::Receiver<HostDial>>>,
+    /// Whether the router holds the session's groups as faces (`Session::route_groups`): set once,
+    /// by the call that hands them over.
+    #[cfg(feature = "group")]
+    routes_groups: AtomicBool,
 }
 
 /// What the router hosts an entity of the session as, by the id it hosts it under.
@@ -370,6 +386,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rou
             matches,
             #[cfg(feature = "gossip")]
             dials: None,
+            #[cfg(feature = "group")]
+            routes_groups: AtomicBool::new(false),
         }
     }
 
@@ -756,8 +774,61 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         });
         if made {
             self.host_session_entities();
+            #[cfg(feature = "group")]
+            self.route_groups();
         }
         self.turned().filter(|face| self.route_face(face)).count()
+    }
+
+    /// Hand the engine's router each group the session joined as a face of its own
+    /// (`FaceRouter::attach_mcast_group`), once the router and the groups' rows are both made:
+    /// called where either is made, the later call handing them over. From then on what a member
+    /// sends is the router's to route (`DirectSink::routes_group_record`), and the session's own
+    /// puts reach the groups through the router alone (`Self::put_on_faces`). Nothing of the
+    /// session is held as the router takes them, as its tables are never taken under the
+    /// session's lock.
+    #[cfg(feature = "group")]
+    pub(super) fn route_groups(&self) {
+        let Some(role) = self.router.get() else {
+            return;
+        };
+        if self.direct.group_rows().next().is_none()
+            || role.routes_groups.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        for (at, row) in self.direct.group_rows() {
+            role.router
+                .attach_mcast_group(CoopFace::of(row), self.group_reads_shm(at));
+        }
+    }
+
+    /// Whether the engine's router holds the session's groups (`Self::route_groups`).
+    #[cfg(feature = "group")]
+    pub(super) fn routes_groups(&self) -> bool {
+        self.router
+            .get()
+            .is_some_and(|role| role.routes_groups.load(Ordering::Acquire))
+    }
+
+    /// Whether the group whose row lies at place `at` is one of shared memory
+    /// (`EngineHalf::group_shm`): sent a buffer as its descriptor by the router, as the session's
+    /// own put sends it one.
+    #[cfg(feature = "group")]
+    fn group_reads_shm(&self, at: usize) -> bool {
+        #[cfg(feature = "transport-shm")]
+        {
+            let Some(row) = super::group::group_row(at) else {
+                return false;
+            };
+            self.live()
+                .is_some_and(|held| held.0.engine.group_shm(row).is_some())
+        }
+        #[cfg(not(feature = "transport-shm"))]
+        {
+            let _ = at;
+            false
+        }
     }
 
     /// The router of the session `engine` holds, of the zid `zid`, on the session's clock: the

@@ -2172,6 +2172,25 @@ fn admit_carrier(config: &CoopConfig<Counted>) -> Result<(), OpenError> {
     Ok(())
 }
 
+/// Whether a node's groups `config` states are ones its router holds: one group, as the tokio
+/// engine's router node holds one (`Session::route_groups`), so a node's second group is refused
+/// by its row before anything is reserved, bound, joined or dialled. A session that is no node
+/// joins its groups beside one another.
+#[cfg(all(
+    feature = "router",
+    feature = "group",
+    feature = "multicast-beside-unicast"
+))]
+fn admit_node_groups(config: &CoopConfig<Counted>) -> Result<(), OpenError> {
+    if config.node.is_some() && config.groups.len() > 1 {
+        return Err(OpenError::Group(EndpointRefusal::new(
+            EndpointAt::Group(1),
+            Refusal::SecondGroup,
+        )));
+    }
+    Ok(())
+}
+
 /// The session limits a session `Session::open` opens from `config` holds its tables to: the
 /// snapshot the ABI resolved and states in the config ([`CoopConfig::limits`]), as it is, read
 /// where the config holds it: only a value that owns limits of its own (a link's parameters, a
@@ -13895,6 +13914,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         admit_carrier(&config)?;
+        #[cfg(all(
+            feature = "router",
+            feature = "group",
+            feature = "multicast-beside-unicast"
+        ))]
+        admit_node_groups(&config)?;
         #[cfg(feature = "key-wire-forms")]
         let key_forms = key_ids.admit(&policy, resolve_limits(&config))?;
         #[cfg(not(feature = "key-wire-forms"))]

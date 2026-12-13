@@ -502,6 +502,9 @@ router = [
     "wz-router-core/transport-batching",
     "wz-router-core/transport-keepalive",
     "wz-router-core/codec-close",
+    # A group the session joins is a face of its router (`group`), the engine naming what the
+    # group is sent through.
+    "wz-router-core/router-multicast-faces",
     # A node's south partition, which the open plan reads from `gateway/south` and this router
     # places its remotes by.
     "wz-open-plan?/routing-router-hat",
