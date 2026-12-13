@@ -588,7 +588,6 @@ group = []
 key-wire-forms = ["dep:wz-session-core", "wz-session-core/key-wire-forms"]
 link-settings = ["dep:wz-session-core", "wz-session-core/link-settings"]
 queryable = []
-query = []
 connectivity = ["wz-session-core?/face-departures"]
 # Each link keeps the subject it was made with: the NICs its stack says its own end sits on
 # (`StreamSocket::interfaces_of`, `DatagramSocket::interfaces_of`), or the answer its family
