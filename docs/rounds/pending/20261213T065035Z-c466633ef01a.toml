@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Print the units of a commit by units-at --at, one wz-formal-units/1 document, with exits 0 answered, 2 refused and 3 not available here.
+'''
+changes = '''
+- feat(formal-units): Print the units of a commit by units-at --at.
+- fix(dll-lanes): Derive a commit older than a file its reader names.
+'''
+verification = '''
+- units-at --at origin/main answers from the real product (exit 0), an unknown commit is refused (exit 2); formal_units selftest 88, lane_digest 495; five reversions observed red
+'''
+carry = '''
+- none
+'''
