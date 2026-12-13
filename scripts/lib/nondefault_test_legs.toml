@@ -4839,6 +4839,26 @@
 "wz-capi-pico:session_memory_door::a_document:99049e0e session-step" = ""
 "wz-capi-pico:session_memory_door::a_document:99049e0e time-base" = ""
 
+# The same in the library whose open places its tables, with `commit-rows`: the lowered batch as its
+# buffers are laid, and a document that guarantees one row of each table (`OPEN_COMMITTED_ROWS`):
+# what the session reports reserved and what committed.
+"wz-capi-pico:session_memory_door::a_document:e2fb2680" = "wz-capi-pico|hook|session_memory_door::a_document|"
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 -default" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 app-transport" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 commit-rows" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 config-document" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 config-drive" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 link-tcp" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 link-udp" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 liveliness" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 multi-thread" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 object-pool" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 os-host" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 peer" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 session-memory" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 session-step" = ""
+"wz-capi-pico:session_memory_door::a_document:e2fb2680 time-base" = ""
+
 # A session's region of the process pool (`object-pool-region`).
 "wz-capi-pico:session_region::tests:::d3759313" = "wz-capi-pico|hook|session_region::tests::|"
 "wz-capi-pico:session_region::tests:::d3759313 object-pool-region" = ""
