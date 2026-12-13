@@ -52,7 +52,7 @@ fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 /// end of each keep-alive tick it was quiet in, a third of its lease, and a zenoh group sends its
 /// JOINs alone. CONTROL: each sent its first JOIN and no other while the test waited. Turned red
 /// by a group step that ends no keep-alive tick (`GroupStep::alive_tick`), a step's own sends
-/// that leave the tick's end out (`SendsHost::write_own`), or a wait that is not woken
+/// that leave the tick's end out (`RowSends::write_own`), or a wait that is not woken
 /// at the tick's end (`GroupStep::sends_due_ms`).
 #[test]
 fn a_quiet_pico_group_keeps_alive_between_its_joins_and_a_zenoh_group_does_not() {
@@ -1087,7 +1087,8 @@ fn a_plain_put_on_a_group_session_is_one_write() {
 /// the session again. CONTROL: a put that brings its own facts takes the session at each put and
 /// is never sent as kept. Turned red by a kept put sent under a take
 /// (`Session::put_prepared_group`), by one kept past a hold that moved its way
-/// (`PreparedPuts::forget_all`), or by one never kept (`Session::put_on_faces`).
+/// (`PreparedPuts::forget_all`), by one never kept (`Session::put_on_faces`), or by one asked for
+/// after its filter's word is read where each face's place is apart (`Session::put_prepared`).
 #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts"))]
 #[test]
 fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
@@ -1141,7 +1142,9 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
         }
     };
 
-    let (taken, ready, sent) = (takes(), prepared(), frames());
+    let ways = || member.takes.ways.load(Ordering::SeqCst);
+
+    let (taken, ready, sent, read) = (takes(), prepared(), frames(), ways());
     bare_puts(4);
     assert_eq!(
         takes() - taken,
@@ -1149,6 +1152,12 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
         "the first bare put takes the session and keeps its put"
     );
     assert_eq!(prepared() - ready, 3, "each put after it is sent as kept");
+    let first = cfg!(wz_face_places);
+    assert_eq!(
+        ways() - read,
+        if first { 1 } else { 4 },
+        "a kept put is asked for before its filter's word where no send lock is taken for it"
+    );
     assert_eq!(
         frames(),
         sent + 4,
@@ -1464,7 +1473,7 @@ fn a_batch_step_on_a_group_holds_the_group_rows_send_place() {
 /// read waits for that place before it takes the session, so a beacon that falls due while
 /// another thread holds the place leaves only once that thread lets go of it. Turned red by a
 /// step whose own sends reach the group's stage with the row's place not held
-/// (`Session::step_group`, `group::SendsHost`).
+/// (`Session::step_group`, `group::RowSends`).
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 #[test]
 fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
@@ -1500,7 +1509,7 @@ fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
 /// made while the run waits, is written onto the group and returns, in every form of the
 /// engine's locks, the one-lock form's included, where the put takes the lock the run's hand
 /// holds. No read task runs, so the run is the one this thread makes. Turned red by a wait that
-/// keeps the lock (`AwaitedWalk::await_input`), where the put returns only once the run ends.
+/// keeps the lock (`GroupHand::waiting`), where the put returns only once the run ends.
 #[cfg(all(feature = "threads", feature = "std"))]
 #[test]
 fn a_put_of_another_thread_reaches_the_group_while_a_run_of_its_reads_waits() {
@@ -4696,6 +4705,93 @@ mod cut {
         SessionDrive::close(&*first.engine);
     }
 
+    /// What a group's session sends of its own keeps its order on the wire: the open's JOIN before
+    /// any frame, a frame the full socket refused before the JOIN that fell due behind it, whose
+    /// numbers that JOIN advertises, and at the close what an open batch window holds, then the
+    /// Close, last. No read task runs, so each step is one this thread makes. CONTROL: the refused
+    /// frame and the window's are on no wire before the step that owes them. Turned red by a send
+    /// place that offers a Close ahead of what its batch holds (`send_place::PlaceState::send_unframed`).
+    /// The refused frame's place ahead of the JOIN is kept by the step's offer and by the place.
+    #[test]
+    fn a_groups_own_sends_keep_their_order_at_the_open_behind_a_full_socket_and_at_the_close() {
+        use wz_session_core::wire_const::{T_MID_CLOSE, T_MID_JOIN};
+
+        let network = Arc::new(Network::default());
+        let first = GatedMember::open(&network, 1, MulticastSendHold::On);
+        let engine: &Engine = &first.engine;
+        // Where the first datagram `of` names left, in the order the socket took them.
+        let at = |from: usize, of: &dyn Fn(&[u8]) -> bool| {
+            first
+                .wire
+                .lock()
+                .unwrap()
+                .iter()
+                .skip(from)
+                .position(|datagram| of(datagram))
+                .map(|at| at + from)
+        };
+        let of_kind = |mid: u8| {
+            move |datagram: &[u8]| datagram.first().is_some_and(|head| head & 0x1f == mid)
+        };
+        let holding = |payload: &'static [u8]| {
+            move |datagram: &[u8]| datagram.windows(payload.len()).any(|at| at == payload)
+        };
+        let blocking_put = |payload: &[u8]| {
+            let sent = engine.publish_on_wire_all(
+                "demo/group/ordered",
+                &WireKey::literal(),
+                payload,
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Block),
+            );
+            assert!(sent.is_ok(), "the put is taken: {sent:?}");
+        };
+        assert_eq!(
+            at(0, &of_kind(T_MID_JOIN)),
+            Some(0),
+            "the open's JOIN is the first datagram of the session"
+        );
+
+        first.full.store(true, Ordering::SeqCst);
+        blocking_put(b"refused-first");
+        assert_eq!(
+            at(0, &holding(b"refused-first")),
+            None,
+            "CONTROL: the full socket took no frame"
+        );
+        let before = first.wire.lock().unwrap().len();
+        // Past the member's beacon interval (`member_config`), so the next step owes a JOIN too.
+        std::thread::sleep(Duration::from_millis(150));
+        first.writable();
+        eventually("the JOIN that fell due behind the refused frame", || {
+            SessionDrive::read(engine, false).expect("the session reads");
+            at(before, &of_kind(T_MID_JOIN)).is_some()
+        });
+        let frame = at(before, &holding(b"refused-first")).expect("the refused frame left");
+        assert!(
+            Some(frame) < at(before, &of_kind(T_MID_JOIN)),
+            "the refused frame left before the JOIN that advertises its number"
+        );
+
+        assert_eq!(engine.batch_all(BatchStep::Start), 1, "the group's window");
+        blocking_put(b"in-the-window");
+        assert_eq!(
+            at(0, &holding(b"in-the-window")),
+            None,
+            "CONTROL: the window holds the put"
+        );
+        SessionDrive::close(engine);
+        let window = at(0, &holding(b"in-the-window")).expect("the window was flushed");
+        let close = at(0, &of_kind(T_MID_CLOSE)).expect("the Close left");
+        assert!(window < close, "what the window held left before the Close");
+        assert_eq!(
+            close + 1,
+            first.wire.lock().unwrap().len(),
+            "the Close is the last datagram of the session"
+        );
+    }
+
     /// Under the policy off, upstream's, a blocking put on a full socket returns only once the
     /// socket takes its frame, as zenoh-pico's group send blocks on its socket: the frame is
     /// neither held nor dropped. Another thread frees the socket, as a program's stack says it is
@@ -6153,7 +6249,7 @@ mod in_place {
     }
 
     /// A read that does not wait in the group's receive steps the group by the run of no wait
-    /// (`group::read_awaited` with no time to wait), whose outcome is the step of a burst: the one
+    /// (`StepReads::run` with no time to wait), whose outcome is the step of a burst: the one
     /// read takes every datagram the group holds, up to the pump's bound, each a unit of the walk,
     /// and waits in the group's receive for none. CONTROL: every frame's sample, by the one read.
     /// Turned red by a run of no wait that waits (`Takes::group_run_waits` moved), that reads
@@ -6288,7 +6384,7 @@ mod in_place {
     /// once for the step's end: the walk of a datagram takes it, the datagram's Push lets it go
     /// for its callback, and the next wait holds nothing. CONTROL: every frame's sample, each by a
     /// unit of the run's walks. Turned red by a step that takes the lock again after a record or a
-    /// wait for nothing that reads under it (`DirectSink::record`, `AwaitedWalk::await_input`),
+    /// wait for nothing that reads under it (`DirectSink::record`, `GroupHand::waiting`),
     /// two takes a datagram.
     #[test]
     fn a_run_of_waits_takes_the_sessions_lock_once_a_datagram() {

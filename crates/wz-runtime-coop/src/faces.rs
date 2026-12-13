@@ -4095,13 +4095,11 @@ impl<
             .unwrap_or(LinkInput::DialPending)
     }
 
-    /// The face at `at`, whose handshake completed, holds its link up: the link it holds is the
-    /// one its handshake ran over, and is now one the session's sends go through, a change of the
-    /// faces' links ([`Self::generation`]). A face past the table changes nothing.
-    pub fn establish<P: FacePlaces<F, N>>(&mut self, faces: &P, at: usize) {
-        if faces.face(at).is_some() {
-            self.regenerated();
-        }
+    /// A face the caller holds, whose handshake completed, holds its link up: the link it holds is
+    /// the one its handshake ran over, and is now one the session's sends go through, a change of
+    /// the faces' links ([`Self::generation`]).
+    pub fn establish(&mut self) {
+        self.regenerated();
     }
 
     /// Whether a face other than `id` holds the node `zid` or brings a link to it up: its link is
@@ -5098,7 +5096,8 @@ mod tests {
         }
 
         fn establish(&mut self, at: usize) {
-            self.links.establish(&self.table, at);
+            assert!(FacePlaces::face(&self.table, at).is_some());
+            self.links.establish();
         }
 
         #[cfg(feature = "listen")]

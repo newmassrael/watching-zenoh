@@ -2435,19 +2435,24 @@ id = "LR-1"
 title = "a find, a handle's step and a hold's let-go one body each, called where no message passes"
 design = "docs/design/d6-one-lock.md"
 section = "14.4"
-status = "not-started"
+status = "branch"
+branch = "size-lr-1214"
+change = "I2a70c799fb567cc10fbb82a15b9284ec1764d364"
 families = ["read-turn", "inbound", "transport", "query", "declare", "open-close"]
 cases = ["pico-api-coop-nostd"]
 owner = "a27f"
 # The ceiling, every cold copy a call of 20 B; of 12 B it is 10,032.
 estimate = [1100, 5600]
+# LR-1 to LR-3 and LR-5 by one verdict; LR-4 and a link's claim were on its base.
+measured = ["pico-api-coop-nostd=-5144"]
 
 [[step]]
 id = "LR-2"
 title = "the row the two looks stand on found once and lent to the life's duties"
 design = "docs/design/d6-one-lock.md"
 section = "14.4"
-status = "not-started"
+status = "folded"
+into = ["LR-1"]
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
 owner = "a27f"
@@ -2458,19 +2463,21 @@ id = "LR-3"
 title = "a link's facts written where the face keeps them"
 design = "docs/design/d6-one-lock.md"
 section = "14.4"
-status = "not-started"
+status = "folded"
+into = ["LR-1"]
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd"]
 owner = "a27f"
 estimate = [300, 700]
-deletes = ["UpFacts::names_into", "HeldFacts::bring_up"]
+deletes = ["UpFacts::names_into"]
 
 [[step]]
 id = "LR-4"
 title = "the batch a session advertises one body"
 design = "docs/design/d6-one-lock.md"
 section = "14.4"
-status = "not-started"
+status = "folded"
+into = ["LR-1"]
 families = ["transport", "read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
 owner = "a27f"
@@ -2481,11 +2488,25 @@ id = "LR-5"
 title = "the due jobs taken, the wait's dues read and a link's buffers claimed at one place each"
 design = "docs/design/d6-one-lock.md"
 section = "14.4"
-status = "not-started"
+status = "folded"
+into = ["LR-1"]
 families = ["read-turn", "links"]
 cases = ["pico-api-coop-nostd"]
 owner = "a27f"
 estimate = [500, 1000]
+
+[[step]]
+id = "LR-6"
+title = "the finds and walks of a face's row that LR-1 left in line, where no message passes"
+design = "docs/design/d6-one-lock.md"
+section = "14.4"
+status = "not-started"
+families = ["read-turn", "inbound", "transport", "query", "declare", "open-close"]
+cases = ["pico-api-coop-nostd"]
+owner = "a27f"
+after = ["LR-1"]
+# The ceiling, every cold copy a call of 20 B, and a fifth of it.
+estimate = [250, 1270]
 
 [[step]]
 id = "left-platform"

@@ -199,8 +199,9 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
         slot: wz_session_core::link_restriction::FaceLink,
     ) -> bool;
 
-    /// Count the face at `at` as come up where it is one dialled besides the dial role's.
-    fn note_besides_up(&mut self, at: usize);
+    /// Count a face that came up in the role `role` where it is one dialled besides the dial
+    /// role's.
+    fn note_besides_up(&mut self, role: LinkRole);
 
     /// Keep the taken face at `at` of `session`, whose link went, as a departed place while it is
     /// still owed (`registry::place_is_owed`): its departure untold to the watchers of the faces,
@@ -503,11 +504,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         placed
     }
 
-    fn note_besides_up(&mut self, at: usize) {
-        let added = self
-            .faces
-            .get(at)
-            .is_some_and(|place| matches!(place.row.life.role(), LinkRole::Added { .. }));
+    fn note_besides_up(&mut self, role: LinkRole) {
+        let added = matches!(role, LinkRole::Added { .. });
         if let (true, Besides::Dialled { up, .. }) = (added, &mut self.engine.besides) {
             *up = up.saturating_add(1);
         }
