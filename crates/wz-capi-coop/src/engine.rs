@@ -357,6 +357,9 @@ use open::{image_block_layout, lend_session, LentBeside};
 mod link_sets;
 // Which faces and groups a write or a get goes to, by its set of links and its write filter.
 mod filter_scope;
+// The gates of the session's publishers on its links, in a table beside its write filters'.
+#[cfg(feature = "link-history-gate")]
+mod history_gates;
 // A get's report of its sends, link by link, as the issue fills it.
 #[cfg(feature = "link-report")]
 mod link_report;
@@ -2936,6 +2939,11 @@ pub struct Session<
     /// The puts a write filter held back because no peer declared what it counts, which the
     /// caller is answered `Z_OK` for and which reach no link (`Self::count_held_back`).
     held_back_puts: core::sync::atomic::AtomicUsize,
+    /// Whether a publisher of the session was gated by its history once (`link-history-gate`):
+    /// a queryable's callback is matched against the gated publishers, under the session's lock,
+    /// only from then on.
+    #[cfg(feature = "link-history-gate")]
+    gated_once: core::sync::atomic::AtomicBool,
     /// The rows taken out of their tables whose drop has not ended: each walk ends its own calls
     /// and lets their rows go itself, so no row is marked and only the drops under way are
     /// counted, for an undeclaration after the close (`Self::undeclare_row`).
@@ -3326,12 +3334,13 @@ pub(crate) struct Takes {
     /// a read waited in a group's receive (`direct`).
     #[cfg(feature = "group")]
     pub(crate) group_inputs_rested: core::sync::atomic::AtomicUsize,
-    /// The events of a group's step handed with the lock the step is made under let go of: those
-    /// a plane reads (`direct`). A step holds that lock only where other threads reach the session.
+    /// The events of a group's step whose dispatch let go of the lock the step is made under, which
+    /// it is handed: those a plane reads (`direct`). A step holds that lock only where other
+    /// threads reach the session.
     #[cfg(all(feature = "group", feature = "threads"))]
     pub(crate) group_events_let_go: core::sync::atomic::AtomicUsize,
-    /// The records of a group's step handed with the lock the step is made under let go of and
-    /// taken again for the record's own hand: every kind but a Push (`direct`).
+    /// The records of a group's step whose hand let go of the lock the step is made under, which
+    /// the record's arm is handed: every kind but a Push, handed it apart (`direct`).
     #[cfg(all(feature = "group", feature = "threads"))]
     pub(crate) group_records_let_go: core::sync::atomic::AtomicUsize,
     /// The tries of a face's read slot a read made (`direct`): before its wait, and to turn the
@@ -7203,6 +7212,10 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// A client's transport is its link's, which it loses with the link
     /// (`Session::has_transport`).
     transport_stood: bool,
+    /// The publishers gated on each link by their history (`link-history-gate`), a table beside
+    /// the write filters' that names each by its filter.
+    #[cfg(feature = "link-history-gate")]
+    history_gates: history_gates::PublisherGates,
     /// What the write filters' verdicts were last published at ([`Self::publish_verdicts`]),
     /// `None` before the first and after a filter's plain way or node was kept: a hold that
     /// moved none of it publishes nothing.
@@ -11597,18 +11610,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &'r self,
         reach: Reach<'r>,
     ) -> impl Iterator<Item = (usize, FaceLink<'r, C, L, Abi>)> + 'r {
-        self.faces
-            .placed()
-            .filter(move |(_, place)| {
-                reach.face(place.row)
-                    && reach.reaches_peer(|| {
-                        place
-                            .face
-                            .facts(place.row)
-                            .and_then(|facts| facts.peer.as_ref())
-                    })
-            })
-            .filter_map(|(at, place)| Some((at, place.face.up_wire(place.row)?)))
+        let placed = self.faces.placed().filter(move |(_, place)| {
+            reach.face(place.row)
+                && reach.reaches_peer(|| {
+                    place
+                        .face
+                        .facts(place.row)
+                        .and_then(|facts| facts.peer.as_ref())
+                })
+        });
+        // A gated publisher's put passes over the links whose gate was closed as it was decided,
+        // read in the gates' own table.
+        #[cfg(feature = "link-history-gate")]
+        let placed = placed.filter(move |(_, place)| {
+            self.engine.history_gates.passes(
+                reach.gate(),
+                place
+                    .face
+                    .facts(place.row)
+                    .and_then(|facts| facts.peer.as_ref()),
+            )
+        });
+        placed.filter_map(|(at, place)| Some((at, place.face.up_wire(place.row)?)))
     }
 
     #[cfg(feature = "queryable")]
@@ -12027,6 +12050,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     where
         C: Clone,
     {
+        // A history queryable is read before its row goes: the gates it opened open by their wait
+        // alone from here.
+        #[cfg(feature = "link-history-gate")]
+        history_gates::queryable_gone(self, row);
         // What the links are told the tables read off the rows as they went: the entity's links,
         // and those of each declaration it held last. A row of an earlier generation, or of
         // another kind than its table's name says, is retracted by nothing.
@@ -12189,6 +12216,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             .and_then(|row| row.group_ask_id());
         #[cfg(not(feature = "group"))]
         let asked_groups = None;
+        // A gated publisher's gates go with its filter.
+        #[cfg(feature = "link-history-gate")]
+        self.engine.history_gates.filter_gone(filter);
         let gone = tables_mut(&mut self.app).unwatch(filter)?;
         // The row went before the links are told: a send never finds the tables borrowed.
         self.end_interest(
@@ -12916,10 +12946,11 @@ trait Ending<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
 
     /// End every face's link, whatever it is doing: each writes what it holds before its stream
     /// ends, its close drained side by side with the others' on the session's clock and its
-    /// stack's waits, and an established peer is told with a Close where the session's dialect
-    /// says so ([`WireDialect::tells_peers_of_a_close`], kept in each link's queue from the
-    /// open). Each face's life is closed after, by the close of its row, once the session's lock
-    /// is let go of (`Session::close_row`).
+    /// stack's waits, and an established peer is told with a Close where the session's queue
+    /// says so (`TxQueueConf::tells_its_end`, built at the open in the session's dialect,
+    /// [`WireDialect::tells_peers_of_a_close`], or told by its ABI beyond it). Each face's life
+    /// is closed after, by the close of its row, once the session's lock is let go of
+    /// (`Session::close_row`).
     fn end_links(&mut self)
     where
         C: Clone;
@@ -13366,6 +13397,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // onto them.
         if let Some(zid) = facts.and_then(|facts| facts.peer) {
             self.engine.transport.end_peer_chains(&zid);
+            #[cfg(feature = "link-history-gate")]
+            history_gates::link_down(self, at, &zid);
         }
         // What the lost link's peer was told went with it: the next link's peer holds nothing.
         tables_mut(&mut self.app).forget_told(at);
@@ -13416,6 +13449,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .and_then(|_| facts.gossip_identity());
         #[cfg(feature = "link-sets")]
         let peer = facts.peer;
+        #[cfg(feature = "link-history-gate")]
+        let gated_peer = facts.peer;
         if let Some(place) = self.engine.transport.links.place_mut(&mut self.faces, at) {
             // The names the row names are the face's from here on, kept with its place.
             #[cfg(feature = "connectivity")]
@@ -13425,6 +13460,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .up
                 .facts
                 .bring_up(facts, &mut self.engine.standing);
+        }
+        // Each gated publisher sends the new link nothing until its history has answered the
+        // link's node or its wait has passed.
+        #[cfg(feature = "link-history-gate")]
+        if let Some(peer) = gated_peer {
+            self.engine.history_gates.link_up(&peer, now_us);
         }
         // The face is named by its peer's slot before anything is told or sent over it, so no row
         // meets it under the slot of its making alone first.
@@ -14067,10 +14108,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             link_settings,
         } = input;
         // A link's end tells its peer with a Close where the session's dialect does: its builder
-        // built the queue in the dialect (`TxQueueConf::spoken_in`).
-        debug_assert_eq!(
-            config.tx_queue.tells_its_end,
-            config.wire_dialect.tells_peers_of_a_close(),
+        // built the queue in the dialect (`TxQueueConf::spoken_in`). An ABI may tell beyond its
+        // dialect, as the pico ABI's `close-tells-peers` does, so only a queue that tells nothing
+        // in a dialect that tells is refused.
+        debug_assert!(
+            config.tx_queue.tells_its_end || !config.wire_dialect.tells_peers_of_a_close(),
             "the session's queue is built in its wire dialect"
         );
         // What goes to the transport and the judge apart from the config the engine keeps.
@@ -14667,6 +14709,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.lives).write(LifeCensus::NONE);
             addr_of_mut!((*at).engine.standing).write(FacesStanding::NONE);
             addr_of_mut!((*at).engine.transport_stood).write(false);
+            #[cfg(feature = "link-history-gate")]
+            addr_of_mut!((*at).engine.history_gates).write(history_gates::PublisherGates::new());
             addr_of_mut!((*at).engine.seat).write(seat::SeatMark::new());
             #[cfg(feature = "lease-beside-read")]
             addr_of_mut!((*at).engine.paced_wake).write(None);
@@ -14820,6 +14864,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             aggregation: _,
                         released: _,
                         transport_stood: _,
+                        #[cfg(feature = "link-history-gate")]
+                            history_gates: _,
                         verdicts_at: _,
                         plans_at: _,
                         let_go_at: _,
@@ -15161,6 +15207,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "transport-stats")]
             addr_of_mut!((*at).reassembly_drops).write(AtomicU64::new(0));
             addr_of_mut!((*at).held_back_puts).write(core::sync::atomic::AtomicUsize::new(0));
+            #[cfg(feature = "link-history-gate")]
+            addr_of_mut!((*at).gated_once).write(core::sync::atomic::AtomicBool::new(false));
             addr_of_mut!((*at).releases).write(RowReleases::new());
             #[cfg(feature = "queryable")]
             addr_of_mut!((*at).plane).write(plane);
@@ -15309,6 +15357,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "transport-stats")]
                     reassembly_drops: _,
                 held_back_puts: _,
+                #[cfg(feature = "link-history-gate")]
+                    gated_once: _,
                 releases: _,
                 #[cfg(feature = "queryable")]
                     plane: _,
@@ -16323,6 +16373,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (alone, lookups, fanned)
     }
 
+    /// How often a face's tables were looked up since the open (`DispatchCounts::lookups`): what
+    /// a test of the lookups one record's hand makes counts.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "queryable",
+        feature = "liveliness-get"
+    ))]
+    pub(crate) fn face_lookups(&self) -> u64 {
+        self.lock().0.delivery.counts.lookups()
+    }
+
     /// The lent Responses and ResponseFinals the session's links handed to the pending gets alone
     /// (`Dispatch::dispatch_reply`).
     #[cfg(all(test, feature = "std", feature = "query"))]
@@ -17118,7 +17180,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 generation,
                 rid: answer.rid,
             };
+            // A gated publisher's history holds the gate of the query's link closed while it
+            // answers, and opens it as it returns (`history_gates`).
+            #[cfg(feature = "link-history-gate")]
+            let held = self.history_began(call, answer.at, generation);
             query::answering::HEADS.answering(&answer, || call.ask(query, row));
+            #[cfg(feature = "link-history-gate")]
+            if let Some(held) = held {
+                self.history_returned(held);
+            }
             answer.raised.get()
         };
         self.answer(generation, query.rid, query::Release::Hold, raised);
@@ -20286,6 +20356,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let declared = FilterMatch::counting(plane, keyexpr);
         let reach = Reach::new(row.links(), Self::row_match(core, row, keyexpr));
         let goes = !Self::holds_back_in(core, published, id);
+        // A gated publisher's write goes now where its gates stand open now.
+        #[cfg(feature = "link-history-gate")]
+        let gate = core
+            .engine
+            .history_gates
+            .gated_by(row_of(id), || core.engine.now_us());
         // A filter of an entity that sends to its own session alone counts no peer's declaration.
         let counted = row.counts_peers();
         let mut links = wz_capi_port::FilterLinks::default();
@@ -20293,10 +20369,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if place.face.up(place.row).is_none() {
                 continue;
             }
+            let goes_on = goes && reach.face(place.row);
+            #[cfg(feature = "link-history-gate")]
+            let goes_on = goes_on
+                && core.engine.history_gates.passes(
+                    gate,
+                    place
+                        .face
+                        .facts(place.row)
+                        .and_then(|facts| facts.peer.as_ref()),
+                );
             links.note(
                 link_sets::face_link(place.row).slot(),
                 counted && declared.declared_on(place.row),
-                goes && reach.face(place.row),
+                goes_on,
             );
         }
         #[cfg(feature = "group")]
@@ -23704,6 +23790,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn address_write_filter(&self, filter: FilterId, node: SessionZid) -> Result<(), Declined> {
         Session::address_write_filter(self, filter, node)
+    }
+
+    #[cfg(feature = "link-history-gate")]
+    #[inline(always)]
+    fn gate_write_filter_links(
+        &self,
+        filter: FilterId,
+        cache: EntityRow,
+        wait_ms: NonZeroU32,
+    ) -> Result<(), Declined> {
+        Session::gate_write_filter_links(self, filter, cache, wait_ms)
     }
 
     #[inline(always)]

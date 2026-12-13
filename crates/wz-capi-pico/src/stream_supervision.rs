@@ -232,7 +232,10 @@ struct State {
     callback: Option<LossClosure>,
 }
 
-/// The polling task's thread: the host's own, its body in a record of `wz-host-sync`'s pool.
+/// The polling task's thread: the host's own, its record in a block of the heap its last end gives
+/// back (`wz_host_sync::spawn_fn`), not in the supervisor's storage: a drop that cannot wait for
+/// the task (one made from the task's own callback, which the drop's contract forbids) lets the
+/// supervisor go while the task runs on.
 #[cfg(feature = "multi-thread")]
 type TaskThread = wz_host_sync::Thread;
 

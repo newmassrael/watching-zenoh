@@ -85,6 +85,15 @@ pub(in crate::engine) fn lend_session<
         #[cfg(any(feature = "runtime-plan", test))]
         &mut laid_out,
     )?;
+    // Where the memory gives each link over a program's transport its queues as the link takes its
+    // row, the arena holds the rows of their table and no queue; asked once, so the arena and its
+    // lend agree.
+    #[cfg(feature = "app-transport")]
+    let per_link = memory.link_queues();
+    #[cfg(feature = "app-transport")]
+    let reserved = plan.reserved_over(per_link.is_some());
+    #[cfg(not(feature = "app-transport"))]
+    let reserved = plan.reserved_bytes();
     // The session's image, the one block the open takes, zeroed: its state (the region the build
     // lays out, which holds the registry and the key arena), the place its engine is written in,
     // the rows its application's half's description sizes after it and the arena of what the open
@@ -100,7 +109,7 @@ pub(in crate::engine) fn lend_session<
         tail,
     ) = crate::image::take_with_arena::<StateLayout<FaceRec<C, L, Abi>, Abi>, Session<L, C, Abi>>(
         app_row_bytes::<Abi>(),
-        plan.reserved_bytes().ok_or(ArenaRefused::TooLarge)?,
+        reserved.ok_or(ArenaRefused::TooLarge)?,
         memory,
     )?;
     let mut arena = SessionArena::over(tail);
@@ -232,7 +241,7 @@ pub(in crate::engine) fn lend_session<
     #[cfg(feature = "app-transport")]
     let program_queues = plan
         .transport()
-        .program_queues_from(arena.arena_mut())
+        .program_queues_from(arena.arena_mut(), per_link)
         .map_err(ArenaRefused::Lend)?;
     // A region of the dial role's face alone builds its one set in the place the region keeps.
     #[cfg(not(wz_face_spans))]

@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# THE REFERENCE VARIANT of the build image (docs/build-image.md, "The reference variant"): an
+# environment another tree picks by its own declaration, for example to build the reference C
+# implementation a consumer's parity census compares against. Its packages.list is the contract
+# with that tree: this tree's lanes do not run in it, and the package census does not hold its list
+# against them (scripts/lib/image_lock.py, "The variants"). Built only by scripts/image/build.sh
+# --variant reference; its OCI index digest is the last column of the [noble reference] line of
+# scripts/image/image.lock.
+#
+# The base image and the archive snapshot are the build variant's, so the two variants carry the
+# same version of every package both install.
+
+FROM docker.io/library/ubuntu:24.04@sha256:9c7f200c07e3d4a03e7249d2c16bf66a51120fb876aa2242cf31451412543289
+
+# The moment of the Ubuntu archive every package comes from (snapshot.ubuntu.com). build.sh passes
+# the same moment as SOURCE_DATE_EPOCH, so no time in the image is later than the archive it was
+# made from: BuildKit dates the image and rewrites every file time of these layers to it.
+ARG APT_SNAPSHOT=20261115T000000Z
+ARG SOURCE_DATE_EPOCH
+# The C and C++ compiler, held to one exact version rather than to whatever the snapshot's
+# candidate is: the contract names the compiler, and gcc and g++ of packages.list are Ubuntu's
+# unversioned names (4:13.2.0-7ubuntu1), which accept any gcc-13 from 13.2.0-11 on. The snapshot's
+# noble-updates carries this version; its other parts depend on it with "=", so apt installs them
+# at the same version or not at all.
+ARG GCC_VERSION=13.3.0-6ubuntu2~24.04.1
+
+SHELL ["/bin/bash", "-o", "errexit", "-o", "nounset", "-o", "pipefail", "-c"]
+
+# The packages, from the snapshot and nothing else, fetched as the build variant fetches them (its
+# Containerfile says why the first fetch does not check the server's certificate). The compiler's
+# version is checked after the install, so a snapshot that no longer gives it fails the build.
+COPY --chmod=0644 packages.list /tmp/image/packages.list
+RUN export DEBIAN_FRONTEND=noninteractive PERL_HASH_SEED=0 PERL_PERTURB_KEYS=0 \
+ && rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \
+ && printf '%s\n' \
+      'Types: deb' \
+      "URIs: https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}" \
+      'Suites: noble noble-updates noble-security' \
+      'Components: main universe' \
+      'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' \
+      >/etc/apt/sources.list.d/snapshot.sources \
+ && apt-get -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false update \
+ && apt-get -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false \
+      install -y --no-install-recommends ca-certificates \
+ && apt-get update \
+ && xargs --arg-file=/tmp/image/packages.list apt-get install -y --no-install-recommends \
+      "gcc-13=${GCC_VERSION}" "g++-13=${GCC_VERSION}" \
+ && for pkg in gcc-13 g++-13; do \
+      test "$(dpkg-query --showformat='${Version}' --show "${pkg}")" = "${GCC_VERSION}"; \
+    done \
+ && gcc --version && g++ --version \
+ && apt-get clean \
+ && rm -rf /tmp/image /var/lib/apt/lists/* /var/cache/apt/*.bin /var/cache/debconf/*-old \
+      /var/lib/dpkg/*-old /var/cache/ldconfig/aux-cache \
+ && find /var/log -type f -delete \
+ && find / -xdev -depth -type d -name __pycache__ -exec rm -rf {} +
+
+# The account a run has when nothing says otherwise, the build variant's: uid 1001, the hosted
+# runner's, its password's last change dated at the snapshot, the account tools' backups removed.
+RUN groupadd --gid 1001 wz \
+ && useradd --uid 1001 --gid 1001 --create-home --shell /bin/bash wz \
+ && chage --lastday "$(date --utc --date="@${SOURCE_DATE_EPOCH}" +%F)" wz \
+ && rm -f /etc/passwd- /etc/group- /etc/shadow- /etc/gshadow- /etc/subuid- /etc/subgid- \
+ && find /var/log -type f -delete
+
+ENV LANG=C.UTF-8
+USER 1001:1001
+WORKDIR /home/wz

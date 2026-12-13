@@ -515,8 +515,8 @@ def size_cases() -> dict[str, Build]:
     for case in capability_cost_gate.CASES:
         if case.features_from is not None:
             continue
-        feats = None if case.features is None else tuple(
-            f for f in case.features.split(",") if f)
+        listed = capability_cost_gate.feature_list(case)
+        feats = None if listed is None else tuple(f for f in listed.split(",") if f)
         out[case.id] = Build(case.package, feats)
     return out
 

@@ -60,6 +60,11 @@ fn join(base: &str, rel: &str) -> String {
     pure(&format!("{base}/{rel}"))
 }
 
+/// Whether products go under a root (`ENV` set and not empty) and not into the checkout.
+fn root_set(env: &BTreeMap<String, String>) -> bool {
+    env.get(ENV).is_some_and(|value| !value.is_empty())
+}
+
 /// The directory products are under: the root when set, else the checkout.
 fn artifact_root(env: &BTreeMap<String, String>, checkout: &str) -> Result<String, String> {
     let value = env.get(ENV).map(String::as_str).unwrap_or_default();
@@ -130,6 +135,10 @@ fn selftest_failures() -> Vec<String> {
         "an empty root is not the checkout",
     );
     expect(is(artifact_root(&on, tree), root), "a set root is not used");
+    expect(
+        !root_set(&unset) && !root_set(&empty) && root_set(&on),
+        "root_set does not say whether a root is set and not empty",
+    );
     expect(
         is(
             artifact("target/zenohd", &unset, tree),
@@ -268,6 +277,17 @@ mod tests {
         assert_eq!(pure(""), ".");
         let on = BTreeMap::from([(ENV.to_string(), "/out/./r/".to_string())]);
         assert_eq!(artifact("t/./z", &on, "/tree").as_deref(), Ok("/out/r/t/z"));
+    }
+
+    // Red if `root_set` reads the variable's presence alone, or judges its value: a relative root is
+    // set, and the reading of the root is what refuses it.
+    #[test]
+    fn artifact_root_is_set_when_the_variable_holds_a_value() {
+        let holding = |value: &str| BTreeMap::from([(ENV.to_string(), value.to_string())]);
+        assert!(!root_set(&BTreeMap::new()));
+        assert!(!root_set(&holding("")));
+        assert!(root_set(&holding("/out")));
+        assert!(root_set(&holding("rel")));
     }
 
     #[test]

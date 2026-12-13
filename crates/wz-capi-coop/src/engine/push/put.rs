@@ -102,6 +102,40 @@ pub(in crate::engine) struct PutKey<'p> {
     /// (`wz_capi_port::SessionApi::address_write_filter`), which a put that names no node of its own goes to
     /// alone (`Reach::of_row`): `None` for every node, and for a put no filter names.
     pub(in crate::engine) node: Option<SessionZid>,
+    /// What its publisher's gates read as the put was decided (`link-history-gate`), kept in
+    /// their own table beside the filter's row: `None` for a publisher no gate holds, and for a
+    /// put no filter names.
+    #[cfg(feature = "link-history-gate")]
+    pub(in crate::engine) gate: Option<crate::engine::history_gates::GatedBy>,
+}
+
+impl PutKey<'_> {
+    /// `reach`, the faces and groups a put of this key goes to, narrowed by its publisher's gates.
+    #[inline(always)]
+    pub(in crate::engine) fn reach_of<'k>(&self, reach: Reach<'k>) -> Reach<'k> {
+        #[cfg(feature = "link-history-gate")]
+        {
+            reach.gated(self.gate)
+        }
+        #[cfg(not(feature = "link-history-gate"))]
+        {
+            reach
+        }
+    }
+
+    /// Whether no gate holds a put of this key: a gated publisher's put is sent from no plan,
+    /// which goes to every face. Always in a build that gates none.
+    #[inline(always)]
+    pub(in crate::engine) fn ungated(&self) -> bool {
+        #[cfg(feature = "link-history-gate")]
+        {
+            self.gate.is_none()
+        }
+        #[cfg(not(feature = "link-history-gate"))]
+        {
+            true
+        }
+    }
 }
 
 /// A put's wire form: the caller's, or made of the declaration its filter's row holds.
@@ -217,11 +251,11 @@ impl<'a> PutOn<'a> {
         // a filter addressed to a node or limited to a set keeping no plan.
         let reach = match planned {
             Some(_) => self.reach(self.links(), None, None),
-            None => self.reach(
+            None => key.reach_of(self.reach(
                 statements::of_put(self.links(), key.links),
                 key.matching,
                 key.node,
-            ),
+            )),
         };
         Decided {
             put: Publication {
@@ -1351,10 +1385,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 matching: None,
                 links: RowLinks::ANY,
                 node: None,
+                #[cfg(feature = "link-history-gate")]
+                gate: None,
             }),
-            // SAFETY: the filter stands across its entity's put: its entity's owner, the one that
-            // retracts it, cannot while the put runs (`Self::row_key`).
-            PutNamed::Row(_) => Some(unsafe { Self::row_key(core, row?) }),
+            PutNamed::Row(filter) => {
+                // SAFETY: the filter stands across its entity's put: its entity's owner, the one
+                // that retracts it, cannot while the put runs (`Self::row_key`).
+                let key = unsafe { Self::row_key(core, row?) };
+                Some(Self::gated_key(core, key, filter))
+            }
         }
     }
 
@@ -1391,6 +1430,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             matching: Self::row_match(core, row, keyexpr),
             links: row.links(),
             node: row.node(),
+            // Read by the caller, who holds the filter's id (`Self::gated_key`).
+            #[cfg(feature = "link-history-gate")]
+            gate: None,
+        }
+    }
+
+    /// `key`, read off write filter `filter`'s row under the take `core` is, with what its
+    /// publisher's gates read now, in their own table: as it is in a build that gates none.
+    #[inline(always)]
+    pub(in crate::engine) fn gated_key<'p>(
+        core: &EngineState<L, C, Abi>,
+        key: PutKey<'p>,
+        filter: FilterId,
+    ) -> PutKey<'p> {
+        #[cfg(feature = "link-history-gate")]
+        {
+            PutKey {
+                gate: core
+                    .engine
+                    .history_gates
+                    .gated_by(row_of(filter), || core.engine.now_us()),
+                ..key
+            }
+        }
+        #[cfg(not(feature = "link-history-gate"))]
+        {
+            let _ = (core, filter);
+            key
         }
     }
 
@@ -1550,6 +1617,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
                 faces,
                 told,
+                ..
             } => {
                 return self.dropped_leg(
                     put,
@@ -1938,7 +2006,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let fresh = match Fresh::to_publish(self, droppable, leg_place) {
             ToPublish::Live(fresh) => fresh,
             ToPublish::Closed => return (None, Ok(0)),
-            ToPublish::DroppedOn { told } => {
+            ToPublish::DroppedOn { told, .. } => {
                 self.count_unsent_drop();
                 let answer = Some(Self::dropped_answer(put));
                 return if told {
@@ -2212,7 +2280,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let fresh = match Fresh::to_publish(self, droppable, None) {
             ToPublish::Live(fresh) => fresh,
             ToPublish::Closed => return (None, Ok(0)),
-            ToPublish::DroppedOn { told } => {
+            ToPublish::DroppedOn { told, .. } => {
                 self.count_unsent_drop();
                 let answer = Some(Self::dropped_answer(put));
                 return if told {
@@ -3992,7 +4060,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let named = match leg.filter() {
                 Some(filter) => Self::filter_row(core, Some(filter)).map(|row| {
                     // SAFETY: the row stands across the send, made under the take that read it.
-                    unsafe { Self::row_key(core, row) }
+                    let key = unsafe { Self::row_key(core, row) };
+                    Self::gated_key(core, key, filter)
                 }),
                 None => Some(PutKey {
                     keyexpr: leg.keyexpr(),
@@ -4000,6 +4069,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     matching: None,
                     links: RowLinks::ANY,
                     node: None,
+                    #[cfg(feature = "link-history-gate")]
+                    gate: None,
                 }),
             };
             if let Some(named) = named {
@@ -4023,15 +4094,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             send,
                             head: None,
                             shm: InShm::default(),
-                            reach: Reach::new(
-                                statements::of_put(
-                                    link_sets::of_set(statements::of_publish(&opts)),
-                                    named.links,
-                                ),
-                                named.matching,
-                            )
-                            .of_row(named.node)
-                            .of_publish(&opts),
+                            reach: named.reach_of(
+                                Reach::new(
+                                    statements::of_put(
+                                        link_sets::of_set(statements::of_publish(&opts)),
+                                        named.links,
+                                    ),
+                                    named.matching,
+                                )
+                                .of_row(named.node)
+                                .of_publish(&opts),
+                            ),
                         },
                     },
                     Some(leg.dropped_on()),
@@ -4178,21 +4251,15 @@ fn send_promised<C: ClockSource + 'static, D: ?Sized + DynSink>(
     leg_outcome(sent)
 }
 
-/// What a publish's leg to the links finds of the session ([`Session::live_to_publish`]).
-pub(in crate::engine) enum ToPublish<Live> {
-    /// The session, held for the publish.
-    Live(Live),
-    /// The session is closed.
-    Closed,
-    /// The publish may be dropped, and found the session held by a send that waits on `faces`:
-    /// it is dropped on them, and the caller is told when `told` (the pico profile). A build of
-    /// the dial face alone names no face: the one it holds is the one the publish is dropped on.
-    DroppedOn {
-        #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-        faces: DroppedOn,
-        told: bool,
-    },
-}
+/// What a publish's leg to the links finds of the session ([`Session::live_to_publish`]), the
+/// faces a drop is on named by their places in the table of rooms.
+#[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+pub(in crate::engine) type ToPublish<Live> = face_send::ToPublish<Live, DroppedOn>;
+
+/// What a publish's leg to the links finds of the session ([`Session::live_to_publish`]): a drop
+/// names no face, since the one the session's holder holds is the one it is on.
+#[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
+pub(in crate::engine) type ToPublish<Live> = face_send::ToPublish<Live, ()>;
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
@@ -4216,7 +4283,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// behind what is not a publish it waits for the session, blocked, since that holder holds no
     /// send and lets go once its step is done. Either drop is the faces' it names alone, as each
     /// of zenoh's transports drops on its own queue: the publish is still owed to the others
-    /// ([`ToPublish::DroppedOn`], [`Self::hand_off`]). The take is handed out as `live` makes it
+    /// ([`face_send::ToPublish::DroppedOn`], [`Self::hand_off`]). The take is handed out as `live` makes it
     /// where it is taken (`deciding::Fresh::to_publish`), so no caller rebuilds the answer.
     // Out of line: the loop that asks the faces for room is taken only when the session is held.
     #[inline(never)]
@@ -4286,7 +4353,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // The dial face alone: the face congested, or held by another publish's send, is
                 // that face, and there is no other to owe the publish to.
                 #[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
-                Behind::Dropped { told, .. } => ToPublish::DroppedOn { told },
+                Behind::Dropped { told, .. } => ToPublish::DroppedOn { faces: (), told },
             };
             return dropped;
         }
@@ -4446,6 +4513,8 @@ mod put_record_tests {
             matching: None,
             links: RowLinks::ANY,
             node: None,
+            #[cfg(feature = "link-history-gate")]
+            gate: None,
         }
     }
 

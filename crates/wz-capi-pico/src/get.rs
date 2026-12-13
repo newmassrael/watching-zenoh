@@ -1893,13 +1893,17 @@ pub(crate) struct PicoQueryQos {
 impl PicoQueryQos {
     /// The options-default triple, used when the caller passes a NULL options
     /// pointer. Mirrors `z_get_options_default`
-    /// (`vendor/zenoh-pico/src/api/api.c`): BLOCK / DATA / not-express. It packs
+    /// (`vendor/zenoh-pico/src/api/api.c`): BLOCK / DATA / not-express, the
+    /// congestion read from the pico preset's request default
+    /// (`WireDialect::request_congestion`). It packs
     /// to `QosLevel::DEFAULT`'s neighbourhood but NOT to it — pico's request
     /// default is BLOCK where the wire DEFAULT byte is DROP — so a default
     /// `z_get` does put a QoS ext on the wire, which is what pico itself does.
     pub(crate) const fn defaults() -> Self {
         Self {
-            congestion_control: crate::qos::Z_CONGESTION_CONTROL_BLOCK,
+            congestion_control: crate::qos::congestion_to_pico(
+                wz_session_core::wire_dialect::WireDialect::Pico.request_congestion(),
+            ),
             priority: crate::qos::Z_PRIORITY_DEFAULT,
             is_express: false,
             destination: crate::locality::default_locality!("local-queryable"),
@@ -3753,6 +3757,47 @@ mod tests {
                 assert_eq!(liveliness, want, "a zero timeout and no token");
             }
         }
+    }
+
+    /// A get and a querier asked with pico's default options, and a get given none, ask at the pico
+    /// preset's request default, which blocks. The CONTROL is pico's DROP, read as `Drop`. Turned
+    /// red by a default door that writes DROP, or by one that no longer reads the preset's value.
+    #[test]
+    fn a_default_get_and_querier_ask_at_the_presets_request_qos() {
+        use crate::qos::{congestion_from_pico, Z_CONGESTION_CONTROL_DROP};
+        use crate::querier::{z_querier_options_default, z_querier_options_t};
+        use wz_session_core::qos::CongestionControl;
+        use wz_session_core::wire_dialect::WireDialect;
+
+        let contract = WireDialect::Pico.request_congestion();
+        assert_eq!(
+            congestion_from_pico(Z_CONGESTION_CONTROL_DROP),
+            CongestionControl::Drop,
+            "CONTROL: DROP reads as Drop"
+        );
+        // SAFETY: each struct is zeroed, live and writable, and filled by its own door.
+        let (get, querier) = unsafe {
+            let mut get: z_get_options_t = core::mem::zeroed();
+            z_get_options_default(&mut get);
+            let mut querier: z_querier_options_t = core::mem::zeroed();
+            z_querier_options_default(&mut querier);
+            (get, querier)
+        };
+        assert_eq!(
+            congestion_from_pico(get.congestion_control),
+            contract,
+            "z_get"
+        );
+        assert_eq!(
+            congestion_from_pico(querier.congestion_control),
+            contract,
+            "z_querier"
+        );
+        assert_eq!(
+            congestion_from_pico(PicoQueryQos::defaults().congestion_control),
+            contract,
+            "a get given no options"
+        );
     }
 
     /// A NULL options pointer shapes a get as the options `z_get_options_default` writes do, read

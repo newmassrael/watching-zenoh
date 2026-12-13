@@ -7066,14 +7066,12 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                     // path does; `query-target` OFF leaves the leg inert.
                     // R2594 — the GET's QoS rides the call beside its
                     // target, and it is the value a remote queryable reads
-                    // off this GET's Request: an absent `opts.qos` emits no
-                    // ext, which the receiver decodes as DEFAULT.
+                    // off this GET's Request: the request default where the
+                    // GET states none.
                     let envelope = wz_session_core::query::QueryEnvelope {
                         rid,
                         target: opts.effective_target(),
-                        qos: opts
-                            .qos
-                            .unwrap_or(wz_session_core::sample::QosLevel::DEFAULT),
+                        qos: opts.effective_qos(),
                         reply_keys: self.reply_keys,
                     };
                     // Each reply the session's own queryable makes is handed to the get where

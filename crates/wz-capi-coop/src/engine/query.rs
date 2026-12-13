@@ -145,6 +145,16 @@ impl<Abi: EngineCallbacks> QueryableCall<Abi> {
         unsafe { self.call.row() }.retired()
     }
 
+    /// The id the session's tables numbered the queryable by, which a gated publisher names its
+    /// history by (`link-history-gate`): `None` for a row of another kind.
+    #[cfg(feature = "link-history-gate")]
+    pub(super) fn queryable_id(&self) -> Option<wz_session_core::wire_id::EntityId> {
+        // SAFETY: as `Self::retired`'s; nothing writes a row's id after it is declared.
+        unsafe { self.call.row() }
+            .queries()
+            .map(|queryable| queryable.shown.0)
+    }
+
     /// Hand `query` to the callback with `row`, which it answers and keeps the query by, and the
     /// queryable's id, unless the queryable was undeclared since the call was begun: the one place
     /// a query is handed to a queryable's callback.
