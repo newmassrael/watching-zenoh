@@ -929,19 +929,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         held
     }
 
-    /// Take the session's lock again where `held`, as [`Self::let_go`] found it.
+    /// Take the session's lock again where `held`, as [`Self::let_go`] found it: by the
+    /// out-of-line take (`Session::lock_called`), as the take itself costs tens of instructions
+    /// beside which the call is small, and each site of the hand that takes the lock again (a
+    /// record handed out, an event, a wait in a group's receive) is not written out with it.
     #[cfg(feature = "threads")]
     fn hold_again(&mut self, held: bool) {
-        if held {
-            self.held = Some(self.engine.lock());
-        }
-    }
-
-    /// [`Self::hold_again`] by the out-of-line take of the lock (`Session::lock_called`), for a
-    /// take after a wait in a group's receive: one system call at least lies before it, beside
-    /// which the call costs nothing, and the take is not written out again at the wait's site.
-    #[cfg(all(feature = "group", feature = "threads"))]
-    fn hold_again_after_wait(&mut self, held: bool) {
         if held {
             self.held = Some(self.engine.lock_called());
         }
@@ -1976,7 +1969,7 @@ impl<
             .reads
             .await_input(timeout_us, since_us, &mut || clock.now_us());
         #[cfg(feature = "threads")]
-        self.hand.hold_again_after_wait(held);
+        self.hand.hold_again(held);
         kept
     }
 
