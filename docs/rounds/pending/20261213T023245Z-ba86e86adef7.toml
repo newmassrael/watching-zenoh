@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+x
+'''
+changes = '''
+- docs(u2-doors-as-data): State O1 done.
+- refactor(capi-pico): Default a write's levels where its row reads them.
+- docs(u1-table-core): State T3 after the keyexpr change.
+- refactor(session-core): Change a key expression row in one call.
+'''
+verification = '''
+- size verdict nostd/pdef/api -192/-16/-208; x
+'''
+carry = '''
+- none
+'''
