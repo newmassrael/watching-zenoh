@@ -56,6 +56,8 @@ use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::query_sink::{QueryRef, ReplyMeta, ReplyOut};
 use wz_session_core::sample::{EncodingRef, QosLevel, SampleKind, SourceInfo, TimestampHint};
 
+// What a record on the heap is built with; a build with no cache on the heap names none of it.
+#[cfg(any(test, feature = "cache-heap"))]
 use crate::prelude::*;
 #[cfg(any(test, feature = "cache-heap"))]
 use crate::sync::Mutex;
