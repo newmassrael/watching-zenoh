@@ -113,10 +113,9 @@ pub struct Pairs<'a>(BytePieces<'a>);
 impl<'a> Iterator for Pairs<'a> {
     type Item = Result<(&'a str, &'a str), &'a str>;
 
-    // Out of line where a build has a group's and a scout's endpoints to read beside a link's
-    // config and metadata: each reader carried a copy of its own of the cut. A build without
-    // groups has the two readers alone, where a call costs more than the copies.
-    #[cfg_attr(feature = "session-multicast", inline(never))]
+    // Out of line: each reader of a span, a link's config and its metadata at least, carried a
+    // copy of its own of the walk and of the cut.
+    #[inline(never)]
     fn next(&mut self) -> Option<Self::Item> {
         let pair = self.0.find(|pair| !pair.is_empty())?;
         Some(split_once_byte(pair, KEY_SEPARATOR).ok_or(pair))
