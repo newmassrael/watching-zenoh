@@ -19,7 +19,7 @@ use core::net::SocketAddr;
 use core::num::NonZeroUsize;
 
 use crate::driver_loop::{EventSink, IterationEvent};
-use crate::due_word::{DueLend, DueWord};
+use crate::due_word::{DueLend, DueWord, DUE_READ_ANEW};
 #[cfg(feature = "session-unicast")]
 use crate::face_read::{FaceRead, FaceRx};
 use crate::group_hold::{Held, Hold};
@@ -502,11 +502,9 @@ pub struct GroupStep<W: WordCell, P> {
     /// owed at once. An instant and not the last JOIN's, so a step reads its sends' due with no
     /// parameter.
     beacon_due_ms: u64,
-    /// The session's one due, as its last reading of its deadlines held it: the first of its
-    /// beacon, its members' first lapse and its chains' first deadline. A receipt moves a lapse
-    /// only later and writes nothing here; a step that brought a deadline earlier (a member
-    /// admitted or restating its lease, a chain begun) lowers it to that, and a JOIN asked or a
-    /// datagram kept has it read anew.
+    /// The session's one due, as its last step's end stated it: the first of its sends' due, its
+    /// members' first lapse and its chains' first deadline, each held where it is kept. A JOIN
+    /// asked or a datagram kept has it read anew.
     due: DueWord<W>,
     /// Where the walk of the datagram the socket keeps stopped.
     resume: Option<P>,
@@ -735,7 +733,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             return Err(MulticastOutcome::IterationLimit);
         }
         // The held due came: the deadlines are read anew at this step, the word marked as read so
-        // a re-arm meanwhile is not lost to the hold. Before it nothing is read.
+        // a wait made meanwhile ends at no due already past. Before it nothing is read.
         let due_came = self.due.held().is_none_or(|due_ms| now >= due_ms);
         if due_came {
             self.due.begin_read();
@@ -862,17 +860,17 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         // it so.
         if begun.due_came {
             chains.sweep(table, begun.now_ms, &mut events);
-            self.due.hold(self.sends_due_ms());
         }
-        if self.resume.is_some() {
-            // A datagram the socket keeps is read on at once.
-            self.due.rearm();
+        // What the reads brought, a member's lapse or a chain's deadline, may come before what was
+        // held, as may the first of those the walk left. A datagram the socket keeps is read on at
+        // once.
+        let due_ms = if self.resume.is_some() {
+            DUE_READ_ANEW
         } else {
-            // What the reads brought, a member's lapse or a chain's deadline, may come before what
-            // is held, as may the first of those the walk left.
             let lapse_ms = table.exclusive(events.hold()).first_lapse_ms();
-            self.due.lower(lapse_ms.min(chains.due_ms()));
-        }
+            self.sends_due_ms().min(lapse_ms).min(chains.due_ms())
+        };
+        self.due.state(due_ms);
     }
 
     /// One step of the session over `parts`' table and link, with its holder's parts and its

@@ -2084,7 +2084,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             // streams is believed rather than refused until its lease runs out.
             peer.seed_from_join(baseline, qos_next_sns);
             // A JOIN may restate a shorter lease.
-            self.hold_lapse(idx);
+            self.hold_lapse(baseline.lease_ms, now_ms);
             return JoinOutcome::Refreshed;
         }
         let row = if self.has_room() {
@@ -2102,7 +2102,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         peer.admit(src, zid, baseline, qos_next_sns, now_ms);
         self.by_src.admitted(src, idx);
         self.members = self.members.saturating_add(1);
-        self.hold_lapse(idx);
+        self.hold_lapse(baseline.lease_ms, now_ms);
         if returned {
             JoinOutcome::Returned
         } else {
@@ -2110,23 +2110,21 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
     }
 
-    /// The member in row `idx` was admitted or restated its lease: the first lapse comes down to
-    /// its own where that is earlier, and the group's least lease is at most its from now on, as
-    /// the next walk of the members may be a lease away. Under `once-a-lease` no judgment moves
-    /// for it: the judgments fall when they were due whoever joins.
-    fn hold_lapse(&mut self, idx: usize) {
-        let Some(peer) = self.peers.get(idx) else {
-            return;
-        };
+    /// A member was admitted or restated its lease, `lease_ms`, by a JOIN heard at `now_ms`: the
+    /// first lapse comes down to its own where that is earlier, and the group's least lease is at
+    /// most its from now on, as the next walk of the members may be a lease away. Under
+    /// `once-a-lease` no judgment moves for it: the judgments fall when they were due whoever
+    /// joins.
+    // The JOIN's own words and not its row's, read back: each of the two that call it holds them.
+    fn hold_lapse(&mut self, lease_ms: u64, now_ms: u64) {
         #[cfg(feature = "transport-keepalive")]
-        if let Some(lease_ms) = peer.rx.lease_ms() {
+        {
             self.least_lease_ms = self.least_lease_ms.min(lease_ms);
         }
-        if let (crate::policy::LeaseExpiry::AfterLastReceipt, Some(due_ms)) = (
-            self.config.lease_expiry.get(),
-            peer.rx.lapse_due_ms(self.config.lease_ms),
-        ) {
-            self.first_lapse_ms = self.first_lapse_ms.min(due_ms);
+        let rule = self.config.lease_expiry.get();
+        if matches!(rule, crate::policy::LeaseExpiry::AfterLastReceipt) {
+            let held_to_ms = lease_ms.min(self.config.lease_ms);
+            self.first_lapse_ms = self.first_lapse_ms.min(rule.lost_at(0, now_ms, held_to_ms));
         }
     }
 
@@ -4814,7 +4812,7 @@ mod tests {
     /// admitted too, the next walk being a judgment that may be a lease away. CONTROL: none before
     /// a member stood. Turned red by a walk that caps the leases, keeps the greatest, counts a
     /// departed member's, or keeps no reading (`MulticastDispatcher::sweep_one`), or by an
-    /// admission not read between two judgments (`MulticastDispatcher::hold_least`).
+    /// admission not read between two judgments (`MulticastDispatcher::hold_lapse`).
     #[cfg(feature = "transport-keepalive")]
     #[test]
     fn the_least_member_lease_is_the_least_a_standing_member_stated() {
