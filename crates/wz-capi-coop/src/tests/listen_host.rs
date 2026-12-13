@@ -812,9 +812,9 @@ fn a_pass_on_the_kept_set_reads_no_due_of_the_faces() {
 /// once: the port is in what the quiet read waits on, so the quiet read under way when the client
 /// dials ends at a wait that found the port ready, and none ends at its deadline before the
 /// second face stands. The first client's lease is long, so the listener's keep-alive to it is
-/// due past that deadline too. A wait bounded at nothing, which a due to be read anew asks for, is
-/// a poll that runs to no deadline, and is not counted so; each is spent on a due word the step
-/// after it reads (`assert_polls_spent`). CONTROL: the first face was found quiet and its quiet read was
+/// due past that deadline too. A wait bounded at nothing runs to no deadline and is not counted
+/// so; none is spent on a due word only to read it, and the one there is serves a due
+/// (`assert_polls_spent`). CONTROL: the first face was found quiet and its quiet read was
 /// waiting. Turned red by a quiet pass's wait on its face's link alone
 /// (`LinkSupervisor::idle_wait` leaving the port out), which takes the connection only at its
 /// deadline.
@@ -835,16 +835,25 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
     assert_polls_spent(&arrival);
 }
 
-/// Each quiet wait bounded at nothing in `arrival` was spent on a link's due word to be read
-/// anew, which the step after it read: a poll that ran again with no such word to read would
-/// be a spin, turning this red.
+/// No quiet wait in `arrival` was spent on a link's due word only to read it: a word to be read
+/// anew is read where it lies (`LinkPump::due_ms`), by whoever lets the face's slot go and by a
+/// wait that finds it, so no step after a wait finds one. The one quiet wait bounded at nothing is
+/// the second face's first, as its link came up: the step that brought it up leaves its row due
+/// at once and its link a deadline reached, which the pass after the wait serves. Turned red by a
+/// wait that leaves a word to be read anew to the pass after it, and by any other wait bounded at
+/// nothing, a spin.
 #[cfg(not(wz_owners))]
 fn assert_polls_spent(arrival: &Arrival) {
-    assert!(
-        arrival.polls <= arrival.rearms_read,
-        "{} quiet waits bounded at nothing for {} due words read anew",
-        arrival.polls,
+    assert_eq!(
+        arrival.rearms_read, 0,
+        "{} due words found to be read anew by a step after a wait",
         arrival.rearms_read
+    );
+    assert_eq!(
+        arrival.polls, 1,
+        "{} quiet waits bounded at nothing, where only the second face's first, its row due at once \
+         as its link came up, is one",
+        arrival.polls
     );
 }
 
