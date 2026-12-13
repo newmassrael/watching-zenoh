@@ -2595,8 +2595,8 @@ def word_arms(arm, base: dict) -> None:
         len(found) == 1 and "names z_owned_sample_t, " in found[0], found)
 
     other = "crates/wz-capi-replay/include/wz_replay.h"
-    quiet = ("`KeepAlive` and --select; (`upstream/transport/src/common/seq_num.rs` @\n"
-             " * `const RES: u64 = u64::MAX;`, the same file @ `sn::mask()`), `upstream/src/lib.rs:12`,\n"
+    quiet = (f"`KeepAlive` and --select; (`{ZENOH_ROOTS[0]}/x/src/seq_num.rs` @\n"
+             f" * `const RES: u64 = u64::MAX;`, the same file @ `sn::mask()`), `{ZENOH_ROOTS[-1]}/src/lib.rs:12`,\n"
              " * {\"zid\":\"a1b2c3d4\",\"of\":\"cbf383be...\"}, a1b2c3d4..., fe80::1, wz_replay.h, WZ_REPLAY_* and wz_capi_c_word")
     texts = {header: C_HEADER_FIXTURE + "int wz_capi_c_word;\n"}
     found = unnumbered_word_findings(c_base, CAPI_C, {**texts, other: f"/* {quiet} */\n#define WZ_REPLAY_OK 0\n"})
