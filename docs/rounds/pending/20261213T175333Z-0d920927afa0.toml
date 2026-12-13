@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Build the group row's hold in one constructor: main compiles again.
+'''
+changes = '''
+- fix(coop): Build the group row's hold in one place.
+'''
+verification = '''
+- coop clippy in two forms and check of every feature; the pico and zenoh-c libraries check; 53 group tests
+'''
+carry = '''
+- none
+'''
