@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read an array filled after its empty declaration, and resolve each leg's arguments beside it.
+'''
+changes = '''
+- fix(run-ci): Resolve each leg's test arguments beside it.
+- fix(lane-digest): Read an array filled after its empty declaration.
+'''
+verification = '''
+- lane_digest selftest 507; two repository judgements; 16 static gates
+'''
+carry = '''
+- the form coverage gate and the lane C0s were not run
+'''
