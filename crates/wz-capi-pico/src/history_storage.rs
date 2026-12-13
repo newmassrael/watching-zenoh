@@ -217,6 +217,8 @@ pub(crate) struct HistoryStorage {
 /// # Safety
 /// A non-null `storage.bytes` is writable for `len` bytes and left to the library until its
 /// release runs.
+// Out of line: the publisher's door and the subscriber's read their storage by this one body.
+#[inline(never)]
 pub(crate) unsafe fn take(
     storage: &zext_history_storage_t,
 ) -> Result<Option<HistoryStorage>, ZResult> {

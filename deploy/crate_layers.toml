@@ -869,6 +869,11 @@ why = "D4: the pico library carries its program's selections (the host or Zephyr
 
 [[accepted]]
 rule = "EXCLUSIVE"
+subject = "wz-capi-pico: os-zephyr | peer"
+why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+
+[[accepted]]
+rule = "EXCLUSIVE"
 subject = "wz-capi-pico: os-zephyr | scout"
 why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
 

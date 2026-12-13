@@ -84,9 +84,9 @@ pub mod node_policy;
 // What a zenoh config document means for an open: needs the runtime's zenoh config reader.
 #[cfg(feature = "open-plan")]
 pub mod open_plan;
-#[cfg(feature = "scout")]
+#[cfg(feature = "node-scouting")]
 pub mod scouting;
-#[cfg(feature = "scout")]
+#[cfg(feature = "node-scouting")]
 pub mod scouting_node;
 #[cfg(feature = "peer")]
 pub mod scouting_responder;

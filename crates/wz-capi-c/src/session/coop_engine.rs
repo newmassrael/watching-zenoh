@@ -463,9 +463,9 @@ const READ_WAIT_MS: u32 = 100;
 /// What the slot of a session holds: the engine's drive of the session, which closes it when it
 /// is dropped.
 pub(crate) struct SessionHandle {
-    /// What the session finds and is found by for its life (`peer`): declared before the drive,
+    /// What the session finds for its life (`peer-scouting`): declared before the drive,
     /// so its threads, which hold the engine, end before the drive lets the session go.
-    #[cfg(feature = "peer")]
+    #[cfg(feature = "peer-scouting")]
     _scouted: Option<scouted::Scouted>,
     /// The session's keep-alives, sent beside its read; stopped before the drive, which is
     /// dropped after it, closes the session. `None` for a session whose read sends them.
@@ -808,7 +808,7 @@ enum NotOpened {
     ReadTask,
     /// The session's scouting could not take the thread it connects on, as zenoh's open fails on a
     /// scouting socket it cannot bind.
-    #[cfg(feature = "peer")]
+    #[cfg(feature = "peer-scouting")]
     Scouting,
     /// The client storage the program gave lists more protocols than an auth segment has slots
     /// for, which upstream's `AuthUnicast::new` refuses.
@@ -876,7 +876,7 @@ impl NotOpened {
             // give what it runs on.
             #[cfg(feature = "queryable")]
             Self::AdminSpace => Z_ENETWORK,
-            #[cfg(feature = "peer")]
+            #[cfg(feature = "peer-scouting")]
             Self::Scouting => Z_ENETWORK,
             #[cfg(any(feature = "app-transport", feature = "config-drive"))]
             Self::Refused(code) => *code,
@@ -889,7 +889,7 @@ impl NotOpened {
             // zenoh-c answers `Z_ENETWORK` for, as it answers every open that failed
             // (`src/session.rs` @ `result::Z_ENETWORK`): the socket of its scouting group (upstream's
             // multicast bind), the entropy of its multilink key, its auth segment.
-            #[cfg(feature = "peer")]
+            #[cfg(feature = "peer-scouting")]
             Self::Engine(OpenError::ScoutAnswer) => Z_ENETWORK,
             #[cfg(feature = "transport_multilink")]
             Self::Engine(OpenError::MultiLinkKey) => Z_ENETWORK,
@@ -1101,7 +1101,7 @@ fn open_keeping(
 /// What a session finds over the host's sockets for its life, the engine's own
 /// (`wz_capi_coop::scout::scouted`): the faces to the nodes its scouting finds where it
 /// autoconnects, and the start window its open is held for, on this host's sockets and clock.
-#[cfg(feature = "peer")]
+#[cfg(feature = "peer-scouting")]
 mod scouted {
     pub(super) use wz_capi_coop::scout::scouted::{Scouted, ScoutedPlan};
     use wz_session_core::policy::SessionPolicy;
@@ -1170,7 +1170,12 @@ impl ConfigKeeps {
     /// a scout, whose search and start window run on threads and the wall clock of their own.
     #[cfg(any(feature = "app-transport", feature = "config-drive"))]
     fn refuses(&self, plan: &OpenPlan) -> Option<ZResult> {
-        let scouts = plan.scouting.is_some();
+        // A build of peers that use their group for nothing (`peer` without `peer-scouting`) plans a
+        // peer's scouting that neither asks nor answers.
+        let scouts = plan
+            .scouting
+            .as_ref()
+            .is_some_and(|scouting| scouting.scouts() || scouting.answers);
         #[cfg(feature = "app-transport")]
         if self.transport.is_some() {
             let listened = plan
@@ -1294,8 +1299,10 @@ fn open_planned(
         clock_moves,
         lease_beside_read: lease,
     };
-    #[cfg(feature = "peer")]
+    #[cfg(feature = "peer-scouting")]
     let scouting = scouted::ScoutedPlan::of(&plan);
+    #[cfg(all(feature = "peer", not(feature = "peer-scouting")))]
+    let start_window = wz_capi_coop::start_window::StartWindow::of(&plan);
     // The mode the document states for the FIFOs of every `unixpipe/` link, which the links are
     // made with below once the plan is the open's.
     #[cfg(all(feature = "transport_unixpipe", unix))]
@@ -1370,7 +1377,7 @@ fn open_planned(
     let key_ids = wz_capi_coop::OpenKeyIds::none();
     #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
     let opened_policy = policy;
-    #[cfg(feature = "peer")]
+    #[cfg(feature = "peer-scouting")]
     let scouting_policy = policy;
     let links = host::links(&policy, link_socket_buffers.tcp());
     // The `tls/` links' secure channel over the host's streams, for the dial and the listen. A
@@ -1539,7 +1546,7 @@ fn open_planned(
     }
     // A session the application drives was refused a scout, and holds no start window on the
     // host's clock: what it finds is what its steps bring up.
-    #[cfg(feature = "peer")]
+    #[cfg(feature = "peer-scouting")]
     let scouted = if reads {
         Some(scouted::start(
             scouting,
@@ -1549,6 +1556,11 @@ fn open_planned(
     } else {
         None
     };
+    // A peer that looks for nobody is held for its window alone.
+    #[cfg(all(feature = "peer", not(feature = "peer-scouting")))]
+    if reads {
+        start_window.hold(drive.engine_hold());
+    }
     // The keep-alives start with the read, beside it, where the session sends them there.
     let lease = lease
         .map(|_| drive.start_lease_task().ok_or(NotOpened::LeaseTask))
@@ -1560,7 +1572,7 @@ fn open_planned(
     #[cfg(all(feature = "queryable", feature = "local-queryable"))]
     declare_session_admin(drive.engine_hold(), &drive.zid());
     Ok(SessionHandle {
-        #[cfg(feature = "peer")]
+        #[cfg(feature = "peer-scouting")]
         _scouted: scouted,
         lease,
         drive,
@@ -2015,7 +2027,7 @@ mod tests {
     /// established, as zenoh's open fails on its multicast bind: Linux binds no link-local IPv6
     /// group that names no interface. Turned red by a refusal read as a setting the open cannot
     /// honour (`Z_EINVAL`), which zenoh-c never answers for an open that failed.
-    #[cfg(all(feature = "peer", target_os = "linux"))]
+    #[cfg(all(feature = "peer-scouting", target_os = "linux"))]
     #[test]
     fn a_peer_whose_scouting_group_the_host_refuses_could_not_be_established() {
         let address = format!("\"[ff02::231]:{}\"", wz_host_test_support::free_port());
@@ -2044,7 +2056,7 @@ mod tests {
     /// autoconnect names only routers: it finds nobody it connects to and its open waits the delay
     /// out. Turned red by a peer that answers no Scout, one that connects to nothing it finds, or
     /// an open that returns before its start condition or its delay.
-    #[cfg(feature = "peer")]
+    #[cfg(feature = "peer-scouting")]
     #[test]
     fn a_peer_connects_to_the_peer_that_answers_its_scout() {
         use std::time::{Duration, Instant};
@@ -2214,10 +2226,10 @@ mod tests {
         };
     }
 
-    /// A peer of a build that answers Scouts (`peer`) is found on its scouting group, as zenoh's
+    /// A peer of a build that answers Scouts (`peer-scouting`) is found on its scouting group, as zenoh's
     /// peer is: a client with no endpoint to dial that scouts the group opens to it. Turned red by
     /// a session that leaves its group unanswered, whose client's lookup waits out its timeout.
-    #[cfg(feature = "peer")]
+    #[cfg(feature = "peer-scouting")]
     #[test]
     fn a_client_finds_a_peer_that_answers_its_scouting_group() {
         a_client_scouts_for_a_peer("239.255.77.34", "5000", |code, found| {
@@ -2227,12 +2239,75 @@ mod tests {
         });
     }
 
+    /// A peer of a build without `peer-scouting` answers nobody on its scouting group, though the
+    /// build's own scout asks there: a client that scouts the group the peer states finds no node
+    /// and its open fails once its time is up. The CONTROL is the test above, the same two opens of
+    /// a build whose peer answers. Turned red by a peer that answers with its scouting left out.
+    #[cfg(all(feature = "peer", feature = "scout", not(feature = "peer-scouting")))]
+    #[test]
+    fn a_peer_without_its_scouting_is_found_by_no_client() {
+        a_client_scouts_for_a_peer("239.255.77.35", "300", |code, found| {
+            assert_eq!(code, Z_OK, "the peer opens");
+            assert!(found.is_err(), "a client found a peer that answers nobody");
+        });
+    }
+
+    /// A peer of a build without `peer-scouting` uses its scouting group for nothing, whatever its
+    /// document says: it opens on a group the host would refuse its bind (Linux binds no link-local
+    /// IPv6 group that names no interface), where a peer that scouts fails its open, and a peer
+    /// that dials it reaches it. The start window is the role's still: the dialling peer's open
+    /// returns once that node is reached, well within its `scouting/delay`, and one that dials a
+    /// port nobody listens on (the CONTROL) waits the delay out. Turned red by a peer that binds
+    /// its group, or by a window that went with the scouting.
+    #[cfg(all(feature = "peer", not(feature = "peer-scouting"), target_os = "linux"))]
+    #[test]
+    fn a_peer_without_its_scouting_listens_dials_and_holds_its_window() {
+        use std::time::{Duration, Instant};
+
+        let group = format!("\"[ff02::231]:{}\"", wz_host_test_support::free_port());
+        // A listener on the loopback in every peer: one that holds none waits for its dial in front.
+        let peer = |connect: &str, listen: &str, delay: &str| {
+            open_config(
+                stating(&[
+                    ("mode", "\"peer\""),
+                    ("connect/endpoints", connect),
+                    ("listen/endpoints", listen),
+                    ("scouting/multicast/enabled", "true"),
+                    ("scouting/multicast/address", group.as_str()),
+                    ("scouting/delay", delay),
+                ]),
+                NO_SHM_CLIENTS,
+            )
+        };
+        let any = "[\"tcp/127.0.0.1:0\"]";
+        let at = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
+        let nobody = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
+
+        let started = Instant::now();
+        let alone = peer(&nobody, any, "300").expect("CONTROL opens");
+        assert!(
+            started.elapsed() >= Duration::from_millis(299),
+            "CONTROL: an open with nobody to reach returned before its delay"
+        );
+        assert!(alone.peer_identities().is_empty(), "CONTROL");
+
+        let listening = peer("[]", &at, "0").expect("the listening peer opens");
+        let started = Instant::now();
+        let dialling = peer(&at, any, "5000").expect("the dialling peer opens");
+        assert!(
+            started.elapsed() < Duration::from_millis(5000),
+            "the open waited out its delay with its node reached"
+        );
+        assert_eq!(dialling.peer_identities().len(), 1);
+        drop(listening);
+    }
+
     /// A client that found its node by scouting and loses it looks again under the
     /// `lookup-after-loss` policy, and opens a face to the node that answers next; with the policy
     /// off it stays without a node, as zenoh's client does, while that node answers all along (the
     /// CONTROL, read first). Turned red by a client that looks again with the policy off, or one
     /// that does not with it on.
-    #[cfg(feature = "peer")]
+    #[cfg(feature = "peer-scouting")]
     #[test]
     fn a_client_looks_again_once_it_lost_its_node_under_the_policy() {
         use std::time::{Duration, Instant};
@@ -2367,7 +2442,7 @@ mod tests {
         );
         assert_eq!(NotOpened::Engine(OpenError::HeapRefused).code(), Z_ENETWORK);
         assert_eq!(NotOpened::ReadTask.code(), Z_ENETWORK);
-        #[cfg(feature = "peer")]
+        #[cfg(feature = "peer-scouting")]
         assert_eq!(NotOpened::Engine(OpenError::ScoutAnswer).code(), Z_ENETWORK);
         #[cfg(feature = "transport_multilink")]
         assert_eq!(

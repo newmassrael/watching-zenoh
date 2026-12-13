@@ -16,7 +16,7 @@
 //! sends none such.
 //!
 //! The links that stand at the declaration are asked by the startup get, so their gates stand
-//! open. A link is met by its face coming up ([`SessionApi::watch_faces`]) or, when its first
+//! open. A link is met by its face coming up ([`SessionApi::watch_face_rows`]) or, when its first
 //! sample comes before that, by the sample, which is dropped as the gate closes; a face that goes
 //! down lets go of its gate. A sample whose link the engine does not name (one of the session's
 //! own, or a group's) is never gated. The gates are rows of the subscriber's part, read and written
@@ -31,7 +31,7 @@ use alloc::sync::Arc;
 
 use wz_capi_port::column::{Ask, AskOn, Entry};
 use wz_capi_port::{EntityRow, Refusal, SessionApi};
-use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
+use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
 use wz_session_core::link_gate::{Admission, GatePeer, GateTicket, LinkGates};
 use wz_session_core::locality::Locality;
 use wz_session_core::peer_target::NodeFallback;
@@ -198,28 +198,30 @@ pub(super) fn watch<E: SubscriberHost>(engine: &E, row: EntityRow) -> Result<u64
     // SAFETY: the count given up is the `Arc`'s, never null; the reach is `Send` and `Sync`
     // (a weak hold of the engine and a row's name), stands while a count of it is held, and the
     // three functions tell, take and let go of a count of that `Arc`.
-    let sink: FaceEventSink = unsafe {
-        FaceEventSink::counted(
+    let sink: FaceRowSink = unsafe {
+        FaceRowSink::counted(
             NonNull::new_unchecked(Arc::into_raw(reach).cast_mut().cast::<c_void>()),
             tell_face::<E>,
             retain_reach::<E>,
             release_reach::<E>,
         )
     };
-    engine.watch_faces(sink)
+    engine.watch_face_rows(sink)
 }
 
-/// A face of `reach`'s session that came up or went, walked to its subscription's column.
+/// A face of `reach`'s session that came up or went, walked to its subscription's column once, at
+/// the last of the rows the face is told by: what the gate reads of it, its node, is in each.
 ///
 /// # Safety
 /// `raw` is an `Arc<FaceReach<E>>`'s pointer, of which the caller holds a count for the call.
 unsafe fn tell_face<E: SubscriberHost>(
     raw: *const c_void,
     kind: FaceEventKind,
-    face: &FaceSnapshot,
+    told: &NumberedRow,
 ) {
+    let face = &told.row;
     // A group's members are reached by no link of their own, and their samples are not gated.
-    if face.is_multicast {
+    if face.is_multicast || !face.is_last_of_face() {
         return;
     }
     // SAFETY: the caller's count holds the reach.
