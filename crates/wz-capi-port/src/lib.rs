@@ -1460,6 +1460,12 @@ pub enum FanoutError {
     /// answers, in a build where another crate asked the port for them. Nothing was sent, to a
     /// link or to a subscriber of the session.
     NoPush,
+    /// A group the publish was for lost its link: its socket refused a send for good (the send
+    /// of this publish or one before it), or its session ended on such a loss and the group is
+    /// not joined again. Nothing of the publish left on that group, and nothing will until it
+    /// is joined again, so a caller told it sent is told what is not so. Where another face or
+    /// group took the publish it is answered as sent, as a held conduit's drop is.
+    LinkLost,
 }
 
 impl From<StatementNotHonoured> for FanoutError {
@@ -1507,6 +1513,10 @@ pub enum StatementNotHonoured {
     /// one link's send from another's would leave it empty, which reads as a query that reached
     /// no link.
     LinkReport,
+    /// A publisher gated on each link by its history (`link-history-gate`): an engine that
+    /// gates none would send a new link its live puts before the history that link owes.
+    #[cfg(feature = "link-history-gate")]
+    LinkHistory,
 }
 
 impl StatementNotHonoured {
@@ -1593,6 +1603,10 @@ impl core::fmt::Display for StatementNotHonoured {
                  so it was sent to none"
             }
             Self::LinkReport => "this engine does not report a query's sends link by link",
+            #[cfg(feature = "link-history-gate")]
+            Self::LinkHistory => {
+                "this engine does not gate a publisher on each link by its history"
+            }
         })
     }
 }

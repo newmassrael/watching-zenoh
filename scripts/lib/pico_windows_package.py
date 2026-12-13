@@ -22,6 +22,7 @@ width of Windows: x64 and x86.
     pico_windows_package.py --size-judge ZIP READING-DIR
     pico_windows_package.py --size-features READING-DIR
     pico_windows_package.py --pinned-toolchain
+    pico_windows_package.py --source [--clean]
     pico_windows_package.py --verify DIR|ZIP [--license-grants PATH]
     pico_windows_package.py --test ZIP [--sanitizer address]
     pico_windows_package.py --release DIR TAG
@@ -55,7 +56,7 @@ of a package is found on a Linux host before a Windows runner builds it. One ver
 exit 1 when any failed.
 
 `--type-check-release` is `--type-check` of every profile a release ships (`RELEASE_PROFILES`)
-in the form a release ships, for x64 (`release_type_checks`): Layer C1pw runs it on a Linux host,
+in the form a release ships, for x64 and x86 (`release_type_checks`): Layer C1pw runs it on a Linux host,
 so a Windows compile error of a release package is found on the change that makes it.
 
 `--dll-check-release` links, on a Linux host, the DLL of every profile a release ships for x64 and
@@ -228,6 +229,13 @@ a finding when it is missing or another (`toolchain_findings`); exit 1 on a find
 `--build` and `--size-features` hold cc to that installation (`toolset_env`). The package action runs it before it builds, `--size-features` refuses a host it
 finds, and the plan states both, which `size_ceiling.ps1` holds its reference build to.
 
+`--source` prints what this tree is, the one word a package, its plan and its reading are made from
+(`Source`): its commit, whether anything is changed over it, the commit's date and the zenoh-pico it
+pins. A tree with a git is asked; one with none (a build machine is sent the files and no `.git`) is told
+by `WZ_BUILD_SOURCE`, the word the checkout it was sent from prints, and a tree with neither is refused,
+as is a word that names another commit than the git beside it. `--clean` also refuses a tree with a
+change: a size is read of a commit.
+
 `--verify` re-hashes a package (a directory, or a zip it extracts first) against its manifest: a
 file that differs, one the manifest names that is missing, and one it does not name are each a
 finding, and so is a package whose manifest's name, directory or zip is not the name the manifest
@@ -359,6 +367,8 @@ Exit 0 on success, 1 on a failed verify, test or runtime check, 2 on a refusal.
 
 from __future__ import annotations
 
+import ast
+import dataclasses
 import hashlib
 import json
 import os
@@ -371,6 +381,7 @@ import sys
 import tempfile
 import time
 import zipfile
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -378,6 +389,7 @@ import wz_config  # noqa: E402
 import pico_host_ceiling as ceiling  # noqa: E402  (the rule of a row of the ceiling table)
 import build_normalization  # noqa: E402  (the ship rule: no path of the build in a shipped file)
 import shipped_names  # noqa: E402  (the check of a shipped file's paths and names)
+import pe_facts  # noqa: E402  (the one reader of a PE image's section table)
 import capi_library_build  # noqa: E402  (the library's crate and its build command, shared with a pinning repository)
 import run_text  # noqa: E402  (the list a library's code is laid out by)
 import no_heap_ratchet_gate  # noqa: E402  (the rows the no-heap reading of a package is judged against)
@@ -615,7 +627,8 @@ THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # capability and the session's document or policies turn each behaviour on;
 # docs/design/behaviour-capabilities-as-policies.md section 4.4). `accept-cookie` is the one whose
 # policy has another name, `handshake-cookie`, at `fixed` in the release as zenoh-pico's acceptor;
-# `concurrent-reads` is of the multi-threaded arm alone, which its capability implies.
+# `concurrent-reads` and `thread-names` are of the multi-threaded arm alone, which each capability
+# implies.
 # `interface-list-no-heap` has no policy: it changes where Linux's interface walk takes its memory
 # from and none of its entries, and a Windows library reads the system's adapter table either way,
 # so its rows read what the twin's do. Section 9.1 names each behaviour the release leaves out, and
@@ -645,8 +658,8 @@ RELEASE_BEHAVIOURS = (
     "dial-address-reader", "dial-in-flight", "ext-body-rules", "handshake-regions",
     "handshake-sieve", "interest-answer", "interest-future", "interface-list-no-heap", "link-admission",
     "listen-in-background", "multicast-send-hold", "outbound-key-canon", "query-replies-with-final", "reassembly-router",
-    "scout-group-socket", "scout-rx-verdicts", "scouting-ext-read-past", "tx-fragment-credit",
-    "tx-held-wait",
+    "scout-group-socket", "scout-rx-verdicts", "scouting-ext-read-past", "thread-names",
+    "tx-fragment-credit", "tx-held-wait",
 )
 # Every feature held apart over the twin, the doors first.
 HELD_APART = RELEASE_DOORS + RELEASE_BEHAVIOURS
@@ -2488,24 +2501,12 @@ def release_notes(template: str, facts: dict) -> str:
 
 def pe_sections(image: bytes) -> list[tuple[str, int, int]]:
     """(name, size in memory, characteristics) of every section of a PE image, read from its own
-    section table; bytes that are no PE image are refused."""
-    if len(image) < 0x40 or image[:2] != b"MZ":
-        raise Refusal("not a PE image: no MZ header")
-    pe = int.from_bytes(image[0x3C:0x40], "little")
-    if image[pe:pe + 4] != b"PE\0\0":
-        raise Refusal("not a PE image: no PE signature where the MZ header points")
-    coff = pe + 4
-    count = int.from_bytes(image[coff + 2:coff + 4], "little")
-    optional = int.from_bytes(image[coff + 16:coff + 18], "little")
-    table = coff + 20 + optional
-    out: list[tuple[str, int, int]] = []
-    for i in range(count):
-        row = image[table + 40 * i:table + 40 * (i + 1)]
-        if len(row) < 40:
-            raise Refusal("not a PE image: its section table runs past the file")
-        name = row[:8].rstrip(b"\0").decode("ascii", "replace")
-        out.append((name, int.from_bytes(row[8:12], "little"), int.from_bytes(row[36:40], "little")))
-    return out
+    section table (`pe_facts.sections`); bytes that are no PE image are refused."""
+    try:
+        rows = pe_facts.sections(image)
+    except pe_facts.PeError as err:
+        raise Refusal(str(err)) from None
+    return [(row.name, row.size, row.flags) for row in rows]
 
 
 def pe_sizes(image: bytes) -> dict[str, int]:
@@ -2561,12 +2562,7 @@ def pe_directories(image: bytes) -> tuple[list[tuple[int, int, int, int]], list[
     count = min(int.from_bytes(image[first - 4:first], "little"), (opt + optional_size - first) // 8)
     directories = [(int.from_bytes(image[first + 8 * i:first + 8 * i + 4], "little"),
                     int.from_bytes(image[first + 8 * i + 4:first + 8 * i + 8], "little")) for i in range(count)]
-    table = opt + optional_size
-    sections = []
-    for i in range(int.from_bytes(image[coff + 2:coff + 4], "little")):
-        row = image[table + 40 * i:table + 40 * (i + 1)]
-        sections.append((int.from_bytes(row[12:16], "little"), int.from_bytes(row[8:12], "little"),
-                         int.from_bytes(row[16:20], "little"), int.from_bytes(row[20:24], "little")))
+    sections = [(row.rva, row.size, row.stored, row.offset) for row in pe_facts.sections(image)]
     return sections, directories
 
 
@@ -2709,7 +2705,7 @@ def pe_exports(image: bytes) -> list[str]:
 
 
 # A section of a PE image whose bytes are code (IMAGE_SCN_MEM_EXECUTE).
-SCN_MEM_EXECUTE = 0x20000000
+SCN_MEM_EXECUTE = pe_facts.SCN_MEM_EXECUTE
 
 
 def pe_export_table(image: bytes) -> tuple[str, list[tuple[str, bool]]]:
@@ -3627,6 +3623,84 @@ def git(*args: str) -> str:
                           encoding="utf-8").stdout.strip()
 
 
+#: What tells a tree with no git the source it was sent from: the word `--source` prints there.
+SOURCE_ENV = "WZ_BUILD_SOURCE"
+SOURCE_RE = re.compile(r"commit=([0-9a-f]{40}),clean=(yes|no),date=([0-9]{1,12}),zenoh-pico=([0-9a-f]{40})")
+#: The functions that ask git, each with an answer for a tree that has none; the selftest refuses another.
+GIT_READERS = ("derivation_drift", "git", "git_source", "pico_pin")
+
+
+@dataclass(frozen=True)
+class Source:
+    """What a build of this tree is made from: the commit, whether no tracked file differs from it,
+    its date in seconds since the epoch, and the zenoh-pico commit it pins."""
+
+    commit: str
+    clean: bool
+    date: int
+    pico: str
+
+    def word(self) -> str:
+        return (f"commit={self.commit},clean={'yes' if self.clean else 'no'},date={self.date},"
+                f"zenoh-pico={self.pico}")
+
+
+def stated_source(word: str) -> Source:
+    """The source `word` states, every part of it, as `Source.word` writes it."""
+    found = SOURCE_RE.fullmatch(word)
+    if found is None:
+        raise Refusal(f"{SOURCE_ENV} is `{word}`, not a source as `pico_windows_package.py --source` prints it")
+    return Source(found.group(1), found.group(2) == "yes", int(found.group(3)), found.group(4))
+
+
+def holds_git(root: pathlib.Path) -> bool:
+    """Whether `root` is a git checkout's own root. Asked of the directory itself: git run in a tree
+    with none answers for a repository the tree happens to lie in."""
+    return (root / ".git").exists()
+
+
+def git_source() -> Source:
+    return Source(git("rev-parse", "HEAD"), git("status", "--porcelain", "--untracked-files=no") == "",
+                  int(git("show", "-s", "--format=%ct", "HEAD")), git("rev-parse", "HEAD:vendor/zenoh-pico"))
+
+
+def tree_source(root: pathlib.Path = ROOT, env: Mapping[str, str] = os.environ) -> Source:
+    """The source of the tree at `root`, this one: what its git says, or where it has none what
+    `SOURCE_ENV` states. Nothing is made up: a tree with neither is refused, and so is a statement of
+    another commit than the git's, which is a word left from an earlier run."""
+    word = env.get(SOURCE_ENV, "")
+    stated = stated_source(word) if word else None
+    if holds_git(root):
+        read = git_source()
+        if stated is not None and stated.commit != read.commit:
+            raise Refusal(f"{SOURCE_ENV} names commit {stated.commit[:12]} and this checkout is at "
+                          f"{read.commit[:12]}")
+        return read
+    if stated is None:
+        raise Refusal(f"{root} has no .git to read the commit of a build from, and {SOURCE_ENV} states none: set "
+                      f"it to what `pico_windows_package.py --source` prints in the checkout the tree was sent from")
+    return stated
+
+
+def source_at(commit: str, root: pathlib.Path, env: Mapping[str, str]) -> Source:
+    """The stated source of the tree at `root`, which has no git, held to be `commit` with nothing
+    changed over it: with no git no other commit can be read here, nor what a change touches."""
+    made = tree_source(root, env)
+    if made.commit != commit:
+        raise Refusal(f"the package was built from {commit[:12]} and this tree is {made.commit[:12]}, with no git to "
+                      f"read the other in")
+    if not made.clean:
+        raise Refusal(f"this tree is changed over {made.commit[:12]} and has no git to say where")
+    return made
+
+
+def pico_pin(commit: str, root: pathlib.Path = ROOT, env: Mapping[str, str] = os.environ) -> str:
+    """The zenoh-pico commit the commit `commit` of this repository pins."""
+    if not holds_git(root):
+        return source_at(commit, root, env).pico
+    return git("rev-parse", f"{commit}:vendor/zenoh-pico")
+
+
 def copy(src: pathlib.Path, dst: pathlib.Path) -> None:
     if not src.is_file():
         raise Refusal(f"{src.relative_to(ROOT).as_posix() if src.is_relative_to(ROOT) else src.name} is missing")
@@ -3890,7 +3964,7 @@ def pico_notice(stage: pathlib.Path) -> dict:
     copy(PICO_TREE / "LICENSE", stage / rel / "LICENSE")
     copy(PICO_TREE / "NOTICE.md", stage / rel / "NOTICE.md")
     version = (PICO_TREE / "version.txt").read_text(encoding="utf-8").strip()
-    return {"version": version, "commit": git("rev-parse", "HEAD:vendor/zenoh-pico")[:10], "dir": rel}
+    return {"version": version, "commit": tree_source().pico[:10], "dir": rel}
 
 
 def copy_texts(stage: pathlib.Path, rows: list[dict]) -> None:
@@ -3929,42 +4003,92 @@ def copy_library(linked: LinkedLibrary, library: str, where: str, stage: pathlib
     copy(linked.implib, stage / where / "lib" / f"{library}.lib")
 
 
+def linked_with(link: Callable[[pathlib.Path], str], names: tuple[str, ...], key: Callable[[str], str],
+                kept: pathlib.Path) -> tuple[str, pathlib.Path]:
+    """The report of a link cargo made or already had, and the directory that holds the files `names`
+    of that same link: its map, or a DLL written under another name than cargo's. `link` runs cargo
+    with arguments that have the linker write those files into the directory it is called with, and
+    `key` names the link its report is of, by content.
+
+    Cargo does not know these files. It links again when the sources or the arguments move, and
+    otherwise answers from the link it holds: a run whose files were taken away, or overwritten by
+    the link of another feature list, then has none, however often it is repeated. So the files are
+    kept in `kept` under the link's key, copied there when a link writes them, and read from there
+    when cargo made none. Where that copy is gone too, the link is asked for with a directory no link
+    was given before: the arguments moved, so cargo links. A link that writes none of them even so is
+    refused."""
+    written = kept / "link"
+    for again in (False, True):
+        if again:
+            written = kept / f"link-{secrets.token_hex(8)}"
+        for name in names:
+            (written / name).unlink(missing_ok=True)
+        written.mkdir(parents=True, exist_ok=True)
+        report = link(written)
+        place = kept / key(report)
+        # Written last, so a copy cut short is no copy.
+        whole = place / "whole"
+        missing = [name for name in names if not (written / name).is_file()]
+        if not missing:
+            whole.unlink(missing_ok=True)
+            for name in names:
+                copy(written / name, place / name)
+            whole.write_text("", encoding="utf-8")
+        if again:
+            shutil.rmtree(written, ignore_errors=True)
+        if whole.is_file() and all((place / name).is_file() for name in names):
+            return report, place
+    raise Refusal(f"a link wrote no {', '.join(missing)} into the directory it was given")
+
+
+def dll_key(report: str, library: str) -> str:
+    """The content of the DLL of `library` cargo's `report` names, as `linked_with` names its link."""
+    return hashlib.sha256(reported_link(report, library, "first link").dll.read_bytes()).hexdigest()[:32]
+
+
+# The map a first link writes for the second to be ordered by (`ordered_link`).
+FIRST_LINK_MAP = "first-link.map"
+
+
 def named_link(first: str, link_again, built: str, library: str, named: ProductVersion | None,
-               scratch: pathlib.Path) -> LinkedLibrary:
+               scratch: pathlib.Path, laid_out: tuple[str, ...] = ()) -> LinkedLibrary:
     """A library linked under the file name it ships as (`dll_file` of `library` and `named`), and
     the files that link wrote. Cargo names a cdylib by its target `built`, which holds no `-`, so
     the first link (`first`, cargo's report) writes `<built>.dll`: the one library's carries no
     version's tag, and the additional library's target is its default name (`EXT_LIBRARY`), not the one
     the package gives it. The same build is linked again (`link_again`, called with the compiler's
-    arguments that reach the linker after rustc's own) with `/OUT:<scratch>/<file>`. Both linkers
+    arguments that reach the linker after rustc's own) with `/OUT:<directory>/<file>`. Both linkers
     take the last `/OUT` given and record the output file's name in the export directory: lld-link
     takes it from `/OUT` alone, and MSVC's link.exe ignores a `LIBRARY` name that differs from it
     (warning LNK4070). A `LIBRARY`
     name names only the import library's entries, under lld-link, so it is given equal to the
-    output file's. `/IMPLIB:<scratch>/<library>.lib` and `/PDB:<scratch>/<library>.pdb` keep the
+    output file's. `/IMPLIB:<directory>/<library>.lib` and `/PDB:<directory>/<library>.pdb` keep the
     import library and the symbols under the library's name, the symbols' name being the one the
     DLL records (`/PDBALTPATH:%_PDB%`). The first link's export table, each data export marked, is
-    handed over as the module-definition file `<scratch>/<library>.def` (the last `/DEF` given is
-    the one read). The files are read from `scratch`, never from cargo's report, which names the
-    first link's; those a previous link left there are removed first, so a link that writes
-    nothing is refused. A second link that exports otherwise than the first, or whose export
-    directory records another name, is refused."""
+    handed over as the module-definition file `<directory>/<library>.def` (the last `/DEF` given is
+    the one read). `laid_out` is what lays its code out, given after those. The files are read from where
+    `linked_with` keeps that link's under `scratch`, never from cargo's report, which names the first
+    link's. A second link that exports otherwise than the first, or whose export directory records
+    another name, is refused."""
     first_dll = reported_link(first, built, "first link").dll
     _, exports = pe_export_table(first_dll.read_bytes())
     if not exports:
         raise Refusal(f"{first_dll.name} exports nothing")
     name = dll_file(library, named)
-    scratch.mkdir(parents=True, exist_ok=True)
-    linked = LinkedLibrary(scratch / name, scratch / f"{library}.lib", scratch / f"{library}.pdb")
-    for path in (linked.dll, linked.implib, linked.pdb):
-        path.unlink(missing_ok=True)
-    definition = scratch / f"{library}.def"
-    definition.write_text(module_definition(name, exports), encoding="utf-8", newline="\n")
-    link_again(("-C", f"link-arg=/DEF:{definition}", "-C", f"link-arg=/OUT:{linked.dll}",
-                "-C", f"link-arg=/IMPLIB:{linked.implib}", "-C", f"link-arg=/PDB:{linked.pdb}"))
-    missing = [path.name for path in (linked.dll, linked.implib, linked.pdb) if not path.is_file()]
-    if missing:
-        raise Refusal(f"the link of {name} wrote no {', '.join(missing)} into {scratch}")
+    rows = module_definition(name, exports)
+    files = (name, f"{library}.lib", f"{library}.pdb")
+
+    def link(directory: pathlib.Path) -> str:
+        definition = directory / f"{library}.def"
+        definition.write_text(rows, encoding="utf-8", newline="\n")
+        out, implib, pdb = (directory / file for file in files)
+        return link_again(("-C", f"link-arg=/DEF:{definition}", "-C", f"link-arg=/OUT:{out}",
+                           "-C", f"link-arg=/IMPLIB:{implib}", "-C", f"link-arg=/PDB:{pdb}", *laid_out))
+
+    # Everything the second link is made of: the first link's library and what it is given beside.
+    key = hashlib.sha256("\0".join((dll_key(first, built), rows, *laid_out)).encode()).hexdigest()[:32]
+    _, place = linked_with(link, files, lambda _: key, scratch)
+    linked = LinkedLibrary(*(place / file for file in files))
     recorded, exported = pe_export_table(linked.dll.read_bytes())
     if exported != exports:
         raise Refusal(f"the link of {name} exports otherwise than the link it was made from: "
@@ -4117,11 +4241,12 @@ def type_check_commands(features: list[str], env: dict[str, str], ext_env: dict[
     return checks
 
 
-# The width `--type-check-release` checks the release profiles for: x64, the width the push run's
-# Windows package job builds. A file compiled for Windows alone, in one profile's feature set (a
-# Windows file of the single-threaded arm that reaches a module of the multi-threaded one), is
-# compiled by no check of a Linux host but this one, and by that job only after the change lands.
-RELEASE_CHECK_ARCHES = ("x64",)
+# The widths `--type-check-release` checks the release profiles for: every width a release ships
+# (`ARCHES`). A file compiled for Windows alone, in one profile's feature set (a Windows file of the
+# single-threaded arm that reaches a module of the multi-threaded one), is compiled by no check of a
+# Linux host but this one, and by the Windows package job only after the change lands.
+# `--dll-check-release` links for its own widths (`RELEASE_DLL_CHECK_ARCHES`).
+RELEASE_CHECK_ARCHES = ("x64", "x86")
 
 
 def release_type_checks() -> tuple[list[str], list[str], list[str]]:
@@ -4259,13 +4384,17 @@ def dll_check(profiles: list[str], arches: list[str]) -> int:
         for name in profiles:
             plan = resolve_build(decl, "--profile", name)
             features = library_features(plan["features"], table)
-            link_map = target_root / DLL_CHECK_DIR / f"{name}-{arch}.map"
-            for where, cmd, env in dll_check_commands(features, plan["env"], target, target_root, ship_config,
-                                                      link_map):
-                report = run(cmd, CRATES, {**os.environ, **env})
+            for at, (where, _) in enumerate(NOSTD_BUILDS):
+                def link(directory: pathlib.Path, at=at, features=features, stated=plan["env"], target=target,
+                         target_root=target_root, ship_config=ship_config) -> str:
+                    _, cmd, env = dll_check_commands(features, stated, target, target_root, ship_config,
+                                                     directory / FIRST_LINK_MAP)[at]
+                    return run(cmd, CRATES, {**os.environ, **env})
+                report, place = linked_with(link, (FIRST_LINK_MAP,), lambda made: dll_key(made, LIBRARY),
+                                            target_root / DLL_CHECK_DIR / "first")
                 found = linked_findings(reported_link(report, LIBRARY, f"{where} build"), ship_check, own)
                 try:
-                    ordered_link(target, RUN_TEXT_LIST, link_map, link_map.parent)
+                    ordered_link(target, RUN_TEXT_LIST, place / FIRST_LINK_MAP, place)
                 except Refusal as err:
                     found.append(str(err))
                 for finding in found:
@@ -4352,7 +4481,8 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     # The one library's DLL is named by the product version given, or by the ABI major; the split
     # form keeps its link's names.
     named = (naming.product_version or abi_named(abi)) if form == "single" else None
-    commit = git("rev-parse", "HEAD")
+    made_from = tree_source()
+    commit = made_from.commit
     name = package_name(version, plan["word"], arch, commit, form, libraries[0])
     stage = out / name
     if stage.exists():
@@ -4456,13 +4586,12 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
             # Linked once as cargo names it, its map written, and again under the name it ships as
             # (`named_link`), its code laid out by the names of that map.
             scratch = nostd_dir / "named-link" / where
-            scratch.mkdir(parents=True, exist_ok=True)
-            link_map = scratch / "first-link.map"
-            link_map.unlink(missing_ok=True)
-            first = single(capi_library_build.first_link_args(link_map))
-            laid_out = ordered_link(target, run_text_list, link_map, scratch)
-            linked = named_link(first, lambda extra, laid_out=laid_out, single=single: single(extra + laid_out),
-                                naming.library, naming.library, named, scratch)
+            first, place = linked_with(
+                lambda directory, single=single: single(
+                    capi_library_build.first_link_args(directory / FIRST_LINK_MAP)),
+                (FIRST_LINK_MAP,), lambda report: dll_key(report, naming.library), scratch / "first")
+            laid_out = ordered_link(target, run_text_list, place / FIRST_LINK_MAP, scratch)
+            linked = named_link(first, single, naming.library, naming.library, named, scratch, laid_out)
             packaged(linked, naming.library, where)
             continue
         configs.append(APART_CONFIG)
@@ -4519,7 +4648,8 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
                              for crate_name, _, _ in graphs), named, naming.ext_header),
         encoding="utf-8", newline="\n")
 
-    tree_clean = git("status", "--porcelain", "--untracked-files=no") == ""
+    # Asked again: a build that changed a tracked file is not one of the commit.
+    tree_clean = tree_source().clean
     facts = {"name": name, "version": version, "commit": commit, "tree_clean": tree_clean,
              "rustc": rust["release"], "target": target, "profile": plan["profile"], "preset": plan["preset"],
              "features": features,
@@ -4574,7 +4704,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     if found:
         raise Refusal("the package holds a name of the core: " + "; ".join(found))
 
-    epoch = int(os.environ.get("SOURCE_DATE_EPOCH") or git("show", "-s", "--format=%ct", "HEAD"))
+    epoch = int(os.environ.get("SOURCE_DATE_EPOCH") or made_from.date)
     archive = out / f"{name}.zip"
     write_zip(stage, archive, epoch)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -4622,13 +4752,16 @@ def measure(arch: str) -> list[tuple[str, dict[str, int]]]:
 # ---------------------------------------------------------------------------
 
 
-def derivation_drift(commit: str) -> list[str]:
+def derivation_drift(commit: str, root: pathlib.Path = ROOT, env: Mapping[str, str] = os.environ) -> list[str]:
     """The inputs of the reference's derivation (`DERIVATION_INPUTS`) that differ between `commit`,
     the package's, and this tree as it is; a submodule is read at the commit it is checked out at,
     since what a build leaves in its tree is no change of its pin. A commit git does not know is
-    refused."""
+    refused, and where there is no git, every one but the tree's own (`source_at`)."""
     if not commit:
         raise Refusal("the package's manifest names no commit it was built from")
+    if not holds_git(root):
+        source_at(commit, root, env)
+        return []
     known = subprocess.run(git_command("cat-file", "-e", f"{commit}^{{commit}}"), capture_output=True)
     if known.returncode != 0:
         raise Refusal(f"this repository does not have the package's commit {commit[:12]}; fetch it first")
@@ -4678,7 +4811,7 @@ def size_plan(package: pathlib.Path) -> dict:
     manifest, statement, _ = read_package(package)
     facts = package_facts(manifest, statement)
     return package_plan(package, manifest, facts,
-                        git("rev-parse", f"{manifest['built_from']['commit']}:vendor/zenoh-pico"))
+                        pico_pin(manifest["built_from"]["commit"]))
 
 
 def package_plan(package: pathlib.Path, manifest: dict, facts: dict, reference_pin: str) -> dict:
@@ -5583,6 +5716,141 @@ def release_findings(directory: pathlib.Path, commit: str, tag: str, *,
 # ---------------------------------------------------------------------------
 
 
+def source_selftest(expect) -> None:
+    """The door a build asks for its source by: in a directory with no `.git`, run as a build machine
+    runs it, and then in a repository of one commit made there."""
+    commit, pico, other = "a1" * 20, "b2" * 20, "c3" * 20
+    stated = Source(commit, True, 1700000000, pico)
+
+    def says(call: Callable[[], object]) -> str:
+        try:
+            call()
+        except Refusal as err:
+            return str(err)
+        return ""
+
+    expect("a source's word reads back as it, a changed tree's too",
+           all(stated_source(made.word()) == made for made in (stated, dataclasses.replace(stated, clean=False))))
+    for part in (stated.word().replace(commit, commit[:12]), stated.word().replace("clean=yes", "clean="),
+                 stated.word().rsplit(",", 1)[0], stated.word() + "\n", "HEAD"):
+        expect(f"a word that does not state the whole source is refused ({part!r})",
+               SOURCE_ENV in says(lambda part=part: stated_source(part)))
+    # Red when a place that needs a tree's commit asks git itself, so a run with no .git stops there.
+    tree = ast.parse(pathlib.Path(__file__).read_text(encoding="utf-8"))
+    asking = sorted(f.name for f in tree.body if isinstance(f, ast.FunctionDef) and f.name != "selftest"
+                    and any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                            and n.func.id in ("git", "git_command") for n in ast.walk(f)))
+    expect(f"git is asked by the readers of a tree's source alone, not by {asking}", asking == sorted(GIT_READERS))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        bare = pathlib.Path(tmp) / "sent"
+        (bare / "scripts" / "lib").mkdir(parents=True)
+        env = {SOURCE_ENV: stated.word()}
+        expect("a tree with no git is what it is told", tree_source(bare, env) == stated)
+        expect("a tree with no git and nothing told is refused, the variable and the command that fills it named",
+               all(word in says(lambda: tree_source(bare, {})) for word in (SOURCE_ENV, "--source")))
+        expect("with no git a package of the tree's own commit has no drift, and the pin is the one told",
+               derivation_drift(commit, bare, env) == [] and pico_pin(commit, bare, env) == pico)
+        changed = {SOURCE_ENV: dataclasses.replace(stated, clean=False).word()}
+        for ask in (derivation_drift, pico_pin):
+            expect(f"with no git {ask.__name__} refuses another commit and a changed tree",
+                   other[:12] in says(lambda: ask(other, bare, env))
+                   and "changed over" in says(lambda: ask(commit, bare, changed)))
+
+        for text in sorted((ROOT / "scripts" / "lib").glob("*.py")):
+            shutil.copyfile(text, bare / "scripts" / "lib" / text.name)
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != SOURCE_ENV}
+
+        def asked(*words: str, **more: str) -> tuple[int, str, str]:
+            done = subprocess.run([sys.executable, str(bare / "scripts" / "lib" / pathlib.Path(__file__).name), *words],
+                                  env={**clean, **more}, capture_output=True, text=True, encoding="utf-8")
+            return done.returncode, done.stdout.strip(), done.stderr.strip()
+
+        def fixture(*words: str) -> str:
+            return subprocess.run(["git", "-c", "user.name=wz", "-c", "user.email=wz@invalid",
+                                   "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-C", str(bare), *words],
+                                  env=clean, check=True, capture_output=True, text=True,
+                                  encoding="utf-8").stdout.strip()
+
+        told = asked("--source", "--clean", **env)
+        expect(f"the command answers in a tree with no git by what it is told ({told})",
+               told == (0, stated.word(), ""))
+        untold = asked("--source")
+        expect(f"the command refuses a tree with no git and nothing told ({untold})",
+               untold[0] == 2 and untold[1] == "" and SOURCE_ENV in untold[2])
+        expect("a size is not read of a changed tree, which a package may still be built of",
+               asked("--source", "--clean", **changed)[0] == 2 and asked("--source", **changed)[0] == 0)
+
+        fixture("init", "-q")
+        (bare / "vendor" / "zenoh-pico").mkdir(parents=True)
+        (bare / "kept").write_text("1\n", encoding="utf-8")
+        fixture("add", "kept")
+        fixture("update-index", "--add", "--cacheinfo", f"160000,{pico},vendor/zenoh-pico")
+        fixture("commit", "-q", "-m", "one")
+        head = fixture("rev-parse", "HEAD")
+        read = asked("--source", "--clean")
+        expect(f"a tree with a git is asked: its commit, clean, with the zenoh-pico it pins ({read})",
+               read[0] == 0 and (stated_source(read[1]).commit, stated_source(read[1]).clean,
+                                 stated_source(read[1]).pico) == (head, True, pico))
+        expect("a word left from another commit is refused beside a git, and the commit's own is not",
+               asked("--source", **env)[0] == 2 and asked("--source", **{SOURCE_ENV: read[1]}) == read)
+        (bare / "kept").write_text("2\n", encoding="utf-8")
+        expect("a change of a tracked file is a changed tree",
+               asked("--source")[1] == read[1].replace("clean=yes", "clean=no"))
+
+
+def linked_twice_cases(expect: Callable[[str, bool], None]) -> None:
+    """`linked_with` over cargo itself, on a library of one function: the order in which a package is
+    built twice in one target directory. The map is the one this host's linker writes."""
+    with tempfile.TemporaryDirectory() as tmp:
+        crate = pathlib.Path(tmp) / "twice"
+        (crate / "src").mkdir(parents=True)
+        (crate / "Cargo.toml").write_text(
+            '[package]\nname = "twice"\nversion = "0.0.0"\nedition = "2021"\n\n[lib]\ncrate-type = ["cdylib"]\n\n'
+            '[features]\nmore = []\n\n[profile.dev]\npanic = "abort"\n\n[workspace]\n', encoding="utf-8")
+        (crate / "src" / "lib.rs").write_text(
+            '#![no_std]\n#[panic_handler]\nfn panic(_: &core::panic::PanicInfo<\'_>) -> ! {\n    loop {}\n}\n'
+            '#[no_mangle]\npub extern "C" fn twice_one() -> i32 {\n    1\n}\n'
+            '#[cfg(feature = "more")]\n#[no_mangle]\npub extern "C" fn twice_more() -> i32 {\n    2\n}\n',
+            encoding="utf-8")
+        kept = pathlib.Path(tmp) / "kept"
+        env = {key: value for key, value in os.environ.items()
+               if key not in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS")}
+
+        def built(*features: str) -> tuple[bool, str]:
+            """Whether cargo answered from a link it held, and the map of the link it answered with."""
+            fresh: list[bool] = []
+
+            def link(directory: pathlib.Path) -> str:
+                report = run(["cargo", "rustc", "--quiet", "--offline", "--manifest-path", str(crate / "Cargo.toml"),
+                              "--target-dir", str(crate / "target"), "--message-format", "json-render-diagnostics",
+                              *(("--features", ",".join(features)) if features else ()), "--",
+                              "-C", f"link-arg=-Wl,-Map={directory / FIRST_LINK_MAP}"], ROOT, env)
+                fresh.append(next(row["fresh"] for row in map(json.loads, report.splitlines())
+                                  if row["reason"] == "compiler-artifact"))
+                return report
+
+            def key(report: str) -> str:
+                file = next(path for path in artifact_files(report, "twice") if path.endswith(".so"))
+                return hashlib.sha256(pathlib.Path(file).read_bytes()).hexdigest()
+
+            _, place = linked_with(link, (FIRST_LINK_MAP,), key, kept)
+            return fresh[0], (place / FIRST_LINK_MAP).read_text(encoding="utf-8", errors="replace")
+
+        first = built()
+        expect("a link cargo makes has its map", not first[0] and "twice_one" in first[1])
+        expect("the same build again, which cargo answers without linking, has the map of the link it holds",
+               built() == (True, first[1]))
+        more = built("more")
+        expect("another feature list's link has its own map", "twice_more" in more[1])
+        expect("the first build again, after another wrote its map in the same place, has its own map and not the "
+               "other's", built()[1] == first[1])
+        shutil.rmtree(kept)
+        fresh, again = built()
+        expect("a build whose map was taken away is linked again for it, cargo holding the link or not",
+               fresh and "twice_one" in again and "twice_more" not in again)
+
+
 def selftest() -> int:
     failures: list[str] = []
 
@@ -5666,6 +5934,7 @@ def selftest() -> int:
            == ["git", "-c", "core.longpaths=true", "-C", str(ROOT), "status", "--porcelain"])
     spelled_apart = pathlib.Path(__file__).read_text(encoding="utf-8").count('"git", ' + '"-C"')
     expect("no git command of the packager is spelled apart from git_command", spelled_apart == 0)
+    source_selftest(expect)
     try:
         parse_env_lines(["no-equals"])
         expect("a line with no `=` is refused", False)
@@ -6873,10 +7142,13 @@ def selftest() -> int:
            split_envs[f"{EXT_CRATE} release"] == {"WZ_LIMIT_Y": "4"}
            and split_envs[f"{LIB_CRATE} release"] == {"WZ_POLICY_A": "on"})
     # The release checks (`--type-check-release`, Layer C1pw). Red if a release profile, the release
-    # form or the x64 width leaves them.
-    expect("the release checks are every release profile, for x64, in the form a release ships",
-           release_type_checks() == (list(RELEASE_PROFILES), ["x64"], list(RELEASE_FORMS))
-           and ARCHES["x64"][0] == "x86_64-pc-windows-msvc")
+    # form or a width a release ships leaves them.
+    expect("the release checks are every release profile, for every width a release ships, in the form "
+           "a release ships",
+           release_type_checks() == (list(RELEASE_PROFILES), ["x64", "x86"], list(RELEASE_FORMS))
+           and list(RELEASE_CHECK_ARCHES) == list(ARCHES)
+           and [ARCHES[arch][0] for arch in RELEASE_CHECK_ARCHES] == ["x86_64-pc-windows-msvc",
+                                                                       "i686-pc-windows-msvc"])
     if wz_config.kconfiglib_module() is not None:
         # The single-threaded release profile's check compiles the Windows files of the library
         # without the modules of the multi-threaded arm, so a Windows file's `use` of one of them is
@@ -7678,39 +7950,61 @@ def selftest() -> int:
         dll_path.write_bytes(pe_with_export(f"{LIBRARY}.dll", export_rows))
         scratch = pathlib.Path(tmp) / "named"
         linked = named_link(linked_report, lld_link(export_rows), LIBRARY, LIBRARY, abi_named(1), scratch)
-        definition = scratch / f"{LIBRARY}.def"
+        wrote = scratch / "link"
+        definition = wrote / f"{LIBRARY}.def"
         expect("the one library is linked again under the file it ships as, its import library and "
                "its symbols under the library's name, with a module definition of the first link's "
                "exports naming that file",
-               given == [("-C", f"link-arg=/DEF:{definition}", "-C", f"link-arg=/OUT:{scratch / shipped_as}",
-                          "-C", f"link-arg=/IMPLIB:{scratch / LIBRARY}.lib",
-                          "-C", f"link-arg=/PDB:{scratch / LIBRARY}.pdb")]
+               given == [("-C", f"link-arg=/DEF:{definition}", "-C", f"link-arg=/OUT:{wrote / shipped_as}",
+                          "-C", f"link-arg=/IMPLIB:{wrote / LIBRARY}.lib",
+                          "-C", f"link-arg=/PDB:{wrote / LIBRARY}.pdb")]
                and definition.read_text(encoding="utf-8") == module_definition(shipped_as, export_rows))
-        expect("the files of the link as it ships are read from where it wrote them, not from cargo's "
+        place = linked.dll.parent
+        expect("the files of the link as it ships are read from where that link's are kept, not from cargo's "
                "report of the first link",
-               linked == LinkedLibrary(scratch / shipped_as, scratch / f"{LIBRARY}.lib", scratch / f"{LIBRARY}.pdb")
+               place.parent == scratch
+               and linked == LinkedLibrary(place / shipped_as, place / f"{LIBRARY}.lib", place / f"{LIBRARY}.pdb")
                and pe_export_table(linked.dll.read_bytes()) == (shipped_as, export_rows)
                and pe_export_table(dll_path.read_bytes())[0] == f"{LIBRARY}.dll")
         for second, why in ((lld_link(export_rows[:2]), "exports otherwise"),
                             (lld_link(export_rows, f"{LIBRARY}.dll"), "records the DLL as"),
                             (lld_link(export_rows, writes=False), f"wrote no {shipped_as}, {LIBRARY}.lib")):
             try:
-                named_link(linked_report, second, LIBRARY, LIBRARY, abi_named(1), scratch)
+                named_link(linked_report, second, LIBRARY, LIBRARY, abi_named(1), pathlib.Path(tmp) / why[:5])
                 expect(f"a second link that {why} is refused", False)
             except Refusal as err:
                 expect(f"a second link that {why} is refused, saying so ({err})", why in str(err))
-        expect("a link that writes nothing leaves none of a previous link's files to be read as its own",
-               not any(path.exists() for path in (scratch / shipped_as, scratch / f"{LIBRARY}.lib",
-                                                  scratch / f"{LIBRARY}.pdb")))
+        expect("the same second link made again, cargo holding it and writing nothing, is read from the files kept "
+               "of it",
+               named_link(linked_report, lld_link(export_rows, writes=False), LIBRARY, LIBRARY, abi_named(1),
+                          scratch) == linked)
+        try:
+            named_link(linked_report, lld_link(export_rows, writes=False), LIBRARY, LIBRARY, abi_named(1), scratch,
+                       ("-C", "link-arg=/ORDER:@other"))
+            expect("a second link of another layout that wrote nothing is not read as the kept one", False)
+        except Refusal as err:
+            expect(f"a second link of another layout that wrote nothing is not read as the kept one ({err})",
+                   f"wrote no {shipped_as}" in str(err))
+        dll_path.write_bytes(pe_with_export(f"{LIBRARY}.dll", export_rows) + b"moved")
+        try:
+            named_link(linked_report, lld_link(export_rows, writes=False), LIBRARY, LIBRARY, abi_named(1), scratch)
+            expect("a second link that wrote nothing for a first link that moved is not read as the kept one", False)
+        except Refusal as err:
+            expect(f"a second link that wrote nothing for a first link that moved is not read as the kept one ({err})",
+                   f"wrote no {shipped_as}" in str(err))
+        dll_path.write_bytes(pe_with_export(f"{LIBRARY}.dll", export_rows))
         renamed_scratch = pathlib.Path(tmp) / "renamed"
         given.clear()
         relinked = named_link(linked_report, lld_link(export_rows), LIBRARY, "pinned_more", None, renamed_scratch)
         expect("a library of no major is linked again under the name the package gives it, the first link "
                "of its target read for its exports",
-               relinked == LinkedLibrary(renamed_scratch / "pinned_more.dll", renamed_scratch / "pinned_more.lib",
-                                         renamed_scratch / "pinned_more.pdb")
+               [path.name for path in (relinked.dll, relinked.implib, relinked.pdb)]
+               == ["pinned_more.dll", "pinned_more.lib", "pinned_more.pdb"]
                and pe_export_table(relinked.dll.read_bytes()) == ("pinned_more.dll", export_rows)
-               and f"link-arg=/OUT:{renamed_scratch / 'pinned_more.dll'}" in given[0])
+               and f"link-arg=/OUT:{renamed_scratch / 'link' / 'pinned_more.dll'}" in given[0])
+
+    if sys.platform == "linux":
+        linked_twice_cases(expect)
 
     # The size ceiling of the release DLL: its cases, the headers it reads, the derivation of the
     # reference, and what keeps a reading from being a figure.
@@ -8181,7 +8475,7 @@ def selftest() -> int:
         symbols = {lim["id"]: lim["kconfig"] for lim in twin_decl["limits"]}
         value_ids = {lid for _, lid in wz_config.limit_rows(twin_decl)}
         value_ids |= {lim["id"] for lim in twin_decl["limits"]
-                      if "derived" in lim and set(lim["derived"]["max_of"]) <= value_ids}
+                      if "derived" in lim and set(wz_config.derivation_sources(lim)) <= value_ids}
         value_ids |= {lim["id"] for lim in twin_decl["limits"] if lim.get("default_from") in value_ids}
         value_symbols = {symbols[lid] for lid in value_ids}
         arm_values = {}
@@ -8595,7 +8889,6 @@ def selftest() -> int:
 
     # A pipe read as text without a stated encoding is decoded with the host's code page, which on a
     # Windows runner is not the UTF-8 the tools write: every read of a tool here names its encoding.
-    import ast
     tree = ast.parse(pathlib.Path(__file__).read_text(encoding="utf-8"))
     undecoded = [node.lineno for node in ast.walk(tree)
                  if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
@@ -8723,6 +9016,12 @@ def main(argv: list[str]) -> int:
             return size_features(pathlib.Path(argv[2]))
         if len(argv) == 2 and argv[1] == "--pinned-toolchain":
             return pinned_toolchain()
+        if argv[1:] in (["--source"], ["--source", "--clean"]):
+            made = tree_source()
+            if len(argv) == 3 and not made.clean:
+                raise Refusal(f"this tree is changed over {made.commit[:12]}: commit the change, or read it there")
+            print(made.word())
+            return 0
         if len(argv) in (3, 5) and argv[1] == "--verify":
             rest, grants = grants_selection(argv[3:])
             if rest:
@@ -8758,7 +9057,7 @@ def main(argv: list[str]) -> int:
             return 1 if findings else 0
         if len(argv) == 4 and argv[1] == "--release":
             directory = pathlib.Path(argv[2])
-            findings, sums = release_findings(directory, git("rev-parse", "HEAD"), argv[3],
+            findings, sums = release_findings(directory, tree_source().commit, argv[3],
                                               released=released_majors(REVISION_RS.read_text(encoding="utf-8")))
             for finding in findings:
                 print(f"  pico-package release: {finding}", file=sys.stderr)

@@ -93,7 +93,7 @@ use crate::bounded::{BoundedVec, KeyMaker, KeyUnkept, Profile, SeqsGrow, Storage
 const TOKEN: DeclKind = DeclKind::Token;
 use crate::caps;
 #[cfg(feature = "storage-profile")]
-use crate::id_map::{IdMap, IdRead, PeerDeclaration, PeerDeclarations, PeerIds};
+use crate::id_map::{IdRead, PeerDeclaration, PeerDeclarations, PeerIds};
 // Both fan paths ask INTERSECTION and never import `keyexpr_matches`: a token
 // keyexpr may itself be a pattern, and reading it as a literal key would hide a
 // token declared on `demo/*` from a subscriber on `demo/a`.
@@ -883,14 +883,6 @@ impl<P: Storage> RemoteTokens<P> {
         keys: &'a P::Keys,
     ) -> <PeerDeclarations<P> as PeerIds<PeerDeclaration<P>, P::Keys>>::Ref<'a> {
         self.0.rows(keys, TOKEN)
-    }
-
-    /// The rows, to unbind.
-    fn tokens_mut<'a>(
-        &'a mut self,
-        keys: &'a P::Keys,
-    ) -> <PeerDeclarations<P> as PeerIds<PeerDeclaration<P>, P::Keys>>::Mut<'a> {
-        self.0.rows_mut(keys, TOKEN)
     }
 }
 
@@ -2058,7 +2050,7 @@ impl<P: Storage> RemoteTokens<P> {
             // No id left past the ones held: refused and counted as a full table refuses, and
             // not held under an id another token has.
             let Some(next) = self.next_sourced_id(keys) else {
-                self.tokens_mut(keys).count_refused();
+                self.0.count_refused(keys, TOKEN);
                 self.0.miss(TOKEN);
                 return None;
             };
@@ -2103,7 +2095,7 @@ impl<P: Storage> RemoteTokens<P> {
         // holds none of.
         #[cfg(not(feature = "alloc"))]
         let _ = (exts, peer_keyexpr_table);
-        (id, self.tokens_mut(keys).unbind(id).map(|row| row.keyexpr))
+        (id, self.0.unbind(keys, TOKEN, id).map(|row| row.keyexpr))
     }
 
     /// The keyexpr a retraction is told under: the text `removed`, the row it unbound, held, or,
@@ -2371,9 +2363,8 @@ impl<P: Storage> RemoteTokens<P> {
     /// retracted in, whether the rows are told at once or by a caller handed each.
     #[cfg(feature = "storage-profile")]
     fn unbind_lowest(&mut self, keys: &P::Keys) -> Option<(u64, crate::id_map::KeyText<P>)> {
-        let mut tokens = self.tokens_mut(keys);
-        let id = tokens.entries().map(|(id, _)| id).min()?;
-        tokens.unbind(id).map(|row| (id, row.keyexpr))
+        let id = self.tokens(keys).into_entries().map(|(id, _)| id).min()?;
+        self.0.unbind(keys, TOKEN, id).map(|row| (id, row.keyexpr))
     }
 
     /// [`LivelinessSubscriberTable::flush_peer_tokens_on_link_loss`] for a caller whose subscribers take a bounded

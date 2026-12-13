@@ -173,3 +173,9 @@ __pycache__/
 # next to the workspace manifest before a wrapped build and consumed by the
 # sweep after it; purely local scratch, never a committed artifact.
 crates/sweep.timestamp
+
+# What a declared command of bx.toml brings back from a Windows machine (an artifact lands only where git
+# does not look).
+/build/pico-upstream-windows/
+/build/pico-size-windows/
+/build/pico-upstream-windows-measure/

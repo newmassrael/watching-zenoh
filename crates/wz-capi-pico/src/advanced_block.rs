@@ -48,7 +48,7 @@ use crate::pubsub::{
 use crate::query::PlainQueryable;
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_FAILED_TO_SPAWN_TASK, Z_ERR_GENERIC, Z_ERR_SYSTEM_OUT_OF_MEMORY,
-    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
+    Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_OK,
 };
 use crate::session::EngineHold;
 use crate::session_ext::NodeClockHold;
@@ -121,6 +121,11 @@ pub(crate) struct BlockOptions<'a> {
     /// The gate the session holds the keys a door declares by ([`crate::keyexpr::pico_safe_key`]):
     /// the publisher's `@adv` key is judged by it as the publisher's own key is.
     pub(crate) key_gate: OutboundKeyGate,
+    /// The wait of each link's gate on the cache's queryable (`link-history-gate`): a link that
+    /// comes up after the declaration carries none of the publisher's puts until that queryable
+    /// answered a query of it or this many milliseconds passed. `None`: no link is gated.
+    #[cfg(feature = "link-history-gate")]
+    pub(crate) link_history: Option<core::num::NonZeroU32>,
 }
 
 /// Whether the advanced caches of a session under `policy` read a query's `_time` range with
@@ -488,7 +493,7 @@ unsafe fn declare_cache_queryable(
         )
     };
     // INCOMPLETE, the only honest answer a bounded cache can give.
-    PlainQueryable::declare_cache(session, keyexpr, sink, options.links).map_err(|_| Z_ERR_GENERIC)
+    PlainQueryable::declare_cache(session, keyexpr, sink, options.links)
 }
 
 /// One query of an advanced publisher's cache, answered out of the memory the cache lies in, the
@@ -573,12 +578,37 @@ unsafe fn let_go_cache_answer(context: *mut c_void) {
     });
 }
 
+/// What an advanced put or delete answers for a sample refused before it was sent.
+///
+/// A sample refused for want of a time answers `Z_ERR_TIMESTAMP_GENERATION_FAILED`, the code
+/// pico's put returns when its `z_timestamp_new` fails
+/// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+/// `_Z_CLEAN_RETURN_IF_ERR(z_timestamp_new(timestamp, &sess_rc), _z_session_rc_drop(&sess_rc));`):
+/// a session with no time left, and the `trusted-only` policy withholding an untrusted clock's
+/// stamp, which pico has no policy for and whose sample is as unmade. A sample whose cache cannot
+/// hold in the session's cache memory answers `Z_ERR_SYSTEM_OUT_OF_MEMORY`, as every fixed room
+/// of this ABI does when it is full: pico's cache would have copied it to the heap, and the cache
+/// has no room for it.
+fn unsent_code(refused: PublishError) -> ZResult {
+    match refused {
+        PublishError::TimestampExhausted | PublishError::ClockUntrusted => {
+            Z_ERR_TIMESTAMP_GENERATION_FAILED
+        }
+        PublishError::ExceedsCacheRoom => Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        _ => Z_ERR_GENERIC,
+    }
+}
+
 impl Block {
     /// Begin an advanced publisher on `keyexpr`: what can be refused without a declaration is
     /// refused first (an `@adv` key no peer could take, `Z_EINVAL` where the session's outbound key
     /// gate judges keys, as it judges the publisher's own key; cache memory with no chunk for a cache's queue,
     /// `Z_ERR_SYSTEM_OUT_OF_MEMORY`; lent bytes that hold no record, `Z_EINVAL`), then its plain
-    /// publisher is declared with `declared` (`Z_ERR_GENERIC` refused). The bytes `storage` lends
+    /// publisher is declared with `declared`, whose refusal is answered as it is, as zenoh-pico's
+    /// is (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+    /// `_Z_RETURN_IF_ERR(z_declare_publisher(zs, &pub->_val._publisher, keyexpr, &opt.publisher_options));`);
+    /// an `@adv` key longer than a session stores is refused as a plain key of that length is.
+    /// The bytes `storage` lends
     /// the cache are given back on every refusal, after the cache let them go. Answers the
     /// publisher, the block with nothing declared beside it,
     /// and the cache [`Self::declare_rest`] declares the queryable of, with the `@adv` key the rest
@@ -611,9 +641,21 @@ impl Block {
             );
         };
         write_adv_keyexpr(&mut *adv_keyexpr, u32::MAX);
-        // A key longer than a session stores is one no session would declare.
-        let widest = adv_keyexpr.finish().map_err(|_| Z_ERR_GENERIC)?;
+        // A key longer than a session stores is one no session would declare: refused as its
+        // declaration would be.
+        let widest = adv_keyexpr.finish().map_err(|_| {
+            crate::refusal::refusal_code(
+                wz_capi_port::Refusal::KeyTooLong,
+                crate::refusal::Door::Keyexpr,
+            )
+        })?;
         crate::keyexpr::pico_safe_key(widest, options.key_gate)?;
+        // A gate names the cache's queryable, which a publisher with no cache has none of: refused
+        // before the lent bytes are taken, as their own refusal is.
+        #[cfg(feature = "link-history-gate")]
+        if options.link_history.is_some() && options.cache.is_none() {
+            return Err(Z_EINVAL);
+        }
         let cache = match options.cache {
             Some(config) => Some(cache_of(session.engine, config, storage)?),
             // Lent bytes and no cache to lend them to: the declaration's own refusal.
@@ -622,11 +664,11 @@ impl Block {
         };
         let publisher = match PlainPublisher::declare(session, keyexpr, declared, options.links) {
             Ok(publisher) => publisher,
-            Err(_) => {
+            Err(code) => {
                 if let Some(cache) = cache {
                     let_go_made(cache);
                 }
-                return Err(Z_ERR_GENERIC);
+                return Err(code);
             }
         };
         write_adv_keyexpr(&mut *adv_keyexpr, publisher.entity_id(session.engine));
@@ -644,8 +686,8 @@ impl Block {
 
     /// What the block declares after the publisher, in zenoh-pico's order (the cache's queryable,
     /// the token, the heartbeat's publisher and its job), each part written into the block as it
-    /// stands, so a refusal (`Z_ERR_GENERIC`, or `Z_ERR_FAILED_TO_SPAWN_TASK` for the heartbeat's
-    /// job) leaves the block holding exactly what its owner
+    /// stands, so a refusal (the refused part's own code, or `Z_ERR_FAILED_TO_SPAWN_TASK` for the
+    /// heartbeat's job) leaves the block holding exactly what its owner
     /// retracts ([`Self::retract`]). `place` is the publisher's place, which the block lies in.
     ///
     /// # Safety
@@ -686,6 +728,13 @@ impl Block {
                     return Err(code);
                 }
             };
+            // The gate names the queryable's row, which the publisher's write filter keeps it by in
+            // the engine; the queryable is the block's from here, so a refusal retracts it with
+            // the rest.
+            #[cfg(feature = "link-history-gate")]
+            let gated = options
+                .link_history
+                .map(|wait| (publisher.filter_id(), queryable.row(), wait));
             self.cache = Some(Cache {
                 queryable,
                 store,
@@ -693,12 +742,26 @@ impl Block {
                 key_cached: AtomicBool::new(false),
                 back,
             });
+            #[cfg(feature = "link-history-gate")]
+            if let Some((filter, cache, wait)) = gated {
+                wz_capi_port::SessionApi::gate_write_filter_links(
+                    EngineHold::as_ref(session.engine),
+                    filter,
+                    cache,
+                    wait,
+                )
+                .map_err(|refusal| {
+                    crate::refusal::refusal_code(refusal, crate::refusal::Door::WriteFilter)
+                })?;
+            }
         }
         if options.detection {
-            self.token = Some(
-                crate::liveliness::declare_token(session, adv_keyexpr, None, options.links)
-                    .map_err(|_| Z_ERR_GENERIC)?,
-            );
+            self.token = Some(crate::liveliness::declare_token(
+                session,
+                adv_keyexpr,
+                None,
+                options.links,
+            )?);
         }
         if options.sequencing != Sequencing::SequenceNumber {
             return Ok(());
@@ -714,8 +777,7 @@ impl Block {
             return Ok(());
         };
         let beacon =
-            PlainPublisher::declare(session, adv_keyexpr, beacon_qos(sporadic), options.links)
-                .map_err(|_| Z_ERR_GENERIC)?;
+            PlainPublisher::declare(session, adv_keyexpr, beacon_qos(sporadic), options.links)?;
         // SAFETY: the caller's: the beacon is written once, before the job that reads it stands;
         // the job's keep, parted into its context, holds the place until `beacon_let_go` takes it
         // back, once, after the last run, and the beacon's atomics and publisher may be used from
@@ -751,6 +813,14 @@ impl Block {
     /// body every host's advanced publisher takes ([`publish_sample`]): the plain publisher's
     /// `publish` with the block's stamps, the time ordered by the session's times, and the sample
     /// kept in the cache's rows.
+    ///
+    /// Answers what the plain publisher's door answered where the sample reached it, as zenoh-pico's
+    /// advanced put returns its plain one's
+    /// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+    /// `return _z_publisher_put_impl(z_publisher_loan(&pub->_publisher), payload, &opt.put_options, pub->_cache);`):
+    /// `Z_OK` when the write filter held the sample back as well as when it went out, and a refusal
+    /// by its own cause, a closed session, a link that is not up, a link with no room or a message
+    /// none could carry. A sample refused before it was sent answers [`unsent_code`].
     // Out of line: the put and the delete are one body, as zenoh-pico's are one
     // `_z_publisher_put_impl`; inlined, each door carried a copy of the stamps and the retention.
     #[inline(never)]
@@ -762,7 +832,7 @@ impl Block {
         encoding: Option<EncodingRef<'_>>,
         attachment: Option<&[u8]>,
         kind: SampleKind,
-    ) -> Result<(), PublishError> {
+    ) -> ZResult {
         let mut options = AdvancedPutOptions::default();
         if let Some(encoding) = encoding {
             options = options.with_encoding_ref(encoding);
@@ -774,7 +844,8 @@ impl Block {
         let clock = self.clock.view(EngineHold::as_ref(engine));
         let mut wire = PublishOptions::put();
         pico_publish(&mut wire);
-        publish_sample(
+        let mut sent = Z_OK;
+        let published = publish_sample(
             &OnePut {
                 keyexpr: publisher.keyexpr(engine),
                 payload: SamplePayload::Bytes(payload),
@@ -791,18 +862,26 @@ impl Block {
             || self.time.history_stamp(clock),
             wire,
             |options| {
-                match publisher.publish(engine, payload, Some(options)) {
-                    code if code == Z_OK => Ok(payload.len()),
-                    // Dropped behind a held conduit: the same drop the plain put answers.
-                    code if code == Z_ERR_TRANSPORT_TX_FAILED => Err(PublishError::HeldConduit),
-                    _ => Err(PublishError::ExceedsCapacity),
+                sent = publisher.publish(engine, payload, Some(options));
+                // Whatever the cause, which `sent` keeps: nothing went out, so nothing is kept.
+                if sent == Z_OK {
+                    Ok(payload.len())
+                } else {
+                    Err(PublishError::TransportUnavailable)
                 }
             },
-        )?;
+        );
+        if let Err(refused) = published {
+            return if sent == Z_OK {
+                unsent_code(refused)
+            } else {
+                sent
+            };
+        }
         if let Some(cache) = &self.cache {
             cache.key_cached.store(true, Ordering::Relaxed);
         }
-        Ok(())
+        Z_OK
     }
 
     /// Retract `publisher` and everything the block declared on `engine`, their session, in
@@ -1214,6 +1293,8 @@ mod tests {
                 links: LinkRestriction::Any,
                 time_grammar: false,
                 key_gate: OutboundKeyGate::Canon,
+                #[cfg(feature = "link-history-gate")]
+                link_history: None,
             };
             // SAFETY: the slot is a place of the session's, which this frame holds.
             unsafe {
@@ -1309,6 +1390,24 @@ mod tests {
             defaults,
             "only the congestion control differs"
         );
+    }
+
+    /// A sample refused before it was sent answers pico's code for a timestamp it could not make
+    /// (-68), whichever of the two reasons, and the full room's code where its cache has no room
+    /// for it (-78); any other refusal stays generic.
+    #[test]
+    fn a_sample_refused_before_its_send_answers_its_causes_code() {
+        for untimed in [
+            PublishError::TimestampExhausted,
+            PublishError::ClockUntrusted,
+        ] {
+            assert_eq!(unsent_code(untimed), Z_ERR_TIMESTAMP_GENERATION_FAILED);
+        }
+        assert_eq!(
+            unsent_code(PublishError::ExceedsCacheRoom),
+            Z_ERR_SYSTEM_OUT_OF_MEMORY
+        );
+        assert_eq!(unsent_code(PublishError::ExceedsCapacity), Z_ERR_GENERIC);
     }
 
     /// The one put body numbers the block's samples from its counter, 0, 1, 2 in order, and a block

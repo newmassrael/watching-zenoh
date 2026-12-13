@@ -180,6 +180,9 @@ os-host = [
     "dep:wz-capi-coop",
     "dep:wz-cdylib-runtime",
     "dep:wz-host-sync",
+    # A thread the library starts on the host keeps its record in a block of the heap its last end
+    # gives back (`wz-host-sync`'s `spawn_fn`).
+    "wz-host-sync/alloc",
     "dep:wz-runtime-posix",
     # zenoh-pico's put, delete and publisher write the Push.
     "wz-capi-coop/push",
@@ -798,8 +801,8 @@ entropy-source = ["unstable-api"]
 # surface makes no allocation for them either. The sessions they count are rows of its table of engines,
 # which the doors keep (`wz-capi-coop`'s `engine-rows`).
 object-pool = ["unstable-api", "wz-capi-coop?/engine-rows"]
-# `object-pool-region`: the same pools over memory the program hands over
-# (`zext_object_pool_place`), for a program that states where its memory lies.
+# `object-pool-region`: the library's context and the same pools after it, over memory the
+# program hands over (`zext_object_pool_place`), for a program that states where its memory lies.
 object-pool-region = ["object-pool"]
 # `memory-provider`: a program's own memory for an area of the library (`zext_memory_provide`):
 # the process pools', and the TLS library's arena's where the build has one. wz's own, off as the
@@ -983,6 +986,21 @@ lease-expiry-close = [
     "wz-capi-coop?/lease-expiry-close",
     "wz-session-core/lease-expiry-close",
 ]
+# `close-tells-peers`: a session's close tells the peer of each of its links with a Close before it
+# lets the link go, as zenoh's close tells every link
+# (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `let msg: TransportMessage = Close {`).
+# Off, as in the zenoh-pico preset, the close writes nothing on its links and the peer reads their
+# end alone, as zenoh-pico's `_z_session_close` does. The rest of the session's wire stays
+# zenoh-pico's (`src/session.rs`, `pico_link_policy`); the Close's writer is the one a lease's
+# expiry uses, so the build links nothing more.
+close-tells-peers = []
+# `initial-final-every-peer-link`: every link the session meets a peer on, its first transport too,
+# is told the `DeclareFinal` of the initial interest once the session's declarations were told it,
+# as zenoh's peer tells every new face (`zenoh/src/net/routing/hat/peer/mod.rs` @
+# `let do_initial_interest =`). Off, as in the zenoh-pico preset, the first transport is told none
+# (`InitialFinal::BESIDE_THE_FIRST_TRANSPORT`). The engine's rule of the zenoh-c ABI, selected here
+# by value (`src/session.rs`, `INITIAL_FINAL`); a build without `peer` has no peer link to tell.
+initial-final-every-peer-link = []
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
 # (contract switch C33): an entry of the reserved encoding refused, a timestamp stack read, a zid
 # held to an id, an undeclaration's suffix to UTF-8, and the bytes a body's fields leave over
@@ -1081,15 +1099,20 @@ advanced-source-retention = [
 ]
 # `link-history-gate`: the `link_history` member of `zext_advanced_subscriber_options_t`, each link
 # that comes up after an advanced subscriber's declaration gated on the history of the node at its
-# far end, whose live samples are dropped until that get ends. Off by default, as zenoh-pico's
-# subscriber gates no link. The gate watches the session's faces and reads the node each sample
-# came over, so it selects the connectivity plane and `link-peer`, and `advanced`, whose
-# subscriber it gates.
+# far end, whose live samples are dropped until that get ends; and the `link_history_ms` member of
+# `zext_advanced_publisher_options_t`, each link that comes up after an advanced publisher's
+# declaration taking none of its puts until the publisher's cache answered that link's node or the
+# wait passed, which the cooperative engine keeps (`wz-capi-coop/link-history-gate`). Off by
+# default, as zenoh-pico gates no link. The subscriber's gate watches the session's faces and reads
+# the node each sample came over, so it selects the connectivity plane and `link-peer`, and
+# `advanced`, whose entities it gates.
 link-history-gate = [
     "advanced",
     "connectivity",
     "link-peer",
     "wz-ext-pubsub/link-history-gate",
+    "wz-capi-port/link-history-gate",
+    "wz-capi-coop?/link-history-gate",
 ]
 # `advanced-node-clock`: the node clock an advanced publisher stamps from, a hybrid logical clock
 # under the `clock-quality-stamping` policy, which zenoh-pico's publisher does not hold (it stamps
@@ -1268,6 +1291,13 @@ push-runs = ["wz-capi-coop?/push-runs"]
 # no put with its face's place alone (no peer, or one thread with every face under the session's
 # lock) joins nothing whatever is named.
 window-joins = ["wz-capi-coop?/window-joins"]
+# `prepared-group-puts`: a bare put a take sent to every group kept for the bare puts after it
+# (`wz-capi-coop`'s `prepared-group-puts`), which send it with nothing of the session taken but the
+# place it is sent under: each group row's own with `face-send-places`, the session's send lock in
+# the multi-threaded library without it, where the session's transport is its groups. Off, each put
+# to the groups is decided by a take of the session before it is sent, and the library keeps none.
+# A build with no group has no put to keep, and the switch builds nothing there.
+prepared-group-puts = ["wz-capi-coop?/prepared-group-puts"]
 # `rx-key-plans`: the receive key plans (`wz-capi-coop`'s `rx-key-plans`): a Push that names a key
 # its peer declared reaches the subscribers the plan in the alias's row names, compiled again only
 # after a subscriber came or went, and matches no subscriber's key. Off, as zenoh-pico matches each
@@ -1289,6 +1319,15 @@ concurrent-reads = [
     "wz-capi-coop?/concurrent-reads",
     "wz-session-core/carries-concurrent-reads",
 ]
+# `thread-names`: each thread the library starts (the read task, a team's owners, a stream's
+# supervision) names itself by its role and how many of the role's threads were started before it
+# (`wz-host-sync`'s `thread-names`), as zenoh names each thread of its runtimes, so the system's
+# tools and a reader of the process's threads tell it apart. Off, as zenoh-pico starts its tasks
+# with no name (`vendor/zenoh-pico/src/system/unix/system.c` @
+# `_Z_CHECK_SYS_ERR(pthread_create(task, attr, fun, arg));`), a thread keeps the name of the
+# thread that started it, and the library links no name of a role. Only the multi-threaded library
+# starts threads, so it implies `multi-thread`.
+thread-names = ["multi-thread", "wz-capi-coop?/thread-names", "wz-host-sync?/thread-names"]
 # `reassembly-router`: a link's fragmented messages rejoin in the reassembly Router of its face
 # (`wz-capi-coop`'s `reassembly-router`): a pool of chains the session's faces share, a quota of
 # chains a face, a deadline a chain, and a reliable first fragment left unread while no buffer is
@@ -1676,6 +1715,8 @@ pinning-lock = [
     "accept-pending-close",
     "handshake-regions",
     "lease-expiry-close",
+    "close-tells-peers",
+    "initial-final-every-peer-link",
     "ext-body-rules",
     "scouting-ext-read-past",
     "outbound-key-canon",
@@ -1704,8 +1745,10 @@ pinning-lock = [
     "face-send-places",
     "push-runs",
     "window-joins",
+    "prepared-group-puts",
     "rx-key-plans",
     "concurrent-reads",
+    "thread-names",
     "reassembly-router",
     "config-document",
     "config-e2e",
@@ -1811,12 +1854,13 @@ required-features = [
     "config-drive",
 ]
 
-# The integration tests as one executable (`scripts/lib/merge_tests.py`). libtest runs its tests,
-# each a program of its own, at once in one process, whose pools are sized for one program, so the
+# The integration tests as one executable (`scripts/lib/merge_tests.py`), named after the crate, so
+# a run of several packages that prints a test by its executable's name says whose test it is.
+# libtest runs its tests, each a program of its own, at once in one process, whose pools are sized for one program, so the
 # harness states the share of the programs it runs through the pools' door before its first test
 # (`tests/it/programs.rs`): the target requires the door, and a lane that builds it names it.
 [[test]]
-name = "it"
+name = "wz_capi_pico_it"
 path = "tests/it/main.rs"
 required-features = ["object-pool"]
 
@@ -1837,6 +1881,12 @@ required-features = [
 
 # The memory a program provides for an area of the library: a process of its own, as the areas are
 # the process's.
+# Listeners over the program's transport at the build's limits, opened at once: what their opens
+# reserve of the host, read from the process alone, so a binary of its own.
+[[test]]
+name = "app_transport_reserve"
+required-features = ["app-transport", "peer"]
+
 [[test]]
 name = "memory_provider_doors"
 required-features = ["memory-provider", "object-pool"]
@@ -1881,7 +1931,7 @@ required-features = ["app-transport", "peer", "query", "queryable", "liveliness"
 # sessions are stepped by their own threads, so a cooperative build needs `multi-thread`.
 [[test]]
 name = "allocation_faults"
-required-features = ["app-transport", "peer", "query", "queryable", "multi-thread"]
+required-features = ["app-transport", "peer", "query", "queryable", "multi-thread", "thread-names"]
 
 # The no-heap measurement of Layer C1nh: the allocations each operation family makes after a
 # session opens, on the cooperative engine, held by `deploy/no_heap_ratchet.json`. An executable

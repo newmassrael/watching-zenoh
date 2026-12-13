@@ -35,22 +35,25 @@ crate-type = ["rlib"]
 # is `no_std` with `alloc`, its lock is the critical section an MCU image links (src/sync.rs), and
 # its mutex and condition variable are the kernel's through the functions the image provides.
 default = ["std"]
-std = []
+# A thread of the host lies in a record in a block of the heap (`wz-host-sync`'s `alloc`), given
+# back by the last of the thread and its handle, as the engine's threads may drop the last hold of
+# what they run; so do `os-sys`'s.
+std = ["wz-host-sync/alloc"]
 # The lock, the mutex, the condition variable and the threads made of the host's own calls
 # (`wz-host-sync`: pthreads, or Win32's slim lock) in place of `std`'s and of the critical section an
 # image links, for a host library built without `std`, which runs threads and must export nothing
 # but its C ABI. Beside `std` it changes nothing: a `std` build answers the same names with the
 # same calls.
-os-sys = []
+os-sys = ["wz-host-sync/alloc"]
 # The functions an MCU image links for `os` and the lock's critical section, made on the test
 # process's host (src/image_stand_in.rs: its locks are `wz-host-sync`'s, its threads `std`'s), for
 # the test build of a crate over this one with neither host form, so the kernel arm's callers link
 # as an image's do. Only a dev-dependency names it: an image links its kernel's, and beside `std`
 # or `os-sys` it adds nothing.
 image-stand-in = ["critical-section/std"]
-# A zenoh preset's build: the host's pool of threads at the preset's size (`wz-host-sync`'s
-# `limits-zenoh`), which the session core's `limits-zenoh` forwards here.
-limits-zenoh = ["wz-host-sync/limits-zenoh"]
+# The host's threads of a role named by it (`wz-host-sync`'s `thread-names`); an image's thread
+# is named by nothing whatever is named, as the image's call that starts one takes no name.
+thread-names = ["wz-host-sync/thread-names"]
 # The tracing span current where a session's work crosses onto another thread or task rides across
 # with it (`caller_span`), as upstream's `tracing-instrument` makes its runtime's spawns carry it.
 # Both engines cross through the same carrier, so the facade crate `zenoh` turns it on here with
@@ -77,6 +80,9 @@ critical-section = { version = "1", features = ["std"] }
 # The witness of `tracing-instrument` (`caller_span`'s test) needs a subscriber that gives spans
 # ids; the registry is the smallest, and the facade's witness takes the same one.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+# `child_test`: a test that ends its own process is run as a child of the one that watches it
+# end, through the one helper whose argument says which test that is.
+wz-host-test-support = { path = "../wz-host-test-support" }
 
 [lints]
 workspace = true

@@ -149,6 +149,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."build_tools.py"]
+mem_mb = 512
+where = "local"
+
+[tool."build_tools.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."bump_sweep.py"]
 mem_mb = 4096
 where = "local"
@@ -1114,6 +1122,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."pico_upstream_windows_run.py"]
+mem_mb = 512
+where = "local"
+
+[tool."pico_upstream_windows_run.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."pico_windows_fuzz.py"]
 mem_mb = 512
 where = "local"
@@ -1491,6 +1507,14 @@ mem_mb = 512
 where = "local"
 
 [tool."size_register_gate.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."size_verdict.py"]
+mem_mb = 512
+where = "local"
+
+[tool."size_verdict.py --selftest"]
 mem_mb = 128
 where = "local"
 

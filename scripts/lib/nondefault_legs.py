@@ -97,6 +97,12 @@ first build, and `ran <leg key>` once each leg has run, whatever it found (`reac
 never ran (its engine could not be had, the build phase stopped) writes nothing. The lane reads the
 file to tell a run that judged its legs from one that stopped before them, which exits the same.
 
+## The forms a change asks for
+
+`forms` prints, for a range of commits or for files, the clippy commands of the legs' feature sets
+that compile every place the change reaches. No lane runs before a landing, so its author runs
+them. `leg_forms.py` says what is asked and what answers it.
+
 ## What `plan` refuses
 
 Its own plan, when a leg is in no key or in two, when a leg disagrees with its key on what cargo
@@ -108,6 +114,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
 import fcntl
 import io
 import json
@@ -132,6 +139,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import artifact_filenames  # noqa: E402  (a sibling: cargo's JSON messages, read one way)
 import artifact_reap  # noqa: E402  (a sibling: the eviction of a build's test units)
 import census_shard_plan  # noqa: E402  (a sibling: the one rule that deals items to shards)
+import leg_forms  # noqa: E402  (a sibling: the forms of the table a change asks for)
 import test_legs  # noqa: E402  (a sibling: a leg judged by the names its harness lists)
 import jobs as wz_jobs  # noqa: E402  (a sibling: the one count of every pool's workers)
 import row_table  # noqa: E402  (a sibling: the table of legs, and the part that runs one leg)
@@ -1502,6 +1510,10 @@ def selftest() -> int:
         os.environ.pop(REACH_ENV, None)
         if held is not None:
             os.environ[REACH_ENV] = held
+    leg_forms.selftest()
+    # The mode reaches it: neither a range nor a file, and both, are refused.
+    with contextlib.redirect_stderr(io.StringIO()):
+        assert main(["forms"]) == 2 and main(["forms", "--range", "a..b", "c.rs"]) == 2
     print("nondefault-legs selftest: OK")
     return 0
 
@@ -1556,6 +1568,9 @@ def main(argv: list[str]) -> int:
     refresh.add_argument("logs", type=Path, nargs="+")
     refresh.add_argument("--weights", type=Path, required=True)
     refresh.add_argument("--build-weights", type=Path, required=True)
+    reached = sub.add_parser("forms", help="the clippy commands of the forms a change has to compile in")
+    reached.add_argument("--range", metavar="BASE..TIP", help="what the commits since the merge base changed")
+    reached.add_argument("files", nargs="*", help="sources, every line of them asked for")
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
@@ -1574,6 +1589,8 @@ def main(argv: list[str]) -> int:
         return 1 if findings else 0
     if args.mode is None:
         parser.error("give --selftest or a mode")
+    if args.mode == "forms":
+        return leg_forms.main(HERE.parents[1], args.range, args.files)
     if args.mode == "parts":
         try:
             names = parts(args.table.read_text(encoding="utf-8"))

@@ -338,6 +338,49 @@ fn a_gets_consolidation_goes_out_in_the_sessions_wire_dialect() {
     });
 }
 
+/// A get that states no QoS is asked at the request default of the session's dialect, which
+/// blocks, so its Request carries the QoS and the Final that ends it, sent at the query's QoS, is
+/// held on a link with no room rather than dropped; a get that states `Drop` is asked at `Drop`,
+/// which the wire leaves out. The CONTROL is the wire's default, which drops. Turned red by a get
+/// asked at the wire's default when it states nothing, or by a stated `Drop` read as the unset
+/// default (`QueryOptions::effective_qos`, `QueryAsk::to_owned_options`).
+#[test]
+fn a_get_is_asked_at_the_request_qos_unless_it_states_drop() {
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::sample::QosLevel;
+    use wz_session_core::wire_dialect::WireDialect;
+    assert_eq!(
+        QosLevel::DEFAULT.congestion(),
+        CongestionControl::Drop,
+        "CONTROL: the wire's default drops"
+    );
+    each_seed(|seed| {
+        for dialect in [WireDialect::Zenoh, WireDialect::Pico] {
+            assert_eq!(
+                dialect.request_qos().congestion(),
+                CongestionControl::Block,
+                "{dialect:?}"
+            );
+            let sim = Sim::new(seed);
+            let config = sim.config().spoken_in(dialect);
+            let (router, engine) = opened(&sim, config, Command::Answer("demo/g/**", b"r"));
+            for opts in [
+                remote_get(),
+                remote_get().with_congestion_control(CongestionControl::Drop),
+            ] {
+                let (issued, leg) = ask(&engine, "demo/g/a", &opts, None);
+                assert_eq!(issued, Ok(1), "one leg: the link's peer");
+                sim.reads_until(&engine, "the get to end", || ended(&leg));
+            }
+            assert_eq!(
+                router.seen(|s| s.request_qos.clone()),
+                vec![dialect.request_qos(), QosLevel::DEFAULT],
+                "{dialect:?}: the default get, then the one that states Drop"
+            );
+        }
+    });
+}
+
 /// A get's report names the one face the get was asked of by the face's peer, as a send its link
 /// took, with nothing past its room; a report with no room counts the send past it and holds
 /// nothing back. The CONTROL is each get's end, which says it was asked. Turned red by a face noted

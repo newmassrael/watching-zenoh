@@ -52,6 +52,15 @@
 //! waited on AFTER the driving z_put exits), and pico's `Received query final
 //! notification`. No arm waits for the absence of a line.
 //!
+//! ## On both engines
+//!
+//! Each leg stands twice: on the tokio storage host and on the one of the zenoh API over the
+//! cooperative engine (`--coop-engine`, [`Engine`]), whose node is upstream's: its memory volume
+//! is `memory`, its storage manager is a plugin `Started` from the node's start whether or not it
+//! hosts a storage, and the volumes a client adds are read back from the status sub-tree, since
+//! the node logs no line for them. The cooperative forms (`coop_engine` in their names) run on a
+//! demo built with `engine-coop`, after the tokio forms, in the same lane.
+//!
 //! ## Which binary this rides
 //!
 //! Layer E6h's — it builds `wz-ap-demo --features adminspace-config-hotreload` (the
@@ -61,15 +70,69 @@
 //! host-only unit runs. Cargo uplifts every feature variant of `wz-ap-demo` to one
 //! path (R311y269), so this variant is only safe inside the lane that built it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use wz_integration_tests::bounded::BoundedChild as _;
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, wait_for_substring, wz_ap_demo_binary,
-    zenoh_pico_cli_binary, ChildGuard, PortReservation,
+    wz_ap_demo_coop_engine_binary, zenoh_pico_cli_binary, ChildGuard, PortReservation, COOP_ENGINE,
 };
+
+/// Which storage host a leg runs: the tokio one, or the one on the zenoh API over the cooperative
+/// engine. The legs are the same; each engine's are its own tests, so a red names the engine.
+#[derive(Debug, Clone, Copy)]
+enum Engine {
+    Tokio,
+    Coop,
+}
+
+impl Engine {
+    /// The demo binary the host is spawned from, refused before anything is spawned when its build
+    /// cannot run on this engine.
+    fn demo(self) -> PathBuf {
+        match self {
+            Engine::Tokio => wz_ap_demo_binary(),
+            Engine::Coop => wz_ap_demo_coop_engine_binary(),
+        }
+    }
+
+    /// What the host is given before `--storage-host`.
+    fn argv(self) -> &'static [&'static str] {
+        match self {
+            Engine::Tokio => &[],
+            Engine::Coop => &[COOP_ENGINE],
+        }
+    }
+
+    /// The id of the volume a storage named without one lands on: wz's on the tokio host,
+    /// upstream's (`memory`) on the cooperative one.
+    fn memory_volume(self) -> &'static str {
+        match self {
+            Engine::Tokio => "mem",
+            Engine::Coop => "memory",
+        }
+    }
+
+    /// The state `storage_manager` reports while it hosts no storage. The tokio host reports
+    /// `Loaded` until a storage is live; upstream's node, and the cooperative one, report the
+    /// plugin `Started` from the moment it is started.
+    fn idle_state(self) -> &'static str {
+        match self {
+            Engine::Tokio => "Loaded",
+            Engine::Coop => "Started",
+        }
+    }
+
+    /// A leaf of the status sub-tree the plugin answers whatever it hosts: the GET's control.
+    fn status_control_leaf(self) -> &'static str {
+        match self {
+            Engine::Tokio => "__path__",
+            Engine::Coop => "version",
+        }
+    }
+}
 
 /// Run a fresh one-shot pico `z_get` on `<root>/plugins/**` and return its stdout
 /// (captured up to the terminating `Received query final notification`). Each call
@@ -207,10 +270,11 @@ impl StorageHost {
     }
 }
 
-/// Start `wz-ap-demo --storage-host` on a fresh port and read its admin root off its
+/// Start `engine`'s `wz-ap-demo --storage-host` on a fresh port and read its admin root off its
 /// readiness line.
-fn start_storage_host(demo: &Path) -> StorageHost {
-    assert_demo_binary_newer_than_sources(demo);
+fn start_storage_host(engine: Engine) -> StorageHost {
+    let demo = engine.demo();
+    assert_demo_binary_newer_than_sources(&demo);
     let port_res = PortReservation::pick();
     let addr = format!("127.0.0.1:{}", port_res.port());
     let h_stderr = tempfile::tempfile().expect("tempfile for storage-host stderr");
@@ -219,8 +283,9 @@ fn start_storage_host(demo: &Path) -> StorageHost {
         .expect("dup storage-host stderr handle");
     let mut log = h_stderr;
     let mut child = ChildGuard::wrap(
-        "wz-ap-demo --storage-host (adminspace-config-hotreload)",
-        Command::new(demo)
+        format!("wz-ap-demo --storage-host ({engine:?})"),
+        Command::new(&demo)
+            .args(engine.argv())
             .arg("--storage-host")
             .arg(&addr)
             // Inert on this lane's build (see the state-flip test), passed so a write gate
@@ -263,6 +328,30 @@ fn start_storage_host(demo: &Path) -> StorageHost {
     }
 }
 
+/// Poll `<status_root>/**` with a fresh pico `z_get` each time until `seen` holds of its output,
+/// for up to 15 s, and return the output that held. A write the cooperative node applies leaves no
+/// line of its own in the host's log, so the write is observed where a client observes it.
+fn status_until(
+    z_get: &Path,
+    status_root: &str,
+    addr: &str,
+    what: &str,
+    seen: impl Fn(&str) -> bool,
+) -> String {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let out = pico_get_output(z_get, &format!("{status_root}/**"), addr);
+        if seen(&out) {
+            return out;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the status sub-tree never showed {what} within 15s\n--- z_get ---\n{out}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 /// Open-debt item 781 — the VOLUME lifecycle, driven by the same stock pico client over the
 /// same wire as the storage one below.
 ///
@@ -276,17 +365,31 @@ fn start_storage_host(demo: &Path) -> StorageHost {
 /// 2. `storage-add vault@archive:vault/**` mounts a storage on that volume, and the status
 ///    sub-tree reports `"volume":"archive"` for it.
 /// 3. `volume-del archive` takes `vault` with it (upstream's `kill_volume` cascade), while a
-///    storage on the built-in `mem` volume (`keep`) survives: it keeps the sub-tree served, so
+///    storage on the built-in memory volume (`keep`) survives: it keeps the sub-tree served, so
 ///    the two absences read after the cascade are measurements and not a sub-tree that went
 ///    away whole.
 // wz-proves: adminspace-config-hotreload wz->pico
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features adminspace-config-hotreload + zenoh-pico z_get/z_put CLIs); Layer E6h runs via --ignored"]
 fn wz_storage_host_config_hotreload_volume_lifecycle_via_pico() {
-    let demo = wz_ap_demo_binary();
+    volume_lifecycle(Engine::Tokio);
+}
+
+/// The volume lifecycle on the cooperative engine's host.
+// The demo of this form is built without `adminspace-config-hotreload`, the feature the atom is:
+// the intents reach the storage manager's document through the zenoh crate's plugins.
+// wz-proves: none -- built without the atom's feature; the intents are the zenoh crate's plugins path
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo --features engine-coop,zenoh-config + zenoh-pico z_get/z_put CLIs); Layer E6h runs via --ignored"]
+fn wz_storage_host_config_hotreload_volume_lifecycle_via_pico_coop_engine() {
+    volume_lifecycle(Engine::Coop);
+}
+
+/// The volume lifecycle's script on `engine`'s host.
+fn volume_lifecycle(engine: Engine) {
     let z_get = zenoh_pico_cli_binary("z_get");
     let z_put = zenoh_pico_cli_binary("z_put");
-    let mut host = start_storage_host(&demo);
+    let mut host = start_storage_host(engine);
     let (root, addr) = (host.root.clone(), host.addr.clone());
     let status_root = format!("{root}/status/plugins/storage_manager");
     let memory_capability = r#"{"capability":{"history":"Latest","persistence":"Volatile"}}"#;
@@ -297,20 +400,36 @@ fn wz_storage_host_config_hotreload_volume_lifecycle_via_pico() {
         "archive@memory",
         &addr,
     );
-    host.expect_log(
-        "registered storage volume 'archive' (backend 'memory')",
-        "volume-add archive@memory",
-    );
+    match engine {
+        Engine::Tokio => host.expect_log(
+            "registered storage volume 'archive' (backend 'memory')",
+            "volume-add archive@memory",
+        ),
+        Engine::Coop => {
+            status_until(
+                &z_get,
+                &status_root,
+                &addr,
+                "the volume volume-add archive@memory added",
+                |out| pico_replied_at(out, &format!("{status_root}/volumes/archive")),
+            );
+        }
+    }
     pico_put(
         &z_put,
         &format!("{root}/config/volume-add"),
         "bogus@nosuchbackend",
         &addr,
     );
-    host.expect_log(
-        "volume-add 'bogus' refused",
-        "a volume on a backend this build does not carry",
-    );
+    // The cooperative node refuses the write as its storage manager refuses the document it would
+    // leave, and logs nothing of it; the storage-add after it is applied after it, and the listing
+    // below reads the refusal.
+    if let Engine::Tokio = engine {
+        host.expect_log(
+            "volume-add 'bogus' refused",
+            "a volume on a backend this build does not carry",
+        );
+    }
     pico_put(
         &z_put,
         &format!("{root}/config/storage-add"),
@@ -362,13 +481,20 @@ fn wz_storage_host_config_hotreload_volume_lifecycle_via_pico() {
         "archive",
         &addr,
     );
-    host.expect_log(
-        "unregistered storage volume 'archive', despawning vault — storage_manager Started",
-        "volume-del archive with a storage on it",
-    );
+    match engine {
+        Engine::Tokio => host.expect_log(
+            "unregistered storage volume 'archive', despawning vault — storage_manager Started",
+            "volume-del archive with a storage on it",
+        ),
+        Engine::Coop => host.expect_log(
+            "despawned 'vault' — storage_manager Started",
+            "volume-del archive with a storage on it",
+        ),
+    }
 
     let out_removed = pico_get_output(&z_get, &format!("{status_root}/**"), &addr);
-    for kept in ["storages/keep", "volumes/mem"] {
+    let memory_volume = format!("volumes/{}", engine.memory_volume());
+    for kept in ["storages/keep", memory_volume.as_str()] {
         assert!(
             pico_replied_at(&out_removed, &format!("{status_root}/{kept}")),
             "`{kept}` is not on the removed volume and must still be served (control)\n\
@@ -389,20 +515,35 @@ fn wz_storage_host_config_hotreload_volume_lifecycle_via_pico() {
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features adminspace-config-hotreload + zenoh-pico z_get/z_put CLIs); Layer E6h runs via --ignored"]
 fn wz_storage_host_config_hotreload_state_flip_via_pico() {
-    let demo = wz_ap_demo_binary();
+    state_flip(Engine::Tokio);
+}
+
+/// The storage lifecycle on the cooperative engine's host, where `storage_manager` is `Started`
+/// throughout and the storage's coming and going is read from the status sub-tree.
+// wz-proves: none -- built without the atom's feature; the intents are the zenoh crate's plugins path
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo --features engine-coop,zenoh-config + zenoh-pico z_get/z_put CLIs); Layer E6h runs via --ignored"]
+fn wz_storage_host_config_hotreload_state_flip_via_pico_coop_engine() {
+    state_flip(Engine::Coop);
+}
+
+/// The storage lifecycle's script on `engine`'s host.
+fn state_flip(engine: Engine) {
     let z_get = zenoh_pico_cli_binary("z_get");
     let z_put = zenoh_pico_cli_binary("z_put");
+    let idle = engine.idle_state();
+    let memory = engine.memory_volume();
 
-    // ── the wz storage host: multi-accepts per-client Sessions, hosts the admin GET
-    //    + config-write subscriber, applies storage-add/-del via RuntimeStorageManager.
-    let mut host = start_storage_host(&demo);
+    // ── the wz storage host: hosts the admin GET + config-write subscriber and applies
+    //    storage-add/-del to its storage manager.
+    let mut host = start_storage_host(engine);
     let (root, addr) = (host.root.clone(), host.addr.clone());
 
-    // ── (1) BEFORE any storage-add: storage_manager is Loaded (compiled, not live) ──
+    // ── (1) BEFORE any storage-add: storage_manager hosts nothing ──
     let out_before = pico_get_plugins_output(&z_get, &root, &addr);
-    assert_plugins_state(&out_before, &root, "Loaded", "before storage-add");
+    assert_plugins_state(&out_before, &root, idle, "before storage-add");
 
-    // ── (2) pico z_put storage-add: wz calls RuntimeStorageManager::add_storage ──
+    // ── (2) pico z_put storage-add: the host adds the storage to its manager ──
     pico_put(
         &z_put,
         &format!("{root}/config/storage-add"),
@@ -416,7 +557,7 @@ fn wz_storage_host_config_hotreload_state_flip_via_pico() {
         "the config-hotreload add_storage on a pico-encoded PUT",
     );
 
-    // ── (3) AFTER storage-add: storage_manager flips to Started ──
+    // ── (3) AFTER storage-add: storage_manager is Started ──
     let out_added = pico_get_plugins_output(&z_get, &root, &addr);
     assert_plugins_state(&out_added, &root, "Started", "after storage-add");
 
@@ -427,18 +568,18 @@ fn wz_storage_host_config_hotreload_state_flip_via_pico() {
     //    `__path__` while owning live volumes and storages.
     let status_root = format!("{root}/status/plugins/storage_manager");
     let out_status = pico_get_output(&z_get, &format!("{status_root}/**"), &addr);
-    // The `__path__` leg is the CONTROL: it was already served before this round,
-    // so its presence says the GET reached the handler and the window is open. A
-    // sub-tree assertion that failed with it absent would be reporting a broken
-    // observation, not a missing sub-tree.
+    // The control leaf is served whatever the manager hosts, so its presence says the GET
+    // reached the handler and the window is open. A sub-tree assertion that failed with it
+    // absent would be reporting a broken observation, not a missing sub-tree.
+    let control = engine.status_control_leaf();
     assert!(
-        pico_replied_at(&out_status, &format!("{status_root}/__path__")),
-        "the pre-existing __path__ leg must answer this GET (control)\n--- z_get ---\n{out_status}"
+        pico_replied_at(&out_status, &format!("{status_root}/{control}")),
+        "the {control} leg must answer this GET (control)\n--- z_get ---\n{out_status}"
     );
     assert_eq!(
         pico_body_at(
             &out_status,
-            &format!("{status_root}/volumes/mem"),
+            &format!("{status_root}/volumes/{memory}"),
             "after storage-add"
         ),
         r#"{"capability":{"history":"Latest","persistence":"Volatile"}}"#,
@@ -450,28 +591,26 @@ fn wz_storage_host_config_hotreload_state_flip_via_pico() {
             &format!("{status_root}/storages/demo"),
             "after storage-add"
         ),
-        r#"{"key_expr":"demo/**","volume":"mem"}"#,
+        format!(r#"{{"key_expr":"demo/**","volume":"{memory}"}}"#),
         "the LIVE storage the pico z_put created is introspectable by key expression \
          and volume — the config the host actually mounted, not an echo of the PUT"
     );
 
-    // ── (4) pico z_put storage-del: wz calls RuntimeStorageManager::remove_storage ──
+    // ── (4) pico z_put storage-del: the host removes the storage from its manager ──
     pico_put(&z_put, &format!("{root}/config/storage-del"), "demo", &addr);
     host.expect_log(
         "despawned 'demo' — storage_manager Loaded",
         "the config-hotreload remove_storage on a pico-encoded PUT",
     );
 
-    // ── (5) AFTER storage-del: storage_manager reverts to Loaded ──
+    // ── (5) AFTER storage-del: storage_manager hosts nothing again ──
     let out_removed = pico_get_plugins_output(&z_get, &root, &addr);
-    assert_plugins_state(&out_removed, &root, "Loaded", "after storage-del");
+    assert_plugins_state(&out_removed, &root, idle, "after storage-del");
 
     // ── (5b) R311y828 — and the sub-tree FOLLOWS the manager rather than being a
     //    snapshot taken at host start: the storage leg is gone. Both halves are
     //    asserted because either alone is weak — a sub-tree that never appeared
     //    would also pass "it is gone now", which is why (3b) had to see it first.
-    //    The whole sub-tree goes with it: `status/plugins/**` is Started-gated, and
-    //    a `storage-del` returns storage_manager to Loaded.
     let out_status_removed = pico_get_output(&z_get, &format!("{status_root}/**"), &addr);
     assert!(
         !pico_replied_at(&out_status_removed, &format!("{status_root}/storages/demo")),

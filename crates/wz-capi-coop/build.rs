@@ -50,7 +50,10 @@
 //! nothing of the session taken but the place it is sent under, as the cfg `wz_prepared_puts`
 //! reads it: where each face's place is apart, and in the send-lock form. Such a put sent while
 //! the program's batch window is open joins the frame its link holds open where `window-joins` is
-//! named, as the cfg `wz_window_joins` reads it.
+//! named, as the cfg `wz_window_joins` reads it. A bare put a take sent to every group of a session
+//! whose put goes to its groups alone is sent so too, as the cfg `wz_prepared_group_puts` reads it:
+//! where each face's place is apart, and in the send-lock form where the session's transport is its
+//! groups.
 //! A hold of every face's send place kept across the program's calls (`transmit-hold`) is built,
 //! as the cfg `wz_transmit_hold` reads it, where those places are locks a read task beside the
 //! program's calls waits on: a `threads` build with the face's locks.
@@ -157,6 +160,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
     println!("cargo:rustc-check-cfg=cfg(wz_prepared_puts)");
     println!("cargo:rustc-check-cfg=cfg(wz_window_joins)");
+    println!("cargo:rustc-check-cfg=cfg(wz_prepared_group_puts)");
     println!("cargo:rustc-check-cfg=cfg(wz_atomic_tx)");
     println!("cargo:rustc-check-cfg=cfg(wz_promises)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_send_place)");
@@ -327,6 +331,14 @@ fn main() {
     // writes the window's frame either way.
     if pushes && (face_places || send_lock) && set("CARGO_FEATURE_WINDOW_JOINS") {
         println!("cargo:rustc-cfg=wz_window_joins");
+    }
+    // The same for a bare put a take sent to every group: under each group row's place where the
+    // places are apart, and under the send lock where the session's put goes to its groups alone,
+    // as no face's leg is sent beside them.
+    if set("CARGO_FEATURE_GROUP")
+        && (face_places || (send_lock && !set("CARGO_FEATURE_MULTICAST_BESIDE_UNICAST")))
+    {
+        println!("cargo:rustc-cfg=wz_prepared_group_puts");
     }
     // A publish to all of its faces or none promises each face's room under the hold every send on
     // that face is made under, and sends it under its promise: the face's own place where the

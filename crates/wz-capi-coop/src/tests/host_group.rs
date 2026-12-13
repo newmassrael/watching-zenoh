@@ -443,14 +443,19 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
     eventually("the second's subscriber to open the first's filter", || {
         !first.write_filter_active(filter)
     });
-    first
-        .publish_on_wire_all(
+    // A put dropped for a step of the member's read task holding the group's conduit is put again.
+    eventually("the put to be sent", || {
+        match first.publish_on_wire_all(
             "demo/host-group/a",
             &WireKey::literal(),
             b"over-the-hosts-group",
             &PublishOptions::put().with_locality(Locality::Remote),
-        )
-        .expect("a put the group carries");
+        ) {
+            Ok(_) => true,
+            Err(wz_capi_port::FanoutError::HeldConduit) => false,
+            Err(other) => panic!("a put the group carries: {other:?}"),
+        }
+    });
     eventually("the put of the first to reach the second", || {
         heard
             .lock()
@@ -940,6 +945,105 @@ fn a_joined_groups_row_goes_to_an_owner_and_back_to_the_seat() {
         team.takes.faces_owned.load(SeqCst) >= 2
     });
     SessionDrive::close(&*team);
+}
+
+/// An owner whose turn of a group read to its bound turns that group again at once, whether or not
+/// the wait between finds its entry ready: a receive half may hold the next datagram already, one
+/// a posted receive completed with, and no wait tells of it. The set here tells of nothing, so the
+/// datagrams past the bound are read only where the owner owes the group that turn. The CONTROLs
+/// are the turns before any datagram and after the last, which leave the owner a wait and turn
+/// the group no more. Turned red by an owner that waits out its bound on a group read to its own
+/// (`Session::own_pass` not asking `GroupPump::read_to_bound`), and by one that only shortens
+/// that wait and then turns what the wait found alone.
+#[cfg(all(wz_owners, target_os = "linux"))]
+#[test]
+fn an_owner_turns_a_group_read_to_its_bound_again_whatever_its_wait_found() {
+    use crate::engine::owners::{OwnedRun, PooledSession};
+    use std::sync::atomic::Ordering::SeqCst;
+    use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
+    use wz_session_core::policy::ConcurrentReads;
+
+    const BOUND: usize = wz_session_core::caps::GROUP_READS_PER_MOVE;
+    const PAST: usize = 3;
+    const MEMBER: usize = 0;
+    // No read task was started, so the session's run of them is its first.
+    const RUN: usize = 0;
+
+    /// A set whose waits find nothing.
+    struct Silent;
+    impl ReadySet for Silent {
+        fn hold(&self, _on: WaitOn, _key: usize, _room: bool) -> bool {
+            true
+        }
+        fn let_go(&self, _on: WaitOn) {}
+        fn wake(&self) {}
+        fn wait(&self, _keys: &mut [usize], _timeout_ms: u32) -> usize {
+            0
+        }
+    }
+
+    let port = UdpSocket::bind("0.0.0.0:0")
+        .and_then(|probe| probe.local_addr())
+        .expect("a free port")
+        .port();
+    let mut policy = SessionPolicy::defaults();
+    policy
+        .select_concurrent_reads(ConcurrentReads::On)
+        .expect("a build carrying concurrent-reads admits it on");
+    let endpoint = format!("udp/224.0.0.1:{port}#iface=lo");
+    // No due of the group's own falls inside the test, so each turn is the owner's word.
+    let engine = open_member_with(1, &endpoint, policy, |config| {
+        config.lease_ms = 240_000;
+        for group in &mut config.groups {
+            group.profile.lease_ms = 240_000;
+            group.profile.join_interval_ms = 60_000;
+        }
+    });
+    let mut mine = OwnedRun {
+        faces: engine.groups_to_own(),
+        ..OwnedRun::default()
+    };
+    assert_eq!(
+        mine.faces.len(),
+        1,
+        "the one group's row may go to an owner"
+    );
+    let at = mine.faces[0].at;
+    PooledSession::owners(&engine).give(at, MEMBER, RUN);
+    let turns = || engine.takes.group_row_turns.load(SeqCst);
+    let units = || engine.takes.group_walk_units.load(SeqCst);
+    let mut pass = |came: &[usize]| {
+        let pass = PooledSession::own_pass(&engine, MEMBER, RUN, 0, &mut mine, came, &Silent);
+        assert!(pass.gone.none(), "the row stays the owner's");
+        pass.wait_ms.expect("the session runs")
+    };
+
+    let before = turns();
+    assert_ne!(
+        pass(&[]),
+        0,
+        "CONTROL: a quiet group leaves the owner a wait"
+    );
+    assert_eq!(turns() - before, 1, "CONTROL: its first turn");
+    assert_ne!(pass(&[]), 0);
+    assert_eq!(turns() - before, 1, "CONTROL: none after it");
+
+    let sender = UdpSocket::bind("127.0.0.1:0").expect("a sender on the loopback");
+    let read = units();
+    for _ in 0..BOUND + PAST {
+        // A keep-alive of no member, which a step reads whole and tells nobody of.
+        sender
+            .send_to(&[0x04], ("224.0.0.1", port))
+            .expect("a datagram to the group");
+    }
+    assert_eq!(pass(&[at]), 0, "read to its bound, waited for by nothing");
+    assert_eq!(units() - read, BOUND);
+    assert_ne!(pass(&[]), 0, "the rest read, the owner may wait");
+    assert_eq!(units() - read, BOUND + PAST, "the rest read with no wait");
+    let after = turns();
+    assert_ne!(pass(&[]), 0);
+    assert_eq!(turns(), after, "CONTROL: a drained group is turned no more");
+    SessionDrive::close(&*engine);
 }
 
 /// Several groups under one path: a session that joins two groups on the loopback, both bundled

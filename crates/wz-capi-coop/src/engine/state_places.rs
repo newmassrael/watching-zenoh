@@ -114,8 +114,9 @@ pub(crate) struct StatePlaces<Rec: 'static, Abi: EngineCallbacks> {
     ))]
     decl_watches: MaybeUninit<DeclWatches<Abi::DeclWatch>>,
     /// What the face holding each set names for a wait for its room, a place for each set the
-    /// region holds; where the tables take their memory on use, each face's place is made at its
-    /// first hold of a wait instead, none in the state (`crate::engine::RoomPlaces`).
+    /// region holds; where the tables take their memory on use, each face's place is made as its
+    /// first link that names a wait is placed instead, none in the state
+    /// (`crate::engine::RoomPlaces`).
     #[cfg(not(wz_on_use))]
     room_places: [MaybeUninit<Option<RoomPlace>>; FACE_SETS],
     /// The rows of the session's plain tables, each table's at the build's bound: the queries the

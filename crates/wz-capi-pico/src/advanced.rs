@@ -59,7 +59,6 @@ use wz_ext_pubsub::advanced_subscriber::{
     SubscriberCore, SubscriberDetection,
 };
 use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
-use wz_session_core::publish_options::PublishError;
 use wz_session_core::WhatAmI;
 
 use crate::abi::{handle_ref, z_loaned_keyexpr_t, z_moved_bytes_t};
@@ -73,8 +72,7 @@ use crate::pubsub::{
     z_owned_subscriber_t, CClosure,
 };
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY,
-    Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::session::{engine_held, session_handle, z_loaned_session_t, EngineHold};
 use crate::write_filter::PicoSession;
@@ -513,6 +511,9 @@ unsafe fn advanced_publisher_options<'a>(
         time_grammar: false,
         // The options state no gate; the door gives the one its session holds.
         key_gate: wz_session_core::session_init_params::OutboundKeyGate::AsHeld,
+        // zenoh-pico's options gate no link; the door gives the wait its ext states.
+        #[cfg(feature = "link-history-gate")]
+        link_history: None,
     };
     // R2485 — NONE is what a publisher with neither switch gets, and pico spells
     // that rule in one place: `vendor/zenoh-pico/src/api/advanced_publisher.c` @
@@ -572,7 +573,7 @@ unsafe fn advanced_publisher_options<'a>(
 /// before the place is written, so a refused declaration leaves the place unwritten and the slot
 /// gives it back (refused: an `@adv` key no peer could take is the caller's key,
 /// `Z_EINVAL` where the session's outbound key gate judges keys; a session's cache memory with no
-/// chunk for the cache's queue, the full room's code, `Z_ERR_SYSTEM_OUT_OF_MEMORY`; a declaration refused, `Z_ERR_GENERIC`); then the rest of the
+/// chunk for the cache's queue, the full room's code, `Z_ERR_SYSTEM_OUT_OF_MEMORY`; a declaration refused, its own code); then the rest of the
 /// block where it lies, as its cache's queryable and its heartbeat's job keep the place. Refused
 /// part way, what stood is retracted and the place let go of. Answers the state, bound where it
 /// lies.
@@ -644,7 +645,17 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
     keyexpr: *const z_loaned_keyexpr_t,
     options: *const ze_advanced_publisher_options_t,
 ) -> ZResult {
-    guarded(|| declare_advanced_publisher(zs, pub_, keyexpr, options, None))
+    guarded(|| {
+        declare_advanced_publisher(
+            zs,
+            pub_,
+            keyexpr,
+            options,
+            None,
+            #[cfg(feature = "link-history-gate")]
+            None,
+        )
+    })
 }
 
 /// The body of every door that declares an advanced publisher: pico's, and the one whose cache
@@ -659,6 +670,7 @@ pub(crate) unsafe fn declare_advanced_publisher(
     keyexpr: *const z_loaned_keyexpr_t,
     options: *const ze_advanced_publisher_options_t,
     storage: Option<crate::history_storage::HistoryStorage>,
+    #[cfg(feature = "link-history-gate")] link_history: Option<core::num::NonZeroU32>,
 ) -> ZResult {
     {
         if pub_.is_null() {
@@ -711,6 +723,8 @@ pub(crate) unsafe fn declare_advanced_publisher(
         let block_options = BlockOptions {
             time_grammar: handle.ext.time_grammar,
             key_gate: handle.ext.key_gate(),
+            #[cfg(feature = "link-history-gate")]
+            link_history,
             ..advanced_publisher_options(options)
         };
         // The set its session's config gives the publisher's key, which every part of it takes.
@@ -814,41 +828,15 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
         // A live loaned publisher names a live state in its place, whose lender holds the engine.
         let engine = crate::object_slot::entity_engine(state);
         let state = &*state;
-        advanced_publish_code(state.block.publish(
+        state.block.publish(
             &state.publisher,
             engine,
             &buf,
             encoding.as_ref().map(|encoding| encoding.view()),
             attachment.as_ref().map(|attachment| attachment.as_slice()),
             wz_session_core::sample::SampleKind::Put,
-        ))
+        )
     })
-}
-
-/// What an advanced put or delete answers for what the publisher did with the sample.
-///
-/// `Z_OK` when the write filter held the sample back as well as when it went out: the publisher
-/// answers for the put, not for a recipient. A sample refused for want of a time answers
-/// `Z_ERR_TIMESTAMP_GENERATION_FAILED`, the code pico's put returns when its `z_timestamp_new`
-/// fails (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
-/// `_Z_CLEAN_RETURN_IF_ERR(z_timestamp_new(timestamp, &sess_rc), _z_session_rc_drop(&sess_rc));`):
-/// a session with no time left, and the `trusted-only` policy withholding an untrusted clock's
-/// stamp, which pico has no policy for and whose sample is as unmade. A sample the queue profile
-/// dropped behind a held conduit answers pico's failed send, as a plain put does, and so does one
-/// whose link took nothing within its deadline on a session that was kept. A sample whose
-/// cache cannot hold in the session's cache memory answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY`,
-/// as every fixed room of this ABI does when it is full: pico's cache would have copied it to the
-/// heap, and the cache has no room for it.
-fn advanced_publish_code(sent: Result<(), PublishError>) -> ZResult {
-    match sent {
-        Ok(()) => Z_OK,
-        Err(PublishError::TimestampExhausted | PublishError::ClockUntrusted) => {
-            Z_ERR_TIMESTAMP_GENERATION_FAILED
-        }
-        Err(PublishError::HeldConduit | PublishError::Expired) => Z_ERR_TRANSPORT_TX_FAILED,
-        Err(PublishError::ExceedsCacheRoom) => Z_ERR_SYSTEM_OUT_OF_MEMORY,
-        Err(_) => Z_ERR_GENERIC,
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1301,6 +1289,9 @@ struct PlainEntities {
     /// the subscriber's key, or every link. The entities are one subscriber's, so none is told
     /// where the subscription is not.
     links: LinkRestriction,
+    /// The code of the plain declaration refused, which ends the subscriber's: what the subscriber
+    /// answers, as the host's error carries no code of this ABI.
+    refused: core::cell::Cell<ZResult>,
 }
 
 impl PlainEntities {
@@ -1318,6 +1309,7 @@ impl PlainEntities {
             caller,
             mode,
             links,
+            refused: core::cell::Cell::new(Z_ERR_GENERIC),
         }
     }
 
@@ -1368,7 +1360,10 @@ impl Declarer<EngineHold> for PlainEntities {
             wz_session_core::link_restriction::EntityLinks::of(self.links),
         )
         .map(|declared| declared.id)
-        .map_err(entity_refused)
+        .map_err(|code| {
+            self.refused.set(code);
+            HostError::Refused("the session refused a declaration the subscriber is made of")
+        })
     }
 }
 
@@ -1381,13 +1376,6 @@ fn facts_of(role: EntityRole) -> &'static crate::door::EntityFacts {
         EntityRole::LatePublishers => &crate::liveliness::LIVELINESS_SUBSCRIBER_FACTS,
         EntityRole::Token => &crate::liveliness::TOKEN_FACTS,
     }
-}
-
-/// What the subscriber's declaration answers when a plain declaration it is made of was refused:
-/// the subscriber refused as a whole, as zenoh-pico's is when a plain declaration it is made of
-/// fails.
-fn entity_refused(_code: ZResult) -> HostError {
-    HostError::Refused("the session refused a declaration the subscriber is made of")
 }
 
 /// The owner lets go of an advanced subscriber's state, its subscriber dropped or run in the
@@ -1619,6 +1607,35 @@ pub(crate) unsafe fn take_sample_closure(callback: *mut z_moved_closure_sample_t
     closure
 }
 
+/// What an advanced subscriber's declaration answers for the cause its host refused it by, where
+/// `entity` is the code a plain declaration it is made of was refused with, the generic error where
+/// none was.
+///
+/// Out of line: the declaration reaches it on its refusal path alone.
+#[cold]
+#[inline(never)]
+fn subscriber_refusal_code(refused: &HostError, entity: ZResult) -> ZResult {
+    match refused {
+        // A bound that asks for nothing is the caller's, as upstream's own builder refuses it.
+        HostError::HistoryBoundZero { .. } => Z_EINVAL,
+        // The session's cache memory has no share free for the subscriber's hold-back.
+        HostError::HoldBackSpent => Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        // A link's gate waits on the history, which the caller's options do not ask.
+        #[cfg(feature = "link-history-gate")]
+        HostError::LinkGateWithoutHistory => Z_EINVAL,
+        // The engine's own refusal, as a plain entity's door answers its cause.
+        HostError::Declined(refusal) => {
+            crate::refusal::refusal_code(*refusal, crate::refusal::Door::Entity)
+        }
+        // A plain declaration the subscriber is made of, refused with its own code, as
+        // zenoh-pico's subscriber answers it
+        // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+        // `_Z_CLEAN_RETURN_IF_ERR(z_declare_subscriber(zs, &sub->_val._subscriber, keyexpr,`);
+        // the generic error for what the host refused itself.
+        _ => entity,
+    }
+}
+
 /// What an advanced subscriber's two entry points, owned and background, both make: the
 /// subscriber on the session's engine, and its state in a place of the session's, taken before
 /// anything is declared, so a session with every place held refuses it and declares nothing. The
@@ -1779,17 +1796,7 @@ unsafe fn declare_subscriber_state(
             // part, whose place goes back once nothing holds it; the owner lets go of the place
             // with the state.
             retire_state(state);
-            Err(match refused {
-                // A bound that asks for nothing is the caller's, as upstream's own builder
-                // refuses it.
-                HostError::HistoryBoundZero { .. } => Z_EINVAL,
-                // The session's cache memory has no share free for the subscriber's hold-back.
-                HostError::HoldBackSpent => Z_ERR_SYSTEM_OUT_OF_MEMORY,
-                // A link's gate waits on the history, which the caller's options do not ask.
-                #[cfg(feature = "link-history-gate")]
-                HostError::LinkGateWithoutHistory => Z_EINVAL,
-                _ => Z_ERR_GENERIC,
-            })
+            Err(subscriber_refusal_code(&refused, entities.refused.get()))
         }
     }
 }
@@ -2002,8 +2009,8 @@ fn miss_listener(
 /// Declare `listener` a miss listener of the advanced subscriber whose state is `state`, in the
 /// table its part holds: its name, or the code it is refused with, its closure let go of here,
 /// `Z_ERR_SYSTEM_OUT_OF_MEMORY` one past the subscriber's `MAX_SAMPLE_MISS_LISTENERS`, as
-/// zenoh-pico refuses what its heap cannot hold, and `Z_ERR_GENERIC` once its subscription or
-/// its session is gone.
+/// zenoh-pico refuses what its heap cannot hold, and `Z_ERR_SESSION_CLOSED` once its session
+/// closed, which alone retracts the subscription of a live subscriber.
 ///
 /// # Safety
 /// `state` is a live advanced subscriber's state, whose owner holds its place.
@@ -2025,7 +2032,7 @@ unsafe fn declare_miss_row(
                 drop(callback);
                 Z_ERR_SYSTEM_OUT_OF_MEMORY
             }
-            MissRefused::Gone => Z_ERR_GENERIC,
+            MissRefused::Gone => crate::result::Z_ERR_SESSION_CLOSED,
         })
 }
 
@@ -2369,14 +2376,14 @@ pub unsafe extern "C" fn ze_advanced_publisher_delete(
         // `_z_publisher_*_impl` call each). A delete with no peer to hear it is
         // `Z_OK`, as a put with none is: the write filter holds it back and the
         // send that follows is not an error.
-        advanced_publish_code(state.block.publish(
+        state.block.publish(
             &state.publisher,
             engine,
             &[],
             None,
             None,
             wz_session_core::sample::SampleKind::Del,
-        ))
+        )
     })
 }
 
@@ -2656,41 +2663,6 @@ mod tests {
         assert_eq!(
             wz_ext_pubsub::advanced_ke::publisher_detection_ke("demo/x"),
             concat!("demo/x/@adv/pub/", "**")
-        );
-    }
-
-    /// A sample refused for want of a time answers pico's code for a timestamp it could not
-    /// make (-68), whichever of the two reasons; a sample that went out, or that the write filter
-    /// held back, is `Z_OK`; any other refusal stays generic.
-    #[test]
-    fn a_sample_refused_for_want_of_a_time_answers_picos_timestamp_code() {
-        assert_eq!(advanced_publish_code(Ok(())), Z_OK);
-        assert_eq!(
-            advanced_publish_code(Err(PublishError::TimestampExhausted)),
-            Z_ERR_TIMESTAMP_GENERATION_FAILED
-        );
-        assert_eq!(
-            advanced_publish_code(Err(PublishError::ClockUntrusted)),
-            Z_ERR_TIMESTAMP_GENERATION_FAILED
-        );
-        assert_eq!(
-            advanced_publish_code(Err(PublishError::ExceedsCapacity)),
-            Z_ERR_GENERIC
-        );
-        assert_eq!(
-            advanced_publish_code(Err(PublishError::HeldConduit)),
-            crate::result::Z_ERR_TRANSPORT_TX_FAILED,
-            "a sample dropped behind a held conduit answers pico's failed send"
-        );
-        assert_eq!(
-            advanced_publish_code(Err(PublishError::Expired)),
-            crate::result::Z_ERR_TRANSPORT_TX_FAILED,
-            "a sample its link took nothing of within the deadline answers pico's failed send"
-        );
-        assert_eq!(
-            advanced_publish_code(Err(PublishError::ExceedsCacheRoom)),
-            Z_ERR_SYSTEM_OUT_OF_MEMORY,
-            "a sample its cache has no room for answers the full room's code"
         );
     }
 
@@ -3414,7 +3386,7 @@ mod tests {
                     None,
                     wz_session_core::sample::SampleKind::Put
                 ),
-                Ok(())
+                Z_OK
             );
         }
         // SAFETY: the loan names the live publisher; null options are pico's defaults.
@@ -3488,10 +3460,10 @@ mod tests {
                 )
             };
             assert_eq!(beat(), !sporadic, "nothing published yet");
-            assert_eq!(put(), Ok(()));
+            assert_eq!(put(), Z_OK);
             assert!(beat(), "a sample was published (sporadic: {sporadic})");
             assert_eq!(beat(), !sporadic, "nothing published since the last beacon");
-            assert_eq!(put(), Ok(()));
+            assert_eq!(put(), Z_OK);
             assert!(beat(), "the counter moved (sporadic: {sporadic})");
             // SAFETY: the publisher is live and owned here, and given up by this call.
             let code = unsafe {
@@ -3607,18 +3579,17 @@ mod tests {
                 wz_session_core::sample::SampleKind::Put,
             )
         };
-        assert_eq!(put(), Ok(()));
-        assert_eq!(put(), Ok(()));
-        assert_eq!(put(), Err(PublishError::ExceedsCacheRoom));
+        assert_eq!(put(), Z_OK);
+        assert_eq!(put(), Z_OK);
+        assert_eq!(
+            put(),
+            Z_ERR_SYSTEM_OUT_OF_MEMORY,
+            "the cache has no room for a third"
+        );
         assert_eq!(
             held.block.next_number(),
             Some(2),
             "the refused put took no number"
-        );
-        assert_eq!(
-            advanced_publish_code(put()),
-            Z_ERR_SYSTEM_OUT_OF_MEMORY,
-            "the door's answer"
         );
         assert!(
             words.iter().any(|word| *word != 0),
@@ -3802,7 +3773,7 @@ mod tests {
                 wz_session_core::sample::SampleKind::Put,
             )
         };
-        assert_eq!(put(), Ok(()));
+        assert_eq!(put(), Z_OK);
         assert_eq!(
             handle.ext.time.give(0),
             Some((10u64 << 32) + 1),
@@ -3811,7 +3782,7 @@ mod tests {
         // SAFETY: as above.
         let code = unsafe { zext_session_set_history_clock(loaned, None, core::ptr::null_mut()) };
         assert_eq!(code, Z_OK);
-        assert_eq!(put(), Ok(()));
+        assert_eq!(put(), Z_OK);
         assert!(
             handle.ext.time.give(0).expect("time left") >> 32 > 1_700_000_000,
             "unset, the node clock stamps again"
@@ -5277,6 +5248,84 @@ mod tests {
         };
         assert_eq!(code, Z_OK);
         assert_eq!(drops.load(Ordering::SeqCst), 2, "with the closure");
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A gate of each link asked of publisher options that enable no cache is refused with
+    /// `Z_EINVAL` and no handle written, as the gate names the cache's queryable; asked with the
+    /// cache, the publisher is declared, its gate stated on the session's engine, and undeclared as
+    /// any other, and a second gated publisher of the session is declared beside it. Turned red by
+    /// the cache check missing (the gate then refused by the engine, a code other than
+    /// `Z_EINVAL`), or a gate the engine refuses (`gate_write_filter_links` not carried out),
+    /// which declares neither.
+    #[cfg(all(feature = "peer", feature = "link-tcp", feature = "link-history-gate"))]
+    #[test]
+    fn a_publisher_link_gate_is_declared_with_the_cache_and_refused_without_it() {
+        use crate::history_storage::{
+            zext_advanced_publisher_options_t, zext_declare_advanced_publisher,
+        };
+        use crate::result::Z_EINVAL;
+        use crate::session::{
+            listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        let ext = zext_advanced_publisher_options_t {
+            link_history_ms: 500,
+            ..zext_advanced_publisher_options_t::DEFAULT
+        };
+        let declare = |publisher: &mut ze_owned_advanced_publisher_t,
+                       key: &core::ffi::CStr,
+                       options: &ze_advanced_publisher_options_t| {
+            // SAFETY: a view is plain data, and the text is a live C string.
+            let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+            // SAFETY: as above.
+            let viewed =
+                unsafe { crate::keyexpr::z_view_keyexpr_from_str(&mut view, key.as_ptr()) };
+            assert_eq!(viewed, Z_OK);
+            // SAFETY: the view is live for the declaration, which copies the key, and every
+            // other pointer is the frame's.
+            unsafe {
+                zext_declare_advanced_publisher(
+                    loaned,
+                    publisher,
+                    crate::keyexpr::z_view_keyexpr_loan(&view),
+                    options,
+                    &ext,
+                )
+            }
+        };
+        // SAFETY: the options are plain data, filled by their default before they are read.
+        let mut options: ze_advanced_publisher_options_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        unsafe { ze_advanced_publisher_options_default(&mut options) };
+        let mut first = ze_owned_advanced_publisher_t::null_value();
+        assert_eq!(
+            declare(&mut first, c"demo/adv/pub/gated", &options),
+            Z_EINVAL,
+            "no cache to gate on"
+        );
+        assert!(first.handle.is_null());
+
+        options.cache.is_enabled = true;
+        options.cache.max_samples = 2;
+        assert_eq!(declare(&mut first, c"demo/adv/pub/gated", &options), Z_OK);
+        assert!(!first.handle.is_null());
+        let mut second = ze_owned_advanced_publisher_t::null_value();
+        assert_eq!(
+            declare(&mut second, c"demo/adv/pub/gated/too", &options),
+            Z_OK,
+            "a second gated publisher"
+        );
+        for publisher in [&mut first, &mut second] {
+            // SAFETY: the publisher is live and owned here, and given up by this call.
+            let code =
+                unsafe { ze_undeclare_advanced_publisher(ze_advanced_publisher_move(publisher)) };
+            assert_eq!(code, Z_OK);
+        }
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }

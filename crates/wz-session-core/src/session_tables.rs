@@ -1982,23 +1982,6 @@ enum FilterOwner {
     Aggregate,
 }
 
-impl FilterOwner {
-    /// Whether a filter of `self`'s and one of `other`'s are held to the same bound: an entity's
-    /// to the entities', every key listener's to the key listeners', whatever it counts, and an
-    /// aggregate's to the aggregates'.
-    fn bound_with(self, other: Self) -> bool {
-        match (self, other) {
-            (Self::Entity, Self::Entity) => true,
-            #[cfg(feature = "key-matching-listener")]
-            (Self::KeyListener { .. }, Self::KeyListener { .. }) => true,
-            #[cfg(feature = "declaration-aggregation")]
-            (Self::Aggregate, Self::Aggregate) => true,
-            #[cfg(any(feature = "key-matching-listener", feature = "declaration-aggregation"))]
-            _ => false,
-        }
-    }
-}
-
 impl Quota {
     /// The bound an entity of `kind`, a history cache's queryable with `cache`, counts under.
     fn of_entity(kind: ListenerKind, cache: bool) -> Self {
@@ -2014,8 +1997,8 @@ impl Quota {
         }
     }
 
-    /// The bound a write filter of `plane` declared for `owner` counts under, as
-    /// [`FilterOwner::bound_with`] and the plane's kind hold its filters together.
+    /// The bound a write filter of `plane` declared for `owner` counts under: an entity's one for
+    /// each plane's kind, every key listener's one, whatever it counts, and every aggregate's one.
     fn of_filter(plane: Plane, owner: FilterOwner) -> Self {
         match (owner, plane) {
             (FilterOwner::Entity, Plane::Subscribers) => Self::Publishers,
@@ -5186,11 +5169,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if kind == ListenerKind::Queries {
             return self.queryables_room(bound, cache);
         }
-        let held = self
-            .entity_rows()
-            .filter(|(_, row)| row.callback.kind() == kind)
-            .count();
-        let kept = self.kept_under(ToldTable::Entities, Quota::of_entity(kind, cache));
+        let (held, kept) = self.counted_under(ToldTable::Entities, Quota::of_entity(kind, cache));
         quota_room(held, kept, bound)
     }
 
@@ -5202,13 +5181,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// queryable's slot kept until its retraction is told counts as the queryable did.
     fn queryables_room(&self, bound: usize, cache: bool) -> Result<(), RegisterError> {
         let (_, share) = self.subscriber_bounds.history();
-        let (caches, applications) = self.queryables_held();
+        let (caches, kept_caches) =
+            self.counted_under(ToldTable::Entities, Quota::HistoryQueryables);
+        let (applications, kept_applications) =
+            self.counted_under(ToldTable::Entities, Quota::Queryables);
         let room = |caches: usize, applications: usize| {
             (cache && caches < share)
                 || applications.saturating_add(caches.saturating_sub(share)) < bound
         };
-        let kept_caches = self.kept_under(ToldTable::Entities, Quota::HistoryQueryables);
-        let kept_applications = self.kept_under(ToldTable::Entities, Quota::Queryables);
         if room(
             caches.saturating_add(kept_caches),
             applications.saturating_add(kept_applications),
@@ -5221,21 +5201,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// The queryables the one table of entities holds: the history caches', and the
-    /// applications'.
-    fn queryables_held(&self) -> (usize, usize) {
-        self.entity_rows()
-            .filter(|(_, row)| row.callback.kind() == ListenerKind::Queries)
-            .fold(
-                (0, 0),
-                |(caches, applications): (usize, usize), (_, row)| {
-                    if row.history {
-                        (caches.saturating_add(1), applications)
-                    } else {
-                        (caches, applications.saturating_add(1))
-                    }
-                },
-            )
+    /// What counts under `quota` in `table`, the entities' or the write filters': the rows that
+    /// stand, each under the quota its own facts name, and the slots kept past rows that went
+    /// until their retractions are told. The one count every kind's bound is judged by.
+    fn counted_under(&self, table: ToldTable, quota: Quota) -> (usize, usize) {
+        let held = if table == ToldTable::Filters {
+            self.kept_write_filter_rows()
+                .filter(|(_, row)| Quota::of_filter(row.plane, row.owner) == quota)
+                .count()
+        } else {
+            self.entity_rows()
+                .filter(|(_, row)| Quota::of_entity(row.callback.kind(), row.history) == quota)
+                .count()
+        };
+        (held, self.kept_under(table, quota))
     }
 
     /// The rows the session's open kept for the queryables of history caches, the share of them
@@ -5245,7 +5224,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         HistoryQueryables {
             reserved,
             share,
-            declared: self.queryables_held().0,
+            declared: self
+                .counted_under(ToldTable::Entities, Quota::HistoryQueryables)
+                .0,
         }
     }
 
@@ -6366,15 +6347,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// that went until their Interests' ends are told, are fewer than the bound. An entity's are
     /// counted by their plane's kind, a key listener's all together.
     fn plane_room(&self, plane: Plane, owner: FilterOwner) -> Result<(), RegisterError> {
-        let kind = plane.interest_kind();
-        let held = self
-            .kept_write_filter_rows()
-            .filter(|(_, row)| {
-                row.owner.bound_with(owner)
-                    && (owner != FilterOwner::Entity || row.plane.interest_kind() == kind)
-            })
-            .count();
-        let kept = self.kept_under(ToldTable::Filters, Quota::of_filter(plane, owner));
+        let (held, kept) = self.counted_under(ToldTable::Filters, Quota::of_filter(plane, owner));
         quota_room(held, kept, self.plane_bounds.of_filter(plane, owner))
     }
 

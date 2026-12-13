@@ -12,7 +12,7 @@
 //! ```text
 //! cargo test -p wz-capi-pico --no-default-features \
 //!     --features os-host,link-tcp,peer,multi-thread,object-pool \
-//!     --test it files::open_in_turn::
+//!     --test wz_capi_pico_it files::open_in_turn::
 //! ```
 #![cfg(feature = "link-tcp")]
 #![cfg(all(feature = "os-host", feature = "peer", feature = "multi-thread"))]
@@ -27,7 +27,7 @@ use wz_capi_pico::{
 use wz_host_test_support::free_port;
 
 /// Pairs opened and closed in turn: each pair is two sessions with a read task each, so the
-/// rounds start more threads than the host's records hold at once (`wz_host_sync::THREADS`, 64).
+/// rounds start many more threads than run at once, each giving its record back as it ends.
 const ROUNDS: usize = 40;
 
 /// Open a peer session with `endpoint` under `key`: the session, or the code `z_open` answered.

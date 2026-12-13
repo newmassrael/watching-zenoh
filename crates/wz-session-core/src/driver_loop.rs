@@ -1576,8 +1576,15 @@ impl IterationEvent<'_, '_> {
 /// Every `FnMut(IterationEvent)` is a sink whose `record` is the in-place event, which is
 /// what the heap profile and the tests pass.
 pub trait EventSink {
-    /// One event of the session's drive loop.
+    /// One event of the session's drive loop. A sink that shares what the walk reads with other
+    /// threads ([`Self::hold`]) holds its lock when it answers.
     fn event(&mut self, event: IterationEvent<'_, '_>);
+
+    /// Hold the lock the walk's host shares what the walk reads under (a group's member table and
+    /// its chains' buffers), taken again where a record handed since let it go: asked where the
+    /// walk reaches any of it, and not after each record. A sink around another asks that one.
+    /// Defaults to nothing, for a host that shares none of it or holds its lock through.
+    fn hold(&mut self) {}
 
     /// Whether this host judges the records it is handed ([`Self::admit`]): a host that states
     /// an ingress answers `true`, and the walk reads the facts of each record for it. Defaults to
@@ -1596,7 +1603,8 @@ pub trait EventSink {
         Admission::Deliver
     }
 
-    /// One record of an inbound frame, lent for the call. Defaults to the event that
+    /// One record of an inbound frame, lent for the call, after which a sink that shares what the
+    /// walk reads may hold nothing ([`Self::hold`]). Defaults to the event that
     /// carries it ([`IterationEvent::InPlace`]).
     fn record(&mut self, record: InPlaceRecord<'_, '_>) {
         self.event(IterationEvent::InPlace(record));
@@ -1756,6 +1764,10 @@ impl<'a, F: EventSink + ?Sized> ReadSink<'a, F> {
 impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
     fn event(&mut self, event: IterationEvent<'_, '_>) {
         self.sink.event(event)
+    }
+
+    fn hold(&mut self) {
+        self.sink.hold()
     }
 
     #[cfg(feature = "alloc")]
@@ -2202,7 +2214,8 @@ macro_rules! read_lent_records {
     (
         $rules:ident, $payload:expr, $reliable:ident, $sn:ident, $priority:ident,
         $may_stop:ident, $lends:ident, $frame:ident, $member:ident, $aliases:ident,
-        $counted:expr, $admit:expr, $alone:expr, $dispatched:ident, $on_event:ident
+        $counted:expr, $admit:expr, $reaches:expr, $alone:expr, $dispatched:ident,
+        $on_event:ident
     ) => {
         crate::network_message::try_for_each_record_while(
             $rules,
@@ -2258,6 +2271,11 @@ macro_rules! read_lent_records {
                     &mut *$on_event,
                 );
                 $dispatched = true;
+                // What the member's row keeps is asked of the next record before it is handed.
+                #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+                if $reaches {
+                    $on_event.hold();
+                }
                 // A host with no room for another record ends the walk before the next, as a
                 // record read alone does.
                 Ok(if !$alone && (!$may_stop || $on_event.takes_another()) {
@@ -2410,7 +2428,7 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
     let counted = walk.counted;
     // A walk the session names no namespace for is admitted by `()`, which keeps every record.
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-    let mut admit_all = ();
+    let (reaches, mut admit_all) = (walk.admit.is_some(), ());
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
     let admit: &mut dyn crate::lent_ingress::LentIngress = match walk.admit {
         Some(admit) => admit,
@@ -2419,7 +2437,7 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
     let mut dispatched = false;
     let walked = read_lent_records!(
         rules, payload, reliable, sn, priority, may_stop, lends, frame, member, aliases, counted,
-        admit, false, dispatched, on_event
+        admit, reaches, false, dispatched, on_event
     );
     end_lent_walk!(lends, reliable, sn, priority, has_ext, walked, dispatched, on_event)
 }
@@ -2573,6 +2591,7 @@ pub fn walk_lent_repeats<F: RepeatSink>(
             aliases,
             &mut *counted,
             admit,
+            false,
             alone,
             dispatched,
             on_event
@@ -3251,6 +3270,8 @@ pub(crate) fn walk_rejoined<F: EventSink + ?Sized>(
         admit,
         &mut *sink,
     );
+    // The chain's buffer goes back to its stage, which the sink's lock keeps, as it is let go of.
+    sink.hold();
     if let ChainBytes::Kept(kept) = chain {
         sink.end_rejoined(kept);
     }
@@ -4065,5 +4086,47 @@ mod rejoined_frame_tests {
             [false, false],
             "CONTROL: a borrowed message is no frame"
         );
+    }
+
+    /// A rejoined message's walk holds the sink's lock again after its last record, before its
+    /// bytes go back to the stage that keeps them. The records themselves are handed with the lock
+    /// let go of by the one before. Turned red by a `walk_rejoined` that asks for no hold after
+    /// its records.
+    #[test]
+    fn a_rejoined_messages_bytes_are_let_go_of_under_the_sinks_lock() {
+        /// Whether the lock is held, and how many records were handed.
+        struct Lets(bool, usize);
+
+        impl super::EventSink for Lets {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn hold(&mut self) {
+                self.0 = true;
+            }
+
+            fn record(&mut self, _record: super::InPlaceRecord<'_, '_>) {
+                (self.0, self.1) = (false, self.1 + 1);
+            }
+        }
+
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        let mut count = |_: &crate::network_message::RecordClass<'_>| {};
+        let face = ChainFace::new(
+            crate::ext_admit::ChainRules::BUILD,
+            None,
+            true,
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            &mut count,
+        );
+        let message = two_requests();
+        let mut sink = Lets(true, 0);
+        let failed = walk_rejoined(
+            ChainBytes::Borrowed(&message),
+            (true, 0, crate::qos::Priority::DEFAULT),
+            face,
+            &mut sink,
+        );
+        assert!(failed.is_none(), "the message walks");
+        assert_eq!((sink.0, sink.1), (true, 2), "held again after both records");
     }
 }

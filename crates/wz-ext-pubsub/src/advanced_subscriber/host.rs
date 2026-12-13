@@ -106,8 +106,8 @@ use super::miss_listeners::{ListenerName, MissCallback, MissListeners};
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum HostError {
-    /// The engine is closed, or does not carry what the subscriber needs in this build (a
-    /// liveliness plane, a requesting end, periodic jobs); the text says which. A refusal and not
+    /// The engine does not carry what the subscriber needs in this build (a liveliness plane, a
+    /// requesting end, periodic jobs); the text says which. A refusal and not
     /// a degradation: the caller asked for it, and a subscriber that quietly lacks it is the
     /// failure nobody can see from outside.
     Refused(&'static str),
@@ -119,7 +119,8 @@ pub enum HostError {
         /// Which knob: `"max_samples"` or `"max_age"`.
         knob: &'static str,
     },
-    /// The engine refused a declaration the subscriber is made of, for this cause.
+    /// The engine refused the subscriber, or a declaration it is made of, for this cause: a
+    /// session closed, a key longer than a session stores, a table with no row left.
     Declined(Refusal),
     /// The heap had no room for what the subscriber's callbacks and jobs share, so nothing was
     /// declared.
@@ -1651,12 +1652,10 @@ fn admitted<E: SubscriberHost>(
         return Err(HostError::LinkGateWithoutHistory);
     }
     if engine.is_closed() {
-        return Err(HostError::Refused("the session is closed"));
+        return Err(HostError::Declined(Refusal::Closed));
     }
     if !FixedKey::fits(keyexpr.len()) {
-        return Err(HostError::Refused(
-            "the key expression is longer than a session stores",
-        ));
+        return Err(HostError::Declined(Refusal::KeyTooLong));
     }
     Ok(())
 }
@@ -1759,7 +1758,10 @@ fn declare_detection_token<E: SubscriberHost, D: Declarer<E>>(
 /// What every get of this subscriber asks: it reads each reply's timestamp (it is the
 /// runtime's own query, not an entity of the application), goes where the subscriber was told to,
 /// is bounded by the timeout so a get nobody answers ends, asks every queryable and not the best
-/// match, and takes every sample of a range and not the latest of each key.
+/// match, takes every sample of a range and not the latest of each key, and is asked at the
+/// request default QoS, as upstream's subscriber asks with the session's get
+/// (`zenoh-ext/src/advanced_subscriber.rs` @ `.get(Selector::from((query_expr, seq_num_range)))`),
+/// so a link with no room holds the get and the Final that ends it rather than dropping them.
 fn asked<'a, E: SubscriberHost>(shared: &Shared<E>, parameters: &'a GetParameters) -> QueryAsk<'a> {
     QueryAsk {
         expose_timestamp: ExposeTimestamp::Chosen(true),
@@ -1773,6 +1775,7 @@ fn asked<'a, E: SubscriberHost>(shared: &Shared<E>, parameters: &'a GetParameter
             timeout_ms: shared.timeout_ms,
             target: Some(QueryTarget::All),
             consolidation: Some(ConsolidationMode::None),
+            qos: QueryParts::PLAIN.dialect.request_qos(),
             ..QueryParts::PLAIN
         }
         .composed(),

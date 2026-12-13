@@ -120,6 +120,31 @@ impl Wire {
         wire
     }
 
+    /// A TCP conversation the high end opened, the low end's SYN/ACK seen
+    /// `round_trip_ns` after the SYN: how long a message takes from the capture
+    /// to the low end and one back.
+    pub(crate) fn opened_by_high(round_trip_ns: u64) -> Self {
+        let mut wire = Self::new(Link::Tcp, false);
+        let [low, high] = wire.next_seq;
+        let flagged = |mut packet: Vec<u8>, src, dst, flags: u8| {
+            packet[47] = flags;
+            packet[50..52].fill(0);
+            wz_packet_fixtures::fill_tcp_checksum(src, dst, &mut packet[34..54]);
+            packet
+        };
+        let syn = flagged(tcp_packet_reverse(high - 1, &[]), HIGH, LOW, 0x02);
+        let answer = flagged(tcp_packet(low - 1, &[]), LOW, HIGH, 0x12);
+        for (ns, packet) in [(0, syn), (round_trip_ns, answer)] {
+            let index = wire.packets.len();
+            wire.d
+                .push_packet_at_nanos(LINKTYPE_ETHERNET, index, Some(ns), &packet);
+            wire.packets.push(packet);
+        }
+        wire.send(true, Some(round_trip_ns), &init_wire(&ZID_LOW));
+        wire.send(false, Some(round_trip_ns), &init_wire(&ZID_HIGH));
+        wire
+    }
+
     /// One message from the low end (`from_low`) or the high end, taken at
     /// `ns`. On a stream it is length-prefixed, as the stream reader needs.
     pub(crate) fn send(&mut self, from_low: bool, ns: Option<u64>, message: &[u8]) {

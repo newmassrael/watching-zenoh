@@ -89,12 +89,18 @@ use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, FilteredWrite};
 /// pico's failed send too, the code pico's stream write answers when the stream did not take the
 /// whole frame (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`), and
 /// so is one a callback made that its link had no room for, which the reader may not wait for.
+/// A publication on a group whose link was lost is pico's failed send as well, the code pico's
+/// put answers where its link failed the send of its batch
+/// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`).
 fn publish_code(sent: Result<usize, FanoutError>) -> ZResult {
     match sent {
         Ok(_) => Z_OK,
-        Err(FanoutError::HeldConduit | FanoutError::Expired | FanoutError::NoRoom) => {
-            Z_ERR_TRANSPORT_TX_FAILED
-        }
+        Err(
+            FanoutError::HeldConduit
+            | FanoutError::Expired
+            | FanoutError::NoRoom
+            | FanoutError::LinkLost,
+        ) => Z_ERR_TRANSPORT_TX_FAILED,
         // A write to a set of nodes one of which nothing reached is sent to none, which its report
         // says (`ZEXT_SEND_NO_ROUTE`), and answered as a write to one node no link reaches is.
         #[cfg(feature = "publication-targets")]
@@ -162,6 +168,17 @@ mod publish_code_tests {
     fn a_publication_refused_for_room_answers_picos_failed_send() {
         assert_eq!(
             publish_code(Err(FanoutError::NoRoom)),
+            Z_ERR_TRANSPORT_TX_FAILED
+        );
+    }
+
+    /// A publication on a group whose link was lost answers pico's failed send, never `Z_OK` nor
+    /// the generic error. Turned red by `FanoutError::LinkLost` left out of `publish_code`'s
+    /// failed-send arm, which answers a put that left nowhere as the generic error.
+    #[test]
+    fn a_publication_on_a_lost_group_answers_picos_failed_send() {
+        assert_eq!(
+            publish_code(Err(FanoutError::LinkLost)),
             Z_ERR_TRANSPORT_TX_FAILED
         );
     }
@@ -2059,6 +2076,13 @@ impl PlainPublisher {
             None,
             filtered,
         ))
+    }
+
+    /// The engine's name of the publisher's write filter, which an advanced publisher's gate on its
+    /// links is stated on (`link-history-gate`).
+    #[cfg(feature = "link-history-gate")]
+    pub(crate) fn filter_id(&self) -> wz_capi_port::FilterId {
+        self.filter.id()
     }
 
     /// The publisher over the write filter declared for it (`filtered`), which counts

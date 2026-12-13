@@ -450,6 +450,112 @@ fn admit_to<Abi: EngineCallbacks>(
     }
 }
 
+/// The stack `reply` is admitted to its get with, read off the get's row in `tables`
+/// (`Dispatch::arrived_stack`): one body for a peer's reply and a routed one.
+#[cfg(all(feature = "query", feature = "pubsub-ts-stack"))]
+fn arrived_stack_in<Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
+    reply: &wz_session_core::reply_sink::ReplyRef<'_>,
+) -> Option<wz_session_core::ts_stack::TsStack> {
+    // A reply that carries no stack names no row to look at.
+    reply.ts_stack?;
+    let (_, row) = tables.pending_get(reply.rid)?;
+    row.callback().shown.arrival()?.arrived(reply)
+}
+
+/// The face a peer's Response came by, looked up once for the reply's whole hand
+/// (`Dispatch::reply_face`): its set, which the reply is read over and whose key gate admits it,
+/// and the session's tables, which hold the get's row it is admitted to. Every step of the hand
+/// reads the face through it, so none looks the face up again by its handle.
+#[cfg(feature = "query")]
+pub(super) struct ReplyFace<'d, Abi: EngineCallbacks> {
+    at: usize,
+    set: &'d mut FaceRow,
+    tables: &'d mut super::CoopTables<Abi>,
+}
+
+#[cfg(feature = "query")]
+impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
+    /// The reply of the Response `record` lends, read over the frame, the face's peer and `room`
+    /// as the face's dispatch reads it (`wz_session_core::reply::lend_response`), for a read that
+    /// hands it to the get it answers with the session let go of (`replies`). A record that is no
+    /// Response lends nothing.
+    pub(super) fn lend<'s, 'a: 's, 'f>(
+        &'s self,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'a, 'f>,
+        room: &'s mut wz_session_core::reply::ReplyRoom,
+    ) -> wz_session_core::reply::LentResponse<'s> {
+        let Some(response) = record.response_read() else {
+            return Ok(None);
+        };
+        let own = wz_session_core::pubsub::LocalSubscribers::own_space(&*self.tables);
+        let spaces = self
+            .set
+            .peer
+            .subscribers()
+            .mapping_spaces_over(own)
+            .from_sender(record.sender());
+        wz_session_core::reply::lend_response(response, spaces, room)
+    }
+
+    /// The owned projection of the Response `record` lends, which the lent form does not
+    /// represent (`OwedToProjection`): the reply its owned form delivers.
+    pub(super) fn project(
+        &mut self,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+    ) -> Option<wz_session_core::reply::InboundReply> {
+        let response = record.response()?;
+        let own = wz_session_core::pubsub::LocalSubscribers::own_space(&*self.tables);
+        let spaces = self
+            .set
+            .peer
+            .subscribers()
+            .mapping_spaces_over(own)
+            .from_sender(record.sender());
+        self.set.replies.project_response(response, spaces)
+    }
+
+    /// The stack `reply` is admitted to its get with (`Dispatch::arrived_stack`).
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub(super) fn arrived_stack(
+        &self,
+        reply: &wz_session_core::reply_sink::ReplyRef<'_>,
+    ) -> Option<wz_session_core::ts_stack::TsStack> {
+        arrived_stack_in(&*self.tables, reply)
+    }
+
+    /// Admit `reply`, lent (`Self::lend`) or projected (`Self::project`), to the get its id
+    /// names (the face's key gate, then the get's row the id carries, compared whole by the
+    /// admission), under the get's standing, the face's leg, its gate and its consolidation
+    /// (`SessionTables::admit_reply`): the call begun on the get's row for a reply let through, to
+    /// make once the session is let go of. A reply held back, dropped, or of a face the get's row
+    /// holds no leg of begins none.
+    pub(super) fn admit(
+        &mut self,
+        #[cfg(wz_group_senders)] sender: Option<
+            wz_session_core::multicast_peer_lost::MulticastPeerId,
+        >,
+        reply: &wz_session_core::reply_sink::ReplyRef<'_>,
+    ) -> Option<GetCall<Abi>> {
+        // Every leg to a peer carries its get's one id: the handle is read off it, and the face's
+        // key gate, the row and the face's leg are read by the one admission.
+        let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
+        // A group's reply is admitted as from the member that sent it; a link's names none.
+        #[cfg(wz_group_senders)]
+        let member = sender.as_ref().map(MulticastPeerId::as_slice);
+        #[cfg(not(wz_group_senders))]
+        let member = None;
+        admit_to(
+            self.tables,
+            get,
+            Answering::Reply(&mut self.set.replies),
+            self.at,
+            member,
+            reply,
+        )
+    }
+}
+
 /// The session's snapshots as the observer's fan of one face reads them: the engine hands every
 /// reply, token and Final its faces read to the gets' rows itself (`Dispatch::dispatch_record`),
 /// so the fan hands them none; it only keeps a token that answers a snapshot from the liveliness
@@ -490,8 +596,8 @@ type FaceAsks = NoRequesters;
 #[cfg(feature = "push")]
 pub(super) type PeerRoom = wz_session_core::pubsub::LentRoom<crate::FacePolicy>;
 
-/// What [`ControlParts::lend_token`] read a peer's Declare as, under the session's lock, for the read
-/// that hands it out with the lock let go of.
+/// What [`ControlParts::dispatch_declare_record`] read a peer's Declare as, under the session's
+/// lock, for the read that hands it out with the lock let go of.
 #[cfg(feature = "liveliness")]
 pub(super) enum TokenLent {
     /// No token to hand: a declaration of another kind, or a face the session no longer holds.
@@ -503,6 +609,31 @@ pub(super) enum TokenLent {
     /// A peer token bound or unbound in the face's peer table, what the liveliness subscribers
     /// are told of it written into the news the caller lent.
     News,
+}
+
+/// Where the Declare's own entry lends a peer's token (`ControlParts::dispatch_declare_record`),
+/// on the reader's stack, for the read that hands it out with the session's lock let go of.
+#[cfg(feature = "liveliness")]
+pub(super) struct TokenRoom {
+    /// What the token was read as.
+    pub(super) lent: TokenLent,
+    /// The key of a token that answers a pending liveliness get.
+    #[cfg(feature = "liveliness-get")]
+    pub(super) key: wz_session_core::wireexpr_resolve::KeyexprRow,
+    /// What the liveliness subscribers are told of any other token.
+    pub(super) news: wz_session_core::declare::liveliness_subscriber::TokenNews,
+}
+
+#[cfg(feature = "liveliness")]
+impl Default for TokenRoom {
+    fn default() -> Self {
+        Self {
+            lent: TokenLent::Nothing,
+            #[cfg(feature = "liveliness-get")]
+            key: wz_session_core::wireexpr_resolve::KeyexprRow::new_static(),
+            news: wz_session_core::declare::liveliness_subscriber::TokenNews::default(),
+        }
+    }
 }
 
 /// How a face reads its peer's Responses, a column of its row: its key gate and shared memory where
@@ -1434,13 +1565,16 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
     }
 
     /// A Declare of face `face` lent where its frame lies, which the one dispatch's Declare arm
-    /// hands here: to the subscribers' aliases and the declaration planes against that face's
-    /// tables (`SlotObserverOf::dispatch_declare_record`), then to the face's legs and the
-    /// snapshots' rows. A face the face table no longer holds hears nothing.
+    /// hands here, under one lookup of the face: its peer token lent into `token` (`lend_token`),
+    /// one a pending liveliness get claims going to that get alone, then the declaration to the
+    /// subscribers' aliases and the declaration planes against that face's tables
+    /// (`SlotObserverOf::dispatch_declare_record`), and to the face's legs and the snapshots'
+    /// rows. A face the face table no longer holds hears nothing and lends no token.
     pub(super) fn dispatch_declare_record(
         &mut self,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+        #[cfg(feature = "liveliness")] token: &mut TokenRoom,
     ) {
         #[cfg(feature = "declarations-synced-event")]
         let was_final = declarations_final(&*self.faces, face);
@@ -1452,6 +1586,24 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
             face,
             false,
             WithFace::new(&mut |app, delivery, set, asks, others| {
+                // The token is read under the lookup the planes are handed, so the Declare looks
+                // its face up once.
+                #[cfg(feature = "liveliness")]
+                {
+                    token.lent = lend_token(
+                        app,
+                        set,
+                        #[cfg(feature = "liveliness-get")]
+                        face.at(),
+                        record,
+                        token,
+                    );
+                    // A token a pending liveliness get claims is that get's alone: no plane reads it.
+                    #[cfg(feature = "liveliness-get")]
+                    if matches!(token.lent, TokenLent::Token(_)) {
+                        return;
+                    }
+                }
                 let others = others_of(others);
                 moves = app.dispatch_declare_record(
                     delivery,
@@ -1595,86 +1747,75 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
             }),
         );
     }
-    /// The peer token of the Declare of face `face` that `record` lends, read over the frame and
-    /// the face's peer under one lookup of the face, which marks no write of the face's tables
-    /// (`MatchingRead::written`): every Declare is read here first and most carry no token, so the
-    /// record's own dispatch marks what it moved (`Self::dispatch_declare_record`). An alive token
-    /// answering a pending liveliness get is that get's, its key written into `key`
-    /// (`TokenLent::Token`), and any other token bound or unbound is news for the liveliness
-    /// subscribers, written into `news` (`TokenLent::News`). Nothing for a declaration of another
-    /// kind, a token whose interest a pending get names, and a face the face table no longer holds.
-    #[cfg(feature = "liveliness")]
-    pub(super) fn lend_token(
-        &mut self,
-        face: HeldFace,
-        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
-        #[cfg(feature = "liveliness-get")] key: &mut wz_session_core::wireexpr_resolve::KeyexprRow,
-        news: &mut wz_session_core::declare::liveliness_subscriber::TokenNews,
-    ) -> TokenLent {
-        #[cfg(feature = "liveliness-get")]
-        let at = face.at();
-        let looked = face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut self.delivery.counts,
-            &mut *self.faces,
-            face,
+}
+
+/// The peer token of the Declare `record` lends, read over the frame and `set`, the set of the
+/// face at place `at`, under the one lookup of the face its Declare's entry made
+/// (`ControlParts::dispatch_declare_record`). It marks no write of the face's tables
+/// (`MatchingRead::written`): most Declares carry no token, and the entry marks what the planes
+/// moved. An alive token answering a pending liveliness get is that get's, its key written into
+/// `room`'s (`TokenLent::Token`), and any other token bound or unbound is news for the liveliness
+/// subscribers, written into `room`'s news (`TokenLent::News`). Nothing for a declaration of
+/// another kind, and a token whose interest a pending get names.
+#[cfg(feature = "liveliness")]
+fn lend_token<Abi: EngineCallbacks>(
+    app: &App<Abi>,
+    set: &mut FaceRow,
+    #[cfg(feature = "liveliness-get")] at: usize,
+    record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+    room: &mut TokenRoom,
+) -> TokenLent {
+    let Some(declare) = record.declare() else {
+        return TokenLent::Nothing;
+    };
+    let own = wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables);
+    // The aliases are read and the tokens written in one lend of the peer's tables.
+    let wz_session_core::peer_tables::PeerTablesMut {
+        subscribers,
+        remote,
+        ..
+    } = set.peer.views_mut();
+    let mut tokens = remote.into_tokens();
+    let spaces = subscribers
+        .into_shared()
+        .mapping_spaces_over(own)
+        .from_sender(record.sender());
+    // An alive token answering a pending liveliness get is that get's alone; a token whose
+    // interest a pending get names is left to the get's legs.
+    #[cfg(feature = "liveliness-get")]
+    {
+        // A snapshot is the face's while its column holds the face's place.
+        let pending = |id| snapshot_asked_of(&app.tables, id, at).is_some();
+        // The engine reads no count of keys past the room; the claim needs one to write to.
+        let mut oversize = 0;
+        let claimed = wz_session_core::declare::liveliness_get::claim_answering_token_view(
+            declare,
+            pending,
+            spaces,
+            &mut room.key,
+            &mut oversize,
         );
-        let app = &*self.app;
-        let Some(face) = looked else {
-            return TokenLent::Nothing;
-        };
-        let Some(declare) = record.declare() else {
-            return TokenLent::Nothing;
-        };
-        let own = wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables);
-        // The aliases are read and the tokens written in one lend of the peer's tables.
-        let wz_session_core::peer_tables::PeerTablesMut {
-            subscribers,
-            remote,
-            ..
-        } = face.peer.views_mut();
-        let mut tokens = remote.into_tokens();
-        let spaces = subscribers
-            .into_shared()
-            .mapping_spaces_over(own)
-            .from_sender(record.sender());
-        // An alive token answering a pending liveliness get is that get's alone; a token whose
-        // interest a pending get names is left to the get's legs.
-        #[cfg(feature = "liveliness-get")]
+        if let Some(interest_id) = claimed {
+            return TokenLent::Token(interest_id);
+        }
+        if declare
+            .interest_id
+            .as_option()
+            .copied()
+            .is_some_and(pending)
         {
-            // A snapshot is the face's while its column holds the face's place.
-            let pending = |id| snapshot_asked_of(&app.tables, id, at).is_some();
-            // The engine reads no count of keys past the room; the claim needs one to write to.
-            let mut oversize = 0;
-            let claimed = wz_session_core::declare::liveliness_get::claim_answering_token_view(
-                declare,
-                pending,
-                spaces,
-                key,
-                &mut oversize,
-            );
-            if let Some(interest_id) = claimed {
-                return TokenLent::Token(interest_id);
-            }
-            if declare
-                .interest_id
-                .as_option()
-                .copied()
-                .is_some_and(pending)
-            {
-                return TokenLent::Nothing;
-            }
+            return TokenLent::Nothing;
         }
-        // A peer's declarations of the initial interest are news to every row, as a live one is.
-        let historical = wz_session_core::extbound::answers_current_interest(
-            declare.interest_id.as_option().copied(),
-        );
-        let told = tokens.take_token_view(&declare.body, spaces, historical, news);
-        if told {
-            TokenLent::News
-        } else {
-            TokenLent::Nothing
-        }
+    }
+    // A peer's declarations of the initial interest are news to every row, as a live one is.
+    let historical = wz_session_core::extbound::answers_current_interest(
+        declare.interest_id.as_option().copied(),
+    );
+    let told = tokens.take_token_view(&declare.body, spaces, historical, &mut room.news);
+    if told {
+        TokenLent::News
+    } else {
+        TokenLent::Nothing
     }
 }
 
@@ -1989,8 +2130,14 @@ impl DispatchCounts {
     }
 
     /// How often a face's tables were looked up since the open: what a lent Push's count of its
-    /// lookups starts from (`Self::counted_push`).
-    #[cfg(all(feature = "push", feature = "std"))]
+    /// lookups starts from (`Self::counted_push`), and what a test of one record's lookups reads.
+    #[cfg(all(
+        feature = "std",
+        any(
+            feature = "push",
+            all(test, feature = "queryable", feature = "liveliness-get")
+        )
+    ))]
     pub(super) fn lookups(&self) -> u64 {
         self.face_lookups
     }
@@ -2362,7 +2509,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             sender,
             record,
         );
-        // A Response is counted where it is lent (`Self::lend_reply`).
+        // A Response is counted where its face is looked up (`Self::reply_face`).
         #[cfg(all(test, feature = "std"))]
         if record.response().is_none() {
             self.state.delivery.counts.replies_alone += 1;
@@ -2550,127 +2697,50 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             .project_in_place(&self.state.app.tables, record)
     }
 
-    /// The reply of the Response of face `face` that `record` lends, read over the frame, the
-    /// face's peer and `room` as the face's dispatch reads it
-    /// (`wz_session_core::reply::lend_response`), for a read that hands it to the get it
-    /// answers with the session let go of (`replies`). A record that is no Response, and a face
-    /// the face table no longer holds, lend nothing.
+    /// The face `face`, looked up once for the whole hand of a Response of it
+    /// (`Session::hand_reply`): its set and the session's tables, which the reply's read and its
+    /// admission both go through. `None` for a face the face table no longer holds.
     #[cfg(feature = "query")]
-    pub(super) fn lend_reply<'s, 'a: 's, 'f>(
-        &'s mut self,
-        face: HeldFace,
-        record: &wz_session_core::driver_loop::InPlaceRecord<'a, 'f>,
-        room: &'s mut wz_session_core::reply::ReplyRoom,
-    ) -> wz_session_core::reply::LentResponse<'s> {
-        let Some(response) = record.response_read() else {
-            return Ok(None);
-        };
+    pub(super) fn reply_face(&mut self, face: HeldFace) -> Option<ReplyFace<'_, Abi>> {
         // Handed to the gets alone, as a ResponseFinal is (`Self::dispatch_reply`).
         #[cfg(all(test, feature = "std"))]
         {
             self.state.delivery.counts.replies_alone += 1;
         }
-        match face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut self.state.delivery.counts,
-            &mut self.state.faces,
-            face,
-        ) {
-            Some(set) => {
-                let own =
-                    wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
-                let spaces = set
-                    .peer
-                    .subscribers()
-                    .mapping_spaces_over(own)
-                    .from_sender(record.sender());
-                wz_session_core::reply::lend_response(response, spaces, room)
-            }
-            None => Ok(None),
-        }
-    }
-
-    /// The owned projection of the Response of face `face` that `record` lends, which the lent
-    /// form does not represent (`OwedToProjection`): the reply its owned form delivers. A face the face table no longer holds projects nothing.
-    #[cfg(feature = "query")]
-    pub(super) fn project_reply(
-        &mut self,
-        face: HeldFace,
-        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
-    ) -> Option<wz_session_core::reply::InboundReply> {
-        let response = record.response()?;
         let set = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
             &mut self.state.faces,
             face,
         )?;
-        let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
-        let spaces = set
-            .peer
-            .subscribers()
-            .mapping_spaces_over(own)
-            .from_sender(record.sender());
-        set.replies.project_response(response, spaces)
-    }
-
-    /// Admit `reply`, lent (`Self::lend_reply`) or projected by [`Self::project_reply`], to the
-    /// get its id names (the face's key gate, then the get's row the id carries, compared whole by
-    /// the admission), under the get's standing, the face's leg, its gate and its consolidation
-    /// (`SessionTables::admit_reply`): the call begun on the get's row for a reply let through, to
-    /// make once the session is let go of. A reply held back, dropped, of a face the get's row
-    /// holds no leg of, or of a face the face table no longer holds begins none.
-    #[cfg(feature = "query")]
-    pub(super) fn admit_reply(
-        &mut self,
-        face: HeldFace,
-        #[cfg(wz_group_senders)] sender: Option<
-            wz_session_core::multicast_peer_lost::MulticastPeerId,
-        >,
-        reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-    ) -> Option<GetCall<Abi>> {
-        let set = face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut self.state.delivery.counts,
-            &mut self.state.faces,
-            face,
-        )?;
-        // Every leg to a peer carries its get's one id: the handle is read off it, and the face's
-        // key gate, the row and the face's leg are read by the one admission.
-        let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
-        // A group's reply is admitted as from the member that sent it; a link's names none.
-        #[cfg(wz_group_senders)]
-        let member = sender.as_ref().map(MulticastPeerId::as_slice);
-        #[cfg(not(wz_group_senders))]
-        let member = None;
-        admit_to(
-            &mut self.state.app.tables,
-            get,
-            Answering::Reply(&mut set.replies),
-            face.at(),
-            member,
-            reply,
-        )
+        Some(ReplyFace {
+            at: face.at(),
+            set,
+            tables: &mut self.state.app.tables,
+        })
     }
 
     /// The stack `reply` is admitted to its get with and handed on with: its own, completed by
     /// what the get's options state completes it (`QueryOptions::with_reply_arrival`), here,
     /// ahead of the consolidation that may hold the reply until the get ends, as upstream's node
     /// records a reply's receive on its arrival. `None` for a reply its get completes nothing of,
-    /// one that carries no stack, and one that names no get.
-    #[cfg(all(feature = "query", feature = "pubsub-ts-stack"))]
+    /// one that carries no stack, and one that names no get. A peer's reply is completed over the
+    /// face its hand looked up (`ReplyFace::arrived_stack`); a routed reply and the session's own
+    /// are completed here.
+    #[cfg(all(
+        feature = "query",
+        feature = "pubsub-ts-stack",
+        any(feature = "router", feature = "local-queryable")
+    ))]
     pub(super) fn arrived_stack(
         &self,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) -> Option<wz_session_core::ts_stack::TsStack> {
-        // A reply that carries no stack names no row to look at.
-        reply.ts_stack?;
-        let (_, row) = self.state.app.tables.pending_get(reply.rid)?;
-        row.callback().shown.arrival()?.arrived(reply)
+        arrived_stack_in(&self.state.app.tables, reply)
     }
 
     /// Admit `reply`, made by one of the session's own queryables, to the get its leg on the
-    /// session's own queryables names, as [`Self::admit_reply`] admits a peer's.
+    /// session's own queryables names, as [`ReplyFace::admit`] admits a peer's.
     #[cfg(feature = "local-queryable")]
     pub(super) fn admit_local_reply(
         &mut self,
@@ -2699,7 +2769,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     }
 
     /// Admit `reply`, which the router routed to the session's get its leg on the router names,
-    /// read through `receive`, as [`Self::admit_reply`] admits a peer's.
+    /// read through `receive`, as [`ReplyFace::admit`] admits a peer's.
     #[cfg(all(feature = "query", feature = "router"))]
     pub(super) fn admit_routed_reply(
         &mut self,
@@ -2850,9 +2920,10 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     }
 
     /// Admit `reply`, the alive token claimed for the snapshot `interest_id` names on face `face`
-    /// (`Self::claim_token`), to that snapshot's row, as [`Self::admit_reply`] admits a peer's
-    /// reply: the call begun for it, to make once the session is let go of.
-    /// A face the face table no longer holds, and a snapshot no leg of it names, begin none.
+    /// (`ControlParts::dispatch_declare_record`), to that snapshot's row, as [`ReplyFace::admit`]
+    /// admits a peer's reply: the call begun for it, to make once the session is let go of. Read
+    /// by the face's place alone, with no look at the face: the token was claimed from the face's
+    /// set under the hold this admission is made under. A snapshot no leg of it names begins none.
     #[cfg(feature = "liveliness-get")]
     pub(super) fn admit_token(
         &mut self,
@@ -2860,12 +2931,6 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         interest_id: u64,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) -> Option<GetCall<Abi>> {
-        face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut self.state.delivery.counts,
-            &mut self.state.faces,
-            face,
-        )?;
         let get = self
             .state
             .app
