@@ -943,7 +943,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
 
     /// Record that `id` of `kind` repeats an entity the application was told of under `told`;
     /// nothing for a kind that keeps no repeats.
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", feature = "codec-declare"))]
     fn alias_insert(&mut self, keys: &P::Keys, kind: DeclKind, id: u64, told: u64) {
         let (Some(at), Some(slot)) = (kind.tabled(), kind.repeats()) else {
             return;
@@ -953,7 +953,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     }
 
     /// Forget the repeat `id` of `kind`, the id it stood for if it was one.
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", feature = "codec-declare"))]
     fn alias_remove(&mut self, keys: &P::Keys, kind: DeclKind, id: u64) -> Option<u64> {
         let (at, slot) = (kind.tabled()?, kind.repeats()?);
         // SAFETY: as `declared_ref`'s.
