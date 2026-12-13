@@ -8880,6 +8880,23 @@
       "carry_forward_bullets": [
         "the savings named are estimates read from the line records"
       ]
+    },
+    "Round 5742": {
+      "decision_summary": "Bind a group's key aliases up to the rows the session holds, and hold them only where members' keys are read.",
+      "changes_bullets": [
+        "fix(session-core): Keep the reserving bind in every build.",
+        "fix(capi-coop): Reserve members' keyexprs only where they are kept.",
+        "fix(session-core): Bind a group's keyexprs past one peer's in a pool."
+      ],
+      "verification_bullets": [
+        "id_map 41, coop group and arena 246, pico 1; clippy in seven forms; size 0/0/0 and the ship library -8"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "not run on Windows"
+      ]
     }
   },
   "inventory_entries": {
