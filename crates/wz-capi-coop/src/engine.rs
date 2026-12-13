@@ -807,7 +807,8 @@ pub struct CoopConfig<E = Vec<String>> {
     /// The longest a read waits for its link to have something to read before it steps the
     /// session, in milliseconds; a read returns as soon as something is there. The wait is made
     /// with nothing of the session held, on a link whose network stack lets its owner wait
-    /// (`SessionDatagramLink::input_wait`); a link whose stack does not waits in its own loop.
+    /// (`SessionDatagramLink::input_wait`); a link whose stack does not, a datagram link's or a
+    /// stream's, bounds it at a look (`session_drive::LOOK_US`), after which it is stepped again.
     pub idle_wait_ms: u32,
     /// The endpoints to listen on (`tcp/a.b.c.d:port` or `udp/a.b.c.d:port`; port 0 has the stack
     /// choose one, read back with `Session::listening`), which the session takes inbound links
@@ -12406,8 +12407,8 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     fn left_due_us(&self) -> u64;
 
     /// What a read waits for before it steps the session: the link's next input, for at most
-    /// [`CoopConfig::idle_wait_ms`] and at most `most_us` microseconds, unless the link already holds some or
-    /// waits in its own loop;
+    /// [`CoopConfig::idle_wait_ms`] and at most `most_us` microseconds, unless the link already
+    /// holds some, and for no more than a look where a link gives no wait;
     /// and while no link is open, the next dial, for no longer either. zenoh-pico's read waits
     /// the same way, on a socket whose receive timeout is that long (`Z_CONFIG_SOCKET_TIMEOUT`).
     /// Bounded at nothing, the wait is a look of no time where a step reads only what a wait found

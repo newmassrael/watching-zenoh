@@ -2232,7 +2232,7 @@ async fn r2389_an_established_session_still_closes_session_scoped() {
 /// OpenAck after `Established` reset the RX SN baseline -- the parse step
 /// applied every OpenAck's `initial_sn` -- and a frame the session had
 /// already delivered was delivered again. An OpenAck is now admitted only
-/// while one is awaited, from the OpenSyn send to the OpenAck it asks for.
+/// in the machine's step that awaits one, `GotInitAck`.
 ///
 /// The replay announces a different `initial_sn`, so "the baseline did not
 /// move" is a claim about the replay and not about two equal seeds.
@@ -2247,8 +2247,9 @@ async fn a_replayed_open_ack_after_established_is_not_admitted() {
         &[0x11; 8],
     )))]);
     let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
-    assert!(
-        actions.open_ack_awaited(),
+    assert_eq!(
+        engine.get_current_state(),
+        S::GotInitAck,
         "the OpenSyn is out, so an OpenAck is awaited"
     );
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_openack_wire(0)))]);
@@ -2286,10 +2287,6 @@ async fn a_replayed_open_ack_after_established_is_not_admitted() {
         actions.rx_sn(),
         rx_before,
         "the replay did not move the RX baseline"
-    );
-    assert!(
-        !actions.open_ack_awaited(),
-        "because the admitted OpenAck ended the wait"
     );
 }
 
