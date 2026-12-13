@@ -8964,6 +8964,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5746": {
+      "decision_summary": "Grant no link a narrowed allow cannot judge.",
+      "changes_bullets": [
+        "fix(access-control): Grant no link a narrowed allow cannot judge."
+      ],
+      "verification_bullets": [
+        "access-control 12, router-core 7; the new test was red before; clippy; 14 static gates; size 0/0/0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a group stated without an interface is no longer admitted by an allow narrowed to one; capi-coop rule tests were running at the filing"
+      ]
     }
   },
   "inventory_entries": {
