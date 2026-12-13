@@ -250,66 +250,80 @@ impl Seen {
     }
 }
 
-/// The first unicast address of the family `v6` names, not a loopback's, of an interface `source`
-/// lists that can carry multicast, with that interface's index; `Ok(None)` when none holds one,
-/// [`IfaceResolveError::Undetermined`] when the entries could not be read. See
-/// [`InterfaceTable::link_interface`] for the rule. The index is asked of the system for the
-/// entry taken alone.
+/// Which interfaces a question of the walk takes an address of.
 #[cfg(unix)]
-fn link_interface_in(
-    source: Source<'_>,
-    v6: bool,
-) -> Result<Option<MulticastInterface>, IfaceResolveError> {
-    let mut first = None;
-    let read = source(&mut |entry: Entry<'_>| {
-        if first.is_some() || !entry.carries_multicast() {
-            return;
-        }
-        let routable = entry
-            .unicast()
-            .filter(|address| !address.is_loopback() && address.is_ipv6() == v6);
-        if let Some(address) = routable {
-            first = Some(MulticastInterface {
-                index: entry.interface_index(),
-                address: *address,
-            });
-        }
-    });
-    if read {
-        Ok(first)
-    } else {
-        Err(IfaceResolveError::Undetermined)
-    }
+#[derive(Clone, Copy)]
+enum Asked<'n> {
+    /// Every one that can carry multicast.
+    Multicast,
+    /// Every one that can carry multicast, by an address that is not a loopback's.
+    Routable,
+    /// The one of this name, refused where it is absent, down or without a carrier.
+    Named(&'n [u8]),
 }
 
-/// The unicast addresses `keep` takes of the interface `source` lists by `name`, folded into
-/// `out`, or why there are none to give. See [`InterfaceTable::unicast_addresses_of_interface`] for
-/// the rule.
+/// The first address of the family `v6` names of every interface `source` lists that `asked`
+/// takes, one for each interface with its index, folded into `out`: an entry is taken when no
+/// answer of its interface's index was, so the walk keeps no list of names and makes none.
+/// [`IfaceResolveError::Undetermined`] when the entries could not be read. The one body of a
+/// scouting window's question, an unpinned link's and an `#iface=`'s, out of line: in line each
+/// carried the walk's visit of its own. See [`InterfaceTable`] for each one's rule.
 #[cfg(unix)]
-fn unicast_of_interface_in(
+#[inline(never)]
+fn interfaces_in(
     source: Source<'_>,
-    name: &[u8],
-    keep: &dyn Fn(&IpAddr) -> bool,
-    out: &mut [IpAddr],
+    asked: Asked<'_>,
+    v6: bool,
+    out: &mut [MulticastInterface],
 ) -> Result<Kept, IfaceResolveError> {
     let mut fold = Fold::new(out);
-    let mut seen = Seen::default();
+    // What a name asks the walk to show; a question that names none has nothing to show.
+    let unnamed = !matches!(asked, Asked::Named(_));
+    let mut seen = Seen {
+        found: unnamed,
+        up: unnamed,
+        running: unnamed,
+    };
     let read = source(&mut |entry: Entry<'_>| {
-        if entry.name != name {
+        if let Asked::Named(name) = asked {
+            if entry.name != name {
+                return;
+            }
+            seen.found = true;
+            seen.up |= entry.up;
+            seen.running |= entry.running;
+        } else if !entry.carries_multicast() {
             return;
         }
-        seen.found = true;
-        seen.up |= entry.up;
-        seen.running |= entry.running;
-        if let Some(address) = entry.unicast().filter(|address| keep(address)) {
-            fold.keep(*address, |held| held == address);
+        let Some(&address) = entry.unicast().filter(|address| address.is_ipv6() == v6) else {
+            return;
+        };
+        if matches!(asked, Asked::Routable) && address.is_loopback() {
+            return;
         }
+        let index = entry.interface_index();
+        fold.keep(MulticastInterface { index, address }, |held| {
+            held.index == index
+        });
     });
     if !read {
         return Err(IfaceResolveError::Undetermined);
     }
     seen.usable()?;
     Ok(fold.kept)
+}
+
+/// The first interface `source` lists that `asked` takes, `Ok(None)` when none holds an address
+/// of the family `v6` names ([`interfaces_in`]).
+#[cfg(unix)]
+fn first_interface_in(
+    source: Source<'_>,
+    asked: Asked<'_>,
+    v6: bool,
+) -> Result<Option<MulticastInterface>, IfaceResolveError> {
+    let mut first = [MulticastInterface::EMPTY];
+    let kept = interfaces_in(source, asked, v6, &mut first)?;
+    Ok(first.first().copied().filter(|_| kept.len != 0))
 }
 
 /// The index of every interface `source` lists that holds `address`, folded into `out`; an index
@@ -355,32 +369,6 @@ fn names_of_address_in(source: Source<'_>, address: IpAddr, each: &mut dyn FnMut
         }
     });
     read && !unnamed
-}
-
-/// The first address of the family `v6` names of every interface `source` lists that can carry
-/// multicast, one for each interface, folded into `out`: an entry is taken when no answer of its
-/// interface's index was, so the walk keeps no list of names and makes none. `None` when the
-/// entries could not be read. See [`InterfaceTable::multicast_interface_addresses`] for the rule.
-#[cfg(unix)]
-fn multicast_interfaces_in(
-    source: Source<'_>,
-    v6: bool,
-    out: &mut [MulticastInterface],
-) -> Option<Kept> {
-    let mut fold = Fold::new(out);
-    let read = source(&mut |entry: Entry<'_>| {
-        if !entry.carries_multicast() {
-            return;
-        }
-        let Some(&address) = entry.unicast().filter(|address| address.is_ipv6() == v6) else {
-            return;
-        };
-        let index = entry.interface_index();
-        fold.keep(MulticastInterface { index, address }, |held| {
-            held.index == index
-        });
-    });
-    read.then_some(fold.kept)
 }
 
 /// The one walk of the host's interfaces on Linux: every entry `getifaddrs` would list, read from
@@ -570,8 +558,9 @@ impl InterfaceTable {
     /// reach no node the first does not, and a loopback has no `IFF_MULTICAST` on the hosts this
     /// crate is built for, so the flag test leaves it out.
     pub fn multicast_interface_addresses(&self, v6: bool, out: &mut [MulticastInterface]) -> Kept {
-        multicast_interfaces_in(
+        interfaces_in(
             &|visit: &mut dyn FnMut(Entry<'_>)| self.each(visit),
+            Asked::Multicast,
             v6,
             out,
         )
@@ -584,27 +573,28 @@ impl InterfaceTable {
     /// one. Upstream's link takes the same address, the first that suits it of
     /// `get_unicast_addresses_of_multicast_interfaces`, and joins and sends on its interface.
     pub fn link_interface(&self, v6: bool) -> Option<MulticastInterface> {
-        link_interface_in(&|visit: &mut dyn FnMut(Entry<'_>)| self.each(visit), v6)
-            .ok()
-            .flatten()
+        first_interface_in(
+            &|visit: &mut dyn FnMut(Entry<'_>)| self.each(visit),
+            Asked::Routable,
+            v6,
+        )
+        .ok()
+        .flatten()
     }
 
-    /// The unicast addresses `keep` takes of the interface named `name`, once each and in the
-    /// table's order, folded into `out`, or why there are none to give: an interface that is
-    /// absent, down or without a carrier is refused in that order, as upstream refuses it; one that
-    /// is up and running and holds no such address keeps none, which the caller judges for the
-    /// family it needs.
-    pub fn unicast_addresses_of_interface(
+    /// The interface named `name` by its first unicast address of the family `v6` names, in the
+    /// table's order, with its index, or why there is none to give: an interface that is absent,
+    /// down or without a carrier is refused in that order, as upstream refuses it; one that is up
+    /// and running and holds no such address is `None`, which the caller judges.
+    pub fn interface_named(
         &self,
         name: &str,
-        keep: &dyn Fn(&IpAddr) -> bool,
-        out: &mut [IpAddr],
-    ) -> Result<Kept, IfaceResolveError> {
-        unicast_of_interface_in(
+        v6: bool,
+    ) -> Result<Option<MulticastInterface>, IfaceResolveError> {
+        first_interface_in(
             &|visit: &mut dyn FnMut(Entry<'_>)| self.each(visit),
-            name.as_bytes(),
-            keep,
-            out,
+            Asked::Named(name.as_bytes()),
+            v6,
         )
     }
 
@@ -684,7 +674,7 @@ fn c_int_of(family: libc::sa_family_t) -> libc::c_int {
 /// `InterfaceTable::multicast_interface_addresses`.
 #[cfg(unix)]
 pub fn multicast_interface_addresses(v6: bool, out: &mut [MulticastInterface]) -> Option<Kept> {
-    multicast_interfaces_in(&each_interface, v6, out)
+    interfaces_in(&each_interface, Asked::Multicast, v6, out).ok()
 }
 
 /// The interfaces a walk hands a scouting window: one past the most it asks on, so that a window
@@ -712,7 +702,7 @@ pub fn walk_multicast_interfaces(v6: bool, each: &mut dyn FnMut(MulticastInterfa
 /// The system's index of the interface whose name is `name`, 0 for none: a name with a NUL in
 /// it, at which the system would read a shorter name, or longer than an interface's name can be,
 /// is none. The name is copied with its terminator into a buffer of the stack, so no text of it is
-/// made on the heap. Out of line: the walk's entries and a locator's `#iface=` both read by it.
+/// made on the heap. Out of line: every question of the walk that names an interface reads by it.
 #[cfg(unix)]
 #[inline(never)]
 fn index_of_name_bytes(name: &[u8]) -> u32 {
@@ -733,31 +723,18 @@ fn index_of_name_bytes(name: &[u8]) -> u32 {
 /// address. See `InterfaceTable::link_interface`.
 #[cfg(unix)]
 pub fn link_interface(v6: bool) -> Result<Option<MulticastInterface>, IfaceResolveError> {
-    link_interface_in(&each_interface, v6)
+    first_interface_in(&each_interface, Asked::Routable, v6)
 }
 
-/// The unicast addresses `keep` takes of the interface named `name`, read from the host's list now
-/// where the system holds it and folded into `out`. See
-/// `InterfaceTable::unicast_addresses_of_interface`.
+/// The interface named `name`, by its first unicast address of the family `v6` names and with its
+/// index, read from the host's list now where the system holds it. See
+/// `InterfaceTable::interface_named`.
 #[cfg(unix)]
-pub fn unicast_addresses_of_interface(
+pub fn interface_named(
     name: &str,
-    keep: &dyn Fn(&IpAddr) -> bool,
-    out: &mut [IpAddr],
-) -> Result<Kept, IfaceResolveError> {
-    unicast_of_interface_in(&each_interface, name.as_bytes(), keep, out)
-}
-
-/// The system's index of the interface named `name`: what an IPv6 group is joined on and sent out
-/// of, where an IPv4 one names an address. A name the system does not know, or one with a NUL in
-/// it, which can name no interface, is [`IfaceResolveError::NotFound`]. Read by the one reader of
-/// an index by name, as a walk reads an entry's (`index_of_name_bytes`).
-#[cfg(unix)]
-pub fn interface_index_of_name(name: &str) -> Result<u32, IfaceResolveError> {
-    match index_of_name_bytes(name.as_bytes()) {
-        0 => Err(IfaceResolveError::NotFound),
-        index => Ok(index),
-    }
+    v6: bool,
+) -> Result<Option<MulticastInterface>, IfaceResolveError> {
+    first_interface_in(&each_interface, Asked::Named(name.as_bytes()), v6)
 }
 
 /// The index of every interface that holds `address`, read from the host's list now where the
@@ -813,7 +790,7 @@ pub fn link_interface(v6: bool) -> Result<Option<MulticastInterface>, IfaceResol
 /// `pub fn get_interface(name: &str) -> ZResult<Option<IpAddr>> {`): a group joined on an adapter
 /// that is down hears nothing and says nothing.
 #[cfg(windows)]
-pub fn unicast_addresses_of_interface(
+fn unicast_addresses_of_interface(
     name: &str,
     keep: &dyn Fn(&IpAddr) -> bool,
     out: &mut [IpAddr],
@@ -837,12 +814,34 @@ pub fn unicast_addresses_of_interface(
     Ok(fold.kept)
 }
 
+/// The adapter named `name`, by its first unicast address of the family `v6` names, with the index
+/// an IPv6 group is joined on; an IPv4 one is named by its address, its index 0. `Ok(None)` for an
+/// adapter that holds no address of the family.
+#[cfg(windows)]
+pub fn interface_named(
+    name: &str,
+    v6: bool,
+) -> Result<Option<MulticastInterface>, IfaceResolveError> {
+    let mut first = [MulticastInterface::EMPTY.address];
+    let kept =
+        unicast_addresses_of_interface(name, &|address| address.is_ipv6() == v6, &mut first)?;
+    let Some(address) = first.first().copied().filter(|_| kept.len != 0) else {
+        return Ok(None);
+    };
+    let index = if v6 {
+        interface_index_of_name(name)?
+    } else {
+        0
+    };
+    Ok(Some(MulticastInterface { index, address }))
+}
+
 /// The index an IPv6 group is joined on and sent out of, of the adapter named `name`: the
 /// `Ipv6IfIndex` of the adapter whose IPv6 address [`unicast_addresses_of_interface`] gives first,
 /// by the same names and with the same refusals; a name whose adapters hold no IPv6 address has no
 /// such index and is [`IfaceResolveError::NotFound`].
 #[cfg(windows)]
-pub fn interface_index_of_name(name: &str) -> Result<u32, IfaceResolveError> {
+fn interface_index_of_name(name: &str) -> Result<u32, IfaceResolveError> {
     use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
     let mut first = None;
     let mut seen = Seen::default();
@@ -1694,11 +1693,6 @@ mod tests {
                 Kept { len: 1, more: true }
             );
             assert_eq!(one[0].address, ip("10.0.0.5"));
-            let mut two = [ip("::"); 2];
-            assert_eq!(
-                table().unicast_addresses_of_interface("eth0", &|_| true, &mut two),
-                Ok(Kept { len: 2, more: true })
-            );
             let mut none: [u32; 0] = [];
             assert_eq!(
                 table().indices_of_address(ip("fe80::5"), &mut none),
@@ -1706,9 +1700,8 @@ mod tests {
             );
         }
 
-        /// An answer is kept once, by what its question tells answers apart by: an address an
-        /// interface lists twice, an index two entries of one interface give, and one row for each
-        /// interface asked by, whose second address is another row's answer and not one left out.
+        /// An answer is kept once, by what its question tells answers apart by: an index two entries
+        /// of one interface give, and one row for each interface asked by, whose second address is another row's answer and not one left out.
         /// Turned red by a fold that keeps the same answer again, or marks one it holds as left out.
         #[test]
         fn an_answer_held_already_is_not_kept_again() {
@@ -1727,15 +1720,6 @@ mod tests {
             let mut asked = [MulticastInterface::EMPTY; 1];
             assert_eq!(twice.multicast_interface_addresses(false, &mut asked), one);
             assert_eq!(asked[0].address, ip("10.0.0.5"));
-            let mut addresses = [ip("::"); 2];
-            assert_eq!(
-                twice.unicast_addresses_of_interface("eth0", &|_| true, &mut addresses),
-                Ok(Kept {
-                    len: 2,
-                    more: false
-                })
-            );
-            assert_eq!(addresses, [ip("10.0.0.5"), ip("10.0.0.6")]);
         }
 
         /// A walk that could not read its entries answers that, never an empty answer: each
@@ -1744,21 +1728,14 @@ mod tests {
         #[test]
         fn a_list_that_could_not_be_read_is_an_answer_of_its_own() {
             let unread: Source<'_> = &|_: &mut dyn FnMut(Entry<'_>)| false;
-            let mut addresses = [ip("::"); 4];
-            assert_eq!(
-                link_interface_in(unread, false),
-                Err(IfaceResolveError::Undetermined)
-            );
-            assert_eq!(
-                unicast_of_interface_in(unread, b"eth0", &|_| true, &mut addresses),
-                Err(IfaceResolveError::Undetermined)
-            );
+            for asked in [Asked::Multicast, Asked::Routable, Asked::Named(b"eth0")] {
+                assert_eq!(
+                    interfaces_in(unread, asked, false, &mut [MulticastInterface::EMPTY; 4]),
+                    Err(IfaceResolveError::Undetermined)
+                );
+            }
             assert_eq!(
                 indices_of_address_in(unread, ip("10.0.0.5"), &mut [0u32; 4]),
-                None
-            );
-            assert_eq!(
-                multicast_interfaces_in(unread, false, &mut [MulticastInterface::EMPTY; 4]),
                 None
             );
         }
@@ -1813,47 +1790,34 @@ mod tests {
             assert_eq!(InterfaceTable::default().link_interface(false), None);
         }
 
-        /// A named interface answers with its unicast addresses, its joined group left out; one
-        /// that is absent, down or without carrier is refused for that, and one that is up and
-        /// running and holds no address answers with none.
+        /// A named interface answers with its first address of the family asked for and its index,
+        /// past its joined group and whether it can carry multicast or not; one that is absent,
+        /// down or without carrier is refused for that, and one that is up and running and holds no
+        /// address of the family answers with none. Turned red by a question that takes another
+        /// interface's address, asks a named one whether it carries multicast, or answers an
+        /// interface that is not usable as one that holds nothing.
         #[test]
-        fn a_named_interface_answers_with_its_addresses_or_why_not() {
+        fn a_named_interface_answers_with_its_first_address_or_why_not() {
             let table = table();
-            let mut held = [ip("::"); 8];
-            let any = |_: &IpAddr| true;
-            assert_eq!(
-                table.unicast_addresses_of_interface("eth0", &any, &mut held),
-                Ok(Kept {
-                    len: 3,
-                    more: false
-                })
-            );
-            assert_eq!(held[..3], [ip("fe80::5"), ip("10.0.0.5"), ip("10.0.0.6")]);
-            assert_eq!(
-                table.unicast_addresses_of_interface("eth0", &IpAddr::is_ipv6, &mut held),
-                Ok(Kept {
-                    len: 1,
-                    more: false
-                })
-            );
-            assert_eq!(held[0], ip("fe80::5"));
-            assert_eq!(
-                table.unicast_addresses_of_interface("nope", &any, &mut held),
-                Err(IfaceResolveError::NotFound)
-            );
-            assert_eq!(
-                table.unicast_addresses_of_interface("down0", &any, &mut held),
-                Err(IfaceResolveError::NotUp)
-            );
-            assert_eq!(
-                table.unicast_addresses_of_interface("nocarrier0", &any, &mut held),
-                Err(IfaceResolveError::NotRunning)
-            );
-            let bare = InterfaceTable::from_rows(alloc::vec![row("tun0", 9, MULTICAST, None)]);
-            assert_eq!(
-                bare.unicast_addresses_of_interface("tun0", &any, &mut held),
-                Ok(Kept::default())
-            );
+            let of = |index, address| {
+                Ok(Some(MulticastInterface {
+                    index,
+                    address: ip(address),
+                }))
+            };
+            assert_eq!(table.interface_named("eth0", false), of(2, "10.0.0.5"));
+            assert_eq!(table.interface_named("eth0", true), of(2, "fe80::5"));
+            assert_eq!(table.interface_named("lo", false), of(1, "127.0.0.1"));
+            assert_eq!(table.interface_named("wlan0", true), Ok(None));
+            for (name, why) in [
+                ("nope", IfaceResolveError::NotFound),
+                ("down0", IfaceResolveError::NotUp),
+                ("nocarrier0", IfaceResolveError::NotRunning),
+            ] {
+                for v6 in [false, true] {
+                    assert_eq!(table.interface_named(name, v6), Err(why), "{name}");
+                }
+            }
         }
 
         /// An address selects the index of every interface that holds it, once each; an IPv4
@@ -1917,26 +1881,25 @@ mod tests {
         }
 
         /// Each question the host's list answers by its walk is the answer of the table read from
-        /// it: the interface a link of each family takes, each named interface's addresses or why
+        /// it: the interface a link of each family takes, each named interface of each family or why
         /// not, and the indices of each address an entry holds, the walk asking an index of the
         /// system only for an entry that holds the address. Turned red by a walk that reads an
         /// entry otherwise than the table, or an index asked of another entry.
         #[test]
         fn the_hosts_list_answers_each_question_as_its_table_does() {
             let table = InterfaceTable::read().expect("getifaddrs reads the host's table");
-            let any = |_: &IpAddr| true;
             for v6 in [false, true] {
                 assert_eq!(link_interface(v6), Ok(table.link_interface(v6)), "{v6}");
             }
-            let (mut walked, mut read) = ([ip("::"); 64], [ip("::"); 64]);
             for row in &table.rows {
-                assert_eq!(
-                    unicast_addresses_of_interface(&row.name, &any, &mut walked),
-                    table.unicast_addresses_of_interface(&row.name, &any, &mut read),
-                    "{}",
-                    row.name
-                );
-                assert_eq!(walked, read, "{}", row.name);
+                for v6 in [false, true] {
+                    assert_eq!(
+                        interface_named(&row.name, v6),
+                        table.interface_named(&row.name, v6),
+                        "{}",
+                        row.name
+                    );
+                }
                 if let Some(address) = row.address {
                     let (mut walked, mut read) = ([0u32; 16], [0u32; 16]);
                     assert_eq!(
@@ -1948,7 +1911,7 @@ mod tests {
                 }
             }
             assert_eq!(
-                unicast_addresses_of_interface("wz-no-such-interface", &any, &mut walked),
+                interface_named("wz-no-such-interface", false),
                 Err(IfaceResolveError::NotFound)
             );
         }
@@ -1981,7 +1944,7 @@ mod tests {
             for row in &table.rows {
                 assert_eq!(
                     row.index,
-                    interface_index_of_name(&row.name).unwrap_or(0),
+                    index_of_name_bytes(row.name.as_bytes()),
                     "{}",
                     row.name
                 );
@@ -1992,14 +1955,8 @@ mod tests {
         /// A name no interface has, and one that cannot be a name, find no index.
         #[test]
         fn a_name_no_interface_has_finds_no_index() {
-            assert_eq!(
-                interface_index_of_name("wz-no-such-interface"),
-                Err(IfaceResolveError::NotFound)
-            );
-            assert_eq!(
-                interface_index_of_name("bad\0name"),
-                Err(IfaceResolveError::NotFound)
-            );
+            assert_eq!(index_of_name_bytes(b"wz-no-such"), 0);
+            assert_eq!(index_of_name_bytes(b"bad\0name"), 0);
             assert_eq!(
                 interface_indices_of_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED), &mut [0u32; 1]),
                 Ok(Kept::default())
@@ -2017,12 +1974,9 @@ mod tests {
                 .iter()
                 .find(|row| row.index != 0)
                 .expect("the host has an interface with an index");
-            assert_eq!(interface_index_of_name(&named.name), Ok(named.index));
+            assert_eq!(index_of_name_bytes(named.name.as_bytes()), named.index);
             let cut = alloc::format!("{}\0x", named.name);
-            assert_eq!(
-                interface_index_of_name(&cut),
-                Err(IfaceResolveError::NotFound)
-            );
+            assert_eq!(index_of_name_bytes(cut.as_bytes()), 0);
             assert_eq!(index_of_name_bytes(&[b'a'; libc::IF_NAMESIZE]), 0);
         }
     }

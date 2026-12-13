@@ -255,17 +255,14 @@ fn iface_selector(iface: &str, v6: bool) -> Result<MulticastInterface, PlanError
     if let Some(address) = read_ip_addr(iface.as_bytes()) {
         return held_by_one(address, v6);
     }
-    let mut first = [IpAddr::V4(Ipv4Addr::UNSPECIFIED)];
-    let family = |address: &IpAddr| address.is_ipv6() == v6;
-    let kept = interfaces::unicast_addresses_of_interface(iface, &family, &mut first)
-        .map_err(PlanError::Iface)?;
-    let address = first_kept(&first, kept).ok_or(PlanError::IfaceHoldsNoAddress)?;
-    let index = if v6 {
-        interfaces::interface_index_of_name(iface).map_err(PlanError::Iface)?
-    } else {
-        0
-    };
-    Ok(MulticastInterface { index, address })
+    match interfaces::interface_named(iface, v6).map_err(PlanError::Iface)? {
+        // An IPv6 socket names its interface by the index alone, and 0 would be the system's choice.
+        Some(MulticastInterface { index: 0, .. }) if v6 => {
+            Err(PlanError::Iface(IfaceResolveError::NotFound))
+        }
+        Some(interface) => Ok(interface),
+        None => Err(PlanError::IfaceHoldsNoAddress),
+    }
 }
 
 /// The interface `iface` names a scouting window asks a group of the family `v6` names by, as an
@@ -2623,7 +2620,7 @@ mod tests {
     }
 
     /// An interface is named by its name in every build, for a link and for a scouting window, and
-    /// an IPv4 group's is its address with no index. Turned red by a selector that answers no name.
+    /// an IPv4 group's socket is told its address. Turned red by a selector that answers no name.
     #[test]
     fn a_name_selects_its_interface() {
         let name = if cfg!(target_os = "linux") {
@@ -2631,9 +2628,10 @@ mod tests {
         } else {
             "lo0"
         };
-        let loopback = MulticastInterface::from(Ipv4Addr::LOCALHOST);
-        assert_eq!(iface_selector(name, false), Ok(loopback));
-        assert_eq!(named_interface(name, false), Some(loopback));
+        let named = iface_selector(name, false).expect("the loopback is up");
+        assert_eq!(named.address, IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert_eq!(called(named), GroupInterface::V4(Ipv4Addr::LOCALHOST));
+        assert_eq!(named_interface(name, false), Some(named));
         assert_eq!(named_interface("wz-no-such-interface", false), None);
     }
 
@@ -3300,7 +3298,14 @@ mod tests {
             ..SocketConfig::default()
         };
         let link = LinkPlan::resolve(IpAddr::V4(GROUP), &cfg).expect("a plan on the loopback");
-        assert_eq!(link.plan, v4_plan(Some(Ipv4Addr::LOCALHOST)));
+        let named = iface_selector(LOOPBACK_IFACE, false).expect("the loopback is up");
+        assert_eq!(
+            link.plan,
+            Plan {
+                iface: Some(named),
+                ..v4_plan(None)
+            }
+        );
         assert_eq!(link.hops, Some(3));
         assert_eq!(link.local, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
         assert_eq!(link.egress, Some(GroupInterface::V4(Ipv4Addr::LOCALHOST)));
