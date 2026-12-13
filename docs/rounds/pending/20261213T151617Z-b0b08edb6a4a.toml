@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Close the design rows whose named work is built, and reopen the one whose bytes are left.
+'''
+changes = '''
+- docs(design): Open the get's step again with its bytes left.
+- docs(design): Close four steps of the one-body-per-job note.
+'''
+verification = '''
+- static gates 16 rc 0; documents only
+'''
+carry = '''
+- no build and no size run: no source changes
+'''
