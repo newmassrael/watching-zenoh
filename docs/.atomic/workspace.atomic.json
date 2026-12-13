@@ -8099,6 +8099,87 @@
       "carry_forward_bullets": [
         "whether slots share it is read from the round chain's time after this landing"
       ]
+    },
+    "Round 5696": {
+      "decision_summary": "Ship the metrics encoder only where its capability is on, and keep one body for a reply, a message's role and a declared quality of service.",
+      "changes_bullets": [
+        "test(admin): Run the metrics leg with and without the stats encoder.",
+        "fix(admin): Pick the metrics body by the build's encoder, not a None.",
+        "refactor(capi-pico): Print a lent link report by its name alone.",
+        "refactor(session-core): Read ext_qos by one body for every message.",
+        "refactor(app-frame): Keep one body of the reply queue and role read.",
+        "fix(admin): Link the metrics registry encoder only where a host fills it."
+      ],
+      "verification_bullets": [
+        "named tests 10+11+6+77+33+3; clippy in six crates; size-verdict 0/0/0, RAM 0; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the bytes the shipped library loses are read from the attribution runs"
+      ]
+    },
+    "Round 5697": {
+      "decision_summary": "Name the engine's row by its pointer rather than by its address as a number, so only the one public C word exposes its provenance.",
+      "changes_bullets": [
+        "fix(capi-coop): Name an engine's row by a pointer, not its address."
+      ],
+      "verification_bullets": [
+        "21 named tests in three crates; clippy; size-verdict nostd 0, RAM 0; 15 static gates pass and prose_feature_gate is red on three rows of the base that main has since repaired"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "pdef and api sizes and the Miri lane are read after this landing"
+      ]
+    },
+    "Round 5698": {
+      "decision_summary": "Keep a group's put beside the links under the one send lock, behind a switch that is off by default.",
+      "changes_bullets": [
+        "feat(capi-coop): Keep a group's put beside links under one send lock."
+      ],
+      "verification_bullets": [
+        "five named test sets; clippy in 13 forms; size-verdict 0/0/0, RAM 0; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "whether a shipped profile turns the switch on is judged by the package measurement under way"
+      ]
+    },
+    "Round 5699": {
+      "decision_summary": "Name each Windows section by its own symbol in the link order, and refuse a capability the build already has.",
+      "changes_bullets": [
+        "fix(size): Refuse a capability the build already has on.",
+        "fix(size): Order a Windows link by the name each section has."
+      ],
+      "verification_bullets": [
+        "run_text selftest 39, capi_library_build 59, wz_package selftest; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "LNK4037 at 0 is read from the next Windows run"
+      ]
+    },
+    "Round 5700": {
+      "decision_summary": "Encrypt with the processor's AES instructions where the platform has them, and stop a build whose library lost them.",
+      "changes_bullets": [
+        "fix(tls): Compute AES by the processor where the host can."
+      ],
+      "verification_bullets": [
+        "aes_paths 4, keeps_aes_round_tables 1, archive 3; clippy in two crates; size-verdict 0/0/0, RAM 0; both red gates are repaired on main"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the Windows, aarch64 and macOS builds and the record cost are read after this landing"
+      ]
     }
   },
   "inventory_entries": {

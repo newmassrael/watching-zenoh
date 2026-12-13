@@ -637,7 +637,8 @@ impl LinkReach {
         let [place, said] = link.dst.words();
         Self {
             engine: wz_capi_port::cancellation::EngineAt {
-                row,
+                // Exposed as the word was written (`Self::kept_in`), or the null link's zero.
+                row: core::ptr::with_exposed_provenance(row),
                 // Written from a `u32` (`Self::kept_in`), so the word holds no more.
                 generation: generation as u32,
             },
@@ -653,7 +654,12 @@ impl LinkReach {
         z_loaned_link_t {
             src: link
                 .src
-                .with_words([self.engine.row, self.engine.generation as usize]),
+                // The word is the C struct's, an integer, so the pointer it is read back as
+                // (`Self::of`) has to be exposed here.
+                .with_words([
+                    self.engine.row.expose_provenance(),
+                    self.engine.generation as usize,
+                ]),
             dst: link.dst.with_words([self.said.place, self.said.generation]),
             ..link
         }
