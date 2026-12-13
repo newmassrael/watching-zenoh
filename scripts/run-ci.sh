@@ -14054,9 +14054,9 @@ layer_zpu_pico_upstream_linux() {
     _runci_leg router -- _runci_fixture_unless_named zenohd WZ_ZENOHD_BIN
     _runci_leg build -- bash scripts/pico-upstream-programs.sh host-peer-ext-admin -- --build-into "$built"
     _runci_leg part-1 --after router,build -- env WZ_ZENOHD_BIN="$router" \
-        bash scripts/pico-upstream-programs.sh --prebuilt "$built" -- --part 1/2 --until "$until"
+        bash scripts/pico-upstream-programs.sh --prebuilt "$built" -- --part 1/2 --until "$until" --keep-output "$RUNCI_FAILED_DIR/pico-upstream"
     _runci_leg part-2 --after router,build -- env WZ_ZENOHD_BIN="$router" \
-        bash scripts/pico-upstream-programs.sh --prebuilt "$built" -- --part 2/2 --until "$until"
+        bash scripts/pico-upstream-programs.sh --prebuilt "$built" -- --part 2/2 --until "$until" --keep-output "$RUNCI_FAILED_DIR/pico-upstream"
     _runci_legs_close
 }
 

@@ -59,6 +59,9 @@ runs:
           exit 1
         fi
         echo "WZ_PROGRAMS_ZIP=$1" >> "$GITHUB_ENV"
+        stem="$(basename "$1" .zip)"
+        echo "WZ_PROGRAMS_OUTPUT_NAME=pico-upstream-output-$stem" >> "$GITHUB_ENV"
+        echo "WZ_PROGRAMS_OUTPUT=$(cygpath -m "$RUNNER_TEMP")/pico-upstream-output/$stem" >> "$GITHUB_ENV"
     - name: Install Rust toolchain (pinned by rust-toolchain.toml)
       shell: bash
       run: bash scripts/lib/rust-toolchain-pinned.sh
@@ -181,6 +184,7 @@ runs:
         key: pico-upstream-zenohd-${{ env.ZENOHD_NEXT_VERSION }}-${{ env.ZENOHD_NEXT_CHANNEL }}-${{ runner.os }}-${{ runner.arch }}
 
     - name: zenoh-pico's own programs on the package
+      id: programs
       shell: bash
       env:
         WZ_PACKAGE_ARCH: ${{ inputs.arch }}
@@ -199,4 +203,18 @@ runs:
         # The run's own end (its summary, its scratch directory) gets the last minute.
         until=$(( WZ_PROGRAMS_START + WZ_PROGRAMS_MINUTES * 60 - 60 ))
         python scripts/lib/pico_upstream_programs.py --package "$(cygpath -w "$WZ_PROGRAMS_ZIP")" \
-          --zenohd "$(cygpath -w "$temp/zenohd/bin/zenohd.exe")" "${control[@]}" --until "$until"
+          --zenohd "$(cygpath -w "$temp/zenohd/bin/zenohd.exe")" "${control[@]}" --until "$until" \
+          --keep-output "$WZ_PROGRAMS_OUTPUT"
+
+    # The run's log holds the last lines of each process, the end of a failure and seldom its cause: the
+    # whole output of every play that was not a pass is kept here. Named by the package, as one job runs
+    # this action on more than one.
+    - name: Keep the whole output of every play that was not a pass
+      if: ${{ !cancelled() && steps.programs.outcome != 'skipped' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ env.WZ_PROGRAMS_OUTPUT_NAME }}
+        path: ${{ env.WZ_PROGRAMS_OUTPUT }}
+        retention-days: 7
+        if-no-files-found: ignore
+        overwrite: true
