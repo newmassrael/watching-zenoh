@@ -165,7 +165,7 @@ import unwind_debug_frame  # noqa: E402  (the frame descriptions a release-form 
 import wz_config  # noqa: E402
 import wz_node  # noqa: E402
 from artifact_root import ENV as ARTIFACT_ROOT_ENV  # noqa: E402  (the one rule of where products are)
-from artifact_root import artifact_dir, root_set  # noqa: E402
+from artifact_root import artifact, artifact_dir, root_set  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MANIFEST_NAME = "wz-target-manifest.json"
@@ -3586,7 +3586,7 @@ def _selftest_artifact_root(decl: dict, expect, refuses) -> None:
                 expect(f"under an artifact root the build of {who} names its target directory there",
                        target_dirs(rooted) == [str(mirror / FORM_TARGET if formed else mirror)])
                 expect(f"without an artifact root the build of {who} names its own form's directory alone",
-                       target_dirs(plain) == ([str(ROOT / "target" / FORM_TARGET)] if formed else []))
+                       target_dirs(plain) == ([str(artifact(f"target/{FORM_TARGET}", env={}))] if formed else []))
                 expect(f"the artifact root moves nothing of the build of {who} but its target directory",
                        without_target_dir(rooted) == without_target_dir(plain))
                 expect(f"the build of {who} is held to its lock, so a stale lock fails it and is not written",

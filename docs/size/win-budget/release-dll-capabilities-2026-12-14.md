@@ -15,15 +15,16 @@ overlap and do not add up.
 | cap-D | `shared-key-ids`: the dictionary of a document judged twice | 1,908 | 0 |
 | cap-A | the four write doors, `publication-options` and what it implies | 9,363 | 3,311 |
 | cap-B | `link-history-gate`: the gate beside each walk that picks faces | 4,622 | 1,164 |
-| cap-E | `publication-targets`: a put to a set of nodes, and the judging of it | 11,526 | 3,436 |
+| cap-E | `publication-targets`: a put to a set of nodes, and the judging of it | 11,526 | not read |
 | cap-C | `link-history-gate`: the publisher's own table of gates | 3,205 | 1,340 |
 | cap-F | `shared-key-ids`, `key-wire-forms`: the key's forms and the member's readers | 27,164 | 23,281 |
 
-Together 27,805 bytes less, the 768 bytes two steps both reach counted once. The aims are read off
+Two steps both reach 768 of the bytes, so the aims do not add up either. They are read off
 the symbols: the bytes of the bodies a step deletes or makes one of, less what the one body it
 leaves holds. They were read in the form where the session's faces share one send lock; the
-release has since turned `face-send-places` on, which replaces bodies cap-B and cap-E name, so
-those two are read again before they are built.
+release has since turned `face-send-places` on, which replaces bodies cap-B and cap-E name.
+cap-E was aimed for sending without the promises, which that form does not allow (section 2), so
+what it takes back is read when it lands.
 
 ## 2. The steps
 
@@ -44,8 +45,12 @@ put goes to. The bodies that judge or send the same put after it read that set, 
 asked in that one walk.
 
 **cap-E.** A put to a set of nodes asks every link for room, keeps what each promised and sends
-under the promises. The asking and the sending share the take they are made under, so the send can
-be the ordinary one over the set of faces already picked.
+under the promises. With one send lock for the session the asking and the sending share the take
+they are made under, and the send could be the ordinary one over the faces already picked. With a
+send place for each face they do not: another thread's put takes the places between the two, and a
+put sent without its promises then finds no room, which `tests::put_targets` holds by making such a
+put there. The promises stay, and the walk of the faces that asks and the one that sends are one
+body, beside the retry's.
 
 **cap-C.** The gate of a publisher's link is a time, and it is kept on the face's record beside the
 node the link named rather than in a table of its own looked up by the node. What a program sees of

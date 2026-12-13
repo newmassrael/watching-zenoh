@@ -105,10 +105,10 @@ wz-conformance-build = { path = "../wz-conformance-build" }
 # E1 and P1): every capability of zenoh-pico's own default build and nothing beyond it, over
 # `os-host`, its tables taken at their first row as zenoh-pico's are (`tables-on-use`). Each
 # extension of wz's is on only where a build names it (owner, 2026-12-07; deploy/wz-config.toml).
-# Its limits are the build environment's (`WZ_LIMIT_*`), not a feature's: the build of this ABI
-# that names no preset (`wz_config.py`'s, the library's) states zenoh-pico's own bounds there, and a
-# cargo build that states none holds the declared values. A feature that lowered them here would
-# reach the session core of every graph holding this crate, the zenoh-c ABI's sessions among them.
+# Its limits are the build environment's (`WZ_LIMIT_*`), not a feature's. One zenoh-pico bounds
+# itself is at that bound where none is stated (`[limit.pico_preset]`), in a graph whose session core
+# serves this ABI alone: in one that holds the zenoh-c ABI too, the one core keeps the declared
+# values, which hold both.
 # `gossip` is off in the preset (decision Q7): an opt-in the cooperative engine runs.
 default = [
     "os-host",
@@ -1004,9 +1004,10 @@ lease-expiry-close = [
 # (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `let msg: TransportMessage = Close {`).
 # Off, as in the zenoh-pico preset, the close writes nothing on its links and the peer reads their
 # end alone, as zenoh-pico's `_z_session_close` does. The rest of the session's wire stays
-# zenoh-pico's (`src/session.rs`, `pico_link_policy`); the Close's writer is the one a lease's
-# expiry uses, so the build links nothing more.
-close-tells-peers = []
+# zenoh-pico's (`src/session.rs`, `pico_link_policy`). The Close's writer is the one a lease's
+# expiry uses, and the engine's feature of the same name has a link of one record write it behind
+# a frame the stream took part of.
+close-tells-peers = ["wz-capi-coop?/close-tells-peers"]
 # `initial-final-every-peer-link`: every link the session meets a peer on, its first transport too,
 # is told the `DeclareFinal` of the initial interest once the session's declarations were told it,
 # as zenoh's peer tells every new face (`zenoh/src/net/routing/hat/peer/mod.rs` @

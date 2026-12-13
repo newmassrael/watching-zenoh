@@ -912,6 +912,25 @@ impl<K: RowKind, const N: usize> PooledRows<K, N> {
         self.raw.len == 0
     }
 
+    /// The rows, in the order they were pushed, the table lent the space `keys` names for `slot`
+    /// for this walk alone: what [`LentRowsRef::iter`] of the table lent that space hands out, its
+    /// start one call.
+    ///
+    /// # Safety
+    /// `keys` is the handle of the owner that holds this table, and `slot` the one its rows lie
+    /// in, as [`Self::lend`]'s space is.
+    #[inline]
+    pub(crate) unsafe fn iter_lent<'a>(
+        &'a self,
+        keys: &crate::key_arena::LentKeys,
+        slot: PeerSlot,
+    ) -> Rows<'a, K> {
+        Rows {
+            walk: RawWalk::over_lent(&self.raw, keys, slot, K::SHAPE),
+            _kind: PhantomData,
+        }
+    }
+
     /// The table with its rows, to write: `space` lent to it for as long as the borrow.
     ///
     /// # Safety
@@ -1325,6 +1344,24 @@ impl<'a> RawWalk<'a> {
             at: raw.start(space),
             left: raw.len,
         }
+    }
+
+    /// [`Self::over`] in the space the session's directory names for `slot` through `keys`, rows of
+    /// `shape`'s layout: the read of the space and the walk's start in one body, so a walk through
+    /// a peer's table is one call where it is started. A table holding no row reads no directory.
+    #[inline(never)]
+    fn over_lent(
+        raw: &'a RawRows,
+        keys: &crate::key_arena::LentKeys,
+        slot: PeerSlot,
+        shape: &RowShape,
+    ) -> Self {
+        let space = if raw.len == 0 {
+            RawSpace::NONE
+        } else {
+            lent_raw_space(keys, slot, shape)
+        };
+        Self::over(raw, space)
     }
 
     /// The next row, the walk moved past it: the step of every typed walk, the rows' kind passed

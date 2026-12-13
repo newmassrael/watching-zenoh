@@ -387,7 +387,14 @@ takes from the configuration declaration rather than from a list of its own.
   `--crate`, which the package's name and its release tag carry, and the split form refuses it.
   The core's build is given it (`WZ_CAPI_PICO_PRODUCT_VERSION`), so the DLL's version resource
   states it and the file name; the manifest states it as `product_version`, beside `core`'s ABI
-  major and revision.
+  major and revision;
+- `--rust-toolchain MAJOR.MINOR.PATCH`, default none: the release of Rust the package is built with in
+  the place of the one wz's `rust-toolchain.toml` pins, to judge the library another compiler makes. It
+  must be installed with the standard library of each width, and one that is not is refused by its
+  name; nothing is installed and no other is taken. The manifest states the compiler that built the
+  package and the pinned one (`toolchain.rustc`, `toolchain.rustc_of_tree`) and, where they differ, that
+  it is `made_for` `judging`, which `--release` refuses. With the option `RUSTUP_TOOLCHAIN` is not read;
+  without it a compiler that is not the pinned release is refused, that variable's too.
 
 What follows the arguments:
 

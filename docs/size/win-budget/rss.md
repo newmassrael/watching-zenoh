@@ -112,13 +112,13 @@ three planes of its own no pico switch has. Read from `vendor/zenoh-pico/cmake/f
 | `LINK_WS`, `LINK_SERIAL`, `LINK_TLS`, `RAWETH_TRANSPORT` | 0 | maps | `transport-link-ws`, `-serial`, `-tls`, `raweth-transport` | 0 | 0 |
 | `LOCAL_SUBSCRIBER`, `LOCAL_QUERYABLE`, `MULTICAST_DECLARATIONS`, `ADMIN_SPACE` | 0 | maps | `local-subscriber`, `local-queryable`, `multicast-declarations`, `admin-space` | 0 | 0 |
 | `PUBLICATION`, `SUBSCRIPTION`, `INTEREST`, `FRAGMENTATION`, `ENCODING_VALUES`, `LINK_TCP`, `UNICAST_TRANSPORT`, `TCP_NODELAY`, `SESSION_CHECK`, `BATCHING`, `MATCHING`, `AUTO_RECONNECT` | 1 | always | in every build | 1 | 1 |
-| `RX_CACHE` | 0 | always | the match memo, in every build | 1 | 1 |
+| `RX_CACHE` | 0 | n/a | none: the pico library's sessions keep no receive cache | 0 | 0 |
 | `LINK_BLUETOOTH`, `LINK_SERIAL_USB` | 0 | never | none | 0 | 0 |
 | `BATCH_TX_MUTEX`, `BATCH_PEER_MUTEX` | 0 | n/a | none: pico's own locking | 0 | 0 |
 | no switch | | | `config-policy`, `conformance-digest`, `device-requires` (wz's own planes) | off | on |
 
-So the preset is pico's default build on every switch but `RX_CACHE`, which wz holds in every
-build, and the crate default is it plus the six rows that differ. The one declaration of the preset
+So the preset is pico's default build on every switch, and the crate default is it plus the six
+rows that differ. The one declaration of the preset
 is `deploy/wz-config.toml` (`upstream_on`, `upstream_off`), emitted as
 `configs/zenoh-pico_defconfig` and resolved by `wz_config.pico_bench_configuration`; the perf
 matrix (`perf_matrix.py reference` and `wz-arm`, `wz_config.preset_named_features`), the instruction
