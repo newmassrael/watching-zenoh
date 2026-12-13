@@ -24,5 +24,5 @@ mod listening;
 
 // The node that answers a Scout with a Hello of the test's choosing, which the scouting files
 // share. Gated as they are.
-#[cfg(all(feature = "peer", feature = "scout"))]
+#[cfg(feature = "peer-scouting")]
 mod scout_stand_in;

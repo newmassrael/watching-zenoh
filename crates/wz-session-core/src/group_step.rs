@@ -21,7 +21,7 @@ use core::num::NonZeroUsize;
 use crate::driver_loop::{EventSink, IterationEvent};
 use crate::due_word::{DueLend, DueWord};
 #[cfg(feature = "session-unicast")]
-use crate::face_read::FaceRx;
+use crate::face_read::{FaceRead, FaceRx};
 use crate::group_hold::{Held, Hold};
 use crate::handshake_encode::encode_multicast_close_into_slice;
 use crate::link::LostCause;
@@ -118,7 +118,8 @@ pub trait GroupHost<L: GroupLink + ?Sized> {
         stats.datagram_sent(close.len(), 1);
     }
     /// Write what the holder holds back (a batch window's open frames) ahead of the session's
-    /// Close.
+    /// Close. Nothing for a holder whose [`Self::write_close`] sends that first itself, as a send
+    /// place does.
     fn flush_before_close<R: MulticastStatsRecorder + ?Sized>(&mut self, link: &mut L, stats: &R) {
         let _ = (link, stats);
     }
@@ -436,6 +437,8 @@ where
 /// Perform the link duties one lifecycle call of `dispatcher` returned on `link`: a release
 /// closes it, an open opens it and tells the machine whether it came up, as often as the machine
 /// asks. Whether every open asked for opened.
+// Out of line: the open, the stop and a lost carrier each reach it, none in a step that runs on.
+#[inline(never)]
 pub fn perform_link_duties<L, const MAX_PEERS: usize, G, W>(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, G, W>,
     link: &mut L,
@@ -634,15 +637,78 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         ))
     }
 
-    /// Begin a step of the session over `parts`' table and link, with its holder's parts: the stop,
+    /// Whether the session ended before this step, read under the table's lock, `held` since: its
+    /// link did not open, or its machine runs no more.
+    fn over<const MAX_PEERS: usize, G, W2>(
+        &mut self,
+        table: &TableRef<'_, MAX_PEERS, G, W2>,
+        held: Hold<'_>,
+    ) -> Option<MulticastOutcome>
+    where
+        G: TableGrowth,
+        W2: MemberRow,
+    {
+        if core::mem::take(&mut self.lost_at_open) {
+            return Some(MulticastOutcome::LinkLost(LostCause::OsError(0)));
+        }
+        (!table.get(held).is_running()).then_some(MulticastOutcome::Stopped)
+    }
+
+    /// Stop the session over `parts`' table and link: what its holder holds back leaves, then the
+    /// Close, and its link goes, under the table's lock, `held` since. Nothing is read. What the
+    /// session ended as, which a session that ended before is asked its stop answers as it ended.
+    // Out of line, apart from the step: a holder that leaves its group makes this one call, and no
+    // step of a session that runs on carries it.
+    #[inline(never)]
+    pub fn stop<L, H, Q, R, const MAX_PEERS: usize, G, W2>(
+        &mut self,
+        parts: &mut StepParts<'_, '_, L, H, Q, MAX_PEERS, G, W2>,
+        stats: &R,
+        held: Hold<'_>,
+    ) -> MulticastOutcome
+    where
+        L: GroupLink + ?Sized,
+        H: GroupHost<L>,
+        R: MulticastStatsRecorder + ?Sized,
+        G: TableGrowth,
+        W2: MemberRow,
+    {
+        let table = &mut *parts.table;
+        let link = &mut *parts.link;
+        let host = &mut *parts.host;
+        if let Some(ended) = self.over(table, held) {
+            return ended;
+        }
+        // What the holder holds back leaves ahead of the Close, as zenoh-pico sends its batch
+        // before a transport message, then the Close, before the machine lets the link go.
+        host.flush_before_close(link, stats);
+        let mut dgram = [0u8; 2];
+        if let Some(close) = encode_multicast_close_into_slice(&mut dgram)
+            .ok()
+            .and_then(|len| dgram.get(..len))
+        {
+            host.write_close(link, close, stats);
+        }
+        host.sent();
+        link.service();
+        host.pass();
+        let dispatcher = table.exclusive(held);
+        let stopped = dispatcher.stop();
+        perform_link_duties(dispatcher, link, stopped);
+        MulticastOutcome::Stopped
+    }
+
+    /// Begin a step of the session at `now` over `parts`' table and link, with its holder's parts:
     /// the carrier, the holder's budget, what the socket refused, the beacon and what the holder
     /// sends of its own, each made before anything the step reads is handed out (`GroupHost::sent`),
     /// under the table's lock, `held` since.
     /// What the reads ([`Self::read_one`]) and the step's end ([`Self::settle`]) are made against;
-    /// `Err(outcome)` once the session ended, when nothing is read.
+    /// `Err(outcome)` once the session ended, when nothing is read. A session asked to stop is
+    /// stopped instead ([`Self::stop`]).
     pub fn begin<'i, L, H, Q, R, const MAX_PEERS: usize, G, W2>(
         &mut self,
-        input: StepInput<'i>,
+        params: &'i MulticastParams,
+        now: u64,
         parts: &mut StepParts<'_, '_, L, H, Q, MAX_PEERS, G, W2>,
         stats: &R,
         held: Hold<'_>,
@@ -654,39 +720,11 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         G: TableGrowth,
         W2: MemberRow,
     {
-        let StepInput {
-            params,
-            now_ms: now,
-            most: _,
-            stop,
-        } = input;
         let table = &mut *parts.table;
         let link = &mut *parts.link;
         let host = &mut *parts.host;
-        if core::mem::take(&mut self.lost_at_open) {
-            return Err(MulticastOutcome::LinkLost(LostCause::OsError(0)));
-        }
-        if !table.get(held).is_running() {
-            return Err(MulticastOutcome::Stopped);
-        }
-        if stop {
-            // What the holder holds back leaves ahead of the Close, as zenoh-pico sends its batch
-            // before a transport message, then the Close, before the machine lets the link go.
-            host.flush_before_close(link, stats);
-            let mut dgram = [0u8; 2];
-            if let Some(close) = encode_multicast_close_into_slice(&mut dgram)
-                .ok()
-                .and_then(|len| dgram.get(..len))
-            {
-                host.write_close(link, close, stats);
-            }
-            host.sent();
-            link.service();
-            host.pass();
-            let dispatcher = table.exclusive(held);
-            let stopped = dispatcher.stop();
-            perform_link_duties(dispatcher, link, stopped);
-            return Err(MulticastOutcome::Stopped);
+        if let Some(ended) = self.over(table, held) {
+            return Err(ended);
         }
         // A carrier that went is the session's link lost; no Close can leave over it.
         if !link.carrier_up() {
@@ -846,7 +884,8 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     }
 
     /// One step of the session over `parts`' table and link, with its holder's parts and its
-    /// members' chains: begun ([`Self::begin`]), up to `input.most` datagrams read into `events`
+    /// members' chains: stopped where `input` asks it ([`Self::stop`]), else begun
+    /// ([`Self::begin`]), up to `input.most` datagrams read into `events`
     /// while it takes another ([`Self::read_one`]), then ended ([`Self::settle`]): the order a
     /// read that walks the step's reads as a face's (`StepReads`) keeps too. `Some(outcome)`
     /// once the session ended.
@@ -867,7 +906,11 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         W2: MemberRow,
     {
         let held = Held::of(&mut *events);
-        let begun = match self.begin(input, &mut parts, stats, held.hold()) {
+        if input.stop {
+            return Some(self.stop(&mut parts, stats, held.hold()));
+        }
+        let (params, now) = (input.params, input.now_ms);
+        let begun = match self.begin(params, now, &mut parts, stats, held.hold()) {
             Ok(begun) => begun,
             Err(outcome) => return Some(outcome),
         };
@@ -893,7 +936,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         &'s mut self,
         begun: Begun<'b>,
         most: NonZeroUsize,
-        parts: StepParts<'p, 't, L, H, Q, MAX_PEERS, G, W2>,
+        parts: &'s mut StepParts<'p, 't, L, H, Q, MAX_PEERS, G, W2>,
         stats: &'s R,
     ) -> StepReads<'s, 'b, 'p, 't, W, P, L, H, Q, R, MAX_PEERS, G, W2>
     where
@@ -962,7 +1005,7 @@ pub struct StepReads<
 > {
     step: &'s mut GroupStep<W, P>,
     begun: Begun<'b>,
-    parts: StepParts<'p, 't, L, H, Q, MAX_PEERS, G, W2>,
+    parts: &'s mut StepParts<'p, 't, L, H, Q, MAX_PEERS, G, W2>,
     stats: &'s R,
     most: NonZeroUsize,
     read: usize,
@@ -985,40 +1028,43 @@ where
     pub fn settle<E: EventSink + ?Sized>(&mut self, events: &mut E) {
         let read_to_bound = self.read == self.most.get();
         self.step
-            .settle(self.begun, read_to_bound, &mut self.parts, events);
+            .settle(self.begun, read_to_bound, self.parts, events);
     }
 }
 
-/// The reads of one begun step as a reader that waits in the socket's receive between two
-/// datagrams goes on with them: a run of datagrams read in the one step, whose bookkeeping is made
-/// once around the whole run ([`GroupStep::begin`], [`StepReads::settle`]), as zenoh-pico's read
-/// task receives datagram after datagram with no look at its session's timers between them
-/// (`vendor/zenoh-pico/src/transport/multicast/read.c` @
-/// `ret = _z_transport_message_decode(&t_msg, &zbuf);`).
+/// What a step's reads are read for ([`StepReads::run`]): the hand they are walked into, and what a
+/// run that waits in the socket's receive asks between two of them.
 #[cfg(feature = "session-unicast")]
-pub trait GroupStepReads: FaceRx {
-    /// Wait in the socket's receive ([`GroupLink::await_input`]): whether a datagram was kept.
-    fn await_input(
-        &mut self,
-        timeout_us: u64,
-        since_us: u64,
-        now_us: &mut dyn FnMut() -> u64,
-    ) -> bool;
+pub trait RunReader {
+    /// The hand the reads are walked into.
+    type Hand: EventSink;
 
-    /// Go on at `now_ms`, the reading after a wait, for another bound of datagrams: each read from
-    /// here is stamped with it, and the step's end judges the leases at it. A run that ends at a
-    /// wait that kept nothing goes on at its reading too, so the step reads as one that found the
-    /// socket empty.
-    fn go_on_at(&mut self, now_ms: u64);
+    /// That hand.
+    fn hand(&mut self) -> &mut Self::Hand;
 
-    /// Whether the reads stopped inside a datagram the socket keeps, which the next step goes on
-    /// from.
-    fn stopped_inside(&self) -> bool;
+    /// A reading of the reader's clock, in microseconds.
+    fn now_us(&self) -> u64;
+
+    /// The reading `now_us` in the milliseconds of the session's epoch.
+    fn ms_at(&self, now_us: u64) -> u64;
+
+    /// The run waits in the socket's receive next, which no other holder of the session reaches:
+    /// what the reader holds that others wait for is let go of here.
+    fn waiting(&mut self) {}
+
+    /// The walk after a wait, or the one walk of a run with none, read `units` datagrams.
+    fn walked(&mut self, units: usize) {
+        let _ = units;
+    }
+
+    /// Whether the reader owes the session a turn of its own at `now_us`, which only a step after
+    /// this one takes.
+    fn owed(&mut self, now_us: u64) -> bool;
 }
 
 #[cfg(feature = "session-unicast")]
-impl<W, P, L, H, Q, R, const MAX_PEERS: usize, G, W2> GroupStepReads
-    for StepReads<'_, '_, '_, '_, W, P, L, H, Q, R, MAX_PEERS, G, W2>
+impl<W, P, L, H, Q, R, const MAX_PEERS: usize, G, W2>
+    StepReads<'_, '_, '_, '_, W, P, L, H, Q, R, MAX_PEERS, G, W2>
 where
     W: WordCell,
     P: Copy,
@@ -1028,22 +1074,70 @@ where
     G: TableGrowth,
     W2: MemberRow,
 {
-    fn await_input(
-        &mut self,
-        timeout_us: u64,
-        since_us: u64,
-        now_us: &mut dyn FnMut() -> u64,
-    ) -> bool {
-        self.parts.link.await_input(timeout_us, since_us, now_us)
+    /// Read for `reader` from its reading `since_us`, the step's, up to `deadline_us`: a run of
+    /// waits in the socket's receive ([`GroupLink::await_input`]) for what is left of the time, a
+    /// bound of datagrams read after each, stamped with the reading after the wait, as
+    /// zenoh-pico's read task receives datagram after datagram with no look at its session's
+    /// timers between them (`vendor/zenoh-pico/src/transport/multicast/read.c` @
+    /// `ret = _z_transport_message_decode(&t_msg, &zbuf);`). The step's bookkeeping is so made once
+    /// around the whole run. With no time to wait, `deadline_us` at `since_us`, what the socket
+    /// holds already is read once at that reading, up to the step's bound.
+    ///
+    /// The run ends at a wait that kept nothing, inside a datagram the socket keeps, at a hand that
+    /// takes no other (a closed session's), at the deadline, and where the reader owes the session a
+    /// turn, however many more datagrams the group holds.
+    pub fn run<D: RunReader>(&mut self, reader: &mut D, since_us: u64, deadline_us: u64) {
+        let waits = deadline_us > since_us;
+        let mut now_us = since_us;
+        loop {
+            if waits {
+                reader.waiting();
+                let left_us = deadline_us.saturating_sub(now_us);
+                let kept = self
+                    .parts
+                    .link
+                    .await_input(left_us, now_us, &mut || reader.now_us());
+                now_us = reader.now_us();
+                // A run that ends at a wait that kept nothing goes on at its reading too: the step
+                // ends as one that found the socket empty.
+                self.begun.now_ms = reader.ms_at(now_us);
+                self.read = 0;
+                if !kept {
+                    return;
+                }
+            }
+            let now_ms = self.begun.now_ms;
+            // The walk every face's reads are walked by.
+            let mut read = FaceRead::over(&mut *self);
+            read.walk_on(now_ms, reader.hand());
+            let units = read.taken();
+            reader.walked(units);
+            if self.kept
+                || !reader.hand().takes_another()
+                || now_us >= deadline_us
+                || reader.owed(now_us)
+            {
+                return;
+            }
+        }
     }
 
-    fn go_on_at(&mut self, now_ms: u64) {
-        self.begun.now_ms = now_ms;
-        self.read = 0;
-    }
-
-    fn stopped_inside(&self) -> bool {
-        self.kept
+    /// Take the next datagram into `sink`: whether one was read.
+    // Out of line: the walk's loop is unrolled around it, and each copy carried the socket's
+    // receive.
+    #[inline(never)]
+    fn take<F: EventSink>(&mut self, sink: &mut F) -> bool {
+        match self.step.read_one(self.begun, self.parts, sink, self.stats) {
+            ReadOne::Walked => {
+                self.read = self.read.saturating_add(1);
+                true
+            }
+            ReadOne::Kept => {
+                self.kept = true;
+                true
+            }
+            ReadOne::Empty => false,
+        }
     }
 }
 
@@ -1060,23 +1154,7 @@ where
     W2: MemberRow,
 {
     fn take_held<F: EventSink>(&mut self, _now_ms: u64, sink: &mut F) -> bool {
-        if !self.holds_input() || !sink.takes_another() {
-            return false;
-        }
-        match self
-            .step
-            .read_one(self.begun, &mut self.parts, sink, self.stats)
-        {
-            ReadOne::Walked => {
-                self.read = self.read.saturating_add(1);
-                true
-            }
-            ReadOne::Kept => {
-                self.kept = true;
-                true
-            }
-            ReadOne::Empty => false,
-        }
+        self.holds_input() && sink.takes_another() && self.take(sink)
     }
 
     // The step's bookkeeping is made before its reads and after them: none between two units.
@@ -1139,12 +1217,15 @@ mod tests {
     }
 
     /// An in-memory socket: what it was handed to read, what a wait in its receive keeps next,
-    /// one a wait, and what it sent.
+    /// one a wait, what it sent, and the datagram it lent last, which it keeps for the next read
+    /// where it keeps one its reader stopped inside.
     #[derive(Default)]
     struct Wire {
         inbound: VecDeque<(Vec<u8>, SocketAddr)>,
         waiting: VecDeque<(Vec<u8>, SocketAddr)>,
+        waits: Vec<(u64, u64)>,
         sent: Vec<Vec<u8>>,
+        lent: Option<(Vec<u8>, SocketAddr)>,
     }
 
     impl GroupLink for Wire {
@@ -1164,14 +1245,19 @@ mod tests {
                 return false;
             };
             f(&datagram, from);
+            self.lent = Some((datagram, from));
             true
+        }
+        fn keep(&mut self) {
+            self.inbound.extend(self.lent.take());
         }
         fn await_input(
             &mut self,
-            _timeout_us: u64,
-            _since_us: u64,
+            timeout_us: u64,
+            since_us: u64,
             _now_us: &mut dyn FnMut() -> u64,
         ) -> bool {
+            self.waits.push((timeout_us, since_us));
             let Some(next) = self.waiting.pop_front() else {
                 return false;
             };
@@ -1478,7 +1564,7 @@ mod tests {
         most: usize,
         hand: &mut Count,
     ) -> Option<MulticastOutcome> {
-        use crate::face_read::{FaceRead, ReadInput};
+        use crate::face_read::ReadInput;
         let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
         let most = NonZeroUsize::new(most).expect("a bound of one or more");
         let mut table = TableRef::of(dispatcher);
@@ -1488,17 +1574,11 @@ mod tests {
             host: &mut Beacon,
             chains: &mut NoChains,
         };
-        let input = StepInput {
-            params: &mine,
-            now_ms,
-            most,
-            stop: false,
-        };
-        let begun = match step.begin(input, &mut parts, &(), Held::of(&mut *hand).hold()) {
+        let begun = match step.begin(&mine, now_ms, &mut parts, &(), Held::of(&mut *hand).hold()) {
             Ok(begun) => begun,
             Err(outcome) => return Some(outcome),
         };
-        let mut reads = step.reads(begun, most, parts, &());
+        let mut reads = step.reads(begun, most, &mut parts, &());
         FaceRead::over(&mut reads).walk(ReadInput::Resume, now_ms, hand);
         reads.settle(hand);
         None
@@ -1594,19 +1674,101 @@ mod tests {
         assert_eq!(parts.1.inbound.len(), 0, "every datagram read");
     }
 
+    /// What a run of a step's reads asks of its reader, scripted: the clock's readings, in order,
+    /// in microseconds, the reading at and past which it owes a turn, and what the run asked.
+    #[cfg(feature = "session-unicast")]
+    struct Scripted {
+        hand: Count,
+        clock: core::cell::RefCell<VecDeque<u64>>,
+        owed_at: u64,
+        waits: usize,
+        units: Vec<usize>,
+    }
+
+    #[cfg(feature = "session-unicast")]
+    impl Scripted {
+        fn reading(clock: &[u64]) -> Self {
+            Self {
+                hand: Count::default(),
+                clock: core::cell::RefCell::new(clock.iter().copied().collect()),
+                owed_at: u64::MAX,
+                waits: 0,
+                units: Vec::new(),
+            }
+        }
+    }
+
+    #[cfg(feature = "session-unicast")]
+    impl RunReader for Scripted {
+        type Hand = Count;
+
+        fn hand(&mut self) -> &mut Count {
+            &mut self.hand
+        }
+
+        fn now_us(&self) -> u64 {
+            let next = self.clock.borrow_mut().pop_front();
+            next.expect("a reading for each the run makes")
+        }
+
+        fn ms_at(&self, now_us: u64) -> u64 {
+            now_us / 1_000
+        }
+
+        fn waiting(&mut self) {
+            self.waits += 1;
+        }
+
+        // A run that waits for nothing reads no clock, whose readings' end would stop it.
+        fn walked(&mut self, units: usize) {
+            assert!(self.units.len() < 64, "the run does not end");
+            self.units.push(units);
+        }
+
+        fn owed(&mut self, now_us: u64) -> bool {
+            now_us >= self.owed_at
+        }
+    }
+
+    /// One step of a session begun at 0 whose reads are one run for `reader` from 0 up to
+    /// `deadline_us`, `most` datagrams after each wait, then settled.
+    #[cfg(feature = "session-unicast")]
+    fn run_at(
+        dispatcher: &mut MulticastDispatcher<4>,
+        wire: &mut Wire,
+        step: &mut GroupStep<core::cell::Cell<u64>, core::convert::Infallible>,
+        most: NonZeroUsize,
+        deadline_us: u64,
+        reader: &mut Scripted,
+    ) {
+        let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
+        let mut table = TableRef::of(dispatcher);
+        let mut parts = StepParts {
+            table: &mut table,
+            link: wire,
+            host: &mut Beacon,
+            chains: &mut NoChains,
+        };
+        let begun = step
+            .begin(&mine, 0, &mut parts, &(), Held::of(&mut reader.hand).hold())
+            .expect("the step begins");
+        let mut reads = step.reads(begun, most, &mut parts, &());
+        reads.run(reader, 0, deadline_us);
+        reads.settle(&mut reader.hand);
+    }
+
     /// A step's reads go on past each wait in the socket's receive that kept a datagram, a bound of
     /// one after each, every datagram stamped with the reading after its wait, and the step is
-    /// begun and settled once for the whole run: one beacon, and a run that ends at a wait that
-    /// kept nothing reads as a step that found the socket empty. A member first heard at the
-    /// run's first reading after a wait keeps its lease from there at a later step that judges the leases.
-    /// The CONTROL is the bound of one, which a walk reads no datagram past. Turned red by reads that go
-    /// on unstamped (`GroupStepReads::go_on_at` leaving `begun.now_ms`), that stay at their bound
-    /// (`read` not reset), or a socket whose wait is not the link's (`GroupLink::await_input`).
+    /// begun and settled once for the whole run: one beacon, each wait asked for what is left of the
+    /// time from the reading before it, and a run that ends at a wait that kept nothing reads as a
+    /// step that found the socket empty. A member first heard at the run's first reading after a
+    /// wait keeps its lease from there at a later step that judges the leases. Turned red by reads
+    /// that go on unstamped (`StepReads::run` leaving `begun.now_ms`), that stay at their bound
+    /// (`read` not reset), by a wait asked for its whole time again, by a run that ends at its
+    /// first datagram, or by a socket whose wait is not the link's (`GroupLink::await_input`).
     #[cfg(feature = "session-unicast")]
     #[test]
     fn a_steps_reads_go_on_past_each_wait_stamped_at_its_reading() {
-        use crate::face_read::FaceRead;
-        let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let mut wire = Wire::default();
         let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
@@ -1614,42 +1776,28 @@ mod tests {
         let early = join_of([0x11, 0x22, 0x33, 0x44]);
         let late = join_of([0x55, 0x66, 0x77, 0x88]);
         wire.waiting = [(early, at(7447)), (late, at(7448))].into_iter().collect();
-        let mut hand = Count::default();
-        {
-            let one = NonZeroUsize::MIN;
-            let mut table = TableRef::of(&mut dispatcher);
-            let mut parts = StepParts {
-                table: &mut table,
-                link: &mut wire,
-                host: &mut Beacon,
-                chains: &mut NoChains,
-            };
-            let input = StepInput {
-                params: &mine,
-                now_ms: 0,
-                most: one,
-                stop: false,
-            };
-            let begun = step
-                .begin(input, &mut parts, &(), Held::of(&mut hand).hold())
-                .expect("the step begins");
-            let mut reads = step.reads(begun, one, parts, &());
-            let mut clock = || 0;
-            for now_ms in [100, 1_000] {
-                assert!(reads.await_input(1_000, 0, &mut clock), "a datagram kept");
-                reads.go_on_at(now_ms);
-                let mut read = FaceRead::over(&mut reads);
-                read.walk_on(now_ms, &mut hand);
-                assert_eq!(read.taken(), 1, "CONTROL: one read, the bound");
-                assert!(!reads.holds_input(), "CONTROL: at the bound after it");
-                assert!(!reads.stopped_inside());
-            }
-            assert!(!reads.await_input(1_000, 0, &mut clock), "nothing left");
-            reads.go_on_at(1_500);
-            reads.settle(&mut hand);
-        }
+        let mut reader = Scripted::reading(&[100_000, 1_000_000, 1_500_000]);
+        run_at(
+            &mut dispatcher,
+            &mut wire,
+            &mut step,
+            NonZeroUsize::MIN,
+            4_000_000,
+            &mut reader,
+        );
         assert_eq!(wire.sent.len(), 1, "one beacon for the whole run");
         assert!(wire.inbound.is_empty() && wire.waiting.is_empty());
+        assert_eq!(
+            wire.waits,
+            [(4_000_000, 0), (3_900_000, 100_000), (3_000_000, 1_000_000)],
+            "each wait for what is left, from the reading before it"
+        );
+        assert_eq!(reader.waits, 3, "the reader told before each wait");
+        assert_eq!(
+            reader.units,
+            [1, 1],
+            "one read after each wait that kept one"
+        );
         assert!(
             !step.read_to_bound(),
             "the run ended on a wait that kept none"
@@ -1663,6 +1811,150 @@ mod tests {
             [at(7447), at(7448)],
             "each heard at its own reading, the earlier at 100, so neither lapsed by 5,050"
         );
+    }
+
+    /// A run with no time to wait, the step of a read that does not wait in the socket's receive,
+    /// reads once at the step's reading what the socket holds, up to the bound: it waits for
+    /// nothing, tells its reader of no wait and reads no clock. Turned red by a run that waits
+    /// where it has no time to, that reads a clock of its own, or that reads twice.
+    #[cfg(feature = "session-unicast")]
+    #[test]
+    fn a_run_with_no_time_to_wait_reads_what_is_held_once_and_waits_for_nothing() {
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let mut wire = Wire::default();
+        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+            GroupStep::opened(&mut dispatcher, &mut wire, None);
+        let member = (join_of([0x11, 0x22, 0x33, 0x44]), at(7447));
+        wire.inbound = core::iter::repeat_n(member.clone(), 3).collect();
+        wire.waiting.push_back(member);
+        let two = NonZeroUsize::new(2).expect("two");
+        let mut reader = Scripted::reading(&[]);
+        run_at(&mut dispatcher, &mut wire, &mut step, two, 0, &mut reader);
+        assert_eq!(reader.units, [2], "one walk, up to the bound");
+        assert_eq!(wire.inbound.len(), 1, "what lies past the bound is left");
+        assert!(step.read_to_bound(), "and the step says so");
+        assert!(wire.waits.is_empty() && reader.waits == 0, "no wait");
+        assert_eq!(wire.waiting.len(), 1, "CONTROL: a wait had one to keep");
+    }
+
+    /// A run ends at its deadline, where its reader owes the session a turn, and at a hand that
+    /// takes no other, each after the datagram the wait kept is read, however many more the group
+    /// holds. The CONTROL is the deadline alone, read to its end. Turned red by a run that waits
+    /// past its deadline, that leaves a turn owed to a later datagram, or that waits again for a
+    /// hand that takes none (`StepReads::run` without one of its ends).
+    #[cfg(feature = "session-unicast")]
+    #[test]
+    fn a_run_ends_at_its_deadline_at_a_turn_owed_and_at_a_hand_that_takes_no_other() {
+        /// What a run up to 100 over a group whose waits always keep one read, in datagrams and in
+        /// waits, its clock 10 later after each, its reader as `change` leaves it.
+        fn read_by(change: impl FnOnce(&mut Scripted)) -> (usize, usize) {
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let mut wire = Wire::default();
+            let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+                GroupStep::opened(&mut dispatcher, &mut wire, None);
+            let member = (join_of([0x11, 0x22, 0x33, 0x44]), at(7447));
+            wire.waiting = core::iter::repeat_n(member, 20).collect();
+            let clock: Vec<u64> = (1..=20).map(|tick| tick * 10).collect();
+            let mut reader = Scripted::reading(&clock);
+            change(&mut reader);
+            run_at(
+                &mut dispatcher,
+                &mut wire,
+                &mut step,
+                NonZeroUsize::MIN,
+                100,
+                &mut reader,
+            );
+            (reader.units.iter().sum(), reader.waits)
+        }
+        assert_eq!(read_by(|_| {}), (10, 10), "CONTROL: to its deadline at 100");
+        assert_eq!(
+            read_by(|reader| reader.owed_at = 35),
+            (4, 4),
+            "the turn owed at 35 is taken after the datagram read at 40"
+        );
+        // One ask before the datagram and one after it: the hand has room for the first alone.
+        assert_eq!(
+            read_by(|reader| reader.hand.room = Some(1)),
+            (1, 1),
+            "no wait for a hand that takes no other"
+        );
+    }
+
+    /// Chains whose walk of a datagram stops inside it the first time where `stops`, and reads its
+    /// rest the second.
+    #[cfg(feature = "session-unicast")]
+    struct StopsInside {
+        stops: bool,
+    }
+
+    #[cfg(feature = "session-unicast")]
+    impl<const MAX_PEERS: usize, G: TableGrowth, W: MemberRow> GroupChains<MAX_PEERS, G, W>
+        for StopsInside
+    {
+        type Resume = ();
+
+        fn walk<E: EventSink + ?Sized, R: MulticastStatsRecorder + ?Sized>(
+            &mut self,
+            _table: &mut TableRef<'_, MAX_PEERS, G, W>,
+            _params: &MulticastParams,
+            read: GroupRead<'_, ()>,
+            _events: &mut E,
+            _stats: &R,
+        ) -> Option<()> {
+            (self.stops && read.resume.is_none()).then_some(())
+        }
+
+        fn sweep<F: EventSink + ?Sized>(
+            &mut self,
+            _table: &mut TableRef<'_, MAX_PEERS, G, W>,
+            _now_ms: u64,
+            _events: &mut Held<'_, F>,
+        ) -> u64 {
+            u64::MAX
+        }
+
+        fn due_ms(&self) -> u64 {
+            u64::MAX
+        }
+
+        fn let_go_every(&mut self) {}
+
+        fn bound_messages(&mut self, _max_bytes: usize) {}
+    }
+
+    /// A run ends inside a datagram the socket keeps, whose rest the next step reads, with no wait
+    /// for another, though the hand takes one. The CONTROL is the same run whose walks stop inside
+    /// nothing, which waits on past each. Turned red by a run that waits again past a datagram its
+    /// reads stopped inside (`StepReads::run` without its ask of `kept`).
+    #[cfg(feature = "session-unicast")]
+    #[test]
+    fn a_run_ends_inside_a_datagram_the_socket_keeps() {
+        let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
+        for (stops, waits, left) in [(false, 3, 0), (true, 1, 1)] {
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let mut wire = Wire::default();
+            let mut step: GroupStep<core::cell::Cell<u64>, ()> =
+                GroupStep::opened(&mut dispatcher, &mut wire, None);
+            let member = (join_of([0x11, 0x22, 0x33, 0x44]), at(7447));
+            wire.waiting = core::iter::repeat_n(member, 2).collect();
+            let mut reader = Scripted::reading(&[10, 20, 30]);
+            let mut table = TableRef::of(&mut dispatcher);
+            let mut parts = StepParts {
+                table: &mut table,
+                link: &mut wire,
+                host: &mut Beacon,
+                chains: &mut StopsInside { stops },
+            };
+            let begun = step
+                .begin(&mine, 0, &mut parts, &(), Held::of(&mut reader.hand).hold())
+                .expect("the step begins");
+            let mut reads = step.reads(begun, NonZeroUsize::MIN, &mut parts, &());
+            reads.run(&mut reader, 0, 100);
+            reads.settle(&mut reader.hand);
+            assert_eq!(wire.waits.len(), waits, "stops inside: {stops}");
+            assert_eq!(wire.inbound.len(), left, "kept for the next step: {stops}");
+        }
     }
 
     /// A walk of a step's reads reads no datagram past a hand that takes no other, and the step is
@@ -1704,11 +1996,11 @@ mod tests {
         assert_eq!(wire.inbound.len(), 1, "CONTROL: room for one, one read");
     }
 
-    /// A session asked to stop ends at its step's beginning, its Close sent, and nothing is read:
-    /// `begin` answers the outcome, so no walk of its reads is made. Turned red by a stop that
-    /// goes on to the reads (`GroupStep::begin` answering `Ok` on a stop).
+    /// A session that is stopped sends its Close and no beacon and reads nothing, and one stopped
+    /// again, or begun again, answers that it ended and sends nothing more. Turned red by a stop that
+    /// beacons or reads, or by one that sends a second Close (`GroupStep::over` unread).
     #[test]
-    fn a_step_that_ends_at_its_begin_reads_nothing() {
+    fn a_stop_sends_its_close_alone_once_and_reads_nothing() {
         let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let mut wire = Wire::default();
@@ -1717,28 +2009,28 @@ mod tests {
         wire.inbound
             .push_back((join_of([0x11, 0x22, 0x33, 0x44]), at(7447)));
         let mut table = TableRef::of(&mut dispatcher);
-        let begun = step.begin(
-            StepInput {
-                params: &mine,
-                now_ms: 0,
-                most: NonZeroUsize::MIN,
-                stop: true,
-            },
-            &mut StepParts {
-                table: &mut table,
-                link: &mut wire,
-                host: &mut Beacon,
-                chains: &mut NoChains,
-            },
-            &(),
-            Held::of(&mut crate::driver_loop::Unread).hold(),
-        );
+        let mut parts = StepParts {
+            table: &mut table,
+            link: &mut wire,
+            host: &mut Beacon,
+            chains: &mut NoChains,
+        };
+        let mut unread = crate::driver_loop::Unread;
+        for ask in ["the stop", "a stop of a session that ended"] {
+            assert_eq!(
+                step.stop(&mut parts, &(), Held::of(&mut unread).hold()),
+                MulticastOutcome::Stopped,
+                "{ask}"
+            );
+            assert_eq!(parts.link.sent.len(), 1, "the Close, and no beacon: {ask}");
+        }
+        let begun = step.begin(&mine, 0, &mut parts, &(), Held::of(&mut unread).hold());
         assert!(
             matches!(begun, Err(MulticastOutcome::Stopped)),
-            "a stop ends the session at the step's beginning"
+            "a step of a session that ended"
         );
         assert_eq!(wire.inbound.len(), 1, "nothing read");
-        assert_eq!(wire.sent.len(), 1, "the Close, and no beacon");
+        assert_eq!(wire.sent.len(), 1, "and nothing more sent");
     }
 
     /// A step owes a JOIN of its own at the first step, a beacon's interval after the last, and at

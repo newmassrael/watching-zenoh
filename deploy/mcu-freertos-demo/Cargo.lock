@@ -1003,7 +1003,6 @@ dependencies = [
  "wz-platform",
  "wz-runtime-coop",
  "wz-runtime-core",
- "wz-runtime-posix",
  "wz-session-control",
  "wz-session-core",
  "wz-session-mcu",
@@ -1194,18 +1193,6 @@ name = "wz-runtime-freertos"
 version = "0.1.0"
 dependencies = [
  "freertos-sys",
- "wz-runtime-coop",
- "wz-session-core",
-]
-
-[[package]]
-name = "wz-runtime-posix"
-version = "0.1.0"
-dependencies = [
- "libc",
- "windows-sys",
- "wz-dgram-dest",
- "wz-host-sync",
  "wz-runtime-coop",
  "wz-session-core",
 ]

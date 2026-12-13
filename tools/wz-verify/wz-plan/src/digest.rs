@@ -1201,7 +1201,12 @@ fn shell_paths(body: &str, base: &str, is_name: &dyn Fn(usize) -> bool) -> BTree
     out
 }
 
+/// `_workspace_of`: the deepest workspace root holding a directory; none for one outside the tree,
+/// which the workspace at the tree's root does not hold either.
 fn workspace_of(b: &Base, directory: &str) -> Option<String> {
+    if directory.starts_with('/') || directory.split('/').next() == Some("..") {
+        return None;
+    }
     let mut best: Option<&String> = None;
     for root in b.spaces.keys() {
         if (directory == root || directory.starts_with(&format!("{root}/")) || root.is_empty())
@@ -1211,6 +1216,22 @@ fn workspace_of(b: &Base, directory: &str) -> Option<String> {
         }
     }
     best.cloned()
+}
+
+/// `_manifest_dir`: the directory of the manifest cargo reads in `cwd`, a directory of the workspace
+/// at `root`: the nearest one up from it. A directory between the root and the packages (`crates/`)
+/// holds none, so a call there is the workspace's own.
+fn manifest_dir(b: &Base, cwd: &str, root: &str) -> String {
+    let mut place = cwd;
+    while place != root
+        && !b
+            .tree
+            .entries()
+            .contains_key(&format!("{place}/Cargo.toml"))
+    {
+        place = place.rsplit_once('/').map_or("", |(above, _)| above);
+    }
+    place.to_string()
 }
 
 fn clean_path(path: &str) -> Option<String> {
@@ -1350,7 +1371,8 @@ pub fn resolve_call(b: &Base, call: &Call) -> Result<Resolved, Error> {
         ));
     };
     let ws = &b.spaces[&root];
-    if cwd == root || call.whole {
+    let place = manifest_dir(b, &cwd, &root);
+    if place == root || call.whole {
         return Ok((
             ws.members
                 .iter()
@@ -1362,7 +1384,7 @@ pub fn resolve_call(b: &Base, call: &Call) -> Result<Resolved, Error> {
     }
     let name = lane_graph::package_name(
         b.tree
-            .text(&format!("{cwd}/Cargo.toml"))?
+            .text(&format!("{place}/Cargo.toml"))?
             .unwrap_or_default(),
     );
     let pairs: Vec<(String, String)> = match name {
@@ -1375,8 +1397,9 @@ pub fn resolve_call(b: &Base, call: &Call) -> Result<Resolved, Error> {
     };
     if pairs.is_empty() {
         return fail(format!(
-            "cargo {} in {cwd}, which is no package of {root}",
-            call.sub
+            "cargo {} in {cwd}, which is no package of {}",
+            call.sub,
+            if root.is_empty() { "." } else { &root }
         ));
     }
     Ok((pairs, vec![], String::new()))

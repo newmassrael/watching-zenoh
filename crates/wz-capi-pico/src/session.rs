@@ -2771,6 +2771,25 @@ mod read_open_tests {
         assert_eq!(read(&[dial]), Ok(()));
     }
 
+    /// A peer of a build that does not scout listens, dials and does both, as zenoh-pico's peer
+    /// without `Z_FEATURE_SCOUTING` does, and is refused as one whose scout found nobody where it
+    /// names no locator at all. Turned red by a peer whose open needs the scout.
+    #[cfg(all(
+        feature = "peer",
+        feature = "link-tcp",
+        not(any(feature = "scout", feature = "scout-mcu"))
+    ))]
+    #[test]
+    fn a_peer_that_does_not_scout_listens_and_dials() {
+        let mode = (Z_CONFIG_MODE_KEY, "peer");
+        let dial = (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
+        let listen = (super::Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0");
+        assert_eq!(read(&[mode, listen]), Ok(()));
+        assert_eq!(read(&[mode, dial]), Ok(()));
+        assert_eq!(read(&[mode, listen, dial]), Ok(()));
+        assert_eq!(read(&[mode]), Err(OpenRefused::NoLocator));
+    }
+
     /// Each refusal is answered by `z_open` with its step's code, the steps a build has no
     /// capability for among them: no locator where the build does not scout, a listener or the
     /// peer mode in a client build, a group without the multicast transport. Turned red by a step

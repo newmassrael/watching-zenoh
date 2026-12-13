@@ -143,6 +143,13 @@ All the pending records of one candidate are one landing and make one revision:
    `--reason`, judged against the tip's baselines (section 6.2);
 5. deletes the pending records.
 
+A candidate with no pending record is not filed, so nothing above reads its headers. What such a
+candidate can still move is a capability macro, by a profile of the release library that turns the
+capability on: `capi_abi_baseline_gate.py --macros <base>..<commit>` reads each arm's macros from
+its profile and refuses one the baselines record otherwise and no record names, with no compiler.
+The preflight of `scripts/land.sh` asks it of the item and gate 1j of the pre-push hook of the filed
+candidate, so neither lands its debt on the next item.
+
 A refusal of any step (a record that does not parse, an id the catalog lacks, a baseline write
 the gate refuses, a missing pinned compiler) returns the item with the filer's own sentence; the
 files it wrote before the refusal are put back as they were, so the candidate's tree is unchanged.

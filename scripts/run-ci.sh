@@ -3050,6 +3050,7 @@ layer_a3_audit_catalog_status() {
 # feature closure (which mechanically refutes a claim for code that is not compiled in).
 layer_a4_audit_crossimpl_proof() {
     python3 scripts/lib/crossimpl_links.py --selftest || return 1
+    python3 scripts/lib/crossimpl_links.py --check || return 1
     bash scripts/audit-crossimpl-proof.sh
 }
 
@@ -3918,6 +3919,9 @@ layer_c0_test_discipline() {
     # fabricated target by unit (deps, build, fingerprint, every profile).
     _runci_leg artifact_filenames.selftest -- python3 scripts/lib/artifact_filenames.py --selftest
     _runci_leg artifact_reap.selftest --after artifact_filenames.selftest -- python3 scripts/lib/artifact_reap.py --selftest
+    # The layout those trees are fabricated in is cargo's, and a toolchain may change it: this
+    # builds a package with the cargo of this tree and holds the reap and the eviction to it.
+    _runci_leg artifact_reap --after artifact_reap.selftest -- python3 scripts/lib/artifact_reap.py --check
     _runci_leg artifact_root_lint.selftest -- bash scripts/wz-verify.sh artifact_root_lint --selftest >/dev/null
     _runci_leg artifact_root_lint --after artifact_root_lint.selftest -- bash scripts/wz-verify.sh artifact_root_lint
     # A TEST NAMES EVERY CHECKOUT FILE IT READS AT RUN TIME (wz_codegen_build::data).
@@ -17609,11 +17613,12 @@ layer_c1bs_live_capture() {
         # The privileged half. Build as THIS user and run the binary under sudo, so
         # the cargo target dir never acquires root-owned artefacts.
         # Cargo prints the binary relative to the workspace or absolute under an
-        # artifact root; the suffix is the same in both, and the prefix is ours.
+        # artifact root; the suffix is the same in both, and the prefix is ours. The
+        # directories between the profile and the name are cargo's layout.
     _c1bs_locate_bin() {
         bin="$(cd crates && cargo test -p wz-packet-socket --features tap \
             --lib --no-run --message-format=short 2>&1 \
-            | grep -oE 'target/debug/deps/wz_packet_socket-[a-f0-9]+' | tail -1)"
+            | grep -oE 'target/debug/[^ ()]+/wz_packet_socket-[a-f0-9]+' | tail -1)"
         if [[ -z "$bin" ]]; then
             echo "  C1bs FAIL: could not locate the built test binary" >&2
             return 1
@@ -21097,14 +21102,15 @@ layer_f_codec_footprint() {
 # hosted runner and a developer machine bind different ones, so the same G.6
 # verdict is two measurements; each arm now prints its own. The value is what
 # the loaded library reports (`bindgen::clang_version()` in lwip-sys's build
-# script, which keeps it in the build's `output` file, so a warm build that
-# does not rerun the script still has it). A record, not a verdict. Read from
+# script, whose printed lines cargo keeps beside its `out`, so a warm build that
+# does not rerun the script still has it: `run/stdout`, or `output` before
+# cargo 1.100). A record, not a verdict. Read from
 # the target directory the triple was built in (`_g6_libclang_record <triple>
 # <target dir>`): Layer G gives each triple a directory of its own.
 _g6_libclang_record() {
     local t="$1" dir="$2" outputs=() seen
     shopt -s nullglob
-    outputs=("$dir"/"$t"/debug/build/lwip-sys-*/output)
+    outputs=("$dir"/"$t"/debug/build/lwip-sys/*/run/stdout "$dir"/"$t"/debug/build/lwip-sys-*/output)
     shopt -u nullglob
     seen="$(sed -n 's/^wz-libclang: //p' "${outputs[@]}" /dev/null | sort -u | paste -sd';' -)"
     echo "  G.6 libclang $t: ${seen:-not recorded (no lwip-sys build output for $t names one)}"
@@ -26880,7 +26886,7 @@ layer_e6i_storage_host_adminspace_read_deny() {
         local e6i_leg
         for e6i_leg in \
             wz_storage_host_adminspace_read_deny_seen_by_pico_z_get_coop_engine \
-            wz_storage_host_adminspace_read_permit_flips_over_the_wire_coop_engine \
+            wz_storage_host_keeps_its_read_permit_from_the_wire_coop_engine \
             wz_storage_host_refuses_a_config_write_without_the_permit_coop_engine; do
             wz_test_args wz-integration-tests wz_storage_host_adminspace_read_deny_to_pico_zget
             _runci_leg "coop.${e6i_leg//_/-}" --after demo-coop -- _runci_guarded_test "E6i cooperative $e6i_leg" \
@@ -26929,14 +26935,15 @@ layer_e6j_admin_permit_per_get_one_session() {
     _runci_leg permit-read-per-get-on-one-session --after demo,admin-probe -- _runci_guarded_test "E6j permit-read-per-get-on-one-session" cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" \
         -- --ignored --quiet --skip coop_engine
-    # The same script on the cooperative engine's storage host, on a build of its own after the
-    # one above (one demo path for every feature set).
+    # The cooperative engine's storage host takes no write of its read permit, as upstream's node
+    # takes none: the same script there witnesses the refusal and the session served on. On a
+    # build of its own after the one above (one demo path for every feature set).
     _runci_leg demo-coop -- _e6j_cargo build -p wz-ap-demo --features engine-coop,zenoh-config --quiet
     wz_test_args wz-integration-tests wz_storage_host_admin_permit_is_read_per_get_on_one_session
-    _runci_leg coop.permit-read-per-get-on-one-session --after demo-coop,admin-probe -- _runci_guarded_test "E6j cooperative permit-read-per-get-on-one-session" cargo test -p wz-integration-tests \
+    _runci_leg coop.permit-write-refused-on-one-session --after demo-coop,admin-probe -- _runci_guarded_test "E6j cooperative permit-write-refused-on-one-session" cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" \
         -- --ignored --quiet \
-        --exact "${WZ_TEST_PREFIX}wz_storage_host_admin_read_permit_is_resolved_per_get_not_per_connection_coop_engine"
+        --exact "${WZ_TEST_PREFIX}wz_storage_host_serves_a_session_whose_write_of_the_read_permit_it_refused_coop_engine"
     _runci_legs_close
 }
 

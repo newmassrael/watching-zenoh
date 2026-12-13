@@ -38,6 +38,9 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
   python3 -I scripts/lib/size_register_gate.py --write-view
       the size register's view (size_register_gate.VIEW), whole: the register rendered, which
       no item commits.
+  python3 -I scripts/lib/crossimpl_links.py --file
+      the record of the foreign witnesses (crossimpl_links.RECORD), in place: it adds the rows the
+      tests give and an item takes out those of a test it retires.
   bash scripts/regen-codegen.sh, which runs the xtask's `regen`
       the generated Rust, whole: every file under the directory the xtask writes under (its
       `OUT`).
@@ -87,6 +90,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import abi_register  # noqa: E402
 import atomic_ledger  # noqa: E402
 import capi_abi_baseline_gate  # noqa: E402
+import crossimpl_links  # noqa: E402
 import gate_provenance_lint  # noqa: E402
 import size_register_gate  # noqa: E402
 import test_sets  # noqa: E402
@@ -104,6 +108,7 @@ ABI_FILE_RUN = "bash scripts/abi-file.sh"
 TEST_SETS_RUN = re.compile(r"python3 -I scripts/lib/test_sets\.py --file-pending (\S+)")
 SIZE_VIEW_RUN = size_register_gate.WRITE_VIEW_RUN
 SIZE_FILE_RUN = size_register_gate.FILE_LANDED_RUN
+CROSSIMPL_RUN = crossimpl_links.FILE_RUN
 REGEN_RUN = "bash scripts/regen-codegen.sh"
 
 Read = Callable[[Path], str]
@@ -271,6 +276,8 @@ def writes_of(run: str, read: Read) -> Writes:
     if run.strip() == SIZE_FILE_RUN:
         return writes([(size_register_gate.LANDED.as_posix(), WHOLE),
                        (f"{size_register_gate.PENDING.as_posix()}/*.toml", CONSUMED)])
+    if run.strip() == CROSSIMPL_RUN:
+        return writes([(crossimpl_links.RECORD.as_posix(), IN_PLACE)])
     if run.strip() == REGEN_RUN:
         return regen_writes(read(Path("scripts/regen-codegen.sh")), read(Path("xtask/src/main.rs")))
     raise Unreadable(f"no reader of what {run!r} writes: add one here, so its outputs are held to it")
@@ -533,6 +540,11 @@ def selftest() -> int:
     expect("the size steps' filing writes the landed rows whole and consumes the records",
            filing == {"deploy/size-steps/landed.toml": WHOLE, "deploy/size-steps/pending/*.toml": CONSUMED},
            filing)
+    links = writes_of(CROSSIMPL_RUN, read)
+    # Red if the record is read as written whole: an item takes a row out of it, and a conflict
+    # settled with main's side would put the row back.
+    expect("the foreign witnesses' filing writes its record in place",
+           links == {"docs/crossimpl/links.toml": IN_PLACE}, links)
     regen = "cargo run --release --manifest-path xtask/Cargo.toml -- regen\n"
     expect("the regeneration writes what is under the xtask's directory, whole",
            regen_writes(regen, 'const OUT: &str = "gen";\n') == {"gen/**": WHOLE},

@@ -92,7 +92,7 @@ fn unreached() -> Result<usize, FanoutError> {
 /// subscribers, none hears it. Where the session hands its own samples to its own subscribers, a
 /// set that names its own node beside a client is heard once by its own subscriber and once by
 /// that client, and not by the other; a set of its own node alone is heard by its own subscriber
-/// alone. Turned red by a set sent to the nodes it reaches and not refused whole (`Target::faces`
+/// alone. Turned red by a set sent to the nodes it reaches and not refused whole (`Target::unreached`
 /// dropped from `Session::decide_put`), a put sent to every face (`Reach::reaches_peer` reading no
 /// set), or a session's own leg skipped or taken twice (`Target::takes_own`).
 #[test]

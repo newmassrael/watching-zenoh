@@ -161,7 +161,7 @@ pub async fn run_acceptor_e2e<H>(
         clock: _,
     } = accept_and_open_session(
         DialedLink::Tcp(stream),
-        session_init_params(),
+        session_init_params(&ACCEPTOR_ZID),
         clock,
         None,
         DEFAULT_OPEN_TICK_MS,
@@ -285,7 +285,7 @@ pub async fn run_initiator_e2e<H>(
         clock: _,
     } = initiate_and_open_session(
         DialedLink::Tcp(stream),
-        session_init_params(),
+        session_init_params(&process_zid(std::process::id())),
         clock,
         None,
         DEFAULT_OPEN_TICK_MS,
@@ -381,7 +381,7 @@ pub async fn run_silent_acceptor_e2e(
         clock: _,
     } = accept_and_open_session(
         DialedLink::Tcp(stream),
-        session_init_params(),
+        session_init_params(&ACCEPTOR_ZID),
         clock,
         None,
         DEFAULT_OPEN_TICK_MS,
@@ -426,19 +426,28 @@ pub async fn run_silent_acceptor_e2e(
     Ok(())
 }
 
-/// Acceptor-side session parameters shared by every `wz-e2e-*` binary: the
+/// The zid every binary that accepts opens under: it accepts one peer, and a fixture runs one.
+const ACCEPTOR_ZID: [u8; 4] = [0x01, 0x02, 0x03, 0x04];
+
+/// The zid a binary that dials opens under in the process `pid`: one of the process's own, since
+/// one host may hold several of them at once. A node holds one link of a peer unless it admits
+/// more, so two processes that dialled under one zid would be one peer to it, and the second
+/// would be refused. It ends in a byte that is not zero, as a zid on the wire does.
+fn process_zid(pid: u32) -> [u8; 5] {
+    let [a, b, c, d] = pid.to_le_bytes();
+    [a, b, c, d, 0x01]
+}
+
+/// The session parameters every `wz-e2e-*` binary opens with, under `zid`: the
 /// `Peer`-role projection of the zenoh-1.5.0 interop wire-negotiation profile
 /// (its SSOT is `zenoh_interop_session_init_params` in the test-support crate),
-/// with this acceptor's own zid. Only the role (`Peer` here vs the
+/// with the binary's own zid. Only the role (`Peer` here vs the
 /// storage-interop e2e's `Client`) and the zid vary; the eight negotiation
 /// fields (version 0x09, batch_size 65535, resolutions, the fixed 0xAB demo
 /// signing key) come from the shared profile. A real deployment supplies
 /// per-process entropy for the signing key.
-fn session_init_params() -> SessionInitParams {
-    wz_runtime_tokio_test_support::zenoh_interop_session_init_params(
-        WhatAmI::Peer,
-        vec![0x01, 0x02, 0x03, 0x04],
-    )
+fn session_init_params(zid: &[u8]) -> SessionInitParams {
+    wz_runtime_tokio_test_support::zenoh_interop_session_init_params(WhatAmI::Peer, zid)
 }
 
 /// Resolve on the first SIGTERM / SIGINT (unix) or Ctrl-C (other). The
@@ -458,5 +467,21 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{process_zid, ACCEPTOR_ZID};
+
+    /// Two processes that dial have two zids, neither an acceptor's, and each ends in a byte that
+    /// is not zero whatever the process's id. Turned red by a zid every process shares.
+    #[test]
+    fn a_dialling_process_has_a_zid_of_its_own() {
+        assert_ne!(process_zid(1), process_zid(2));
+        for pid in [1, 256, u32::MAX] {
+            assert_ne!(process_zid(pid).last(), Some(&0));
+            assert_ne!(process_zid(pid).as_slice(), ACCEPTOR_ZID);
+        }
     }
 }

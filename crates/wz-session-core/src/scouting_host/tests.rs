@@ -195,6 +195,15 @@ fn hello_with_ext(ext: u8) -> Vec<u8> {
     wire
 }
 
+/// The role [`read_hello`] reads of `bytes`, the view it fills let go.
+fn role_read(
+    bytes: &[u8],
+    rule: ScoutingExtRule,
+    rules: crate::ext_admit::ChainRules,
+) -> Option<WhatAmI> {
+    read_hello(bytes, rule, rules, &mut ScoutingHelloView::default())
+}
+
 /// A Hello whose chain carries an unknown extension, under each preset's rule: one not marked
 /// mandatory (`0x05`) is taken under both, and a mandatory one (`0x15`) is read past under the
 /// zenoh preset's rule and refuses the Hello under the zenoh-pico preset's, as each upstream's
@@ -206,12 +215,12 @@ fn a_hellos_unknown_mandatory_extension_is_the_presets_to_refuse() {
     let mandatory = hello_with_ext(0x15);
     for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
         assert!(
-            read_hello(&plain, rule, crate::ext_admit::ChainRules::BUILD).is_some(),
+            role_read(&plain, rule, crate::ext_admit::ChainRules::BUILD).is_some(),
             "{rule:?} refused a Hello whose extension is not mandatory"
         );
     }
     assert!(
-        read_hello(
+        role_read(
             &mandatory,
             ScoutingExtRule::ReadPast,
             crate::ext_admit::ChainRules::BUILD
@@ -220,7 +229,7 @@ fn a_hellos_unknown_mandatory_extension_is_the_presets_to_refuse() {
         "the zenoh preset reads past a mandatory extension of a Hello"
     );
     assert!(
-        read_hello(
+        role_read(
             &mandatory,
             ScoutingExtRule::Refuse,
             crate::ext_admit::ChainRules::BUILD
@@ -316,11 +325,11 @@ fn a_windows_reads_of_a_hello_judge_its_chain_by_the_rules_asked() {
     );
     for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
         assert!(
-            read_hello(&reserved, rule, ChainRules::Pico).is_some(),
+            role_read(&reserved, rule, ChainRules::Pico).is_some(),
             "{rule:?}"
         );
         assert!(
-            read_hello(&reserved, rule, ChainRules::Body).is_none(),
+            role_read(&reserved, rule, ChainRules::Body).is_none(),
             "{rule:?}"
         );
         for (rules, taken) in [(ChainRules::Pico, true), (ChainRules::Body, false)] {

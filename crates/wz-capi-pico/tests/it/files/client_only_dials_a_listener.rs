@@ -77,11 +77,13 @@ fn listener_binary() -> std::path::PathBuf {
         return path.into();
     }
     let test = std::env::current_exe().expect("the path of this test");
-    let profile_dir = test
-        .parent()
-        .and_then(|deps| deps.parent())
-        .expect("target/<profile>/deps/<test>");
-    profile_dir.join("examples").join("hold_a_listener")
+    // How far below the profile directory cargo puts a test is its layout, not the same in every
+    // version; the example lies in the profile's `examples/` in each.
+    test.ancestors()
+        .skip(1)
+        .map(|dir| dir.join("examples").join("hold_a_listener"))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| "examples/hold_a_listener".into())
 }
 
 /// The listener process, killed when dropped, and the lines it prints.

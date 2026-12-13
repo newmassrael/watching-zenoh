@@ -188,7 +188,7 @@ whose commit the clone could not fetch is named and not judged, since an item th
 the two reads is such an item.
 
 **The hook's gates it can ask now** (`tip_gates`). The queue judges one candidate at a time, so a
-candidate the pre-push hook refuses costs every item behind it. Gates 0m, 1c, 1e, 1f, 1g and 1h read
+candidate the pre-push hook refuses costs every item behind it. Gates 0m, 1c, 1e, 1f, 1g, 1h and 1j read
 the item alone and build nothing of it, so the preflight runs them on its commit, side by side, and
 refuses the item a gate refuses; each is the hook's own command, which the selftest holds. A range
 starts at the merge base with main, not at its tip, where what main gained since would read as what
@@ -201,7 +201,9 @@ and refuses nothing, since the integrator asks it again.
 a prediction that has not come costs an item's return at worst, and waiting for it costs every
 submission. The gates start before the queue is read and are ended, with what they started, a fixed
 time later; the merges likewise, since a merge driver may derive a file. What was ended is said in
-one line and refuses nothing. Only an item ahead that changes a path the item changes is merged: one
+one line and refuses nothing. One gate is waited for (`TipGate.waited`): 1j, the capability macros a
+profile turns on with no pending record, which ends by itself in seconds and whose miss was charged
+to the next item that held a record. Only an item ahead that changes a path the item changes is merged: one
 that changes none of them decides neither a conflict nor what is left. What paths do not show, a
 directory one item renames and another adds to, is the integrator's to say. On 2026-12-11, sixteen
 items ahead took 44 of the preflight's 47 seconds; eighteen take one of six.
