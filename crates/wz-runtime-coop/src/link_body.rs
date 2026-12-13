@@ -559,6 +559,15 @@ impl<
     }
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    fn close_lingering(&self) {
+        match self {
+            LinkBody::Datagram(flow) => flow.close_blocking(),
+            LinkBody::Stream(flow) => flow.close_lingering(),
+            LinkBody::Added(link) => link.close_lingering(),
+        }
+    }
+
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn link_ends(&self) -> Option<LinkEnds<'_>> {
         on_flow!(self, flow => flow.link_ends())
     }

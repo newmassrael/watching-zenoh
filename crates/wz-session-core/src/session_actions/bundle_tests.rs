@@ -5178,7 +5178,7 @@ mod lent_control_order {
 /// A batch a send place keeps because its link could not begin it is offered to the link once more
 /// as the link closes, ahead of the link's Close, as upstream's transmit task drains its pipeline
 /// and writes every batch left before its link closes. Turned red by a link closed with the batch
-/// still kept (the offer before `close_blocking` in `carry_link_intents` taken out), which sends
+/// still kept (the offer in `SessionLinkActions::close_link` taken out), which sends
 /// the Close alone.
 #[cfg(all(
     wz_link_keeps,

@@ -3472,9 +3472,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // close another closer began and left owing is given its whole wait again on this clock. The
     // turn names what the close waits for: room while it owes, its peer's input while it reads the
     // peer to its end, a tick at a time, each tick counted whole whether input ended it or not, so
-    // the close takes no longer than its wait however its peer sends.
+    // the close takes no longer than its wait however its peer sends. A close that does not linger
+    // (`Self::close_turn_of`) waits for the stream's room alone.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    pub(crate) fn close_blocking(&self) {
+    fn close_waiting(&self, lingers: bool) {
         {
             let tx = self.tx.hold();
             if tx.close_due_us() != CLOSE_ENDED {
@@ -3485,7 +3486,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // the waits alone (`CloseClock`), so neither step of it below wraps.
         let mut clock = CloseClock::default();
         loop {
-            let took_us = match self.close_turn(clock.now_us()) {
+            let took_us = match self.close_turn_of(clock.now_us(), lingers) {
                 CloseTurn::Owes { due_us } => {
                     self.socket
                         .wait_writable(due_us.wrapping_sub(clock.now_us()))
@@ -3501,6 +3502,21 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             };
             clock.waited(took_us);
         }
+    }
+
+    // The machine's close, on the thread that reads the session's other links.
+    pub(crate) fn close_blocking(&self) {
+        self.close_waiting(false);
+    }
+
+    // The close of a holder that ends the link itself.
+    pub(crate) fn close_lingering(&self) {
+        self.close_waiting(true);
+    }
+
+    // A turn of a close that a holder ending its links takes of each in turn, which lingers.
+    pub(crate) fn close_turn(&self, now_us: u64) -> CloseTurn {
+        self.close_turn_of(now_us, true)
     }
 
     // One turn of the close, once the session's Close frame has been handed over behind
@@ -3522,9 +3538,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // send and throws them away. A stream whose close resets nothing
     // (`StreamSocket::CLOSE_WITH_UNREAD_RESETS`) is let go of once delivered. A close that lets
     // go before its peer's end tells it as the link's loss (`LostCause::CloseExpired`), which a
-    // face's departure carries, and in the library's log.
+    // face's departure carries, and in the library's log. Where the close does not linger
+    // (`lingers`), what its peer has sent by now is read and its end is not waited for: the thread
+    // that closes reads the session's other links, whose peers would be unread for as long.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    pub(crate) fn close_turn(&self, now_us: u64) -> CloseTurn {
+    fn close_turn_of(&self, now_us: u64, lingers: bool) -> CloseTurn {
         let tx = self.tx.hold();
         let due_us = tx.close_due_us();
         if due_us == CLOSE_ENDED {
@@ -3539,7 +3557,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let wait_us = self.tx.close_wait_us();
         let shaped = wait_us != 0;
         let due_us = if wrote.took || due_us == CLOSE_UNTIMED {
-            now_us.saturating_add(if shaped && wrote.done {
+            now_us.saturating_add(if lingers && shaped && wrote.done {
                 wait_us.max(CLOSE_LINGER_US)
             } else {
                 wait_us
@@ -3553,7 +3571,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             self.socket.shutdown();
         }
         let owes = !wrote.done || !self.socket.delivered();
-        let waits = owes || (self.socket.close_with_unread_resets() && !self.read_to_peer_end());
+        let reads = self.socket.close_with_unread_resets() && !self.read_to_peer_end();
+        let waits = owes || (lingers && reads);
         if now_us < due_us && waits {
             // Never one of the two marks: a due at the end of the clock waits as long.
             tx.set_close_due_us(due_us.min(CLOSE_ENDED - 1));
