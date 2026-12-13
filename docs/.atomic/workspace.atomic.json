@@ -7937,6 +7937,168 @@
       "carry_forward_bullets": [
         "layers E6i and E6j are played on this commit"
       ]
+    },
+    "Round 5687": {
+      "decision_summary": "Read all of an item's merges before it is submitted, keep a merge judged once, and give a merged tree's generator the pinned kconfiglib.",
+      "changes_bullets": [
+        "fix(landing): Read all of an item's merges before it is submitted.",
+        "fix(merge): Give a merged tree's generator the pinned kconfiglib."
+      ],
+      "verification_bullets": [
+        "derived_merge, merge gate and land_preflight selftests; a false refusal reproduced and gone; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the integrator's time is read from its log after this landing"
+      ]
+    },
+    "Round 5688": {
+      "decision_summary": "Word the shipped C header by its public names, and refuse an internal name in a shipped header's comment.",
+      "changes_bullets": [
+        "feat(abi-register): Refuse an internal name in a shipped header.",
+        "docs(capi-c): Say the shipped header in public names.",
+        "fix(abi): Hold a thread's role to the names a library may ship.",
+        "fix(platform): Name the library's threads in the zext namespace."
+      ],
+      "verification_bullets": [
+        "abi_register selftest 258 and check; 20 places refused before"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the dissect and replay headers are not read by the check yet"
+      ]
+    },
+    "Round 5689": {
+      "decision_summary": "Keep the host comparison preset the one build it was measured as, and judge its features in the static check.",
+      "changes_bullets": [
+        "fix(config): Pin thread-names out of the host comparison preset.",
+        "fix(landing): Read all of an item's merges before it is submitted.",
+        "fix(merge): Give a merged tree's generator the pinned kconfiglib."
+      ],
+      "verification_bullets": [
+        "the check names thread-names before the fix and passes after; wz_config selftest 967; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the lane that builds the preset is not played here"
+      ]
+    },
+    "Round 5690": {
+      "decision_summary": "Hold a peer's query by its arrival alone while its queryables are called, and give a peer's call and the session's own each their body.",
+      "changes_bullets": [
+        "refactor(capi-coop): Hold a peer's query by its arrival alone.",
+        "fix(capi-coop): Read a kept publish's reach before its wire moves."
+      ],
+      "verification_bullets": [
+        "313 named query tests in six forms, one red before; clippy in nine forms; size-verdict 0/-648/-688, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the frames of the new images are read by the stack gate"
+      ]
+    },
+    "Round 5691": {
+      "decision_summary": "Hand a group's reply and events through one closed handle, so the receive step is one body for a link and a group.",
+      "changes_bullets": [
+        "test(session-core): Offer the linked reply the hold's one door takes.",
+        "fix(stack-bound): Anchor the lent write on its call through the handle.",
+        "refactor(session-core): Write a link's Close through the slot's sink.",
+        "refactor(session-core): Hold a window's buffer length in the window.",
+        "refactor(session-core): Hand a batch write its buffer, not a borrow.",
+        "fix(session-core): Write a vector's message where its room holds it.",
+        "refactor(session-core): Make a window a slot buffer of the handle.",
+        "refactor(session-core): Count a vector's message, then fill it.",
+        "refactor(session-core): Step a group over its reader's own sink.",
+        "refactor(session-core): Hold a sentence's pieces as data.",
+        "refactor(session-core): Write one body per buffer write of the handle.",
+        "refactor(session-core): Write encoders through a closed buffer handle."
+      ],
+      "verification_bullets": [
+        "452 named tests in seven forms; clippy in three forms; size-verdict -5/-655/-831, RAM 0; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "clippy of wz-session-core with the lend forms was not run"
+      ]
+    },
+    "Round 5692": {
+      "decision_summary": "Let a row lent to a carrier hold its arena's count with it, so an open refused after the lend returns no memory its rows still use.",
+      "changes_bullets": [
+        "fix(runtime-coop): Name the lent rows only where their memory counts.",
+        "test(capi-pico): Size the pool region and a fault's report as they are.",
+        "build(verify): Name the functions of every sanitizer report.",
+        "fix(app-transport): Keep the memory of lent rows until they go back.",
+        "test(capi-pico): Take the link's end from either drive thread.",
+        "test(capi-pico): Put a long chain again until its link takes it whole."
+      ],
+      "verification_bullets": [
+        "named tests 8+17+88+8+5, the new one red before; clippy in five crates; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the three image sizes are read after this landing; the address-sanitizer lane runs on it"
+      ]
+    },
+    "Round 5693": {
+      "decision_summary": "Ask four gates of the index tree at a commit, and play the selftests of the modules no lane played.",
+      "changes_bullets": [
+        "feat(wz-verify): Ask four gates of the commit being made.",
+        "test(ci): Run the selftests of leg_forms and nondefault_legs.",
+        "refactor(selftests): Keep the host out of three selftests."
+      ],
+      "verification_bullets": [
+        "wz-verify tests 49, clippy; the commit hook refused each of the four once; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "two gates answer in over a second where their first pass finds a candidate"
+      ]
+    },
+    "Round 5694": {
+      "decision_summary": "Serve a configuration file's metadata on the cooperative storage host.",
+      "changes_bullets": [
+        "fix(wz-ap-demo): Serve a file's metadata on the coop engine.",
+        "fix(capi-coop): Take a group's lock before its record's judge is read.",
+        "test(wz-ap-demo): Hold a file's metadata to the coop storage host."
+      ],
+      "verification_bullets": [
+        "the new test red before; 65 and 62 tests of wz-ap-demo; clippy in two forms; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the layer E6h leg is played after this landing"
+      ]
+    },
+    "Round 5695": {
+      "decision_summary": "Share the built wz-verify between the slots of a machine, written whole under a name of its writer's own.",
+      "changes_bullets": [
+        "fix(wz-verify): Share the gates binary's store between slots."
+      ],
+      "verification_bullets": [
+        "the script's selftest on the merge; shellcheck; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "whether slots share it is read from the round chain's time after this landing"
+      ]
     }
   },
   "inventory_entries": {
