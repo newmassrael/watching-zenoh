@@ -183,40 +183,69 @@ impl CancellationToken {
     // One body for both forms.
     #[inline(never)]
     pub fn cancel_without_waiting(&self) {
-        let runs = {
-            let mut inner = self.lock();
-            let runs = !inner.started;
-            if runs {
-                inner.started = true;
-                // This call cancels the fans; hold the group open meanwhile.
-                inner.active = inner.active.saturating_add(1);
+        // This call cancels the fans; the group is held open meanwhile.
+        if !self.enter(None) {
+            return;
+        }
+        // One link at a time, taken off the list under the lock and its engine told after it:
+        // once off the list the link is not touched again here, since its cancel may end its get
+        // and give back the place it lies in.
+        while let Some(target) = self.take_first() {
+            if let Some((canceller, key)) = target {
+                canceller.tell(FanEnd::Cancel(key));
             }
-            runs
-        };
-        if runs {
-            // One link at a time, taken off the list under the lock and its engine told after
-            // it: once off the list the link is not touched again here, since its cancel may end
-            // its get and give back the place it lies in.
-            while let Some(target) = self.take_first() {
-                if let Some(target) = target {
-                    tell(target, FanEnd::Cancel);
+            let handed = {
+                let mut inner = self.lock();
+                inner.telling = None;
+                core::mem::take(&mut inner.over_handed)
+            };
+            if let (Some((canceller, key)), true) = (target, handed) {
+                canceller.tell(FanEnd::Over(key));
+            }
+        }
+        let mut inner = self.lock();
+        inner.cancelled = true;
+        // The count `enter` took above.
+        self.leave(inner);
+    }
+
+    /// Join the token's group, counted until it leaves ([`Self::leave`]): a cancel that begins
+    /// (`by` none), which marks the token started, or the link `by` names, put at the head of
+    /// the list. `false`, nothing changed, once a cancel has begun.
+    // Out of line: a registration and the start of a cancel join by this one body.
+    #[inline(never)]
+    fn enter(&self, by: Option<NonNull<TokenLink>>) -> bool {
+        let mut inner = self.lock();
+        if inner.started {
+            return false;
+        }
+        match by {
+            None => inner.started = true,
+            Some(link) => {
+                // SAFETY: a link's place in the list is written under its token's lock, held
+                // here; the link registering lies where it stays and is not shared yet.
+                unsafe {
+                    *link.as_ref().link.get() = Link {
+                        next: inner.head,
+                        linked: true,
+                        over_handed: false,
+                    };
                 }
-                let handed = {
-                    let mut inner = self.lock();
-                    inner.telling = None;
-                    core::mem::take(&mut inner.over_handed)
-                };
-                if let (Some(target), true) = (target, handed) {
-                    tell(target, FanEnd::Over);
-                }
+                inner.head = Some(link);
             }
-            let mut inner = self.lock();
-            inner.cancelled = true;
-            // The count this call took above.
-            inner.active = inner.active.saturating_sub(1);
-            if inner.active == 0 {
-                self.idle.notify_all();
-            }
+        }
+        inner.active = inner.active.saturating_add(1);
+        true
+    }
+
+    /// Leave the token's group under its lock, held as `inner`, as a link's drop and the end of
+    /// a cancel do: a cancel waiting for the group is woken once none is left in it.
+    // Out of line: a link's drop and the end of a cancel leave by this one body.
+    #[inline(never)]
+    fn leave(&self, mut inner: MutexGuard<'_, Inner>) {
+        inner.active = inner.active.saturating_sub(1);
+        if inner.active == 0 {
+            self.idle.notify_all();
         }
     }
 
@@ -372,17 +401,14 @@ pub enum Canceller {
 
 impl Canceller {
     /// Tell the canceller `end`: at once for a static one, through its crate for an engine's.
+    // Out of line: a cancel, a link's drop and an owner's cancel tell by this one body.
+    #[inline(never)]
     fn tell(self, end: FanEnd) {
         match self {
             Self::Static(canceller) => end.tell(canceller),
             Self::Engine { at, ends } => ends(at, end),
         }
     }
-}
-
-/// Tell the engine `target` names that its get ended as `end` says, with no lock held.
-fn tell((canceller, key): (Canceller, FanKey), end: fn(FanKey) -> FanEnd) {
-    canceller.tell(end(key));
 }
 
 /// A link's place in its token's list, read and written under the token's lock.
@@ -462,24 +488,7 @@ impl TokenLink {
         let slot = self.token.get();
         // SAFETY: as above.
         let token = unsafe { (*slot).insert(token) }.get();
-        let linked = {
-            let mut inner = token.lock();
-            if inner.started {
-                false
-            } else {
-                // SAFETY: the link is written under the token's lock, held here.
-                unsafe {
-                    *self.link.get() = Link {
-                        next: inner.head,
-                        linked: true,
-                        over_handed: false,
-                    };
-                }
-                inner.head = Some(NonNull::from(self));
-                inner.active = inner.active.saturating_add(1);
-                true
-            }
-        };
+        let linked = token.enter(Some(NonNull::from(self)));
         if !linked {
             // Let go of the token after its lock: this may be its last handle.
             // SAFETY: as above.
@@ -502,8 +511,8 @@ impl TokenLink {
     /// Cancel the link's get through its engine, as its token's cancel does: for an owner that
     /// ends the gets it asked with no token. Nothing for a link that names no engine.
     pub fn cancel(&self) {
-        if let Some(target) = self.target() {
-            tell(target, FanEnd::Cancel);
+        if let Some((canceller, key)) = self.target() {
+            canceller.tell(FanEnd::Cancel(key));
         }
     }
 
@@ -569,32 +578,29 @@ impl Drop for TokenLink {
     fn drop(&mut self) {
         // Read, not taken: a cancel that lists the link may be reading it under the token's lock.
         let target = self.target();
-        let Some(token) = self.token.get_mut().take() else {
-            // Its engine forgets whatever it kept for the get.
-            if let Some(target) = target {
-                tell(target, FanEnd::Over);
-            }
-            return;
-        };
-        // A link dropped while its cancel is told is told over by that cancel, after the cancel.
-        let told_by_the_cancel = {
-            let mut inner = token.get().lock();
+        let token = self.token.get_mut().take();
+        // A link dropped while its cancel is told is told over by that cancel, after the cancel,
+        // which holds the group open until then: the link leaves it at once.
+        let told_by_the_cancel = token.as_ref().is_some_and(|token| {
+            let token = token.get();
+            let mut inner = token.lock();
             self.unlink(&mut inner.head);
-            self.hand_over(&mut inner)
-        };
-        if !told_by_the_cancel {
-            if let Some(target) = target {
-                tell(target, FanEnd::Over);
+            let told = self.hand_over(&mut inner);
+            if told {
+                token.leave(inner);
             }
-        }
-        // The count `register` took for this link, given back once its engine was told it is
-        // over (or will be by a cancel that holds the group open meanwhile), so a waiting cancel
-        // returns after that.
-        {
-            let mut inner = token.get().lock();
-            inner.active = inner.active.saturating_sub(1);
-            if inner.active == 0 {
-                token.get().idle.notify_all();
+            told
+        });
+        if !told_by_the_cancel {
+            // Its engine forgets whatever it kept for the get.
+            if let Some((canceller, key)) = target {
+                canceller.tell(FanEnd::Over(key));
+            }
+            // The count `register` took for this link, given back once its engine was told it is
+            // over, so a waiting cancel returns after that.
+            if let Some(token) = &token {
+                let token = token.get();
+                token.leave(token.lock());
             }
         }
         // Let go of the token after its lock: this may be its last handle.
