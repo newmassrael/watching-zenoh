@@ -6659,6 +6659,20 @@ def parts_selftest(expect, refused) -> None:
            {n for _, n in played} == {str(len(played))}
            and [k for k, _ in played] == [str(k) for k in range(1, len(played) + 1)]
            and f"_runci_legs_at_once {len(played)} " in lane, played)
+    # Red when the night builds a router another job has built, or looks for that job's cache entry under
+    # other paths or another key than it was saved with, or a part is left to provide a router of its own.
+    flows = {name: (WORKFLOWS / name).read_text(encoding="utf-8") for name in ("ci.yml", "nightly.yml")}
+    night = flows["nightly.yml"][flows["nightly.yml"].index("\n  pico-upstream-linux:\n"):]
+    night = night[:night.index("--layer Zpu")]
+    entry = re.compile(r"uses: actions/cache/restore@v4\n        with:\n(?: +#.*\n)*          path: \|\n"
+                       r"((?: {12}target/\S+\n)+)(?: +#.*\n)*          key: (zenohd-\S+-src-.*)\n")
+    saved, read = entry.findall(flows["ci.yml"]), entry.findall(night)
+    expect("the night's lane restores the router the interop job saved, by its paths and its key",
+           len(saved) == 1 and read == saved, (saved, read))
+    expect("where no entry is restored the night's lane builds the router alone, with the channel its release names",
+           'ZENOHD_FORCE_CRATES_IO: "1"' in night and "ZENOHD_TOOLCHAIN=$channel" in night)
+    expect("each part is handed the router the lane made",
+           lane.count('env WZ_ZENOHD_BIN="$router"') == len(played), lane)
 
 
 def package_tree_selftest(expect, refused) -> None:
