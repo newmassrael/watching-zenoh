@@ -4558,13 +4558,17 @@ def reached_features(crate: str, start: list[str]) -> set[tuple[str, str]]:
 
 
 def features_turned_on(crate: str, start: list[str],
-              deps_of: Callable[[str], dict[str, tuple[str, bool, bool, list[str]]]] = workspace_dependencies,
+              deps_of: Callable[[str], dict[str, tuple[str, bool, bool, list[str]]]] | None = None,
               features_of: Callable[[str], dict] | None = None) -> set[tuple[str, str]]:
     """Every (crate, feature) of the workspace a build of `crate` with `start` turns on, as Cargo
     resolves it: a weak edge (`x?/f`) turns `f` on only once `x` is on by an edge of its own, where
     `reached_features` takes it as though it were. What a build is told it carries is read here,
     since both errors stop or change it: a policy stated of code the build lacks leaves its default
     outside the domain, and one left unstated where its code runs runs another value."""
+    # Not a default of the parameter: one naming the reader is read where the module is imported, so
+    # every importer, and every lane that runs one, would hold the manifests it reads.
+    if deps_of is None:
+        deps_of = workspace_dependencies
     if features_of is None:
         def features_of(of: str) -> dict:
             return manifest_features(ROOT / "crates" / of / "Cargo.toml")
