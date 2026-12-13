@@ -44,7 +44,7 @@ joined at all: the general path writes them first.
 
 | step | what | saves | receive after |
 |---|---|---|---|
-| R1 | a link's reader keeps the last four Pushes it handed on: the bytes of each up to its payload's length (`RepeatedPush`), the row it reached, and the count of the rows' moves (`RowsMoved`); a record that begins with one's bytes at that count is that row's | 1,600 | 1,050 |
+| R1 | a link's reader keeps the last four Pushes it handed on: the bytes of each up to its payload's length (`RepeatedPush`), the row it reached, and the count of the rows' moves (`Session::rows_moves`); a record that begins with one's bytes at that count is that row's | 1,600 | 1,050 |
 | R2 | a run: the call on the row is begun once for the records that hit one after another, so the session's lock, the pin and the let-go are the run's and not the message's; an undeclaration moves the count and waits for the call as it does now, so it waits for one callback at most | 550 | 500 |
 
 The two are one piece of code (`engine/push/repeats.rs`, the cfg `wz_push_runs`): the walk of a frame's
@@ -60,8 +60,10 @@ keeps is pinned and called by the one body every Push's hand goes through
 (`Session::pin_and_call`).
 Built where the build names `push-runs`
 and a read task beside the program's calls reads a host's faces with the session's lock let go of,
-each with a send place of its own or all under the session's send lock, with no second link to join
-and no read team.
+each with a send place of its own or all under the session's send lock. A read team's build is one:
+it hands every Push with nothing of the session held, over the left-right lists of the rows
+(`PublishedRows`), so the count its runs stand on is of the changes written to those lists, and a
+run's call is begun in a list the read holds in place of the session.
 
 Kept is a Put that says nothing but its key, its QoS and its payload, on a key its peer names, that
 reached exactly one subscriber; nothing is kept while an interceptor, a sample's judge or the
@@ -71,9 +73,13 @@ node's clock has a say in each sample. What a Push kept stands on, and what forg
 |---|---|---|
 | the key its id names | the peer declares or undeclares it | each record of the link that is no Push |
 | the face, its link and class | the link comes up or goes | each event of the link |
-| the row the key reaches | a subscriber's row is written, or about to go | the tables' count, told with the session held |
+| the peer naming its keys over one link | a second link joins the face | the face's count of the links that joined, read for each Push; none is handed as a run while one stands joined |
+| the row the key reaches | a subscriber's row is written, or about to go | the tables' count, told with the session held; in a read team's build, the lists' |
 | the key gate admitting all | a gate replaces it | the same count |
 | the session standing open | it closes | read for each Push |
+
+The runs stand beside the plans below, neither in the other's place: a run answers a Push by the
+bytes before its payload and reads no record, and a plan answers one whose key a run does not know.
 
 A frame whose records hit none of the four learns at most four of them and reads the rest through.
 
@@ -137,8 +143,6 @@ plans' table above. The images held against zenoh-pico are built without them an
 - The static policy walks the rows for every Push (`Storage::PlanPresence` is `Absent` there).
   Once the MCU receive cell is measured against zenoh-pico, a loss there is answered by a plan
   designed for the static policy, one that does not keep a second key buffer.
-- The per-link keeping of repeated Pushes (`engine/repeats.rs`) still stands beside the plans;
-  it goes as "What goes" says, in a change of its own.
 - The entry and exit of a message stay in line; every other site's find, handle and let-go goes to
   one body each, and an operation finds its row once (`docs/design/d6-one-lock.md` 14.3).
 - The plans are read in place, one copy, under the session's hold; the two copies for readers

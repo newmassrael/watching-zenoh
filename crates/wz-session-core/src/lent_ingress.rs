@@ -14,6 +14,13 @@ use wz_codecs::wireexpr::WireexprView;
 /// keeps the record as it is unless an implementation says otherwise, which is the walk of a
 /// session with no namespace.
 pub trait LentIngress {
+    /// Whether every record is kept as it was sent, so a walk may hand one without asking it of
+    /// that one. `false` unless an implementation says otherwise, as one that changes a record
+    /// keeps the default.
+    fn keeps_all(&self) -> bool {
+        false
+    }
+
     /// A Push's key expression: `false` drops the Push.
     fn push(&mut self, _key: &mut WireexprView<'_>) -> bool {
         true
@@ -37,4 +44,8 @@ pub trait LentIngress {
 }
 
 /// The walk of a session with no namespace: every record kept as it is.
-impl LentIngress for () {}
+impl LentIngress for () {
+    fn keeps_all(&self) -> bool {
+        true
+    }
+}

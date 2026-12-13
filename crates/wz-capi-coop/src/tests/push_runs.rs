@@ -14,6 +14,7 @@
 //! | the session closed | `a_session_closed_hands_no_push_of_a_run` |
 //! | a let-go owed to the run's callback | `a_let_go_deferred_during_a_run_runs_before_the_next_push` |
 //! | the link | `listen_host::a_new_links_pushes_are_read_by_its_own_declarations` |
+//! | a second link of the peer's, standing or gone again | `multilink_join`'s tests of a face two links carry |
 //! | the key gate | `SessionTables::set_key_gate`'s own, which tells every reader of the rows |
 //!
 //! Each test runs in the simulated world (`tests::sim`) under each seed of its list, the
@@ -125,8 +126,8 @@ fn heard_of_a_course(seed: u64, keeps: bool) -> (Vec<(u8, String, Vec<u8>)>, usi
 /// their order, as subscribers come and go, as the peer's id names another key, and as Pushes on
 /// other keys and with times of their own come between. The CONTROL is that the read that keeps
 /// Pushes handed repeats and the other none. Turned red by a Push kept past a row written or
-/// withdrawn (`RowsMoved`), past a record that is no Push (`PushRepeats::forget`), or known by
-/// fewer bytes than those before its payload's length.
+/// withdrawn (`Session::rows_moves`), past a record that is no Push (`PushRepeats::forget`), or known
+/// by fewer bytes than those before its payload's length.
 #[test]
 fn the_pushes_of_a_run_are_heard_as_each_read_apart() {
     each_seed(|seed| {
@@ -367,6 +368,48 @@ fn a_session_closed_hands_no_push_of_a_run() {
         let _ = SessionDrive::read(&*engine, false);
         assert_eq!(calls.load(Ordering::SeqCst), 4);
         assert!(repeats(&engine) >= 1, "CONTROL: a run was handed");
+    });
+}
+
+/// A link that joins the face in the middle of a run, and goes again at once, ends what the run
+/// stands on: the Push after it is read with the session held, as the peer may have named its keys
+/// anew over that link, and the ones after that are a run again. Turned red by a run that does not
+/// ask for each Push whether a link joined.
+#[cfg(wz_face_joins)]
+#[test]
+fn a_link_that_joins_during_a_run_has_the_next_push_read_whole() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let session = crate::EngineHold::downgrade(&engine);
+        let into = calls.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/x",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        if into.fetch_add(1, Ordering::SeqCst) + 1 == 4 {
+                            let engine = session.upgrade().expect("the session is open");
+                            engine.count_a_join();
+                        }
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        router.send(Command::Push("demo/x", b"v"));
+        sim.reads_until(&engine, "the first", || calls.load(Ordering::SeqCst) == 1);
+        router.send(Command::PushBatch("demo/x", 10));
+        sim.reads_until(&engine, "the frame", || calls.load(Ordering::SeqCst) == 11);
+        assert_eq!(
+            repeats(&engine),
+            9,
+            "each of the frame's but the one after the join is a repeat"
+        );
     });
 }
 
