@@ -7399,6 +7399,55 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5657": {
+      "decision_summary": "Read a whole JOIN or OAM past on an open link as the upstreams do, and ask which handshake step a message answers once.",
+      "changes_bullets": [
+        "docs(wz-capi-coop): Say how long a link with no wait is waited on.",
+        "refactor(wz-session-core): Judge the awaited message once.",
+        "refactor(wz-session-core): Ask a control read's chain once.",
+        "fix(wz-session-core): Read past a JOIN or OAM on an open link.",
+        "test(wz-session-core): Read past a JOIN or OAM on an open link."
+      ],
+      "verification_bullets": [
+        "named sets of the session core in two forms, the refused-control tests, 93 tests of the tokio engine's set, clippy in eight forms, fourteen static gates; size-verdict -320/-448/-464, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a build without codec-join still closes on a JOIN, which it has no reader of"
+      ]
+    },
+    "Round 5658": {
+      "decision_summary": "Name the form C1cn checks of the zenoh package in a declaration the form gate reads.",
+      "changes_bullets": [
+        "build(ci): Name the form C1cn builds the family's zenoh in."
+      ],
+      "verification_bullets": [
+        "the configuration tool's selftest, fifteen static gates; on the merge, form_coverage_gate --check"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5659": {
+      "decision_summary": "Say the source of a Windows build to the machine that has no repository, through one door.",
+      "changes_bullets": [
+        "fix(release): Build a Windows package of a tree sent with no git."
+      ],
+      "verification_bullets": [
+        "the packager's selftest with a directory of no repository, the runner's 31 cases, the program table's 285, the static gates but one main breaks; the real Windows run follows"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the 34 size rows of the Windows record are filled by the next run on pc3-win"
+      ]
     }
   },
   "inventory_entries": {
