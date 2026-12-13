@@ -23,6 +23,9 @@ use crate::CoopConfig;
 /// How long the nodes are watched to keep their links, or to dial none, on the session's clock.
 const KEPT_US: u64 = 1_000_000;
 
+/// The lease of the links of a test that waits one out.
+const LEASE_MS: u64 = 1_000;
+
 /// The default policies with `crossing-links` at `crossing`.
 fn crossing(crossing: CrossingLinks) -> SessionPolicy {
     let mut policy = SessionPolicy::defaults();
@@ -80,10 +83,15 @@ fn counting_downs(session: &HandedSession) -> Option<Arc<Mutex<usize>>> {
 
 /// Turn the world with the clock moved 10 ms a turn until it moved [`KEPT_US`].
 fn watch_a_while(sim: &Sim) {
+    watch_for(sim, KEPT_US);
+}
+
+/// Turn the world with the clock moved 10 ms a turn until it moved `watched_us`.
+fn watch_for(sim: &Sim, watched_us: u64) {
     sim.turns_to_rest();
     let since = sim.clock().now_us();
     sim.turns_with_time(10, "the clock to move on", || {
-        sim.clock().now_us() - since >= KEPT_US
+        sim.clock().now_us() - since >= watched_us
     });
 }
 
@@ -155,16 +163,17 @@ fn three_nodes_that_dial_each_other_hold_three_links_by_zid() {
 }
 
 /// A node that keeps the second link to a node in place of the first ends the first on the thread
-/// that reads its other links, so it waits there for nothing that link's peer does, which here never ends its stream. The
-/// CONTROLs are the first link told down and the second kept. Turned red by an end of one link among others that
-/// lingers for its peer's end (`LinkSession::end` in `engine.rs`), which leaves every other link of
-/// the node unread for the linger.
+/// that reads its other links, so it waits there for nothing that link's peer does, which here
+/// never ends its stream. The CONTROLs are the first link told down and the second kept. Turned red
+/// by an end of one link among others that lingers for its peer's end (`LinkSession::end` in
+/// `engine.rs`), which leaves every other link of the node unread for the linger.
 #[test]
 fn a_link_kept_in_place_of_another_ends_it_without_a_wait_on_its_peer() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let a = node(&sim, 3, 0x11, crossing(CrossingLinks::TieByZid), |_| {});
-        let b = node(&sim, 4, 0x99, crossing(CrossingLinks::TieByZid), |_| {});
+        let by_zid = crossing(CrossingLinks::TieByZid);
+        let a = node(&sim, 3, 0x11, by_zid, |config| config.lease_ms = LEASE_MS);
+        let b = node(&sim, 4, 0x99, by_zid, |config| config.lease_ms = LEASE_MS);
         b.attach_face(&port_of(3)).expect("the high node dials");
         sim.turns_until("the high node's link", || {
             a.faces_up() == 1 && b.faces_up() == 1
@@ -174,7 +183,9 @@ fn a_link_kept_in_place_of_another_ends_it_without_a_wait_on_its_peer() {
         sim.break_every_stream();
         let downs = counting_downs(&a);
         a.attach_face(&port_of(4)).expect("the low node dials");
-        watch_a_while(&sim);
+        // A link whose peer sends nothing is found gone when it is next stepped, at its lease the
+        // latest.
+        watch_for(&sim, 2 * LEASE_MS * 1_000);
         if let Some(downs) = downs {
             assert_eq!(
                 *downs.lock().unwrap(),
