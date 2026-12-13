@@ -1691,6 +1691,10 @@ const SERVICE_WAIT_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
 /// microseconds (`StreamFlow::close_turn`).
 const CLOSE_LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
 
+/// The ticks a close that lingers looks for its peer's end (`StreamFlow::close_blocking`): more than
+/// any linger holds, which its due bounds.
+pub(crate) const LOOKS_LINGERING: u32 = u32::MAX;
+
 /// Whether the build has a stream whose protocol runs in the link itself, which says itself when
 /// its peer has every byte (`StreamSocket::delivered`): QUIC's.
 const DELIVERS_IN_LINK: bool = cfg!(any(
@@ -3482,9 +3486,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // the close takes no longer than its wait however its peer sends. A close that does not linger
     // is made on the thread that reads the session's other links, unread for as long as it takes,
     // so it waits for its stream to take what it holds and for nothing its peer does: what its
-    // peer sent by the turn that wrote all is read by that turn, and the next ends the close.
+    // peer sent by the turn that wrote all is read by that turn, and the next ends the close. The
+    // ticks a close looks for its peer's end (`looks`) say which it is, none or more than its wait
+    // holds (`LOOKS_LINGERING`): a count the loop spends, where a flag it only read would have the
+    // compiler write the loop twice.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    fn close_waiting(&self, lingers: bool) {
+    pub(crate) fn close_blocking(&self, mut looks: u32) {
         {
             let tx = self.tx.hold();
             if tx.close_due_us() != CLOSE_ENDED {
@@ -3503,7 +3510,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     let left_us = due_us.wrapping_sub(now_us);
                     let mut bound_us = left_us;
                     // A stream that has taken all owes for its linger until its peer has it.
-                    if DELIVERS_IN_LINK && !lingers {
+                    if DELIVERS_IN_LINK && looks == 0 {
                         if owed.0 != due_us {
                             owed = (due_us, now_us);
                         }
@@ -3516,7 +3523,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         self.socket.wait_writable(bound_us).1
                     }
                 }
-                CloseTurn::Reads { .. } if lingers => {
+                CloseTurn::Reads { .. } if looks > 0 => {
+                    looks -= 1;
                     self.socket.wait_readable(SERVICE_WAIT_MS);
                     SERVICE_WAIT_US
                 }
@@ -3531,14 +3539,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             };
             clock.waited(took_us);
         }
-    }
-
-    pub(crate) fn close_blocking(&self) {
-        self.close_waiting(false);
-    }
-
-    pub(crate) fn close_lingering(&self) {
-        self.close_waiting(true);
     }
 
     // One turn of the close, once the session's Close frame has been handed over behind
@@ -3561,7 +3561,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // (`StreamSocket::CLOSE_WITH_UNREAD_RESETS`) is let go of once delivered. A close that lets
     // go before its peer's end tells it as the link's loss (`LostCause::CloseExpired`), which a
     // face's departure carries, and in the library's log.
+    //
+    // A build with no drain of links side by side has one caller, the close's own loop, which is
+    // smaller with the turn in it than with the turn's answer passed back.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    #[cfg_attr(
+        not(any(
+            test,
+            feature = "listen",
+            feature = "group",
+            all(feature = "alloc", not(feature = "session-slot"))
+        )),
+        inline(always)
+    )]
     pub(crate) fn close_turn(&self, now_us: u64) -> CloseTurn {
         let tx = self.tx.hold();
         let due_us = tx.close_due_us();
@@ -7144,7 +7156,7 @@ mod tests {
     #[test]
     fn a_closed_link_shuts_the_stream_and_is_gone() {
         let link = link();
-        link.close_blocking();
+        link.close_blocking(0);
         assert!(link.pipe().shut.get());
         assert_eq!(link.lost(), Some(LostCause::PeerClosed));
     }
@@ -7803,7 +7815,7 @@ mod tests {
         let link = trying();
         assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
         link.pipe().takes.set(Some(2));
-        link.close_blocking();
+        link.close_blocking(0);
         assert_eq!(
             link.pipe().writes.borrow().concat(),
             batch(b"first")[..5].to_vec()
@@ -8041,7 +8053,7 @@ mod tests {
             LinkSendOutcome::Sent
         );
         link.pipe().takes.set(None);
-        link.close_blocking();
+        link.close_blocking(0);
         assert_eq!(
             link.pipe().writes.borrow().concat(),
             [batch(b"first"), batch(b"kept"), batch(&close)].concat(),
@@ -8062,7 +8074,7 @@ mod tests {
         assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
         assert_eq!(send_lent(&link, b"close", Some(0)), LinkSendOutcome::Sent);
         link.pipe().takes.set(None);
-        link.close_blocking();
+        link.close_blocking(0);
         assert_eq!(
             link.pipe().writes.borrow().concat(),
             [batch(b"first"), batch(b"close")].concat()
@@ -9372,7 +9384,7 @@ mod tests {
         /// end for the whole linger. A link ended beside the session's others
         /// (`SessionLinkActions::end_link_beside_others`) is closed as the machine closes it. Turned
         /// red by either close that lingers (`SessionLinkActions::carry_link_intents`,
-        /// `StreamFlow::close_waiting`), that lets go of the link with what the peer sent unread, or
+        /// `StreamFlow::close_blocking`), that lets go of the link with what the peer sent unread, or
         /// that tells its loss as a close that gave up.
         #[cfg(feature = "codec-close")]
         #[test]
@@ -9469,7 +9481,7 @@ mod tests {
         /// every byte (`StreamSocket::delivered`) waits for that its close's wait and not its
         /// linger, and then gives up. The CONTROL is the same link ended by its holder, which waits
         /// for the linger. Turned red by a close that waits for the delivery as long as one that
-        /// lingers (`StreamFlow::close_waiting`).
+        /// lingers (`StreamFlow::close_blocking`).
         #[cfg(feature = "codec-close")]
         #[test]
         fn a_link_closed_beside_others_waits_for_its_delivery_one_close_wait() {
