@@ -121,6 +121,9 @@ pub(crate) fn is_group_endpoint(endpoint: &str) -> bool {
 /// `multicast-link-requires-iface` decides: on, zenoh-pico's own value, the open refuses it
 /// ([`read_open`]); off, it is joined on one interface of the host's choosing, as zenoh's link
 /// joins it ([`is_listened_group`]).
+// Out of line, as the question above is and for its reason, where a config may select the policy:
+// each place that joins a group asks it there, and elsewhere the open alone does.
+#[cfg_attr(feature = "config-policy", inline(never))]
 pub(crate) fn is_unpinned_group_endpoint(endpoint: &str) -> bool {
     let parts = wz_session_core::endpoint::read_endpoint(endpoint);
     parts.scheme == wz_session_core::endpoint::Scheme::Udp
@@ -129,11 +132,19 @@ pub(crate) fn is_unpinned_group_endpoint(endpoint: &str) -> bool {
             .is_some_and(|address| address.ip().is_multicast())
 }
 
+/// Whether an open of this build may join a group that names no interface: the build listens
+/// (`peer`) and allows the policy value that takes one.
+const JOINS_UNPINNED: bool = {
+    use wz_session_core::policy::MulticastLinkRequiresIface as Requires;
+    use wz_session_core::policy_binding::PolicyValue;
+    cfg!(feature = "peer") && Requires::DOMAIN.contains_index(Requires::Off as usize)
+};
+
 /// Whether `endpoint`, the locator a config listens on, names a group the open joins: one that
 /// names its interface ([`is_group_endpoint`]), or one that names none, which an open whose policy
-/// requires one refused before it got here. A build without `peer` listens on nothing.
+/// requires one refused before it got here ([`JOINS_UNPINNED`]).
 fn is_listened_group(endpoint: &str) -> bool {
-    is_group_endpoint(endpoint) || (cfg!(feature = "peer") && is_unpinned_group_endpoint(endpoint))
+    is_group_endpoint(endpoint) || (JOINS_UNPINNED && is_unpinned_group_endpoint(endpoint))
 }
 
 #[cfg(test)]
@@ -180,10 +191,10 @@ pub(crate) fn group_endpoint<'a>(
     listen: Option<&'a str>,
     connect: Option<&'a str>,
 ) -> Option<&'a str> {
-    match listen {
-        Some(listen) => Some(listen).filter(|endpoint| is_listened_group(endpoint)),
-        None => connect.filter(|endpoint| is_group_endpoint(endpoint)),
-    }
+    listen.or(connect).filter(|endpoint| {
+        is_group_endpoint(endpoint)
+            || (JOINS_UNPINNED && listen.is_some() && is_unpinned_group_endpoint(endpoint))
+    })
 }
 
 /// The group a session joins of the locators `listen` and `connect` ([`group_endpoint`]), read
@@ -196,7 +207,8 @@ pub(crate) fn opened_group<'a>(
     connect: crate::config::KeyValues<'a>,
 ) -> Option<&'a str> {
     let opened = |endpoint: &&str| is_group_endpoint(endpoint) || opens(endpoint);
-    group_endpoint(listened_endpoint(listen), connect.iter().find(opened))
+    let listened = |endpoint: &&str| is_listened_group(endpoint) || opens(endpoint);
+    group_endpoint(listen.filter(listened), connect.iter().find(opened))
 }
 
 /// The batch size a unicast session of this ABI advertises in its InitSyn, on either engine:
