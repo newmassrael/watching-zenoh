@@ -725,77 +725,6 @@ fn a_node_tells_its_router_its_groups_subscribers_and_routers() {
     );
 }
 
-/// A member under `shared` that holds the dictionary of key ids puts on a key the dictionary names
-/// by an id, and a client hears it through a node that holds no dictionary: on a group a session
-/// names a key whole or by its own declaration (`GroupDeclarations::names`), never by the
-/// dictionary, so the node's group face keeps no key form and reads it. The CONTROL is the
-/// dictionary, which names the key by its id, as the member's links would. Turned red by a group's
-/// send that names a key by the dictionary (`GroupTx::publish`), which the node reads no id of.
-#[cfg(feature = "shared-key-ids")]
-#[test]
-fn a_members_put_under_shared_reaches_a_client_through_a_node_without_the_dictionary() {
-    use wz_session_core::policy::KeyWireForm;
-    use wz_session_core::shared_key_ids::{KeyIds, KeyWire};
-
-    const KEY: &str = "lab/rig/alpha";
-    let ids = Arc::new(KeyIds::new([(40, "lab/rig"), (41, KEY)]).expect("a valid dictionary"));
-    assert_eq!(
-        ids.shared_wire(KEY),
-        KeyWire::Shared {
-            id: 41,
-            suffix: None
-        },
-        "CONTROL: a link under `shared` names the key by the dictionary's id"
-    );
-    let turns = Turns::new(SEED);
-    let program = Arc::new(Program::default());
-    let node = open_on(
-        &turns,
-        &program,
-        Side::Node,
-        node_config(vec![join(GROUP, 0)]),
-    )
-    .expect("a node that joins one group opens");
-    let config = member_config(Side::Member.id(), GROUP);
-    let mut policy = crate::engine::resolve_policy(&config);
-    policy
-        .select_key_wire_form(KeyWireForm::Shared)
-        .expect("a host build allows every value of the key-wire form");
-    let member = open_holding(
-        &turns,
-        &program,
-        Side::Member,
-        config,
-        policy,
-        crate::OpenKeyIds::shared(ids),
-    )
-    .expect("a member under `shared` joins the group");
-    let client = open_on(
-        &turns,
-        &program,
-        Side::Client,
-        CoopConfig {
-            endpoints: vec![AT.to_owned()],
-            zid: config_zid(Side::Client.id()),
-            lease_ms: 60_000,
-            ..client_config()
-        },
-    )
-    .expect("the client opens");
-    turns.until("the link between the node and the client", || {
-        node.faces_up() >= 1 && client.faces_up() >= 1
-    });
-    let at_client = hear(&client, "lab/rig/**");
-    put_until_heard(
-        &turns,
-        &member,
-        KEY,
-        b"by-key-ids",
-        &at_client,
-        "the member's put under `shared`",
-    );
-}
-
 /// A node that joins a second group is refused by the second's row before any group is joined:
 /// its router holds one group as a face. The CONTROL is the same two groups taken by a peer, which
 /// holds its groups beside one another. Turned red by a node's open that admits the second group
@@ -825,3 +754,6 @@ fn a_node_that_joins_a_second_group_is_refused_by_its_row() {
     assert_eq!(program.groups_of(Side::Member), 2, "the peer joined both");
     SessionDrive::close(&*peer);
 }
+
+#[cfg(feature = "shared-key-ids")]
+mod key_ids;

@@ -240,7 +240,7 @@ and a token end to end, with the same three under `declared` as the control. A b
   `wz-capi-coop` reads `shared_key_ids`. What the router's group face reads is the literal or a
   member's own alias, which the record hands it as the literal (`InPlaceRecord::to_message`,
   `crates/wz-session-core/src/driver_loop.rs:1509-1512`, under `multicast-declarations`, which
-  `router` turns on). `tests::router_group::a_members_put_under_shared_reaches_a_client_through_a_node_without_the_dictionary`
+  `router` turns on). `tests::router_group::key_ids::a_members_put_under_shared_reaches_a_client_through_a_node_without_the_dictionary`
   holds it: a member under `shared` with the dictionary puts on a key the dictionary names by an
   id, and a client hears it through a node that holds no dictionary.
 - The alias of a dictionary id the router could declare to a declared-form peer (upstream's
