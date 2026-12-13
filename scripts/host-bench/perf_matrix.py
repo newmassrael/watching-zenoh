@@ -4683,7 +4683,7 @@ def cmd_selftest() -> int:
     import capability_cost_gate as cost
 
     expect("the size gate reads the script and the section run-text writes, and counts the lines it writes",
-           (cost.CRATES / cost.RUN_TEXT_SCRIPT).resolve() == RUN_TEXT_SCRIPT.resolve()
+           (cost.ROOT / cost.RUN_TEXT_SCRIPT).resolve() == RUN_TEXT_SCRIPT.resolve()
            and cost.RUN_TEXT_SECTION == RUN_TEXT_SECTION
            and cost.run_text_lines(run_text_body([".text.a .text.unlikely.a", ".text.b .text.unlikely.b"])) == 2
            and cost.run_text_lines("/* head */\n" + run_text_body([])) == 0)

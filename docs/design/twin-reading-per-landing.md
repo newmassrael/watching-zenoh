@@ -82,7 +82,7 @@ which the sheriff reads (3.3). bx keeps a passing unit's log with its verdict an
 
 Its entry in `scripts/lib/lanes.toml`: `class = "D"` (as C1cs: a release build under the pinned
 toolchain, the reference from the submodule), `tier = "postsubmit"`, `cadence = "nightly"`,
-`packages = ["crates:wz-capi-pico-lib"]`, so its digest moves with every crate the twin links,
+`packages = [".:wz-capi-pico-lib"]`, so its digest moves with every crate the twin links,
 the ledger, the gate and the zenoh-pico submodule, and with nothing else. Every lane of the dispatch
 table is a step of a hosted workflow (`unwired_lane_lint.py`), and the fleet plans a lane's unit
 from that job (`runci_plan.py`, "A lane a schedule runs"), so it is a step of ci.yml's nightly

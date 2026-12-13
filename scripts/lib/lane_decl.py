@@ -53,10 +53,11 @@ holds it to the dispatch table, `lane_digest.py` puts each entry into its lane's
                                           lane's verdict tolerates a failing run
     decl     = ["docs/.atomic/**"]        optional: globs of tracked files the lane reads that
                                           neither its packages nor its scripts name
-    packages = ["crates:*"]               optional: the cargo packages the lane builds when its
+    packages = [".:*"]                    optional: the cargo packages the lane builds when its
                                           commands do not say. "<name>" (a local package of any
                                           workspace), "<ws>:<name>", or "<ws>:*" (every member
-                                          of the workspace whose root directory is <ws>)
+                                          of the workspace whose root directory is <ws>,
+                                          "." the tree's root)
     legs     = "scripts/lib/x.toml"       optional: a tracked row table of legs
                                           (`row_table.legs`) whose legs are what the lane runs;
                                           the lane's function runs them through
