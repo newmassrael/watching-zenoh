@@ -1196,16 +1196,15 @@ fn digest_of_hashes_each_part_after_its_length() {
     assert_eq!(split_id("C1"), ("C1".to_string(), None));
 }
 
-#[test]
-fn digest_tier_findings_refuse_an_opaque_presubmit_lane() {
-    let decl = |id: &str, tier: &str| LaneDecl {
+fn lane_of(id: &str, tier: &str, packages: &[&str]) -> LaneDecl {
+    LaneDecl {
         id: id.to_string(),
         fn_: "layer_x".to_string(),
         cls: "D".to_string(),
         reason: String::new(),
         nondet: vec![],
         decl: vec![],
-        packages: vec![],
+        packages: packages.iter().map(|p| p.to_string()).collect(),
         legs: String::new(),
         tier: tier.to_string(),
         sample: None,
@@ -1213,7 +1212,42 @@ fn digest_tier_findings_refuse_an_opaque_presubmit_lane() {
         cadence: "push".to_string(),
         cadence_reason: String::new(),
         resources: None,
-    };
+    }
+}
+
+/// Red if a postsubmit lane's stale declaration is passed over, as its opacity is.
+#[test]
+fn digest_declaration_findings_refuse_a_stale_package_in_either_tier() {
+    let tree = Corpus::in_memory([
+        ("Cargo.toml", "[workspace]\nmembers = [\"a\"]\n"),
+        (
+            "Cargo.lock",
+            "version = 3\n\n[[package]]\nname = \"a\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "a/Cargo.toml",
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\n",
+        ),
+        ("a/src/lib.rs", "\n"),
+    ]);
+    let spaces = lane_graph::read(&tree).unwrap();
+    let decls: IndexMap<String, LaneDecl> = [
+        ("P", "presubmit", ".:a"),
+        ("Q", "postsubmit", "crates:a"),
+        ("R", "presubmit", "crates:*"),
+    ]
+    .into_iter()
+    .map(|(id, tier, spec)| (id.to_string(), lane_of(id, tier, &[spec])))
+    .collect();
+    let got = declaration_findings(&decls, &tree, &spaces.good).unwrap();
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(got[0].starts_with("lane Q: package `crates:a` is a local package of no workspace"));
+    assert!(got[1].starts_with("lane R: package `crates:*` is a local package of no workspace"));
+}
+
+#[test]
+fn digest_tier_findings_refuse_an_opaque_presubmit_lane() {
+    let decl = |id: &str, tier: &str| lane_of(id, tier, &[]);
     let decls: IndexMap<String, LaneDecl> =
         [("P", "presubmit"), ("Q", "postsubmit"), ("R", "presubmit")]
             .into_iter()
