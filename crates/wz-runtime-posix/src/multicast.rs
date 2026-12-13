@@ -31,7 +31,9 @@ use core::ffi::c_int;
 use core::fmt;
 #[cfg(feature = "host-multicast")]
 use core::mem::ManuallyDrop;
-use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
+#[cfg(feature = "host-multicast")]
+use core::net::Ipv4Addr;
+use core::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
 #[cfg(feature = "host-multicast")]
 use core::sync::atomic::{AtomicBool, Ordering};
 
