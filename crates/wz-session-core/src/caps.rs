@@ -597,6 +597,16 @@ pub const MAX_TIMERS: usize = generated::MAX_TIMERS;
 /// refused.
 pub const MAX_TICKERS: usize = generated::MAX_TICKERS;
 
+/// The publishers of a session of the C ABI's cooperative engine gated on each link by their
+/// history at once (the deploy `MAX_GATED_PUBLISHERS` limit, `link-history-gate`): the rows of the
+/// table the session keeps beside its write filters'. One more is refused as the table full.
+pub const MAX_GATED_PUBLISHERS: usize = generated::MAX_GATED_PUBLISHERS;
+
+/// The links each gated publisher of a session of the C ABI's cooperative engine holds closed at
+/// once (the deploy `MAX_GATED_LINKS` limit, `link-history-gate`): each row's table is the fewer
+/// of this and the face sets the session holds. A link that comes up past them is not gated.
+pub const MAX_GATED_LINKS: usize = generated::MAX_GATED_LINKS;
+
 /// How many datagrams of a multicast group in a row a read of the C ABI's cooperative engine
 /// takes before it moves the session's links, timers and sweeps again (the deploy
 /// `GROUP_READS_PER_MOVE` limit): what they are late by while a group's burst is read.

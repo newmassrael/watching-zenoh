@@ -5776,7 +5776,7 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analys
 #: Where the products a lane of `runci_plan.PRODUCT_PARTED` is listed from are kept by their key, so
 #: a machine with no bx reads one bx laid (`formal_units.units_at`); None keeps none. In the plan
 #: store (`plan_store.py`).
-PRODUCT_STORE: Path | None = plan_store.store("lane-digest/formal-units")
+PRODUCT_STORE: Path | None = plan_store.store(formal_units.STORE)
 
 #: What a part of a lane of `runci_plan.PRODUCT_PARTED` lists its product with: the path the plan
 #: lays it at, whose value is its unit's line of it (`formal_units.unit_line`).

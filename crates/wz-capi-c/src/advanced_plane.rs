@@ -245,7 +245,7 @@ impl SessionPublisher {
         // A refusal retracts what the host declared, then the plain publisher, as upstream's
         // declaration lets go of what it made.
         let (block, entities) =
-            PublisherEntities::declare(&plane.engine, plan, eid, CPlane::refusal)?;
+            PublisherEntities::declare(&plane.engine, plan, eid, publisher.id, CPlane::refusal)?;
         Ok(Self {
             publisher: Some(publisher),
             entities: Some(entities),

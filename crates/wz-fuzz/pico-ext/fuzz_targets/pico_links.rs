@@ -1677,9 +1677,10 @@ fn history(far: &FarEnd, history: &mut History, a: &mut Reader) {
     match a.u8() % 5 {
         0 if history.publisher.is_none() => {
             let (lent, storage, samples, refused, cut) = lend(a, zext_history_storage_size);
+            // The default's size is this build's struct, whatever members its features add.
             let mut ext = zext_advanced_publisher_options_t {
-                struct_size: core::mem::size_of::<zext_advanced_publisher_options_t>(),
                 storage,
+                ..zext_advanced_publisher_options_t::DEFAULT
             };
             if cut {
                 ext.struct_size -= 1;
