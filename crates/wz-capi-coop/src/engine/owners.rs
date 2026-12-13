@@ -2730,7 +2730,7 @@ mod tests {
         assert!(owners.release_run(2, RUN), "its own run's sweep takes it");
         assert_eq!(owners.owner_of(2), None);
         owners.give(MAX_FACE_SETS, 0, RUN);
-        owners.give(3, MOST_OWNERS, RUN);
+        owners.give(3, super::MARKED, RUN);
         assert_eq!(owners.owner_of(3), None, "no owner past the bound");
         assert!(
             !owners.release(MAX_FACE_SETS, 0, RUN),
