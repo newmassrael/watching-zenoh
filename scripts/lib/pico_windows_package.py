@@ -10,9 +10,10 @@ width of Windows: x64 and x86.
                             [--ext-header NAME] [--ext-library NAME] [--run-text LIST]
                             --license-file PATH [--license-file PATH ...] --notice-name NAME
                             --spdx-id EXPRESSION --copyright TEXT [--license-grants PATH]
+                            [--rust-toolchain RELEASE]
     pico_windows_package.py --build OUT --profile-file PATH [the options of --profile ID]
     pico_windows_package.py --build OUT --preset ORIGINAL [--with FEATURE] [--arch x64|x86] [--form single]
-                            [--run-text LIST]
+                            [--run-text LIST] [--rust-toolchain RELEASE]
     pico_windows_package.py --type-check ID [ID ...] [--arch x64|x86] [--form single|split]
     pico_windows_package.py --type-check-release
     pico_windows_package.py --dll-check-release
@@ -45,6 +46,16 @@ The builds write in cargo's target directory of the building workspace (`CARGO_T
 is set), under `pico-nostd` and `pico-split`; one whose deepest path, a CMake check under the OUT_DIR
 of a crate that builds C with CMake, would pass Windows' limit of 260 characters is refused before
 it starts (`path_budget_refusal`), naming the directory: set `CARGO_TARGET_DIR` to a shorter one.
+
+`--rust-toolchain RELEASE` builds the package with that release of the Rust toolchain (`1.97.1`) in the
+place of the one `rust-toolchain.toml` pins, to judge a library of another compiler. It must be
+installed, with the standard library of each width built, and one that is not is refused by its name:
+no other is taken in its place and none is installed (`toolchain_refusal`). The manifest then states
+both, `toolchain.rustc` that built it and `toolchain.rustc_of_tree` that `rust-toolchain.toml` pins, and
+what the package is for, `toolchain.made_for`: `judging` where they differ, which its release notes say
+too and `--release` refuses, else `release`. The option is the one way to name another: with it
+`RUSTUP_TOOLCHAIN` is not read, and without it a build whose compiler is not the pinned release is
+refused whatever chose that compiler, that variable too.
 
 `--type-check ID [ID ...]` compiles, without linking and on any host, what `--build` would build of
 each registered profile for each width `--arch` names in each form `--form` names (both when
@@ -415,6 +426,7 @@ ARM_READS = {
         "configs/**",
         "bx.toml",
         "scripts/requirements-*.txt",
+        "Cargo.toml",
         "crates/**/Cargo.toml",
         "crates/.cargo/*.toml",
         ".github/actions/pico-windows-package/action.yml",
@@ -811,6 +823,11 @@ BUILTINS_MEMBER = "compiler_builtins-"
 # The options of `--build` that name its build: a registered profile, a profile kept outside this
 # tree (a file), or an original's preset.
 BUILD_OPTIONS = ("--profile", "--profile-file", "--preset")
+# The option that names the release of Rust a package is built with in the place of the pinned one, and
+# what the manifest of such a package says it is made for (`toolchain_record`).
+TOOLCHAIN_OPTION = "--rust-toolchain"
+MADE_FOR_RELEASE = "release"
+MADE_FOR_JUDGING = "judging"
 # The capability whose door answers the build's conformance digest to a program.
 DIGEST_DOOR = "conformance-digest"
 FORMAT = "pico-windows-package"
@@ -2493,7 +2510,10 @@ def release_notes(template: str, facts: dict) -> str:
         *file_name,
         *abi,
         f"- Source: commit `{facts['commit']}`" + ("" if facts["tree_clean"] else " with changes not committed"),
-        f"- Toolchain: `{facts['rustc']}`, target `{facts['target']}`",
+        f"- Toolchain: `{facts['toolchain']['rustc']}`, target `{facts['target']}`",
+        *([f"- Made for judging, not for release: wz is built with `{facts['toolchain']['rustc_of_tree']}`, which "
+           "its rust-toolchain.toml pins"]
+          if facts["toolchain"].get("made_for") == MADE_FOR_JUDGING else []),
         built,
         f"- Conformance digest: `{statement['digest']}`" + (" (what `zext_conformance_digest()` answers)" if answers
                                                         else " (the build has no `zext_conformance_digest()`)"),
@@ -3536,6 +3556,69 @@ def ordered_link(target: str, run_text_list: pathlib.Path, link_map: pathlib.Pat
         raise Refusal(str(err)) from err
 
 
+def toolchain_selection(options: list[str]) -> tuple[list[str], str | None]:
+    """`--build`'s options without `--rust-toolchain RELEASE` (at most once), and the release it names,
+    None when it is not given. A name that moves (`stable`, `1.97`) or is of no release is refused: the
+    manifest states one compiler, and the build is held to it."""
+    rest: list[str] = []
+    named: str | None = None
+    words = list(options)
+    while words:
+        word = words.pop(0)
+        if word != TOOLCHAIN_OPTION:
+            rest.append(word)
+            continue
+        if named is not None or not words:
+            raise Refusal(f"`{TOOLCHAIN_OPTION}` is given once, with the release it names ({TOOLCHAIN_OPTION} 1.97.1)")
+        named = words.pop(0)
+        if re.fullmatch(r"\d+\.\d+\.\d+", named) is None:
+            raise Refusal(f"`{TOOLCHAIN_OPTION} {named}` names no one release of Rust (MAJOR.MINOR.PATCH)")
+    return rest, named
+
+
+def rustup_run(release: str, words: list[str]) -> tuple[int, str]:
+    """The exit status and the output of `words` run by the toolchain `release`, which rustup is kept from
+    installing."""
+    try:
+        done = subprocess.run(["rustup", "run", release, *words], cwd=CRATES, encoding="utf-8", errors="replace",
+                              env={**os.environ, "RUSTUP_AUTO_INSTALL": "0"},
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except FileNotFoundError as err:
+        raise Refusal(f"no rustup is found, which `{TOOLCHAIN_OPTION}` is run by") from err
+    return done.returncode, done.stdout
+
+
+def toolchain_refusal(release: str, arches: list[str],
+                      runs: Callable[[str, list[str]], tuple[int, str]] = rustup_run) -> str | None:
+    """Why the toolchain `release` cannot build a package of each width of `arches`, or None: it is not
+    installed, is not that release, or lacks a width's standard library."""
+    targets = [ARCHES[arch][0] for arch in arches]
+    install = (f"rustup toolchain install {release} --profile minimal "
+               + " ".join(f"--target {target}" for target in targets))
+    status, said = runs(release, ["rustc", "-vV"])
+    if status != 0:
+        return (f"rustc {release} is not installed, and the package is built with no other in its place: "
+                f"`{install}`")
+    finding = capi_library_build.toolchain_finding(said, release, release)
+    if finding:
+        return finding
+    for target in targets:
+        status, said = runs(release, ["rustc", "--print", "target-libdir", "--target", target])
+        if status != 0 or not pathlib.Path(said.strip()).is_dir():
+            return f"rustc {release} has no standard library of {target}: `{install}`"
+    return None
+
+
+def toolchain_record(rustc: str, asked: str | None, pinned: str) -> dict[str, str]:
+    """What a manifest states of the toolchain that built it, `rustc` (`rustc 1.97.1`): that alone for a
+    build that `asked` for none, and for one that did also the release rust-toolchain.toml pins and what
+    the package is made for."""
+    if asked is None:
+        return {"rustc": rustc}
+    return {"rustc": rustc, "rustc_of_tree": f"rustc {pinned}",
+            "made_for": MADE_FOR_RELEASE if asked == pinned else MADE_FOR_JUDGING}
+
+
 def build_selection(options: list[str], made: tuple[str, ...] = tuple(FORMS)) -> tuple[list[str], list[str]]:
     """The widths and forms `--build`'s options name (`--arch A`, `--form F`, each at most once):
     every width and every form of `made` (the forms the build is made in) for an option not given.
@@ -4387,11 +4470,12 @@ def dll_check(profiles: list[str], arches: list[str]) -> int:
 def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
           with_features: tuple[str, ...] = (), naming: Naming = Naming(), *,
           licensing: Licensing, run_text_list: pathlib.Path = RUN_TEXT_LIST,
-          grants: Grants | None = None) -> pathlib.Path:
+          grants: Grants | None = None, rust_toolchain: str | None = None) -> pathlib.Path:
     """The package of the build `option` and `name` give (`resolve_build`, with the features `--with` adds
     to a preset) for `arch` in `form`, named as `naming` says, under the licence `licensing` gives,
     the packages `grants` cover under their agreements (`grant_contracts`), the one library's code
-    laid out by `run_text_list`, written to `out`; its zip."""
+    laid out by `run_text_list`, written to `out`; its zip. `rust_toolchain` is the release the caller
+    named, which the commands here are run by already (`main`), None for the pinned one."""
     if sys.platform != "win32":
         raise Refusal("the package is built on a Windows host: its DLL, import library and symbols are "
                       "the MSVC toolchain's")
@@ -4422,7 +4506,8 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     # holds what a build can bring.
     workspace = naming.manifest.parent
     try:
-        lib_crate = capi_library_build.library_crate(naming.manifest, naming.crate, target, naming.library)
+        lib_crate = capi_library_build.library_crate(naming.manifest, naming.crate, target, naming.library,
+                                                     rust_toolchain)
     except capi_library_build.Refusal as err:
         raise Refusal(str(err)) from err
     metadata = lib_crate.metadata
@@ -4630,10 +4715,13 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
                              for crate_name, _, _ in graphs), named, naming.ext_header),
         encoding="utf-8", newline="\n")
 
+    toolchain = toolchain_record(rust["release"], rust_toolchain, capi_library_build.pinned_channel(
+        capi_library_build.TOOLCHAIN_FILE.read_text(encoding="utf-8")))
+
     # Asked again: a build that changed a tracked file is not one of the commit.
     tree_clean = tree_source().clean
     facts = {"name": name, "version": version, "commit": commit, "tree_clean": tree_clean,
-             "rustc": rust["release"], "target": target, "profile": plan["profile"], "preset": plan["preset"],
+             "toolchain": toolchain, "target": target, "profile": plan["profile"], "preset": plan["preset"],
              "features": features,
              "statement": plan["statement"], "form": form, "libraries": libraries, "abi_major": abi,
              "abi_revision": revision,
@@ -4671,7 +4759,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
             "covered": [{"name": n, "version": v, "contract": c} for (n, v), c in sorted(covered.items())],
         }} if grants is not None else {}),
         "built_from": {"commit": commit, "tree_clean": tree_clean},
-        "toolchain": {"rustc": rust["release"]},
+        "toolchain": toolchain,
         "statement_digest": plan["statement"]["digest"],
         "features": features,
         # The features added to a preset (`--with`), stated only when there are any, so the manifest of
@@ -5654,6 +5742,10 @@ def release_findings(directory: pathlib.Path, commit: str, tag: str, *,
             findings.append(f"{archive.name}: the {form} form, which no release carries "
                             f"({', '.join(RELEASE_FORMS)})")
             continue
+        if manifest.get("toolchain", {}).get("made_for") == MADE_FOR_JUDGING:
+            findings.append(f"{archive.name}: built with {manifest['toolchain']['rustc']}, where rust-toolchain.toml "
+                            f"pins {manifest['toolchain']['rustc_of_tree']}: made for judging, and no release carries it")
+            continue
         if preset is not None:
             findings.append(f"{archive.name}: {preset}'s preset, a build the performance matrix measures "
                             "and no release carries")
@@ -6561,7 +6653,7 @@ def selftest() -> int:
 
     statement = built_statement(["query"], {"PICO_UNICAST_BATCH_BYTES": 4096}, {"tx-no-progress-deadline": "on"})
     notes = release_notes("# Notes\n\nwritten\n", {
-        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": False, "rustc": "rustc 1.0.0",
+        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": False, "toolchain": {"rustc": "rustc 1.0.0"},
         "target": "i686-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std", "a"],
         "statement": statement, "abi_major": 1})
     expect("the release notes keep the written part first", notes.startswith("# Notes\n\nwritten\n\n## This build"))
@@ -6571,25 +6663,35 @@ def selftest() -> int:
            "PICO_UNICAST_BATCH_BYTES = 4096 (default 2048)" in notes and "MAX_KEYEXPR_BYTES" not in notes
            and "tx-no-progress-deadline = on (upstream off)" in notes)
     expect("a tree with changes says so", "with changes not committed" in notes)
+    judged_notes = release_notes("# Notes\n", {
+        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True,
+        "toolchain": toolchain_record("rustc 1.0.0", "1.0.0", "1.1.0"),
+        "target": "i686-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std", "a"],
+        "statement": statement, "abi_major": 1})
+    expect("the notes of a package built with another compiler than the pinned one say it is for judging, "
+           "and no other package's do",
+           "- Toolchain: `rustc 1.0.0`, target" in judged_notes
+           and "Made for judging, not for release: wz is built with `rustc 1.1.0`" in judged_notes
+           and "judging" not in notes)
     expect("a build that states no form is the one library, its DLL named with the ABI major",
            "- Form: one library, `wz_capi_pico-1.dll`" in notes)
     expect("the notes say the library links no standard library and name its engine",
            "- Rust standard library: `wz_capi_pico-1.dll` links none: `core` and `alloc` over the system's "
            "own calls (`os-host`)" in notes)
     split_notes = release_notes("# Notes\n", {
-        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "rustc": "rustc 1.0.0",
+        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "toolchain": {"rustc": "rustc 1.0.0"},
         "target": "x86_64-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std"],
         "statement": statement, "form": "split"})
     expect("the split form's notes name both libraries",
            "`wz_capi_pico.dll`, `zext_pico.dll` (a program links both)" in split_notes)
     named_split = release_notes("# Notes\n", {
-        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "rustc": "rustc 1.0.0",
+        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "toolchain": {"rustc": "rustc 1.0.0"},
         "target": "x86_64-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std"],
         "statement": statement, "form": "split", "libraries": ("pinned_pico", "pinned_more")})
     expect("a split package of other names' notes name its two libraries",
            "`pinned_pico.dll`, `pinned_more.dll` (a program links both)" in named_split)
     named_notes = release_notes("# Notes\n", {
-        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "rustc": "rustc 1.0.0",
+        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "toolchain": {"rustc": "rustc 1.0.0"},
         "target": "x86_64-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std"],
         "statement": statement, "form": "single", "libraries": ("pinned_pico",), "abi_major": 2})
     expect("a package of another name's notes name its library and not wz's",
@@ -6599,7 +6701,7 @@ def selftest() -> int:
            "- File name: `pinned_pico-2.dll`, of the ABI major 2" in named_notes
            and "- ABI: major 2\n" in named_notes)
     product_notes = release_notes("# Notes\n", {
-        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "rustc": "rustc 1.0.0",
+        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "toolchain": {"rustc": "rustc 1.0.0"},
         "target": "x86_64-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std"],
         "statement": statement, "form": "single", "libraries": ("pinned_pico",), "abi_major": 1,
         "abi_revision": 7, "product_version": "0.1.0"})
@@ -6884,7 +6986,7 @@ def selftest() -> int:
            "- Profile: `host-peer-ext-admin`" in notes and "configs/" not in notes
            and "(the build has no `zext_conformance_digest()`)" in notes and "- Preset:" not in notes)
     preset_notes = release_notes("# Notes\n", {
-        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "rustc": "rustc 1.0.0",
+        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "toolchain": {"rustc": "rustc 1.0.0"},
         "target": "x86_64-pc-windows-msvc", "profile": None, "preset": "zenoh-pico", "features": ["os-host"],
         "statement": built_statement(["os-host", DIGEST_DOOR]), "abi_major": 1})
     expect("a preset's notes name the preset and no profile, and a build with the "
@@ -7218,6 +7320,53 @@ def selftest() -> int:
             expect(f"{options} is refused", False)
         except Refusal as err:
             expect(f"{options} is refused, saying why ({err})", why in str(err))
+    expect("--rust-toolchain is taken out of --build's options with the release it names, and none is named when "
+           "it is not given",
+           toolchain_selection(["--arch", "x64"]) == (["--arch", "x64"], None)
+           and toolchain_selection(["--rust-toolchain", "1.97.1", "--form", "single"])
+           == (["--form", "single"], "1.97.1"))
+    for options, why in ((["--rust-toolchain"], "given once"),
+                         (["--rust-toolchain", "1.97.1", "--rust-toolchain", "1.97.1"], "given once"),
+                         (["--rust-toolchain", "stable"], "names no one release"),
+                         (["--rust-toolchain", "1.97"], "names no one release"),
+                         (["--rust-toolchain", "nightly-2026-10-08"], "names no one release")):
+        try:
+            toolchain_selection(options)
+            expect(f"{options} is refused", False)
+        except Refusal as err:
+            expect(f"{options} is refused, saying why ({err})", why in str(err))
+    expect("a manifest of a build that named no toolchain states the compiler alone",
+           toolchain_record("rustc 1.1.0", None, "1.1.0") == {"rustc": "rustc 1.1.0"})
+    expect("one of a build that named a toolchain states the compiler and the pinned one, for judging where "
+           "they differ and for release where they do not",
+           toolchain_record("rustc 1.0.0", "1.0.0", "1.1.0")
+           == {"rustc": "rustc 1.0.0", "rustc_of_tree": "rustc 1.1.0", "made_for": "judging"}
+           and toolchain_record("rustc 1.1.0", "1.1.0", "1.1.0")
+           == {"rustc": "rustc 1.1.0", "rustc_of_tree": "rustc 1.1.0", "made_for": "release"})
+    with tempfile.TemporaryDirectory() as tmp:
+        def installed(release: str, targets: tuple[str, ...]) -> Callable[[str, list[str]], tuple[int, str]]:
+            """rustup with the toolchain `release` alone, which has the standard library of `targets`."""
+            def runs(asked: str, words: list[str]) -> tuple[int, str]:
+                if asked != release:
+                    return 1, f"error: toolchain '{asked}-x86_64-pc-windows-msvc' is not installed\n"
+                if words == ["rustc", "-vV"]:
+                    return 0, f"rustc {release} (x)\nrelease: {release}\n"
+                return 0, f"{tmp if words[-1] in targets else pathlib.Path(tmp) / 'none'}\n"
+            return runs
+
+        both = tuple(target for target, _ in ARCHES.values())
+        expect("an installed toolchain with the standard library of every width asked is taken",
+               toolchain_refusal("1.97.1", list(ARCHES), installed("1.97.1", both)) is None)
+        absent = toolchain_refusal("1.97.1", ["x86"], installed("1.100.0", both)) or ""
+        expect(f"one that is not installed is refused by its name, whatever else is installed ({absent})",
+               absent.startswith("rustc 1.97.1 is not installed") and "1.100.0" not in absent
+               and "rustup toolchain install 1.97.1 --profile minimal --target i686-pc-windows-msvc" in absent)
+        short = toolchain_refusal("1.97.1", list(ARCHES), installed("1.97.1", both[:1])) or ""
+        expect(f"one with no standard library of a width asked is refused, naming the width's target ({short})",
+               short.startswith(f"rustc 1.97.1 has no standard library of {both[1]}"))
+        linked = toolchain_refusal("1.97.1", ["x64"], lambda _release, _words: (0, "release: 1.97.0\n"))
+        expect(f"a toolchain of that name that is another release is refused ({linked})",
+               linked == "the toolchain is rustc 1.97.0, and the build asks for 1.97.1")
     with tempfile.TemporaryDirectory() as tmp:
         try:
             ordered_link("x86_64-pc-windows-msvc", RUN_TEXT_LIST, pathlib.Path(tmp) / "none.map", pathlib.Path(tmp))
@@ -8649,7 +8798,8 @@ def selftest() -> int:
                             "licence": {"files": [], "notice_name": "n", "spdx_id": "MIT", "copyright": "c"},
                             "features": features,
                             **({"statement_digest": named} if named is not None else {}),
-                            **({"libraries": libraries} if "libraries" in differs else {})}
+                            **({"libraries": libraries} if "libraries" in differs else {}),
+                            **({"toolchain": differs["toolchain"]} if "toolchain" in differs else {})}
                 (stage / MANIFEST).write_text(render_json(manifest), encoding="utf-8", newline="\n")
                 archive = out / f"{name}.zip"
                 write_zip(stage, archive, 1700000000)
@@ -8766,6 +8916,16 @@ def selftest() -> int:
                                        commit, "v0.1.0")
         expect(f"a package of the one library whose manifest states no ABI major is a finding ({findings})",
                findings == [f"{no_major}.zip: the manifest states no ABI major of its library (None)"])
+        of_another = toolchain_record("rustc 1.0.0", "1.0.0", "1.1.0")
+        findings, _ = release_in_major(release_dir([(arch, form, {**differs, "toolchain": of_another})
+                                                    for arch, form, differs in every]), commit, "v0.1.0")
+        judged = [f for f in findings if "built with rustc 1.0.0" in f]
+        expect(f"packages built with another compiler than the pinned one are each refused of a release ({judged[:1]})",
+               len(judged) == len(every) and all(f.endswith("made for judging, and no release carries it") for f in judged))
+        findings, _ = release_in_major(release_dir(
+            [(arch, form, {**differs, "toolchain": toolchain_record("rustc 1.1.0", asked, "1.1.0")})
+             for (arch, form, differs), asked in zip(every, [None, "1.1.0"] * len(every))]), commit, "v0.1.0")
+        expect(f"and built with the pinned one, named or not, they are a release ({findings})", findings == [])
         other = "f" * 40
         findings, _ = release_in_major(good, other, "v0.1.0")
         expect("packages of another commit are each a finding",
@@ -9004,15 +9164,23 @@ def main(argv: list[str]) -> int:
             options, run_text_list = run_text_selection(options)
             options, licensing = licensing_selection(options)
             options, grants = grants_selection(options)
+            options, rust_toolchain = toolchain_selection(options)
             if argv[3] == "--preset" and naming != Naming():
                 raise Refusal("a preset's package is wz's own library, which takes no other name")
             arches, forms = build_selection(options, RELEASE_FORMS if argv[3] == "--preset" else tuple(FORMS))
+            if rust_toolchain is not None:
+                refused = toolchain_refusal(rust_toolchain, arches)
+                if refused:
+                    raise Refusal(refused)
+                # Every command of the build is one of this process's, and rustup takes this variable
+                # before the rust-toolchain.toml of the directory a command runs in.
+                os.environ["RUSTUP_TOOLCHAIN"] = rust_toolchain
             out = pathlib.Path(argv[2]).resolve()
             out.mkdir(parents=True, exist_ok=True)
             for arch in arches:
                 for form in forms:
                     build(out, argv[3], argv[4], arch, form, added, naming, licensing=licensing,
-                          run_text_list=run_text_list, grants=grants)
+                          run_text_list=run_text_list, grants=grants, rust_toolchain=rust_toolchain)
             return 0
         if len(argv) >= 3 and argv[1] == "--type-check":
             names, arches, forms = type_check_selection(argv[2:])

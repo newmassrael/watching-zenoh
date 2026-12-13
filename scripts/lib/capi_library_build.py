@@ -533,12 +533,15 @@ def respelled(args: list[str], key: str) -> list[str]:
     return out
 
 
-def toolchain_finding(version: str, pinned: str) -> str | None:
-    """A finding when the `rustc -vV` text `version` is not of the release `pinned`."""
+def toolchain_finding(version: str, pinned: str, asked: str | None = None) -> str | None:
+    """A finding when the `rustc -vV` text `version` is not of the release `asked`, the one a caller names
+    for this build in the place of wz's, or, when it names none, `pinned`."""
     release = next((line.split(":", 1)[1].strip() for line in version.splitlines()
                     if line.startswith("release:")), None)
-    if release == pinned:
+    if release == (asked or pinned):
         return None
+    if asked is not None:
+        return f"the toolchain is rustc {release or 'unknown'}, and the build asks for {asked}"
     return f"the toolchain is rustc {release or 'unknown'}, and wz is built with {pinned} (rust-toolchain.toml)"
 
 
@@ -821,12 +824,13 @@ class LibraryCrate:
 # ---------------------------------------------------------------------------
 
 
-def library_crate(manifest: pathlib.Path, crate: str, target: str, library: str | None = None) -> LibraryCrate:
+def library_crate(manifest: pathlib.Path, crate: str, target: str, library: str | None = None,
+                  toolchain: str | None = None) -> LibraryCrate:
     """The library crate `crate` of the workspace of `manifest` for `target`, held to what its build
     needs (module doc): a member whose cdylib is the library (`library` when it is named), which
-    depends on `ABI_CRATE` from this checkout, built by wz's toolchain, and, outside wz's own
-    workspace, whose `LOCK_FEATURE` names the ABI crate's `LOCK_AGGREGATE`, which reaches every
-    feature of the ABI crate."""
+    depends on `ABI_CRATE` from this checkout, built by wz's toolchain (or the release `toolchain` a
+    caller names for this one build), and, outside wz's own workspace, whose `LOCK_FEATURE` names the
+    ABI crate's `LOCK_AGGREGATE`, which reaches every feature of the ABI crate."""
     workspace = manifest.parent
     metadata = json.loads(run(build_normalization.metadata_command(manifest, target), workspace))
     pkg = member(metadata, crate)
@@ -839,7 +843,8 @@ def library_crate(manifest: pathlib.Path, crate: str, target: str, library: str 
     if checkout.resolve() != ROOT.resolve():
         raise Refusal(f"the repository pins wz at {checkout}, and this command is that checkout's own: "
                       f"run {checkout / 'scripts' / 'lib' / pathlib.Path(__file__).name}")
-    finding = toolchain_finding(run(["rustc", "-vV"], workspace), pinned_channel(TOOLCHAIN_FILE.read_text("utf-8")))
+    finding = toolchain_finding(run(["rustc", "-vV"], workspace), pinned_channel(TOOLCHAIN_FILE.read_text("utf-8")),
+                                toolchain)
     if finding:
         raise Refusal(finding)
     # wz's own workspace has the ABI crate as a member, whose every feature its lock resolves.
@@ -984,6 +989,10 @@ def selftest() -> int:
            toolchain_finding("rustc 1.97.0 (x)\nrelease: 1.97.0\n", "1.97.0") is None
            and "1.96.0" in (toolchain_finding("release: 1.96.0\n", "1.97.0") or "")
            and pinned_channel('[toolchain]\nchannel = "1.97.0"\n') == "1.97.0")
+    expect("a toolchain a caller names for one build is the one it is held to, and wz's own then is not",
+           toolchain_finding("release: 1.96.0\n", "1.97.0", "1.96.0") is None
+           and toolchain_finding("release: 1.97.0\n", "1.97.0", "1.96.0")
+           == "the toolchain is rustc 1.97.0, and the build asks for 1.96.0")
     lock = lock_packages('[[package]]\nname = "heapless"\nversion = "0.8.0"\nsource = "x"\n\n'
                          '[[package]]\nname = "wz-a"\nversion = "0.1.0"\n')
     expect("a lock's packages are read by name and version", lock == {("heapless", "0.8.0"), ("wz-a", "0.1.0")})

@@ -51,7 +51,9 @@ before submission: nothing of them has to wait for the integrator.
      (`TIP_GATES`); and, beside them and no gate of the hook, the arms of the gate modules of
      scripts/lib the item changes or that declare they read a path it changes, each an arm that
      builds nothing (`changed_gate_selftests.py --range`, gate `arms`), so a table one commit
-     changes meets the module that reads it before the landing and not in a lane after it; whether
+     changes meets the module that reads it before the landing and not in a lane after it; whether each
+     tool of scripts/lib the item changes has its memory budget and holds itself to it
+     (`tool_memory_gate.py --range`, gate `tools`); whether
      the lanes declare what the item's workspaces hold, where it moves a manifest, a lock, the
      declaration or the dispatch table (`lanes_gate.py`, gate `lanes`); whether the feature models are
      those its crates' manifests give (`sce_feature_model`, gate `model`); and what
@@ -276,6 +278,12 @@ TIP_GATES = (
     TipGate("arms", "scripts/lib/changed_gate_selftests.py",
             ("python3", "-I", "-B", "scripts/lib/changed_gate_selftests.py", "--range", "{range}"),
             clean=(".",), judge="the lanes judge it after the landing"),
+    # No gate of the hook: the memory budget of each tool of scripts/lib the item changes, and the hold
+    # its `__main__` opens with. A tool added with neither is main's finding in Layer C0 until someone
+    # adds them. It reads the checkout, so its modules must be the commit's.
+    TipGate("tools", "scripts/lib/tool_memory_gate.py",
+            ("python3", "-I", "-B", "scripts/lib/tool_memory_gate.py", "--range", "{range}"),
+            clean=("scripts/lib",), reads=("scripts/lib",), judge="Layer C0 judges it after the landing"),
     # No gate of the hook: what the item adds to the findings of the C ABIs' records (abi_register.py
     # --check, a leg of Layer C0). The landing numbers the item's pending records, and the words
     # they said are then rows no later change writes again.
@@ -1520,6 +1528,28 @@ def selftest() -> int:
         expect("the gates the commit hook asks are asked of the item against where it left main",
                asked.binary and asked.argv("b", "s..h", "h") == ["bash", WZ_VERIFY, "--kept", "change", "h", "s"],
                asked.argv("b", "s..h", "h"))
+        # Gate `tools` on a tool that comes with no budget: the real check, over the fixture's own.
+        of_tools = ("import sys\nfrom pathlib import Path\n"
+                    f"sys.path.insert(0, {str(REPO_ROOT / 'scripts/lib')!r})\nimport tool_memory_gate\n"
+                    "found = tool_memory_gate.range_findings(Path.cwd(), sys.argv[2])\n"
+                    "print('\\n'.join(found))\nsys.exit(bool(found))\n")
+        held_tool = 'if __name__ == "__main__":\n    import tool_memory\n\n    tool_memory.hold(__file__)\n'
+        row = '[tool."%s"]\nmem_mb = 64\nwhere = "local"\n'
+        at(judged)
+        with_tool = fx.commit({"scripts/lib/tool_memory_gate.py": of_tools,
+                               "scripts/lib/old.py": 'if __name__ == "__main__":\n    pass\n',
+                               "scripts/lib/tool_budgets.toml": row % "old.py"})
+        tools_gate = tuple(g for g in TIP_GATES if g.name == "tools")
+        added = fx.commit({"scripts/lib/new.py": held_tool})
+        got, said = tip_gates(root, with_tool, added, tools_gate, 600.0)
+        # Red when a new tool with no row lands, or one main already holds wrongly is laid on the item.
+        expect("an item that adds a tool with no memory budget is refused, for that tool alone",
+               [(g.name, text.strip()) for g, text in got]
+               == [("tools", 'new.py: a tool with no [tool."new.py"] in scripts/lib/tool_budgets.toml')]
+               and said == [], (got, said))
+        given = fx.commit({"scripts/lib/tool_budgets.toml": row % "new.py" + "\n" + row % "old.py"})
+        got, said = tip_gates(root, with_tool, given, tools_gate, 600.0)
+        expect("CONTROL: the same tool with its budget passes", got == [] and said == [], (got, said))
         at(judged)
         (root / "b.txt").write_text("not the commit's\n", encoding="utf-8")
         got, said = tip_gates(root, start, judged, (gate("here", "exit 1", "b.txt"),

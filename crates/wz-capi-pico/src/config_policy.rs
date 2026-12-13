@@ -369,7 +369,7 @@ impl PolicyStatements {
     /// `policy` is to take `value` in the API layer; an earlier statement of the policy is
     /// replaced. A policy the build does not have, or a value the policy does not have, is
     /// `Z_ERR_CONFIG_INVALID_VALUE`, the code the open's resolution gives it.
-    fn state_policy(&mut self, policy: &str, value: &str) -> Result<(), ZResult> {
+    pub(crate) fn state_policy(&mut self, policy: &str, value: &str) -> Result<(), ZResult> {
         self.api
             .state(Statement::new(policy, value))
             .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
