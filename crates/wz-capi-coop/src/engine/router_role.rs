@@ -1459,7 +1459,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Ask `query`, the session's get `rid` names, on `keyexpr` of the router, whose leg of it
-    /// the issue held (`registry::ROUTER_FACE`): the router asks the faces it holds, as it asks for
+    /// the issue held (`registry::ROUTER_PLACE`): the router asks the faces it holds, as it asks for
     /// its own session, or the face of the one node a get addressed to one names
     /// (`FaceRouter::local_get_to`), and tells the replies and the end it routes back to the
     /// session, which hands them to the get's row (`Self::hand_routed`). A query the wire cannot

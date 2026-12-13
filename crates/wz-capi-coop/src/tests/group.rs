@@ -2706,7 +2706,7 @@ mod asked {
     /// standing: the call answers the legs issued (none), the get's callback is let go of before it
     /// returns, and the member is asked nothing. The CONTROL is a get of no token asked after it,
     /// which the member answers. Turned red by an issue that asks the group after the cancel (the
-    /// member counts a query), or that reads the ended row as a want of room (`LegHeld::Ended` in
+    /// member counts a query), or that reads the ended row as a want of room (`LegSettle::Whole` in
     /// `Session::ask_legs`'s groups; the call answers `TableFull`).
     #[cfg(all(feature = "std", feature = "local-queryable"))]
     #[test]

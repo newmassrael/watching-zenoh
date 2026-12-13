@@ -516,8 +516,8 @@ fn main() {
     }
     // The faces a reach takes, read before the legs are written apart from the take
     // (`Session::faces_reached`): every write where each face keeps its own place, and a put's
-    // under the send lock.
-    if face_places || (send_lock && pushes) {
+    // and a get's under the send lock.
+    if face_places || (send_lock && (pushes || queries)) {
         println!("cargo:rustc-cfg=wz_reached_faces");
     }
     // A fan-out of one write over the session's faces, whose outcome is a `FanoutError`: a send
