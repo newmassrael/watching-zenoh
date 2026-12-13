@@ -18259,7 +18259,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.host_in_router(row, id, keyexpr, origin, kind);
         }
         #[cfg(feature = "router")]
-        if let Some(filter) = made.and_then(|(row, _)| row.handle()) {
+        if let Some(filter) = made.0.handle() {
             self.ask_in_router(filter);
         }
         // Hosted for every subscriber on it, each of which hears what its key reaches of what the
