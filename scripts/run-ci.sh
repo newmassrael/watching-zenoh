@@ -4244,6 +4244,10 @@ layer_c0_test_discipline() {
     # The weight tables of Layer C1bnl held to its table of legs: no row of a leg renamed or removed
     # without it (scripts/lib/nondefault_legs.py, `check_tables`).
     _runci_leg nondefault_legs --after row_table -- python3 scripts/lib/nondefault_legs.py --check
+    _runci_leg nondefault_legs.selftest -- python3 scripts/lib/nondefault_legs.py --selftest
+    # The forms a change has to compile in (scripts/lib/leg_forms.py): its readings over a fixture
+    # workspace, whose build scripts rustc compiles and runs.
+    _runci_leg leg_forms.selftest -- python3 scripts/lib/leg_forms.py --selftest
     # The memory budget of every tool of scripts/lib (docs/design/tool-memory-budgets.md): the
     # module's fixtures, then every tool has its table and holds itself to it, and every selftest,
     # its representative input, holds within its budget.

@@ -6,6 +6,7 @@ read from the table of legs: the mode `forms` of `nondefault_legs.py`.
     nondefault_legs.py forms --range <base>..<tip>    what the commits since the merge base changed
     nondefault_legs.py forms <file>...                every line of the files, as HEAD holds them, and
                                                       no use elsewhere: what changed is not known
+    leg_forms.py --selftest                           the reading, over a fixture repository
 
 Each line that is no comment is one command; run them all. The order is by how many conditions a
 form is the first to answer, so a run cut short has read the most it could.
@@ -883,3 +884,13 @@ def selftest() -> None:
     assert truth(("all", (("id", "t"), ("id", "u"))), lambda n, v: atoms(n)) is None
     assert truth(("not", (("id", "u"),)), lambda n, v: atoms(n)) is None
 
+
+if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
+    if sys.argv[1:] != ["--selftest"]:
+        print("usage: leg_forms.py --selftest; `nondefault_legs.py forms` asks for a change's forms", file=sys.stderr)
+        sys.exit(2)
+    selftest()
+    print("leg-forms selftest: OK")
