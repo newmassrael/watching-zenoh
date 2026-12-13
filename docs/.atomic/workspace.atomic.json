@@ -8771,6 +8771,38 @@
       "carry_forward_bullets": [
         "no build: no source changes; a merge trial onto main had no conflict"
       ]
+    },
+    "Round 5736": {
+      "decision_summary": "Reopen two design rows whose work is still larger than zenoh-pico's.",
+      "changes_bullets": [
+        "docs(design): Open the tell's and the text's steps again.",
+        "docs(design): Open the get's step again with its bytes left.",
+        "docs(design): Close four steps of the one-body-per-job note."
+      ],
+      "verification_bullets": [
+        "static gates 16 rc 0; documents only"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "no build and no size run: no source changes"
+      ]
+    },
+    "Round 5737": {
+      "decision_summary": "Pin what a cut write owes before the next batch, KeepAlive or Close, and what a half batch costs its peer.",
+      "changes_bullets": [
+        "test(capi-coop): Cut a window's batch, a KeepAlive and a close."
+      ],
+      "verification_bullets": [
+        "short_writes and reader_room 9 and 13; the writer side red when a short write is counted whole; 14 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the two reading tests were not shown red"
+      ]
     }
   },
   "inventory_entries": {
