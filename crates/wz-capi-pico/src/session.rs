@@ -792,7 +792,8 @@ impl PicoSessionHandle {
     /// there first from `ext` (`PicoSessionExt::make_in`), and only then the drive moved in. A
     /// door that declares on it borrows the drive's engine and the role from here
     /// (`crate::write_filter::PicoSession::of`), so the handle holds the engine once. A state
-    /// refused closes the session's drive and leaves nothing written.
+    /// refused leaves nothing written and hands the drive back, for its caller to close in a frame
+    /// that does not lie on this one.
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it.
@@ -802,7 +803,7 @@ impl PicoSessionHandle {
         ext: crate::session_ext::ExtParts<'_>,
         #[cfg(feature = "session-memory")] memory: crate::session_memory::MemoryBasis,
         #[cfg(feature = "multi-thread")] drive_thread: Option<crate::drive_mode::DriveThread>,
-    ) -> Result<(), crate::session_ext::ExtRefused> {
+    ) -> Result<(), (crate::session_ext::ExtRefused, HeldDrive)> {
         // Every field named, so a field added to the handle and not written here does not compile.
         let _every_field = |handle: &Self| {
             let Self {
@@ -826,8 +827,7 @@ impl PicoSessionHandle {
                 #[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
                 drive.engine_hold(),
             ) {
-                drive.close();
-                return Err(refused);
+                return Err((refused, drive));
             }
             core::ptr::addr_of_mut!((*at).drive).write(drive);
             #[cfg(feature = "session-memory")]
@@ -5278,8 +5278,14 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
     };
     // A heap with no room for the session's own state is pico's out of memory, and an engine
     // that would not tell the connectivity plane its faces is refused at the session's door: the
-    // engine's session closed first either way.
-    let place = filled.map_err(crate::session_ext::ExtRefused::code)?;
+    // engine's session closed first either way, here, so its close lies on this frame alone.
+    let place = match filled {
+        Ok(place) => place,
+        Err((refused, drive)) => {
+            drive.close();
+            return Err(refused.code());
+        }
+    };
     *zs = z_owned_session_t {
         _val: place as *mut c_void,
         _cnt: core::ptr::null_mut(),
