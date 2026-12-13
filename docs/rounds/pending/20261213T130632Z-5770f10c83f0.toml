@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Skip the walk of the faces that owe a declaration where none owes one.
+'''
+changes = '''
+- feat(capi-coop): Skip the walk of the owed faces where none is owed.
+'''
+verification = '''
+- 73 and 74 named tests in two lock forms; three clippy forms; cargo check of zenoh; size-verdict api -64, pdef -64 before the last rebase; 16 static gates
+'''
+carry = '''
+- the instruction count saved is read after this landing
+'''
