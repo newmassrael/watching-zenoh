@@ -788,8 +788,10 @@ WZ_EXTENSION: dict[str, frozenset[str]] = {
         }
     ),
     # A serializer held to the process's quota of serialized bytes: `try_serialize` refuses a
-    # value past it whole, beside upstream's `serialize`, which refuses nothing.
-    "zenoh-ext": frozenset({"serialize-quota"}),
+    # value past it whole, beside upstream's `serialize`, which refuses nothing. And the gate of
+    # each link an advanced publisher's puts go on (`AdvancedPublisherBuilder::link_history`),
+    # which upstream's publisher does not have.
+    "zenoh-ext": frozenset({"link-history-gate", "serialize-quota"}),
 }
 
 #: the table of the legs of `nondefault-tests-gate.sh`, which names the feature sets the non-default

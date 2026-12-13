@@ -118,6 +118,7 @@ where an untracked-oracle lane skips quietly and prints pass.
 from __future__ import annotations
 
 import ctypes
+import functools
 import itertools
 import pathlib
 import re
@@ -144,11 +145,25 @@ HEADER = ROOT / abi_register.C_REVISION_H
 # `abi_register.py generate` (a verification tree) states its pending records numbered, and so
 # does this pin. Each door maps to the revision that first exported it, so a consumer reads here
 # what its pinned revision can call (`--history` prints the table by revision).
-_STATED = abi_register.stated_register(ROOT, "capi-c")
-EXPECTED_REVISION = _STATED["revisions"][-1]["revision"]
-EXPECTED_SYMBOLS: dict[str, int] = {
-    row["name"]: row["since"] for row in _STATED["rows"] if row["retired"] is None
-}
+#
+# It is read where it is asked and not as this module is imported: the reader of a commit's lanes
+# (`dll_lanes.py`) reaches this module in the tree of a commit that may be older than the register.
+
+
+@functools.cache
+def _stated() -> dict:
+    return abi_register.stated_register(ROOT, "capi-c")
+
+
+def expected_revision() -> int:
+    """The revision the register pins the library at."""
+    return _stated()["revisions"][-1]["revision"]
+
+
+def expected_symbols() -> dict[str, int]:
+    """Each door the register pins, with the revision that first exported it."""
+    return {row["name"]: row["since"] for row in _stated()["rows"] if row["retired"] is None}
+
 
 PREFIX = "wz_capi_c_"
 
@@ -400,7 +415,7 @@ def history(pinned: dict[str, int]) -> str:
 def run(cdylibs: list[pathlib.Path], coop: bool = False) -> int:
     """Judge `cdylibs`, one a profile, as the tokio build or, with `coop`, as the cooperative
     build of the doors the c ABI carries there alone."""
-    findings: list[str] = list(pin_findings(EXPECTED_SYMBOLS, EXPECTED_REVISION))
+    findings: list[str] = list(pin_findings(expected_symbols(), expected_revision()))
 
     by_profile: dict[str, set[str]] = {}
     revisions: dict[str, int] = {}
@@ -454,7 +469,7 @@ def run(cdylibs: list[pathlib.Path], coop: bool = False) -> int:
         for profile in sorted(by_profile):
             findings.extend(
                 f"the cooperative {profile} build: {line}"
-                for line in coop_build_findings(by_profile[profile], gated, EXPECTED_SYMBOLS)
+                for line in coop_build_findings(by_profile[profile], gated, expected_symbols())
             )
     else:
         findings.extend(profile_findings(by_profile))
@@ -493,17 +508,17 @@ def run(cdylibs: list[pathlib.Path], coop: bool = False) -> int:
             for line in drift_findings(
                 built,
                 got,
-                {name: since for name, since in EXPECTED_SYMBOLS.items() if name not in gated},
-                EXPECTED_REVISION,
+                {name: since for name, since in expected_symbols().items() if name not in gated},
+                expected_revision(),
             )
         )
 
     for profile in sorted(by_profile):
         got = revisions[profile]
-        if got != EXPECTED_REVISION:
+        if got != expected_revision():
             findings.append(
                 f"the {profile} library reports revision {got} and the pin says "
-                f"{EXPECTED_REVISION}. A revision may move on its own (the "
+                f"{expected_revision()}. A revision may move on its own (the "
                 "memory rule can change without a symbol changing), but it moves "
                 "through a pending record the register files, or it moved for a "
                 "reason nobody wrote down."
@@ -565,15 +580,15 @@ def selftest() -> int:
     # And the real header must still parse -- a gate aimed at a macro that moved
     # is the failure most likely to arrive silently.
     real = header_revision(HEADER.read_text(errors="replace"))
-    if real != EXPECTED_REVISION:
+    if real != expected_revision():
         print(
-            f"selftest: the header says {real}, the pin says {EXPECTED_REVISION}",
+            f"selftest: the header says {real}, the pin says {expected_revision()}",
             file=sys.stderr,
         )
         return 1
 
     # The pin must not be empty, or every comparison above is vacuous.
-    if not EXPECTED_SYMBOLS:
+    if not expected_symbols():
         print("selftest: the pin is empty and agrees with anything", file=sys.stderr)
         return 1
 
@@ -616,7 +631,7 @@ def selftest() -> int:
     ):
         print("selftest: the history table", file=sys.stderr)
         return 1
-    own = pin_findings(EXPECTED_SYMBOLS, EXPECTED_REVISION)
+    own = pin_findings(expected_symbols(), expected_revision())
     if own:
         print("selftest: this file's own table:\n  " + "\n  ".join(own), file=sys.stderr)
         return 1
@@ -711,7 +726,7 @@ if __name__ == "__main__":
         if "--selftest" in sys.argv[1:]:
             sys.exit(selftest())
         if sys.argv[1:] == ["--history"]:
-            print(history(EXPECTED_SYMBOLS))
+            print(history(expected_symbols()))
             sys.exit(0)
         if not args:
             print(

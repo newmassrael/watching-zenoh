@@ -563,6 +563,18 @@ filter-links = ["link-sets"]
 # its row (`wz_capi_port::SessionApi::entity_link_set`, `wz_capi_port::SessionApi::write_filter_link_set`). Without it
 # the engine reads none back, as the port provides.
 set-reads = ["link-sets"]
+# `link-history-gate`: a publisher gated on each link by its history
+# (`wz_capi_port::SessionApi::gate_write_filter_links`, the rule of `wz-session-core`'s
+# `link_gate`): a link that comes up takes none of its puts until the publisher's history
+# queryable has answered a query that came over it, or the publisher's wait has passed; a put is
+# not sent on a link whose gate is closed, and no group is gated. The gates lie in a table of their
+# own beside the write filters'. Without it the engine refuses a gate by name, as the port
+# provides, and keeps no byte of one. Off by default, as zenoh-pico's publisher gates no link.
+link-history-gate = [
+    "queryable",
+    "wz-session-core/link-history-gate",
+    "wz-capi-port/link-history-gate",
+]
 
 # `entity-change`: a standing subscriber's origin and a queryable's completeness and origin, read
 # and changed in place (`wz_capi_port::SessionApi::entity_settings`,
@@ -1553,11 +1565,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # (`tests::host_ws`, `tests::host_unixsock`). On Windows a read team's owners wait on ports of their
 # own (`owner-ports`), as the presets with `read-team` build them.
 wz-runtime-posix = { path = "../wz-runtime-posix", features = ["ws", "unixsock-stream", "owner-ports"] }
-# A test binary is one process whose tests open their sessions beside each other, each with its
-# read team and its owners, as a zenoh preset's process opens as many as it needs: the host's pool
-# of threads takes that preset's size (`limits-zenoh`), where the declared default of one word ran
-# out under sixteen tests at once and refused the threads their owners asked for.
-wz-host-sync = { path = "../wz-host-sync", features = ["limits-zenoh"] }
 # The session's node clock is an HLC in a test build, so a test of the clock the open builds
 # reads its stamps.
 wz-node-time = { path = "../wz-node-time", default-features = false, features = ["std", "time-hlc"] }

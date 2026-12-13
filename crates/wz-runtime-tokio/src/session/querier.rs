@@ -1297,17 +1297,18 @@ mod value_threading_tests {
     /// The `(None, None) -> None` collapse: a default QueryOptions (no
     /// payload, no encoding) yields `value = None`.
     ///
-    /// R311y326 — the trailing `is_empty()` assertion is now build-dependent:
-    /// with `query-timeout` ON, default options resolve the timeout to
-    /// `DEFAULT_QUERY_TIMEOUT_MS`, so the metadata is non-empty even though the
-    /// value slot is `None`. The value-collapse this test names is unaffected;
-    /// only the incidental emptiness check splits by build.
+    /// The rest of the metadata is build-dependent: every build states the
+    /// request QoS a default get is asked at, and with `query-timeout` ON the
+    /// timeout resolves to `DEFAULT_QUERY_TIMEOUT_MS`. The value-collapse this
+    /// test names is unaffected.
     #[test]
     fn default_options_yield_no_value() {
-        let meta = QueryOptions::get().query_metadata();
+        let opts = QueryOptions::get();
+        let meta = opts.query_metadata();
         assert_eq!(meta.value, None);
+        assert_eq!(meta.qos, Some(opts.effective_qos()), "the request QoS");
         #[cfg(not(feature = "query-timeout"))]
-        assert!(meta.is_empty());
+        assert!(wz_session_core::metadata::QueryMetadata { qos: None, ..meta }.is_empty());
         #[cfg(feature = "query-timeout")]
         assert_eq!(
             meta.timeout_ms, DEFAULT_QUERY_TIMEOUT_MS,

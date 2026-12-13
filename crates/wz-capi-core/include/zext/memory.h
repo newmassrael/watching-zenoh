@@ -183,8 +183,8 @@ typedef struct zext_object_pool_class_t {
   size_t bytes;
 } zext_object_pool_class_t;
 
-/* The bytes the pools of counts take, in out (0 on every error): the memory
- * zext_object_pool_place needs. Z_OK; ZEXT_ERR_NULL for a NULL
+/* The bytes the pools of counts take with the library's context at their
+ * head, in out (0 on every error): the memory zext_object_pool_place needs. Z_OK; ZEXT_ERR_NULL for a NULL
  * argument; ZEXT_ERR_CONFIG_INVALID_VALUE for counts that make no pool (a
  * count left 0 whose limit holds no bound, or no slot at all);
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for more than the address space holds;
@@ -204,8 +204,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_storage_size(
 ZEXT_API z_result_t ZEXT_CALL
 zext_object_pool_reserve(const zext_object_pool_counts_t *counts);
 
-/* Reserve the pools of counts over the len bytes at base, which the program
- * hands over until zext_object_pool_release and must not touch meanwhile.
+/* Reserve the pools of counts over the len bytes at base, the library's
+ * context at their head, which the program hands over until
+ * zext_object_pool_release and must not touch meanwhile.
  * Z_OK; ZEXT_ERR_NULL for a NULL argument; ZEXT_ERR_CONFIG_INVALID_VALUE for
  * counts that make no pool; Z_EINVAL for a base not aligned to 16 bytes,
  * when pools are reserved already, for a struct_size short of the base
@@ -234,8 +235,11 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_get_class(
  * above), that of zext_object_pool_reserve to the heap, and the program's
  * (zext_object_pool_place) is the program's again; the next object reserves
  * the build's pools again. Z_OK, also when none are reserved; Z_EINVAL while
- * an object is held in them or a session is open, which keeps them.
- * Requires: the object-pool capability. */
+ * an object is held in them or a session is open, or while a sink is set on
+ * the library's log, which their block's head holds (log-sink), or while that
+ * sink's write or drop runs, which keeps them. A thread writing a record into
+ * the log is waited for, and the block goes back once it is done. Requires:
+ * the object-pool capability. */
 ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
 #endif /* ZEXT_FEATURE_OBJECT_POOL */
 
@@ -777,10 +781,19 @@ typedef struct zext_history_storage_t {
 
 /* What zext_declare_advanced_publisher adds to ze_declare_advanced_publisher,
  * sized by the program (SIZED STRUCTS, in zext.h); written by
- * zext_advanced_publisher_options_default. */
+ * zext_advanced_publisher_options_default. A program built before
+ * link_history_ms ends its struct where it begins, and gates no link. */
 typedef struct zext_advanced_publisher_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   zext_history_storage_t storage; /* bytes NULL: the session's cache memory */
+  uint32_t link_history_ms; /* above 0: each link that comes up after the
+                               declaration takes none of the publisher's
+                               puts until its cache has answered a query
+                               of that link's node, or this many ms have
+                               passed (link-history-gate); 0: no link is
+                               gated. Since revision
+                               @abi-revision(publisher-link-history). */
+  uint8_t reserved_link_history[4]; /* zero */
 } zext_advanced_publisher_options_t;
 
 /* What zext_declare_advanced_subscriber adds to
@@ -834,9 +847,14 @@ ZEXT_API void ZEXT_CALL zext_advanced_publisher_options_default(
  * Z_OK; what ze_declare_advanced_publisher answers; Z_EINVAL for an ext
  * whose struct_size is short of the struct, a storage with no bytes and
  * another member set, an unknown overflow, a reserved byte set, bytes off
- * their alignment or too few, or options with no cache; ZEXT_ERR_UNSUPPORTED
- * for a longer ext with a member this build lacks. publisher is null on
- * every path that declares nothing.
+ * their alignment or too few, or options with no cache, lent bytes or a
+ * link_history_ms; ZEXT_ERR_UNSUPPORTED for a longer ext with a member this
+ * build lacks, a reserved byte of the gate set, or a gate this build or its
+ * engine keeps none of; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a gate past the
+ * session's table of gated publishers. publisher is null on every path that
+ * declares nothing. The links that stand at the declaration are not gated;
+ * while the cache answers a gated link's query that link stays closed past
+ * the wait.
  * Requires: Z_FEATURE_ADVANCED_PUBLICATION. */
 ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_publisher(
     const z_loaned_session_t *session,
