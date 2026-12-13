@@ -5940,6 +5940,94 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5575": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "refactor(session-core): Write a face's change where the writer holds it.",
+        "test(session-core): A walk writes what it tells into the writer's place."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -248/-256/-288; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5576": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "refactor(session-core): Read a lent reply's shared parts once."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -8/-224/-144; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5577": {
+      "decision_summary": "Read an open that dials nothing as ended, so a lease door's accept is woken by every end of its opener.",
+      "changes_bullets": [
+        "test(capi-pico): Read an open that dials nothing as ended, not waited on."
+      ],
+      "verification_bullets": [
+        "deterministic red: without the wake connect the probe hung (exit 124); after: files::lease_door 3 passed; TSan hosted form 237 passed twice; clippy"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5578": {
+      "decision_summary": "Admit a test of several programs' sessions as that many programs, and take the permit as each dial test's first line.",
+      "changes_bullets": [
+        "test(capi-pico): Take the permit as the first line of each dial test.",
+        "test(capi-pico): Admit a test of two programs' sessions as two programs."
+      ],
+      "verification_bullets": [
+        "deterministic red on taskset -c 0 (D1-D3 -78, 2/2); after: 12 passed; TSan hosted form 237 passed twice; clippy"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "coop_sends_overlap TSan silence assert under investigation"
+      ]
+    },
+    "Round 5579": {
+      "decision_summary": "Hold each entity's rules on the one gate the link history already owns, so an entity option is one switch off by default.",
+      "changes_bullets": [
+        "refactor(links): Leave the publisher's link gate out of this item.",
+        "docs(census): Place the publisher link gate's value and C door.",
+        "build(config): Regenerate the manifest fixtures after the merge.",
+        "refactor(links): Name the publisher's gate apart from main's link gate.",
+        "fix(links): Keep with_set free of an empty struct update.",
+        "feat(links): State a set's rule and a publisher's gate on pico ABI.",
+        "docs(census): Place the cooperative engine's link gates in S7.",
+        "fix(links): Count what each router was sent since the last barrier.",
+        "fix(links): Gate the publisher in the two links' test before it puts.",
+        "fix(links): Open the gated filter by subscribers in the gate's tests.",
+        "feat(links): Gate a publisher on each link by its history.",
+        "build(census): Run the 43 census jobs the gate's legs derive."
+      ],
+      "verification_bullets": [
+        "rule-only tip; i686 size assert passes; clippy; size-verdict (same tree merged earlier) nostd -8 pdef 0 api 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "publisher-end design on link-history-gate next"
+      ]
     }
   },
   "inventory_entries": {

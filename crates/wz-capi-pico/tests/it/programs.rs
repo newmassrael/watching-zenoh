@@ -76,6 +76,32 @@ fn share(programs: usize) -> zext_object_pool_counts_t {
 /// The line each test of `files/` opens with, which holds its program's permit to its end.
 const PERMIT_LINE: &str = "let _program = crate::programs::admit();";
 
+/// How the line of a test that holds more sessions open at once than one program does opens and
+/// ends: it names its sessions (`admit_sessions`) and holds the permits of as many programs.
+const SESSIONS_PERMIT_LINE: (&str, &str) =
+    ("let _program = crate::programs::admit_sessions(", ");");
+
+/// The most sessions one test of `files/` holds open at once (`admit_sessions`): the share is
+/// reserved for as many programs as that is beside those the host runs at once, so such a test
+/// runs whatever the host's count.
+const MOST_SESSIONS: usize = 7;
+
+/// The programs a test that holds `sessions` sessions open at once is: as many as hold them
+/// (`HELD_SESSIONS` each), one at least.
+const fn programs_of(sessions: usize) -> usize {
+    let held = if caps::HELD_SESSIONS == 0 {
+        1
+    } else {
+        caps::HELD_SESSIONS
+    };
+    let programs = sessions.div_ceil(held);
+    if programs == 0 {
+        1
+    } else {
+        programs
+    }
+}
+
 /// The programs running at once, each holding a permit.
 struct Gate {
     running: Mutex<usize>,
@@ -96,36 +122,37 @@ impl Gate {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A program's permit, waited for while `programs` run.
-    fn admit(&self, programs: usize) -> Permit<'_> {
+    /// The permit of `these` programs, waited for while fewer than they of `programs` are free.
+    fn admit(&self, programs: usize, these: usize) -> Permit<'_> {
         let mut running = self
             .freed
-            .wait_while(self.running(), |running| *running >= programs)
+            .wait_while(self.running(), |running| *running + these > programs)
             .unwrap_or_else(PoisonError::into_inner);
-        *running += 1;
-        Permit(self)
+        *running += these;
+        Permit(self, these)
     }
 
-    /// A program's permit, or none while `programs` run.
-    fn try_admit(&self, programs: usize) -> Option<Permit<'_>> {
+    /// The permit of `these` programs, or none while fewer than they of `programs` are free.
+    fn try_admit(&self, programs: usize, these: usize) -> Option<Permit<'_>> {
         let mut running = self.running();
-        if *running >= programs {
+        if *running + these > programs {
             return None;
         }
-        *running += 1;
-        Some(Permit(self))
+        *running += these;
+        Some(Permit(self, these))
     }
 }
 
-/// A program's place among those running at once, given back when it drops, a test's unwinding
-/// included.
+/// The places of a test's programs among those running at once, given back when it drops, a
+/// test's unwinding included.
 #[must_use = "a program runs while it holds its permit"]
-pub(crate) struct Permit<'gate>(&'gate Gate);
+pub(crate) struct Permit<'gate>(&'gate Gate, usize);
 
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
-        *self.0.running() -= 1;
-        self.0.freed.notify_one();
+        *self.0.running() -= self.1;
+        // Every waiter: one that waits for more places than one may now find them.
+        self.0.freed.notify_all();
     }
 }
 
@@ -135,18 +162,34 @@ static GATE: Gate = Gate::new();
 /// The permit a test holds while it runs, waited for while as many programs run as the share was
 /// reserved for. Every test of `files/` opens with it (`PERMIT_LINE`).
 pub(crate) fn admit() -> Permit<'static> {
+    admit_programs(1)
+}
+
+/// The permit of a test that holds `sessions` sessions open at once, more than one program holds:
+/// that of as many programs as hold them, so the programs beside it leave it their share. Refused
+/// past `MOST_SESSIONS`, which the share was not reserved for.
+pub(crate) fn admit_sessions(sessions: usize) -> Permit<'static> {
+    assert!(
+        sessions <= MOST_SESSIONS,
+        "a test of {sessions} sessions at once is past the {MOST_SESSIONS} the share was reserved for"
+    );
+    admit_programs(programs_of(sessions))
+}
+
+/// The permit of `these` programs, waited for while fewer are free.
+fn admit_programs(these: usize) -> Permit<'static> {
     let programs = RESERVED_FOR.load(Ordering::Acquire);
     assert!(
         programs > 0,
         "the share of the programs was not reserved before main"
     );
-    GATE.admit(programs)
+    GATE.admit(programs, these)
 }
 
 /// Reserve the share of the programs this executable runs at once. A refusal leaves every test
 /// to fail on a pool it does not find, so it ends the process before any runs, with the code.
 extern "C" fn reserve_the_programs_share() {
-    let programs = programs();
+    let programs = programs().max(programs_of(MOST_SESSIONS));
     let counts = share(programs);
     // SAFETY: `counts` is a live struct of this build's size, `struct_size` first.
     let code = unsafe { zext_object_pool_reserve(&counts) };
@@ -242,22 +285,22 @@ fn the_share_is_one_programs_held_values_times_the_programs() {
 #[test]
 fn the_permits_hold_the_programs_running_at_once_to_their_count() {
     let gate = Gate::new();
-    let first = gate.admit(2);
-    let second = gate.try_admit(2).expect("two programs run at once");
-    assert!(gate.try_admit(2).is_none(), "the one more is held back");
+    let first = gate.admit(2, 1);
+    let second = gate.try_admit(2, 1).expect("two programs run at once");
+    assert!(gate.try_admit(2, 1).is_none(), "the one more is held back");
     drop(first);
     let third = gate
-        .try_admit(2)
+        .try_admit(2, 1)
         .expect("a permit given back is taken again");
     assert!(
-        gate.try_admit(2).is_none(),
+        gate.try_admit(2, 1).is_none(),
         "and the count is reached again"
     );
     drop((second, third));
     assert_eq!(*gate.running(), 0, "every permit was given back");
     let waited = std::thread::scope(|scope| {
-        let held = gate.admit(1);
-        let waiter = scope.spawn(|| drop(gate.admit(1)));
+        let held = gate.admit(1, 1);
+        let waiter = scope.spawn(|| drop(gate.admit(1, 1)));
         drop(held);
         waiter.join().is_ok()
     });
@@ -267,10 +310,49 @@ fn the_permits_hold_the_programs_running_at_once_to_their_count() {
     );
 }
 
+/// A test of more sessions than one program holds is as many programs, and its permit holds their
+/// places: it waits until that many are free and gives them all back. A test of a program's
+/// sessions or none is one, and the share is reserved for the most sessions a test is admitted
+/// for. Turned red by a permit of one place for a test of two programs' sessions, which then runs
+/// beside programs that hold the share it needs and is refused a session (`-78`), or by a drop that
+/// gives back one place of two.
+#[test]
+fn a_test_of_more_sessions_than_one_program_holds_their_programs_places() {
+    assert_eq!(programs_of(0), 1);
+    assert_eq!(programs_of(caps::HELD_SESSIONS), 1);
+    assert_eq!(programs_of(caps::HELD_SESSIONS + 1), 2);
+    assert!(
+        RESERVED_FOR.load(Ordering::Acquire) >= programs_of(MOST_SESSIONS),
+        "the share holds the most sessions a test is admitted for"
+    );
+    let gate = Gate::new();
+    let one = gate.admit(3, 1);
+    let two = gate.try_admit(3, 2).expect("two places of three are free");
+    assert!(
+        gate.try_admit(3, 1).is_none(),
+        "no place is left beside them"
+    );
+    drop(one);
+    assert!(gate.try_admit(3, 2).is_none(), "one place free is not two");
+    drop(two);
+    assert_eq!(*gate.running(), 0, "both places of the two were given back");
+    let waited = std::thread::scope(|scope| {
+        let held = gate.admit(2, 1);
+        let waiter = scope.spawn(|| drop(gate.admit(2, 2)));
+        drop(held);
+        waiter.join().is_ok()
+    });
+    assert!(
+        waited,
+        "a test of two programs runs once two places are free"
+    );
+}
+
 /// Every test of `files/` opens with its program's permit, so none runs past the share: a test
 /// that holds none would run beside as many programs as libtest runs at once, and find a pool
-/// empty by how they fall. Turned red by a test of `files/` whose first statement is not
-/// `PERMIT_LINE`; a `use` declaration before it is an item and runs nothing.
+/// empty by how they fall. Turned red by a test of `files/` whose first statement is neither
+/// `PERMIT_LINE` nor a `SESSIONS_PERMIT_LINE`; a `use` declaration before it is an item and runs
+/// nothing.
 #[test]
 fn every_test_of_the_files_opens_with_its_programs_permit() {
     let files = wz_codegen_build::data_dir("crates/wz-capi-pico/tests/it/files");
@@ -309,7 +391,11 @@ fn every_test_of_the_files_opens_with_its_programs_permit() {
                     other => break other,
                 }
             };
-            if first != Some(PERMIT_LINE) {
+            let (opens, closes) = SESSIONS_PERMIT_LINE;
+            let permitted = first.is_some_and(|line| {
+                line == PERMIT_LINE || (line.starts_with(opens) && line.ends_with(closes))
+            });
+            if !permitted {
                 without.push(format!("{}:{}", path.display(), at + 1));
             }
         }

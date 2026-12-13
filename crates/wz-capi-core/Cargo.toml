@@ -365,6 +365,10 @@ keyexpr-on-links = []
 matching-links = []
 link-set-reads = []
 entity-link-table = []
+# How an entity's set is read (`ZEXT_LINK_RULE_*`, the pico ABI's `link_rule`), which the pico
+# ABI's cooperative engine carries out; the model reads no rule, so the feature only carries the
+# capability's name.
+entity-link-rules = []
 # A config's table that gives a node a slot of links by its zid, the pico ABI's
 # `zext_config_set_peer_slots`, which its cooperative engine reads; the model numbers no link, so
 # this feature only carries the capability's name.
