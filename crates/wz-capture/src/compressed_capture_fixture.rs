@@ -162,51 +162,15 @@ fn rebuild() -> Vec<u8> {
     crate::pcap::write(LINKTYPE_ETHERNET, &refs)
 }
 
-/// Rewrite the tracked file from `rebuild`. `#[ignore]`d: the REFRESHER, not a
-/// check.
-///
-/// ```text
-/// cargo test -p wz-capture --features compression,dissect --lib \
-///   refresh_the_tracked_compressed_capture -- --ignored
-/// ```
-///
-/// then run the suite again: `include_bytes!` recompiles the oracle against the
-/// new file, so the refresh is only believed once it has been re-graded.
-#[test]
-#[ignore = "REFRESHER, not a check: rewrites the tracked capture"]
-fn refresh_the_tracked_compressed_capture() {
-    let path = wz_codegen_build::data("captures/compressed-session-refused-body.pcap");
-    let bytes = rebuild();
-    std::fs::write(&path, &bytes).unwrap_or_else(|e| panic!("writing {path:?}: {e}"));
-    std::println!(
-        "wrote {} byte(s) to {} — now re-run the suite to grade it",
-        bytes.len(),
-        TRACKED_PATH
-    );
-}
-
 /// The tracked file IS what the encoders emit, byte for byte.
 #[test]
 fn the_tracked_compressed_capture_is_byte_identical_to_what_wz_emits() {
-    let rebuilt = rebuild();
-    assert_eq!(
-        TRACKED.len(),
-        rebuilt.len(),
-        "{TRACKED_PATH} is {} byte(s) and the encoders emit {} — refresh it with \
-         `cargo test -p wz-capture --features compression,dissect --lib \
-         refresh_the_tracked_compressed_capture -- --ignored` if the compressor \
-         or a codec changed on purpose",
-        TRACKED.len(),
-        rebuilt.len()
+    crate::golden::assert_tracked(
+        TRACKED_PATH,
+        TRACKED,
+        &rebuild(),
+        "The file has been hand-edited, or the compressor or a codec changed.",
     );
-    if let Some(at) = TRACKED.iter().zip(rebuilt.iter()).position(|(a, b)| a != b) {
-        panic!(
-            "{TRACKED_PATH} first differs from what the encoders emit at byte {at}: \
-             tracked {:#04x}, emitted {:#04x}. The file has been hand-edited, or an \
-             encoder changed and the fixture was not refreshed.",
-            TRACKED[at], rebuilt[at]
-        );
-    }
 }
 
 /// The two batches differ at ONE named field, and only the damaged one is

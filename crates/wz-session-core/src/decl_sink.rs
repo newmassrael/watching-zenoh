@@ -995,13 +995,15 @@ mod tests {
         }
     }
 
-    /// A pair of the region policy of all zero bytes holds no observer and admits none; lent its
-    /// rows and held to the build's quota, it takes the build's observers in each list, each in its
+    /// A pair of the region policy of all zero bytes holds no observer and admits none by its zero
+    /// quota, where the build keeps the quota's value open (one it fixes is in no byte, and a pair
+    /// that has no rows yet is not asked); lent its rows and held to the build's quota, it takes the build's observers in each list, each in its
     /// own list's rows, refuses one more, and its drop drops each observer it holds once. Turned
     /// red by a pair that lends one list the other's rows, by a zero quota that admits an observer,
     /// or by a drop that leaves an observer in the rows or drops one twice.
     #[test]
     fn a_region_pair_of_zero_bytes_lent_its_rows_holds_the_builds_observers() {
+        use crate::limit_binding::LimitSpec;
         let dropped = std::rc::Rc::new(core::cell::Cell::new(0));
         let sink = || Dropped(std::rc::Rc::clone(&dropped));
         let one = OnePair::<Dropped, Dropped>::zeroed();
@@ -1009,13 +1011,17 @@ mod tests {
         // next is made.
         let pair = unsafe { OnePair::pair(one) };
         assert_eq!((pair.decl_len(), pair.undecl_len()), (0, 0));
-        assert!(
-            pair.install_decl(sink()).is_err(),
-            "a pair of zero bytes admits nothing"
-        );
+        let mut gone = 0;
+        if !crate::limits::MaxDeclObservers::DOMAIN.is_singleton() {
+            assert!(
+                pair.install_decl(sink()).is_err(),
+                "a pair of zero bytes admits nothing"
+            );
+            gone = 1;
+        }
         assert_eq!(
             dropped.get(),
-            1,
+            gone,
             "the refused observer is handed back and dropped"
         );
         // SAFETY: as above.
@@ -1030,10 +1036,11 @@ mod tests {
         }
         assert!(pair.install_decl(sink()).is_err());
         assert!(pair.install_undecl(sink()).is_err());
+        gone += 2;
         assert_eq!((pair.decl_len(), pair.undecl_len()), (held, held));
         assert_eq!(
             dropped.get(),
-            3,
+            gone,
             "each refused observer dropped, no held one"
         );
         // Each list's rows hold its observers, read through the rows' pointer: the declaration
@@ -1048,13 +1055,13 @@ mod tests {
         // SAFETY: as above.
         let pair = unsafe { OnePair::pair(one) };
         assert!(pair.uninstall_decl(0), "the first observer is held");
-        assert_eq!(dropped.get(), 4, "the observer taken out is dropped");
+        assert_eq!(dropped.get(), gone + 1, "the observer taken out is dropped");
         // SAFETY: the block is reached by nothing after.
         unsafe { OnePair::free(one) };
         drop(rows);
         assert_eq!(
             dropped.get(),
-            3 + 2 * held,
+            gone + 2 * held,
             "the pair's drop drops each observer it held once"
         );
     }

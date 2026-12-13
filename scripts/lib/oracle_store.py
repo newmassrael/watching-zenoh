@@ -52,6 +52,10 @@ under the same rule.
   file with `os.replace`, so a process already running an oracle keeps the
   inode it opened, and it writes the key file last, so an interrupted copy is
   not taken for a current one.
+* A tree's copy is enough where the store holds no product: a hosted job's cache
+  restores `target/zenohd*` and not the store, and an oracle restored at this
+  key that answers with the pin is what a build would make again. The key is
+  written last, so a copy that has it is whole.
 * The population is `ensure_zenohd_at_pin.resolve`'s, which is itself asserted
   equal to `oracle_pin_gate.population`: one set of oracles in all three.
 
@@ -182,12 +186,15 @@ def _write_key(directory: pathlib.Path, key: str) -> None:
 
 
 def materialize_oracle(root: pathlib.Path, layout: Layout, oracle: str) -> str:
-    """Make `root/oracle` the store's product. Returns CURRENT, COPIED or ABSENT."""
+    """Make `root/oracle` the store's product. Returns CURRENT, COPIED, KEPT (the store holds none and
+    the tree's own copy, whole at this key, answers at the pin) or ABSENT."""
     product = layout.product(oracle)
     key = layout.key(oracle)
-    if _read(product / KEY_FILE) != key:
-        return "ABSENT"
     target = root / oracle
+    if _read(product / KEY_FILE) != key:
+        # The binary is asked, and not the key alone: a cache keeps what it was given under any name.
+        kept = _read(target / KEY_FILE) == key and g.inspect(root, oracle, layout.version).verdict == g.MATCH
+        return "KEPT" if kept else "ABSENT"
     wanted = _files(product)
     if (
         _read(target / KEY_FILE) == key
@@ -386,6 +393,23 @@ def selftest() -> int:
             materialize_oracle(root, other, target) == "ABSENT",
             "a product of another recipe was taken for this one",
         )
+
+        # Red if a copy a cache restored into the tree, beside a store that holds nothing, is asked to be
+        # built again, or is taken for what it is not.
+        restored = base / "restored"
+        shutil.copytree(root / target, restored / target)
+        empty = base / "empty-store"
+        bare = Layout(empty, "9.9.9", layout.recipe)
+        expect(materialize_oracle(restored, bare, target) == "KEPT",
+               "a restored copy at the key and the pin was not kept")
+        expect(not empty.exists(), "keeping the tree's copy wrote into the store")
+        expect(materialize_oracle(restored, Layout(empty, "9.9.9", other.recipe), target) == "ABSENT",
+               "a restored copy of another recipe was kept")
+        (restored / target / "zenohd").write_text('#!/bin/sh\necho "zenohd v1211779c built with rustc 1.97.1"\n')
+        expect(materialize_oracle(restored, bare, target) == "ABSENT", "a restored copy off the pin was kept")
+        shutil.copy2(root / target / "zenohd", restored / target / "zenohd")
+        (restored / target / KEY_FILE).unlink()
+        expect(materialize_oracle(restored, bare, target) == "ABSENT", "a restored copy with no key was kept")
 
         # Pruning: an old product of another recipe goes, the current one and a
         # sibling oracle's whose name shares the prefix stay.

@@ -160,6 +160,9 @@ pub(crate) struct Sample<'a> {
     pub(crate) sender: Option<&'a [u8]>,
     /// The capture's instant for its packet, in nanoseconds.
     pub(crate) observed_at_ns: Option<u64>,
+    /// How long a message takes from the capture to the end that sent it and one
+    /// back, in nanoseconds, where the flow's opening says.
+    pub(crate) round_trip_ns: Option<u64>,
     /// Whether it travelled from the half of its list named first.
     pub(crate) from_low: bool,
     /// What carried it: a published sample, judged against its slot, or a
@@ -498,6 +501,7 @@ impl E2eJudging {
                 from_low: sample.from_low,
                 keyexpr,
                 payload: sample.payload,
+                round_trip_ns: sample.round_trip_ns,
                 at: transfer_ledger::At {
                     produced: sample.produced,
                     record: sample.record,

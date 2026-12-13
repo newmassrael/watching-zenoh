@@ -161,6 +161,7 @@ use wz_runtime_coop::{
 };
 use wz_runtime_core::TimeSource;
 use wz_session_core::driver_loop::IterationEvent;
+use wz_session_core::group_hold::Hold;
 #[cfg(not(feature = "reassembly"))]
 use wz_session_core::group_step::NoChains;
 use wz_session_core::group_step::{GroupHost, GroupStep, OwnSends, StepInput, StepParts};
@@ -1654,8 +1655,9 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         // for nothing and keeps the link it has. A session with no transmit state opens nothing.
         // The first JOIN beacon is owed at once, and the deadlines are read at the first step.
         let step = tx.made().then(|| {
-            // SAFETY: nothing is handed out while the session is brought up.
-            let table = unsafe { dispatcher.exclusive() };
+            // SAFETY: the pump is made where no other holder reads the table (`Self::over`), and
+            // nothing is handed out while the session is brought up.
+            let table = dispatcher.exclusive(unsafe { Hold::assume() });
             PumpStep::opened(table, &mut PumpLink(&mut *transport), None)
         });
         let lost_at_open = step.is_none();
@@ -1687,7 +1689,10 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
 
     /// The peer table the pump drives, for a caller that reports its group.
     pub fn dispatcher(&self) -> &MulticastDispatcher<MAX_PEERS> {
-        self.dispatcher.get()
+        // SAFETY: no step of the pump is under way while it is borrowed, so nothing is handed out;
+        // a table its holder shares with readers of its own is read as its handle's maker said it
+        // is (`TableRef::at`).
+        self.dispatcher.get(unsafe { Hold::assume() })
     }
 
     /// When the pump next has work that no datagram brings, as a reading of its runtime's clock

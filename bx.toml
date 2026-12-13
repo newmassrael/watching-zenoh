@@ -564,6 +564,9 @@ artifacts = ["build/pico-upstream-windows/package", "build/pico-upstream-windows
 alone = true
 network = "allow"
 keep = false
+# It builds the package `pico-size-windows` reads the sizes of, the same optimised build one rustc for
+# each core, which took 4.2 GB there.
+memory = { floor_mb = 8192, want_mb = 16384 }
 
 # The release's Windows size rows, every blank one of a width in one run. WZ_PICO_ARCH is x64 or x86;
 # the rows to write are in report/summary.md, and a run that finds a blank row ends 1.

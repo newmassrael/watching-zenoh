@@ -71,6 +71,8 @@
 #          seeds drawn from the crate's sources find, waits for the night (world-seeds).
 #   C1mc   the pico C ABI's sessions under the model checker run at no push: each search takes
 #          minutes, so the lane's parts are judged at night (model-checks).
+#   Msr    each measurement prints its figures from an `#[ignore]`d test that no push runs; the
+#          measurements run at night, each by itself (measurements).
 #   FM     no push builds the judge and runs TLC; every model of docs/formal is judged at night
 #          (formal-models), by the judge of the SCE revision wz pins (docs/formal/README.md,
 #          section 6).
@@ -150,7 +152,7 @@ jobs:
     outputs:
       # A plan step that wrote no outputs (a planner that did not plan) runs every job and every
       # row of each matrix; a plan job that did not pass runs every job by each job's guard.
-      jobs: ${{ steps.plan.outputs.jobs || '["capi-c-arms","dissect","e2e-demo","e2e-demo-pico","e2e-router-scale","each-feature","formal-models","model-checks","nondefault","nondefault-builds","nondefault-census-join","nondefault-legs","offline-build","pico-upstream-linux","pico-windows-release","pinned-library","portability","preflight-lints","python-determinism","reduced-docs","reduced-docs-settle","verdict-legs","verify-asan","verify-coverage","verify-miri","verify-tsan","world-seeds","z8-examples","z8-upstream","z8c-upstream"]' }}
+      jobs: ${{ steps.plan.outputs.jobs || '["capi-c-arms","dissect","e2e-demo","e2e-demo-pico","e2e-router-scale","each-feature","formal-models","measurements","model-checks","nondefault","nondefault-builds","nondefault-census-join","nondefault-legs","offline-build","pico-upstream-linux","pico-windows-release","pinned-library","portability","preflight-lints","python-determinism","reduced-docs","reduced-docs-settle","verdict-legs","verify-asan","verify-coverage","verify-miri","verify-tsan","world-seeds","z8-examples","z8-upstream","z8c-upstream"]' }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
       # The census's shards, read from the commit this run judges by a step of its own before the
@@ -974,14 +976,14 @@ jobs:
   # reuses its last pass.
   #
   # Its apt list: valgrind, which zenoh-pico's leak script runs its programs under; the cmake that
-  # builds zenoh-pico's control and Mbed TLS is the runner image's. The router is built from its pinned source by
-  # scripts/build-zenohd.sh with the channel its release declares, installed here as the interop
-  # job installs it; the run provides the router, Mbed TLS and kconfiglib itself.
+  # builds zenoh-pico's control and Mbed TLS is the runner image's. The router is the one the `interop`
+  # job of ci.yml built at the pin and cached; the run provides Mbed TLS and kconfiglib itself.
   #
-  # NO BUDGET GATE YET, on the precedent of `pico-client-only`: the first hosted run is the
-  # measurement. The Windows night's same run took 67 to 70 minutes with its control (Platform run
-  # 48121151063); the deadline the lane gives the scenarios (WZ_PICO_UPSTREAM_SECONDS, 6600 s) ends
-  # their last play inside the step's 130 minutes after the builds.
+  # NO BUDGET GATE YET, on the precedent of `pico-client-only`: the hosted runs are the
+  # measurement. One scenario at a time, the lane took 77 and 104 minutes (Nightly runs 48848967821
+  # and 49079052221), over 13 of them the router's build; it plays two parts of one build side by side,
+  # a form no hosted run has timed. The deadline the lane gives the scenarios
+  # (WZ_PICO_UPSTREAM_SECONDS, 6600 s) ends their last play inside the step's 130 minutes.
   pico-upstream-linux:
     name: zenoh-pico's programs on the release profile's Linux library (Layer Zpu)
     needs: plan
@@ -1023,12 +1025,25 @@ jobs:
 
       - name: Install the Rust toolchain the pinned zenoh release declares
         # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
-        # read from the release record, as the interop job reads it.
+        # read from the release record, as the interop job reads it. Named to that script too, since
+        # a router built from crates.io has no source tree to read it from.
         run: |
           set -euo pipefail
           channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
           echo "zenoh's pinned release declares $channel"
           rustup toolchain install "$channel" --profile minimal
+          echo "ZENOHD_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+
+      - name: Restore the zenohd the interop job built
+        # A READER of the entry `interop` of ci.yml saves: its paths and its key, whole, since a cache
+        # is found by both. It holds more than this job runs, and nothing here saves it, so a router
+        # built alone below never becomes the entry the interop lanes restore.
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/zenohd
+            target/zenohd-build/zenoh-src
+          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/build-zenohd.sh', 'scripts/lib/ensure_zenohd_at_pin.py') }}
 
       - name: Cache Cargo registry + build artifacts
         # A READER of the `ci` job's entry (class `rust-ci`); see there.
@@ -1054,6 +1069,10 @@ jobs:
       - name: Layer Zpu — zenoh-pico's own programs on the library, zenoh-pico as the control
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'pico-upstream-linux/Zpu') }}
         timeout-minutes: 130
+        # Read where no cache entry was restored: the router alone, without the plugins and the examples
+        # of a source build, which no scenario here starts.
+        env:
+          ZENOHD_FORCE_CRATES_IO: "1"
         run: bash scripts/run-ci.sh --layer Zpu
 
       - name: Keep the run-ci logs of a failed lane
@@ -1932,6 +1951,49 @@ jobs:
       - name: Layer C1det — the simulated world under its seeds
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'world-seeds/C1det') }}
         run: bash scripts/run-ci.sh --layer C1det
+
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
+  # Layer Msr, the measurements; scripts/run-ci.sh says what it runs. A job of its own: its legs
+  # build four crates, two in the release profile, and run each measurement by itself, so that none
+  # measures another's load. What it costs on a hosted runner is read from the first run rather than
+  # stated here, and the timeout is the change run's bound.
+  measurements:
+    name: the measurements, each run by itself (Layer Msr)
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'measurements')) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          submodules: recursive
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
+      - name: Layer Msr — the measurements, each run by itself
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'measurements/Msr') }}
+        run: bash scripts/run-ci.sh --layer Msr
 
       - name: Keep the run-ci logs of a failed lane
         if: failure()

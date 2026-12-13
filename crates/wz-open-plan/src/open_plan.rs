@@ -59,7 +59,7 @@ use crate::auth_statement::AuthStatement;
 use crate::configured_zid::ConfiguredZid;
 use crate::declaration_aggregation::DeclarationAggregation;
 use crate::gossip_policy::GossipPolicy;
-use crate::node_defaults::{DEFAULT_BATCH_SIZE, DEFAULT_LEASE_MS};
+use crate::node_defaults::{DEFAULT_BATCH_SIZE, DEFAULT_LEASE_MS, INTERESTS_TIMEOUT_MS};
 use crate::node_role::NodeRole;
 use crate::policy_statement::PolicyStatement;
 use crate::scouting_plan::ScoutingPlan;
@@ -1678,9 +1678,9 @@ pub struct OpenPlan {
     /// ([`EngineCarries::stats_filters`]), whose plan reports the stated key among
     /// [`Self::ignored`] instead.
     pub stats_filters: Vec<String>,
-    /// How long a node waits for the answers to an interest it sent on: `routing/interests/timeout`.
-    /// `None` for a document that states none, which leaves the engine's own (upstream's ten
-    /// seconds), and for an engine that does not act on the key
+    /// How long a current interest, the session's own or one its node sent on, waits for its end:
+    /// `routing/interests/timeout`, upstream's ten seconds for a document that states none.
+    /// `None` for a plan read from no document, and for an engine that does not act on the key
     /// ([`EngineCarries::interest_timeout`]), whose plan reports it among [`Self::ignored`]
     /// instead.
     pub interest_timeout: Option<std::time::Duration>,
@@ -2250,9 +2250,9 @@ impl OpenPlan {
             _ => Vec::new(),
         };
         let interest_timeout = match &node {
-            Some(node) if E::CARRIES.interest_timeout => node
-                .interests_timeout_ms
-                .map(std::time::Duration::from_millis),
+            Some(node) if E::CARRIES.interest_timeout => Some(std::time::Duration::from_millis(
+                node.interests_timeout_ms.unwrap_or(INTERESTS_TIMEOUT_MS),
+            )),
             _ => None,
         };
         let link_weights = match &node {
@@ -3263,7 +3263,8 @@ mod tests {
     /// The wait for an interest's answers and the weights of a router's links reach the plan of an
     /// engine that carries them as the document states them, a router weighed twice among them,
     /// and neither the plan nor anything but its ignored keys of one that does not. The CONTROL
-    /// is a document that states neither, whose plan holds neither. Turned red by `resolve`
+    /// is a document that states neither, whose plan holds upstream's wait and no weight. Turned
+    /// red by `resolve`
     /// leaving either field out, or filling it for an engine whose key state is `Unmapped`.
     #[test]
     fn the_interest_timeout_and_the_link_weights_reach_the_plan_of_an_engine_that_carries_them() {
@@ -3271,7 +3272,11 @@ mod tests {
         const WEIGHTS: &str = "routing/router/linkstate/transport_weights";
         let silent = plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[], &format!("{{ {OFF} }}"))
             .expect("a plan");
-        assert_eq!(silent.interest_timeout, None, "CONTROL");
+        assert_eq!(
+            silent.interest_timeout,
+            Some(std::time::Duration::from_secs(10)),
+            "CONTROL: upstream's default"
+        );
         assert!(silent.link_weights.is_empty(), "CONTROL");
         let stated = format!(
             "{{ {OFF}, routing: {{ interests: {{ timeout: 9000 }}, router: {{ linkstate: {{ \
