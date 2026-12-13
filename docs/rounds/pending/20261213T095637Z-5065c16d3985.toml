@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Do not read a whole AES table of the TLS library as a name of the core.
+'''
+changes = '''
+- fix(shipped-names): Read no core name in AES's round tables.
+'''
+verification = '''
+- the check's selftest (84), the static gates but two main breaks; the Windows size run judges the real DLL
+'''
+carry = '''
+- none
+'''
