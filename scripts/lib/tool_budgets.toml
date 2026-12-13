@@ -933,6 +933,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."merge_drivers.py"]
+mem_mb = 512
+where = "local"
+
+[tool."merge_drivers.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."merge_keeps_parents_gate.py"]
 mem_mb = 512
 where = "local"

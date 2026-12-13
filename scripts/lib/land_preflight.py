@@ -44,7 +44,7 @@ before submission: nothing of them has to wait for the integrator.
      the ledger alone says so (`--ledger-only`), and is refused where it changes anything of main
      but round descriptors (docs/design/land-submit-side.md, 8).
   5. what those of the pre-push hook's gates say that read the item alone and build nothing of it (the
-     merges of its range, its Rust sources' format, a module it removes, the fleet's plan it moves,
+     merges of its range, the merge drivers of this clone, its Rust sources' format, a module it removes, the fleet's plan it moves,
      the layer of its test modules, the pinning lock's features): a candidate's refusal holds every
      item behind it, and these are the gates whose refusal the folder that submits can read now
      (`TIP_GATES`);
@@ -197,6 +197,8 @@ TIP_GATES = (
     TipGate("0m", "scripts/lib/merge_keeps_parents_gate.py",
             ("python3", "-I", "-B", "scripts/lib/merge_keeps_parents_gate.py", "--range", "{base}..{head}")),
     # The file is sourced and not the program, so `$0` names something else.
+    TipGate("0d", "scripts/lib/merge_drivers.py",
+            ("python3", "-I", "-B", "scripts/lib/merge_drivers.py", "--check", "--clone", "--tree", "{head}")),
     TipGate("1c", "scripts/lib/rust-fmt-scope.sh",
             ("bash", "-c", 'source scripts/lib/rust-fmt-scope.sh && wz_fmt_landed "land preflight: [gate 1c]" "$1"',
              "land-preflight", "{range}")),

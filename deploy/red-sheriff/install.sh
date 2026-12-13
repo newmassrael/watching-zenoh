@@ -83,7 +83,7 @@ clone="$(cd "$clone" 2>/dev/null && pwd)" || die "--clone: no such directory"
 [[ "$(git -C "$clone" config core.hooksPath || true)" == ".githooks" ]] \
     || die "$clone has not run the one-time hook setup (docs/agent-reference.md)"
 git -C "$clone" config merge.wz-red-lanes.driver >/dev/null \
-    || die "$clone has no merge driver wz-red-lanes (docs/agent-reference.md)"
+    || die "$clone has no merge driver wz-red-lanes (python3 scripts/lib/merge_drivers.py --install)"
 if [[ -n "$repo" && ! "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
     die "--repo $repo is not OWNER/NAME"
 fi

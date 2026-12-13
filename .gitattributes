@@ -27,6 +27,10 @@
 # rewrote its line ends would make the whole store unreadable there.
 docs/.atomic/ledger/*.json text eol=lf
 
+# Each merge= name below is `wz-<name>` of a [land.merge.<name>] of bx.toml, the merge's one
+# declaration, and `python3 scripts/lib/merge_drivers.py --install` registers each in a clone;
+# merge_drivers.py --check holds the names and their paths to those tables.
+
 # The tokio exit ratchet table is sets of rows, and two branches that each move rows meet in
 # it as a text conflict, though no row conflicts. Writing it again with --fill would merge
 # them and take in, unseen, every row the merged manifests grew. The driver merges the rows
