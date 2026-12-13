@@ -36760,6 +36760,74 @@ mod tests {
         ));
     }
 
+    /// A client that asked to be told of the subscribers on a key is told of one the router's
+    /// multicast group declares on it after the ask, and told it is gone once the group holds it
+    /// no more, as of a subscriber another client declared: a group's subscriber is a subscriber
+    /// the router holds, and the answer to an interest is everything a face is told of them.
+    #[cfg(feature = "router-multicast-faces")]
+    #[test]
+    fn a_group_subscriber_is_pushed_to_a_future_interest_and_retracted() {
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (asker, sink_a) = face(zid(0xCC), WIRE_CLIENT);
+        fwd.register(FaceId(0), &asker);
+        forward_one(
+            &fwd,
+            FaceId(0),
+            interest_with_mode(7, "demo/key", true, true, true, false, true),
+        );
+        assert_eq!(sink_a.frame_count(), 1, "empty dump -> only a DeclareFinal");
+        sink_a.reset();
+        fwd.set_mcast_group_subs(&["demo/**".to_string()]);
+        assert_eq!(
+            sink_a.frame_count(),
+            1,
+            "the group's subscriber is pushed to the client that asked"
+        );
+        match &forwarded_declare(&sink_a.frame_bytes(0)).body {
+            DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => {
+                assert_ne!(d.id, 0, "the push carries a non-zero decl id")
+            }
+            other => panic!("expected a DeclSubscriber push, got {other:?}"),
+        }
+        sink_a.reset();
+        fwd.set_mcast_group_subs(&[]);
+        assert_eq!(
+            sink_a.frame_count(),
+            1,
+            "the client is told the group's subscriber is gone"
+        );
+        assert!(matches!(
+            forwarded_declare(&sink_a.frame_bytes(0)).body,
+            DeclareOwnedVariant::CodecZenohUndeclSubscriber(_)
+        ));
+    }
+
+    /// A key the router's multicast group still subscribes to backs what a client was told of it:
+    /// another client's subscriber on it going tells the client nothing.
+    #[cfg(feature = "router-multicast-faces")]
+    #[test]
+    fn a_key_the_group_still_subscribes_stays_told_to_a_future_interest() {
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (asker, sink_a) = face(zid(0xCC), WIRE_CLIENT);
+        let (holder, _sink_h) = face(zid(0xBB), WIRE_CLIENT);
+        fwd.register(FaceId(0), &asker);
+        fwd.register(FaceId(1), &holder);
+        forward_one(
+            &fwd,
+            FaceId(0),
+            interest_with_mode(7, "demo/key", true, true, true, false, true),
+        );
+        forward_one(&fwd, FaceId(1), declare_sub("demo/**"));
+        fwd.set_mcast_group_subs(&["demo/**".to_string()]);
+        sink_a.reset();
+        forward_one(&fwd, FaceId(1), undeclare_sub("demo/**"));
+        assert_eq!(
+            sink_a.frame_count(),
+            0,
+            "the group still holds the key the client was told of"
+        );
+    }
+
     /// The queryable twin: a complete queryable held by a client face is dumped
     /// to another client with its completeness, ahead of the Final.
     #[test]
