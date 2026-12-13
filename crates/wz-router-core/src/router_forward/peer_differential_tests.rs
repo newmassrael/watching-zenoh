@@ -218,6 +218,9 @@ enum Step {
     NodeUnhost(&'static str),
     /// The node hosts a queryable: keyexpr, completeness, the name it answers with.
     NodeHostQueryable(&'static str, bool, &'static str),
+    /// The node hosts a queryable that answers nothing, as a read the node refuses: keyexpr,
+    /// completeness.
+    NodeHostSilentQueryable(&'static str, bool),
     /// The node takes the queryables it hosts on a keyexpr back.
     NodeUnhostQueryable(&'static str),
 }
@@ -528,6 +531,10 @@ impl Node {
             Step::NodeHostQueryable(keyexpr, complete, name) => {
                 self.fwd
                     .host_queryable(keyexpr, *complete, name, Arc::clone(&self.hosted))
+            }
+            Step::NodeHostSilentQueryable(keyexpr, complete) => {
+                self.fwd
+                    .host_silent_queryable(keyexpr, *complete, Arc::clone(&self.hosted))
             }
             Step::NodeUnhostQueryable(keyexpr) => self.fwd.unhost_queryable(keyexpr),
         }
@@ -845,6 +852,9 @@ pub(super) trait NodeSession:
     /// Host a queryable on `keyexpr` that answers every query with its own name;
     /// the queries it is given are written to `log`.
     fn host_queryable(&self, keyexpr: &str, complete: bool, name: &'static str, log: HostedLog);
+    /// Host a queryable on `keyexpr` that answers no query; the queries it is given are written
+    /// to `log`.
+    fn host_silent_queryable(&self, keyexpr: &str, complete: bool, log: HostedLog);
     /// Take the queryables hosted on `keyexpr` back.
     fn unhost_queryable(&self, keyexpr: &str);
     /// The declarations the node reports to its admin space, a row for each
@@ -898,6 +908,16 @@ impl NodeSession for RouterForwarder {
                 let _ = replies.send(wz_session_core::query_sink::AnswerParts::put(
                     name.as_bytes(),
                 ));
+            }),
+        );
+    }
+    fn host_silent_queryable(&self, keyexpr: &str, complete: bool, log: HostedLog) {
+        self.on_tables_mut().register_local_queryable(
+            test_entity_id(),
+            keyexpr,
+            complete,
+            Box::new(move |query, _replies, _| {
+                log.lock().unwrap().push(format!("asked {}", query.keyexpr));
             }),
         );
     }
@@ -1930,6 +1950,92 @@ fn a_peer_with_a_subscriber_that_echoes(
         }),
     );
     (fwd, log)
+}
+
+/// Every order of `steps`, each order once.
+fn orders_of(steps: &[Step]) -> Vec<Vec<Step>> {
+    if steps.is_empty() {
+        return vec![Vec::new()];
+    }
+    (0..steps.len())
+        .flat_map(|first| {
+            let mut rest = steps.to_vec();
+            let head = rest.remove(first);
+            orders_of(&rest).into_iter().map(move |mut tail| {
+                tail.insert(0, head.clone());
+                tail
+            })
+        })
+        .collect()
+}
+
+/// A query of a queryable the node hosts, one that answers or one that answers nothing, is ended
+/// with exactly one final, whatever the order in which its Request, the link-state its face
+/// advertises and the node's tick reach the node: the querier's face has just come up and is not
+/// yet a node of the graph, or has just become one, as a session that asks the moment its link is
+/// up finds it.
+#[test]
+fn a_query_of_a_hosted_queryable_is_ended_once_in_every_order_of_its_face_joining() {
+    const RID: wz_session_core::wire_id::RequestId = 9;
+    const KEY: &str = "demo/snapshot";
+    for mode in [Mode::LinkState, Mode::Gossip] {
+        for (wire, silent) in [Wire::Peer, Wire::Client]
+            .into_iter()
+            .flat_map(|wire| [(wire, false), (wire, true)])
+        {
+            let host = if silent {
+                Step::NodeHostSilentQueryable(KEY, true)
+            } else {
+                Step::NodeHostQueryable(KEY, true, "snap")
+            };
+            // A client advertises no link-state; a peer may not have yet.
+            let joins: &[&[Step]] = match wire {
+                Wire::Client => &[&[], &[Step::Tick]],
+                _ => &[
+                    &[],
+                    &[Step::Tick],
+                    &[Step::LinkBack(0, 0xAA, 5)],
+                    &[Step::LinkBack(0, 0xAA, 5), Step::Tick],
+                ],
+            };
+            for join in joins {
+                let mut steps = join.to_vec();
+                steps.push(Step::Query(0, RID, KEY));
+                for order in orders_of(&steps) {
+                    let mut node = peer_node(0x01, mode);
+                    let mut finals = 0;
+                    let mut asked = 0;
+                    let script = [host.clone(), Step::Up(0, 0xAA, wire)]
+                        .into_iter()
+                        .chain(order.iter().cloned())
+                        .chain([Step::Tick, Step::Tick]);
+                    for step in script {
+                        let sent = node.apply(&step);
+                        finals += sent
+                            .get(&0)
+                            .into_iter()
+                            .flatten()
+                            .filter(|s| **s == Seen::ResponseFinal { request_id: RID })
+                            .count();
+                        asked += node
+                            .heard_by_hosts()
+                            .values()
+                            .flatten()
+                            .filter(|s| matches!(s, Seen::Hosted(h) if h.starts_with("asked")))
+                            .count();
+                    }
+                    assert_eq!(
+                        asked, 1,
+                        "CONTROL: the hosted queryable is asked once ({mode:?}, {wire:?}, {host:?}, {order:?})"
+                    );
+                    assert_eq!(
+                        finals, 1,
+                        "the query is ended once ({mode:?}, {wire:?}, {host:?}, {order:?})"
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// A hosted subscriber that publishes into its own pattern is given what it published once

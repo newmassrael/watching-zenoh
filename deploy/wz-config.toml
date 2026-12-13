@@ -3420,6 +3420,41 @@ abis = ["core", "pico"]
 implies = []
 help = "The region extensions of the unicast establishment (wz-own): the peer's region name on its Init and the bound it announces for this node on its Open, each read and a malformed one refusing the handshake, and the bound this node announces for the peer decided before its Open, as zenoh's establishment does. Off, neither is read, each skipped as an extension the build does not know, as zenoh-pico's decoder skips it, so a malformed one refuses nothing, and no bound is announced."
 
+# A session's close that tells the peer of each of its links with a Close before it lets the link
+# go, as zenoh's close does (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+# `let msg: TransportMessage = Close {`). Off in a build that names nothing, as in the zenoh-pico
+# preset: zenoh-pico's close writes nothing on its transport
+# (`vendor/zenoh-pico/src/session/utils.c` @ `z_result_t _z_session_close(_z_session_t *zn) {`),
+# and its peer reads the end of the link alone. A behaviour of the pico ABI's open, which builds
+# the session's queue to tell its end; the rest of the session's wire stays zenoh-pico's. Not a door.
+[[capability]]
+id = "close-tells-peers"
+kconfig = "WZ_CAP_CLOSE_TELLS_PEERS"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A session's close tells the peer of each of its links with a Close before it lets the link go, as zenoh's close does (wz-own in the pico preset). Off, the close writes nothing on its links and each peer reads the link's end alone, as zenoh-pico's close does."
+
+# Every link a session meets a peer on, its first transport too, told the DeclareFinal of the
+# initial interest once the session's declarations were told it, as zenoh's peer tells every new
+# face (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`). Off in a build
+# that names nothing, as in the zenoh-pico preset: zenoh-pico pushes nothing to its first transport
+# and tells the Final to every other peer link (`vendor/zenoh-pico/src/session/interest.c` @
+# `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`). The engine's rule of the
+# zenoh-c ABI (`InitialFinal::EVERY_PEER_LINK`), which the pico ABI's open selects by value. Not a
+# door; a build without `peer` meets no peer and tells none.
+[[capability]]
+id = "initial-final-every-peer-link"
+kconfig = "WZ_CAP_INITIAL_FINAL_EVERY_PEER_LINK"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "Every link a peer session meets a peer on, its first transport too, is told the end of the session's initial declarations (the DeclareFinal of the initial interest), as zenoh's peer tells every new face (wz-own in the pico preset). Off, the first transport is told none, as zenoh-pico pushes nothing to it, and every other peer link is told it."
+
 [[capability]]
 id = "lease-expiry-close"
 kconfig = "WZ_CAP_LEASE_EXPIRY_CLOSE"

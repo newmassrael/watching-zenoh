@@ -14,7 +14,10 @@
 //! a `WZ_<X>_SHARDS`, it also holds `WZ_<X>_SHARD` set to `${{ matrix.shard }}`, its
 //! `strategy.matrix.shard` is exactly `[0, 1, ..., N-1]` for the N it names, and the count is at
 //! least 2; a `WZ_<X>_SHARD` with no count beside it is an incomplete pair. A matrix that loses an
-//! entry would otherwise leave every job green and a shard run by nobody.
+//! entry would otherwise leave every job green and a shard run by nobody. A count that is the job's
+//! own rows (`${{ strategy.job-total }}`) binds itself, and its matrix is the list the plan job
+//! counts from the commit (`${{ fromJSON(needs.plan.outputs.<name>) }}`), not a list written here:
+//! a list written beside it would be the count stated a second time.
 //!
 //! A sharded job whose shards leave a part of the lane to a job of its own names that part in
 //! `WZ_<X>_SHARDS_LEAVE` (words split on blanks), and exactly one job of the same workflow runs it,
@@ -59,12 +62,35 @@ pub const READS: Reads = Reads {
 
 const MATRIX_REF: &str = "${{ matrix.shard }}";
 
+/// A count that is the job's own rows (`strategy.job-total`).
+const JOB_TOTAL: &str = "${{ strategy.job-total }}";
+
+/// A matrix the plan job counts from the commit it judges (`lane_verdicts.py`, `COUNTED_MATRIX`).
+static PLAN_COUNTED: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r"^\$\{\{\s*fromJSON\(\s*needs\.plan\.outputs\.\w+\s*\)\s*\}\}$",
+        pyre::NONE,
+    )
+});
+
 static SHARDS: LazyLock<Re> = LazyLock::new(|| Re::new(r"^(WZ_[A-Z0-9_]+)_SHARDS$", pyre::NONE));
 
 static LEAVES: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^(WZ_[A-Z0-9_]+)_SHARDS_LEAVE$", pyre::NONE));
 
 static PART: LazyLock<Re> = LazyLock::new(|| Re::new(r"^(WZ_[A-Z0-9_]+)_PART$", pyre::NONE));
+
+/// The finding of a job whose `<stem>_SHARD` is not its matrix entry, if it is not.
+fn unnamed_shard(name: &str, stem: &str, which: &str) -> Option<String> {
+    (which != MATRIX_REF).then(|| {
+        format!(
+            "job `{name}`: {stem}_SHARD={}, not {}, so the shard a job runs is not the one its \
+             matrix entry names",
+            py::py_repr_str(which),
+            py::py_repr_str(MATRIX_REF)
+        )
+    })
+}
 
 /// `repr(value)`.
 fn repr(value: Option<&Y>) -> String {
@@ -197,6 +223,22 @@ fn findings(workflow: &Y) -> Vec<String> {
         for stem in &counted {
             let count_text =
                 get(env, &format!("{stem}_SHARDS")).map_or("None".to_string(), Y::py_str);
+            let which = get(env, &format!("{stem}_SHARD")).map_or(String::new(), Y::py_str);
+            let listed = get(get(get(Some(job), "strategy"), "matrix"), "shard");
+            // A count that is the job's own rows binds itself; what is left to hold is that the
+            // rows are the plan's count, so the workflow states no count a second time.
+            if count_text.trim() == JOB_TOTAL {
+                if !matches!(listed, Some(Y::Str(t)) if PLAN_COUNTED.match_(t.trim()).is_some()) {
+                    out.push(format!(
+                        "job `{name}`: {stem}_SHARDS={} is its own rows, and its matrix lists {}, \
+                         not a list the plan job counts (${{{{ fromJSON(needs.plan.outputs.<name>) }}}})",
+                        py::py_repr_str(JOB_TOTAL),
+                        repr(listed)
+                    ));
+                }
+                out.extend(unnamed_shard(&name, stem, &which));
+                continue;
+            }
             let count = (!count_text.is_empty() && count_text.bytes().all(|b| b.is_ascii_digit()))
                 .then(|| count_text.parse::<u64>().ok())
                 .flatten()
@@ -208,16 +250,7 @@ fn findings(workflow: &Y) -> Vec<String> {
                 ));
                 continue;
             };
-            let which = get(env, &format!("{stem}_SHARD")).map_or(String::new(), Y::py_str);
-            if which != MATRIX_REF {
-                out.push(format!(
-                    "job `{name}`: {stem}_SHARD={}, not {}, so the shard a job runs is not the one \
-                     its matrix entry names",
-                    py::py_repr_str(&which),
-                    py::py_repr_str(MATRIX_REF)
-                ));
-            }
-            let listed = get(get(get(Some(job), "strategy"), "matrix"), "shard");
+            out.extend(unnamed_shard(&name, stem, &which));
             if !is_range(listed, count) {
                 out.push(format!(
                     "job `{name}`: {stem}_SHARDS={count} but its matrix lists {}, not {}; the \
@@ -415,6 +448,27 @@ fn selftest_assertions() -> Result<(), String> {
         jobs(vec![("a", job("two", r, &[0, 1], "WZ_A"))]),
         "count of 2 or more"
     ));
+    // A count that is the job's own rows passes only with the rows the plan job counts.
+    let counted = |listed: Y| {
+        let env = map(vec![
+            ("WZ_A_SHARDS", s(JOB_TOTAL)),
+            ("WZ_A_SHARD", s(MATRIX_REF)),
+        ]);
+        let matrix = map(vec![("matrix", map(vec![("shard", listed)]))]);
+        jobs(vec![("a", map(vec![("env", env), ("strategy", matrix)]))])
+    };
+    ensure!(findings(&counted(s(
+        "${{ fromJSON(needs.plan.outputs.census_shards) }}"
+    )))
+    .is_empty());
+    ensure!(any(
+        counted(Y::List(vec![Y::Int("0".into()), Y::Int("1".into())])),
+        "not a list the plan job counts"
+    ));
+    ensure!(any(
+        counted(s("${{ fromJSON(other) }}")),
+        "not a list the plan job counts"
+    ));
     ensure!(findings(&leaving("examples", &[("ex", part_job("examples"))])).is_empty());
     ensure!(findings(&leaving(
         "examples docs",
@@ -552,6 +606,37 @@ mod tests {
             ("ex", with_env(map(vec![]), "WZ_B_PART", "examples")),
         ]);
         assert_eq!(findings(&other_stem).len(), 1);
+    }
+
+    /// Turned red by a gate that takes a count of the job's own rows beside a literal list, the
+    /// count written a second time, or that refuses the plan's count.
+    #[test]
+    fn shard_matrix_binding_holds_a_count_of_its_own_rows_to_the_plans_rows() {
+        let with = |listed: Y| {
+            let env = map(vec![
+                ("WZ_A_SHARDS", s(JOB_TOTAL)),
+                ("WZ_A_SHARD", s(MATRIX_REF)),
+            ]);
+            jobs(vec![(
+                "a",
+                map(vec![
+                    ("env", env),
+                    (
+                        "strategy",
+                        map(vec![("matrix", map(vec![("shard", listed)]))]),
+                    ),
+                ]),
+            )])
+        };
+        assert!(findings(&with(s(
+            "${{ fromJSON(needs.plan.outputs.census_shards) }}"
+        )))
+        .is_empty());
+        assert_eq!(
+            findings(&with(Y::List(vec![Y::Int("0".into()), Y::Int("1".into())]))),
+            ["job `a`: WZ_A_SHARDS='${{ strategy.job-total }}' is its own rows, and its matrix lists \
+              [0, 1], not a list the plan job counts (${{ fromJSON(needs.plan.outputs.<name>) }})"]
+        );
     }
 
     #[test]

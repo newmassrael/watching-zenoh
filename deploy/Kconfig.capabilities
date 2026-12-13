@@ -1288,6 +1288,20 @@ config WZ_CAP_HANDSHAKE_REGIONS
 	  The region extensions of the unicast establishment (wz-own): the peer's region name on its Init and the bound it announces for this node on its Open, each read and a malformed one refusing the handshake, and the bound this node announces for the peer decided before its Open, as zenoh's establishment does. Off, neither is read, each skipped as an extension the build does not know, as zenoh-pico's decoder skips it, so a malformed one refuses nothing, and no bound is announced.
 	  Exported by: pico.
 
+config WZ_CAP_CLOSE_TELLS_PEERS
+	bool "close-tells-peers"
+	default n
+	help
+	  A session's close tells the peer of each of its links with a Close before it lets the link go, as zenoh's close does (wz-own in the pico preset). Off, the close writes nothing on its links and each peer reads the link's end alone, as zenoh-pico's close does.
+	  Exported by: pico.
+
+config WZ_CAP_INITIAL_FINAL_EVERY_PEER_LINK
+	bool "initial-final-every-peer-link"
+	default n
+	help
+	  Every link a peer session meets a peer on, its first transport too, is told the end of the session's initial declarations (the DeclareFinal of the initial interest), as zenoh's peer tells every new face (wz-own in the pico preset). Off, the first transport is told none, as zenoh-pico pushes nothing to it, and every other peer link is told it.
+	  Exported by: pico.
+
 config WZ_CAP_LEASE_EXPIRY_CLOSE
 	bool "lease-expiry-close"
 	default y

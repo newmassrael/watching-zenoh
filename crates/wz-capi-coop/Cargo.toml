@@ -507,6 +507,10 @@ router = [
     # A group the session joins is a face of its router (`group`), the engine naming what the
     # group is sent through.
     "wz-router-core/router-multicast-faces",
+    # A node passes a current interest of its south on to its gateway and ends it once that
+    # answers, or at the bound it states (`NodeAsk::interest_timeout`). Without it a client's
+    # interest is ended from the node's own tables, before its gateway has said what it knows.
+    "wz-router-core/routing-interest-pending-gc",
     # The router tells the nodes it federates with what each member of its group declared, so
     # it reads each member's keyexprs apart, as the tokio engine's group face does.
     "multicast-declarations",

@@ -1,5 +1,5 @@
 # How many jobs the census of a layer runs on a tier: "<tier>" = "<jobs>"
 # (scripts/lib/test_sets.py, "The census's jobs"). Written by the landing queue's
-# test-sets action; the workflow's census job states the same count.
+# test-sets action; the workflow's plan job reads it for the census job's matrix.
 
-"hosted-ubuntu22" = "43"
+"hosted-ubuntu22" = "44"
