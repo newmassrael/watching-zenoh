@@ -26886,7 +26886,7 @@ layer_e6i_storage_host_adminspace_read_deny() {
         local e6i_leg
         for e6i_leg in \
             wz_storage_host_adminspace_read_deny_seen_by_pico_z_get_coop_engine \
-            wz_storage_host_adminspace_read_permit_flips_over_the_wire_coop_engine \
+            wz_storage_host_keeps_its_read_permit_from_the_wire_coop_engine \
             wz_storage_host_refuses_a_config_write_without_the_permit_coop_engine; do
             wz_test_args wz-integration-tests wz_storage_host_adminspace_read_deny_to_pico_zget
             _runci_leg "coop.${e6i_leg//_/-}" --after demo-coop -- _runci_guarded_test "E6i cooperative $e6i_leg" \
@@ -26935,14 +26935,15 @@ layer_e6j_admin_permit_per_get_one_session() {
     _runci_leg permit-read-per-get-on-one-session --after demo,admin-probe -- _runci_guarded_test "E6j permit-read-per-get-on-one-session" cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" \
         -- --ignored --quiet --skip coop_engine
-    # The same script on the cooperative engine's storage host, on a build of its own after the
-    # one above (one demo path for every feature set).
+    # The cooperative engine's storage host takes no write of its read permit, as upstream's node
+    # takes none: the same script there witnesses the refusal and the session served on. On a
+    # build of its own after the one above (one demo path for every feature set).
     _runci_leg demo-coop -- _e6j_cargo build -p wz-ap-demo --features engine-coop,zenoh-config --quiet
     wz_test_args wz-integration-tests wz_storage_host_admin_permit_is_read_per_get_on_one_session
-    _runci_leg coop.permit-read-per-get-on-one-session --after demo-coop,admin-probe -- _runci_guarded_test "E6j cooperative permit-read-per-get-on-one-session" cargo test -p wz-integration-tests \
+    _runci_leg coop.permit-write-refused-on-one-session --after demo-coop,admin-probe -- _runci_guarded_test "E6j cooperative permit-write-refused-on-one-session" cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" \
         -- --ignored --quiet \
-        --exact "${WZ_TEST_PREFIX}wz_storage_host_admin_read_permit_is_resolved_per_get_not_per_connection_coop_engine"
+        --exact "${WZ_TEST_PREFIX}wz_storage_host_serves_a_session_whose_write_of_the_read_permit_it_refused_coop_engine"
     _runci_legs_close
 }
 
