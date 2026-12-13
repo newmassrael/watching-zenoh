@@ -8683,6 +8683,21 @@
       "carry_forward_bullets": [
         "not run on Windows yet"
       ]
+    },
+    "Round 5731": {
+      "decision_summary": "Build the device images again: the frame sent whole writes through the encoders' handle.",
+      "changes_bullets": [
+        "fix(session-core): Write a whole frame through the encoders' handle."
+      ],
+      "verification_bullets": [
+        "no_allocator_link_gate on host-slot-node: every form clean"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the two MCU admin images are being built at the filing"
+      ]
     }
   },
   "inventory_entries": {
