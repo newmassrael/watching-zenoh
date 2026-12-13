@@ -7143,6 +7143,23 @@ fn runs_of_pushes_are_handed_in_exactly_the_threads_builds_that_name_them() {
     );
 }
 
+/// A put sent after its take joins the frame its link holds open in the program's batch window
+/// (`wz_window_joins`) in exactly the builds that name `window-joins` among those that send such a
+/// put with nothing of the session taken but its place (`wz_prepared_puts`): each face's own place's
+/// and the send-lock form. Turned red by a script that keeps the join in a build that does not name
+/// the switch, or leaves it out of one of the two forms.
+#[test]
+fn window_joins_are_made_in_exactly_the_prepared_builds_that_name_them() {
+    assert_eq!(
+        cfg!(wz_window_joins),
+        cfg!(feature = "window-joins") && cfg!(wz_prepared_puts)
+    );
+    assert_eq!(
+        cfg!(wz_prepared_puts),
+        cfg!(any(wz_face_places, wz_send_lock))
+    );
+}
+
 /// How many threads step the faces at once is asked of every build: a build whose read task makes
 /// no team that leads and follows or owns faces answers one. Turned red by a width answered for a
 /// team the build does not make.

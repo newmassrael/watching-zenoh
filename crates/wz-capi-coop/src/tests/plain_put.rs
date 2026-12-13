@@ -1117,17 +1117,19 @@ fn joined(engine: &IpEngine) -> usize {
 }
 
 /// A publisher's bare puts sent as prepared, while the program's batch window is open, are
-/// appended to the frame the first of them opened, and every put of the window reaches the router
-/// once the window stops, in a build that counts the network's messages as in one that does not:
-/// there each put of the window is counted once, the joined ones as the one that opened the frame.
-/// CONTROL: the puts before the window and after it join none. Turned red by a put that asks the
-/// link as any send does while a frame is open (`LinkLeg::joins`), by one that joins a frame
-/// outside a window, by a build whose counters keep a put from joining, or by a joined put the
-/// counters miss (`SessionLinkActions::count_joined_push`), in each form that sends a prepared
-/// put, each face's own place's and the session's send lock's.
+/// appended to the frame the first of them opened where the build names `window-joins`, and every
+/// put of the window reaches the router once the window stops, in a build that counts the
+/// network's messages as in one that does not: there each put of the window is counted once, the
+/// joined ones as the one that opened the frame. A build without the switch joins none, each put
+/// sent as any send is. CONTROL: the puts before the window and after it join none. Turned red by
+/// a put that asks the link as any send does while a frame is open (`LinkLeg::joins`), by one
+/// that joins a frame outside a window or in a build without the switch, by a build whose counters
+/// keep a put from joining, or by a joined put the counters miss
+/// (`SessionLinkActions::count_joined_push`), in each form that sends a prepared put, each face's
+/// own place's and the session's send lock's.
 #[cfg(wz_prepared_puts)]
 #[test]
-fn a_prepared_put_joins_the_frame_a_window_holds_open() {
+fn a_prepared_put_joins_the_frame_a_window_holds_open_where_the_build_names_it() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
@@ -1149,7 +1151,8 @@ fn a_prepared_put_joins_the_frame_a_window_holds_open() {
         assert_eq!(engine.batch_all(BatchStep::Start), 1, "the link's window");
         bare_puts(6);
         assert_eq!(prepared(&engine) - ready, 6, "each is sent as prepared");
-        assert_eq!(joined(&engine), 5, "the first opens the frame");
+        let joins = if cfg!(wz_window_joins) { 5 } else { 0 };
+        assert_eq!(joined(&engine), joins, "the first opens the frame");
         #[cfg(feature = "transport-stats")]
         assert_eq!(
             engine.transport_stats().tx.n_msgs_total() - counted,
@@ -1161,7 +1164,7 @@ fn a_prepared_put_joins_the_frame_a_window_holds_open() {
             router.seen(|s| s.pushes) == 9
         });
         bare_puts(2);
-        assert_eq!(joined(&engine), 5, "CONTROL: the window is closed");
+        assert_eq!(joined(&engine), joins, "CONTROL: the window is closed");
         sim.reads_until(&engine, "the router to receive every put", || {
             router.seen(|s| s.pushes) == 11
         });

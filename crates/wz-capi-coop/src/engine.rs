@@ -3140,8 +3140,8 @@ pub(crate) struct Takes {
     /// The sends on a face of a plain put written from the head its publisher's plain way made.
     pub(crate) planned: core::sync::atomic::AtomicUsize,
     /// Of those, the sends appended to the frame a link held open in the program's batch window
-    /// (`LinkLeg::joins`).
-    #[cfg(any(wz_face_places, wz_send_lock))]
+    /// (`LinkLeg::joins`), which a build that does not name `window-joins` makes none of.
+    #[cfg(wz_prepared_puts)]
     pub(crate) joined: core::sync::atomic::AtomicUsize,
     /// The plain puts of a write filter's own way written from its plan, with nothing asked again.
     pub(crate) plans: core::sync::atomic::AtomicUsize,
@@ -5397,7 +5397,7 @@ trait LegAfterTake<C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// Append it to the frame the link of `actions` holds open in the program's batch window,
     /// with nothing asked of the link (`Session::joined_window`): whether it was. Not by default:
     /// a get's request is sent as every send is.
-    #[cfg(wz_send_lock)]
+    #[cfg(all(wz_send_lock, wz_window_joins))]
     fn joins_window(&self, _actions: &LinkActions<C, D>) -> bool {
         false
     }
@@ -17138,6 +17138,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut behind = BehindWaiters::new(fan.droppable, self.wait_before_drop_us);
         let (how, sender, again, wait) = (fan.how, fan.sender, fan.again, fan.wait);
         let asks_room = fan.no_room.is_some();
+        #[cfg(wz_window_joins)]
         let windowed = self.batching.load(Ordering::Relaxed);
         let faces = |last: Option<usize>| {
             (0..=last.unwrap_or(0)).filter(move |at| last.is_some() && to.contains(*at))
@@ -17155,6 +17156,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             let step = |actions: &LinkHandle<C, SinkOf<L>>| {
+                #[cfg(wz_window_joins)]
                 if self.joined_window(
                     windowed && !self.told_owes(at),
                     || leg.joins_window(actions),

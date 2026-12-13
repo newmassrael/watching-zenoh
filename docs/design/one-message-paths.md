@@ -49,11 +49,13 @@ joined at all: the general path writes them first.
 
 The two are one piece of code (`engine/push/repeats.rs`, the cfg `wz_push_runs`): the walk of a frame's
 records asks its host what it knows of the bytes it stands at before it reads a record
-(`walk_lent_repeats`, `RepeatSink::take_repeats`), so a hit runs none of the reader; the walk of
-every other host is the one beside it, which asks nothing. Built where a read task beside the
-program's calls reads a host's faces under the face's locks, whatever place they send under (each
-face's own, or the session's send lock of the zenoh-pico preset), with no read team and no second
-link to join: a run is the read's, and no send place is held by it.
+(`walk_lent_repeats`, `RepeatSink::take_repeats`), so a hit runs none of the reader; a walk its
+host may not hand itself is read through by the same loop, which then asks nothing, so the host's
+records have one reader. A Push a run keeps is pinned and called by the one body every Push's
+hand goes through (`Session::pin_note_and_call`). Built where the build names `push-runs` and a
+read task beside the program's calls reads a host's faces under the face's locks, whatever place
+they send under (each face's own, or the session's send lock of the zenoh-pico preset), with no
+read team and no second link to join: a run is the read's, and no send place is held by it.
 
 Kept is a Put that says nothing but its key, its QoS and its payload, on a key its peer names, that
 reached exactly one subscriber; nothing is kept while an interceptor, a sample's judge or the
@@ -72,10 +74,12 @@ A frame whose records hit none of the four learns at most four of them and reads
 ## Size
 
 The caches are host forms': the MCU images must not grow, which each step's reading of the three
-images (`size_verdict`) says. P1 is the common code's and is weighed there; P2 and P3 are the
-forms' that send a prepared put (`wz_prepared_puts`): each face's own place, or the session's
-send lock, which only a `threads` build makes; and R1 and R2 are gated by `wz_push_runs`, which
-an image without the host's locks never builds: it needs `threads` and those locks.
+images (`size_verdict`) says. P1 is the common code's and is weighed there; P3 is the forms' that
+send a prepared put (`wz_prepared_puts`): each face's own place, or the session's send lock,
+which only a `threads` build makes. P2 and R1 and R2 are each a capability of their own, off in
+the zenoh-pico preset and on in the host's performance profiles (`host-peer-all`): P2 is
+`window-joins` (`wz_window_joins`), R1 and R2 are `push-runs` (`wz_push_runs`), so an image
+that names neither links none of their bodies, whatever form its sends take.
 
 ## What is not this document's
 

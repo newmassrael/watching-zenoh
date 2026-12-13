@@ -2283,6 +2283,30 @@
 "wz-capi-coop:tests::path_lease:::714e0762" = "wz-capi-coop|hook|tests::path_lease::|"
 "wz-capi-coop:tests::path_lease:::714e0762 link-tasks" = ""
 
+# What a plain put through a publisher's write filter costs in the send-lock form with
+# `window-joins` (`wz_send_lock`: `listen` and `threads` without the default `face-send-places`):
+# the window's prepared puts are appended to its link's open frame under the session's send lock.
+"wz-capi-coop:tests::plain_put:::d8bb4d59" = "wz-capi-coop|hook|tests::plain_put::|"
+"wz-capi-coop:tests::plain_put:::d8bb4d59 -default" = ""
+"wz-capi-coop:tests::plain_put:::d8bb4d59 key-matching-listener" = ""
+"wz-capi-coop:tests::plain_put:::d8bb4d59 listen" = ""
+"wz-capi-coop:tests::plain_put:::d8bb4d59 query" = ""
+"wz-capi-coop:tests::plain_put:::d8bb4d59 queryable" = ""
+"wz-capi-coop:tests::plain_put:::d8bb4d59 std" = ""
+"wz-capi-coop:tests::plain_put:::d8bb4d59 threads" = ""
+"wz-capi-coop:tests::plain_put:::d8bb4d59 window-joins" = ""
+
+# The same without `window-joins`, as the zenoh-pico preset's library is: the window's puts are
+# each sent as any send is.
+"wz-capi-coop:tests::plain_put:::e71b3f34" = "wz-capi-coop|hook|tests::plain_put::|"
+"wz-capi-coop:tests::plain_put:::e71b3f34 -default" = ""
+"wz-capi-coop:tests::plain_put:::e71b3f34 key-matching-listener" = ""
+"wz-capi-coop:tests::plain_put:::e71b3f34 listen" = ""
+"wz-capi-coop:tests::plain_put:::e71b3f34 query" = ""
+"wz-capi-coop:tests::plain_put:::e71b3f34 queryable" = ""
+"wz-capi-coop:tests::plain_put:::e71b3f34 std" = ""
+"wz-capi-coop:tests::plain_put:::e71b3f34 threads" = ""
+
 # A link's read handing a publisher's Pushes as a run (`tests::push_runs::`, the cfg
 # `wz_push_runs`, named by `push-runs`) in the send-lock form (`wz_send_lock`), the release
 # library's: `listen` and `threads` without the default `face-send-places`, in the form of the
@@ -2824,6 +2848,7 @@
 "wz-capi-pico:*:24b1f6a5 tx-held-wait" = ""
 "wz-capi-pico:*:24b1f6a5 udp-listen" = ""
 "wz-capi-pico:*:24b1f6a5 unstable-api" = ""
+"wz-capi-pico:*:24b1f6a5 window-joins" = ""
 
 # Reception supervision per stream driven from C (`zext_stream_supervisor_*`): the unit
 # tests of the module and the file that drives the doors on a model clock
@@ -2997,6 +3022,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 tx-held-wait" = ""
 "wz-capi-pico:--test-target=it:80ccec16 udp-listen" = ""
 "wz-capi-pico:--test-target=it:80ccec16 unstable-api" = ""
+"wz-capi-pico:--test-target=it:80ccec16 window-joins" = ""
 
 # The merged test executable `it` requires the pools' door (`object-pool`), its harness
 # reserving through it the share of the programs it runs in one process (the crate's

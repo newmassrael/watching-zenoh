@@ -195,6 +195,7 @@ default = [
     "handshake-sieve",
     "face-send-places",
     "push-runs",
+    "window-joins",
     "concurrent-reads",
     "reassembly-router",
     "engine-rows",
@@ -870,6 +871,16 @@ face-send-places = []
 # name, which the zenoh-pico preset leaves off: without it every Push is read alone, and the
 # library links none of the run's bodies. Other builds keep no run whatever is named.
 push-runs = []
+# `window-joins`: a put sent after its take while the program's batch window is open appended to
+# the frame its face's link holds open, with nothing asked of the link (`build.rs`,
+# `wz_window_joins`), in the builds that send such a put under its face's place alone: each face's
+# own place (`face-send-places`) or the session's send lock (`threads` with the faces past the dial
+# role's). What reaches the peer is the same either way: the window's frame holds the put. A
+# behaviour zenoh-pico does not have: its batch writes every put through its transport's
+# serialization of a message. On in this crate's own build and named by the pico ABI's capability
+# of the same name, which the zenoh-pico preset leaves off: without it each put of the window is
+# sent as any send is, the link asked for its room, and the library links none of the join's bodies.
+window-joins = []
 # A transport the program supplies: the session shell's links over the program's own network
 # stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them,
 # and the port a C program's calls are made into (`program_port`), over the session core's

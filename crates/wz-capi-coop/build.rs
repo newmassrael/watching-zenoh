@@ -48,7 +48,9 @@
 //! send makes. Elsewhere every change finds the flag free and the place keeps none.
 //! A bare put whose plan stands is sent from what the take that found it standing prepared, with
 //! nothing of the session taken but the place it is sent under, as the cfg `wz_prepared_puts`
-//! reads it: where each face's place is apart, and in the send-lock form.
+//! reads it: where each face's place is apart, and in the send-lock form. Such a put sent while
+//! the program's batch window is open joins the frame its link holds open where `window-joins` is
+//! named, as the cfg `wz_window_joins` reads it.
 //! A hold of every face's send place kept across the program's calls (`transmit-hold`) is built,
 //! as the cfg `wz_transmit_hold` reads it, where those places are locks a read task beside the
 //! program's calls waits on: a `threads` build with the face's locks.
@@ -154,6 +156,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_joins_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
     println!("cargo:rustc-check-cfg=cfg(wz_prepared_puts)");
+    println!("cargo:rustc-check-cfg=cfg(wz_window_joins)");
     println!("cargo:rustc-check-cfg=cfg(wz_atomic_tx)");
     println!("cargo:rustc-check-cfg=cfg(wz_promises)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_send_place)");
@@ -294,6 +297,13 @@ fn main() {
     // holds beside the session's lock as zenoh-pico's transmit lock.
     if face_places || send_lock {
         println!("cargo:rustc-cfg=wz_prepared_puts");
+    }
+    // A put sent after its take while the program's batch window is open is appended to the frame
+    // its face's link holds open, with nothing asked of the link, where `window-joins` is named:
+    // under each face's own place, or under the session's send lock, which a send holds as it
+    // writes the window's frame either way.
+    if (face_places || send_lock) && set("CARGO_FEATURE_WINDOW_JOINS") {
+        println!("cargo:rustc-cfg=wz_window_joins");
     }
     // A publish to all of its faces or none promises each face's room under the hold every send on
     // that face is made under, and sends it under its promise: the face's own place where the

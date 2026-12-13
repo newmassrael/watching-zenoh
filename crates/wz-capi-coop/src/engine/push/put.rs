@@ -415,6 +415,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for LinkL
         self.send_to(actions, how, sender)
     }
 
+    #[cfg(wz_window_joins)]
     fn joins_window(&self, actions: &LinkActions<C, D>) -> bool {
         self.joins(actions)
     }
@@ -450,7 +451,7 @@ impl LinkLeg<'_> {
     /// Append the put to the frame the link of `actions` holds open in the program's batch window
     /// (`SessionLinkActions::join_push_qos`): whether it was, with nothing asked of the link and
     /// nothing written to it. A put the link is not handed the bytes of is the send's after this.
-    #[cfg(any(wz_face_places, wz_send_lock))]
+    #[cfg(wz_window_joins)]
     pub(in crate::engine) fn joins<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         actions: &LinkActions<C, D>,
@@ -2494,6 +2495,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut outcome = Ok(0);
         let sender = self.chain_sender();
         let droppable = wait.droppable();
+        #[cfg(wz_window_joins)]
         let windowed = self.batching.load(Ordering::Relaxed);
         self.until_room(
             reached.as_of(),
@@ -2509,6 +2511,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let Some(alone) = tx.alone_wire() else {
                         return Ok(0);
                     };
+                    #[cfg(wz_window_joins)]
                     if self.joined_window(windowed, || leg.joins(&alone.actions), Some(wait)) {
                         return Ok(0);
                     }
@@ -2583,7 +2586,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// link anything, under each face's own place (`Self::legs_unheld`) as under the session's
     /// send lock (`Self::legs_after_take`). A leg so taken was asked nothing of what a pass
     /// asks, the link's room among it, so a put in the window costs its append alone.
-    #[cfg(any(wz_face_places, wz_send_lock))]
+    #[cfg(wz_window_joins)]
     #[inline(always)]
     pub(in crate::engine) fn joined_window(
         &self,

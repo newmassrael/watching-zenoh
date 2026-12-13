@@ -1255,6 +1255,15 @@ face-send-places = ["peer", "wz-capi-coop?/face-send-places"]
 # bodies. A build that is not multi-threaded, or takes no face past the dial role's, keeps no run
 # whatever is named.
 push-runs = ["wz-capi-coop?/push-runs"]
+# `window-joins`: a put sent while the program's batch window (`zp_batch_start`) is open appended
+# to the frame its peer's link holds open, with nothing asked of the link (`wz-capi-coop`'s
+# `window-joins`); what reaches the peer is the same either way. Off, as zenoh-pico writes each put
+# of a batch through its transport's serialization of a message
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`), each put of the
+# window is sent as any send is and the library links none of the join's bodies. A build that sends
+# no put with its face's place alone (no peer, or one thread with every face under the session's
+# lock) joins nothing whatever is named.
+window-joins = ["wz-capi-coop?/window-joins"]
 # `concurrent-reads`: reads of one session from several threads at once (`wz-capi-coop`'s
 # `concurrent-reads`): a `zp_read` beside the read task, or beside another thread's, waits for the
 # reader's seat and leads the next read, while the read before it steps the faces it claimed, so
@@ -1684,6 +1693,7 @@ pinning-lock = [
     "transport-qos",
     "face-send-places",
     "push-runs",
+    "window-joins",
     "concurrent-reads",
     "reassembly-router",
     "config-document",
