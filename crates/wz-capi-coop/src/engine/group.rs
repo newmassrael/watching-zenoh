@@ -44,6 +44,7 @@ use wz_session_core::bounded::{Lent, Placer, UnmadeTable};
 use wz_session_core::caps;
 use wz_session_core::declare_ext_qos::DeclareForm;
 use wz_session_core::driver_loop::IterationEvent;
+use wz_session_core::group_hold::Hold;
 #[cfg(feature = "reassembly-router")]
 use wz_session_core::group_step::ChosenChains;
 use wz_session_core::interest_build::InterestKinds;
@@ -3468,8 +3469,9 @@ impl<T: GroupTransport> GroupPlace<T> {
         // SAFETY: a session is opened under the session's lock with no step of the group under
         // way, so no handle of the table and no reader's reference to it is live.
         let mut prepared = unsafe { table.prepare(MulticastConfig::of_group(&run.params, true)) };
-        // SAFETY: as above: nothing is handed out while the session is opened.
-        let dispatcher = unsafe { prepared.exclusive() };
+        // SAFETY: as above, under the session's lock, and nothing is handed out while the session is
+        // opened.
+        let dispatcher = prepared.exclusive(unsafe { Hold::assume() });
         run.step = Some(SessionStep::opened(
             dispatcher,
             &mut StepLink(&mut run.transport),
@@ -3520,9 +3522,9 @@ impl<T: GroupTransport> GroupPlace<T> {
         let Some(step) = run.step.as_mut() else {
             return Some(MulticastOutcome::Stopped);
         };
-        // SAFETY: the member table lies in the group's row, which outlives the place; the step is
-        // made under the session's lock, which every reader of the table reads it under, and
-        // changes the table only between two hand-outs (`TableRef::exclusive`).
+        // SAFETY: the member table lies in the group's row, which outlives the place; every reader
+        // of the table reads it under the session's lock, which the sink `reader` hands its reads
+        // to takes as it is asked to hold (`DirectSink::hold`).
         let Some(mut dispatcher) = (*table).and_then(|table| unsafe { table.as_ref().handle() })
         else {
             run.shared.write_end(MulticastOutcome::Stopped);
@@ -3568,7 +3570,10 @@ impl<T: GroupTransport> GroupPlace<T> {
             host,
             chains: &mut *chains,
         };
-        let outcome = match step.begin(input, &mut parts, stats) {
+        // SAFETY: the step is made with the session's lock held (`Session::step_group`,
+        // `GroupPump::leave`), and nothing is handed out before its reads.
+        let held = unsafe { Hold::assume() };
+        let outcome = match step.begin(input, &mut parts, stats, held) {
             Ok(begun) if D::READS => {
                 let mut reads = step.reads(begun, most, parts, stats);
                 reader.walk(&mut reads, now_ms);
@@ -5643,6 +5648,10 @@ mod place_tests {
 
         fn event(&mut self, event: IterationEvent<'_, '_>) {
             self.0.event(event);
+        }
+
+        fn hold(&mut self) {
+            self.0.hold();
         }
 
         fn fragment(&mut self, fragment: wz_session_core::driver_loop::InPlaceFragment<'_>) {
