@@ -1968,19 +1968,12 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
             None => self.read_socket(false),
         };
         match read {
-            Ok(Some(held)) => {
-                // The buffer no longer holds what the last receive lent.
-                self.held = None;
-                match held {
-                    Some(held) => {
-                        self.keep_read(held);
-                        ReadyRead::Kept
-                    }
-                    None => ReadyRead::Nothing,
-                }
+            Ok(Some(Some(held))) => {
+                self.keep_read(held);
+                ReadyRead::Kept
             }
-            // Nothing queued, or a signal cut the read short.
-            Ok(None) => ReadyRead::Nothing,
+            // Only datagrams the reader drops, nothing queued, or a signal cut the read short.
+            Ok(Some(None) | None) => ReadyRead::Nothing,
             Err(e) => {
                 self.failed_receive(&e);
                 ReadyRead::Unread
@@ -2028,14 +2021,22 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
                 self.own,
                 wait,
             )?;
-            return Ok((taken > 0).then(|| self.burst.next(width)));
+            if taken == 0 {
+                return Ok(None);
+            }
+            // The buffer no longer holds what the last receive lent.
+            self.held = None;
+            return Ok(Some(self.burst.next(width)));
         }
         let got = if wait {
             self.keeping.recv_waiting(socket, self.rx.as_mut_slice())?
         } else {
             self.keeping.try_recv(socket, self.rx.as_mut_slice())?
         };
-        Ok(got.map(|got| self.member(got)))
+        Ok(got.map(|got| {
+            self.held = None;
+            self.member(got)
+        }))
     }
 
     /// The datagram `got` tells of as it lies at the start of the buffer, `None` where the reader
@@ -3948,6 +3949,53 @@ mod tests {
                 ReadyRead::Unread,
                 "a released half reads nothing"
             );
+        }
+
+        /// A receive that reads only what it drops writes over what the last one lent, so a keep
+        /// asked after it keeps nothing: the next receive lends a member's next datagram and not
+        /// the bytes written over it. The CONTROL is a keep asked after the receive that lent one,
+        /// with nothing read since, which lends it again. Turned red by a read that leaves the
+        /// datagram before it held (`HostGroupReceive::read_socket`).
+        #[test]
+        fn a_datagram_written_over_is_not_kept() {
+            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits};
+
+            let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+            let read = PosixUdpSocket::bind(loopback).expect("a joined socket");
+            let write = PosixUdpSocket::bind(loopback).expect("the group's send socket");
+            let member = PosixUdpSocket::bind(loopback).expect("a member's socket");
+            let to = read.local();
+            let mut half = HostGroupReceive::of(
+                Some(read),
+                Some(write.local()),
+                to,
+                (GroupRx::lent_or_own(None, || alloc::vec![0; 64]), 1),
+                Destinations::unjudged(),
+                Carrier::up(),
+                false,
+            );
+            let waits = crate::net::PosixWaits;
+            let ready = LinkWait::input(half.input_wait().expect("the joined socket's input"));
+            let next = |half: &mut HostGroupReceive<PosixUdpSocket>| {
+                let mut seen = None;
+                half.receive(&mut |bytes, _| seen = Some(bytes.to_vec()));
+                seen
+            };
+
+            member.send_to(to, b"member").expect("sent");
+            waits.wait(&[ready], 5_000_000);
+            assert_eq!(next(&mut half), Some(b"member".to_vec()));
+            half.keep_lent();
+            assert_eq!(next(&mut half), Some(b"member".to_vec()), "CONTROL");
+
+            write.send_to(to, b"own").expect("sent");
+            waits.wait(&[ready], 5_000_000);
+            assert_eq!(next(&mut half), None, "the group's own, dropped");
+            half.keep_lent();
+            assert_eq!(next(&mut half), None, "written over, and not lent again");
+            member.send_to(to, b"later").expect("sent");
+            waits.wait(&[ready], 5_000_000);
+            assert_eq!(next(&mut half), Some(b"later".to_vec()));
         }
 
         /// The joined socket's input is waited for from outside the session's loop: the wait is waited
