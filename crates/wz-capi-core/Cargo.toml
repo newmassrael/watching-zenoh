@@ -1055,6 +1055,8 @@ wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks"] }
 # The lock and the mutex the faces' state is held under and the TLS material an open carries:
 # the platform's, in its host build.
 wz-platform = { path = "../wz-platform" }
+# The roles its threads are named by (`ThreadRole`), the one place a thread of a library is named.
+wz-host-sync = { path = "../wz-host-sync", features = ["std-thread"] }
 tokio = { version = "1", features = ["net", "io-util", "rt-multi-thread", "macros", "sync", "time"] }
 
 [dev-dependencies]

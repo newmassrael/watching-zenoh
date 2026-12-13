@@ -947,7 +947,8 @@ wz-node-time = { path = "../wz-node-time" }
 # ABI's do: a failed system call answers a value there, where `std`'s clocks and sleep panic. Already
 # in the graph through `wz-node-time`'s `std`. A task is a thread of the host's, its record in the
 # task's own block (`src/task.rs`).
-wz-host-sync = { path = "../wz-host-sync" }
+# `std-thread`: the roles the threads of this crate's own are named by (`ThreadRole`).
+wz-host-sync = { path = "../wz-host-sync", features = ["std-thread"] }
 # The encoding id table and the `zint` codec, named where they live as the node's clock is.
 wz-codecs = { path = "../wz-codecs", default-features = false }
 # The configuration doors' own reading of a document, which no engine owns: the identity a config

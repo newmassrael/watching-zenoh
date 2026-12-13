@@ -30,6 +30,7 @@ use std::time::Duration;
 
 use tokio::sync::Notify;
 
+use wz_host_sync::ThreadRole;
 use wz_open_plan::configured_zid::ZID_LENGTH;
 use wz_runtime_tokio::accept_bounds::AcceptBounds;
 #[cfg(feature = "scout")]
@@ -988,39 +989,36 @@ where
     let slot = Arc::new(StdMutex::new(Some(future)));
     let cancel = Arc::new(Notify::new());
     let (done_tx, done_rx) = tokio::sync::oneshot::channel::<OwnThreadEnd<F::Output>>();
-    let started = std::thread::Builder::new()
-        .name("wz-capi-face".to_owned())
-        .stack_size(DRIVE_THREAD_STACK_BYTES)
-        .spawn({
-            let slot = slot.clone();
-            let cancel = cancel.clone();
-            let gate = gate.clone();
-            move || {
-                let rt = match tokio::runtime::Builder::new_current_thread()
-                    .enable_io()
-                    .enable_time()
-                    .build()
-                {
-                    Ok(rt) => rt,
-                    Err(_) => {
-                        let _ = done_tx.send(OwnThreadEnd::Inline);
-                        return;
-                    }
-                };
-                let Some(future) = slot.lock().ok().and_then(|mut slot| slot.take()) else {
+    let started = FACE.builder().stack_size(DRIVE_THREAD_STACK_BYTES).spawn({
+        let slot = slot.clone();
+        let cancel = cancel.clone();
+        let gate = gate.clone();
+        move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .enable_time()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(_) => {
+                    let _ = done_tx.send(OwnThreadEnd::Inline);
                     return;
-                };
-                let end = rt.block_on(async {
-                    tokio::select! {
-                        output = Pausable::new(gate, future) => Some(output),
-                        _ = cancel.notified() => None,
-                    }
-                });
-                if let Some(output) = end {
-                    let _ = done_tx.send(OwnThreadEnd::Done(output));
                 }
+            };
+            let Some(future) = slot.lock().ok().and_then(|mut slot| slot.take()) else {
+                return;
+            };
+            let end = rt.block_on(async {
+                tokio::select! {
+                    output = Pausable::new(gate, future) => Some(output),
+                    _ = cancel.notified() => None,
+                }
+            });
+            if let Some(output) = end {
+                let _ = done_tx.send(OwnThreadEnd::Done(output));
             }
-        });
+        }
+    });
     let thread = match started {
         Ok(thread) => thread,
         Err(_) => {
@@ -2211,47 +2209,44 @@ async fn pump_face(
         shared,
         gate,
     } = at;
-    let started = std::thread::Builder::new()
-        .name("wz-capi-face".to_owned())
-        .stack_size(DRIVE_THREAD_STACK_BYTES)
-        .spawn({
-            let (slot, stop, ring, wake) = (slot.clone(), stop.clone(), ring.clone(), wake.clone());
-            let (actions, shared, gate) = (actions.clone(), shared.clone(), gate.clone());
-            move || {
-                use wz_runtime_core::TimeSource as _;
-                let _ = wake.thread.set(std::thread::current());
-                let Some(engine) = slot.lock().ok().and_then(|mut slot| slot.take()) else {
-                    return;
-                };
-                let mut pump = wz_runtime_tokio::face_pump::FacePump::new(
-                    actions,
-                    engine,
-                    SessionTimeouts::from_build(),
-                );
-                pump.ring_with(ring.clone(), revised);
-                // Held by this thread alone and let go of before the machine is handed back, so
-                // the registry's entry is the session's last holder when the face goes down.
-                let held = shared.face_handle(face);
-                let mut on_event = PumpedSink {
-                    held: held.as_ref(),
-                };
-                let now = || clock.now_monotonic_ms();
-                let mut registered = None;
-                while !stop.load(Ordering::SeqCst) {
-                    gate.hold_while_stopped(&mut registered, &ring);
-                    if stop.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    let extra = held.as_ref().and_then(|held| held.next_reply_deadline_ms());
-                    if pump.step(&mut link, &now, extra, &mut on_event).is_some() {
-                        break;
-                    }
+    let started = FACE.builder().stack_size(DRIVE_THREAD_STACK_BYTES).spawn({
+        let (slot, stop, ring, wake) = (slot.clone(), stop.clone(), ring.clone(), wake.clone());
+        let (actions, shared, gate) = (actions.clone(), shared.clone(), gate.clone());
+        move || {
+            use wz_runtime_core::TimeSource as _;
+            let _ = wake.thread.set(std::thread::current());
+            let Some(engine) = slot.lock().ok().and_then(|mut slot| slot.take()) else {
+                return;
+            };
+            let mut pump = wz_runtime_tokio::face_pump::FacePump::new(
+                actions,
+                engine,
+                SessionTimeouts::from_build(),
+            );
+            pump.ring_with(ring.clone(), revised);
+            // Held by this thread alone and let go of before the machine is handed back, so
+            // the registry's entry is the session's last holder when the face goes down.
+            let held = shared.face_handle(face);
+            let mut on_event = PumpedSink {
+                held: held.as_ref(),
+            };
+            let now = || clock.now_monotonic_ms();
+            let mut registered = None;
+            while !stop.load(Ordering::SeqCst) {
+                gate.hold_while_stopped(&mut registered, &ring);
+                if stop.load(Ordering::SeqCst) {
+                    break;
                 }
-                gate.leave(registered);
-                drop(held);
-                let _ = done_tx.send(pump.into_engine());
+                let extra = held.as_ref().and_then(|held| held.next_reply_deadline_ms());
+                if pump.step(&mut link, &now, extra, &mut on_event).is_some() {
+                    break;
+                }
             }
-        });
+            gate.leave(registered);
+            drop(held);
+            let _ = done_tx.send(pump.into_engine());
+        }
+    });
     if started.is_err() {
         if let Some(engine) = slot.lock().ok().and_then(|mut slot| slot.take()) {
             return engine;
@@ -4837,6 +4832,9 @@ impl OpenStance {
     }
 }
 
+/// The threads that each drive one face.
+static FACE: ThreadRole = ThreadRole::new("zext-face");
+
 /// The stack, in bytes, of the thread a session's drive runs on.
 ///
 /// The thread's stack is the one thing about it the host chooses and not the platform: a thread
@@ -4847,7 +4845,7 @@ impl OpenStance {
 /// through bounded containers the codec holds inline, which is a frame of its own on top of
 /// them. MEASURED on Linux, debug, with the three C ABI crates built together (so that one
 /// feature set serves them all): with every listening peer gossiping, 2 MiB aborts with
-/// `thread 'wz-capi-drive' has overflowed its stack` in eight test binaries and 3 MiB passes,
+/// this thread's stack overflowed in eight test binaries and 3 MiB passes,
 /// where the same tests pass at 2 MiB with the node told not to gossip. Windows' debug codegen spends more per frame
 /// than Linux's, which is why the demo, which polls the same futures on a thread of its own,
 /// states 16 MiB for every host (`DEMO_STACK_BYTES`), and so does this: the budget is the
@@ -5189,8 +5187,10 @@ pub fn open_blocking(
     ));
     // Taken on the opener's thread: the drive thread runs the whole session inside it.
     let opener = CallerSpan::current();
-    let handle = std::thread::Builder::new()
-        .name("wz-capi-drive".to_owned())
+    static DRIVE: ThreadRole = ThreadRole::new("zext-drive");
+    static WORKERS: ThreadRole = ThreadRole::new("zext-worker");
+    let handle = DRIVE
+        .builder()
         .stack_size(DRIVE_THREAD_STACK_BYTES)
         .spawn(move || {
             // A serial drive runs every face, and its callbacks, on this thread, and with its
@@ -5213,7 +5213,7 @@ pub fn open_blocking(
                     .worker_threads(drive_workers())
                     .thread_stack_size(DRIVE_THREAD_STACK_BYTES)
                     .enable_all()
-                    .thread_name("wz-capi-rt")
+                    .thread_name_fn(|| WORKERS.next_name())
                     .build()
             };
             let rt = match built {

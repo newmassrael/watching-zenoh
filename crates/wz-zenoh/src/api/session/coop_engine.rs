@@ -1378,8 +1378,9 @@ pub(super) fn start_scout(
     let stopped = std::sync::Arc::clone(&stop);
     // In the span of the code that asked for the scout, as upstream's scout task is spawned in it.
     let caller = wz_platform::caller_span::CallerSpan::current();
-    let thread = std::thread::Builder::new()
-        .name("wz-scout".to_owned())
+    static SCOUT: wz_host_sync::ThreadRole = wz_host_sync::ThreadRole::new("zext-scout");
+    let thread = SCOUT
+        .builder()
         .spawn(move || {
             caller.in_scope(|| {
                 let sockets = wz_capi_coop::scout::AskSockets {
