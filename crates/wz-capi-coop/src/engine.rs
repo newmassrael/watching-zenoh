@@ -5707,9 +5707,10 @@ struct LegSent {
 #[cfg(wz_send_legs)]
 impl LegSent {
     /// A send that asked for no head of a plan: a get's, and one sent as a descriptor of shared
-    /// memory.
+    /// memory, and one sent under what its link promised.
     #[cfg(any(
         all(feature = "push", feature = "transport-shm"),
+        wz_promises,
         all(any(wz_one_lock, wz_send_lock), feature = "query"),
         all(test, feature = "std", wz_send_lock)
     ))]
