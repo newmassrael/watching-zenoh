@@ -68,7 +68,7 @@ value moved) or **work** (a behaviour wz has and zenoh-pico does not).
     and links none of the copying path's outcome report; what is left is T2 (hot path, no step)
     and T4's router (B4);
   - handshake data handed to the machine (SCE ADR 0124): **not in this build**: an OpenAck is
-    still admitted against `awaiting_open_ack` in the session's facts (`admit_open_ack`);
+    admitted by the machine's step (`judge_handshake_step`) and its facts by `admit_open_ack`;
   - single-thread forms of the runtime's words: **landed in part** (the send windows are
     `Cell<u64>`: `set_window::<Cell<u64>>`, `begin_drain::<Cell<u64>>`);
   - the client's fixed extension chain: what is left of it here is 105 bytes (`read_walk` 53,

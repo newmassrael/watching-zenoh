@@ -183,12 +183,15 @@ pub use wz_app_frame::transfer_protocol;
 pub mod transfer_ledger;
 #[cfg(test)]
 mod transfer_ledger_tests;
+// One receiver's part of a transfer, on the machine a sender keeps for it.
+#[cfg(feature = "dissect")]
+pub mod transfer_part;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod transfer_row_tests;
 #[cfg(test)]
 mod transfer_rule_tests;
 // What a capture says of the transfers two endpoints of one protocol made on a link.
-#[cfg(all(test, feature = "transfer-endpoint"))]
+#[cfg(all(test, feature = "transfer-endpoint", feature = "dissect"))]
 mod transfer_endpoint_tests;
 pub use wz_app_frame::segment_sender;
 #[cfg(test)]
@@ -8440,6 +8443,18 @@ impl Dissection {
         self.per_list(
             |f| of(f.ingest.ip_facts()),
             |d| of(d.ingest.ip_facts()),
+            None,
+        )
+    }
+
+    /// How long a message takes from the capture to each end of each list's flow
+    /// and one back ([`tcp_facts::TcpFacts::round_trips_ns`]), one per list of
+    /// [`Self::message_lists_with_origin`] and in its order. Only a connection's
+    /// opening says it, so every other list's is unknown.
+    pub(crate) fn list_round_trips_ns(&self) -> Vec<Option<[Option<u64>; 2]>> {
+        self.per_list(
+            |f| f.ingest.tcp_facts().round_trips_ns(),
+            |_| [None, None],
             None,
         )
     }

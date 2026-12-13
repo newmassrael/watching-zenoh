@@ -38,7 +38,7 @@ path = "src/main.rs"
 # REFUSED at the command line and names the feature. A build that silently
 # printed the plan instead would tell an operator their replay ran.
 default = ["live"]
-live = ["dep:wz", "dep:tokio", "dep:log"]
+live = ["dep:zenoh", "dep:log"]
 
 [dependencies]
 # The SOURCE of a replay: `samples` pairs a keyexpr with the payload underneath
@@ -51,36 +51,11 @@ wz-session-core = { path = "../wz-session-core", features = ["dissect"] }
 # words without the analyzer this crate reads captures with. Re-exported at this crate's own paths.
 wz-workload = { path = "../wz-workload" }
 
-# R311y702 — the smallest coherent facade subset that DIALS a peer and
-# PUBLISHES, which is verbatim the subset `wz-e2e-pubsub` pins for the same
-# planes plus `session-unicast-accept` (this crate's own e2e stands up the peer
-# in-process, and the acceptor half is that feature). `default-features = false`
-# so no other plane leaks into a tool that emits.
-wz = { path = "../wz", default-features = false, optional = true, features = [
-    "runtime-tokio",
-    "transport-unicast",
-    "transport-link-tcp",
-    "transport-keepalive",
-    "session-unicast-open",
-    "session-unicast-accept",
-    "codec-frame",
-    "codec-keep-alive",
-    "codec-init-body",
-    "codec-open-body",
-    "codec-close",
-    "keyexpr-literal",
-    "keyexpr-canon",
-    "codec-push",
-    "pubsub-put",
-    "pubsub-delete",
-] }
-# The runtime the session is driven on. `rt-multi-thread` is not decoration:
-# the emission loop runs on a BLOCKING thread so its per-sample wait cannot
-# stall the writer task, which needs a worker of its own.
-tokio = { version = "1", optional = true, features = [
-    "rt",
-    "rt-multi-thread",
-    "macros",
+# The session the live half opens: watching-zenoh's Rust API on the cooperative engine, over the
+# host's TCP link. The tool opens that session itself, so it names the engine it runs on.
+zenoh = { path = "../wz-zenoh", default-features = false, optional = true, features = [
+    "engine-coop",
+    "transport_tcp",
 ] }
 log = { version = "0.4", optional = true }
 
@@ -95,22 +70,15 @@ wz-codecs = { path = "../wz-codecs" }
 # above, one layer down: a second opinion about arithmetic is not a second
 # opinion, it is a second chance to be wrong.
 wz-packet-fixtures = { path = "../wz-packet-fixtures" }
-# R311y702 — the e2e stands a REAL wz acceptor up in-process and asserts what
-# its subscriber callback received. `wz-runtime-tokio-test-support` is where the
-# interop-shaped `SessionInitParams` fixture lives, which is the same one every
-# other in-process handshake test opens with.
-wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support" }
-# `process` for spawning the binary under test and `net` for the in-process
-# peer's listener -- both are the TEST's needs, not the tool's, so they live
-# here rather than widening the binary's own tokio.
-tokio = { version = "1", features = [
-    "rt",
-    "rt-multi-thread",
-    "macros",
-    "process",
-    "net",
-    "time",
+# The live leg's peer is a session of the same API, listening on a loopback port the tests' one
+# picker hands out, and the destination nobody answers is a port that picker holds refusing. The
+# peer reads what it heard when its transport closes, an event of the API's unstable half.
+zenoh = { path = "../wz-zenoh", default-features = false, features = [
+    "engine-coop",
+    "transport_tcp",
+    "unstable",
 ] }
+wz-host-test-support = { path = "../wz-host-test-support" }
 
 # Named after the crate: another package of the workspace has a test target of the file's name, and a
 # run of several packages prints a test by its executable's name alone (`scripts/lib/test_sets.py`).

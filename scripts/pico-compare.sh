@@ -217,12 +217,12 @@
 # bind them where it binds pico's one); PICO_CMP_PINGS (default 20000), PICO_CMP_WARMUP_S (3) and
 # PICO_CMP_WINDOW_S (10) set the round trips and the window of the free-running throughput pair (a diagnostic of
 # `parity`, not a cell), and PICO_CMP_NODROP_TRIAL_S (3) the seconds of a trial of parity's no-drop search.
-# PICO_CMP_TRANSPORT (`subprofile`, `opprofile`): tcp, the default, or multicast, the transport the pair
-# measured runs on (the transport of subprofile and opprofile, below). PICO_CMP_WZ_TURN_ON (`subprofile`,
-# `opprofile`): capabilities, comma-separated, the shipped wz arm is built with turned on over its preset
-# (perf_matrix.py preset-arm --turn-on), to read what a build-chosen capability saves; refused beside the package
-# arm, whose profile states its own. PICO_CMP_SEPARATE_THREADS=1 (`opprofile`):
-# the op role's callgrind keeps each thread apart, and its line is read by thread too (THE THREADS, below).
+# PICO_CMP_TRANSPORT (`subprofile`, `opprofile`, `opcount`): tcp, the default, or multicast, the transport the pair
+# measured runs on (the transport of subprofile and opprofile, below; A GROUP'S RECORDS, the operations of the
+# latter there). PICO_CMP_WZ_TURN_ON (`subprofile`, `opprofile`): capabilities, comma-separated, the shipped
+# wz arm is built with turned on over its preset (perf_matrix.py preset-arm --turn-on), to read what a build-chosen
+# capability saves; refused beside the package arm, whose profile states its own. PICO_CMP_SEPARATE_THREADS=1
+# (`opprofile`): the op role's callgrind keeps each thread apart, and its line is read by thread too (THE THREADS, below).
 # PICO_CMP_KEYS=N (`subprofile`): the publisher puts on N keys in turn (paced_pub -K: thr/0 to thr/N-1, each its
 # own publisher and so its own declared id) and the subscriber takes thr/*, so every message names another key than
 # the one before it: the worst shape for a receive that keeps the keys it saw (zenoh-pico keeps Z_RX_CACHE_SIZE,
@@ -591,8 +591,8 @@ build_package_arm() {
     mkdir -p "$package_dir"
     # pico's headers as perf_matrix.py's reference lays them out, which package-include reads: the source tree's,
     # with the config.h its build generated on top.
-    cp -R "$root/vendor/zenoh-pico/include" "$package_dir/include-P" \
-        && cp -R "$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include/." "$package_dir/include-P/" \
+    { cp -R "$root/vendor/zenoh-pico/include" "$package_dir/include-P" \
+        && cp -R "$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include/." "$package_dir/include-P/"; } \
         || { echo "pico-compare: NOT-MEASURED, pico's headers did not copy to $package_dir/include-P"; exit 2; }
     python3 -I "$root/scripts/host-bench/perf_matrix.py" package-include --out "$package_dir" \
         --profile "$package_profile" >"$package_dir/package-include.log" 2>&1 \
@@ -638,7 +638,7 @@ case "${1:-}" in
         ;;
 esac
 
-include=(
+pico_include=(
     -I"$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include"
     -I"$root/vendor/zenoh-pico/include"
     -I"$WZ_ARTIFACTS/target/mbedtls/include"
@@ -656,7 +656,7 @@ build_example() {
         name=wz_capi_pico
         own=(${wz_include[@]+"${wz_include[@]}"})
     fi
-    cc -O2 "$examples/$example.c" -DZENOH_LINUX ${own[@]+"${own[@]}"} "${include[@]}" \
+    cc -O2 "$examples/$example.c" -DZENOH_LINUX ${own[@]+"${own[@]}"} "${pico_include[@]}" \
         -o "$out/bin/${example}_$variant" \
         -L"$lib" "-l$name" "-Wl,-rpath,$lib" -lpthread 2>"$out/build-${example}_$variant.log" \
         || { echo "pico-compare: NOT-MEASURED, $example against $variant did not build"; exit 2; }
@@ -675,7 +675,7 @@ build_bench() {
         libname=wz_capi_pico
         own=(${wz_include[@]+"${wz_include[@]}"})
     fi
-    cc -O2 "$root/scripts/host-bench/$name.c" -DZENOH_LINUX ${own[@]+"${own[@]}"} "${include[@]}" \
+    cc -O2 "$root/scripts/host-bench/$name.c" -DZENOH_LINUX ${own[@]+"${own[@]}"} "${pico_include[@]}" \
         -o "$out/bin/${name}_$variant" \
         -L"$lib" "-l$libname" "-Wl,-rpath,$lib" -lpthread 2>"$out/build-${name}_$variant.log" \
         || { echo "pico-compare: NOT-MEASURED, $name against $variant did not build (see $out/build-${name}_$variant.log)"; exit 2; }
@@ -2228,6 +2228,16 @@ subprofile_c() {
 # open, two for each declare-recv operation past the smaller run (op_stages.py declares). Left as declares.tsv and in
 # report.txt.
 #
+# A GROUP'S RECORDS (PICO_CMP_TRANSPORT=multicast). A member of a group is sent records other than a Push by two
+# operations, get and declare-recv, and each is counted where it is received.
+#   * get: the queryable's line alone (opprofile_queryable_alone), one query taken, answered and ended, the members'
+#     JOIN of the window cancelled by the two counts as every clocked work is. The querier runs under no valgrind.
+#   * declare-recv: as over tcp, but the peer spreads its declarations over the run's seconds, so each is a datagram
+#     a member has the time to read, and ends them with a put (count_sub.c); neither library sends a key expression's
+#     declaration to a group at its default, so every Declare carries its key whole and the line holds that key read.
+# A group promises no delivery: a declaration lost is a count that is not two for each operation, which THE
+# DECLARATIONS refuses, and the queries a window took are the count its line is over.
+#
 # THE STAGES. An operation that has rows in scripts/host-bench/op_stages.tsv (the get) has its op role's line cut
 # into stages beside it (opprofile_stages), from the same two callgrind files of each arm: every function's own
 # instructions go to the stage its row names, a shared body's to the stages of its callers, so the stages of an arm
@@ -2263,9 +2273,52 @@ subprofile_c() {
 
 OPPROF_OPS=put,get,declare-sub,declare-pub,declare-qbl,declare-recv,open,none
 
-# The operations opprofile measures over multicast (PICO_CMP_TRANSPORT): the put the multicast cells of the
-# performance matrix carry, and the paced loop its net is taken from; [ops] unset there means these.
-OPPROF_GROUP_OPS=put,none
+# The operations opprofile measures over multicast (PICO_CMP_TRANSPORT; A GROUP'S RECORDS): the put the multicast
+# cells of the performance matrix carry, the records other than a Push a member is sent (a query, a declaration), and
+# the paced loop the put's net is taken from; [ops] unset there means these.
+OPPROF_GROUP_OPS=put,get,declare-recv,none
+
+# opprofile_ops: the operations measured over the transport of the run.
+opprofile_ops() {
+    if [ "$bench_transport" = multicast ]; then
+        echo "$OPPROF_GROUP_OPS"
+    else
+        echo "$OPPROF_OPS"
+    fi
+}
+
+# opprofile_takes <op>: whether <op> is one of them.
+opprofile_takes() {
+    case ",$(opprofile_ops)," in
+        *",$1,"*) return 0 ;;
+    esac
+    return 1
+}
+
+# opprofile_queryable_alone <op>: whether <op> is a get over a group, whose queryable alone is counted: the relay that
+# makes a get's answer one readable event is a TCP one, and without it the querier's line is the host's scheduling
+# (THE GET'S LINK IS A RELAY), so its querier runs under no callgrind and has no line.
+opprofile_queryable_alone() {
+    [ "$1" = get ] && [ "$bench_transport" = multicast ]
+}
+
+# opprofile_get_link: what lies between a get's querier and its queryable, as record.txt says it.
+opprofile_get_link() {
+    if opprofile_queryable_alone get; then
+        echo "none (a group; the queryable alone is counted)"
+    else
+        echo "get_relay (scripts/host-bench/get_relay.c: each get's answer one write to the querier; its port the system's)"
+    fi
+}
+
+# opprofile_read_task: the read task of zenoh-pico's sessions on the transport the run is over.
+opprofile_read_task() {
+    if [ "$bench_transport" = multicast ]; then
+        echo _zp_multicast_read_task_fn
+    else
+        echo _zp_unicast_read_task_fn
+    fi
+}
 
 # opprofile_cpuid [cpuinfo]: the class of the CPUID valgrind gives the programs it runs on this host, which VEX
 # chooses from the host's flags (avx2, avx, sse4_2 with cx16, sse3 with cx16, or none of them: the baseline), and
@@ -2340,12 +2393,12 @@ opprofile_calls() {
 }
 
 # opprofile_thread_turn <variant>: the shell pattern over callgrind's names of the function the arm's read task
-# calls once a turn, which the line by thread counts in each thread: zenoh-pico's unicast read task, which its
-# executor calls once a spin; a face's turn of wz's read (`face_turn`, out of line), which a read of the dial role's
-# one face makes once. PICO_CMP_OPPROF_THREAD_TURN_<P|W> names another.
+# calls once a turn, which the line by thread counts in each thread: zenoh-pico's read task (opprofile_read_task),
+# which its executor calls once a spin; a face's turn of wz's read (`face_turn`, out of line), which a read of the
+# dial role's one face makes once. PICO_CMP_OPPROF_THREAD_TURN_<P|W> names another.
 opprofile_thread_turn() {
     case "$1" in
-        P) echo "${PICO_CMP_OPPROF_THREAD_TURN_P:-_zp_unicast_read_task_fn}" ;;
+        P) echo "${PICO_CMP_OPPROF_THREAD_TURN_P:-$(opprofile_read_task)}" ;;
         *) echo "${PICO_CMP_OPPROF_THREAD_TURN_W:-*engine::Session<*>::face_turn}" ;;
     esac
 }
@@ -2414,13 +2467,13 @@ opprofile_counts() {
 # (bench_launch_ready), not by a time set in advance that a slow host can outrun:
 #   * the peer listens on a port of bench_port and says it is ready once its entity is declared (the queryable,
 #     or count_sub's subscriber; for open and declare-recv it declares none, and for declare-recv its key
-#     expression, THE DECLARATIONS above); for get the relay then listens on a port the system gives it
+#     expression, THE DECLARATIONS above); for get over tcp the relay then listens on a port the system gives it
 #     (opprofile_relay);
-#   * op_probe, connected to the relay for get and to the peer for the others, says it is ready once its session
+#   * op_probe, connected to the relay for get over tcp, to the peer otherwise, says it is ready once its session
 #     knows the peer's entity: a get's querier, a put's publisher or, for the others but open and declare-recv, a
 #     publisher declared for the purpose finds it by its matching status (op_probe.c); declare-recv once its
-#     publisher on KEY/done waits with nothing matched; and on a group count_sub says it heard op_probe's session
-#     (bench_heard);
+#     publisher on KEY/done waits with nothing matched; on a group a get and declare-recv find the peer by its JOIN
+#     heard instead, and the peer says it heard op_probe's session (bench_heard);
 #   * then the start instant is taken <guard> ms plus PICO_CMP_OPPROF_START_MS (2000) from then and written to
 #     both processes' standard input (bench_gate), so that the peer's window, which opens <guard> ms before the
 #     instant, opens after every process was ready.
@@ -2429,14 +2482,18 @@ opprofile_counts() {
 # say it is ready in PICO_CMP_OPPROF_READY_S (60) seconds (op_probe 30 more, for its open and its wait for the
 # peer), ends the attempt with what each process said, each attempt a line of the report, and the trial starts
 # again on another port, up to PICO_CMP_OPPROF_TRIES (3) times; after the last it adds to <stem>.op why it did not
-# run, and returns 3. Leaves <stem>.op, <stem>.callgrind, <stem>.peer and, for get, <stem>.relay and the
-# queryable's <stem>.peer.callgrind.<part> (the window) and <stem>.peer.callgrind (what followed it).
+# run, and returns 3. Leaves <stem>.op, <stem>.callgrind (none of a get over a group, opprofile_queryable_alone),
+# <stem>.peer and, for get, <stem>.relay (over tcp) and the queryable's <stem>.peer.callgrind.<part> (the window) and
+# <stem>.peer.callgrind (what followed it).
 opprofile_trial() {
     local op="$1" variant="$2" count="$3" size="$4" seconds="$5" guard="$6" stem="$7"
     local ready="${PICO_CMP_OPPROF_READY_S:-60}" start_ms="${PICO_CMP_OPPROF_START_MS:-2000}"
     local tries="${PICO_CMP_OPPROF_TRIES:-3}" try port peer probe start life why said peer_gate probe_gate overrun
-    local send_end=() threads=() peer_args=()
-    opprofile_separate && threads=(--separate-threads=yes)
+    local send_end=() counted=() peer_args=()
+    if ! opprofile_queryable_alone "$op"; then
+        counted=(valgrind --tool=callgrind "--callgrind-out-file=$stem.callgrind")
+        opprofile_separate && counted+=(--separate-threads=yes)
+    fi
     case "$op" in
         open) peer_args=(-N 0) ;;
         declare-recv) peer_args=(-N 0 -D "$count") ;;
@@ -2466,7 +2523,7 @@ opprofile_trial() {
         peer="$BENCH_PID"
         peer_gate="$BENCH_GATE_FD"
         send_end=("${SEND_END[@]}")
-        if [ -z "$why" ] && [ "$op" = get ]; then
+        if [ -z "$why" ] && [ "$op" = get ] && ! opprofile_queryable_alone "$op"; then
             if opprofile_relay "$port" "$life" "$stem"; then
                 send_end=(-e "tcp/127.0.0.1:$OPPROF_RELAY_PORT")
             else
@@ -2474,16 +2531,13 @@ opprofile_trial() {
             fi
         fi
         if [ -z "$why" ]; then
-            compose "$variant" "$pub_cpus" timeout "$life" valgrind --tool=callgrind "${threads[@]}" \
-                "--callgrind-out-file=$stem.callgrind" "$out/bin/op_probe_$variant" -o "$op" -m peer \
-                "${send_end[@]}" -n "$count" -t "$seconds" -a - -r "$ready" -g $((2 * guard)) -s "$size"
+            compose "$variant" "$pub_cpus" timeout "$life" ${counted[@]+"${counted[@]}"} \
+                "$out/bin/op_probe_$variant" -o "$op" -m peer "${send_end[@]}" -n "$count" -t "$seconds" -a - -r "$ready" -g $((2 * guard)) -s "$size"
             bench_launch_ready op_probe "$stem.op" $((ready + 30)) || why="$BENCH_WHY"
             probe="$BENCH_PID"
             probe_gate="$BENCH_GATE_FD"
         fi
-        # On a group count_sub hears op_probe's session; the queryable of get is never a group's.
-        [ -n "$why" ] || [ "$op" = get ] || bench_heard "the peer on ${LISTEN_END[1]}" "$peer" "$stem.peer" "$ready" \
-            || why="$BENCH_WHY"
+        [ -n "$why" ] || bench_heard "the peer on ${LISTEN_END[1]}" "$peer" "$stem.peer" "$ready" || why="$BENCH_WHY"
         if [ -z "$why" ]; then
             start=$(($(monotonic_ns) + (guard + start_ms) * 1000000))
             printf '%s\n' "$start" >&"$peer_gate"
@@ -2491,7 +2545,7 @@ opprofile_trial() {
             wait "$probe" 2>/dev/null
             # The querier has ended: the relay ends with its link, on the side that closes first after the
             # querier's Close (ended=querier-closed or queryable-closed).
-            [ "$op" != get ] || bench_settled "$OPPROF_RELAY_PID" 50
+            [ -z "$OPPROF_RELAY_PID" ] || bench_settled "$OPPROF_RELAY_PID" 50
             # The peer's window has closed; its second line lets it leave.
             printf 'end\n' >&"$peer_gate"
             wait "$peer" 2>/dev/null
@@ -2607,14 +2661,14 @@ opprofile_threads() {
 }
 
 # opprofile_executor_fn <turn|read> <variant>: the function each turn of the arm's executor calls once, and the task
-# a turn runs when its link has bytes: zenoh-pico's background executor calls _z_executor_spin once a turn and the
-# unicast read task from it; wz's cooperative executor makes one pass over its task table a turn, and no read
-# function is named for it unless PICO_CMP_OPPROF_READ_W names one. PICO_CMP_OPPROF_TURN_<P|W> and
+# a turn runs when its link has bytes: zenoh-pico's background executor calls _z_executor_spin once a turn and its
+# read task (opprofile_read_task) from it; wz's cooperative executor makes one pass over its task table a turn, and
+# no read function is named for it unless PICO_CMP_OPPROF_READ_W names one. PICO_CMP_OPPROF_TURN_<P|W> and
 # PICO_CMP_OPPROF_READ_P name others.
 opprofile_executor_fn() {
     case "$1-$2" in
         turn-P) echo "${PICO_CMP_OPPROF_TURN_P:-_z_executor_spin}" ;;
-        read-P) echo "${PICO_CMP_OPPROF_READ_P:-_zp_unicast_read_task_fn}" ;;
+        read-P) echo "${PICO_CMP_OPPROF_READ_P:-$(opprofile_read_task)}" ;;
         turn-W) echo "${PICO_CMP_OPPROF_TURN_W:-<wz_runtime_coop::executor::ExecutorState>::run_among}" ;;
         *) echo "${PICO_CMP_OPPROF_READ_W:-}" ;;
     esac
@@ -2752,12 +2806,16 @@ opprofile_arm() {
         || [ "$(subprofile_number "$hi.op" replies)" != "$done_hi" ]; }; then
         echo "  op=$op arm=$variant: a get finished without its reply; the costs below are over the gets done"
     fi
-    if [ "$op" = get ]; then
+    if [ "$op" = get ] && ! opprofile_queryable_alone "$op"; then
         opprofile_relay_ok "$variant" "$lo" "$base" "$done_lo" || return 2
         opprofile_relay_ok "$variant" "$hi" "$count" "$done_hi" || return 2
     fi
     if [ "$op" = open ] || [ "$op" = declare-recv ]; then
         opprofile_declares "$op" "$variant" "$base" "$count" "$run" || return 2
+    fi
+    if opprofile_queryable_alone "$op"; then
+        opprofile_peer "$variant" "$run/get-$variant-0" "$lo" "$hi" "$base" "$count" "$guard" "$run" || status=2
+        return "$status"
     fi
     opprofile_role "$op" "$variant" "$lo" "$hi" $((done_hi - done_lo)) "$base" "$count" "$run" || status=2
     if [ "$op" = get ]; then
@@ -2847,7 +2905,7 @@ PY
 }
 
 opprofile() {
-    local ops="${1:-$OPPROF_OPS}" size="${2:-8}" seconds="${PICO_CMP_OPPROF_SECONDS:-20}"
+    local ops size="${2:-8}" seconds="${PICO_CMP_OPPROF_SECONDS:-20}"
     local guard="${PICO_CMP_OPPROF_GUARD_MS:-1000}"
     local run op variant n base count status=0 list=() counts=() bin last
     for n in "$size" "$seconds" "$guard" "${PICO_CMP_OPPROF_TRIES:-3}" \
@@ -2861,20 +2919,13 @@ opprofile() {
         exit 2
     fi
     bench_transport_ok || exit 2
-    [ -n "${1:-}" ] || [ "$bench_transport" != multicast ] || ops="$OPPROF_GROUP_OPS"
+    ops="${1:-$(opprofile_ops)}"
     IFS=, read -r -a list <<<"$ops"
     for op in "${list[@]}"; do
-        case ",$OPPROF_OPS," in
-            *",$op,"*) ;;
-            *) echo "pico-compare: NOT-MEASURED, $op is not one of $OPPROF_OPS"; exit 2 ;;
-        esac
-        case ",$OPPROF_GROUP_OPS," in
-            *",$op,"*) ;;
-            *) if [ "$bench_transport" = multicast ]; then
-                   echo "pico-compare: NOT-MEASURED, $op is not measured over multicast, only $OPPROF_GROUP_OPS"
-                   exit 2
-               fi ;;
-        esac
+        if ! opprofile_takes "$op"; then
+            echo "pico-compare: NOT-MEASURED, $op is not an operation measured over $bench_transport ($(opprofile_ops))"
+            exit 2
+        fi
         read -r base count <<<"$(opprofile_counts "$op")"
         [[ "$base" =~ ^[0-9]+$ ]] && [[ "$count" =~ ^[0-9]+$ ]] && [ "$count" -gt "$base" ] \
             || { echo "pico-compare: NOT-MEASURED, the counts of $op ($base, $count) are not two whole numbers, the second larger"; exit 2; }
@@ -2915,7 +2966,7 @@ opprofile() {
         echo "ready_s=${PICO_CMP_OPPROF_READY_S:-60} start_ms=${PICO_CMP_OPPROF_START_MS:-2000} start=on readiness (op_probe -a -)"
         echo "transport=$bench_transport"
         echo "separate_threads=${PICO_CMP_SEPARATE_THREADS:-0}"
-        echo "get_link=get_relay (scripts/host-bench/get_relay.c: each get's answer one write to the querier; its port the system's)"
+        echo "get_link=$(opprofile_get_link)"
         for op in "${list[@]}"; do
             echo "counts $op=$(opprofile_counts "$op")"
         done
@@ -2940,7 +2991,8 @@ opprofile() {
             tee -a "$run/report.txt" <"$run/arm.txt"
             rm -f "$run/arm.txt"
         done
-        opprofile_stages "$op" "$base" "$count" "$run"
+        # The stages are the op role's, which a get over a group has none of.
+        opprofile_queryable_alone "$op" || opprofile_stages "$op" "$base" "$count" "$run"
     done
     opprofile_summary "$run/per-op.tsv" | tee -a "$run/report.txt"
     echo "pico-compare: opprofile run $run (report.txt, record.txt, per-op.tsv, each run's files)"
@@ -3595,7 +3647,7 @@ perf_src_arms() {
     resolve_wz_stdlib
     work="$(mktemp -d "${TMPDIR:-/tmp}/perf-arms.XXXXXX")" || perf_fail "no directory for the copy of $src"
     stage="$work/arms"
-    mkdir -p "$work/tree" && cp -R "$src/." "$work/tree/" 2>"$dir/copy.log" \
+    { mkdir -p "$work/tree" && cp -R "$src/." "$work/tree/" 2>"$dir/copy.log"; } \
         || perf_fail "the tree at $src did not copy (see $dir/copy.log)"
     chmod -R u+w "$work/tree" || perf_fail "the copy of $src cannot be written"
     (cd "$work/tree" && python3 -I scripts/host-bench/perf_matrix.py reference --out "$stage" --engine "$wz_engine" \
@@ -3614,7 +3666,7 @@ perf_src_arms() {
             >"$dir/build-wz-$to.log" 2>&1 \
             || perf_fail "arm $to of $commit did not build (see $dir/build-wz-$to.log)"
         rm -rf "$dir/lib-$to" "$dir/include-$to"
-        mv "$stage/lib-$from" "$dir/lib-$to" && mv "$stage/include-$from" "$dir/include-$to" \
+        { mv "$stage/lib-$from" "$dir/lib-$to" && mv "$stage/include-$from" "$dir/include-$to"; } \
             || perf_fail "arm $to did not move into $dir"
     done
     perf_wz_probes "$dir" "$as" "$work/tree/crates/wz-capi-core/include"
@@ -3622,7 +3674,7 @@ perf_src_arms() {
     perf_src_own "$work/tree" "$stage" "$dir" "$as"
     if [ "$as" = W ]; then
         rm -rf "$dir/lib-P" "$dir/include-P"
-        mv "$stage/lib-P" "$dir/lib-P" && mv "$stage/include-P" "$dir/include-P" \
+        { mv "$stage/lib-P" "$dir/lib-P" && mv "$stage/include-P" "$dir/include-P"; } \
             || perf_fail "arm P did not move into $dir"
         perf_probe_build "$dir" P zenohpico
     fi
@@ -3678,8 +3730,8 @@ perf_src_own() {
             --run-text "$stage/run-text-$from.ld") >"$dir/build-laid-$to.log" 2>&1 \
             || perf_fail "arm $to was not linked by its own list (see $dir/build-laid-$to.log)"
         mkdir -p "$dir/own/lib-$to"
-        cp "$stage/lib-$from/libwz_capi_pico.so" "$dir/own/lib-$to/" && cp "$stage/run-text-$from.ld" "$dir/own/" \
-            && cp "$dir/bin/perf_probe_$to" "$dir/own/bin/" \
+        { cp "$stage/lib-$from/libwz_capi_pico.so" "$dir/own/lib-$to/" && cp "$stage/run-text-$from.ld" "$dir/own/" \
+            && cp "$dir/bin/perf_probe_$to" "$dir/own/bin/"; } \
             || perf_fail "the laid-out arm $to did not copy into $dir/own"
     done
     cp "$stage/run-text.json" "$dir/run-text.json" || perf_fail "the record of the own layout did not copy"
@@ -4216,6 +4268,43 @@ selftest_check() {
         selftest_failed=1
     fi
 }
+# What opprofile does with an operation by the transport the run is over (A GROUP'S RECORDS), bench_transport left as
+# the last read set it.
+selftest_group_ops() {
+    local op held
+    bench_transport=multicast
+    for op in put get declare-recv none; do
+        if opprofile_takes "$op"; then held=taken; else held=refused; fi
+        selftest_check "opprofile_takes: over a group $op is measured" "$held" taken
+    done
+    for op in open declare-sub declare-pub declare-qbl; do
+        if opprofile_takes "$op"; then held=taken; else held=refused; fi
+        selftest_check "opprofile_takes: over a group $op is refused" "$held" refused
+    done
+    if opprofile_queryable_alone get; then held=alone; else held=both; fi
+    selftest_check "opprofile_queryable_alone: over a group a get's queryable is counted alone" "$held" alone
+    if opprofile_queryable_alone declare-recv; then held=alone; else held=both; fi
+    selftest_check "opprofile_queryable_alone: over a group a received declaration is the op role's" "$held" both
+    selftest_check "opprofile_get_link: over a group no relay lies in a get's link" "$(opprofile_get_link)" \
+        "none (a group; the queryable alone is counted)"
+    held="$(unset PICO_CMP_OPPROF_READ_P PICO_CMP_OPPROF_THREAD_TURN_P
+        echo "$(opprofile_executor_fn read P)/$(opprofile_thread_turn P)")"
+    selftest_check "opprofile_read_task: over a group zenoh-pico's read is its multicast task" "$held" \
+        _zp_multicast_read_task_fn/_zp_multicast_read_task_fn
+    bench_transport=tcp
+    for op in open declare-sub get; do
+        if opprofile_takes "$op"; then held=taken; else held=refused; fi
+        selftest_check "opprofile_takes: over tcp $op is measured" "$held" taken
+    done
+    if opprofile_takes ping; then held=taken; else held=refused; fi
+    selftest_check "opprofile_takes: an operation op_probe has not is refused" "$held" refused
+    if opprofile_queryable_alone get; then held=alone; else held=both; fi
+    selftest_check "opprofile_queryable_alone: over tcp a get's two roles are counted" "$held" both
+    held="$(unset PICO_CMP_OPPROF_READ_P PICO_CMP_OPPROF_THREAD_TURN_P
+        echo "$(opprofile_executor_fn read P)/$(opprofile_thread_turn P)")"
+    selftest_check "opprofile_read_task: over tcp zenoh-pico's read is its unicast task" "$held" \
+        _zp_unicast_read_task_fn/_zp_unicast_read_task_fn
+}
 selftest() {
     local dir port held p q
     selftest_failed=0
@@ -4315,6 +4404,7 @@ echo "count_sub: heard a member of the group 9 ms after the start of the program
     wait "$p" 2>/dev/null
     selftest_check "bench_heard: on a group a ready line is not a member heard" "$held" \
         "1 count_sub ended before it heard a member of the group"
+    selftest_group_ops
     bench_transport="$q"
     selftest_check "bench_tree_digest: the same tree reads as the same digest" "$(bench_tree_digest)" \
         "$(bench_tree_digest)"

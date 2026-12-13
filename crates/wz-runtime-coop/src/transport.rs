@@ -72,8 +72,7 @@ impl From<HandshakeEnd> for Refusal {
     fn from(end: HandshakeEnd) -> Self {
         match end {
             HandshakeEnd::Closed(reason) => Refusal::HandshakeClosed(reason),
-            HandshakeEnd::Ended => Refusal::HandshakeEnded,
-            HandshakeEnd::NoAnswerInTime => Refusal::NoAnswerInTime,
+            HandshakeEnd::Ended(how) => Refusal::HandshakeEnded(how),
         }
     }
 }
@@ -194,7 +193,9 @@ mod tests {
     use std::string::ToString;
     use wz_session_core::caps;
     use wz_session_core::close_reason::CloseReason;
-    use wz_session_core::transport_refusal::{EndpointRefusal, LinkOpenError, TransportRefusal};
+    use wz_session_core::transport_refusal::{
+        EndpointRefusal, HandshakeLoss, LinkOpenError, TransportRefusal,
+    };
 
     use crate::faces::EndpointRole;
 
@@ -237,18 +238,25 @@ mod tests {
         assert!(core::mem::size_of::<TransportRefusal>() < caps::MAX_LOCATOR_LEN);
     }
 
-    /// A handshake's end reads as the refusal of its endpoint with the same reason.
+    /// A handshake's end reads as the refusal of its endpoint with the same reason: the peer's
+    /// Close apart from this end's and from a link lost, and a handshake unanswered apart from a
+    /// dial unanswered. Turned red by two ends read as one refusal.
     #[test]
     fn a_handshake_end_reads_as_its_refusal() {
         assert_eq!(
             Refusal::from(HandshakeEnd::Closed(CloseReason::Generic)),
             Refusal::HandshakeClosed(CloseReason::Generic)
         );
-        assert_eq!(Refusal::from(HandshakeEnd::Ended), Refusal::HandshakeEnded);
-        assert_eq!(
-            Refusal::from(HandshakeEnd::NoAnswerInTime),
-            Refusal::NoAnswerInTime
-        );
+        for how in [
+            HandshakeLoss::LinkLost,
+            HandshakeLoss::ClosedByPeer,
+            HandshakeLoss::Unanswered,
+        ] {
+            assert_eq!(
+                Refusal::from(HandshakeEnd::Ended(how)),
+                Refusal::HandshakeEnded(how)
+            );
+        }
         assert_eq!(
             EndpointRefusal::new(EndpointAt::Unnamed, Refusal::LinkLost).to_string(),
             "the link was lost"

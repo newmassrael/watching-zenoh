@@ -1877,7 +1877,7 @@ _runci_legs_selftest() {
     # at two; one where any leg ran closes OK with its declines counted, which reads as WORKED even
     # when the leg that ran printed nothing; a decline that is required is a red leg.
     _rl_declining() {
-        if [[ -n "${_RL_REQUIRE:-}" ]]; then
+        if [[ "${1:-}" == required ]]; then
             echo "  FX FAIL — required but the fixture tool is absent" >&2
             return 1
         fi
@@ -1937,8 +1937,7 @@ print(lane_decline_read.classify(sys.stdin.read())[0])' <<<"$1"
         _RUNCI_LEGS_LANE=""
         _runci_legs_open FX || exit 9
         _runci_leg quiet -- true
-        _RL_REQUIRE=1
-        _runci_leg required -- _rl_declining
+        _runci_leg required -- _rl_declining required
         _runci_legs_close
         echo "close=$?"
     } 2>&1 )"
@@ -2057,24 +2056,24 @@ print(lane_decline_read.classify(sys.stdin.read())[0])' <<<"$1"
 
     # The same through `run_layer`, the one place every layer's verdict is made: the summary
     # of the run carries every red leg, and no estimate of legs left unreached.
-    _rl_out="$( {
+    _rl_fixture_layer() {
+        _runci_legs_open FX || return 1
+        _runci_leg one -- true
+        _runci_leg two -- false
+        _runci_leg three -- echo three-ran
+        _runci_leg four -- false
+        _runci_legs_close
+    }
+    _rl_fixture_run() {
+        local ONLY_LAYER="" RESUME="" RUNCI_LOG_DIR
+        local -a FAILED_LAYERS=()
         _runci_legs_reset
-        FAILED_LAYERS=()
-        ONLY_LAYER=""
-        RESUME=""
-        RUNCI_LOG_DIR="$(mktemp -d)" || exit 9
-        _rl_fixture_layer() {
-            _runci_legs_open FX || return 1
-            _runci_leg one -- true
-            _runci_leg two -- false
-            _runci_leg three -- echo three-ran
-            _runci_leg four -- false
-            _runci_legs_close
-        }
+        RUNCI_LOG_DIR="$(mktemp -d)" || return 9
         run_layer FX _rl_fixture_layer
         echo "layer=$? failed=${FAILED_LAYERS[*]}"
         rm -rf "$RUNCI_LOG_DIR"
-    } 2>&1 )"
+    }
+    _rl_out="$(_rl_fixture_run 2>&1)"
     _rl_expect "run_layer runs the legs after a red" "three-ran" "$_rl_out"
     _rl_expect "and its summary names every red leg" "layer=1 failed=FX (failed legs two four)" "$_rl_out"
     _rl_refuse "with no estimate of legs left unreached" "unreached:" "$_rl_out"
@@ -2083,7 +2082,7 @@ print(lane_decline_read.classify(sys.stdin.read())[0])' <<<"$1"
     # a leg that does not need it runs; the same at a width. Required, it is a red leg whose
     # dependents are skipped. A red dependency outweighs an absent one.
     _rl_needs() {
-        if [[ -n "${_RL_REQUIRE:-}" ]]; then
+        if [[ "${1:-}" == required ]]; then
             echo "  FX FAIL — required but the fixture tool is absent" >&2
             return 1
         fi
@@ -2093,7 +2092,6 @@ print(lane_decline_read.classify(sys.stdin.read())[0])' <<<"$1"
     for _rl_width in 1 2; do
         _rl_out="$( {
             _RUNCI_LEGS_LANE=""
-            _RL_REQUIRE=""
             _runci_legs_open FX || exit 9
             _runci_legs_at_once "$_rl_width" || exit 9
             _runci_leg tool -- _rl_needs
@@ -2115,9 +2113,8 @@ print(lane_decline_read.classify(sys.stdin.read())[0])' <<<"$1"
     done
     _rl_out="$( {
         _RUNCI_LEGS_LANE=""
-        _RL_REQUIRE=1
         _runci_legs_open FX || exit 9
-        _runci_leg tool -- _rl_needs
+        _runci_leg tool -- _rl_needs required
         _runci_leg uses --after tool -- echo never
         _runci_leg chain --after uses -- echo never
         _runci_leg own -- echo own-ran
@@ -2131,7 +2128,6 @@ print(lane_decline_read.classify(sys.stdin.read())[0])' <<<"$1"
     for _rl_width in 1 2; do
         _rl_out="$( {
             _RUNCI_LEGS_LANE=""
-            _RL_REQUIRE=""
             _runci_legs_open FX || exit 9
             _runci_legs_at_once "$_rl_width" || exit 9
             _runci_leg tool -- _rl_needs
@@ -2932,7 +2928,9 @@ layer_0_preflight_lints() {
             echo "  Layer0 FAIL: the index holds no shell script, so shellcheck would grade nothing" >&2
             return 1
         fi
-        if ! shellcheck "${sc_files[@]}"; then
+        # `-x`: a source line may name a file that is no script of its own (the
+        # assignments of a `.pins` file), which is then read where it is sourced.
+        if ! shellcheck -x "${sc_files[@]}"; then
             echo "  Layer0 FAIL: shellcheck reported findings (see above)" >&2
             return 1
         fi
@@ -5328,6 +5326,11 @@ layer_c0_test_discipline() {
     # the vendored tree, its scenarios to each other, and its readers and verdict on synthetic input.
     # A text read, no build; the runs themselves need a library, a router and a compiler.
     _runci_leg pico_upstream_programs.selftest -- python3 scripts/lib/pico_upstream_programs.py --selftest
+    # The run of those programs a Windows machine of the fleet makes (bx.toml
+    # [commands.pico-upstream-windows]): the caller's arguments, the package it picks, and the router
+    # and tools it looks for held to the ones bx.toml installs. Its verdict of the library needs that
+    # host; what this leg reads is text, so a commit that moves a pin or a tool is judged here.
+    _runci_leg pico_upstream_windows_run.selftest -- python3 scripts/lib/pico_upstream_windows_run.py --selftest
     # Wald's sequential test on failure rates, which that runner judges a scenario its host is declared
     # not to carry with: its bounds, its steps and its refusals on synthetic samples.
     _runci_leg sequential_rates.selftest -- python3 scripts/lib/sequential_rates.py --selftest
@@ -11823,15 +11826,16 @@ layer_c1pc_capi_pico_engines() {
 # builds it for Windows after a change lands. A file of the library compiled for Windows alone,
 # in a profile's feature set (the single-threaded arm's, which compiles none of the multi-threaded
 # arm's modules), is compiled by neither before then. `--type-check-release` checks each profile
-# a release ships for x86_64-pc-windows-msvc, whose standard library `rust-toolchain.toml`
-# installs, with the packager's own composition of the library's build and no link.
+# a release ships for x86_64-pc-windows-msvc and i686-pc-windows-msvc, whose standard libraries
+# `rust-toolchain.toml` installs, with the packager's own composition of the library's build and
+# no link.
 layer_c1pw_pico_windows_release_check() {
     bash scripts/provision-kconfiglib.sh || return 1
     python3 scripts/lib/pico_windows_package.py --type-check-release || {
         echo "  C1pw FAIL: a release profile's library does not compile for Windows" >&2
         return 1
     }
-    _runci_lane_did C1pw 1 "check of each release profile's library for x64 Windows, its debug and release builds"
+    _runci_lane_did C1pw 1 "check of each release profile's library for x64 and x86 Windows, its debug and release builds"
 }
 
 # ─── Layer C1pd — each release profile's DLL, linked on Linux and read ─────
@@ -14165,13 +14169,18 @@ layer_c1co_pico_client_dials_a_listener() {
     # A sixth: the observation plane's instruments hosted by the cooperative engine with no task
     # (the supervision instrument). The supervisor and the event log are the node's and not a
     # session's (`wz-capi-port`'s `observation`), so the two door tests run here, one test each,
-    # and a build that stopped linking them would fail to compile or to run them.
-    local door
+    # and a build that stopped linking them would fail to compile or to run them. The supervisor's
+    # doors run on the model checker's clock (`model`, `tests/supervision_doors.rs`).
+    local door features
     for door in supervision_doors event_log_doors; do
+        features="os-host,link-udp,link-tcp,supervision,event-ring,clock-source,resource-snapshot"
+        if [ "$door" = supervision_doors ]; then
+            features+=",model"
+        fi
         _runci_leg "observation-plane-os-host.${door//_/-}" -- \
             _runci_guarded_test "C1co observation plane os-host ${door}" \
             cargo test -p wz-capi-pico --no-default-features \
-            --features "os-host,link-udp,link-tcp,supervision,event-ring,clock-source,resource-snapshot" \
+            --features "$features" \
             --test "$door"
     done
     _runci_legs_close
@@ -14331,14 +14340,14 @@ _c1p32_pico_profile_tests() {
 # Platform lane's examples job takes the package's. A profile that does not resolve to that engine
 # prints nothing and fails.
 _c1nh_program_features() {
-    local words=",${1#--no-default-features --features },"
-    case "$words" in
+    local listed=",${1#--no-default-features --features },"
+    case "$listed" in
         *,os-host,*) ;;
         *) return 1 ;;
     esac
-    words="${words//,os-host,/,}"
-    words="${words#,}"
-    printf '%s\n' "${words%,}"
+    listed="${listed//,os-host,/,}"
+    listed="${listed#,}"
+    printf '%s\n' "${listed%,}"
 }
 
 # The feature list and the limits the C program's library without `std` is built with for the
@@ -14543,17 +14552,15 @@ layer_c1nh_no_heap_after_open() {
 
 # The build a lane gives the environment `wz_config.py --resolve-stand-in-env` resolves: the family's
 # zenoh on the cooperative engine with the features of the cooperative arm of pico-compare.sh's Rust
-# examples (`parity_stand_in_env`), compiled under that environment. A policy it states of code the
+# examples (`parity_stand_in_env`; the form `zenoh-examples coop`, which `wz_config.py --write`
+# derives from the same reader), compiled under that environment. A policy it states of code the
 # build lacks, or a default its allowances leave out, stops the compile (`default_is_allowed` of the
 # session core's generated policies); `wz_config.py --check` reads the same of the environment alone,
 # and this is the compiler's word on it, which no other lane asks of that environment.
 _c1cn_stand_in_build() {
     local feats resolved
     local -a env_lines=()
-    if ! feats="$(python3 scripts/lib/z8_upstream_suite.py examples-features --arm wz --engine coop)"; then
-        echo "  C1cn FAIL: the features of the family's zenoh on the cooperative engine were not read" >&2
-        return 1
-    fi
+    _runci_form_of feats zenoh-examples coop || return 1
     if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-stand-in-env core wz-zenoh "$feats")"; then
         echo "  C1cn FAIL: configs/zenoh_defconfig gave no environment for zenoh with $feats" >&2
         return 1
@@ -19257,7 +19264,8 @@ layer_c2_cargo_clippy() {
     # linted here, as the workspace is. An image takes the stand-ins the no-allocator census
     # builds a Zephyr staticlib with, constants no item depends on, as Layer C1bf's Zephyr set
     # does; the fuzz package takes every door it forwards, the largest host form of the library,
-    # of which the release profile is a subset.
+    # of which the release profile is a subset. Its library's tests run beside its lint: they hold
+    # the table its targets judge each door's answer by, which a fuzz run reads and does not check.
     _c2_zephyr_images() {
         local standins image
         local -a zephyr_values refused_images=()
@@ -19285,10 +19293,23 @@ layer_c2_cargo_clippy() {
     _runci_leg nostd-members -- _c2_excludes
     _runci_leg clippy-workspace --after nostd-members -- \
         _c2_cargo clippy --workspace --all-targets "${excludes[@]}" --exclude wz-runtime-tokio-multicast-tests --quiet -- -D warnings
+    # The session core in three forms far narrower than the workspace's default set, which turns the
+    # key expression wildcards and the link sets on for every member: the slot profile's group with
+    # no heap, a QoS handshake alone, and a group whose one declaration plane is the token's. An item
+    # left without a use, or a use left without its item, where those defaults are off stands in none
+    # of the sets above, and the lanes that build such forms (C1bb, C1ax, C1g) run after the push.
+    _runci_leg clippy-session-core-slot-group -- \
+        _c2_cargo clippy -p wz-session-core --all-targets --no-default-features --features session-slot,session-multicast,codec-join,codec-frame,codec-close,reassembly,transport-fragmentation --quiet -- -D warnings
+    _runci_leg clippy-session-core-extqos -- \
+        _c2_cargo clippy -p wz-session-core --all-targets --no-default-features --features session-extqos,codec-init-body,codec-push,codec-close --quiet -- -D warnings
+    _runci_leg clippy-session-core-token-group -- \
+        _c2_cargo clippy -p wz-session-core --all-targets --no-default-features --features routing-namespace,session-multicast,codec-join,codec-frame,codec-close,codec-push,codec-declare,codec-response,codec-response-final,liveliness-token,query-queryable,reassembly,pubsub-put --quiet -- -D warnings
     _runci_leg zephyr-images-clippy -- _c2_zephyr_images
     _runci_leg fuzz-pico-ext-clippy -- cargo clippy --locked --quiet \
         --manifest-path crates/wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-targets --all-features \
         -- -D warnings
+    _runci_leg fuzz-pico-ext-lib -- _runci_guarded_test "C2 wz-fuzz-pico-ext lib" \
+        cargo test --locked --manifest-path wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-features --lib --quiet
     # The mcu-qemu deploy arm that sat here is Layer C2m (R3416): it SKIPped
     # wherever C2 ran, since no job running C2 installs `arm-none-eabi-gcc`, so
     # the deploy crate was linted by nothing while this lane passed.
@@ -19456,16 +19477,24 @@ layer_c4_preset_matrix() {
 # must SELECT a runtime; the crate IS one) plus the facade-only forwarding markers
 # `keyexpr-literal` / `transport-keepalive`. Link is transport-link-tcp, matching the crate base
 # and every wz-e2e-* binary. handshake-only (empty extras) is build-guarded at the facade too.
+#
+# The same set is built again on `facade-coop`, the host's cooperative engine in the runtime's
+# place: the facade's features name the parts of that engine a build carries, and no other lane
+# builds it with a part left out or through the facade at all.
 layer_c4b_facade_subset_matrix() {
     local i
-    local -a planes features
+    local -a planes features coop_planes coop_features
     _c4b_build() {
         (cd crates && cargo build -p wz --no-default-features --features "$1" --quiet)
     }
     _runci_forms_into planes features consumer-planes facade-unicast || return 1
+    _runci_forms_into coop_planes coop_features consumer-planes facade-coop || return 1
     _runci_legs_open C4b || return 1
     for i in "${!features[@]}"; do
         _runci_leg "${planes[i]}" -- _c4b_build "${features[i]}"
+    done
+    for i in "${!coop_features[@]}"; do
+        _runci_leg "coop.${coop_planes[i]}" -- _c4b_build "${coop_features[i]}"
     done
     _runci_legs_close
 }
@@ -22550,10 +22579,17 @@ print(found[0])')" || [[ -z "$bin" ]]; then
     # closed after a call that returned) and prints its counts; a put is held to no allocation; a
     # build that takes its memory at open is held to a named error at every point and to traffic
     # that allocates nothing. One test at a time: each sweep runs its own processes in parallel.
+    # Run in two forms: the fewest capabilities the legs need, and the preset's default build,
+    # whose tables are taken at their first row (`tables-on-use`), so a link the heap has no room
+    # for meets the default's own allocations at the open. Both name the library's threads
+    # (`thread-names`): a sweep tells the allocations of a call apart by the thread that made each.
     wz_test_args wz-capi-pico allocation_faults
     _runci_leg allocation-faults -- _runci_guarded_test "S allocation faults, cooperative engine" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features os-host,app-transport,link-tcp,peer,query,queryable,multi-thread \
+        --features os-host,app-transport,link-tcp,peer,query,queryable,multi-thread,thread-names \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
+    _runci_leg allocation-faults-default -- _runci_guarded_test "S allocation faults, default build" \
+        cargo test -p wz-capi-pico --features app-transport,thread-names \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
 
     # The link legs (`crates/wz-integration-tests/tests/it/files/pico_link_qos_on_wz_capi.rs`): one
@@ -26696,7 +26732,7 @@ layer_e6h_adminspace_config_hotreload() {
         wz_test_args wz-integration-tests wz_storage_host_config_hotreload_pico
         _runci_leg wz-storage-host-config-hotreload-pico --after demo -- _runci_guarded_test "E6h config-hotreload storage and volume lifecycles" \
             cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 --skip coop_engine
         # R2787 — the storage manager's DECLARATIVE document, written by a pico client
         # below `@/<zid>/peer/config/plugins/storage_manager/`. A SECOND build, and it
         # must come after the test above: the storage host applies a config-key write
@@ -26706,14 +26742,14 @@ layer_e6h_adminspace_config_hotreload() {
         _runci_leg demo-zenoh-config-clippy -- _e6h_cargo clippy -p wz-ap-demo --features adminspace-config-hotreload,zenoh-config -- -D warnings
         wz_test_args wz-integration-tests wz_storage_host_plugins_section_pico
         _runci_leg wz-storage-host-plugins-section-pico --after demo-zenoh-config -- _runci_guarded_test "E6h wz-storage-host-plugins-section-pico" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 --skip coop_engine
         # A `--config` file ALONE hosts the storage it declares and binds the endpoint
         # it names (a peer-mode document that declares a storage selects the storage
         # host). Same binary as the test above, for the same reason, and its clients
         # are the demo itself, so it needs no pico CLI.
         wz_test_args wz-integration-tests wz_storage_host_from_config_alone
         _runci_leg wz-storage-host-from-config-alone --after demo-zenoh-config -- _runci_guarded_test "E6h wz-storage-host-from-config-alone" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 --skip coop_engine
         # §5.23 `adminspace-core` — the config's `metadata`, served by this same
         # build's storage host from a `--config` FILE and compared byte for byte with
         # what a stock zenohd serves for the same value. Same binary as the test
@@ -26721,7 +26757,42 @@ layer_e6h_adminspace_config_hotreload() {
         # zenohd is the one this job's Layer Z provisions.
         wz_test_args wz-integration-tests wz_storage_host_metadata_matches_zenohd
         _runci_leg wz-storage-host-metadata-matches-zenohd --after demo-zenoh-config -- _runci_guarded_test "E6h wz-storage-host-metadata-matches-zenohd" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 --skip coop_engine
+        # The cooperative engine's storage host (`--coop-engine --storage-host`, the storage
+        # manager a plugin of its node): each leg above in its `coop_engine` form, on a THIRD
+        # build that comes after the legs above for the reason the second one does. Named
+        # `--exact` one per invocation, like E13c, so a rename fails the lane.
+        _runci_leg demo-coop -- _e6h_cargo build -p wz-ap-demo --features engine-coop,zenoh-config --quiet
+        wz_test_args wz-integration-tests wz_storage_host_config_hotreload_pico
+        _runci_leg coop.wz-storage-host-config-hotreload-volume-lifecycle-via-pico-coop-engine --after demo-coop -- _runci_guarded_test "E6h cooperative wz_storage_host_config_hotreload_volume_lifecycle_via_pico_coop_engine" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}wz_storage_host_config_hotreload_volume_lifecycle_via_pico_coop_engine"
+        wz_test_args wz-integration-tests wz_storage_host_config_hotreload_pico
+        _runci_leg coop.wz-storage-host-config-hotreload-state-flip-via-pico-coop-engine --after demo-coop -- _runci_guarded_test "E6h cooperative wz_storage_host_config_hotreload_state_flip_via_pico_coop_engine" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}wz_storage_host_config_hotreload_state_flip_via_pico_coop_engine"
+        wz_test_args wz-integration-tests wz_storage_host_plugins_section_pico
+        _runci_leg coop.wz-storage-host-plugins-section-drives-the-storage-manager-via-pico-coop-engine --after demo-coop -- _runci_guarded_test "E6h cooperative wz_storage_host_plugins_section_drives_the_storage_manager_via_pico_coop_engine" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}wz_storage_host_plugins_section_drives_the_storage_manager_via_pico_coop_engine"
+        wz_test_args wz-integration-tests wz_storage_host_plugins_section_pico
+        _runci_leg coop.wz-storage-host-plugins-section-from-a-config-file-serves-via-pico-coop-engine --after demo-coop -- _runci_guarded_test "E6h cooperative wz_storage_host_plugins_section_from_a_config_file_serves_via_pico_coop_engine" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}wz_storage_host_plugins_section_from_a_config_file_serves_via_pico_coop_engine"
+        wz_test_args wz-integration-tests wz_storage_host_from_config_alone
+        _runci_leg coop.wz-storage-host-from-a-config-file-alone-hosts-its-storage-and-applies-its-listen-endpoint-coop-engine --after demo-coop -- _runci_guarded_test "E6h cooperative wz_storage_host_from_a_config_file_alone_hosts_its_storage_and_applies_its_listen_endpoint_coop_engine" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}wz_storage_host_from_a_config_file_alone_hosts_its_storage_and_applies_its_listen_endpoint_coop_engine"
+        wz_test_args wz-integration-tests wz_storage_host_metadata_matches_zenohd
+        _runci_leg coop.wz-storage-host-serves-its-config-metadata-as-zenohd-does-coop-engine --after demo-coop -- _runci_guarded_test "E6h cooperative wz_storage_host_serves_its_config_metadata_as_zenohd_does_coop_engine" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}wz_storage_host_serves_its_config_metadata_as_zenohd_does_coop_engine"
     fi
     _runci_legs_close
 }
@@ -26765,7 +26836,21 @@ layer_e6i_storage_host_adminspace_read_deny() {
     else
         wz_test_args wz-integration-tests wz_storage_host_adminspace_read_deny_to_pico_zget
         _runci_leg read-deny-to-pico-zget --after demo -- _runci_guarded_test "E6i read-deny-to-pico-zget" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --skip coop_engine
+        # The same three legs on the cooperative engine's storage host, whose admin space is the
+        # zenoh crate's, in their `coop_engine` forms on a build of their own after the one above.
+        _runci_leg demo-coop -- _e6i_cargo build -p wz-ap-demo --features engine-coop,zenoh-config --quiet
+        local e6i_leg
+        for e6i_leg in \
+            wz_storage_host_adminspace_read_deny_seen_by_pico_z_get_coop_engine \
+            wz_storage_host_adminspace_read_permit_flips_over_the_wire_coop_engine \
+            wz_storage_host_refuses_a_config_write_without_the_permit_coop_engine; do
+            wz_test_args wz-integration-tests wz_storage_host_adminspace_read_deny_to_pico_zget
+            _runci_leg "coop.${e6i_leg//_/-}" --after demo-coop -- _runci_guarded_test "E6i cooperative $e6i_leg" \
+                cargo test -p wz-integration-tests \
+                "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+                --exact "${WZ_TEST_PREFIX}$e6i_leg"
+        done
     fi
     _runci_legs_close
 }
@@ -26806,7 +26891,15 @@ layer_e6j_admin_permit_per_get_one_session() {
     wz_test_args wz-integration-tests wz_storage_host_admin_permit_is_read_per_get_on_one_session
     _runci_leg permit-read-per-get-on-one-session --after demo,admin-probe -- _runci_guarded_test "E6j permit-read-per-get-on-one-session" cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" \
-        -- --ignored --quiet
+        -- --ignored --quiet --skip coop_engine
+    # The same script on the cooperative engine's storage host, on a build of its own after the
+    # one above (one demo path for every feature set).
+    _runci_leg demo-coop -- _e6j_cargo build -p wz-ap-demo --features engine-coop,zenoh-config --quiet
+    wz_test_args wz-integration-tests wz_storage_host_admin_permit_is_read_per_get_on_one_session
+    _runci_leg coop.permit-read-per-get-on-one-session --after demo-coop,admin-probe -- _runci_guarded_test "E6j cooperative permit-read-per-get-on-one-session" cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" \
+        -- --ignored --quiet \
+        --exact "${WZ_TEST_PREFIX}wz_storage_host_admin_read_permit_is_resolved_per_get_not_per_connection_coop_engine"
     _runci_legs_close
 }
 

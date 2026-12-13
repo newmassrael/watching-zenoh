@@ -4655,15 +4655,14 @@ name = "wz-replay"
 version = "0.1.0"
 dependencies = [
  "log",
- "tokio",
- "wz",
  "wz-analyze",
  "wz-capture",
  "wz-codecs",
+ "wz-host-test-support",
  "wz-packet-fixtures",
- "wz-runtime-tokio-test-support",
  "wz-session-core",
  "wz-workload",
+ "zenoh",
 ]
 
 [[package]]

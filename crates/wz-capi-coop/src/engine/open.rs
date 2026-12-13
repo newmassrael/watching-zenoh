@@ -49,8 +49,9 @@ pub(in crate::engine) struct LentBeside {
     ))]
     pub(in crate::engine) router: Option<SessionReassembly>,
     /// The rows of the faces' read slots and send places the plan laid out, the dial role's
-    /// first (`ArenaPlan::lay_direct_faces`), which the open lends and makes.
-    #[cfg(any(feature = "listen", feature = "group"))]
+    /// first (`ArenaPlan::lay_direct_faces`): what the open counts them by where the tables take
+    /// their memory on use, and the claims of the faces' leaders by.
+    #[cfg(all(any(feature = "listen", feature = "group"), any(wz_on_use, wz_leaders)))]
     pub(in crate::engine) face_rows: usize,
     /// The links the plan holds buffers for: the rows of the session's link admission, and the gates
     /// of its gate table where the tables take their memory on use.
@@ -87,6 +88,11 @@ pub(in crate::engine) struct OpenHold<
     /// Let go of first on a refusal, before the parts written in place: each is lent from the
     /// arena the place holds last.
     beside: core::mem::ManuallyDrop<LentBeside>,
+    /// The rows of the faces and the groups the lend lent from the arena, no table made over them
+    /// until the open makes it (`Self::face_slots`, `Self::group_table`): they hold no value, so
+    /// neither a refusal nor the hold given up drops anything of them.
+    #[cfg(all(not(wz_on_use), any(feature = "listen", feature = "group")))]
+    rows: region::LentRows<L, C, Abi>,
     /// The engine's place: written in part, so let go of as a claim, which drops nothing of it.
     claim: SharedClaim<Session<L, C, Abi>>,
 }
@@ -104,6 +110,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the claim's place is valid for writes of an engine, aligned for it, so the place
         // of its lock lies inside it and is not null.
         unsafe { Session::state_place(NonNull::new_unchecked(self.engine_at())) }.as_ptr()
+    }
+
+    /// The table of chain buffers the faces' Routers stage their chains in.
+    #[cfg(any(
+        feature = "group",
+        all(feature = "listen", feature = "reassembly-router")
+    ))]
+    fn chains(&self) -> &ChainSource {
+        // SAFETY: as `Self::endpoints`.
+        unsafe { &(*self.state_at()).engine.face_chains }
     }
 
     /// The lookup of the dial walk, where the session looks its node up.
@@ -161,38 +177,129 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             feature = "queryable"
         ))]
         let engine = self.engine_at();
-        let core = self.state_at();
         // SAFETY: the hold holds what the lend lent beside the place and each part it wrote at the
         // place (`lend_session`), each whole and dropped by nothing else; each is let go of once,
-        // here, where it lies: what was lent beside the place first, the transport's parts before
-        // the session's, the registry before the plane, the region's state after
-        // every table that keeps a key there, the arena last. The claim, a field dropped after this
+        // in the order the session's own drop lets go of them: what was lent beside the place
+        // first, the kept publishes' table before the state, as the session's drop empties it,
+        // the state's parts the lend wrote (`let_go_state`), and the kept requests after the
+        // state, as the session's fields after its state. The claim, a field dropped after this
         // body, gives the place back and drops nothing of it.
         unsafe {
             core::mem::ManuallyDrop::drop(&mut self.beside);
-            let transport = addr_of_mut!((*core).engine.transport);
-            drop_part(addr_of_mut!((*core).engine.face_chains));
-            drop_part(addr_of_mut!((*transport).endpoints));
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             drop_part(addr_of_mut!((*engine).handed));
-            drop_part(addr_of_mut!((*core).keys));
-            drop_part(addr_of_mut!((*core).faces));
-            drop_part(addr_of_mut!((*core).app));
-            drop_part(addr_of_mut!((*core).departed));
-            drop_part(addr_of_mut!((*core).decl_watches));
-            drop_part(addr_of_mut!((*core).delivery));
-            drop_part(addr_of_mut!((*core).gets));
-            #[cfg(feature = "queryable")]
-            drop_part(addr_of_mut!((*core).plane));
-            #[cfg(feature = "lookup-walk")]
-            drop_part(addr_of_mut!((*core).engine.lookup));
+            let_go_state(self.state_at(), Written::Lent);
             #[cfg(feature = "queryable")]
             drop_part(addr_of_mut!((*engine).requests_kept));
-            drop_part(addr_of_mut!((*core).holds.places));
-            drop_part(addr_of_mut!((*core).holds._state));
-            #[cfg(not(wz_on_use))]
-            drop_part(addr_of_mut!((*core).holds.arena));
         }
+    }
+}
+
+/// How much of the session's state is written at the engine's place: the parts the open's lend
+/// wrote, an open refused after the lend and before its engine was finished, or the whole state.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::engine) enum Written {
+    /// The parts `lend_session` writes.
+    Lent,
+    /// Every part: the state of a session the open finished.
+    Whole,
+}
+
+/// Let go of the session's state at `core`, each part once and where it lies, in the order the
+/// state declares its parts: the engine's half, the faces, the application's tables and what the
+/// faces that went owe, the watches and the delivery, the keys after every table that keeps one
+/// there, the planes, and the held parts last, the arena last of them. One body for the session's
+/// drop (`Written::Whole`) and for an open refused after its lend (`Written::Lent`), which lets go
+/// of the parts the lend wrote in that same order and passes over the rest, which it never wrote:
+/// the state's cell drops none of it.
+///
+/// # Safety
+/// `core` is the place of the session's state, the parts `written` names whole there and dropped
+/// by nothing else, and nothing reads the state after.
+#[inline(never)]
+pub(in crate::engine) unsafe fn let_go_state<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    core: *mut EngineState<L, C, Abi>,
+    written: Written,
+) {
+    // Every part of the state named, no rest: a part the state gains fails the build here until
+    // this body lets it go.
+    let _ = |state: &EngineState<L, C, Abi>| {
+        let wz_session_core::session_state::SessionState {
+            engine: _,
+            faces: _,
+            app: _,
+            departed: _,
+            watchers: _,
+            decl_watches: _,
+            delivery: _,
+            entities: _,
+            keys: _,
+            key_ids: _,
+            local_requests: _,
+            matching: _,
+            replay_pacing: _,
+            plane: _,
+            gets: _,
+            holds:
+                StateHolds {
+                    places: _,
+                    #[cfg(feature = "link-admission")]
+                        _admission: _,
+                    _state: _,
+                    #[cfg(not(wz_on_use))]
+                        arena: _,
+                },
+        } = state;
+    };
+    let whole = written == Written::Whole;
+    // SAFETY: the caller's, for each part `written` names; a part it does not is passed over.
+    unsafe {
+        if whole {
+            drop_part(addr_of_mut!((*core).engine));
+        } else {
+            drop_part(addr_of_mut!((*core).engine.face_chains));
+            drop_part(addr_of_mut!((*core).engine.transport.endpoints));
+            #[cfg(feature = "lookup-walk")]
+            drop_part(addr_of_mut!((*core).engine.lookup));
+        }
+        drop_part(addr_of_mut!((*core).faces));
+        drop_part(addr_of_mut!((*core).app));
+        drop_part(addr_of_mut!((*core).departed));
+        if whole {
+            drop_part(addr_of_mut!((*core).watchers));
+        }
+        drop_part(addr_of_mut!((*core).decl_watches));
+        drop_part(addr_of_mut!((*core).delivery));
+        if whole {
+            drop_part(addr_of_mut!((*core).entities));
+        }
+        drop_part(addr_of_mut!((*core).keys));
+        if whole {
+            drop_part(addr_of_mut!((*core).key_ids));
+            drop_part(addr_of_mut!((*core).local_requests));
+            drop_part(addr_of_mut!((*core).matching));
+            drop_part(addr_of_mut!((*core).replay_pacing));
+        }
+        // The lend writes the queryables' plane where the build holds one.
+        #[cfg(feature = "queryable")]
+        drop_part(addr_of_mut!((*core).plane));
+        #[cfg(not(feature = "queryable"))]
+        if whole {
+            drop_part(addr_of_mut!((*core).plane));
+        }
+        drop_part(addr_of_mut!((*core).gets));
+        drop_part(addr_of_mut!((*core).holds.places));
+        #[cfg(feature = "link-admission")]
+        if whole {
+            drop_part(addr_of_mut!((*core).holds._admission));
+        }
+        drop_part(addr_of_mut!((*core).holds._state));
+        #[cfg(not(wz_on_use))]
+        drop_part(addr_of_mut!((*core).holds.arena));
     }
 }
 
@@ -213,13 +320,12 @@ unsafe fn drop_part<T: ?Sized>(part: *mut T) {
 
 impl<'h> OpenFrom<'h> {
     /// The plan the open reserves and lends by: a region's, read where the region keeps it, or
-    /// (`runtime-plan`) the rows of `shape`, the config's over the session's links
-    /// (`PlanShape::over`), under the config's limits, and after them those its holds name
+    /// (`runtime-plan`) the rows of the config's shape over the session's links
+    /// (`SessionPlan::shape`), under the config's limits, and after them those its holds name
     /// (`lay_out_open`), laid out in `laid_out`, which the open's frame holds: the plan is read
     /// where it lies and never handed back by value.
     fn plan<'p>(
         &self,
-        #[cfg(any(feature = "runtime-plan", test))] shape: crate::arena::PlanShape,
         #[cfg(any(feature = "runtime-plan", test))] config: &CoopConfig<Counted>,
         #[cfg(any(feature = "runtime-plan", test))] laid_out: &'p mut core::mem::MaybeUninit<
             RegionPlan,
@@ -231,7 +337,7 @@ impl<'h> OpenFrom<'h> {
         match *self {
             Self::Region(region) => Ok(region.plan()),
             #[cfg(any(feature = "runtime-plan", test))]
-            Self::Config(ref holds) => {
+            Self::Config(ref holds, shape) => {
                 #[cfg(feature = "runtime-plan")]
                 let mut open = OpenPlan::blank();
                 #[cfg(not(feature = "runtime-plan"))]

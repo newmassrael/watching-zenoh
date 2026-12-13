@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 81,
+ "revision": 82,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -30,7 +30,7 @@
   },
   {
    "revision": 12,
-   "reason": "R0: the extension final form (docs/design/zext-conventions.md), the one re-baseline before the first release.",
+   "reason": "The extension final form, the conventions the opening comment of zext.h states, the one re-baseline before the first release.",
    "rebase": "before first release",
    "breaks": [
     "function zext_advanced_subscriber_losses removed",
@@ -3280,7 +3280,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 81",
+  "ZEXT_ABI_REVISION": "= 82",
   "ZEXT_API": "text ",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -3380,6 +3380,7 @@
   "ZEXT_CAP_PEER": "= 3",
   "ZEXT_CAP_PEER_SLOTS": "= 127",
   "ZEXT_CAP_PLACED_CHANNELS": "= 63",
+  "ZEXT_CAP_PREPARED_GROUP_PUTS": "= 147",
   "ZEXT_CAP_PROTO_TEXT": "= 58",
   "ZEXT_CAP_PUBLICATION_OPTIONS": "= 45",
   "ZEXT_CAP_PUBLICATION_TARGETS": "= 136",
@@ -3412,6 +3413,7 @@
   "ZEXT_CAP_SUPERVISION": "= 20",
   "ZEXT_CAP_SWITCH_DOORS": "= 66",
   "ZEXT_CAP_TESTING_DOORS": "= 104",
+  "ZEXT_CAP_THREAD_NAMES": "= 148",
   "ZEXT_CAP_TIME_BASE": "= 60",
   "ZEXT_CAP_TLS_EMPTY_ROOTS_REFUSED": "= 120",
   "ZEXT_CAP_TLS_MATERIAL_AT_LINK": "= 119",
@@ -3643,6 +3645,7 @@
   "ZEXT_FEATURE_PANIC_REPORT_FORMATTED": "= 0",
   "ZEXT_FEATURE_PEER_SLOTS": "= 1",
   "ZEXT_FEATURE_PLACED_CHANNELS": "= 1",
+  "ZEXT_FEATURE_PREPARED_GROUP_PUTS": "= 0",
   "ZEXT_FEATURE_PROTO_TEXT": "= 1",
   "ZEXT_FEATURE_PUBLICATION_OPTIONS": "= 1",
   "ZEXT_FEATURE_PUBLICATION_TARGETS": "= 1",
@@ -3671,6 +3674,7 @@
   "ZEXT_FEATURE_SUPERVISION": "= 1",
   "ZEXT_FEATURE_SWITCH_DOORS": "= 1",
   "ZEXT_FEATURE_TESTING_DOORS": "= 0",
+  "ZEXT_FEATURE_THREAD_NAMES": "= 1",
   "ZEXT_FEATURE_TIME_BASE": "= 1",
   "ZEXT_FEATURE_TLS_EMPTY_ROOTS_REFUSED": "= 1",
   "ZEXT_FEATURE_TLS_MATERIAL_AT_LINK": "= 1",
