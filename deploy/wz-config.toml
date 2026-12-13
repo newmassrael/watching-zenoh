@@ -4663,46 +4663,6 @@ zenoh = "none"
 reason = "No key of upstream's configuration bounds the sessions a process opens: zenoh-pico allocates each session on its heap (`vendor/zenoh-pico/src/api/api.c` @ `(_z_session_t *)z_malloc(sizeof(_z_session_t));`) and reaches it from a weak handle there. The count binds a build on the fixed storage policy, whose table lies in static memory, two words a row under one lock (4 KiB on a 64-bit host); a build on the heap policy takes a row of the heap for an open that finds none vacant and keeps it for the next open, so nothing bounds its sessions but the heap, as zenoh-pico's. Two hundred fifty-six rows hold the sessions a host program opens at once, and the parallel run of a test suite, whose tests open their sessions side by side in one process, stays under them."
 
 [[limit]]
-id = "HOST_THREADS"
-kconfig = "WZ_LIMIT_HOST_THREADS"
-kind = "bound"
-driven = "local"
-default = 24
-storage = "capacity"
-scope = "runtime"
-binding_heap = "build"
-binding_fixed = "build"
-wire = "none"
-crate = "wz-host-sync"
-help = '''
-The threads a host process runs at once through the library: the records of
-the one pool a host's threads are started from, which lie in static memory, a
-read task of each open session among them (two each for a library whose read
-task is a team). A thread past them is refused as a system that gives no
-thread refuses it, and the open that asked for it fails. A task a program
-starts through the zenoh-c ABI (z_task_init) is a thread of the same pool, so
-the z_task a program runs at once are bound by HOST_THREADS, and one past them
-is refused with Z_EINVAL. An MCU image sizes its own kernel's threads in its
-own Kconfig and holds no such pool.
-'''
-
-# The threads the library starts are so many for each session the program holds and a pool of the
-# process beside them, so the bound follows HELD_SESSIONS: the resolver computes it, no build writes it.
-[limit.derived]
-per = "HELD_SESSIONS"
-each = 2
-plus = 16
-reason = "Each session the library holds open runs one read task, a team of two threads where its reads lead and follow each other (`crates/wz-capi-coop/src/engine.rs` @ `pub(crate) const READ_TEAM: usize = 2;`, upstream's two receive workers, `commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`), and one thread where its faces go to the process's pool of owners, which serves every session at once and is at most sixteen wide (`crates/wz-capi-coop/src/engine/owners.rs` @ `pub(crate) const MOST_OWNERS: usize = 16;`). So the library's own threads are at most two for each of HELD_SESSIONS and sixteen beside them; a reception supervisor's polling task and a program's z_task share the sixteen, as the owners' pool is as wide as the CPUs and a host of sixteen of them is the widest it takes. The engine holds its two counts to these (`HOST_THREADS_DEMAND`), so a wider team or pool does not compile at the defaults."
-
-[limit.upstream]
-zenoh = "none"
-reason = "No key of upstream's configuration bounds the threads a process runs: zenoh runs every session of a process on the worker threads of its one runtime, and zenoh-pico starts each session's tasks on the system's threads with no count of its own. A host build holds its floor at the default of HELD_SESSIONS, 24 records (one word of the pool's taken bits, 88 bytes a record on a 64-bit host, about 2.1 KiB), the most its own threads take with every session open."
-
-[limit.zenoh_preset]
-value = 1024
-reason = "A zenoh preset bounds no sessions of a process, so its threads must not bind before the engine table does: 1024 records start the two-thread read team of 512 sessions, twice the 256 rows of ENGINE_ROWS's fixed table, so the table binds first on the fixed policy and a heap-policy program opens five hundred sessions at once. It costs 1024 records of 88 bytes and sixteen 8-byte words of taken bits, about 88 KiB of zeroed static memory, resident only as records are taken, and is over the floor the derivation holds at HELD_SESSIONS's default, which bounds the sessions of the pico ABI and not a zenoh preset's. The tasks a program starts through the zenoh-c ABI (`z_task_init`) are threads of the same pool, so the z_task a program runs at once are bound by HOST_THREADS and one past them is refused with `Z_EINVAL`, where zenoh-c starts each on a thread of the system with no count of its own."
-
-[[limit]]
 id = "HELD_SAMPLES"
 kconfig = "WZ_LIMIT_HELD_SAMPLES"
 kind = "bound"

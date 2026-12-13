@@ -42,12 +42,6 @@ path = "src/lib.rs"
 # nothing with it.
 alloc = []
 
-# `limits-zenoh`: the build is a zenoh preset's, so the limits this crate sizes storage by take a
-# zenoh preset's default (`src/limits_generated.rs`): the pool of threads starts as many as the
-# preset's sessions need, as zenoh bounds no sessions of a process. The session core's own
-# `limits-zenoh` turns it on, so the two read one value. Off, every limit keeps the declared default.
-limits-zenoh = []
-
 # A build of one thread: a library every call of which comes from one thread at a time and which
 # starts no thread, as zenoh-pico's single-threaded build is (`wz-capi-pico`'s `single-thread`).
 # A lock is a flag read and written with loads and stores, a condition variable's notification does

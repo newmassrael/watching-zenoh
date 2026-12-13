@@ -6564,34 +6564,6 @@ pub(crate) const READ_TEAM: usize = 2;
 #[cfg(feature = "read-team")]
 const TEAM_PLACES: usize = READ_TEAM - 1;
 
-/// The threads of one session's read task: [`READ_TEAM`] where its reads are a team, else one.
-#[cfg(feature = "read-team")]
-const READ_TASK_THREADS: usize = READ_TEAM;
-/// The threads of one session's read task: [`READ_TEAM`] where its reads are a team, else one.
-#[cfg(not(feature = "read-team"))]
-const READ_TASK_THREADS: usize = 1;
-
-/// The threads of the process's pool of owners beside every session's read task, none where the
-/// faces do not go to such a pool.
-#[cfg(wz_owners)]
-const OWNER_THREADS: usize = owners::MOST_OWNERS;
-/// The threads of the process's pool of owners beside every session's read task, none where the
-/// faces do not go to such a pool.
-#[cfg(not(wz_owners))]
-const OWNER_THREADS: usize = 0;
-
-/// The most threads of the host's pool the library's own threads take: the read task of each
-/// session a program holds and the pool of owners. `HOST_THREADS` is derived from `HELD_SESSIONS`
-/// by two threads a session and sixteen beside them (`deploy/wz-config.toml`), so a team or a
-/// pool wider than that derivation fails to compile rather than refusing a read task at an open.
-const HOST_THREADS_DEMAND: usize = caps::HELD_SESSIONS
-    .saturating_mul(READ_TASK_THREADS)
-    .saturating_add(OWNER_THREADS);
-const _: () = assert!(
-    HOST_THREADS_DEMAND <= caps::HOST_THREADS,
-    "the library's own threads at HELD_SESSIONS sessions are more than HOST_THREADS"
-);
-
 /// The threads of the library's read task past its first (`read-team`), each the identity of a
 /// thread made by the start and joined by the stop, none where the system gave none.
 #[cfg(feature = "read-team")]
