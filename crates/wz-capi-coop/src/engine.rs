@@ -23254,6 +23254,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Whether the session has one reader: its `concurrent-reads` policy is off, or the build's
+    /// reads do not lead and follow each other.
+    pub fn has_one_reader(&self) -> bool {
+        #[cfg(wz_leaders)]
+        {
+            self.sole_reader
+        }
+        #[cfg(not(wz_leaders))]
+        {
+            true
+        }
+    }
+
     /// The session's [`SessionDrive::read_task_is_running`].
     #[cfg(feature = "threads")]
     pub fn read_task_is_running(&self) -> bool {
