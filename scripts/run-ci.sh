@@ -4323,6 +4323,8 @@ layer_c0_test_discipline() {
     _runci_leg rust_fmt_scope.selftest -- bash scripts/lib/rust-fmt-scope.sh --selftest
     # The commit hook's offline lock grading, under errexit, with a cargo stub that fails.
     _runci_leg lock_offline_grade.selftest -- bash scripts/lib/lock-offline-grade.sh --selftest
+    # What the commit hook asks of the commit being made, by four of the gates below, each refusing once.
+    _runci_leg change_gates.selftest -- bash scripts/lib/change-gates.sh --selftest
     _runci_leg changed_crate_packages.selftest -- python3 scripts/lib/changed_crate_packages.py --selftest
     _runci_leg merge_tests.selftest -- python3 scripts/lib/merge_tests.py --selftest
     # The landing flow's phases and the hooks' sections, read from the queue's log and from bash's

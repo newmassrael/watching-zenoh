@@ -39,7 +39,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::LOCATION;
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Origin, Reads, Report};
+use crate::gate::{Context, Found, Gate, Moved, Origin, Reads, Report};
 
 use super::no_heap_ratchet_gate::pyjson::{self, Pj};
 
@@ -131,6 +131,70 @@ fn metadata(cx: &Context, corpus: &Corpus) -> Result<(Features, Dirs), String> {
     Ok((feats, dirs))
 }
 
+/// [`metadata`] of a tree cargo cannot run in, a commit not made yet: what its manifests state.
+fn stated(corpus: &Corpus) -> Result<(Features, Dirs), String> {
+    const WORKSPACE: &str = "crates/Cargo.toml";
+    let manifest = |path: &str| {
+        corpus
+            .toml(path)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("no manifest {path}"))
+    };
+    let members = manifest(WORKSPACE)?
+        .get("workspace")
+        .and_then(|w| w.get("members")?.as_array())
+        .ok_or_else(|| format!("{WORKSPACE} names no members"))?;
+    let mut feats = Features::new();
+    let mut dirs = Dirs::new();
+    for member in members {
+        let dir = format!("crates/{}", member.as_str().unwrap_or(""));
+        let table = manifest(&format!("{dir}/Cargo.toml"))?;
+        let name = table
+            .get("package")
+            .and_then(|p| p.get("name")?.as_str())
+            .ok_or_else(|| format!("{dir}/Cargo.toml names no package"))?
+            .to_string();
+        feats.insert(name.clone(), features_of(table));
+        dirs.push((dir, name));
+    }
+    Ok((feats, dirs))
+}
+
+/// The features of a manifest as cargo counts them: those it states, and each optional
+/// dependency no feature names as `dep:<name>`.
+fn features_of(manifest: &toml::Table) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut taken = BTreeSet::new();
+    for (name, uses) in manifest
+        .get("features")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flatten()
+    {
+        out.insert(name.clone());
+        let uses = uses.as_array().into_iter().flatten();
+        taken.extend(uses.filter_map(|u| u.as_str()?.strip_prefix("dep:")));
+    }
+    let targets = manifest
+        .get("target")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, target)| target.as_table());
+    for table in std::iter::once(manifest).chain(targets) {
+        for kind in ["dependencies", "build-dependencies"] {
+            let deps = table.get(kind).and_then(toml::Value::as_table);
+            for (name, dep) in deps.into_iter().flatten() {
+                let optional = dep.get("optional").and_then(toml::Value::as_bool);
+                if optional == Some(true) && !taken.contains(name.as_str()) {
+                    out.insert(name.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The crate a file lives in, so a command with no `-p` still resolves.
 fn owner<'d>(path: &str, dirs: &'d Dirs) -> Option<&'d str> {
     let mut best: Option<&(String, String)> = None;
@@ -147,6 +211,12 @@ fn owner<'d>(path: &str, dirs: &'d Dirs) -> Option<&'d str> {
 /// One site whose package was not resolved: (path, token, line).
 type Unresolved = (String, String, usize);
 
+/// Whether the scan reads `path`: not the frozen ledger, nor the verifier's sources (the gates'
+/// ports), whose fixtures spell commands no lane runs, as the script's did.
+fn is_read(path: &str) -> bool {
+    !path.starts_with("docs/.atomic/") && !path.starts_with("tools/wz-verify/")
+}
+
 /// (sites adjudicated, findings, unresolved sites), over `files` read by `read` (none for a path
 /// that is no file, or not UTF-8).
 fn scan(
@@ -159,9 +229,7 @@ fn scan(
     let mut findings = Vec::new();
     let mut unresolved = Vec::new();
     for rel in files {
-        // The verifier's sources (the gates' ports) read the tree: their
-        // fixtures spell commands no lane runs, as the script's do.
-        if rel.starts_with("docs/.atomic/") || rel.starts_with("tools/wz-verify/") {
+        if !is_read(rel) {
             continue;
         }
         let Some(text) = read(rel) else {
@@ -240,12 +308,43 @@ fn check(cx: &Context) -> Report {
         report.code = 1;
         return report;
     }
-    let declared: BTreeMap<(&str, &str), &str> = UNRESOLVED_DECLARED.iter().copied().collect();
+    hold_declared(&mut findings, &unresolved, |_| true);
+    if !findings.is_empty() {
+        report.out(format!(
+            "prose-features: FAIL -- {} finding(s)",
+            findings.len()
+        ));
+        for f in findings {
+            report.out(format!("  {f}"));
+        }
+        report.code = 1;
+        return report;
+    }
+    report.out(format!(
+        "prose-features: {adjudicated} feature name(s) in written-down cargo commands all exist, \
+         {} site(s) declared unresolvable and all still present",
+        UNRESOLVED_DECLARED.len()
+    ));
+    report
+}
+
+/// The sites no package was resolved for against `UNRESOLVED_DECLARED`, both ways, of the files
+/// `asks` names.
+fn hold_declared(
+    findings: &mut Vec<String>,
+    unresolved: &[Unresolved],
+    asks: impl Fn(&str) -> bool,
+) {
+    let declared: BTreeMap<(&str, &str), &str> = UNRESOLVED_DECLARED
+        .iter()
+        .copied()
+        .filter(|((rel, _), _)| asks(rel))
+        .collect();
     let seen: BTreeSet<(&str, &str)> = unresolved
         .iter()
         .map(|(rel, tok, _)| (rel.as_str(), tok.as_str()))
         .collect();
-    for (rel, tok, line) in &unresolved {
+    for (rel, tok, line) in unresolved {
         if !declared.contains_key(&(rel.as_str(), tok.as_str())) {
             findings.push(format!(
                 "{rel}:{line}: `--features {tok}` on a command whose package this gate cannot \
@@ -265,23 +364,33 @@ fn check(cx: &Context) -> Report {
             ));
         }
     }
-    if !findings.is_empty() {
-        report.out(format!(
-            "prose-features: FAIL -- {} finding(s)",
-            findings.len()
-        ));
-        for f in findings {
-            report.out(format!("  {f}"));
+}
+
+/// What the files `moved` names say of the packages `corpus` states. A command of a file that did
+/// not move is not read again where a manifest did: the whole scan is Layer C0's.
+fn changed(corpus: &Corpus, moved: &BTreeSet<String>) -> Result<Vec<Found>, String> {
+    let (feats, dirs) = stated(corpus)?;
+    let files: Vec<String> = moved.iter().cloned().collect();
+    let (_, mut findings, unresolved) = scan(&files, |rel| read_corpus(corpus, rel), &feats, &dirs);
+    hold_declared(&mut findings, &unresolved, |rel| moved.contains(rel));
+    Ok(findings
+        .into_iter()
+        .map(|text| Found {
+            key: without_line(&text),
+            text,
+        })
+        .collect())
+}
+
+/// A finding without the line its `<file>:<line>: ` names.
+fn without_line(finding: &str) -> String {
+    let mut parts = finding.splitn(3, ':');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(file), Some(line), Some(rest)) if line.bytes().all(|b| b.is_ascii_digit()) => {
+            format!("{file}:{rest}")
         }
-        report.code = 1;
-        return report;
+        _ => finding.to_string(),
     }
-    report.out(format!(
-        "prose-features: {adjudicated} feature name(s) in written-down cargo commands all exist, \
-         {} site(s) declared unresolvable and all still present",
-        UNRESOLVED_DECLARED.len()
-    ));
-    report
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -403,6 +512,11 @@ impl Gate for ProseFeature {
         selftest()
     }
 
+    fn change(&self, tree: &Corpus, moved: &Moved) -> Option<Result<Vec<Found>, String>> {
+        let asked = moved.paths.iter().any(|path| is_read(path));
+        asked.then(|| changed(tree, &moved.paths))
+    }
+
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
         match argv {
             [one] if one == "--selftest" => selftest(),
@@ -452,6 +566,32 @@ mod tests {
         ];
         let (n, findings, _) = scan(&files, |_| Some(line.clone()), &feats, &Dirs::new());
         assert_eq!((n, findings.len()), (0, 0));
+    }
+
+    #[test]
+    fn prose_feature_reads_the_features_cargo_counts_off_a_manifest() {
+        let manifest: toml::Table = "[package]\nname = \"a\"\n[features]\nstd = [\"dep:taken\"]\n\
+            [dependencies]\ntaken = { version = \"1\", optional = true }\n\
+            plain = \"1\"\nfree = { version = \"1\", optional = true }\n\
+            [target.'cfg(unix)'.dependencies]\nunixy = { version = \"1\", optional = true }\n"
+            .parse()
+            .unwrap();
+        let features: Vec<String> = features_of(&manifest).into_iter().collect();
+        assert_eq!(features, ["free", "std", "unixy"]);
+    }
+
+    /// The hook has no checkout of the commit to ask cargo in, so its reading of the manifests is
+    /// held to cargo's over this workspace.
+    #[test]
+    fn prose_feature_reads_this_workspaces_manifests_as_cargo_does() {
+        let cx = Context::new(crate::gate::this_repository());
+        let corpus = cx.corpus().unwrap();
+        let (feats, mut dirs) = stated(corpus).unwrap();
+        let (cargo_feats, mut cargo_dirs) = metadata(&cx, corpus).unwrap();
+        assert_eq!(feats, cargo_feats);
+        dirs.sort();
+        cargo_dirs.sort();
+        assert_eq!(dirs, cargo_dirs);
     }
 
     #[test]
