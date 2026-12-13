@@ -1028,17 +1028,21 @@ impl<E> CoopConfig<E> {
         self.traffic_policy.as_ref()
     }
 
-    /// The namespace a link of the session decorates its keys with (`LinkMaking::tell_made`):
-    /// none on a node, whose router decorates the keys of the session's own face alone
+    /// The namespace a link of the session decorates its keys with (`LinkMaking::tell_made`),
+    /// of the session's `namespace` as its open drew its keys (`EngineHalf::namespace`): none on
+    /// a node, whose router decorates the keys of the session's own face alone
     /// (`FaceRouter::with_local_namespace`), so that what it forwards for the other nodes goes
     /// out under the keys they named.
     #[cfg(feature = "routing-namespace")]
-    pub(crate) fn link_namespace(&self) -> Option<&SessionNamespace> {
+    pub(crate) fn link_namespace<'a>(
+        &self,
+        namespace: &'a Option<wz_session_core::namespace::Namespace>,
+    ) -> Option<&'a wz_session_core::namespace::Namespace> {
         #[cfg(feature = "router")]
         if self.node.is_some() {
             return None;
         }
-        self.namespace.as_ref()
+        namespace.as_ref()
     }
 }
 
@@ -7235,6 +7239,16 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// The config the session opened with, which counts its endpoints: their texts are the
     /// session's rows (`endpoints`).
     config: CoopConfig<Counted>,
+    /// The config's namespace with the keys its ingress tables hash a peer's ids under, drawn
+    /// once of the session's source at the open: each link's actions and a node's router take
+    /// it from here (`CoopConfig::link_namespace`).
+    #[cfg(feature = "routing-namespace")]
+    namespace: Option<wz_session_core::namespace::Namespace>,
+    /// The keys the session's router hashes the keys a remote chooses under, drawn once of the
+    /// session's source at the open, so the router, made at the first routing turn, reads no
+    /// source of its own (`router_role`).
+    #[cfg(feature = "router")]
+    router_keys: wz_router_core::hash::RemoteKeyHasher,
     /// The policies the session runs under, as its open was handed them: every link's session
     /// is given them, and the replay and the admission of a second link follow them.
     policy: SessionPolicy,
@@ -10154,7 +10168,7 @@ struct LinkMaking<'a, Abi: EngineCallbacks> {
     /// The session's routing namespace, which each link's actions carry from its making, none
     /// on a node ([`CoopConfig::link_namespace`]).
     #[cfg(feature = "routing-namespace")]
-    namespace: Option<&'a SessionNamespace>,
+    namespace: Option<&'a wz_session_core::namespace::Namespace>,
     /// The session's traffic policy, whose egress rules each link is given as its gate when it is
     /// made ([`CoopConfig::traffic_policy`]).
     #[cfg(feature = "interceptors")]
@@ -14446,6 +14460,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(all(feature = "group", not(feature = "grow-with-peers")))]
         let member_keys = wz_session_core::table_growth::NoKeys;
+        // The namespace's keys, drawn once of the session's one source where the config states a
+        // namespace: a session that states none draws nothing for it.
+        #[cfg(feature = "routing-namespace")]
+        let (namespace, entropy) = {
+            let mut entropy = entropy;
+            let namespace = match config.namespace.clone() {
+                Some(prefix) => Some(
+                    wz_session_core::namespace::Namespace::draw(prefix, &mut entropy)
+                        .map_err(|_| OpenError::EntropyUnavailable)?,
+                ),
+                None => None,
+            };
+            (namespace, entropy)
+        };
+        // The router's keys, drawn once of the session's one source: the router is made at the
+        // first routing turn, which has no refusal to give, so a source that gives none refuses the
+        // open here.
+        #[cfg(feature = "router")]
+        let (router_keys, entropy) = {
+            let mut entropy = entropy;
+            let keys = wz_router_core::hash::RemoteKeyHasher::draw(&mut entropy)
+                .map_err(|_| OpenError::EntropyUnavailable)?;
+            (keys, entropy)
+        };
         #[cfg(feature = "node-clock")]
         let node_clock = node_clock_of(&config, &wire, &policy)?;
         // The gossip over the rows the plan lent it, each row filled before the table is made over
@@ -14828,6 +14866,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "link-facts")]
             addr_of_mut!((*at).engine.links_lost).write(0);
             addr_of_mut!((*at).engine.config).write(config);
+            #[cfg(feature = "routing-namespace")]
+            addr_of_mut!((*at).engine.namespace).write(namespace);
+            #[cfg(feature = "router")]
+            addr_of_mut!((*at).engine.router_keys).write(router_keys);
             addr_of_mut!((*at).engine.policy).write(policy);
             #[cfg(feature = "key-set-closed")]
             addr_of_mut!((*at).engine.key_set).write(None);
@@ -14986,6 +15028,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             links_let_go: _,
                         session_time: _,
                         config: _,
+                        #[cfg(feature = "routing-namespace")]
+                            namespace: _,
+                        #[cfg(feature = "router")]
+                            router_keys: _,
                         policy: _,
                         #[cfg(feature = "key-set-closed")]
                             key_set: _,
@@ -15573,6 +15619,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn image_holds(&self, at: *const u8) -> bool {
         self.lock().0.holds._state.image_holds::<Self>(at)
+    }
+
+    /// The namespace the open drew its keys for, as the session holds it.
+    #[cfg(all(test, feature = "routing-namespace"))]
+    pub(crate) fn drawn_namespace(&self) -> Option<wz_session_core::namespace::Namespace> {
+        self.lock().0.engine.namespace.clone()
+    }
+
+    /// The keys the open drew for the session's router.
+    #[cfg(all(test, feature = "router"))]
+    pub(crate) fn drawn_router_keys(&self) -> wz_router_core::hash::RemoteKeyHasher {
+        self.lock().0.engine.router_keys
+    }
+
+    /// Whether the session's router is made (`Session::route_faces`).
+    #[cfg(all(test, feature = "router"))]
+    pub(crate) fn router_made(&self) -> bool {
+        self.router.get().is_some()
     }
 
     /// Whether `at` is a byte of the state the places of the session's own values lie in: the
