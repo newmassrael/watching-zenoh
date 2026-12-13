@@ -1129,7 +1129,9 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
         next
     }
 
+    // Out of line: the one walk of every caller that asks.
     #[cfg(feature = "liveliness")]
+    #[inline(never)]
     fn retracting(&self) -> bool {
         self.taken()
             .any(|(at, _)| self.get(at).is_some_and(|place| place.row.retracting))

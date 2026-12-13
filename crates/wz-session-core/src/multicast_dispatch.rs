@@ -3213,7 +3213,12 @@ impl<const SLOTS: usize, const CAP: usize, S> MemberChains<crate::face_rejoin::R
 where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
 {
-    type Staged<'f> = crate::face_rejoin::StagedMember<S::Chain>;
+    // The channel the fragment came on, its sequence number there and its priority, which the walk
+    // of the message reads, and what the row's buffers read.
+    type Staged<'f> = (
+        (bool, u64, crate::qos::Priority),
+        crate::face_rejoin::FragmentRead<S::Chain>,
+    );
 
     fn clear_channel(
         &mut self,
@@ -3252,9 +3257,8 @@ where
             payload,
             ..
         } = fragment;
-        self.read_fragment(
+        let read = self.read(
             chains,
-            sn,
             crate::face_rejoin::FaceFragment {
                 reliable,
                 follows,
@@ -3263,21 +3267,21 @@ where
                 markers: honours_markers.then_some(markers),
                 payload,
             },
-        )
+        );
+        ((reliable, sn, priority), read)
     }
 
     fn hand<F: crate::driver_loop::EventSink + ?Sized>(
         &mut self,
-        staged: Self::Staged<'_>,
+        (channel, read): Self::Staged<'_>,
         _now_ms: u64,
         face: crate::driver_loop::ChainFace<'_>,
         sink: &mut F,
     ) {
         use crate::driver_loop::ReassemblyDropReason;
         use crate::face_rejoin::Rejoin;
-        let channel = staged.channel();
         let mut dropped_by_decode = None;
-        let rejoined = self.hand_staged(staged, |chain| {
+        let rejoined = crate::face_rejoin::MemberRejoin::hand(self, read, |chain| {
             dropped_by_decode = crate::driver_loop::walk_rejoined(chain, channel, face, &mut *sink);
         });
         // A first fragment that finds no buffer drops its message, reported as the Router reports

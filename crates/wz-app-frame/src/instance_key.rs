@@ -71,17 +71,19 @@
 //! drops are apart, [`DEFAULT_REPORT_INTERVAL_MS`] when it is not stated and
 //! every drop when it is 0.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
 use wz_app_schema::json_doc::describe;
+use wz_app_schema::refusal;
 use wz_session_core::instance_admission::{admit, Admission};
 use wz_session_core::json5::Json5Value;
 use wz_session_core::text_out::{show, PieceOut, Pieces, StrDebug};
 use wz_session_core::{put_pieces, sentence};
 
-use crate::e2e_profile::{optional, read_json, DocError, Pointer};
+use crate::e2e_profile::{optional, read_json, DocError, Pointer, Refused};
 use crate::e2e_receiver::{ReceiveError, Receiver, Status, Verdict};
 use crate::e2e_stream_sender::{Protected, SendError, StreamSender, Written};
 use crate::proto_decode::{AtPath, Item, SchemaMessage, SchemaSet, MAX_DECODE_DEPTH};
@@ -279,6 +281,15 @@ pub enum NewError {
     },
 }
 
+/// A refusal on its way out of the description's reader: one word, as [`Refused`] is.
+type Unmade = Box<NewError>;
+
+impl From<Refused> for Unmade {
+    fn from(refused: Refused) -> Self {
+        Unmade::new(NewError::Description(*refused))
+    }
+}
+
 wz_session_core::nested_pieces!(NewError);
 
 impl Pieces for NewError {
@@ -367,41 +378,36 @@ impl Keyer {
         description: &str,
         limits: Limits,
     ) -> Result<Self, NewError> {
-        let doc = read_json(description).map_err(NewError::Description)?;
+        Self::read(schema, description, limits).map_err(|unmade| *unmade)
+    }
+
+    #[inline(never)]
+    fn read(schema: SchemaSet, description: &str, limits: Limits) -> Result<Self, Unmade> {
+        let doc = read_json(description)?;
         let root = Pointer::text("");
-        let entries = root.object(&doc).map_err(NewError::Description)?;
-        root.check_keys(entries, "message, fields, report_interval_ms")
-            .map_err(NewError::Description)?;
+        let entries = root.object(&doc)?;
+        root.check_keys(entries, "message, fields, report_interval_ms")?;
         let message_path = root.key("message");
-        let name = text(
-            root.required(entries, "message")
-                .map_err(NewError::Description)?,
-            &message_path,
-        )?;
+        let name = text(root.required(entries, "message")?, &message_path)?;
         let message = schema
             .message(name)
-            .map_err(|why| NewError::Description(message_path.refuse(why)))?;
+            .map_err(|why| Unmade::from(message_path.refuse_for(why)))?;
         let report_interval_ms = match optional(entries, "report_interval_ms") {
             None => DEFAULT_REPORT_INTERVAL_MS,
             Some(value) => interval(value, &root.key("report_interval_ms"))?,
         };
         let fields_path = root.key("fields");
-        let listed = fields_path
-            .array(
-                root.required(entries, "fields")
-                    .map_err(NewError::Description)?,
-            )
-            .map_err(NewError::Description)?;
+        let listed = fields_path.array(root.required(entries, "fields")?)?;
         if listed.is_empty() {
-            return Err(NewError::Description(
+            return Err(Unmade::from(
                 fields_path.refuse("a keyer names at least one key field"),
             ));
         }
         if listed.len() > limits.fields {
-            return Err(NewError::TooManyFields {
+            return Err(Unmade::new(NewError::TooManyFields {
                 fields: listed.len(),
                 limit: limits.fields,
-            });
+            }));
         }
         let mut fields = Vec::with_capacity(listed.len());
         let mut instances: usize = 1;
@@ -410,8 +416,10 @@ impl Keyer {
             instances = instances
                 .checked_mul(field.values.len())
                 .filter(|&n| n <= limits.instances)
-                .ok_or(NewError::TooManyInstances {
-                    limit: limits.instances,
+                .ok_or_else(|| {
+                    Unmade::new(NewError::TooManyInstances {
+                        limit: limits.instances,
+                    })
                 })?;
             fields.push(field);
         }
@@ -583,8 +591,8 @@ pub(crate) const REPORT_NOW: u8 = 1;
 pub(crate) const REPORT_REBASE: u8 = 2;
 
 /// The text of a string member, or the refusal at `path`.
-fn text<'v>(value: &'v Json5Value, path: &Pointer<'_>) -> Result<&'v str, NewError> {
-    path.read_string(value).map_err(NewError::Description)
+fn text<'v>(value: &'v Json5Value, path: &Pointer<'_>) -> Result<&'v str, Unmade> {
+    Ok(path.read_string(value)?)
 }
 
 /// An integer written as JSON number text: decimal or `0x` hex, with a sign.
@@ -608,8 +616,8 @@ fn integer_of(text: &str) -> Option<i128> {
 }
 
 /// The integer a member holds, or the refusal at `path`.
-fn integer(value: &Json5Value, path: &Pointer<'_>) -> Result<i128, NewError> {
-    let refused = |reason: String| NewError::Description(path.refuse(reason));
+fn integer(value: &Json5Value, path: &Pointer<'_>) -> Result<i128, Unmade> {
+    let refused = |reason: String| Unmade::from(path.refuse_for(reason));
     match value {
         Json5Value::Number(text) => integer_of(text).ok_or_else(|| {
             refused(sentence![
@@ -625,11 +633,10 @@ fn integer(value: &Json5Value, path: &Pointer<'_>) -> Result<i128, NewError> {
     }
 }
 
-fn interval(value: &Json5Value, path: &Pointer<'_>) -> Result<u64, NewError> {
+fn interval(value: &Json5Value, path: &Pointer<'_>) -> Result<u64, Unmade> {
     let n = integer(value, path)?;
-    u64::try_from(n).map_err(|_| {
-        NewError::Description(path.refuse(sentence![n, " is not a number of milliseconds"]))
-    })
+    u64::try_from(n)
+        .map_err(|_| Unmade::from(refusal![path, n, " is not a number of milliseconds"]))
 }
 
 /// The bounds of an integer scalar, or `None` for a scalar that is not one.
@@ -654,26 +661,16 @@ fn key_field(
     entry: &Json5Value,
     path: &Pointer<'_>,
     limits: Limits,
-) -> Result<KeyField, NewError> {
-    let entries = path.object(entry).map_err(NewError::Description)?;
-    path.check_keys(entries, "path, values")
-        .map_err(NewError::Description)?;
+) -> Result<KeyField, Unmade> {
+    let entries = path.object(entry)?;
+    path.check_keys(entries, "path, values")?;
     let at_path = path.key("path");
-    let field_path = text(
-        path.required(entries, "path")
-            .map_err(NewError::Description)?,
-        &at_path,
-    )?;
+    let field_path = text(path.required(entries, "path")?, &at_path)?;
     let (numbers, kind, presence) = resolve(schema, message, field_path, &at_path)?;
     let values_path = path.key("values");
-    let listed = values_path
-        .array(
-            path.required(entries, "values")
-                .map_err(NewError::Description)?,
-        )
-        .map_err(NewError::Description)?;
+    let listed = values_path.array(path.required(entries, "values")?)?;
     if listed.is_empty() {
-        return Err(NewError::Description(
+        return Err(Unmade::from(
             values_path.refuse("a key field lists at least one value"),
         ));
     }
@@ -682,16 +679,17 @@ fn key_field(
         let item_path = values_path.index(i);
         for value in values_of_item(item, &item_path, kind, limits)? {
             if values.contains(&value) {
-                return Err(NewError::Description(item_path.refuse(sentence![
+                return Err(Unmade::from(refusal![
+                    item_path,
                     "the value ",
                     value,
                     " is listed twice"
-                ])));
+                ]));
             }
             if values.len() == limits.instances {
-                return Err(NewError::TooManyInstances {
+                return Err(Unmade::new(NewError::TooManyInstances {
                     limit: limits.instances,
-                });
+                }));
             }
             values.push(value);
         }
@@ -711,8 +709,8 @@ fn values_of_item(
     path: &Pointer<'_>,
     kind: Kind,
     limits: Limits,
-) -> Result<Vec<KeyValue>, NewError> {
-    let refused = |reason: String| NewError::Description(path.refuse(reason));
+) -> Result<Vec<KeyValue>, Unmade> {
+    let refused = |reason: String| Unmade::from(path.refuse_for(reason));
     match (kind, item) {
         (Kind::Text, Json5Value::String(s)) => Ok(alloc::vec![KeyValue::Text(s.clone())]),
         (Kind::Text, other) => Err(refused(sentence![
@@ -725,17 +723,11 @@ fn values_of_item(
             Ok(alloc::vec![KeyValue::Integer(v)])
         }
         (Kind::Integer { min, max }, Json5Value::Object(entries)) => {
-            path.check_keys(entries, "range")
-                .map_err(NewError::Description)?;
+            path.check_keys(entries, "range")?;
             let range_path = path.key("range");
-            let ends = range_path
-                .array(
-                    path.required(entries, "range")
-                        .map_err(NewError::Description)?,
-                )
-                .map_err(NewError::Description)?;
+            let ends = range_path.array(path.required(entries, "range")?)?;
             let [low, high] = ends else {
-                return Err(NewError::Description(range_path.refuse(
+                return Err(Unmade::from(range_path.refuse(
                     "a range is two integers, the lowest and the highest value",
                 )));
             };
@@ -745,18 +737,19 @@ fn values_of_item(
             in_bounds(low, min, max, &low_path)?;
             in_bounds(high, min, max, &high_path)?;
             if low > high {
-                return Err(NewError::Description(range_path.refuse(sentence![
+                return Err(Unmade::from(refusal![
+                    range_path,
                     "the range starts at ",
                     low,
                     ", above where it ends, ",
                     high
-                ])));
+                ]));
             }
             // Refused before it is written out, so a wide range costs nothing.
             if high - low >= limits.instances as i128 {
-                return Err(NewError::TooManyInstances {
+                return Err(Unmade::new(NewError::TooManyInstances {
                     limit: limits.instances,
-                });
+                }));
             }
             Ok((low..=high).map(KeyValue::Integer).collect())
         }
@@ -767,15 +760,16 @@ fn values_of_item(
     }
 }
 
-fn in_bounds(v: i128, min: i128, max: i128, path: &Pointer<'_>) -> Result<(), NewError> {
+fn in_bounds(v: i128, min: i128, max: i128, path: &Pointer<'_>) -> Result<(), Unmade> {
     if !(min..=max).contains(&v) {
-        return Err(NewError::Description(path.refuse(sentence![
+        return Err(Unmade::from(refusal![
+            path,
             v,
             " does not fit the field, whose values are ",
             min,
             " to ",
             max
-        ])));
+        ]));
     }
     Ok(())
 }
@@ -787,8 +781,8 @@ fn resolve(
     message: SchemaMessage,
     path: &str,
     at_path: &Pointer<'_>,
-) -> Result<(Vec<u64>, Kind, bool), NewError> {
-    let refused = |reason: String| NewError::Description(at_path.refuse(reason));
+) -> Result<(Vec<u64>, Kind, bool), Unmade> {
+    let refused = |reason: String| Unmade::from(at_path.refuse_for(reason));
     let names: Vec<&str> = path.split('.').collect();
     if names.iter().any(|n| n.is_empty()) {
         return Err(refused(sentence![

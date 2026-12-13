@@ -86,6 +86,11 @@ pub const ALLOWED: &[Site] = &[
         "a constant that sizes the registry's table of face table sets from the build's faces and task cells; a session's limits hold the faces it admits to fewer through ArenaPlan::of",
     ),
     Site::new(
+        "crates/wz-capi-coop/src/held_memory.rs",
+        "parts",
+        "the report of the bytes a session's block holds, which holds the key arena at the size the constant gives its storage whatever fewer bytes a session's limits let it fill",
+    ),
+    Site::new(
         "crates/wz-capi-pico/src/process_pool.rs",
         "LARGEST_MESSAGE",
         "a constant that sizes the blocks of the process's payload pools by the largest message the build's batches and rejoining hold; the pools are reserved once for the process, apart from any session's limits",

@@ -8,6 +8,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::*;
+use crate::transfer_message::Numbers;
 use crate::transfer_protocol::{AbortReason, TransferProtocol};
 
 /// Control messages on a key, pieces to each receiver in their turn, and a count of 16 ids.
@@ -578,7 +579,8 @@ fn a_late_accept_is_turned_away() {
     ];
     let sender = &mut net.members[0].endpoint;
     let mut late = [0; 64];
-    let len = transfer_message::write(&sender.plan, Class::Answer, &given, &mut late).unwrap();
+    let len = transfer_message::write(&sender.plan, Class::Answer, &Numbers::of(&given), &mut late)
+        .unwrap();
     let put = sender.receive(0, &late[..len], None, 3000);
     assert_eq!(put, Ok(()));
     net.settle();
@@ -614,7 +616,13 @@ fn an_answer_for_another_is_none() {
             (Role::Result, 1),
         ];
         let mut bytes = [0; 64];
-        let len = transfer_message::write(&sender.plan, Class::Answer, &given, &mut bytes).unwrap();
+        let len = transfer_message::write(
+            &sender.plan,
+            Class::Answer,
+            &Numbers::of(&given),
+            &mut bytes,
+        )
+        .unwrap();
         let read = sender.receive(0, &bytes[..len], Some(node(2)), 0);
         assert_eq!(read, Ok(()));
         let said = sender.pending(&mut [0; 64]).map(|put| put.class);
@@ -1391,7 +1399,8 @@ fn pieces_in_any_order_are_joined() {
             (Role::Total, 40),
         ];
         let mut bytes = [0; 64];
-        let len = transfer_message::write(&plan, Class::Piece, &given, &mut bytes).unwrap();
+        let len =
+            transfer_message::write(&plan, Class::Piece, &Numbers::of(&given), &mut bytes).unwrap();
         let chunk = whole(40).get(at as usize..at as usize + 10).unwrap();
         [&bytes[..len], chunk].concat()
     };
@@ -1781,12 +1790,14 @@ fn pieces_of_a_size_agreed_on_are_as_long_as_the_first() {
             (Role::Total, 30),
             (Role::PieceBytes, 10),
         ];
-        let len = transfer_message::write(&plan, Class::Offer, &offer, &mut out).expect("an offer");
+        let len = transfer_message::write(&plan, Class::Offer, &Numbers::of(&offer), &mut out)
+            .expect("an offer");
         let read = receiver.receive(0, &out[..len], Some(node(1)), 0);
         assert_eq!(read, Ok(()));
         for (offset, chunk) in [(0, 10), (10, 6)] {
             let given = [(Role::Target, 5), (Role::Key, 0), (Role::Offset, offset)];
-            let header = transfer_message::write(&plan, Class::Piece, &given, &mut out);
+            let header =
+                transfer_message::write(&plan, Class::Piece, &Numbers::of(&given), &mut out);
             let end = header.expect("a piece") + chunk;
             let read = receiver.receive(1, &out[..end], Some(node(1)), 0);
             assert_eq!(read, Ok(()));
@@ -1861,7 +1872,8 @@ fn a_lost_link_ends_every_transfer_with_its_node() {
 /// The bytes of `class` that `given` says, in `plan`'s protocol, and `chunk` after them.
 fn said(plan: &TransferPlan<'_>, class: Class, given: &[(Role, u64)], chunk: &[u8]) -> Vec<u8> {
     let mut out = [0; 64];
-    let len = transfer_message::write(plan, class, given, &mut out).expect("a message");
+    let len =
+        transfer_message::write(plan, class, &Numbers::of(given), &mut out).expect("a message");
     [&out[..len], chunk].concat()
 }
 
@@ -2789,4 +2801,31 @@ fn a_place_past_the_table_reads_as_an_empty_one() {
     }
     assert_eq!(table, [Some(7), None, Some(10)]);
     assert_eq!(table.held_mut(usize::MAX), None);
+}
+
+/// The parts read from a text are the protocol it describes and as many slots as asked for, which
+/// an endpoint moves a message through; a text that is no protocol is refused as its reader refuses
+/// it. Turned red by a count given to another table, or a plan of another protocol.
+#[test]
+fn an_endpoint_is_made_of_parts_read_from_a_text() {
+    let mut parts = Parts::read(ASKED, 1, 2, 3).expect("a protocol");
+    let mut room = [0u8; 3 * 8];
+    let (plan, storage) = parts.lend(&mut room);
+    let held = (
+        storage.messages.len(),
+        storage.receivers.len(),
+        storage.places.len(),
+        storage.room.len(),
+    );
+    assert_eq!(held, (1, 2, 3, 24));
+    let mut endpoint = Endpoint::new(plan, options(7), storage).expect("an endpoint");
+    let sent = endpoint.send(b"whole", 1, None, &receivers(&[8, 9]));
+    assert_eq!(sent, Ok(0));
+    let more = endpoint.send(b"whole", 2, None, &receivers(&[8]));
+    assert_eq!(more, Err(SendRefused::NoRoom), "one message at once");
+    parts.release();
+
+    let refused = |text| Parts::read(text, 1, 1, 1).err();
+    assert_eq!(refused("{}"), TransferProtocol::parse("{}").err());
+    assert!(refused("{}").is_some());
 }

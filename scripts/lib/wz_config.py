@@ -169,8 +169,8 @@ are each an error, not a warning.
 ## Why a declaration and not three manifests and a Rust row
 
 wz-capi-core, wz-capi-pico and wz-capi-c each spell the same capability graph by hand in
-`[features]`. Three hand-kept copies drift: `peer` implies `scout`, and a manifest that forgot it
-would build a listener that cannot answer a Scout and say nothing. The declaration is the one
+`[features]`. Three hand-kept copies drift: `peer-scouting` implies `scout`, and a manifest that
+forgot it would build a listener that cannot answer a Scout and say nothing. The declaration is the one
 place the graph is written; `--check` is what makes the manifests follow it. The manifests are
 checked, not generated, on purpose: Cargo cannot include a fragment, and each carries, beside the
 capability edges, the runtime features that capability turns on, with the measured reason for each.
@@ -10495,9 +10495,15 @@ def cmd_selftest() -> int:
                '{"dictionary": [], "links": []}',
                '[]')))
     # The capability graph and its derivations.
-    expect("peer closes over scout and link-udp", closure(caps, {"peer"}) == {"peer", "scout", "link-udp"})
-    expect("gossip closes over peer, scout, link-udp",
-           closure(caps, {"gossip"}) == {"gossip", "peer", "scout", "link-udp"})
+    expect("the peer role stands without scouting, as zenoh-pico's two switches do",
+           closure(caps, {"peer"}) == {"peer"}
+           and closure(caps, {"scout"}) == {"scout", "link-udp"}
+           and closure(caps, {"gossip"}) == {"gossip", "peer"})
+    expect("a peer found by scouting is the role and the scout, which zenoh-pico's is not",
+           closure(caps, {"peer-scouting"}) == {"peer-scouting", "peer", "scout", "link-udp"}
+           and original_values(decl, "zenoh-c")["peer-scouting"] is True
+           and "peer-scouting" not in original_values(decl, "zenoh-pico")
+           and all(original_values(decl, "zenoh-pico")[cid] for cid in ("peer", "scout")))
     expect("an ABI lists only the capabilities it has",
            "timestamping" not in features_for(decl, "pico", {"advanced"})
            and "timestamping" in features_for(decl, "c", {"advanced"}))
@@ -10961,7 +10967,8 @@ def cmd_selftest() -> int:
     expect("a base that names an engine beside [engine] is refused",
            any("names an engine" in f for f in engine_findings({"c": rule}, ["engine-tokio"])))
     expect("cargo args name the base then the closure",
-           cargo_args(decl, "pico", {"peer"}).endswith("os-host,link-udp,scout,peer"))
+           cargo_args(decl, "pico", {"peer", "scout"}).endswith("os-host,link-udp,scout,peer")
+           and cargo_args(decl, "pico", {"peer"}).endswith("os-host,peer"))
     # A global axis's chosen option names its features beside the list: the moment a session's
     # tables take their memory is a form no capability states (table-memory).
     class ChosenSym:
@@ -10990,8 +10997,13 @@ def cmd_selftest() -> int:
                                                             "features": ["x"]}]})
                if "features" in p])
     kconfig = emit_kconfig_capabilities(decl)
-    expect("peer selects scout in the Kconfig", "config WZ_CAP_PEER" in kconfig
-           and "\tselect WZ_CAP_SCOUT" in kconfig)
+    def selected(symbol: str) -> set[str]:
+        entry = kconfig.split(f"\nconfig {symbol}\n", 1)[1].split("\nconfig ", 1)[0]
+        return set(re.findall(r"^\tselect (\w+)$", entry, re.M))
+
+    expect("the peer role selects no scout in the Kconfig, and what finds and is found by one both",
+           "WZ_CAP_SCOUT" not in selected("WZ_CAP_PEER")
+           and {"WZ_CAP_PEER", "WZ_CAP_SCOUT"} <= selected("WZ_CAP_PEER_SCOUTING"))
     expect("every capability has a config entry",
            all(f"config {c['kconfig']}\n" in kconfig for c in caps.values()))
     # The manifest check must be able to fail: a manifest that loses an edge, or gains a feature.
@@ -11027,7 +11039,7 @@ def cmd_selftest() -> int:
            coop[0] == "os-host" and len(coop) == len(set(coop))
            and coop_features(["peer", "os-host", "peer"]) == ["os-host", "peer"])
     expect("the cooperative list keeps the arm",
-           {"link-udp", "scout", "peer", "query", "multicast-transport", "raweth-transport",
+           {"link-udp", "peer", "query", "multicast-transport", "raweth-transport",
             "gossip"} <= set(coop))
     base = decl["base"]["pico"]
     shared = features_for(decl, "pico", {"peer", "query"})
@@ -11575,9 +11587,13 @@ def cmd_selftest() -> int:
            pico_header_statement(decl, "CONFIG_WZ_CAP_QUERY=y\n", identity_macros, ".config")[0]
            is None)
     lost = dict(good)
-    lost["peer"] = [x for x in good["peer"] if x != "scout"]
-    expect("a manifest that forgets peer -> scout is a finding",
-           any("peer" in f for f in check_manifest(decl, "pico", lost, names_only)))
+    lost["gossip"] = [x for x in good["gossip"] if x != "peer"]
+    expect("a manifest that forgets gossip -> peer is a finding",
+           any("gossip" in f for f in check_manifest(decl, "pico", lost, names_only)))
+    coupled = dict(good)
+    coupled["peer"] = [*good["peer"], "scout"]
+    expect("a manifest whose peer brings the scout back is a finding",
+           any("peer" in f for f in check_manifest(decl, "pico", coupled, names_only)))
     extra = dict(good)
     extra["group"] = ["wz-capi-core/group"]
     expect("a feature the ABI does not have is a finding",
@@ -11722,11 +11738,11 @@ def cmd_selftest() -> int:
            derived("pico", {"link-tcp"}) == graded_features("pico-client"))
     expect("an empty selection is the graded capic-client",
            derived("c", set()) == graded_features("capic-client"))
-    expect("the tcp/ link and peer are the graded pico-peer",
-           derived("pico", {"link-tcp", "peer"}) >= graded_features("pico-peer"))
-    expect("peer is the graded capic-peer",
-           derived("c", {"peer"}) >= {"peer", "scout", "link-udp"}
-           and graded_features("capic-peer") == {"os-host", "peer"})
+    expect("the tcp/ link, peer and scout are the graded pico-peer",
+           derived("pico", {"link-tcp", "peer", "scout"}) >= graded_features("pico-peer") >= {"peer", "scout"})
+    expect("peer-scouting is the graded capic-peer",
+           derived("c", {"peer-scouting"}) >= {"peer", "scout", "link-udp"}
+           and graded_features("capic-peer") == {"os-host", "peer-scouting"})
     # The limits and their derivations.
     sample = read_decl_toml(SAMPLE)
     expect("a sample declaration validates", validate_decl(sample) == [])
@@ -14652,6 +14668,20 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    refused([preset(d, "unknown.conf", "CONFIG_WZ_CAP_NO_SUCH=y\n")], "NO_SUCH"))
             expect("an assignment a select overrides is refused",
                    refused([preset(d, "select.conf", "CONFIG_WZ_CAP_PEER=n\n")], "WZ_CAP_PEER"))
+            # A peer that scouts for nothing, of a zenoh-pico build: the two switches are one line
+            # apart, and the role stays with everything the preset gives it but the scout.
+            silent = resolve([preset(d, "silent.conf", "CONFIG_WZ_CAP_SCOUT=n\n",
+                                     head.replace("zenoh-c", "zenoh-pico"))])
+            plain = resolved_features(decl, "pico", configuration_of("pico", []))
+            expect("a zenoh-pico preset turns its scouting off and keeps its peer and its group",
+                   resolved_features(decl, "pico", silent) == [f for f in plain if f != "scout"]
+                   and {"peer", "multicast-transport", "link-udp"} <= set(plain))
+            expect("zenoh's own peer scouts, so a zenoh-c preset says both lines or is refused",
+                   refused([preset(d, "half.conf", "CONFIG_WZ_CAP_SCOUT=n\n",
+                                   head.replace("zenoh-pico", "zenoh-c"))], "WZ_CAP_SCOUT")
+                   and {"peer"} <= resolved_caps(decl, resolve([preset(
+                       d, "both.conf", "CONFIG_WZ_CAP_SCOUT=n\nCONFIG_WZ_CAP_PEER_SCOUTING=n\n",
+                       head.replace("zenoh-pico", "zenoh-c"))])) - {"scout"})
             expect("a limit that is not an integer is refused",
                    refused([preset(d, "int.conf", "CONFIG_WZ_LIMIT_MAX_TASKS=many\n")], "MAX_TASKS"))
             expect("a preset of another catalogue is refused",

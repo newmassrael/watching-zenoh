@@ -4,17 +4,16 @@
 //! Two sessions over a QUIC connection of the host's loopback: one listens on `quic/` and one
 //! dials the endpoint it bound, the host's links composed with `quic/` links as an ABI composes
 //! them (placed beside a QUIC connection, wrapped by `QuicLinks`), under one TLS block for both
-//! ends. Puts cross both ways, one of them past what one datagram carries. Each session is stepped
-//! by its read task, as an ABI's session is.
+//! ends. Puts cross both ways, one of them past what one datagram carries. Each session is driven
+//! as a program of its build drives it (`Driven`).
 
 use std::net::Ipv4Addr;
-use std::ops::Deref;
 #[cfg(feature = "threads")]
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+use wz_capi_port::{SubscriberSink, WireKey};
 use wz_platform::tls_material::CapiTlsConfig;
 use wz_runtime_posix::host;
 use wz_session_core::locality::Locality;
@@ -22,6 +21,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
+use super::driven::Driven;
 use super::{client_config, config_zid, host_links, tls_material as tls, HostLinks};
 use crate::quic::{quic_tls, QuicConnection, QuicHost, QuicLinks};
 use crate::{ComposedLinks, CoopConfig, EngineHold, Session};
@@ -37,6 +37,9 @@ type Links = QuicLinks<
 >;
 
 type Engine = Session<Links, host::Clock>;
+
+/// A session of [`Engine`] as a program of the build drives it.
+type Stepped = Driven<Engine>;
 
 /// What a subscriber hears, each sample's key and payload.
 type Heard = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
@@ -60,61 +63,49 @@ fn open_on(config: CoopConfig, material: &CapiTlsConfig) -> EngineHold<Engine> {
         .expect("the session opens")
 }
 
-/// A session whose read task is running, closed when it is let go of.
-struct Stepped(EngineHold<Engine>);
-
-impl Stepped {
-    fn new(engine: EngineHold<Engine>) -> Self {
-        SessionDrive::start_read_task(&*engine).expect("the read task starts");
-        Self(engine)
-    }
+/// [`open_on`], the session driven.
+fn opened(config: CoopConfig, material: &CapiTlsConfig) -> Stepped {
+    let material = material.clone();
+    Driven::open(move || open_on(config, &material))
 }
 
-impl Deref for Stepped {
-    type Target = Engine;
-
-    fn deref(&self) -> &Engine {
-        &self.0
-    }
-}
-
-impl Drop for Stepped {
-    fn drop(&mut self) {
-        SessionDrive::close(&*self.0);
-    }
-}
-
-/// What a subscriber of `engine` on `pattern` hears, each sample's key and payload.
-fn hear(engine: &Engine, pattern: &str) -> Heard {
+/// What a subscriber of `session` on `pattern` hears, each sample's key and payload.
+fn hear(session: &Stepped, pattern: &'static str) -> Heard {
     let heard: Heard = Arc::default();
     let into = heard.clone();
-    engine
-        .declare_entity_on_wire(
-            pattern,
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    into.lock()
-                        .unwrap()
-                        .push((sample.keyexpr.to_owned(), sample.payload.to_vec()));
-                }),
-            ),
-        )
-        .expect("the session declares");
+    session.call(move |engine| {
+        engine
+            .declare_entity_on_wire(
+                pattern,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock()
+                            .unwrap()
+                            .push((sample.keyexpr.to_owned(), sample.payload.to_vec()));
+                    }),
+                ),
+            )
+            .expect("the session declares");
+    });
     heard
+}
+
+/// The endpoint `listener` is bound to.
+fn bound(listener: &Stepped) -> String {
+    listener.call(|engine| engine.listening().pop().expect("one port is bound"))
 }
 
 /// Put `payload` on `key` from `from` until `heard` holds it, each put a while after the last:
 /// a link that is not reliable may lose one.
 fn put_until_heard(
-    from: &Engine,
-    key: &str,
+    from: &Stepped,
+    key: &'static str,
     payload: &[u8],
     heard: &Mutex<Vec<(String, Vec<u8>)>>,
 ) {
-    let remote = PublishOptions::put().with_locality(Locality::Remote);
     let stalled = Instant::now() + STALL;
     while !heard
         .lock()
@@ -123,8 +114,13 @@ fn put_until_heard(
         .any(|(at, got)| at == key && got == payload)
     {
         assert!(Instant::now() < stalled, "STALL: {key} was not heard");
-        from.publish_on_wire_all(key, &WireKey::literal(), payload, &remote)
-            .expect("a put the link carries");
+        let put = payload.to_vec();
+        from.call(move |engine| {
+            let remote = PublishOptions::put().with_locality(Locality::Remote);
+            engine
+                .publish_on_wire_all(key, &WireKey::literal(), &put, &remote)
+                .expect("a put the link carries");
+        });
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -134,7 +130,7 @@ fn put_until_heard(
 /// from the client, and a put back from the listener.
 fn two_sessions_exchange_puts_over(metadata: &str) -> String {
     let material = tls();
-    let listener = Stepped::new(open_on(
+    let listener = opened(
         CoopConfig {
             whatami: WhatAmI::Peer,
             zid: config_zid(0xa1),
@@ -142,17 +138,17 @@ fn two_sessions_exchange_puts_over(metadata: &str) -> String {
             ..client_config()
         },
         &material,
-    ));
-    let endpoint = listener.listening().pop().expect("one port is bound");
+    );
+    let endpoint = bound(&listener);
     let at_lab = hear(&listener, "lab/**");
-    let client = Stepped::new(open_on(
+    let client = opened(
         CoopConfig {
             endpoints: vec![endpoint.clone()],
             zid: config_zid(0xc1),
             ..client_config()
         },
         &material,
-    ));
+    );
     let back = hear(&client, "back/**");
     put_until_heard(&client, "lab/few", b"a few bytes", &at_lab);
     // Past one datagram and one batch: carried as fragments.
@@ -193,16 +189,18 @@ fn two_sessions_over_streamed_quic_exchange_puts() {
 #[test]
 fn a_quic_link_names_the_common_name_its_peer_presented() {
     let material = tls();
-    let name = |engine: &Engine| {
-        let (row, _) = engine.face_link_at(0).expect("a link");
-        engine.with_said_link(row.said, |said| said.cert_common_name.map(str::to_owned))
+    let name = |session: &Stepped| {
+        session.call(|engine| {
+            let (row, _) = engine.face_link_at(0).expect("a link");
+            engine.with_said_link(row.said, |said| said.cert_common_name.map(str::to_owned))
+        })
     };
     #[cfg(feature = "quic-datagram")]
     let forms = ["", "?rel=0"];
     #[cfg(not(feature = "quic-datagram"))]
     let forms = [""];
     for metadata in forms {
-        let listener = Stepped::new(open_on(
+        let listener = opened(
             CoopConfig {
                 whatami: WhatAmI::Peer,
                 zid: config_zid(0xa1),
@@ -210,17 +208,17 @@ fn a_quic_link_names_the_common_name_its_peer_presented() {
                 ..client_config()
             },
             &material,
-        ));
-        let endpoint = listener.listening().pop().expect("one port is bound");
+        );
+        let endpoint = bound(&listener);
         let at_lab = hear(&listener, "lab/**");
-        let client = Stepped::new(open_on(
+        let client = opened(
             CoopConfig {
                 endpoints: vec![endpoint],
                 zid: config_zid(0xc1),
                 ..client_config()
             },
             &material,
-        ));
+        );
         put_until_heard(&client, "lab/named", b"named", &at_lab);
         assert_eq!(
             name(&client),
@@ -249,7 +247,7 @@ fn kept_pair(
     bound_ms: u32,
     client_bound_ms: u32,
 ) -> (Stepped, String, Stepped, Heard) {
-    let listener = Stepped::new(open_on(
+    let listener = opened(
         CoopConfig {
             whatami: WhatAmI::Peer,
             zid: config_zid(0xa1),
@@ -259,10 +257,10 @@ fn kept_pair(
             ..client_config()
         },
         material,
-    ));
-    let endpoint = listener.listening().pop().expect("one port is bound");
+    );
+    let endpoint = bound(&listener);
     let at_lab = hear(&listener, "lab/**");
-    let client = Stepped::new(open_on(
+    let client = opened(
         CoopConfig {
             endpoints: vec![endpoint.clone()],
             zid: config_zid(0xc1),
@@ -271,7 +269,7 @@ fn kept_pair(
             ..client_config()
         },
         material,
-    ));
+    );
     put_until_heard(&client, "lab/first", b"first", &at_lab);
     (listener, endpoint, client, at_lab)
 }
@@ -321,7 +319,7 @@ fn a_dial_to_a_quic_listener_on_its_kept_set_is_taken_at_once() {
     // Let the listener's read come to its wait on the kept set.
     std::thread::sleep(Duration::from_millis(100));
     let began = Instant::now();
-    let second = Stepped::new(open_on(
+    let second = opened(
         CoopConfig {
             endpoints: vec![endpoint],
             zid: config_zid(0xc2),
@@ -329,7 +327,7 @@ fn a_dial_to_a_quic_listener_on_its_kept_set_is_taken_at_once() {
             ..client_config()
         },
         &material,
-    ));
+    );
     let remote = PublishOptions::put().with_locality(Locality::Remote);
     while !at_lab
         .lock()

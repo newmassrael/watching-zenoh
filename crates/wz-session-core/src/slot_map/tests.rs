@@ -2285,14 +2285,26 @@ fn a_tables_one_call_change_reaches_what_its_lend_reaches() {
     assert!(region.get_mut_in(SetHandle::default(), kept).is_none());
 }
 
-/// A slot map of the lent policy holds no pointer: its two columns are offsets from its set's
-/// handle and a count of slots, the region's size on every target. Turned red if a pointer returns
-/// to the lent policy's column.
+/// The bytes of a table's columns whose rows a set lends: two spans of two counts each and the
+/// count of slots, with no pointer to the rows and no bound. A build with `commit-rows` keeps
+/// beside them how far the rows are committed ([`LateRows`]), which the region's and the lent
+/// policy's columns hold alike, being the one type.
+const SPAN_COLUMNS_BYTES: usize = {
+    let spans = 2 * 8 + 4;
+    #[cfg(feature = "commit-rows")]
+    let spans = usize::next_multiple_of(spans, core::mem::align_of::<LateRows>())
+        + core::mem::size_of::<LateRows>();
+    spans
+};
+
+/// A slot map of the lent policy holds no pointer to its rows: its two columns are offsets from
+/// its set's handle and a count of slots, the region's size ([`SPAN_COLUMNS_BYTES`]). Turned red
+/// if a pointer returns to the lent policy's column.
 #[test]
 fn a_lent_slot_map_holds_offsets_not_a_pointer() {
     assert_eq!(
         core::mem::size_of::<<Lent as crate::bounded::Storage>::SlotColumns<u32, 4>>(),
-        20
+        SPAN_COLUMNS_BYTES
     );
 }
 
@@ -2616,13 +2628,14 @@ fn a_lent_row_read_in_place_stands_while_later_lends_change_the_table() {
 /// a pointer to their rows, or the build's bound, in their bytes.
 #[test]
 fn a_set_column_holds_its_span_not_a_pointer() {
-    // With `commit-rows`, beside them how far the rows are committed: a word and two counts.
-    #[cfg(feature = "commit-rows")]
-    let bytes = 24 + core::mem::size_of::<usize>() + 8;
-    #[cfg(not(feature = "commit-rows"))]
-    let bytes = 20;
-    assert_eq!(core::mem::size_of::<SpanSlots<u64, 8>>(), bytes);
-    assert_eq!(core::mem::size_of::<SpanSlots<[u8; 3], 1000>>(), bytes);
+    assert_eq!(
+        core::mem::size_of::<SpanSlots<u64, 8>>(),
+        SPAN_COLUMNS_BYTES
+    );
+    assert_eq!(
+        core::mem::size_of::<SpanSlots<[u8; 3], 1000>>(),
+        SPAN_COLUMNS_BYTES
+    );
 }
 
 /// The tests of a table whose rows past a guaranteed count are committed as it first reaches them.

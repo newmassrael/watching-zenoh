@@ -57,7 +57,49 @@ row that reads at or under zenoh-pico then is closed with no code.
 | left-advanced | the advanced planes of the session, driver and transport | 7,626 / 0 / 0 | AV2 and AV3 landed after the reading |
 | left-matching | write filters and matching listeners | 2,252 / 1,202 / 1,159 | one told writer (S2-1 to S2-4) landed after the reading |
 | left-lease | keep-alives, leases and the session's dues | 2,457 / 676 / 795 | one writer of a link's due (S1R-9) landed after the reading |
-| left-scouting | scouting, and the walk of the host's interfaces | 6,242 / 0 / 6,315 | SW2 and B1b2 landed after the reading |
+| left-scouting | scouting, and the walk of the host's interfaces | 6,242 / 0 / 6,315 | SW2 and B1b2 landed after the reading; read again in section 4, 2,636 / 0 / 2,646 |
 | left-heap | dynamic memory | 3,069 / 1,134 / 1,365 | the no-heap images link none of it; what an image of the default build needs of it is unread |
-| left-text | locators, endpoints and addresses as text | 6,317 / 2,628 / 3,839 | rem-E4 landed after the reading; `core::fmt` is the G1 of `docs/design/api-one-body-per-job.md` 3.6 |
+| left-text | locators, endpoints and addresses as text | 6,317 / 2,628 / 3,839 | rem-E4 landed after the reading; `core::fmt` is the G1 of `docs/design/api-one-body-per-job.md` 3.6; read again in section 4, the whole family 3,133 / -9 / 1,396 |
 | left-reread | the handshake sieve, and the client's and the peer's 164 B of a group | 1,127 / 1,291 / 1,291 | sieve-W left the sieve out of the zenoh-pico preset, measured -2,018 and -2,009 |
+
+## 4. The scouting, interface and text rows read again
+
+The explain reports of the four cases at `8b5c98e026` (2026-12-13), wz's bytes less zenoh-pico's.
+The text rows are summed over the areas, since zenoh-pico's text lies in its link layer and wz's in
+the session's and the driver's, and a losing row of the one area is a winning row of the other.
+
+| family | api | client | peer |
+|---|---:|---:|---:|
+| scouting | 3,541 - 2,601 = 940 | 0 - 104 = -104 | 3,874 - 2,601 = 1,273 |
+| interfaces | 2,084 - 388 = 1,696 | 0 - 388 = -388 | 1,761 - 388 = 1,373 |
+| text | 6,921 - 3,788 = 3,133 | 3,779 - 3,788 = -9 | 5,184 - 3,788 = 1,396 |
+
+The client's rows are at or under zenoh-pico's, so they close with no code. Of the rest, the bodies
+that held one job more than once, each read in the frames of the image, are the step text-1:
+
+| job | where it lay | now |
+|---|---|---|
+| a socket address of either family | `read_socket_addr`, `socket_addr::<true>` with the IPv4 reader in each | `read_socket_addr` |
+| a row's texts copied out with it | `LinkTexts::copied` read and held each end in two arms of two | the handles of the copied row named anew in one loop |
+| a held text's place | made apart and moved in, by `held` | written where it lies |
+| the NUL of an address's text | the slice search's word-at-a-time body | the copy's own loop |
+| an empty pair of a span | told from a pair naming no key by each of seven readers | passed over by the walk of the pairs, one body in every build |
+| who takes a metadata key | compared once for the band and once for the key passed over | `MetadataReader::taker` |
+| a socket bound and its egress set | a link's sender, and a scout's asker once for each family | `leaving_by` |
+| an answer of the interface walk kept once | one fold for each of three types, the multicast one testing twice | the question hands the fold what tells its answers apart |
+| the Hello read | handed back by value, moved twice | read into the caller's view |
+
+Measured on `c616cf4aa8`: the client -16, the pico-default image -1,152, the api image -1,680, RAM
+unchanged in each; the peer is not measured. What other shapes cost: the asker's one body over the
+group link's whole `Plan` was 336 larger than the two it replaced, since it carried both families'
+join keys. Over the two values both senders need it is 105 smaller in the pico-default image and
+even in the api one, where the egress's option lies in a joined socket's reader as well; that option
+set by one body is 32 smaller in the api image and 48 larger in the other, so it is left. The walk
+that passes over an empty pair, inlined in its reader in a build without groups, was 95 larger, and
+is out of line in every build. A key's value read over the same walk was 37 larger and keeps its
+own two cuts.
+
+What is left is jobs zenoh-pico does not do, each one body: a scout that stops at the first Hello
+and the session's lookup over the same window, a scout by every interface and by an IPv6 one, the
+index of the interface that holds an address, the endpoint of a dial and of a listener written back
+for the admin space, and an address read with a scope.

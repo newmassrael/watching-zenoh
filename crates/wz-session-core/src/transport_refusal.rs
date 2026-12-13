@@ -177,10 +177,10 @@ impl Refusal {
     /// Whether an endpoint refused so is dialled again while the open's retry lasts. Only a link
     /// the memory had no room for is not, as zenoh-pico's open marks a locator whose open ran out
     /// of memory failed and tries it no more, and answers with that error over any later one
-    /// (`vendor/zenoh-pico/src/transport/manager.c:261-272` @
+    /// (`vendor/zenoh-pico/src/transport/manager.c` @
     /// `bool _z_transport_open_error_is_retryable(z_result_t ret) {`,
-    /// `vendor/zenoh-pico/src/net/session.c:237-238` @ `last_non_retryable_ret = ret;`, and
-    /// `:261-262` @ `return last_non_retryable_ret;`).
+    /// `vendor/zenoh-pico/src/net/session.c` @ `last_non_retryable_ret = ret;`, and
+    /// `vendor/zenoh-pico/src/net/session.c` @ `return last_non_retryable_ret;`).
     pub const fn retries(self) -> bool {
         !matches!(self, Refusal::Link(LinkOpenError::NoMemory))
     }
@@ -493,8 +493,9 @@ mod tests {
 
     /// Only a link the memory had no room for is not dialled again, as zenoh-pico's open tries
     /// no locator again whose open ran out of memory
-    /// (`vendor/zenoh-pico/src/transport/manager.c:261-272`); every other refusal of a link, a
-    /// stack out of sockets among them, is. Turned red by `Refusal::retries` answering
+    /// (`vendor/zenoh-pico/src/transport/manager.c` @
+    /// `bool _z_transport_open_error_is_retryable(z_result_t ret) {`); every other refusal of
+    /// a link, a stack out of sockets among them, is. Turned red by `Refusal::retries` answering
     /// otherwise for any of them.
     #[test]
     fn only_a_link_the_memory_had_no_room_for_is_not_dialled_again() {

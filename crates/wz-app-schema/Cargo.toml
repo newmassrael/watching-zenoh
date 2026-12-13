@@ -56,6 +56,11 @@ proto-text = ["alloc"]
 # the tokenizer's, so it implies `proto-text`.
 docs = ["proto-text"]
 
+# `transfer_endpoint`: a node that sends and receives messages larger than a sample as a transfer
+# protocol's description says, over the session core's three machines of that procedure. It needs
+# no allocator: what it holds is lent to it. Off, a node links none of it.
+transfer-endpoint = ["wz-session-core/transfer-endpoint"]
+
 [dependencies]
 # Every build links it: a refusal of the CRC parameters puts its sentence through the core's text
 # pieces (`wz_session_core::text_out`), which need no allocator and no `core::fmt`.

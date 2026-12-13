@@ -48,6 +48,11 @@ impl Duties {
         self.0 & duty != 0
     }
 
+    /// Whether `duty` was recorded, and nothing else.
+    pub fn is_only(self, duty: u8) -> bool {
+        self.0 == duty
+    }
+
     /// Whether no duty was recorded.
     pub fn is_empty(self) -> bool {
         self.0 == 0

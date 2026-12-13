@@ -635,7 +635,8 @@ THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # `concurrent-reads`, `push-runs` and `thread-names` are of the multi-threaded arm alone, which each
 # capability implies; `push-runs` and `rx-key-plans` have no policy, as a subscriber is handed the
 # same samples in the same order with each and without it, nor has `face-send-places`, which changes
-# when a send waits for another and not what it sends.
+# when a send waits for another and not what it sends, nor `prepared-group-puts`, whose puts go to
+# the same groups as a take sends them.
 # `interface-list-no-heap` has no policy: it changes where Linux's interface walk takes its memory
 # from and none of its entries, and a Windows library reads the system's adapter table either way,
 # so its rows read what the twin's do. `window-joins` has none: a peer is sent the
@@ -666,7 +667,8 @@ RELEASE_BEHAVIOURS = (
     "dial-address-reader", "dial-in-flight", "ext-body-rules", "face-send-places",
     "handshake-regions",
     "handshake-sieve", "interest-answer", "interest-future", "interface-list-no-heap", "link-admission",
-    "listen-in-background", "multicast-send-hold", "outbound-key-canon", "push-runs", "query-replies-with-final",
+    "listen-in-background", "multicast-send-hold", "outbound-key-canon", "prepared-group-puts",
+    "push-runs", "query-replies-with-final",
     "reassembly-router", "rx-key-plans",
     "scout-group-socket", "scout-rx-verdicts", "scouting-ext-read-past", "thread-names",
     "tx-fragment-credit", "tx-held-wait", "window-joins",
@@ -3315,20 +3317,21 @@ def members_metadata_command(manifest: pathlib.Path) -> list[str]:
 
 def resolve_profile(decl: dict, profile: str, extra: tuple[pathlib.Path, ...] = ()) -> dict:
     """The build of the registered profile `profile` (`resolve_build`), with the fragments `extra`
-    merged after it, each overriding what it states (a run's own values of the build's limits). A
+    merged after it by `resolve_profile_at`'s rule (a run's own values of the build's limits). A
     name `profile_input.registered` refuses is refused."""
     return resolve_profile_at(decl, profile_input.registered(profile), extra)
 
 
-def resolve_profile_file(decl: dict, path: pathlib.Path) -> dict:
+def resolve_profile_file(decl: dict, path: pathlib.Path, extra: tuple[pathlib.Path, ...] = ()) -> dict:
     """The build of a profile kept outside this tree (`--profile-file PATH`), named by its file's
-    stem and read as a registered profile is (`resolve_profile_at`). Which extensions a shipped
-    library turns on is the input of the repository that ships it, as its library's name is
+    stem and read as a registered profile is, with the fragments `extra` merged after it
+    (`resolve_profile_at`, which states the rule of their order and overlap). Which extensions a
+    shipped library turns on is the input of the repository that ships it, as its library's name is
     (`Naming`): wz registers only the combinations its own lanes build. A file
-    `profile_input.kept_outside` refuses is refused, and so is one whose library may not ship
-    (`profile_input.refuse_unshippable`)."""
+    `profile_input.kept_outside` refuses is refused, and so is one whose library, read with every
+    fragment merged, may not ship (`profile_input.refuse_unshippable`)."""
     profile = profile_input.kept_outside(path)
-    plan = resolve_profile_at(decl, profile)
+    plan = resolve_profile_at(decl, profile, extra)
     profile_input.refuse_unshippable(profile, plan["features"],
                                      wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
     return plan
@@ -3357,15 +3360,26 @@ def ext_environment(decl: dict, kconf, env_lines: list[str], features: list[str]
 
 
 def resolve_profile_at(decl: dict, given: profile_input.Profile, extra: tuple[pathlib.Path, ...] = ()) -> dict:
-    """The build of the profile `given`, with the fragments `extra` merged after it
-    (`resolve_profile`): its features, the environment of its limits and policies, its conformance
-    statement, which names the file it was derived from, and what its manifest says of a profile kept
-    outside this tree (`profile_file`: `profile_input.record`)."""
+    """The build of the profile `given`, with the fragments `extra` merged after it: its features, the
+    environment of its limits and policies, its conformance statement, which names the files it was
+    derived from in the order they were merged, and what its manifest says of a profile kept outside
+    this tree (`profile_file`: `profile_input.record`, of the profile's own file alone).
+
+    The order and overlap of fragments. The base original's defconfig is merged first, then the
+    profile, then each fragment in the order it is given; every one of them names the same base.
+    Where several state one symbol, the value of the last to state it stands, whatever the earlier
+    ones state; a symbol only one states has that one's value, wherever it is among them. The values
+    that stand are then held together: each must be the value the merged configuration gives its
+    symbol, so a fragment that turns off what an earlier statement needs is refused until it, or a
+    later one, withdraws that statement too. Nothing stated is dropped in silence."""
     profile, path = given.id, given.path
     base = wz_config.preset_header(path.read_text(encoding="utf-8")).get("base")
     if wz_config.BASE_ABI.get(base) != "pico":
         raise Refusal(f"profile {profile} is built through the {wz_config.BASE_ABI.get(base)} ABI; "
                       "this package is the pico ABI's")
+    for fragment in extra:
+        if not fragment.is_file():
+            raise Refusal(f"`{fragment}` is no fragment to merge after the profile {profile} (no such file)")
     try:
         kconf = wz_config.resolve([path, *extra])
         # The limits and policies the one resolver gives the build (`wz_config.resolved_build`).
@@ -3970,7 +3984,7 @@ def copy_library(linked: LinkedLibrary, library: str, where: str, stage: pathlib
 
 
 def linked_with(link: Callable[[pathlib.Path], str], names: tuple[str, ...], key: Callable[[str], str],
-                kept: pathlib.Path) -> tuple[str, pathlib.Path]:
+                kept: pathlib.Path, drawn: str) -> tuple[str, pathlib.Path]:
     """The report of a link cargo made or already had, and the directory that holds the files `names`
     of that same link: its map, or a DLL written under another name than cargo's. `link` runs cargo
     with arguments that have the linker write those files into the directory it is called with, and
@@ -3981,12 +3995,12 @@ def linked_with(link: Callable[[pathlib.Path], str], names: tuple[str, ...], key
     the link of another feature list, then has none, however often it is repeated. So the files are
     kept in `kept` under the link's key, copied there when a link writes them, and read from there
     when cargo made none. Where that copy is gone too, the link is asked for with a directory no link
-    was given before: the arguments moved, so cargo links. A link that writes none of them even so is
-    refused."""
+    was given before, named by `drawn`, which no other run draws: the arguments moved, so cargo
+    links. A link that writes none of them even so is refused."""
     written = kept / "link"
     for again in (False, True):
         if again:
-            written = kept / f"link-{secrets.token_hex(8)}"
+            written = kept / f"link-{drawn}"
         for name in names:
             (written / name).unlink(missing_ok=True)
         written.mkdir(parents=True, exist_ok=True)
@@ -4017,7 +4031,7 @@ FIRST_LINK_MAP = "first-link.map"
 
 
 def named_link(first: str, link_again, built: str, library: str, named: ProductVersion | None,
-               scratch: pathlib.Path, laid_out: tuple[str, ...] = ()) -> LinkedLibrary:
+               scratch: pathlib.Path, drawn: str, laid_out: tuple[str, ...] = ()) -> LinkedLibrary:
     """A library linked under the file name it ships as (`dll_file` of `library` and `named`), and
     the files that link wrote. Cargo names a cdylib by its target `built`, which holds no `-`, so
     the first link (`first`, cargo's report) writes `<built>.dll`: the one library's carries no
@@ -4033,7 +4047,7 @@ def named_link(first: str, link_again, built: str, library: str, named: ProductV
     DLL records (`/PDBALTPATH:%_PDB%`). The first link's export table, each data export marked, is
     handed over as the module-definition file `<directory>/<library>.def` (the last `/DEF` given is
     the one read). `laid_out` is what lays its code out, given after those. The files are read from where
-    `linked_with` keeps that link's under `scratch`, never from cargo's report, which names the first
+    `linked_with` (which takes `drawn`) keeps that link's under `scratch`, never from cargo's report, which names the first
     link's. A second link that exports otherwise than the first, or whose export directory records
     another name, is refused."""
     first_dll = reported_link(first, built, "first link").dll
@@ -4053,7 +4067,7 @@ def named_link(first: str, link_again, built: str, library: str, named: ProductV
 
     # Everything the second link is made of: the first link's library and what it is given beside.
     key = hashlib.sha256("\0".join((dll_key(first, built), rows, *laid_out)).encode()).hexdigest()[:32]
-    _, place = linked_with(link, files, lambda _: key, scratch)
+    _, place = linked_with(link, files, lambda _: key, scratch, drawn)
     linked = LinkedLibrary(*(place / file for file in files))
     recorded, exported = pe_export_table(linked.dll.read_bytes())
     if exported != exports:
@@ -4357,7 +4371,7 @@ def dll_check(profiles: list[str], arches: list[str]) -> int:
                                                      directory / FIRST_LINK_MAP)[at]
                     return run(cmd, CRATES, {**os.environ, **env})
                 report, place = linked_with(link, (FIRST_LINK_MAP,), lambda made: dll_key(made, LIBRARY),
-                                            target_root / DLL_CHECK_DIR / "first")
+                                            target_root / DLL_CHECK_DIR / "first", secrets.token_hex(8))
                 found = linked_findings(reported_link(report, LIBRARY, f"{where} build"), ship_check, own)
                 try:
                     ordered_link(target, RUN_TEXT_LIST, place / FIRST_LINK_MAP, place)
@@ -4555,9 +4569,11 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
             first, place = linked_with(
                 lambda directory, single=single: single(
                     capi_library_build.first_link_args(directory / FIRST_LINK_MAP)),
-                (FIRST_LINK_MAP,), lambda report: dll_key(report, naming.library), scratch / "first")
+                (FIRST_LINK_MAP,), lambda report: dll_key(report, naming.library), scratch / "first",
+                secrets.token_hex(8))
             laid_out = ordered_link(target, run_text_list, place / FIRST_LINK_MAP, scratch)
-            linked = named_link(first, single, naming.library, naming.library, named, scratch, laid_out)
+            linked = named_link(first, single, naming.library, naming.library, named, scratch,
+                                secrets.token_hex(8), laid_out)
             packaged(linked, naming.library, where)
             continue
         configs.append(APART_CONFIG)
@@ -4582,7 +4598,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         report = ext_link(())
         linked = (reported_link(report, EXT_LIBRARY, f"{where} build") if naming.ext_library == EXT_LIBRARY
                   else named_link(report, ext_link, EXT_LIBRARY, naming.ext_library, None,
-                                  ext_dir / "named-link" / where))
+                                  ext_dir / "named-link" / where, secrets.token_hex(8)))
         packaged(linked, naming.ext_library, where)
 
     (stage / STATEMENT).write_text(render_json(plan["statement"]), encoding="utf-8", newline="\n")
@@ -5726,8 +5742,12 @@ def source_selftest(expect) -> None:
                    other[:12] in says(lambda: ask(other, bare, env))
                    and "changed over" in says(lambda: ask(commit, bare, changed)))
 
-        for text in sorted((ROOT / "scripts" / "lib").glob("*.py")):
-            shutil.copyfile(text, bare / "scripts" / "lib" / text.name)
+        # This module and those it imports alone, which are what a run of it reads (`ARM_READS`).
+        import changed_gate_selftests
+        for rel in changed_gate_selftests.import_closure(
+                f"scripts/lib/{pathlib.Path(__file__).name}", changed_gate_selftests.read_tracked,
+                set(changed_gate_selftests.lib_modules_on_disk())):
+            shutil.copyfile(ROOT / rel, bare / rel)
         clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != SOURCE_ENV}
 
         def asked(*words: str, **more: str) -> tuple[int, str, str]:
@@ -5803,7 +5823,7 @@ def linked_twice_cases(expect: Callable[[str, bool], None]) -> None:
                 file = next(path for path in artifact_files(report, "twice") if path.endswith(".so"))
                 return hashlib.sha256(pathlib.Path(file).read_bytes()).hexdigest()
 
-            _, place = linked_with(link, (FIRST_LINK_MAP,), key, kept)
+            _, place = linked_with(link, (FIRST_LINK_MAP,), key, kept, "again")
             return fresh[0], (place / FIRST_LINK_MAP).read_text(encoding="utf-8", errors="replace")
 
         first = built()
@@ -7270,6 +7290,49 @@ def selftest() -> int:
                 expect("a profile file that turns on wz's test doors is refused", False)
             except Refusal as err:
                 expect(f"the refusal of the test doors names them ({err})", "test doors" in str(err))
+
+            # The rule of the fragments beside a profile file (`resolve_profile_file`), clause by clause.
+            def fragment(name: str, *lines: str, base: str = "zenoh-pico") -> pathlib.Path:
+                path = outside / f"{name}.conf"
+                path.write_text("\n".join(("# wz-preset: 1", f"# catalog: {decl['catalog_version']}",
+                                           f"# base: {base}", *lines, "")), encoding="utf-8")
+                return path
+
+            def limits_of(plan: dict) -> tuple[str | None, str | None]:
+                return plan["env"].get("WZ_LIMIT_HELD_SAMPLES"), plan["env"].get("WZ_LIMIT_HELD_WRITERS")
+
+            fewer = fragment("fewer", "CONFIG_WZ_LIMIT_HELD_SAMPLES=100", "CONFIG_WZ_LIMIT_HELD_WRITERS=7")
+            more = fragment("more", "CONFIG_WZ_LIMIT_HELD_SAMPLES=200")
+            merged = resolve_profile_file(decl, kept, (fewer, more))
+            turned = resolve_profile_file(decl, kept, (more, fewer))
+            expect("of two fragments beside a profile file that state one symbol the later one's value stands, over "
+                   f"the profile's, and what one alone states stands wherever it is ({limits_of(merged)}, "
+                   f"{limits_of(turned)})",
+                   limits_of(merged) == ("200", "7") and limits_of(turned) == ("100", "7")
+                   and limits_of(outside_plan) == ("800", None) and merged["features"] == outside_plan["features"])
+            expect("the statement of a build with fragments names the profile file and each of them, in their order",
+                   merged["statement"]["derived_from"]["inputs"] == [kept.name, fewer.name, more.name]
+                   and turned["statement"]["derived_from"]["inputs"] == [kept.name, more.name, fewer.name]
+                   and merged["profile_file"] == outside_plan["profile_file"])
+            slots, doors = (decl["caps"][cap]["kconfig"] for cap in ("peer-slots", "switch-doors"))
+            with_slots = fragment("with-slots", f"CONFIG_{slots}=y")
+            no_doors = fragment("no-doors", f"CONFIG_{doors}=n")
+            no_slots = fragment("no-slots", f"CONFIG_{slots}=n")
+            for extra, word in (((with_slots, no_doors), doors),
+                                ((fragment("test-doors", f"CONFIG_{test_kconfig}=y"),), "test doors"),
+                                ((fewer, fragment("of-another", base="zenoh-c")), "one original"),
+                                ((fewer, outside / "absent.conf"), "absent.conf")):
+                names = ", ".join(path.name for path in extra)
+                try:
+                    resolve_profile_file(decl, kept, extra)
+                    expect(f"a profile file with the fragments {names} is refused", False)
+                except Refusal as err:
+                    expect(f"the refusal of the fragments {names} names {word} ({err})", word in str(err))
+            expect("a fragment withdraws what the profile or an earlier one turned on by stating it off, and a later "
+                   "one turns it on again",
+                   "peer-slots" in outside_plan["features"]
+                   and "peer-slots" not in resolve_profile_file(decl, kept, (with_slots, no_slots))["features"]
+                   and resolve_profile_file(decl, kept, (no_slots, with_slots))["features"] == outside_plan["features"])
     if wz_config.kconfiglib_module() is not None:
         # The preset's package is the build `perf_matrix.py windows-plan` holds it to: the features
         # and the statement a bench derives for arm W from the same defconfig.
@@ -7908,7 +7971,7 @@ def selftest() -> int:
 
         dll_path.write_bytes(pe_with_export(f"{LIBRARY}.dll", export_rows))
         scratch = pathlib.Path(tmp) / "named"
-        linked = named_link(linked_report, lld_link(export_rows), LIBRARY, LIBRARY, abi_named(1), scratch)
+        linked = named_link(linked_report, lld_link(export_rows), LIBRARY, LIBRARY, abi_named(1), scratch, "again")
         wrote = scratch / "link"
         definition = wrote / f"{LIBRARY}.def"
         expect("the one library is linked again under the file it ships as, its import library and "
@@ -7929,24 +7992,26 @@ def selftest() -> int:
                             (lld_link(export_rows, f"{LIBRARY}.dll"), "records the DLL as"),
                             (lld_link(export_rows, writes=False), f"wrote no {shipped_as}, {LIBRARY}.lib")):
             try:
-                named_link(linked_report, second, LIBRARY, LIBRARY, abi_named(1), pathlib.Path(tmp) / why[:5])
+                named_link(linked_report, second, LIBRARY, LIBRARY, abi_named(1), pathlib.Path(tmp) / why[:5],
+                           "again")
                 expect(f"a second link that {why} is refused", False)
             except Refusal as err:
                 expect(f"a second link that {why} is refused, saying so ({err})", why in str(err))
         expect("the same second link made again, cargo holding it and writing nothing, is read from the files kept "
                "of it",
                named_link(linked_report, lld_link(export_rows, writes=False), LIBRARY, LIBRARY, abi_named(1),
-                          scratch) == linked)
+                          scratch, "again") == linked)
         try:
             named_link(linked_report, lld_link(export_rows, writes=False), LIBRARY, LIBRARY, abi_named(1), scratch,
-                       ("-C", "link-arg=/ORDER:@other"))
+                       "again", ("-C", "link-arg=/ORDER:@other"))
             expect("a second link of another layout that wrote nothing is not read as the kept one", False)
         except Refusal as err:
             expect(f"a second link of another layout that wrote nothing is not read as the kept one ({err})",
                    f"wrote no {shipped_as}" in str(err))
         dll_path.write_bytes(pe_with_export(f"{LIBRARY}.dll", export_rows) + b"moved")
         try:
-            named_link(linked_report, lld_link(export_rows, writes=False), LIBRARY, LIBRARY, abi_named(1), scratch)
+            named_link(linked_report, lld_link(export_rows, writes=False), LIBRARY, LIBRARY, abi_named(1), scratch,
+                       "again")
             expect("a second link that wrote nothing for a first link that moved is not read as the kept one", False)
         except Refusal as err:
             expect(f"a second link that wrote nothing for a first link that moved is not read as the kept one ({err})",
@@ -7954,7 +8019,8 @@ def selftest() -> int:
         dll_path.write_bytes(pe_with_export(f"{LIBRARY}.dll", export_rows))
         renamed_scratch = pathlib.Path(tmp) / "renamed"
         given.clear()
-        relinked = named_link(linked_report, lld_link(export_rows), LIBRARY, "pinned_more", None, renamed_scratch)
+        relinked = named_link(linked_report, lld_link(export_rows), LIBRARY, "pinned_more", None, renamed_scratch,
+                              "again")
         expect("a library of no major is linked again under the name the package gives it, the first link "
                "of its target read for its exports",
                [path.name for path in (relinked.dll, relinked.implib, relinked.pdb)]

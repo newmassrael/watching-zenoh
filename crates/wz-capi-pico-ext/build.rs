@@ -30,6 +30,9 @@ fn main() {
     println!(
         "cargo:rustc-check-cfg=cfg(feature, values(\"publication-options\", \"link-peer\", \"connectivity\"))"
     );
+    // The `cfg` of a core whose additional doors are this library: `door_reads.rs`, which both
+    // compile, leaves out under it what only a door of the core's own calls.
+    println!("cargo:rustc-check-cfg=cfg(wz_additional_apart)");
     let core = wz_cdylib_build::emit_pico_ext_library("zext_pico");
     println!("cargo:rerun-if-env-changed=WZ_CAPI_PICO_CORE_DIR");
     // The target's, not this build script's host: a cross build reads the target's environment.

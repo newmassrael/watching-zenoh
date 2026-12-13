@@ -49,12 +49,21 @@
 //! twice a segment's lifetime has the same ground; the time held back is what this one adds. Its `Options::continues` says its ids go on from the
 //! former one's instead, and then it sends at once.
 //!
+//! # What every piece runs
+//!
+//! This crate is built for size, as most of the endpoint runs a few times for each message. What
+//! a piece runs on its way in or out is `#[inline]`, so it is built in the crate that calls it and
+//! at that crate's level, and calls nothing else of this one on the way: what only some messages
+//! need is out of line, and kept there.
+//!
 //! # What it does not do
 //!
 //! It reads no byte of a message. A message that is protected is protected whole, before it is
 //! sent and after it is received. A sample the caller's own node put is not to be handed back to
 //! it: a protocol whose two sides speak on one key does not always say which of them spoke.
 
+#[cfg(feature = "alloc")]
+mod parts;
 mod receiving;
 mod runs;
 mod sending;
@@ -71,10 +80,12 @@ trait Slots<T> {
 }
 
 impl<T> Slots<T> for [Option<T>] {
+    #[inline]
     fn held(&self, at: usize) -> Option<&T> {
         self.get(at)?.as_ref()
     }
 
+    #[inline]
     fn held_mut(&mut self, at: usize) -> Option<&mut T> {
         self.get_mut(at)?.as_mut()
     }
@@ -86,12 +97,15 @@ use core::ptr::addr_of_mut;
 
 use wz_session_core::transfer_procedure::PeerState;
 
-use crate::message_layout::written_max;
 use crate::transfer_message::{
-    self, AbortReason, Class, ClassPlan, Message, NoMessage, OfferResult, PieceSize, Role, To,
-    TransferPlan,
+    self, AbortReason, Class, Message, NoMessage, OfferResult, Role, To, TransferPlan,
 };
+use crate::transfer_options::{fit, Fit};
 
+pub use crate::transfer_options::{NewRefused, Options};
+
+#[cfg(feature = "alloc")]
+pub use parts::Parts;
 pub use receiving::{Failure, PlaceSlot};
 pub use sending::{MessageSlot, ReceiverSlot};
 
@@ -99,96 +113,6 @@ use receiving::{Reply, REPLIES};
 
 /// A node, as the caller knows it: the endpoint only hands it back with what it puts.
 pub type Node = u128;
-
-/// How an endpoint conducts its transfers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Options {
-    /// The number this node is known by, as the `sender` and the `receiver` of a transfer.
-    pub me: u64,
-    /// The id its transfers have, its counting bits apart.
-    pub id: u64,
-    /// The count of its first transfer's id.
-    pub first: u64,
-    /// Whether `first` goes on from the ids an endpoint this node had before sent under, so that
-    /// no word on a transfer of that one is taken for one of this one's: it sends at once. Where
-    /// not, it puts nothing of what it sends for three times the lease since it is first told the
-    /// time (its quiet time), by when every word on the former endpoint's transfers has come or
-    /// never will.
-    pub continues: bool,
-    /// The most bytes of a message one piece carries. A sender offers it and cuts its pieces as long
-    /// as the least its receivers answered; a receiver answers the smaller of it and what was
-    /// offered, and takes no longer piece. 0: the most a piece can carry, which a sample of
-    /// `put_bytes` and the protocol's own fields bound. More than that, or other than the size a
-    /// protocol states, is refused.
-    pub piece_bytes: usize,
-    /// The most bytes one sample it puts may have, as the session that carries them takes them. 0:
-    /// the session states no bound.
-    pub put_bytes: usize,
-    /// How long a receiver of a message sent may go with none of its puts taken by the session
-    /// before it is given up, the other receivers going on. At least 1.
-    pub stall_ms: u64,
-    /// How long a receiver's answer to an offer is awaited, in milliseconds.
-    pub answer_ms: u64,
-    /// How often an offer is made in all before its receiver is given up.
-    pub offers: u32,
-    /// How often a busy receiver is asked again in one transfer.
-    pub busy_retries: u32,
-    /// The least time before a busy receiver is asked again, whatever it says.
-    pub retry_min_ms: u64,
-    /// The most time before a busy receiver is asked again, whatever it says.
-    pub retry_max_ms: u64,
-    /// How long a receiver's word on the end of a transfer is awaited.
-    pub end_ms: u64,
-    /// How often a receiver is asked for it in all: `end_ms` times `ends` is at most `lease_ms`
-    /// where that is not 0, so a sender asks no longer than a receiver remembers.
-    pub ends: u32,
-    /// How long a transfer may be silent where its sender states no time; 0 for ever. It is what
-    /// a message of the transfer is taken to arrive within, or never.
-    pub lease_ms: u64,
-    /// How long a place still names a transfer that is over, at least: it does for twice the
-    /// transfer's lease since the last message of it heard, where that is longer.
-    pub linger_ms: u64,
-    /// Whether the program judges each transfer offered that there is room for: it is told
-    /// [`Event::Offered`] and answers with [`Endpoint::admit`]. `false`: every one is taken.
-    pub decides: bool,
-    /// How long the program has to judge a transfer offered, when it judges them, before the
-    /// sender is told the receiver is busy. At least 1 then.
-    pub decide_ms: u64,
-    /// Whether the program judges each message received whole before its sender is told it is
-    /// there: it is told [`Event::Received`] that asks, and answers with [`Endpoint::judge`].
-    /// `false`: every message whole is kept.
-    pub judges: bool,
-    /// How long the program has to judge a message, when it judges them, before the message is
-    /// given up and its sender told the reason `lease`. At least 1 then.
-    pub judge_ms: u64,
-}
-
-impl Default for Options {
-    fn default() -> Self {
-        Self {
-            me: 0,
-            id: 0,
-            first: 1,
-            continues: false,
-            piece_bytes: 0,
-            put_bytes: 1400,
-            stall_ms: 500,
-            answer_ms: 1000,
-            offers: 3,
-            busy_retries: 3,
-            retry_min_ms: 100,
-            retry_max_ms: 1000,
-            end_ms: 1000,
-            ends: 3,
-            lease_ms: 5000,
-            linger_ms: 5000,
-            decides: false,
-            decide_ms: 500,
-            judges: false,
-            judge_ms: 500,
-        }
-    }
-}
 
 /// The storage an endpoint lives in.
 pub struct Storage<'s, 'w> {
@@ -208,34 +132,7 @@ pub struct Admitted<'s, 'w> {
     plan: TransferPlan<'s>,
     options: Options,
     storage: Storage<'s, 'w>,
-    /// The most bytes of a message a piece carries, as judged.
-    piece_bytes: NonZeroUsize,
-}
-
-/// Why no endpoint is made of a plan and a storage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NewRefused {
-    /// The plan has no piece.
-    NoPiece,
-    /// Nothing says how many bytes of a message a piece carries.
-    NoPieceBytes,
-    /// The options' `piece_bytes` is more than a piece can carry, or other than the size the
-    /// protocol states.
-    PieceBytes,
-    /// A message of the protocol, or a piece's header, does not fit a sample of `put_bytes`.
-    PutBytes,
-    /// The options' `stall_ms` is 0.
-    StallMs,
-    /// The options' `decide_ms` is 0 where the program judges what is offered.
-    DecideMs,
-    /// The options' `judge_ms` is 0 where the program judges what is received.
-    JudgeMs,
-    /// The options ask the end of a transfer for longer than its lease: `end_ms` times `ends`
-    /// past a `lease_ms` that is not 0.
-    EndsPastLease,
-    /// The program is given longer than the lease to judge: a `decide_ms` or a `judge_ms` it
-    /// judges by past a `lease_ms` that is not 0.
-    JudgingPastLease,
+    fit: Fit,
 }
 
 /// A node a message goes to.
@@ -522,6 +419,8 @@ pub struct Endpoint<'s, 'w> {
     place_bytes: usize,
     /// The most bytes of a message a piece carries.
     piece_bytes: NonZeroUsize,
+    /// How many bytes a sample it puts has at most.
+    sample_bytes: usize,
     replies: [Option<Reply>; REPLIES],
     written: Option<Owed>,
     /// The message whose piece is put next.
@@ -544,59 +443,6 @@ enum Quiet {
     Over,
 }
 
-/// The most bytes of a message one piece of `plan`'s protocol carries, `piece` its row, as
-/// `options` asks; `usize::MAX` when nothing bounds it. A piece that carries no byte is refused
-/// here, so every count of pieces after it divides by a size that is not zero.
-fn piece_bytes(
-    plan: &TransferPlan<'_>,
-    piece: &ClassPlan<'_>,
-    options: Options,
-) -> Result<NonZeroUsize, NewRefused> {
-    piece_bytes_asked(plan, piece, options)
-        .and_then(|bytes| NonZeroUsize::new(bytes).ok_or(NewRefused::PieceBytes))
-}
-
-/// [`piece_bytes`], before a size of no bytes is refused.
-fn piece_bytes_asked(
-    plan: &TransferPlan<'_>,
-    piece: &ClassPlan<'_>,
-    options: Options,
-) -> Result<usize, NewRefused> {
-    // Every sample is one put: a message said whole, or a piece's header and its chunk.
-    let header = written_max(piece.layout);
-    let said = |class: Class| plan.class(class).map_or(0, |row| written_max(row.layout));
-    let mut others = Class::ALL
-        .into_iter()
-        .filter(|class| *class != Class::Piece);
-    let room = match options.put_bytes {
-        0 => usize::MAX,
-        put if header < put && others.all(|class| said(class) <= put) => put - header,
-        _ => return Err(NewRefused::PutBytes),
-    };
-    // A piece is no longer than its chunk's length can say, nor than an offer or an answer can.
-    let cell = |class: Class, role: Role| {
-        let row = plan.class(class).map(|row| row.roles);
-        let cell = row.and_then(|roles| transfer_message::role_cell(roles, role));
-        usize::try_from(cell.map_or(u64::MAX, |cell| cell.max_value())).unwrap_or(usize::MAX)
-    };
-    let most = room
-        .min(cell(Class::Piece, Role::ChunkBytes))
-        .min(cell(Class::Offer, Role::PieceBytes))
-        .min(cell(Class::Answer, Role::PieceBytes));
-    match (plan.piece_size, options.piece_bytes) {
-        (Some(PieceSize::Bytes(stated)), asked) => {
-            let stated = usize::try_from(stated.get()).unwrap_or(usize::MAX);
-            match stated <= most && (asked == 0 || asked == stated) {
-                true => Ok(stated),
-                false => Err(NewRefused::PieceBytes),
-            }
-        }
-        (_, 0) => Ok(most),
-        (_, asked) if asked <= most => Ok(asked),
-        _ => Err(NewRefused::PieceBytes),
-    }
-}
-
 impl<'s, 'w> Endpoint<'s, 'w> {
     /// An endpoint of `plan`'s protocol, in `storage`: [`Self::fit`], then [`Self::new_in`].
     pub fn new(
@@ -613,47 +459,25 @@ impl<'s, 'w> Endpoint<'s, 'w> {
 
     /// `plan`, `options` and `storage`, judged fit for an endpoint: what [`Self::new_in`] makes
     /// one of, or why none is made. Nothing is written until it is made.
+    #[inline(never)]
     pub fn fit(
         plan: TransferPlan<'s>,
         options: Options,
         storage: Storage<'s, 'w>,
     ) -> Result<Admitted<'s, 'w>, NewRefused> {
-        let piece = plan.class(Class::Piece).ok_or(NewRefused::NoPiece)?;
-        let piece_bytes = piece_bytes(&plan, piece, options)?;
-        if options.stall_ms == 0 {
-            return Err(NewRefused::StallMs);
-        }
-        if options.decides && options.decide_ms == 0 {
-            return Err(NewRefused::DecideMs);
-        }
-        if options.judges && options.judge_ms == 0 {
-            return Err(NewRefused::JudgeMs);
-        }
-        let asks_ms = options.end_ms.saturating_mul(u64::from(options.ends));
-        if options.lease_ms != 0 && asks_ms > options.lease_ms {
-            return Err(NewRefused::EndsPastLease);
-        }
-        // A word held back for the program goes out within the lease, as the quiet time counts.
-        let past = |judges: bool, ms: u64| judges && ms > options.lease_ms;
-        if options.lease_ms != 0
-            && (past(options.decides, options.decide_ms) || past(options.judges, options.judge_ms))
-        {
-            return Err(NewRefused::JudgingPastLease);
-        }
-        if piece_bytes.get() == usize::MAX && !storage.messages.is_empty() {
-            return Err(NewRefused::NoPieceBytes);
-        }
+        let fit = fit(&plan, &options, !storage.messages.is_empty())?;
         Ok(Admitted {
             plan,
             options,
             storage,
-            piece_bytes,
+            fit,
         })
     }
 
     /// The endpoint `admitted` describes, written in `place` field by field, so it is never a
     /// value whole on the way there: an owner that keeps it in memory of its own makes it there
     /// without it passing through its frame.
+    #[inline(never)]
     pub fn new_in<'p>(
         place: &'p mut MaybeUninit<Self>,
         admitted: Admitted<'s, 'w>,
@@ -668,7 +492,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
                     places,
                     room,
                 },
-            piece_bytes,
+            fit,
         } = admitted;
         messages.fill_with(|| None);
         receivers.fill_with(|| None);
@@ -689,6 +513,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
                 room: _,
                 place_bytes: _,
                 piece_bytes: _,
+                sample_bytes: _,
                 replies: _,
                 written: _,
                 turn: _,
@@ -708,7 +533,8 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             addr_of_mut!((*at).places).write(places);
             addr_of_mut!((*at).room).write(room);
             addr_of_mut!((*at).place_bytes).write(place_bytes);
-            addr_of_mut!((*at).piece_bytes).write(piece_bytes);
+            addr_of_mut!((*at).piece_bytes).write(fit.piece_bytes);
+            addr_of_mut!((*at).sample_bytes).write(fit.sample_bytes);
             let replies = addr_of_mut!((*at).replies).cast::<Option<Reply>>();
             for k in 0..REPLIES {
                 replies.add(k).write(None);
@@ -724,23 +550,12 @@ impl<'s, 'w> Endpoint<'s, 'w> {
 
     /// How many bytes a sample it puts has at most.
     pub fn sample_bytes(&self) -> usize {
-        let mut most = 0;
-        for (class, row) in Class::ALL.into_iter().zip(&self.plan.classes) {
-            let chunk = match class {
-                // A node that sends nothing puts no piece.
-                Class::Piece if self.messages.is_empty() => continue,
-                Class::Piece => self.piece_bytes.get(),
-                _ => 0,
-            };
-            if let Some(row) = row {
-                most = most.max(written_max(row.layout).saturating_add(chunk));
-            }
-        }
-        most
+        self.sample_bytes
     }
 
     /// Take `payload`, a sample of the key of the channel at `channel`, which `from` put when the
     /// caller knows.
+    #[inline]
     pub fn receive(
         &mut self,
         channel: usize,
@@ -749,40 +564,63 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         now_ms: u64,
     ) -> Result<(), NoMessage> {
         self.tell_time(now_ms);
-        let plan = self.plan;
-        let message = transfer_message::read(&plan, channel, payload)?;
-        let mine = |role| message.role(role).map(|number| number == self.options.me);
-        let sends = mine(Role::Sender);
-        // A piece for every receiver on its key names none of them.
-        let for_all = message.class == Class::Piece && message.role(Role::Receiver) == Some(0);
-        // A node sends nothing to itself, and takes what is for another for nothing.
-        let for_me = sends != Some(true) && (for_all || mine(Role::Receiver) != Some(false));
+        let message = transfer_message::read(&self.plan, channel, payload)?;
         let version = message.role(Role::Version);
-        if version.is_some() && version != plan.version {
-            if for_me {
-                self.other_version(&message, now_ms);
+        if message.class == Class::Piece && (version.is_none() || version == self.plan.version) {
+            if self.is_for_me(&message) {
+                self.take_piece(&message, from, now_ms);
             }
-            return Ok(());
-        }
-        match message.class {
-            Class::Offer if for_me => self.offered(&message, from, now_ms),
-            Class::Piece if for_me => self.take_piece(&message, from, now_ms),
-            Class::End if for_me => self.asked_for_end(&message, from, now_ms),
-            // A word on a transfer heard in the quiet time may be on one of a former endpoint's.
-            Class::Answer if sends != Some(false) && self.hears() => {
-                self.answered(&message, from, now_ms)
-            }
-            Class::EndAnswer if sends != Some(false) && self.hears() => self.ended(&message),
-            Class::Abort => self.aborted(&message, from, now_ms, sends, for_me),
-            _ => {}
+        } else {
+            self.hear(&message, from, now_ms);
         }
         Ok(())
+    }
+
+    /// Whether the number that plays `role` in `message` is this node's; `None` when none does.
+    #[inline]
+    fn is_mine(&self, message: &Message<'_>, role: Role) -> Option<bool> {
+        message.role(role).map(|number| number == self.options.me)
+    }
+
+    /// Whether `message` is for this node: it sends nothing to itself, and takes what is for
+    /// another for nothing.
+    #[inline]
+    fn is_for_me(&self, message: &Message<'_>) -> bool {
+        // A piece for every receiver on its key names none of them.
+        let for_all = message.class == Class::Piece && message.role(Role::Receiver) == Some(0);
+        self.is_mine(message, Role::Sender) != Some(true)
+            && (for_all || self.is_mine(message, Role::Receiver) != Some(false))
+    }
+
+    /// Take `message`, which is no piece of this version of the protocol.
+    #[inline(never)]
+    fn hear(&mut self, message: &Message<'_>, from: Option<Node>, now_ms: u64) {
+        let sends = self.is_mine(message, Role::Sender);
+        let for_me = self.is_for_me(message);
+        let version = message.role(Role::Version);
+        if version.is_some() && version != self.plan.version {
+            if for_me {
+                self.other_version(message, now_ms);
+            }
+            return;
+        }
+        match message.class {
+            Class::Offer if for_me => self.offered(message, from, now_ms),
+            Class::End if for_me => self.asked_for_end(message, from, now_ms),
+            // A word on a transfer heard in the quiet time may be on one of a former endpoint's.
+            Class::Answer if sends != Some(false) && self.hears() => {
+                self.answered(message, from, now_ms)
+            }
+            Class::EndAnswer if sends != Some(false) && self.hears() => self.ended(message),
+            Class::Abort => self.aborted(message, from, now_ms, sends, for_me),
+            _ => {}
+        }
     }
 
     /// A transfer is given up by the other side of it.
     fn aborted(
         &mut self,
-        message: &Message<'_, '_>,
+        message: &Message<'_>,
         from: Option<Node>,
         now_ms: u64,
         sends: Option<bool>,
@@ -800,6 +638,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
 
     /// No link reaches `node` any more, at `now_ms`: every transfer with it is over at once, as if
     /// it had given each up, and nothing more is awaited of it. `false` when none was with it.
+    #[inline(never)]
     pub fn node_gone(&mut self, node: Node, now_ms: u64) -> bool {
         self.tell_time(now_ms);
         let sent = self.receivers_gone(node);
@@ -808,6 +647,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     }
 
     /// Let what waited for `now_ms` happen.
+    #[inline(never)]
     pub fn poll(&mut self, now_ms: u64) {
         self.tell_time(now_ms);
         for at in 0..self.receivers.len() {
@@ -821,6 +661,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
 
     /// When [`Self::poll`] next has something to do: at once where a message waits for a quiet
     /// time that begins when the endpoint is told the time.
+    #[inline(never)]
     pub fn next_due_ms(&self) -> Option<u64> {
         let receivers = (0..self.receivers.len()).filter_map(|at| self.receiver_wakes(at));
         let places = self.places.iter().flatten().filter_map(PlaceSlot::due_ms);
@@ -836,6 +677,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     /// The time is `now_ms`: the quiet time begins, or is over. It is three times the lease: the
     /// way of a former endpoint's last word to a receiver, the longest the receiver holds a word
     /// on it back (its lease, which bounds the program's judging too), and the way back.
+    #[inline]
     fn tell_time(&mut self, now_ms: u64) {
         self.quiet = match self.quiet {
             Quiet::Unbegun => {
@@ -848,6 +690,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     }
 
     /// Whether what is heard of the transfers it sends is of its own: not in its quiet time.
+    #[inline]
     fn hears(&self) -> bool {
         self.quiet == Quiet::Over
     }
@@ -855,6 +698,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     /// Write the sample to put next into `out`. It is the same one until [`Self::settle`] says what
     /// came of it, or what was said meanwhile makes it needless. `None` when there is none, and
     /// where `out` is shorter than [`Self::sample_bytes`].
+    #[inline]
     pub fn pending<'b>(&mut self, out: &'b mut [u8]) -> Option<Put<'b>> {
         if out.len() < self.sample_bytes() {
             return None;
@@ -878,6 +722,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     }
 
     /// Say what came of the sample [`Self::pending`] last wrote.
+    #[inline]
     pub fn settle(&mut self, outcome: Outcome, now_ms: u64) {
         self.tell_time(now_ms);
         match self.written.take() {
@@ -890,6 +735,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     }
 
     /// What is to be put next.
+    #[inline]
     fn owed(&mut self) -> Option<Owed> {
         if self.replies[0].is_some() {
             return Some(Owed::Reply);
@@ -901,6 +747,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     }
 
     /// Write `owed` into `out`.
+    #[inline]
     fn write(&self, owed: Owed, out: &mut [u8]) -> Option<Written> {
         let (class, node, len) = match owed {
             Owed::Reply => self.write_reply(out),
@@ -921,8 +768,12 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     }
 
     /// What came of a message since it was last asked.
+    #[inline]
     pub fn next_event(&mut self) -> Option<Event> {
-        let place = (0..self.places.len()).find_map(|at| self.place_event(at));
-        place.or_else(|| self.message_event())
+        let tells = |slot: &Option<PlaceSlot>| slot.as_ref().is_some_and(PlaceSlot::tells);
+        match self.places.iter().position(tells) {
+            Some(at) => self.place_event(at),
+            None => self.message_event(),
+        }
     }
 }

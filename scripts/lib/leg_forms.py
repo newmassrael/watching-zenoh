@@ -456,8 +456,19 @@ class Package(NamedTuple):
     links: str | None
     script: bool
     build_deps: bool
-    #: the names of its normal dependencies, whose statements cargo hands its build script
-    needs: frozenset[str]
+    model: lane_graph.FeatureModel | None
+
+    def needs(self, features: frozenset[str]) -> frozenset[str]:
+        """The packages of the normal dependencies a build with these features turns on, whose
+        statements cargo hands its build script: an optional one is none where only another package
+        of the build asks for it, and an item of it with a `?` turns nothing on."""
+        if self.model is None:
+            return frozenset()
+        named = {item[4:] for items in self.model.features.values() for item in items if item.startswith("dep:")}
+        implied = {d.name for d in self.model.deps if d.optional} - named
+        on = lane_graph._enabled(self.model, {f for f in features if f in self.model.features or f in implied},
+                                 False, False)
+        return frozenset(d.package for d in self.model.deps if d.kind == "normal" and (on is None or d.name in on))
 
 
 class Reader:
@@ -479,8 +490,7 @@ class Reader:
                 top = f"{self.ws.root}/Cargo.toml" if self.ws.root else "Cargo.toml"
                 model = lane_graph.feature_model(self.tree.text(f"{d}/Cargo.toml") or "", self.tree.text(top) or "")
                 made = Package(d, (doc.get("package") or {}).get("links"), f"{d}/build.rs" in self.tree.entries,
-                               bool(doc.get("build-dependencies")),
-                               frozenset(x.package for x in model.deps if x.kind == "normal") if model else frozenset())
+                               bool(doc.get("build-dependencies")), model)
             self._packages[key] = made
         return self._packages[key]
 
@@ -500,8 +510,9 @@ class Reader:
         if features is None:
             raise Unread("its features are not read")
         stated: dict[str, str] = {}
+        needs = p.needs(features)
         for dep in sorted(self.ws.edges[key]):
-            q = self.package(dep) if dep in self.sets(form) and self.ws.packages[dep].name in p.needs else None
+            q = self.package(dep) if dep in self.sets(form) and self.ws.packages[dep].name in needs else None
             if q is None or not q.links or not q.script:
                 continue
             try:
@@ -839,6 +850,27 @@ def selftest() -> None:
                 for tokens in ((), ("team",), ("@env:ENGINE_LOCKS=off", "team"))}
     assert said == {(): frozenset(), ("team",): frozenset({"owners"}),
                     ("@env:ENGINE_LOCKS=off", "team"): frozenset()}, said
+    # An optional dependency another package of the build asks for states nothing to this one's
+    # script, though a `?` item of this one's names it.
+    with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as work:
+        weak = MemoryTree({**FIXTURE,
+                           "w/engine/Cargo.toml": (FIXTURE["w/engine/Cargo.toml"]
+                                                   .replace('core = { path = "../core" }',
+                                                            'core = { path = "../core", optional = true }\n'
+                                                            'app = { path = "../app" }')
+                                                   .replace('team = ["core/waits"]',
+                                                            'team = ["core?/waits"]\nown = ["dep:core"]')),
+                           "w/app/Cargo.toml": FIXTURE["w/app/Cargo.toml"].replace(
+                               'engine = { path = "../engine" }', 'core = { path = "../core", features = ["waits"] }'),
+                           "w/Cargo.lock": (FIXTURE["w/Cargo.lock"]
+                                            .replace(' "core",\n', ' "app",\n "core",\n')
+                                            .replace(' "engine",\n', ' "core",\n'))})
+        space = lane_graph.workspaces(weak)["w"]
+        key = space.find("engine")[0]
+        reading = Reader(weak, space, Scripts(weak, Sources(weak), Path(work), frozenset({"unix"}), "host"))
+        said = {tokens: reading.script(Form("w", key, "engine", tokens), key)[0] for tokens in (("team",), ("own", "team"))}
+        assert space.find("core")[0] in reading.sets(Form("w", key, "engine", ("team",)))
+    assert said == {("team",): frozenset(), ("own", "team"): frozenset({"owners"})}, said
     # The pair no leg builds is said of the whole file.
     assert any("NO FORM" in x and "lone" in x and "spare" in x for x in whole.lines()), whole.lines()
 
