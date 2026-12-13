@@ -30,8 +30,6 @@ use wz_session_core::bounded::PinRoom;
 use wz_session_core::declare::liveliness_subscriber::TokenNews;
 #[cfg(feature = "queryable")]
 use wz_session_core::query::pinned::PinnedQuery;
-#[cfg(feature = "queryable")]
-use wz_session_core::row_callback::ListenerKind;
 #[cfg(feature = "liveliness")]
 use wz_session_core::session_tables::PinnedFanOut;
 use wz_session_core::session_tables::{PinReach, PinnedSubscribers};
@@ -227,23 +225,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Pin under `held`, into `calls`, the rows `walk` reaches from where it stands: the
-    /// subscribers its fan reaches, or the queryables its query reaches, each with a hold taken on
-    /// the query's Final. Whether the walk reached the table's end; a walk of the rows it names
-    /// alone (a routed token's) pins none and has none left, and a history's pins its next token.
+    /// subscribers its fan reaches, or the queryables its query reaches. Whether the walk reached the
+    /// table's end; a walk of the rows it names alone (a routed token's) pins none and has none left,
+    /// and a history's pins its next token.
     pub(super) fn pin_walk(
         &self,
         held: &mut LiveCore<'_, L, C, Abi>,
         walk: &mut Walk,
         calls: &mut PinnedSubscribers<CoopRows<Abi>>,
     ) -> bool {
-        // A query's queryables each take a hold on its Final as their call begins
-        // (`QueryPlane::admit_call`): a row the query is refused at, for want of a row for its
-        // Final, and one past the most calls its latch counts are passed.
-        #[cfg(feature = "queryable")]
-        let asked = match walk {
-            Walk::Query(query, from) => Some((from.generation, query.rid())),
-            _ => None,
-        };
         let reach = match walk {
             #[cfg(wz_hands_samples)]
             Walk::Sample(_, fan) => PinReach::Fan(fan),
@@ -260,20 +250,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 taken: false,
             },
         };
-        // One pin for every record, so the one body begins every kind's call.
-        tables_mut(&mut held.0.app).pin(reach, calls, |row| {
-            #[cfg(feature = "queryable")]
-            if row.kind() == ListenerKind::Queries {
-                let (generation, rid) = asked?;
-                return self
-                    .plane
-                    .admit_call(generation, rid, || {
-                        row.begin().map(super::query::QueryableCall::<Abi>::of)
-                    })
-                    .map(super::query::QueryableCall::into_row_call);
-            }
-            row.begin()
-        })
+        // One pin for every record, so the one body begins every kind's call. A query's takes no
+        // hold of its Final: the query arrived, or it would not be walked, and its arrival holds the
+        // Final until this walk's dispatch lets go of it.
+        tables_mut(&mut held.0.app).pin(reach, calls, |row| row.begin())
     }
 
     /// Make the calls one pin of the one table of entities began, `calls`, with no lock held, in
@@ -288,10 +268,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// sample; a liveliness subscriber is not handed the token, as no call follows its
     /// undeclaration (`Session::tell_token`). A callback that closes the session leaves the rows
     /// after its own unhanded, unless `past_close`. A queryable is handed the query whether or
-    /// not the session closed meanwhile, as its call let go of the hold its pin took on the
-    /// query's Final (`run_queryable`), which hands an undeclared one nothing. `whole` says
-    /// whether the pin reached the table's end; a pin that did not is taken up again where it
-    /// stopped, by `walk` ([`Self::pin_walk`]).
+    /// not the session closed meanwhile, and an undeclared one nothing (`run_peer_queryable`).
+    /// `whole` says whether the pin reached the table's end; a pin that did not is taken up again
+    /// where it stopped, by `walk` ([`Self::pin_walk`]).
     ///
     /// The one hand-out of the engine's subscribers and queryables, whatever the source (a Push
     /// read where its frame lies or under a group's hold, its owned projection, a put of the
@@ -387,13 +366,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         Listener::Queries(_) => {
                             let call = super::query::QueryableCall::<Abi>::of(call);
                             if let Walk::Query(query, from) = &walk {
-                                let record = query.record();
-                                #[cfg(feature = "link-peer")]
-                                let record = QueryRef {
-                                    link_peer: from.link_peer,
-                                    ..record
-                                };
-                                self.run_queryable(&call, &record, from.generation);
+                                self.run_peer_queryable(&call, query, from);
                                 #[cfg(test)]
                                 self.takes.pinned_queries.fetch_add(1, Ordering::Relaxed);
                             }

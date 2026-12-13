@@ -1671,9 +1671,9 @@ pub trait EventSink {
     /// before the next is decoded: how far the walk read, and whether it stopped before a record
     /// this sink took no further (`walk` allowing it). What every lent `Frame` and rejoined
     /// message of a face is read through, a link's and a group's member's alike.
-    // Out of line and over the sink's own type: a link's read reaches it directly, and the group's
-    // receive, which holds the sink as an object, through the sink's table, so the session's sink
-    // has one record walk whichever face the payload came by, and no caller takes a copy of it.
+    // Out of line and over the sink's own type: a link's read and a group's receive both reach it
+    // directly, so the session's sink has one record walk whichever face the payload came by, and
+    // no caller takes a copy of it.
     #[cfg(any(
         all(
             feature = "codec-frame",
@@ -1709,9 +1709,8 @@ impl<F: FnMut(IterationEvent<'_, '_>) + ?Sized> EventSink for F {
 
 /// The sink of a step that reads nothing, such as a stopped session's last step, which sends its
 /// Close and returns before any receive: every event is let go of, and a payload handed to its
-/// walk is passed over unread. A host that holds the session's sink as an object hands this one
-/// where it has no sink of its own, so the object's table adds no second record walk beside the
-/// session's sink's.
+/// walk is passed over unread. A host hands this one where it has no sink of its own, and its
+/// record walk reads nothing, so it adds no second record walk beside the session's sink's.
 pub struct Unread;
 
 impl EventSink for Unread {

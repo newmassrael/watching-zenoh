@@ -1357,15 +1357,15 @@ pub fn key_text_as<P: Storage>(keys: &P::Keys, literal: &str) -> Result<KeyText<
 
 /// [`key_text_as`] held to `quota`, the session's `MAX_KEYEXPR_BYTES`: a keyexpr
 /// longer than the quota admits is refused as one the table cannot hold, on every
-/// policy, before any room is asked for. Where the build fixes the bound to the rows'
-/// capacity the quota compares nothing and the rows refuse alone.
+/// policy, before any room is asked for. Where the build fixes the bound and the policy's rows
+/// refuse past it, the quota compares nothing and the rows refuse alone.
 #[inline]
 pub fn key_text_within<P: Storage>(
     keys: &P::Keys,
     literal: &str,
     quota: crate::limits::MaxKeyexprBytesHeld,
 ) -> Result<KeyText<P>, KeyUnkept> {
-    if !quota.admits(literal.len()) {
+    if !quota.admits_in::<P>(literal.len()) {
         return Err(KeyUnkept::TooLong);
     }
     key_text_as::<P>(keys, literal)
