@@ -1876,7 +1876,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 feature = "liveliness"
             ))]
             Command::HoldCache(sns) => {
-                use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheStore, CachedSample};
+                use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheStore, SampleBody};
                 use wz_session_core::sample::{SampleKind, SourceInfo, TimestampHint};
                 // The ring holds every sample it is given: the default depth is one, and a cache
                 // of one answers a range with its last sample alone.
@@ -1885,17 +1885,15 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     ..CacheConfig::default()
                 });
                 for &sn in sns {
-                    store.cache_sample(CachedSample::new(
-                        "demo/data",
-                        vec![sn],
-                        Some(SourceInfo::new(
+                    store.retain(
+                        SampleBody::of("demo/data", &[sn], SampleKind::Put),
+                        Some(&SourceInfo::new(
                             &ADVANCED_PUBLISHER_ZID,
                             ADVANCED_PUBLISHER_EID,
                             u32::from(sn),
                         )),
-                        TimestampHint::new(100 + u64::from(sn), &ADVANCED_PUBLISHER_ZID).unwrap(),
-                        SampleKind::Put,
-                    ));
+                        &TimestampHint::new(100 + u64::from(sn), &ADVANCED_PUBLISHER_ZID).unwrap(),
+                    );
                 }
                 let cache = store.query_handler(|| 0);
                 let asked = self.seen.clone();
