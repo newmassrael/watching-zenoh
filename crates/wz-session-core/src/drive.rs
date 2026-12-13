@@ -2212,6 +2212,9 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     } else {
         unit.len()
     };
+    if unicast_reads_past(message, engine) {
+        return (DriverLoopOutcome::SideEffectOnly, None, used);
+    }
     let mut decided = None;
     let outcome = match crate::inbound::control_event(message.ext_admission(), facts) {
         Some(event) => {
@@ -2238,6 +2241,22 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
         },
     };
     (outcome, decided, used)
+}
+
+/// Whether an established session reads on past `message`, a JOIN or a transport OAM whose chain is
+/// admissible, as zenoh's does (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+/// `"Transport: {}. Message handling not implemented: {:?}",`): it has no use for either and neither
+/// ends the link. The machine's state is asked, as the establishment takes one message a step and
+/// refuses any other.
+#[cfg(feature = "codec-frame")]
+fn unicast_reads_past<R: SessionRuntime, T: TimeSource>(
+    message: &crate::inbound::ControlRead<'_>,
+    engine: &SessionEngine<R, T>,
+) -> bool {
+    matches!(message.facts(), crate::inbound::ControlFacts::Unhandled)
+        && !message.ext_admission().is_refusal()
+        && engine.get_current_state()
+            == crate::session_fsm_unicast::SessionFsmUnicastState::Established
 }
 
 /// The accounting of a unit's bytes, the on-the-wire total, before anything is decoded out of
