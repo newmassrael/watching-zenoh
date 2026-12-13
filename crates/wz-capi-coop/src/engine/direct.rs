@@ -5568,7 +5568,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// (`Self::told_owed`), read with no lock.
     #[cfg(not(wz_told_at_once))]
     #[inline(always)]
-    fn owes_told(&self) -> bool {
+    pub(super) fn owes_told(&self) -> bool {
         self.told_owed.load(Ordering::Acquire)
     }
 
@@ -12287,12 +12287,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// for (`DirectFace::told_owed`), read with no lock.
     ///
     /// Its readers: a plan's write (`wz_plans`), every send path of a build whose faces share one
-    /// send place, and the test that holds the reads by face to the reads by place. A build of
-    /// face places with no plans (no `threads`) has none of them.
+    /// send place under the session's lock, and the test that holds the reads by face to the reads
+    /// by place. A send under the send lock reads it off the face it holds
+    /// (`DirectFace::owes_told`), and a build of face places with no plans (no `threads`) has
+    /// none of them.
     #[cfg(all(
         not(wz_told_at_once),
         any(
-            all(wz_send_waits, not(wz_face_places)),
+            all(wz_send_waits, not(any(wz_face_places, wz_send_lock))),
             wz_plans,
             all(test, feature = "std")
         )
@@ -12469,7 +12471,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// read off the face the caller holds rather than found by its place again: the walk asks it
     /// twice a step.
     #[cfg(feature = "queryable")]
-    fn owes_of(&self, face: &DirectFace<L, C, Abi>) -> bool {
+    pub(super) fn owes_of(&self, face: &DirectFace<L, C, Abi>) -> bool {
         face.owes.owes() || self.finals_owed_at(face.row)
     }
 
@@ -15755,7 +15757,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             sender: self.chain_sender(),
             wait: None,
         };
-        let _ = self.legs_after_take(&Counted(&legs), fan, reached, reached.last());
+        let _ = self.legs_after_take(&Counted(&legs), fan, reached);
         legs.get()
     }
 

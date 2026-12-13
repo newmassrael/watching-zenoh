@@ -2349,11 +2349,13 @@ mod stalled_link {
 
     /// A get on one face whose link has room goes out by the one pass its decision hands it to: it
     /// enters no wait for room, and no walk of what the faces are owed is made around its
-    /// decision, as none is owed anything. The same get on a link with no room at that pass
-    /// enters that wait once and answers its caller, and reaches its peer, as the first did.
+    /// decision, as none is owed anything, and its faces are walked once. The same get on a link
+    /// with no room at that pass enters that wait once and answers its caller, and reaches its
+    /// peer, as the first did.
     /// CONTROL: the second get waited, and was given room inside its wait. Turned red by a get
     /// with room sent through the wait (`Session::own_after_take` calling `Session::until_room`
     /// before its first pass), by a walk of the faces owed nothing (`Session::tell_faces_owed`),
+    /// by a second walk of the faces for one past the only one (`FaceWires::next_face_on`),
     /// and by passes after the first that answer or write the request otherwise than it does.
     #[cfg(all(feature = "query", wz_send_lock))]
     #[test]
@@ -2369,6 +2371,7 @@ mod stalled_link {
                 (
                     asker.takes.room_waits.load(Relaxed),
                     asker.takes.owed_walks.load(Relaxed),
+                    asker.takes.get_face_walks.load(Relaxed),
                 )
             };
             let blocking = remote_get().with_congestion_control(CongestionControl::Block);
@@ -2376,9 +2379,10 @@ mod stalled_link {
             let with_room = ask(&asker, "demo/stall/q", &blocking, None).0;
             let after = counts();
             assert_eq!(
-                (after.0 - before.0, after.1 - before.1),
-                (0, 0),
-                "the get with room waits for none and walks no owed face (seed {seed:#x})"
+                (after.0 - before.0, after.1 - before.1, after.2 - before.2),
+                (0, 0, 1),
+                "the get with room waits for none, walks no owed face and walks its faces once \
+                 (seed {seed:#x})"
             );
             sim.rest(&asker);
             assert_eq!(
