@@ -947,6 +947,62 @@ fn what_a_face_is_told_is_read_off_the_rows() {
     assert_eq!(owed_to(&tables, 0), None);
 }
 
+/// What a destination other than a face is told of a declaration (a group, an Interest's answer)
+/// is read off the row by the reader the walk of what a face is owed reads it by: for each row the
+/// walk hands, `declared_as` answers what the walk handed with it; an entity of the session's own
+/// traffic, which the walk passes over, and a row that went answer nothing. The CONTROL is the walk
+/// itself. Turned red by `declared_as` reading a row otherwise than `next_declared` reads it, or
+/// answering an entity told to no peer.
+#[test]
+#[cfg(feature = "declare-subscriber")]
+fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
+    let mut tables = faces_up();
+    let key = declare_key(&mut tables, "demo/read");
+    let sub = subscribe(&mut tables, "demo/read/a");
+    let filter = declare_filter(&mut tables, "demo/read/b");
+    let own = tables
+        .declare_subscriber(
+            "demo/read/own",
+            Locality::SessionLocal,
+            KeyForm::default(),
+            0,
+        )
+        .expect("a row");
+    {
+        let mut from = 0;
+        let mut walked = std::vec::Vec::new();
+        while let Some(found) = tables.next_declared::<Said<'_>>(&mut from, LINK, |_, _| true) {
+            walked.push(found);
+            assert!(walked.len() < 64, "a walk that does not end");
+        }
+        let rows: std::vec::Vec<DeclaredRow> = walked.iter().map(|(row, _)| *row).collect();
+        assert_eq!(
+            rows,
+            [
+                DeclaredRow::of(key.handle),
+                sub_row(&sub),
+                DeclaredRow::of(filter.handle)
+            ],
+            "CONTROL: the walk passes over the entity of the session's own traffic"
+        );
+        for (row, said) in &walked {
+            assert!(said.is_some(), "CONTROL: {row:?} tells a face something");
+            assert_eq!(&tables.declared_as::<Said<'_>>(*row), said, "{row:?}");
+        }
+    }
+    assert_eq!(
+        tables.declared_as::<Said<'_>>(sub_row(&own)),
+        None,
+        "an entity told to no peer"
+    );
+    retract(&mut tables, &sub);
+    assert_eq!(
+        tables.declared_as::<Said<'_>>(sub_row(&sub)),
+        None,
+        "a row that went"
+    );
+}
+
 /// A declaration held as told to some faces is owed to none of them until it is told again, and
 /// then to every face: what a liveliness subscriber's Interest asked after its declaration marks.
 /// The CONTROL is the face not in the set, owed it at once. Turned red by `tell_faces` leaving a

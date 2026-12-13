@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+x
+'''
+changes = '''
+- refactor(coop): Read a declaration for the groups as the faces read it.
+- test(session-core): Read a declaration off its row as the walk reads it.
+'''
+verification = '''
+- size verdict nostd/pdef/api 0/-272/-368; x
+'''
+carry = '''
+- none
+'''
