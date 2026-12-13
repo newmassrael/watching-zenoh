@@ -581,10 +581,10 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
     )
 }
 
-/// What a get through the querier `querier` names asks under: the querier's key, shape and
-/// encoding, the querier's write filter as the owner the querier's release ends the get by, and the
-/// get's callback made of `closure`, which the engine's row of the get holds until the closure's
-/// drop has run, whatever the querier does meanwhile.
+/// Ask `get` through the querier `querier` names: under the querier's key, shape and encoding, with
+/// the querier's write filter as the owner the querier's release ends the get by, and the get's
+/// callback made of `closure`, which the engine's row of the get holds until the closure's drop has
+/// run, whatever the querier does meanwhile.
 ///
 /// pico checks the session first, then the write filter, and on either refusal runs the closure's
 /// `drop` (`z_querier_get_with_parameters_substr`, `should_proceed`): a closed session answers
@@ -594,11 +594,12 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
 /// session on a multicast transport proceeds whatever the filter says.
 ///
 /// # Safety
-/// `querier` is null or a live loaned querier, which stands for `'a`.
-pub(crate) unsafe fn source_of<'a>(
+/// `querier` is null or a live loaned querier, which stands for the call.
+pub(crate) unsafe fn get_through(
     querier: *const z_loaned_querier_t,
     closure: crate::get::CReplyClosure,
-) -> Result<GetSource<'a>, ZResult> {
+    get: &mut crate::get::Getting<'_>,
+) -> Result<ZResult, ZResult> {
     // SAFETY: the caller's.
     let handle = unsafe { querier_at(querier.cast()) }.ok_or(Z_ERR_NULL)?;
     let engine = &handle.engine;
@@ -608,7 +609,7 @@ pub(crate) unsafe fn source_of<'a>(
     if handle.filter.holds_back(engine) {
         return Err(Z_OK);
     }
-    Ok(GetSource {
+    let source = GetSource {
         engine,
         keyexpr: handle.keyexpr(),
         // SAFETY: the loan is the filter's row's, which stands while the querier does, on the
@@ -629,8 +630,8 @@ pub(crate) unsafe fn source_of<'a>(
             filter: Some(handle.filter.id()),
             links: handle.links(),
         },
-        callback: crate::get::reply_callback(closure, None),
-    })
+    };
+    Ok(get.ask(&source, crate::get::reply_callback(closure, None)))
 }
 
 // --- matching (the R311y527 asymmetry, closed) ------------------------------

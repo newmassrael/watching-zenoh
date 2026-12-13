@@ -538,10 +538,8 @@ pub unsafe extern "C" fn z_liveliness_get(
     guarded(|| {
         crate::get::get_family(
             crate::get::GetFrom::Liveliness {
-                zs,
-                keyexpr,
+                on: crate::get::OnSession::of(zs, keyexpr),
                 options,
-                links: crate::door_links::DoorLinks::NONE,
             },
             core::ptr::null(),
             0,
@@ -551,20 +549,18 @@ pub unsafe extern "C" fn z_liveliness_get(
     })
 }
 
-/// What a liveliness get on the session `zs` names asks under: the session's, as every get a
-/// session asks reads it (`crate::get::session_source`), with how long the snapshot stands and
-/// the set of links `links` admitted, which a refused set answers before the session is read.
+/// Ask `get`, a liveliness snapshot, on the session `on` names, as every get a session asks is asked
+/// (`crate::get::session_get`), with how long the snapshot stands.
 ///
 /// # Safety
-/// `zs` and `keyexpr` are null or live loans; `options` is null or valid.
+/// The session and the key of `on` are null or live loans; `options` is null or valid.
 #[cfg(feature = "liveliness-get")]
-pub(crate) unsafe fn source_of<'a>(
-    zs: *const z_loaned_session_t,
-    keyexpr: *const z_loaned_keyexpr_t,
+pub(crate) unsafe fn get_tokens(
+    on: &crate::get::OnSession,
     options: *mut z_liveliness_get_options_t,
-    links: crate::door_links::DoorLinks,
     closure: crate::get::CReplyClosure,
-) -> Result<crate::get::GetSource<'a>, ZResult> {
+    get: &mut crate::get::Getting<'_>,
+) -> Result<ZResult, ZResult> {
     // A NULL options pointer is pico's "defaults", not an error.
     let timeout_ms = if options.is_null() {
         0
@@ -578,14 +574,7 @@ pub(crate) unsafe fn source_of<'a>(
     // A liveliness reply's keyexpr is the TOKEN's, which intersects the interest by
     // construction from a peer that keeps the protocol; zenoh-pico judges each token all the
     // same, and so do the snapshot's rows, in the dialect the pico ABI opens its sessions in.
-    crate::get::session_source(
-        zs,
-        keyexpr,
-        crate::get::Asks::Tokens { timeout_ms },
-        Ok(None),
-        links,
-        closure,
-    )
+    crate::get::session_get(on, crate::get::Asks::Tokens { timeout_ms }, closure, get)
 }
 
 /// The kind of the sample a wz liveliness event is handed as: a token appearing is a Put, one going
