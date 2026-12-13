@@ -1,0 +1,10 @@
+summary = '''
+The Pushes of one publisher on one link handed as a run (the push-runs capability): the read task
+of a multi-threaded peer keeps the first Push it hands to one subscriber and hands each after it
+that repeats its bytes before the payload under one take of the session's lock a run. What a
+subscriber hears is the same either way. Off, as in the zenoh-pico preset, every Push is read
+alone and the library links none of the run's bodies. No door and no layout changes; the
+host-peer-all profiles turn it on.
+'''
+change = "addition"
+adds = ["push-runs"]

@@ -2284,17 +2284,18 @@
 "wz-capi-coop:tests::path_lease:::714e0762 link-tasks" = ""
 
 # A link's read handing a publisher's Pushes as a run (`tests::push_runs::`, the cfg
-# `wz_push_runs`) in the send-lock form (`wz_send_lock`), the release library's: `listen` and
-# `threads` without the default `face-send-places`, in the form of the send-lock leg below. The
-# default build reads the runs under each face's own send place.
-"wz-capi-coop:tests::push_runs:::e71b3f34" = "wz-capi-coop|hook|tests::push_runs::|"
-"wz-capi-coop:tests::push_runs:::e71b3f34 -default" = ""
-"wz-capi-coop:tests::push_runs:::e71b3f34 key-matching-listener" = ""
-"wz-capi-coop:tests::push_runs:::e71b3f34 listen" = ""
-"wz-capi-coop:tests::push_runs:::e71b3f34 query" = ""
-"wz-capi-coop:tests::push_runs:::e71b3f34 queryable" = ""
-"wz-capi-coop:tests::push_runs:::e71b3f34 std" = ""
-"wz-capi-coop:tests::push_runs:::e71b3f34 threads" = ""
+# `wz_push_runs`, named by `push-runs`) in the send-lock form (`wz_send_lock`), the release
+# library's: `listen` and `threads` without the default `face-send-places`, in the form of the
+# send-lock leg below. The default build reads the runs under each face's own send place.
+"wz-capi-coop:tests::push_runs:::22fe419f" = "wz-capi-coop|hook|tests::push_runs::|"
+"wz-capi-coop:tests::push_runs:::22fe419f -default" = ""
+"wz-capi-coop:tests::push_runs:::22fe419f key-matching-listener" = ""
+"wz-capi-coop:tests::push_runs:::22fe419f listen" = ""
+"wz-capi-coop:tests::push_runs:::22fe419f push-runs" = ""
+"wz-capi-coop:tests::push_runs:::22fe419f query" = ""
+"wz-capi-coop:tests::push_runs:::22fe419f queryable" = ""
+"wz-capi-coop:tests::push_runs:::22fe419f std" = ""
+"wz-capi-coop:tests::push_runs:::22fe419f threads" = ""
 
 # A publish addressed to a set of nodes on a build whose session hands its own subscribers
 # nothing (`local-subscriber` off): a set that names the session's own node is refused whole.
@@ -2473,6 +2474,19 @@
 "wz-capi-coop:tests::send_lock:::e71b3f34 queryable" = ""
 "wz-capi-coop:tests::send_lock:::e71b3f34 std" = ""
 "wz-capi-coop:tests::send_lock:::e71b3f34 threads" = ""
+
+# A peer's Pushes of one publisher read as runs in the send-lock form (`tests::send_lock::runs::`,
+# the cfg `wz_push_runs`): the leg above's build with `push-runs`, which it leaves off so that its
+# own run of the module reads each Push alone, as the zenoh-pico preset's library does.
+"wz-capi-coop:tests::send_lock::runs:::22fe419f" = "wz-capi-coop|hook|tests::send_lock::runs::|"
+"wz-capi-coop:tests::send_lock::runs:::22fe419f -default" = ""
+"wz-capi-coop:tests::send_lock::runs:::22fe419f key-matching-listener" = ""
+"wz-capi-coop:tests::send_lock::runs:::22fe419f listen" = ""
+"wz-capi-coop:tests::send_lock::runs:::22fe419f push-runs" = ""
+"wz-capi-coop:tests::send_lock::runs:::22fe419f query" = ""
+"wz-capi-coop:tests::send_lock::runs:::22fe419f queryable" = ""
+"wz-capi-coop:tests::send_lock::runs:::22fe419f std" = ""
+"wz-capi-coop:tests::send_lock::runs:::22fe419f threads" = ""
 
 # The keys a session names by a dictionary it shares with its peers (`tests::shared_key_ids::`,
 # 19), compiled with `shared-key-ids` beside `listen`, `query` and `queryable`, the four the
@@ -2796,6 +2810,7 @@
 "wz-capi-pico:*:24b1f6a5 multicast-locator-keys" = ""
 "wz-capi-pico:*:24b1f6a5 multicast-send-hold" = ""
 "wz-capi-pico:*:24b1f6a5 outbound-key-canon" = ""
+"wz-capi-pico:*:24b1f6a5 push-runs" = ""
 "wz-capi-pico:*:24b1f6a5 query-replies-with-final" = ""
 "wz-capi-pico:*:24b1f6a5 reassembly-router" = ""
 "wz-capi-pico:*:24b1f6a5 redeclare" = ""
@@ -2968,6 +2983,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 multicast-send-hold" = ""
 "wz-capi-pico:--test-target=it:80ccec16 object-pool" = ""
 "wz-capi-pico:--test-target=it:80ccec16 outbound-key-canon" = ""
+"wz-capi-pico:--test-target=it:80ccec16 push-runs" = ""
 "wz-capi-pico:--test-target=it:80ccec16 query-replies-with-final" = ""
 "wz-capi-pico:--test-target=it:80ccec16 reassembly-router" = ""
 "wz-capi-pico:--test-target=it:80ccec16 redeclare" = ""

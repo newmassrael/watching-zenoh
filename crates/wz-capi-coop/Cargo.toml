@@ -194,6 +194,7 @@ default = [
     "accept-cookie",
     "handshake-sieve",
     "face-send-places",
+    "push-runs",
     "concurrent-reads",
     "reassembly-router",
     "engine-rows",
@@ -859,6 +860,16 @@ handshake-sieve = [
 # Finals kept in their rows are not compiled. A build whose only face is the dial role's keeps
 # its form either way. Nothing the receive does for a message changes.
 face-send-places = []
+# `push-runs`: the Pushes of one publisher on one link handed as a run, where a read task beside
+# the program's calls reads the faces past the dial role's under the face's locks (`build.rs`,
+# `wz_push_runs`): the read keeps the first Push it hands to one subscriber and knows each after it
+# that repeats its bytes before the payload, handing it to that subscriber under one take of the
+# session's lock a run, not one a Push (`src/engine/push/repeats.rs`). What a subscriber hears is
+# the same either way. A behaviour zenoh-pico's peer does not have: it reads and dispatches every
+# message alone. On in this crate's own build and named by the pico ABI's capability of the same
+# name, which the zenoh-pico preset leaves off: without it every Push is read alone, and the
+# library links none of the run's bodies. Other builds keep no run whatever is named.
+push-runs = []
 # A transport the program supplies: the session shell's links over the program's own network
 # stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them,
 # and the port a C program's calls are made into (`program_port`), over the session core's

@@ -723,19 +723,28 @@ mod request_room {
     }
 }
 
-/// A peer's Pushes of one publisher handed as a run in the send-lock form (`engine::push::repeats`),
-/// read by the listener's read task beside its program's calls.
-#[cfg(all(feature = "listen", wz_push_runs))]
+/// A peer's Pushes of one publisher read by the listener's read task beside its program's calls in
+/// the send-lock form: handed as a run where the build names `push-runs` (`engine::push::repeats`),
+/// each read alone where it does not.
+#[cfg(feature = "listen")]
 mod runs {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::Ordering;
+    #[cfg(wz_push_runs)]
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    #[cfg(wz_push_runs)]
     use std::sync::Arc;
+    #[cfg(wz_push_runs)]
     use std::time::{Duration, Instant};
 
-    use wz_capi_port::{BatchStep, EntityOrder, EntityRow, SessionDrive, SubscriberSink, WireKey};
+    use wz_capi_port::{BatchStep, SessionDrive, WireKey};
+    #[cfg(wz_push_runs)]
+    use wz_capi_port::{EntityOrder, EntityRow, SubscriberSink};
+    #[cfg(wz_push_runs)]
     use wz_runtime_coop::sync::{HoldRank, RankHeld};
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::qos::CongestionControl;
+    #[cfg(wz_push_runs)]
     use wz_session_core::sink::SampleRef;
     use wz_session_core::WhatAmI;
 
@@ -814,34 +823,48 @@ mod runs {
         );
     }
 
-    /// The puts of one publisher written in one batch window reach the listener's one subscriber
-    /// with its read taking the session's lock about once a frame, not once a put: each frame's
-    /// Pushes after the first are the run of the one its read kept, begun once under that lock
-    /// (`Session::begin_repeat`). The CONTROL is every put heard once. Turned red by a send-lock
-    /// build that hands no run (the build script's `wz_push_runs`), whose read takes the lock for
-    /// each Push.
+    /// The puts of one publisher written in one batch window reach the listener's one subscriber.
+    /// Where the build hands runs, its read takes the session's lock about once a frame, not once a
+    /// put: each frame's Pushes after the first are the run of the one its read kept, begun once
+    /// under that lock (`Session::begin_repeat`). Where it does not (no `push-runs`), each Push is
+    /// pinned and called by a walk of its own (`Session::call_pinned`). The CONTROL is every put
+    /// heard once. Turned red by a build that names `push-runs` and hands no run, whose read takes
+    /// the lock for each Push, or by one that does not name it and hands a Push in a run.
     #[test]
-    fn a_batch_of_one_publishers_puts_takes_the_readers_session_lock_once_a_run() {
+    fn a_batch_of_one_publishers_puts_is_read_as_runs_where_the_build_names_them() {
         within("a batch of one publisher's puts", || {
             let listener = listener();
             let heard = counting(&listener, "demo/run");
             let client = client_of(&listener);
-            let (before, took) = (heard.load(Ordering::SeqCst), takes(&listener));
+            let (before, took, walks) = (
+                heard.load(Ordering::SeqCst),
+                takes(&listener),
+                listener.takes.hand_outs.load(Ordering::SeqCst),
+            );
             batch(&client, "demo/run", PUTS);
             arrives("every put of the batch", before + PUTS, || {
                 heard.load(Ordering::SeqCst)
             });
             let took = takes(&listener) - took;
-            assert!(
-                took < PUTS / 4,
-                "the listener's read took the session's lock {took} times for {PUTS} puts"
-            );
+            let walks = listener.takes.hand_outs.load(Ordering::SeqCst) - walks;
+            if cfg!(wz_push_runs) {
+                assert!(
+                    took < PUTS / 4,
+                    "the listener's read took the session's lock {took} times for {PUTS} puts"
+                );
+            } else {
+                assert!(
+                    walks >= PUTS,
+                    "a build without runs walked {walks} times for {PUTS} puts"
+                );
+            }
             SessionDrive::close(&*client);
             SessionDrive::close(&*listener);
         });
     }
 
     /// Declare on `listener` a subscriber of `demo/run` whose callback is `call`.
+    #[cfg(wz_push_runs)]
     fn declare_run(
         listener: &Engine,
         call: impl Fn(&SampleRef<'_>) + Send + Sync + 'static,
@@ -859,6 +882,7 @@ mod runs {
 
     /// Whether the calling thread holds no lock past a face's read slot: neither the session's send
     /// lock nor its lock, which a callback's own put and undeclaration wait for.
+    #[cfg(wz_push_runs)]
     fn holds_no_send_or_session_lock() -> bool {
         !RankHeld::later_held(HoldRank::ReadSlot)
     }
@@ -871,6 +895,7 @@ mod runs {
     /// at it). Turned red by an undeclaration that returns while the call runs, by one that waits
     /// with a lock held (the put stalls), or by a run that calls a row after the count of the rows
     /// moved (`Session::begin_repeat`).
+    #[cfg(wz_push_runs)]
     #[test]
     fn an_undeclaration_beside_a_runs_open_call_waits_with_both_locks_free() {
         /// The call the callback holds open.
@@ -977,6 +1002,7 @@ mod runs {
     /// puts. Turned red by a run's call held under the session's lock or its send lock: the
     /// callback finds a later lock held, and a debug build fails its put's wait at once
     /// (`RankHeld::waited`).
+    #[cfg(wz_push_runs)]
     #[test]
     fn a_put_from_a_runs_call_takes_the_send_lock_under_the_read_slot_alone() {
         /// Every how many calls the callback puts.

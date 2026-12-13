@@ -551,6 +551,10 @@ interface-list-no-heap = []
 # each link through a writer of its own whatever is named, so the feature only carries the
 # capability's name.
 face-send-places = []
+# A publisher's Pushes on one link handed as a run (`wz-capi-pico/push-runs`): this engine's
+# runtime reads and dispatches each message of its links on tasks of its own whatever is named, so
+# the feature only carries the capability's name.
+push-runs = []
 # Reads of one session from several threads at once (`wz-capi-pico/concurrent-reads`): this
 # engine's runtime reads its links on tasks of its own whatever is named, as zenoh does, so the
 # policy's domain holds zenoh's `on`, which a build of zenoh's preset states.

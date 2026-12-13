@@ -1246,6 +1246,15 @@ transport-qos = ["wz-capi-coop?/transport-qos"]
 # read slot alone (docs/design/session-pico-preset.md, stage 1); with the switch each face keeps
 # its own place and the plans its sends are written from.
 face-send-places = ["peer", "wz-capi-coop?/face-send-places"]
+# `push-runs`: the Pushes of one publisher on one link handed as a run (`wz-capi-coop`'s
+# `push-runs`): the read task of a multi-threaded peer keeps the first Push it hands to one
+# subscriber and hands each after it that repeats its bytes before the payload under one take of the
+# session's lock a run. What a subscriber hears is the same either way. Off, as zenoh-pico reads and
+# dispatches every message alone (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+# `_z_handle_network_message(`), every Push is read alone and the library links none of the run's
+# bodies. A build that is not multi-threaded, or takes no face past the dial role's, keeps no run
+# whatever is named.
+push-runs = ["wz-capi-coop?/push-runs"]
 # `concurrent-reads`: reads of one session from several threads at once (`wz-capi-coop`'s
 # `concurrent-reads`): a `zp_read` beside the read task, or beside another thread's, waits for the
 # reader's seat and leads the next read, while the read before it steps the faces it claimed, so
@@ -1674,6 +1683,7 @@ pinning-lock = [
     "interface-list-no-heap",
     "transport-qos",
     "face-send-places",
+    "push-runs",
     "concurrent-reads",
     "reassembly-router",
     "config-document",

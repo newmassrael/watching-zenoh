@@ -3304,6 +3304,23 @@ implies = ["peer"]
 help = "Each face its own send place: a put to one peer does not wait behind a send to another, a droppable one passes over a peer another send holds, and a declaration holds every peer's place before the session's (wz-own). Off, every face shares one send place, the session's lock, as zenoh-pico sends to every peer under one transmit lock: a put is one leg that writes each peer in turn, and a declaration runs under that lock alone; the multi-threaded library takes one send lock of the session's before that lock, as zenoh-pico's transmit lock, and its read task reads each link without either."
 
 [[capability]]
+id = "push-runs"
+kconfig = "WZ_CAP_PUSH_RUNS"
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico reads and dispatches
+# every network message of a batch alone (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+# `_z_handle_network_message(`). It changes what a read costs, never what a subscriber hears, and
+# is off in that preset all the same, its bodies being the library's size. A behaviour of the
+# cooperative engine's read task (wz-capi-coop's feature of the same name, `wz_push_runs`): a
+# library that is not multi-threaded, or takes no face past the dial role's, keeps no run whatever
+# is named, so it implies nothing. The tokio engine's runtime reads its links on tasks of its own.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "The Pushes of one publisher on one link handed as a run: the read task of a multi-threaded peer keeps the first Push it hands to one subscriber and hands each after it that repeats its bytes before the payload under one take of the session's lock a run, not one a Push; what a subscriber hears is the same either way (wz-own). Off, as zenoh-pico reads and dispatches every message alone, every Push is read alone and the library links none of the run's bodies."
+
+[[capability]]
 id = "concurrent-reads"
 kconfig = "WZ_CAP_CONCURRENT_READS"
 # Off in a pico build that names nothing, as in the zenoh-pico preset: zenoh-pico runs one read
