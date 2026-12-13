@@ -1282,9 +1282,9 @@
 
 # The wait a document gives the current interests of a session that is no node, in the plan of a
 # build that asks one (`liveliness-get`).
-"wz-capi-coop:open_plan::tests::a_clients_plan_bounds_its_own_current_interests:59e73204" = "wz-capi-coop|hook|open_plan::tests::a_clients_plan_bounds_its_own_current_interests|"
-"wz-capi-coop:open_plan::tests::a_clients_plan_bounds_its_own_current_interests:59e73204 liveliness-get" = ""
-"wz-capi-coop:open_plan::tests::a_clients_plan_bounds_its_own_current_interests:59e73204 open-plan" = ""
+"wz-capi-coop:open_plan::tests::a_clients_plan_bounds_its_own_current_interests:51c766f8" = "wz-capi-coop|hook|open_plan::tests::a_clients_plan_bounds_its_own_current_interests|"
+"wz-capi-coop:open_plan::tests::a_clients_plan_bounds_its_own_current_interests:51c766f8 liveliness-get" = ""
+"wz-capi-coop:open_plan::tests::a_clients_plan_bounds_its_own_current_interests:51c766f8 open-plan" = ""
 
 # A document's `timestamping` made into the config's clock ask by the plan read for this engine
 # (`timestamping`, which turns on the clock that stamps; `open-plan` reads the document): the
@@ -2590,9 +2590,9 @@
 
 # A snapshot of a session opened from zenoh's document (`open-plan`), which the document's wait
 # for a current interest ends where no peer has.
-"wz-capi-coop:tests::snapshot::under_a_document:::59e73204" = "wz-capi-coop|hook|tests::snapshot::under_a_document::|"
-"wz-capi-coop:tests::snapshot::under_a_document:::59e73204 liveliness-get" = ""
-"wz-capi-coop:tests::snapshot::under_a_document:::59e73204 open-plan" = ""
+"wz-capi-coop:tests::snapshot::under_a_document:::51c766f8" = "wz-capi-coop|hook|tests::snapshot::under_a_document::|"
+"wz-capi-coop:tests::snapshot::under_a_document:::51c766f8 liveliness-get" = ""
+"wz-capi-coop:tests::snapshot::under_a_document:::51c766f8 open-plan" = ""
 
 # A router node in a build without `south-bound`, whose links announce no bound; and the bound its
 # links announce with it for a client it places south (`south-bound`), read at the client.
