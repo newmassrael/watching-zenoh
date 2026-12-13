@@ -29,6 +29,8 @@ use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::session_tables::Plane;
 use wz_session_core::session_zid::SessionZid;
 
+#[cfg(feature = "link-history-gate")]
+use super::history_gates::GatedBy;
 use super::link_sets;
 use super::registry::FaceRow;
 
@@ -105,6 +107,11 @@ pub(super) struct Reach<'k> {
     /// it (`NodeFallback::Groups`).
     #[cfg(all(feature = "get-to-peer", feature = "group"))]
     falls_back: bool,
+    /// What the put read of its publisher's gates as it was decided (`link-history-gate`): a
+    /// face whose link's gate was closed then is passed over. `None` for a put no gate holds and
+    /// for a get; no group is gated.
+    #[cfg(feature = "link-history-gate")]
+    gate: Option<GatedBy>,
 }
 
 impl<'k> Reach<'k> {
@@ -119,6 +126,8 @@ impl<'k> Reach<'k> {
             nodes: None,
             #[cfg(all(feature = "get-to-peer", feature = "group"))]
             falls_back: false,
+            #[cfg(feature = "link-history-gate")]
+            gate: None,
         }
     }
 
@@ -134,7 +143,23 @@ impl<'k> Reach<'k> {
             nodes: None,
             #[cfg(all(feature = "get-to-peer", feature = "group"))]
             falls_back: false,
+            #[cfg(feature = "link-history-gate")]
+            gate: None,
         }
+    }
+
+    /// This reach of a put whose publisher's gates read `gate` as it was decided
+    /// (`link-history-gate`): narrowed to the faces whose link's gate was not closed then; as it
+    /// is for a put no gate holds.
+    #[cfg(feature = "link-history-gate")]
+    pub(super) fn gated(self, gate: Option<GatedBy>) -> Self {
+        Self { gate, ..self }
+    }
+
+    /// What the put read of its publisher's gates as it was decided, `None` for none.
+    #[cfg(feature = "link-history-gate")]
+    pub(super) fn gate(self) -> Option<GatedBy> {
+        self.gate
     }
 
     /// This reach of a write made with `opts`: narrowed to the face of the node they address, and
