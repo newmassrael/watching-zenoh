@@ -332,6 +332,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/compression.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_serial.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_unixpipe.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/router_group.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/router_links.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/router_role.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/routed_ping.rs` | excluded: test | Test-only file by its name. |
