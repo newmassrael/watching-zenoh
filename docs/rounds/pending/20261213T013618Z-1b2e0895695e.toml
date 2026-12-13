@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay each C0 red by its cause, one commit a cause, so the layer's legs read green on main.
+'''
+changes = '''
+- fix(apt-census): Say why the capability-cost job installs gdb.
+- docs(design): Anchor the zenoh-pico TCP key the link paths cite.
+- build(features): Write the session core's feature model again.
+- fix(size-register): Test bytecode exclusions below the walked root.
+- fix(wz-package): Read the environment by name, never all of it.
+- test(python-layer): Row postsubmit, and the merge gate's clock.
+- fix(fact-owners): Follow the push move and name the path tasks.
+- fix(wz-verify): Hold the limit-read sites to the tree again.
+- docs(release-proof): Give the entity settings doors a row.
+- fix(scripts): Cite no helper of the script in its refusal text.
+- fix(scripts): Classify static-key-ids as a feature of no archive arm.
+- fix(scripts): Hold three tools to a budget, run the size verdict's test.
+'''
+verification = '''
+- wz-verify over_this_repository 10 passed; zenoh_c_archive_arm, apt_package_census --check, 9 selftests, 18 static gates rc 0; clippy session-core and wz-verify; size-verdict no image moves; regen-codegen passes
+'''
+carry = '''
+- lane_digest 164-crates reason open; release_proof, tool_memory, bump_sweep read by their lanes after landing
+'''
