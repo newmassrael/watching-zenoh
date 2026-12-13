@@ -1341,6 +1341,30 @@ inputs = [
 outputs = ["docs/size/README.md"]
 cache = true
 
+# THE FOREIGN WITNESSES (scripts/lib/crossimpl_links.py): each claim of the cross-implementation
+# tests is a row of docs/crossimpl/links.toml, and a row no test gives is Layer A4's failure. The
+# filing adds the rows a candidate's tests bring, so no item writes one, and refuses a candidate that
+# loses a witness it did not take out of the record, which returns the item before main is red. It
+# reads the record it adds to, so it is not cached; the integrator runs it for a candidate that
+# changes one of the inputs (bx RFC 0024, 4.5d). The record is the item's to take a row out of and
+# the filing's to add one to, so it merges by rows ([land.merge.row-table]). `when` names the tests:
+# with none there is no corpus to file.
+[actions.crossimpl-links]
+run = "python3 -I scripts/lib/crossimpl_links.py --file"
+inputs = [
+    "crates/wz-integration-tests/src/lib.rs",
+    "crates/wz-integration-tests/tests/**",
+    "docs/crossimpl/links.toml",
+    "scripts/lib/crossimpl_corpus.py",
+    "scripts/lib/crossimpl_links.py",
+    "scripts/lib/row_table.py",
+    "scripts/lib/test_sources.py",
+    "scripts/lib/tool_budgets.toml",
+    "scripts/lib/tool_memory.py",
+]
+outputs = ["docs/crossimpl/links.toml"]
+when = ["crates/wz-integration-tests/tests/**"]
+
 # THE WHOLE GATE AS A SET OF CHECKS the fleet judges unit by unit (bx RFC 0004): `bx --checks ci`.
 # A unit is one lane of `scripts/run-ci.sh`, run the way a hosted job runs it, or one part of a lane
 # the planner cuts into parts (Layer Qzk, a ceiling group a unit: `Qzk:<part>`; Layer Cmut, a mutation
@@ -1402,6 +1426,8 @@ local = "never"
 # `size-view` writes the size register's view whole; it reads nothing another derive writes and
 # nothing reads what it writes, so it has no order with them.
 #
+# `crossimpl-links` writes the foreign witnesses' rows, which no other derive reads or writes.
+#
 # `window_max` is 1, so the integrator does not speculate: the hook is heavy and the workstation's
 # cores are shared, and a window above 1 runs several hook runs at once. Raise it when the queue
 # has measured a wait that speculation would remove (`bx --land-queue --stats`).
@@ -1451,7 +1477,8 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 [land]
 remote         = "origin"
 ref            = "main"
-derive         = ["abi-file", "file-round", "test-sets", "size-file", "size-view", "regen-codegen"]
+derive         = ["abi-file", "file-round", "test-sets", "size-file", "size-view", "regen-codegen",
+                  "crossimpl-links"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"
@@ -1533,7 +1560,7 @@ driver = "python3 scripts/lib/size_ledger_gate.py --merge %O %A %B %P --marker-s
 [land.merge.row-table]
 paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_rows.toml",
           "scripts/lib/lane_forms.toml", "deploy/test-sets/removed.toml",
-          "deploy/ship_capabilities.toml"]
+          "deploy/ship_capabilities.toml", "docs/crossimpl/links.toml"]
 driver = "python3 scripts/lib/row_table.py --merge %O %A %B %P --marker-size=%L"
 
 # THE ROW TABLES OF THE LOGIC CENSUS AND OF THE TOKIO EXIT'S NOTE ARE MERGED BY THEIR ROWS. Lanes
