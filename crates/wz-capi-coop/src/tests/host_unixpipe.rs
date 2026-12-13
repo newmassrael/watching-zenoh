@@ -3,23 +3,23 @@
 
 //! Sessions over the host's named FIFOs: one listens on a `unixpipe/` base path and others dial
 //! it, the host's links composed with `unixpipe/` links as `host_unixpipe` composes them for every
-//! ABI (placed in `PipePlace`, wrapped by `with_unixpipe`). Each session is stepped by its read
-//! task, as an ABI's session is. Linux only: the modes are read back against the umask the kernel
+//! ABI (placed in `PipePlace`, wrapped by `with_unixpipe`). Each session is driven as a
+//! program of its build drives it (`Driven`). Linux only: the modes are read back against the umask the kernel
 //! states in `/proc/self/status`.
 
-use std::ops::Deref;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+use wz_capi_port::{SubscriberSink, WireKey};
 use wz_runtime_posix::host;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
+use super::driven::Driven;
 use super::{client_config, config_zid, host_links, HostLinks, LOOPBACK};
 use crate::host_unixpipe::{with_unixpipe, PipePlace, WithUnixpipe};
 use crate::{ComposedLinks, CoopConfig, EngineHold, OpenError, Session};
@@ -31,6 +31,9 @@ type Place = PipePlace<<HostLinks as ComposedLinks>::Place>;
 type Links = WithUnixpipe<<HostLinks as ComposedLinks>::PlacedIn<Place>>;
 
 type Engine = Session<Links, host::Clock>;
+
+/// A session of [`Engine`] as a program of the build drives it.
+type Stepped = Driven<Engine>;
 
 /// How long a wait for an event of the sessions may take before the test calls the run stalled: a
 /// guard against a hang, never a verdict.
@@ -51,30 +54,6 @@ fn open_on(config: CoopConfig) -> Result<EngineHold<Engine>, OpenError> {
     )
 }
 
-/// A session whose read task is running, closed when it is let go of.
-struct Stepped(EngineHold<Engine>);
-
-impl Stepped {
-    fn new(engine: EngineHold<Engine>) -> Self {
-        SessionDrive::start_read_task(&*engine).expect("the read task starts");
-        Self(engine)
-    }
-}
-
-impl Deref for Stepped {
-    type Target = Engine;
-
-    fn deref(&self) -> &Engine {
-        &self.0
-    }
-}
-
-impl Drop for Stepped {
-    fn drop(&mut self) {
-        SessionDrive::close(&*self.0);
-    }
-}
-
 /// A base path no other test of this process uses, short enough that its FIFOs' names fit the row
 /// a locator is held in.
 fn base_path() -> String {
@@ -88,34 +67,36 @@ type Heard = (Arc<AtomicUsize>, Arc<AtomicUsize>);
 
 /// A peer that listens on `locator`, and what its subscriber of each of `keys` heard.
 fn listener_on(locator: String, keys: &[&'static str]) -> (Stepped, Vec<Heard>) {
-    let listener = Stepped::new(
+    let listener = Driven::open(move || {
         open_on(CoopConfig {
             whatami: WhatAmI::Peer,
             zid: config_zid(0xa1),
             listen: vec![locator],
             ..client_config()
         })
-        .expect("the listener opens on its base path"),
-    );
+        .expect("the listener opens on its base path")
+    });
     let heard = keys
         .iter()
-        .map(|key| {
+        .map(|&key| {
             let (count, size) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
             let (counted, sized) = (count.clone(), size.clone());
-            listener
-                .declare_entity_on_wire(
-                    key,
-                    WireKey::literal(),
-                    None,
-                    wz_capi_port::EntityOrder::subscriber(
-                        Locality::Any,
-                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                            sized.store(sample.payload.len(), Ordering::SeqCst);
-                            counted.fetch_add(1, Ordering::SeqCst);
-                        }),
-                    ),
-                )
-                .expect("the listener declares the subscriber");
+            listener.call(move |engine| {
+                engine
+                    .declare_entity_on_wire(
+                        key,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::EntityOrder::subscriber(
+                            Locality::Any,
+                            SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                                sized.store(sample.payload.len(), Ordering::SeqCst);
+                                counted.fetch_add(1, Ordering::SeqCst);
+                            }),
+                        ),
+                    )
+                    .expect("the listener declares the subscriber");
+            });
             (count, size)
         })
         .collect();
@@ -124,28 +105,35 @@ fn listener_on(locator: String, keys: &[&'static str]) -> (Stepped, Vec<Heard>) 
 
 /// A client that dials `locator`.
 fn dialler_to(locator: String, zid: u8) -> Stepped {
-    Stepped::new(
+    Driven::open(move || {
         open_on(CoopConfig {
             endpoints: vec![locator],
             zid: config_zid(zid),
             ..client_config()
         })
-        .expect("the dialler reaches the listener over its FIFOs"),
-    )
+        .expect("the dialler reaches the listener over its FIFOs")
+    })
 }
 
 /// Put `payload` on `key` from `dialler` until `heard` counts one.
-fn put_until_heard(dialler: &Stepped, key: &str, payload: &[u8], heard: &AtomicUsize) {
-    let remote = PublishOptions::put().with_locality(Locality::Remote);
+fn put_until_heard(
+    dialler: &Stepped,
+    key: &'static str,
+    payload: &'static [u8],
+    heard: &AtomicUsize,
+) {
     let stalled = Instant::now() + STALL;
     while heard.load(Ordering::SeqCst) == 0 {
         assert!(
             Instant::now() < stalled,
             "STALL: no put on {key} reached the listener"
         );
-        dialler
-            .publish_on_wire_all(key, &WireKey::literal(), payload, &remote)
-            .expect("a put the link carries");
+        dialler.call(move |engine| {
+            let remote = PublishOptions::put().with_locality(Locality::Remote);
+            engine
+                .publish_on_wire_all(key, &WireKey::literal(), payload, &remote)
+                .expect("a put the link carries");
+        });
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -214,11 +202,12 @@ fn a_listeners_fifo_is_owner_only_unless_its_locator_states_a_mode() {
 /// answering no invitation, is asked once a wait finds one on its request FIFO. Turned red by a
 /// unixpipe port asked at every step (`UnixpipeListener::asked_when_ready` false), which owes
 /// the session a look at each step and keeps every read off its kept set.
+#[cfg(feature = "threads")]
 #[test]
 fn a_unixpipe_listener_s_read_waits_on_its_kept_set_between_puts() {
     const KEY: &str = "demo/pipe/kept";
     let base = base_path();
-    let listener = Stepped::new(
+    let listener = Driven::open(|| {
         open_on(CoopConfig {
             whatami: WhatAmI::Peer,
             zid: config_zid(0xa1),
@@ -227,8 +216,8 @@ fn a_unixpipe_listener_s_read_waits_on_its_kept_set_between_puts() {
             lease_ms: 60_000,
             ..client_config()
         })
-        .expect("the listener opens on its base path"),
-    );
+        .expect("the listener opens on its base path")
+    });
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     listener
@@ -244,15 +233,15 @@ fn a_unixpipe_listener_s_read_waits_on_its_kept_set_between_puts() {
             ),
         )
         .expect("the listener declares the subscriber");
-    let dialler = Stepped::new(
+    let dialler = Driven::open(|| {
         open_on(CoopConfig {
             endpoints: vec![format!("unixpipe/{base}")],
             zid: config_zid(0xc1),
             lease_ms: 60_000,
             ..client_config()
         })
-        .expect("the dialler reaches the listener over its FIFOs"),
-    );
+        .expect("the dialler reaches the listener over its FIFOs")
+    });
     put_until_heard(&dialler, KEY, b"first", &heard);
     let remote = PublishOptions::put().with_locality(Locality::Remote);
     let kept_before = listener.takes.kept_waits.load(Ordering::SeqCst);

@@ -6517,8 +6517,9 @@ mod place_tests {
         let chains = wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
             .expect("the allocator has the chain table's count");
         #[cfg(wz_on_use)]
-        let mut table =
-            Table::counted(2, &chains, member_keys()).expect("the allocator holds both rows");
+        // Counted as the plan counts the groups a config names, the one way an open counts them.
+        let mut table = Table::counted(crate::arena::group_rows(2), &chains, member_keys())
+            .expect("the allocator holds the rows");
         let first = table.slot(0).expect("the first group's row");
         #[cfg(feature = "multicast-beside-unicast")]
         assert!(table.slot(1).is_some(), "the second group's row");
