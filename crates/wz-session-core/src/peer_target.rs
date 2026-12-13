@@ -56,7 +56,8 @@
 //! # Which faces a write goes to
 //!
 //! A write's [`Target`] is every node, one node or a set of nodes, and [`Target::faces`] is the
-//! one judgement every engine makes of it under the take that sends the write: of the faces up
+//! one judgement of it under the take that sends the write ([`Target::unreached`] where an engine
+//! asks only whether a set is short of a node): of the faces up
 //! that its links and its destination admit, the faces it goes to, whether the session's own
 //! subscribers are handed it, and whether a set is left short of a node, so that no face is sent
 //! it. The engine walks its own faces; this module says which of them a write takes.
@@ -300,11 +301,15 @@ impl<'a> TargetNodes<'a> {
 
     /// Whether `reaches` holds of every node of the set other than `own`, each asked once in the
     /// set's order until one is not reached.
-    pub fn reaches_others(self, own: &[u8], mut reaches: impl FnMut(&[u8]) -> bool) -> bool {
+    pub fn reaches_others(
+        self,
+        own: &[u8],
+        reaches: impl FnMut(&[u8; MAX_PEER_ID_BYTES]) -> bool,
+    ) -> bool {
         self.nodes
             .iter()
             .filter(|node| !names_node(node.as_slice(), own))
-            .all(|node| reaches(node))
+            .all(reaches)
     }
 }
 
@@ -393,6 +398,27 @@ impl Target<'_> {
         }
     }
 
+    /// Whether the write is sent to no face and handed to no subscriber of the session's, asked
+    /// before any is: a set that names the session, which `own` may not be handed it on, or one a
+    /// node of which other than the session `reached` does not hold of. `reached` is asked each such
+    /// node as a set of it alone, in the set's order, until one is not reached; never for another
+    /// target, which is never unreached.
+    pub fn unreached(
+        self,
+        own: OwnNode<'_>,
+        mut reached: impl FnMut(TargetNodes<'_>) -> bool,
+    ) -> bool {
+        let Self::Nodes(nodes) = self else {
+            return false;
+        };
+        (nodes.names(own.zid) && !own.takes)
+            || !nodes.reaches_others(own.zid, |node| {
+                reached(TargetNodes {
+                    nodes: core::slice::from_ref(node),
+                })
+            })
+    }
+
     /// The faces of `up` the write goes to, each handed to `take` once, and what the target found
     /// of them. `up` walks, each time it is called, the faces up as `(place, peer)` that the
     /// write's links and destination admit, read under the take that sends the write. A set is
@@ -413,15 +439,9 @@ impl Target<'_> {
                 take(at);
             }
         }
-        let unreached = match self {
-            Self::Nodes(nodes) => {
-                (nodes.names(own.zid) && !own.takes)
-                    || !nodes.reaches_others(own.zid, |node| {
-                        up().any(|(_, peer)| peer.is_some_and(|peer| names_node(node, peer)))
-                    })
-            }
-            Self::Every | Self::Node(_) => false,
-        };
+        let unreached = self.unreached(own, |node| {
+            up().any(|(_, peer)| peer.is_some_and(|peer| node.names(peer)))
+        });
         TargetFaces {
             own: own.takes && self.takes_own(own.zid) && !unreached,
             unreached,
@@ -750,6 +770,43 @@ mod tests {
         let (places, found) = taken(target, takes, &[]);
         assert!(places.is_empty());
         assert!(!found.unreached() && found.own_leg());
+    }
+
+    /// A set is unreached where a node of it is not reached, each asked as a set of itself in the
+    /// set's order and no further than the first not reached, or where it names the session and the
+    /// session's subscribers may not be handed the write, its nodes then not asked; every node and
+    /// one node are never unreached and ask nothing. Turned red by a judgement that asks the
+    /// session's own node of the faces, asks past the first node short, or judges one node as a set.
+    #[test]
+    fn a_set_is_unreached_by_the_first_node_not_reached() {
+        let own = [0xa1];
+        let takes = OwnNode {
+            zid: &own,
+            takes: true,
+        };
+        let quiet = OwnNode {
+            zid: &own,
+            takes: false,
+        };
+        let set = [padded(&[0xc1]), padded(&own), padded(&[0xc2])];
+        let target = Target::Nodes(TargetNodes::new(&set).expect("three nodes"));
+        let mut asked = std::vec::Vec::new();
+        assert!(!target.unreached(takes, |node| {
+            assert_eq!(node.nodes().len(), 1, "one node at a time");
+            asked.push(node.nodes()[0][0]);
+            true
+        }));
+        assert_eq!(asked, [0xc1, 0xc2], "the others, in the set's order");
+        asked.clear();
+        assert!(target.unreached(takes, |node| {
+            asked.push(node.nodes()[0][0]);
+            false
+        }));
+        assert_eq!(asked, [0xc1], "no further than the first short");
+        assert!(target.unreached(quiet, |_| unreachable!("refused for the session's own")));
+        for alone in [Target::Every, Target::Node(&[0xc9])] {
+            assert!(!alone.unreached(quiet, |_| unreachable!("no set to ask of")));
+        }
     }
 
     /// Every node takes every face and the session's own leg where it may be handed the write;

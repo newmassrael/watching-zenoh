@@ -164,6 +164,16 @@ impl<'k> Reach<'k> {
         Self { gate, ..self }
     }
 
+    /// This reach with its publisher's gates left out: which faces it takes whatever they read.
+    #[cfg(feature = "publish-fallback")]
+    pub(super) fn whatever_its_gates(self) -> Self {
+        Self {
+            #[cfg(feature = "link-history-gate")]
+            gate: None,
+            ..self
+        }
+    }
+
     /// What the put read of its publisher's gates as it was decided, `None` for none.
     #[cfg(feature = "link-history-gate")]
     pub(super) fn gate(self) -> Option<GatedBy> {
@@ -298,10 +308,64 @@ impl<'k> Reach<'k> {
         }
     }
 
+    /// This reach narrowed to the faces of `nodes`, and to no group.
+    #[cfg(feature = "publish-targets")]
+    pub(super) fn to_nodes(self, nodes: TargetNodes<'k>) -> Self {
+        Self {
+            nodes: Some(nodes),
+            ..self
+        }
+    }
+
+    /// Whether which face the write goes to turns on the node at the face's far end: the write is
+    /// addressed to a node or a set, or a gate of its publisher's holds it. Where it does not, no
+    /// face's peer is read for it (`FaceWires::reaches_node`).
+    #[cfg(wz_reach_asks_peer)]
+    #[inline(always)]
+    pub(super) fn asks_peer(&self) -> bool {
+        self.names_nodes() || self.is_gated()
+    }
+
+    /// Whether the write is addressed to a node or a set of them.
+    #[cfg(wz_reach_asks_peer)]
+    #[inline(always)]
+    fn names_nodes(&self) -> bool {
+        #[cfg(feature = "publish-targets")]
+        {
+            self.nodes.is_some() || self.node.is_some()
+        }
+        #[cfg(all(
+            any(feature = "publish-target", feature = "get-to-peer"),
+            not(feature = "publish-targets")
+        ))]
+        {
+            self.node.is_some()
+        }
+        #[cfg(not(any(feature = "publish-target", feature = "get-to-peer")))]
+        {
+            false
+        }
+    }
+
+    /// Whether a gate of the write's publisher holds it.
+    #[cfg(wz_reach_asks_peer)]
+    #[inline(always)]
+    fn is_gated(&self) -> bool {
+        #[cfg(feature = "link-history-gate")]
+        {
+            self.gate.is_some()
+        }
+        #[cfg(not(feature = "link-history-gate"))]
+        {
+            false
+        }
+    }
+
     /// Whether the write goes to a face whose peer announced the identity `peer` reads: always
     /// where it is addressed to no node, and `peer` is then not read; only to that node's face
     /// where it is, and only to the face of a node of the set where it is addressed to a set. A
     /// face whose peer announced no identity is no node's.
+    #[cfg(wz_reach_asks_peer)]
     pub(super) fn reaches_peer<'p>(self, peer: impl FnOnce() -> Option<&'p SessionZid>) -> bool {
         #[cfg(feature = "publish-targets")]
         if let Some(nodes) = self.nodes {

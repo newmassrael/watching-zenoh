@@ -184,6 +184,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_program_writes)");
     println!("cargo:rustc-check-cfg=cfg(wz_filter_matches)");
     println!("cargo:rustc-check-cfg=cfg(wz_row_reaches)");
+    println!("cargo:rustc-check-cfg=cfg(wz_reach_asks_peer)");
     println!("cargo:rustc-check-cfg=cfg(wz_hands_samples)");
     println!("cargo:rustc-check-cfg=cfg(wz_live_sends)");
     println!("cargo:rustc-check-cfg=cfg(wz_reached_faces)");
@@ -484,6 +485,14 @@ fn main() {
     // What a row's links reach (`Reach::new`): a put's, a get's and a filter's row.
     if pushes || queries || filter_links {
         println!("cargo:rustc-cfg=wz_row_reaches");
+    }
+    // A reach that turns on the node at a face's far end (`Reach::asks_peer`): a write or a get
+    // addressed to nodes, and a put a gate of its publisher's holds.
+    if set("CARGO_FEATURE_PUBLISH_TARGET")
+        || set("CARGO_FEATURE_GET_TO_PEER")
+        || set("CARGO_FEATURE_LINK_HISTORY_GATE")
+    {
+        println!("cargo:rustc-cfg=wz_reach_asks_peer");
     }
     // The session's state taken for a send under its lock (`Session::live_to_send`): a put's, each
     // send of a form that sends under that lock (`Session::live_on_link`), and the transport's

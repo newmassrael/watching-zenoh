@@ -11208,16 +11208,12 @@ fn fallback_group<
     node: wz_session_core::session_zid::SessionZid,
 ) -> Option<filter_scope::GroupPlaces> {
     use wz_session_core::peer_target::{fallback_leg, FallbackLeg};
-    // A face up whose peer declared nothing the write's filter counts still reaches the node,
-    // which then wants no copy: no group is sent one on its behalf.
+    // A face up whose peer declared nothing the write's filter counts, or whose gate is closed now,
+    // still reaches the node, which then is to have no copy: no group is sent one on its behalf.
+    let ungated = reach.whatever_its_gates();
     let face_up = state.faces.placed().any(|(_, place)| {
         reach.uses_link(place.row)
-            && reach.reaches_peer(|| {
-                place
-                    .face
-                    .facts(place.row)
-                    .and_then(|facts| facts.peer.as_ref())
-            })
+            && state.reaches_node(&ungated, place.face, place.row)
             && place.face.up_wire(place.row).is_some()
     });
     let faces = &state.faces;
@@ -11727,6 +11723,18 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     #[cfg(all(feature = "push", wz_links_lent))]
     fn payload_cell(&self, payload: &[u8]) -> Option<wz_session_core::byte_cells::PayloadCell>;
 
+    /// Whether `reach`, which asks the peer (`Reach::asks_peer`), takes its write to the node at the
+    /// far end of `face`, whose row is `row`: one it names, behind no gate closed as the write was
+    /// decided. The one reading of a face's node for a write or a get, which every walk of the
+    /// faces makes of each, and none of where the reach asks no peer.
+    #[cfg(wz_reach_asks_peer)]
+    fn reaches_node(
+        &self,
+        reach: &Reach<'_>,
+        face: &Face<C, L, Abi>,
+        row: &registry::RowHold,
+    ) -> bool;
+
     /// The links of the faces that are up, each with its face's place: what a put is sent over.
     #[cfg(any(
         all(test, feature = "std"),
@@ -11798,18 +11806,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.engine.speaks_on_faces() {
             return None;
         }
+        #[cfg(wz_reach_asks_peer)]
+        let asks = reach.asks_peer();
         let reached = self
             .faces
             .placed()
             .filter(|(_, place)| {
-                place.face.up(place.row).is_some()
-                    && reach.face(place.row)
-                    && reach.reaches_peer(|| {
-                        place
-                            .face
-                            .facts(place.row)
-                            .and_then(|facts| facts.peer.as_ref())
-                    })
+                let goes = place.face.up(place.row).is_some() && reach.face(place.row);
+                #[cfg(wz_reach_asks_peer)]
+                let goes = goes && (!asks || self.reaches_node(&reach, place.face, place.row));
+                goes
             })
             .filter_map(|(at, place)| place.face.id(place.row).map(|id| HeldFace::new(at, id)))
             .filter(|face| after.is_none_or(|after| face.id() > after));
@@ -11883,28 +11889,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &'r self,
         reach: Reach<'r>,
     ) -> impl Iterator<Item = (usize, FaceLink<'r, C, L, Abi>)> + 'r {
-        let placed = self.faces.placed().filter(move |(_, place)| {
-            reach.face(place.row)
-                && reach.reaches_peer(|| {
-                    place
-                        .face
-                        .facts(place.row)
-                        .and_then(|facts| facts.peer.as_ref())
-                })
-        });
+        #[cfg(wz_reach_asks_peer)]
+        let asks = reach.asks_peer();
+        self.faces
+            .placed()
+            .filter(move |(_, place)| {
+                let goes = reach.face(place.row);
+                #[cfg(wz_reach_asks_peer)]
+                let goes = goes && (!asks || self.reaches_node(&reach, place.face, place.row));
+                goes
+            })
+            .filter_map(|(at, place)| Some((at, place.face.up_wire(place.row)?)))
+    }
+
+    // Out of line: the walks share this one body, and a write that asks no peer never enters it.
+    #[cfg(wz_reach_asks_peer)]
+    #[inline(never)]
+    fn reaches_node(
+        &self,
+        reach: &Reach<'_>,
+        face: &Face<C, L, Abi>,
+        row: &registry::RowHold,
+    ) -> bool {
+        let peer = face.facts(row).and_then(|facts| facts.peer.as_ref());
         // A gated publisher's put passes over the links whose gate was closed as it was decided,
         // read in the gates' own table.
         #[cfg(feature = "link-history-gate")]
-        let placed = placed.filter(move |(_, place)| {
-            self.engine.history_gates.passes(
-                reach.gate(),
-                place
-                    .face
-                    .facts(place.row)
-                    .and_then(|facts| facts.peer.as_ref()),
-            )
-        });
-        placed.filter_map(|(at, place)| Some((at, place.face.up_wire(place.row)?)))
+        let passes = self.engine.history_gates.passes(reach.gate(), peer);
+        #[cfg(not(feature = "link-history-gate"))]
+        let passes = true;
+        passes && reach.reaches_peer(|| peer)
     }
 
     #[cfg(feature = "queryable")]
@@ -20863,6 +20877,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .engine
             .history_gates
             .gated_by(row_of(id), || core.engine.now_us());
+        #[cfg(feature = "link-history-gate")]
+        let reach = reach.gated(gate);
         // A filter of an entity that sends to its own session alone counts no peer's declaration.
         let counted = row.counts_peers();
         let mut links = wz_capi_port::FilterLinks::default();
@@ -20871,15 +20887,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             let goes_on = goes && reach.face(place.row);
-            #[cfg(feature = "link-history-gate")]
-            let goes_on = goes_on
-                && core.engine.history_gates.passes(
-                    gate,
-                    place
-                        .face
-                        .facts(place.row)
-                        .and_then(|facts| facts.peer.as_ref()),
-                );
+            #[cfg(wz_reach_asks_peer)]
+            let goes_on =
+                goes_on && (!reach.asks_peer() || core.reaches_node(&reach, place.face, place.row));
             links.note(
                 link_sets::face_link(place.row).slot(),
                 counted && declared.declared_on(place.row),
