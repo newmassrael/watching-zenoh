@@ -114,11 +114,16 @@ transfer-endpoint = ["wz-app-frame/transfer-endpoint"]
 # supported by gating; they are what `dissect` is, and are named here. Every
 # consumer of `dissect` (`wz-capi-dissect`, `wz-analyze`, `wz-fuzz`) already had
 # both through this crate's defaults, so no build that compiled before changes.
+#
+# And `wz-session-core/transfer-endpoint`, the machines of the transfer procedure: what a
+# receiver's part of a transfer came to is read off the machine a sender keeps for it
+# (`transfer_part`), so the order of its steps is stated once.
 dissect = [
     "network-codecs",
     "reassembly",
     "wz-session-core/dissect",
     "wz-session-core/transport-compose",
+    "wz-session-core/transfer-endpoint",
     "keyexpr-relation",
 ]
 

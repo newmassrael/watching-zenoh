@@ -385,6 +385,11 @@ that. `opprofile` reports such a run and keeps its figure, `opcount` runs it aga
 events already. What is left to the clock is the time before each run's instant, which a busy machine lengthens
 and the session's clock work fills; that is what the tolerance below leaves room for.
 
+With `PICO_CMP_TRANSPORT=multicast` the pair joins a group, and the operations are the put, the get and
+`declare-recv`: what a member pays for one query it answers and for one declaration it is told with its
+undeclaration. Of a get on a group only the queryable is counted, as the relay that makes the querier's answer one
+event is a TCP one (`pico-compare.sh`, A GROUP'S RECORDS).
+
 A count depends on the tree and on the instrument, which each run's `record.txt` names: the C library (its string
 functions are chosen by the CPUID the program sees), valgrind and the CPUID class it gives (`valgrind_cpuid`),
 the compilers, the kernel and each counted binary's SHA-256. The test that the machine does not matter is two runs
