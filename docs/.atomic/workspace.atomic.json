@@ -7110,6 +7110,170 @@
       "carry_forward_bullets": [
         "the ten router cells of the engine swap table are read again after the landing"
       ]
+    },
+    "Round 5640": {
+      "decision_summary": "Build the pinned walk's test helper in every form, name what a group walk drops, and state a declaration's plane in one expression.",
+      "changes_bullets": [
+        "fix(session-core): State a group declaration's plane in one expression.",
+        "fix(session-core): Name what a group walk drops of a refused message.",
+        "fix(session-core): Build the pinned walk's test helper in every form."
+      ],
+      "verification_bullets": [
+        "clippy of all targets in six forms, 31 named tests, fourteen static gates; size-verdict +8/0/-16 with no symbol moved, the build path of a receipt and not this change, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a push run compiles the two narrow forms of wz-session-core in the next item, so this form cannot break unseen again"
+      ]
+    },
+    "Round 5641": {
+      "decision_summary": "Hold by a test that a router with nothing to listen on opens and carries a put of the peer it dials.",
+      "changes_bullets": [
+        "test(capi-c): Open a router on no listener that dials a peer."
+      ],
+      "verification_bullets": [
+        "the test on both engines, clippy of wz-capi-c in two forms, fourteen static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5642": {
+      "decision_summary": "State the public ABI record in public names alone, and refuse an internal one.",
+      "changes_bullets": [
+        "feat(abi-register): Refuse an internal name in what a revision says.",
+        "docs(abi): Say the filed revisions in public names."
+      ],
+      "verification_bullets": [
+        "abi_register --check red with 52 before and green now, --selftest 232; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "two comments of the shipped C header carry internal names too; the next item repays them"
+      ]
+    },
+    "Round 5643": {
+      "decision_summary": "Build the tools a merge driver runs in the account that merges, alone in their directory, and hold each generator's tools to that.",
+      "changes_bullets": [
+        "fix(landing): Give hooks a kconfiglib that brings no python.",
+        "fix(merge): Name no host-sync limits among the derived files.",
+        "fix(landing): Give the integrator the generators' kconfiglib."
+      ],
+      "verification_bullets": [
+        "derived_merge --check names yaml on the returned declaration and passes now; --selftest 122, nine breakages each red; wz_config --check and --selftest; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the integrator builds the hook tool while it judges this item"
+      ]
+    },
+    "Round 5644": {
+      "decision_summary": "Store a written reply through the trait object the codec already takes.",
+      "changes_bullets": [
+        "refactor(session-core): Store a written reply through dyn TxBuf."
+      ],
+      "verification_bullets": [
+        "the named staged-reply test, clippy of wz-session-core in its feature form, sixteen static gates; size-verdict 0/-288/-304, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5645": {
+      "decision_summary": "Type-check the release for 32-bit Windows on Linux too, and read a PE image's sections in one module.",
+      "changes_bullets": [
+        "build(capi-pico): Type-check the release for x86 on Linux too.",
+        "refactor(scripts): Read a PE image's section table in one module."
+      ],
+      "verification_bullets": [
+        "pico_windows_package --selftest; the two release profiles checked for i686-pc-windows-msvc; eighteen static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5646": {
+      "decision_summary": "Say in each row of a transfer which half of its id is which, what each answer came to, and what each receiver ended as.",
+      "changes_bullets": [
+        "docs(capi-dissect): Show the field document at its newest revision.",
+        "feat(capture): Say what each receiver of a transfer came to.",
+        "feat(app-schema): Say what an answer comes to, and an id's halves.",
+        "test(capture): Ask a transfer's rows for their facts."
+      ],
+      "verification_bullets": [
+        "ten tests red first; transfer sets of wz-capture 173, wz-app-frame 117, wz-capi-dissect 5; clippy of four crates; json_integer_cell_gate and discard_site_lint on the merge; sixteen static gates; size-verdict 0/0/0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a transfer offered again to a receiver that refused it is a new row; the C consumer is compiled by its lane"
+      ]
+    },
+    "Round 5647": {
+      "decision_summary": "Compile three narrow forms of the session core in every push run.",
+      "changes_bullets": [
+        "feat(ci): Clippy the session core's narrow forms in Layer C2.",
+        "fix(session-core): State a group declaration's plane in one expression.",
+        "fix(session-core): Name what a group walk drops of a refused message.",
+        "fix(session-core): Build the pinned walk's test helper in every form."
+      ],
+      "verification_bullets": [
+        "the three forms clean on the branch and red on main without the fix it stands on; 100 s of cargo; fourteen static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the minutes it costs a hosted runner are read at its first run"
+      ]
+    },
+    "Round 5648": {
+      "decision_summary": "Keep the rows of a publisher's link gates in the layer that owns them, and repay two more reds of Layer C0.",
+      "changes_bullets": [
+        "test(ci): Run the Windows program runner's selftest in Layer C0.",
+        "refactor(formal-units): Hand main how a product is laid.",
+        "refactor(link-gate): Keep the gated publishers' table in L2."
+      ],
+      "verification_bullets": [
+        "link_gate 15 and history_gate 3 tests, formal_units --selftest 88, clippy of two crates, size-verdict 0/0/0; fact_owner_gate passes on the merge"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "python_selftest_layer_gate names four modules and round_fed_gate_reach one, leg_forms.py, that landings of 2026-12-13 brought; the next item repays them and makes a commit ask"
+      ]
+    },
+    "Round 5649": {
+      "decision_summary": "Count what a query and a declaration of a group cost each library.",
+      "changes_bullets": [
+        "feat(pico-compare): Count a query and a declaration a group sends."
+      ],
+      "verification_bullets": [
+        "pico-compare selftest 73 of 73; opcount over multicast and over tcp, both arms, declarations 2.00 an operation as expected"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "read at its first run: group get 1.43 and declare-recv 1.54 of pico; tcp get 1.28 and 1.34, declare-recv 1.46; each has a lane"
+      ]
     }
   },
   "inventory_entries": {

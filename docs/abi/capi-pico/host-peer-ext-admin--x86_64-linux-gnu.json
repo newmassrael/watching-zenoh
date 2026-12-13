@@ -30,7 +30,7 @@
   },
   {
    "revision": 12,
-   "reason": "R0: the extension final form (docs/design/zext-conventions.md), the one re-baseline before the first release.",
+   "reason": "The extension final form, the conventions the opening comment of zext.h states, the one re-baseline before the first release.",
    "rebase": "before first release",
    "breaks": [
     "function zext_advanced_subscriber_losses removed",
