@@ -400,6 +400,12 @@ addressed-gets = []
 # by the cooperative engine's `link-report`.
 link-report = []
 
+# `link-history-gate`: a gate on each link an entity's live traffic crosses (`link_gate`), closed
+# when the link comes up and opened once the history that link owes the entity is in, or at a
+# deadline. Off by default, as upstream holds a new source's live samples back rather than gate a
+# link; named by the advanced subscriber's and the cooperative engine's `link-history-gate`.
+link-history-gate = []
+
 # `face-departures`: a face's departure is held for the session's watchers of its faces until it is
 # told, and its place with it. The dial role's lost link waits in `Departing` until its owner says
 # the departure is told (`link_life::LinkIo::departure`). Without it no departure is held, as in a

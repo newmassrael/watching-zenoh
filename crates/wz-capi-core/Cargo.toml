@@ -487,6 +487,10 @@ session-groups = ["unstable-api", "multicast-transport", "multicast-beside-unica
 # whatever is named, and a pico session asks for it by its policy, so the feature only carries
 # the capability's name.
 advanced-source-retention = []
+# Each new link of an advanced subscriber gated on its history (`wz-capi-pico/link-history-gate`),
+# the `link_history` member of its options: carried by the cooperative engine's host of the
+# subscriber, so the feature carries the capability's name and what it implies.
+link-history-gate = ["advanced", "connectivity", "link-peer"]
 # The node clock an advanced publisher stamps from (`wz-capi-pico/advanced-node-clock`): this
 # engine's `advanced` compiles it through `timestamping` whatever is named, and a pico session
 # holds it by its policy, so the feature only carries the capability's name.

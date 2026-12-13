@@ -1211,7 +1211,7 @@ every get whose deadline has passed (`lease_turn`, as upstream's
 keep-alives beside the read.
 
 **Row 19, the all-or-none promise through the egress gate.** Upstream has no all-or-none
-publish (`crates/wz-capi-coop/src/engine/atomic.rs`: the form is wz's, under the policy
+publish (`crates/wz-capi-coop/src/engine/push/atomic.rs`: the form is wz's, under the policy
 `multi-route-atomic-tx`), so no upstream line counts a face an interceptor refused inside such a
 promise. What upstream fixes is how a refusal stands beside the other faces. Each face's egress
 interceptors are asked before its transport takes the message, and a face they refuse is not

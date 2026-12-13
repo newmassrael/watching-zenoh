@@ -176,7 +176,8 @@ compiler (`-C linker=cc -C link-arg=-fuse-ld=bfd`, `GATE_RUSTFLAGS`), and every 
 `-fuse-ld=bfd` too (`fix(gate): Link both arms of every case with GNU ld`). GNU ld is chosen
 because it comes with the C compiler on every host that builds here, hosted ubuntu-22.04
 included, where a system lld is not certain and the toolchain's own lld is reached by no C build
-without naming the toolchain's directory; it is also the linker that honours T7's discard (below).
+without naming the toolchain's directory. T7's script (below) was first said to be honoured by GNU
+ld alone; measured on 2026-12-13, lld 18.1.3 and the toolchain's 23.1.5 honour it as well.
 Before anything is built the gate asks `cc -fuse-ld=bfd -Wl,--version` for GNU ld and refuses the
 host by name without it, prints the version, and refuses a library whose `.comment` names
 another linker (lld and mold write their name there, GNU ld none). This applies to every size
@@ -222,8 +223,31 @@ cargo runs the compiler, and so the linker, in for a member of the workspace. Th
 names the file after `capi-nostd.toml` and `capi-packed-relocs.toml`; the gate holds the library
 to having no `.eh_frame` (`link_findings`), and `wz-capi-pico`'s build script refuses the
 script in any build that is not `os-posix`, since a build with `std` unwinds a panic to the door
-that catches it (`ffi::guarded`). The form without the file keeps the tables, for a host without
-GNU ld and for a user who wants them for a debugger or a profiler.
+that catches it (`ffi::guarded`). The form without the file keeps the tables in the image.
+
+**The tables move to the debug file (2026-12-13).** The first script dropped the tables, and with
+them every frame description of the library, not only `core`'s and `alloc`'s: read on the
+package's library, its `.eh_frame` held 4,930 FDEs, one for every function of wz's crates
+(`wz-session-core` 581 of 581 in the no_std case), and neither the library nor its debug file had
+a `.debug_frame`. Two things put them there. A function that keeps a personality routine needs an
+unwind table entry in LLVM's reading, and rustc leaves one on functions whose landing pads were
+taken out, `panic = "abort"` or not (read in the bitcode of the size case's `wz-keyexpr-match`:
+`nounwind`, no `uwtable`, a `personality`); and a module with one such function writes the
+descriptions of all its functions, which its debug information asks for, to `.eh_frame`, the
+module's one `.cfi_sections`. So `force-unwind-tables=no` removes no FDE, with fat LTO or
+without (a minimal `no_std` library, rustc 1.100), and no flag of a stable toolchain does.
+
+The script now routes every `.eh_frame` input section into `.wz_eh_frame`, a section that is not
+loaded, at address 0, and drops `.eh_frame_hdr`; the loaded image is the discard's, byte for byte
+(the program headers of the two links of the package's library are the same, by GNU ld and by
+lld). The package moves the section into the debug file as `.debug_frame`
+(`scripts/lib/unwind_debug_frame.py`, `wz_package.strip_debug`): GDB reads no `.eh_frame` from a
+separate debug file, and the two formats differ only in a CIE's id and an FDE's CIE pointer. The
+package refuses a library that loads a table or a debug file that does not describe every function
+of wz's crates, and lane C1uw walks a probe library with GDB from a stop to `main` with its debug
+file and, the control, not without it. The C the library links (Mbed TLS) is compiled without
+tables where nothing unwinds (`crates/wz-cdylib-build/no-unwind.cflags`), with debug information
+when the profile has it, so its descriptions are in the `.debug_frame` the link writes.
 
 **Why nothing needs them.** What reads `.eh_frame` at run time, and why the no_std library has
 none of it:

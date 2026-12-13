@@ -1,122 +1,233 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The gate a publisher keeps on each unicast link it sends on (`publisher-link-gate`), so that a
-//! peer that comes up hears the publisher's history before its live samples: the publisher names a
-//! queryable of its own session, whose callback answers a peer's query for that history.
+//! A gate on each link an entity's live traffic crosses, closed when the link comes up and opened
+//! once the history that link owes the entity is in: a subscriber's history get of the node at the
+//! link's far end has ended, or a publisher has answered that node's history get. Until then the
+//! entity sends or takes no live sample on the link, so a node that joins late reads the history
+//! first and the live samples after it, with no live sample in between that the history would
+//! repeat or overtake.
 //!
-//! Each incarnation of a link (a link that comes back is a new one) starts with the gate closed.
-//! The gate opens at the first of two events and stays open until the incarnation ends:
+//! Upstream has no such gate: zenoh's advanced subscriber holds a new source's live samples back
+//! while a history get is out and hands them on in order once it ends
+//! (`zenoh-ext/src/advanced_subscriber.rs` @
+//! `if state.last_delivered.is_none() && states.global_pending_queries != 0 {`), and its publisher
+//! sends on every link at once. A gate here does not hold: what a closed gate stops is not sent or
+//! not taken, and a gate whose history never ends opens at its deadline.
 //!
-//! - the publisher's queryable has answered a query that came over the link: its callback
-//!   returned;
-//! - the link's first declarations are over both ways and the session's wait has passed since
-//!   ([`GateDue`]), and no callback of the queryable for a query of that link is running.
-//!
-//! While it is closed a put of the publisher is not sent on the link, and is sent on every other;
-//! nothing waits. A queryable undeclared before its publisher opens no gate by an answer from then
-//! on, only by the wait. A group has no gate. These are pure values: the clock is an argument, so
-//! every verdict is a function of the events and the times it is given.
+//! The gates of one entity are rows of a fixed table ([`LinkGates`]), one for each node a link of
+//! the entity's session reaches, keyed by the node's identity padded to [`MAX_PEER_ID_BYTES`] as
+//! [`crate::peer_target::names_node`] compares one. A row is closed with a ticket
+//! ([`GateTicket`]) that alone opens it, so the end of the history of a link that went down does
+//! not open the gate of the link that came up to the same node after it. Nothing here allocates
+//! or reads a clock: time is the caller's, in milliseconds of one clock.
 
-use core::num::NonZeroU32;
+use crate::peer_target::MAX_PEER_ID_BYTES;
 
-/// When the gates of one incarnation of a link may open by time: unset until the link's first
-/// declarations are over both ways, then that time and the session's wait. One for the link,
-/// read by the gate of every publisher that sends on it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct GateDue {
-    at_us: Option<u64>,
+/// A node's identity as a gate keys it: zero-padded to [`MAX_PEER_ID_BYTES`].
+pub type GatePeer = [u8; MAX_PEER_ID_BYTES];
+
+/// What a gate says of a node's live traffic now ([`LinkGates::admits`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admission {
+    /// The gate stands open: the traffic passes.
+    Open,
+    /// The gate is closed, the history of the node's link not yet in: the traffic is stopped.
+    Closed,
+    /// No gate names the node: a link whose coming up the entity has not met yet.
+    Unknown,
 }
 
-impl GateDue {
-    /// A link whose first declarations are not over: no gate opens by time.
-    pub const UNSET: Self = Self { at_us: None };
+/// What opens one closing of one gate ([`LinkGates::close`]): its row and the generation the
+/// closing took, as one word a get's tag carries ([`Self::word`]), which is never zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GateTicket {
+    row: u16,
+    generation: u32,
+}
 
-    /// The link's first declarations are over both ways at `now_us`, so its gates may open
-    /// `wait_ms` later. The first time stated stands: the declarations are over once.
-    pub fn settle(&mut self, now_us: u64, wait_ms: NonZeroU32) {
-        if self.at_us.is_none() {
-            let wait_us = u64::from(wait_ms.get()).saturating_mul(1_000);
-            self.at_us = Some(now_us.saturating_add(wait_us));
+impl GateTicket {
+    /// The bits [`Self::word`] takes at most.
+    pub const WORD_BITS: u32 = u16::BITS + u32::BITS;
+
+    /// The ticket as one word: the row in the low sixteen bits, the generation above them. Never
+    /// zero, as no closing takes generation zero.
+    pub fn word(self) -> u64 {
+        u64::from(self.row) | (u64::from(self.generation) << u16::BITS)
+    }
+
+    /// The ticket [`Self::word`] made `word` of; `None` for a word no ticket makes.
+    pub fn of_word(word: u64) -> Option<Self> {
+        let generation = u32::try_from(word >> u16::BITS).ok()?;
+        if generation == 0 {
+            return None;
+        }
+        Some(Self {
+            row: word as u16,
+            generation,
+        })
+    }
+}
+
+/// Why a gate could not be closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateRefusal {
+    /// Every row of the table names another node.
+    Full,
+}
+
+/// One row of a table of gates.
+#[derive(Debug, Clone, Copy)]
+enum Gate {
+    Free,
+    Open(GatePeer),
+    Closed {
+        peer: GatePeer,
+        until_ms: u64,
+        generation: u32,
+    },
+}
+
+impl Gate {
+    /// Whether this row is the one of `peer`.
+    fn names(&self, peer: &GatePeer) -> bool {
+        match self {
+            Gate::Free => false,
+            Gate::Open(named) | Gate::Closed { peer: named, .. } => named == peer,
+        }
+    }
+}
+
+/// The gates of one entity, a row for each node a link reaches, `N` rows at most.
+#[derive(Debug, Clone)]
+pub struct LinkGates<const N: usize> {
+    rows: [Gate; N],
+    /// The generation the last closing took, never zero once one was taken.
+    generation: u32,
+}
+
+impl<const N: usize> Default for LinkGates<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> LinkGates<N> {
+    /// No gate.
+    pub const fn new() -> Self {
+        assert!(
+            N <= u16::MAX as usize,
+            "a ticket names a row in sixteen bits"
+        );
+        Self {
+            rows: [Gate::Free; N],
+            generation: 0,
         }
     }
 
-    /// Whether the wait has passed at `now_us`.
-    pub const fn reached(self, now_us: u64) -> bool {
-        match self.at_us {
-            Some(at) => now_us >= at,
+    /// The row that names `peer`, else a free one, with its place.
+    fn place_of(&mut self, peer: &GatePeer) -> Option<(usize, &mut Gate)> {
+        let row = self
+            .rows
+            .iter()
+            .position(|gate| gate.names(peer))
+            .or_else(|| self.rows.iter().position(|gate| matches!(gate, Gate::Free)))?;
+        self.rows.get_mut(row).map(|gate| (row, gate))
+    }
+
+    /// The row that names `peer`.
+    fn row_mut(&mut self, peer: &GatePeer) -> Option<&mut Gate> {
+        self.rows.iter_mut().find(|gate| gate.names(peer))
+    }
+
+    /// Close the gate of `peer`, a link to it newly come up, until `until_ms` at the latest:
+    /// the ticket that opens it. A gate already closed is closed anew, so the ticket of the closing
+    /// before opens nothing; refused when no row is free.
+    pub fn close(&mut self, peer: GatePeer, until_ms: u64) -> Result<GateTicket, GateRefusal> {
+        let generation = match self.generation.wrapping_add(1) {
+            0 => 1,
+            next => next,
+        };
+        let (row, gate) = self.place_of(&peer).ok_or(GateRefusal::Full)?;
+        *gate = Gate::Closed {
+            peer,
+            until_ms,
+            generation,
+        };
+        self.generation = generation;
+        Ok(GateTicket {
+            row: row as u16,
+            generation,
+        })
+    }
+
+    /// Let the traffic of `peer` pass from now on, a link the entity met before its history was
+    /// asked of every node, unless a gate names it already: whether a row names it after.
+    pub fn open_known(&mut self, peer: GatePeer) -> bool {
+        match self.place_of(&peer) {
+            Some((_, gate)) => {
+                if matches!(gate, Gate::Free) {
+                    *gate = Gate::Open(peer);
+                }
+                true
+            }
             None => false,
         }
     }
-}
 
-/// One publisher's gate on one incarnation of a link.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct LinkGate {
-    /// Set by the first event that opens the gate, and kept until the incarnation ends, so every
-    /// put after it reads the same verdict.
-    opened: bool,
-    /// The callbacks of the publisher's queryable running now for queries of the link: two
-    /// queries of one link may overlap.
-    running: u16,
-    /// The publisher's queryable is undeclared: an answer opens no gate from then on.
-    orphaned: bool,
-}
-
-impl LinkGate {
-    /// The gate of a link that just came up.
-    pub const CLOSED: Self = Self {
-        opened: false,
-        running: 0,
-        orphaned: false,
-    };
-
-    /// The gate of the next incarnation of the link: closed, with what it knows of its
-    /// queryable kept.
-    pub const fn renewed(self) -> Self {
-        Self {
-            orphaned: self.orphaned,
-            ..Self::CLOSED
+    /// Open the gate `ticket` closed, if no later closing or forgetting took its row: whether it
+    /// opened.
+    pub fn open(&mut self, ticket: GateTicket) -> bool {
+        let Some(gate) = self.rows.get_mut(usize::from(ticket.row)) else {
+            return false;
+        };
+        match *gate {
+            Gate::Closed {
+                peer, generation, ..
+            } if generation == ticket.generation => {
+                *gate = Gate::Open(peer);
+                true
+            }
+            _ => false,
         }
     }
 
-    /// A callback of the publisher's queryable began at `now_us` for a query that came over the
-    /// link, whose wait is `due`. A gate that reads open as it begins is opened for good first:
-    /// a callback that begins after the gate opened closes nothing.
-    pub fn query_began(&mut self, due: GateDue, now_us: u64) {
-        if self.is_open(due, now_us) {
-            self.opened = true;
-        }
-        self.running = self.running.saturating_add(1);
-    }
-
-    /// That callback returned: the gate opens, unless the queryable was undeclared first.
-    pub fn query_returned(&mut self) {
-        self.running = self.running.saturating_sub(1);
-        if !self.orphaned {
-            self.opened = true;
+    /// The node the closing `ticket` names still closes the gate of.
+    pub fn peer_of(&self, ticket: GateTicket) -> Option<GatePeer> {
+        match self.rows.get(usize::from(ticket.row)) {
+            Some(&Gate::Closed {
+                peer, generation, ..
+            }) if generation == ticket.generation => Some(peer),
+            _ => None,
         }
     }
 
-    /// The publisher's queryable was undeclared: from here the gate opens by the wait alone. A
-    /// callback of it still running answers for no history any more, so none is waited for.
-    pub fn queryable_gone(&mut self) {
-        self.orphaned = true;
-        self.running = 0;
+    /// Let go of the gate of `peer`, its link gone: whether one named it. A link that comes up to
+    /// it again meets no gate, and is closed anew.
+    pub fn forget(&mut self, peer: &GatePeer) -> bool {
+        match self.row_mut(peer) {
+            Some(gate) => {
+                *gate = Gate::Free;
+                true
+            }
+            None => false,
+        }
     }
 
-    /// Whether the publisher's queryable was undeclared while it gated the link.
-    pub const fn orphaned(self) -> bool {
-        self.orphaned
-    }
-
-    /// Whether a put may go on the link at `now_us`, the link's wait being `due`: once opened,
-    /// and while no callback of the queryable runs for the link once the wait has passed. A
-    /// value of the events alone, read by every send of one put alike; the one event that could
-    /// close an open gate, a callback that begins, opens it for good first
-    /// ([`Self::query_began`]).
-    pub const fn is_open(self, due: GateDue, now_us: u64) -> bool {
-        self.opened || (self.running == 0 && due.reached(now_us))
+    /// What the gate of `peer` says of its traffic at `now_ms`: a closed gate whose deadline has
+    /// come stands open from here on.
+    pub fn admits(&mut self, peer: &GatePeer, now_ms: u64) -> Admission {
+        let Some(gate) = self.row_mut(peer) else {
+            return Admission::Unknown;
+        };
+        match *gate {
+            Gate::Closed { peer, until_ms, .. } if now_ms >= until_ms => {
+                *gate = Gate::Open(peer);
+                Admission::Open
+            }
+            Gate::Closed { .. } => Admission::Closed,
+            Gate::Open(_) | Gate::Free => Admission::Open,
+        }
     }
 }
 
@@ -124,129 +235,115 @@ impl LinkGate {
 mod tests {
     use super::*;
 
-    const WAIT: NonZeroU32 = match NonZeroU32::new(50) {
-        Some(wait) => wait,
-        None => panic!("a wait"),
-    };
-
-    /// A due settled at 1 ms with a 50 ms wait.
-    fn settled() -> GateDue {
-        let mut due = GateDue::UNSET;
-        due.settle(1_000, WAIT);
-        due
+    fn node(byte: u8) -> GatePeer {
+        let mut peer = [0u8; MAX_PEER_ID_BYTES];
+        peer[0] = byte;
+        peer
     }
 
-    /// A gate is closed until the link's declarations are over and the wait has passed: closed
-    /// with no due at any time, closed a microsecond before the wait, open at it, and open from
-    /// then on. Turned red by `GateDue::reached` read with `>`, or a due unset taken as passed.
     #[test]
-    fn a_gate_opens_once_the_wait_past_the_first_declarations_has_passed() {
-        let gate = LinkGate::CLOSED;
-        assert!(
-            !gate.is_open(GateDue::UNSET, u64::MAX),
-            "no due, never by time"
+    fn a_node_no_gate_names_is_unknown() {
+        let mut gates = LinkGates::<2>::new();
+        assert_eq!(gates.admits(&node(1), 0), Admission::Unknown);
+    }
+
+    #[test]
+    fn a_closed_gate_stops_its_node_alone_until_its_ticket_opens_it() {
+        let mut gates = LinkGates::<2>::new();
+        let ticket = gates.close(node(1), 100).unwrap();
+        assert_eq!(gates.admits(&node(1), 10), Admission::Closed);
+        assert_eq!(gates.admits(&node(2), 10), Admission::Unknown);
+        assert_eq!(gates.peer_of(ticket), Some(node(1)));
+        assert!(gates.open(ticket));
+        assert_eq!(gates.admits(&node(1), 10), Admission::Open);
+        assert_eq!(
+            gates.peer_of(ticket),
+            None,
+            "an open gate is closed by no ticket"
         );
-        let due = settled();
-        assert!(!gate.is_open(due, 50_999));
-        assert!(gate.is_open(due, 51_000));
-        assert!(gate.is_open(due, 51_001));
+        assert!(!gates.open(ticket), "a ticket opens its closing once");
     }
 
-    /// The first settling stands: a second, later one moves no due. Turned red by
-    /// `GateDue::settle` that settles again.
     #[test]
-    fn the_first_declarations_are_over_once() {
-        let mut due = settled();
-        due.settle(40_000, WAIT);
-        assert!(due.reached(51_000));
+    fn a_closed_gate_opens_at_its_deadline() {
+        let mut gates = LinkGates::<1>::new();
+        let ticket = gates.close(node(1), 100).unwrap();
+        assert_eq!(gates.admits(&node(1), 99), Admission::Closed);
+        assert_eq!(gates.admits(&node(1), 100), Admission::Open);
+        assert!(!gates.open(ticket), "the deadline opened it already");
     }
 
-    /// An answer opens the gate before the wait: the callback's return, not its start, and the
-    /// gate stays open after. Turned red by `LinkGate::query_returned` that opens nothing, or
-    /// `query_began` that opens.
     #[test]
-    fn the_queryables_answer_opens_the_gate_before_the_wait() {
-        let mut gate = LinkGate::CLOSED;
-        gate.query_began(GateDue::UNSET, 0);
-        assert!(
-            !gate.is_open(GateDue::UNSET, 0),
-            "not while the callback runs"
-        );
-        gate.query_returned();
-        assert!(gate.is_open(GateDue::UNSET, 0));
+    fn the_ticket_of_an_earlier_closing_opens_nothing() {
+        let mut gates = LinkGates::<1>::new();
+        let first = gates.close(node(1), 100).unwrap();
+        let second = gates.close(node(1), 200).unwrap();
+        assert_ne!(first, second);
+        assert!(!gates.open(first));
+        assert_eq!(gates.admits(&node(1), 10), Admission::Closed);
+        assert!(gates.open(second));
     }
 
-    /// The wait passing while a callback of the link runs opens nothing, two overlapping
-    /// callbacks counted apart; once none runs the passed wait opens it, and it stays open (the
-    /// latch) whatever begins after. The gate's queryable is gone, so no return opens it on its
-    /// own. Turned red by a count kept as one bit, or by `query_began` that does not open for good
-    /// a gate that reads open as it begins.
     #[test]
-    fn the_wait_opens_no_gate_while_a_callback_of_the_link_runs() {
-        let due = settled();
-        let mut gate = LinkGate::CLOSED;
-        gate.queryable_gone();
-        gate.query_began(due, 10_000);
-        gate.query_began(due, 20_000);
-        assert!(!gate.is_open(due, 60_000), "two run");
-        gate.query_returned();
-        assert!(!gate.is_open(due, 60_000), "one of the two still runs");
-        gate.query_returned();
-        assert!(gate.is_open(due, 60_000));
-        gate.query_began(due, 60_000);
-        assert!(gate.is_open(due, 60_000), "open until the incarnation ends");
-        assert!(
-            gate.is_open(due, 0),
-            "opened for good, not read off the time"
-        );
+    fn a_forgotten_gate_is_opened_by_no_ticket_of_it() {
+        let mut gates = LinkGates::<1>::new();
+        let ticket = gates.close(node(1), 100).unwrap();
+        assert!(gates.forget(&node(1)));
+        assert!(!gates.forget(&node(1)), "nothing names it any more");
+        assert_eq!(gates.admits(&node(1), 10), Admission::Unknown);
+        // The row goes to the next node, and the old ticket opens nothing of it.
+        let next = gates.close(node(2), 100).unwrap();
+        assert!(!gates.open(ticket));
+        assert_eq!(gates.admits(&node(2), 10), Admission::Closed);
+        assert!(gates.open(next));
     }
 
-    /// A queryable undeclared while a callback of it runs for the link leaves that callback
-    /// waited for no more: the passed wait opens the gate at once, and the wait still holds
-    /// before it passes. Turned red by `LinkGate::queryable_gone` that keeps the count.
     #[test]
-    fn a_queryable_gone_while_its_callback_runs_holds_the_wait_back_no_more() {
-        let due = settled();
-        let mut gate = LinkGate::CLOSED;
-        gate.query_began(due, 10_000);
-        assert!(!gate.is_open(due, 60_000), "CONTROL: a callback runs");
-        gate.queryable_gone();
-        assert!(gate.is_open(due, 60_000));
-        assert!(!gate.is_open(due, 50_999), "the wait still holds");
+    fn a_full_table_refuses_a_closing_and_a_known_node() {
+        let mut gates = LinkGates::<1>::new();
+        gates.close(node(1), 100).unwrap();
+        assert_eq!(gates.close(node(2), 100), Err(GateRefusal::Full));
+        assert!(!gates.open_known(node(2)));
+        assert_eq!(gates.admits(&node(2), 10), Admission::Unknown);
     }
 
-    /// A queryable undeclared first opens no gate by its answers from then on, only by the wait,
-    /// and the next incarnation of the link knows it too. Turned red by `query_returned` that
-    /// opens an orphaned gate, or `LinkGate::renewed` that forgets the queryable is gone.
     #[test]
-    fn a_gate_whose_queryable_is_gone_opens_by_the_wait_alone() {
-        let due = settled();
-        let mut gate = LinkGate::CLOSED;
-        gate.queryable_gone();
-        assert!(gate.orphaned());
-        gate.query_began(due, 1_000);
-        gate.query_returned();
-        assert!(!gate.is_open(due, 50_999), "no answer opens it");
-        assert!(gate.is_open(due, 51_000));
-        let mut next = gate.renewed();
-        assert!(next.orphaned(), "the next link knows the queryable is gone");
-        next.query_began(GateDue::UNSET, 0);
-        next.query_returned();
-        assert!(
-            !next.is_open(GateDue::UNSET, u64::MAX),
-            "the next link closes, and stays so"
+    fn a_known_node_is_open_and_keeps_a_gate_that_names_it() {
+        let mut gates = LinkGates::<2>::new();
+        assert!(gates.open_known(node(1)));
+        assert_eq!(gates.admits(&node(1), 0), Admission::Open);
+        gates.close(node(2), 100).unwrap();
+        assert!(gates.open_known(node(2)));
+        assert_eq!(
+            gates.admits(&node(2), 0),
+            Admission::Closed,
+            "a node met before keeps the gate a link of it closed"
         );
     }
 
-    /// A new incarnation of the link closes the gate that was open. Turned red by
-    /// `LinkGate::renewed` that keeps `opened`.
     #[test]
-    fn a_link_that_comes_back_starts_closed() {
-        let mut gate = LinkGate::CLOSED;
-        gate.query_began(GateDue::UNSET, 0);
-        gate.query_returned();
-        assert!(gate.is_open(GateDue::UNSET, 0));
-        let next = gate.renewed();
-        assert!(!next.is_open(GateDue::UNSET, 0));
+    fn a_ticket_is_one_word_that_is_never_zero() {
+        let mut gates = LinkGates::<3>::new();
+        gates.close(node(1), 1).unwrap();
+        let ticket = gates.close(node(2), 1).unwrap();
+        assert_ne!(ticket.word(), 0);
+        assert!(ticket.word() < 1 << GateTicket::WORD_BITS);
+        assert_eq!(GateTicket::of_word(ticket.word()), Some(ticket));
+        assert_eq!(GateTicket::of_word(0), None);
+        assert_eq!(
+            GateTicket::of_word(5),
+            None,
+            "generation zero is no closing's"
+        );
+        assert_eq!(GateTicket::of_word(u64::MAX), None);
+    }
+
+    #[test]
+    fn the_generation_skips_zero_as_it_wraps() {
+        let mut gates = LinkGates::<1>::new();
+        gates.generation = u32::MAX;
+        let ticket = gates.close(node(1), 1).unwrap();
+        assert_eq!(ticket.generation, 1);
+        assert!(gates.open(ticket));
     }
 }

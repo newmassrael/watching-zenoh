@@ -80,7 +80,9 @@ impl<T> Slots<T> for [Option<T>] {
     }
 }
 
+use core::mem::MaybeUninit;
 use core::num::NonZeroUsize;
+use core::ptr::addr_of_mut;
 
 use wz_session_core::transfer_procedure::PeerState;
 
@@ -198,6 +200,16 @@ pub struct Storage<'s, 'w> {
     pub places: &'s mut [Option<PlaceSlot>],
     /// The bytes of the messages being received, shared out evenly between the places.
     pub room: &'s mut [u8],
+}
+
+/// A plan, its options and a storage judged fit for an endpoint ([`Endpoint::fit`]), which
+/// [`Endpoint::new_in`] makes one of and refuses nothing.
+pub struct Admitted<'s, 'w> {
+    plan: TransferPlan<'s>,
+    options: Options,
+    storage: Storage<'s, 'w>,
+    /// The most bytes of a message a piece carries, as judged.
+    piece_bytes: NonZeroUsize,
 }
 
 /// Why no endpoint is made of a plan and a storage.
@@ -586,18 +598,26 @@ fn piece_bytes_asked(
 }
 
 impl<'s, 'w> Endpoint<'s, 'w> {
-    /// An endpoint of `plan`'s protocol, in `storage`.
+    /// An endpoint of `plan`'s protocol, in `storage`: [`Self::fit`], then [`Self::new_in`].
     pub fn new(
         plan: TransferPlan<'s>,
         options: Options,
         storage: Storage<'s, 'w>,
     ) -> Result<Self, NewRefused> {
-        let Storage {
-            messages,
-            receivers,
-            places,
-            room,
-        } = storage;
+        let admitted = Self::fit(plan, options, storage)?;
+        let mut place = MaybeUninit::uninit();
+        Self::new_in(&mut place, admitted);
+        // SAFETY: `new_in` wrote the whole endpoint.
+        Ok(unsafe { place.assume_init() })
+    }
+
+    /// `plan`, `options` and `storage`, judged fit for an endpoint: what [`Self::new_in`] makes
+    /// one of, or why none is made. Nothing is written until it is made.
+    pub fn fit(
+        plan: TransferPlan<'s>,
+        options: Options,
+        storage: Storage<'s, 'w>,
+    ) -> Result<Admitted<'s, 'w>, NewRefused> {
         let piece = plan.class(Class::Piece).ok_or(NewRefused::NoPiece)?;
         let piece_bytes = piece_bytes(&plan, piece, options)?;
         if options.stall_ms == 0 {
@@ -620,32 +640,67 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         {
             return Err(NewRefused::JudgingPastLease);
         }
-        if piece_bytes.get() == usize::MAX && !messages.is_empty() {
+        if piece_bytes.get() == usize::MAX && !storage.messages.is_empty() {
             return Err(NewRefused::NoPieceBytes);
         }
+        Ok(Admitted {
+            plan,
+            options,
+            storage,
+            piece_bytes,
+        })
+    }
+
+    /// The endpoint `admitted` describes, written in `place` field by field, so it is never a
+    /// value whole on the way there: an owner that keeps it in memory of its own makes it there
+    /// without it passing through its frame.
+    pub fn new_in<'p>(
+        place: &'p mut MaybeUninit<Self>,
+        admitted: Admitted<'s, 'w>,
+    ) -> &'p mut Self {
+        let Admitted {
+            plan,
+            options,
+            storage:
+                Storage {
+                    messages,
+                    receivers,
+                    places,
+                    room,
+                },
+            piece_bytes,
+        } = admitted;
         messages.fill_with(|| None);
         receivers.fill_with(|| None);
         places.fill_with(|| Some(PlaceSlot::new()));
         let place_bytes = room.len().checked_div(places.len()).unwrap_or(0);
-        Ok(Self {
-            plan,
-            options,
-            messages,
-            receivers,
-            places,
-            room,
-            place_bytes,
-            piece_bytes,
-            replies: [None; REPLIES],
-            written: None,
-            turn: 0,
-            count: options.first,
-            handle: 0,
-            quiet: match options.continues || options.lease_ms == 0 {
-                true => Quiet::Over,
-                false => Quiet::Unbegun,
-            },
-        })
+        let quiet = match options.continues || options.lease_ms == 0 {
+            true => Quiet::Over,
+            false => Quiet::Unbegun,
+        };
+        let at = place.as_mut_ptr();
+        // SAFETY: `at` is `place`'s, valid for writes of a `Self`; every field is written once
+        // here, each reply of the array among them, before the place is read as an endpoint.
+        unsafe {
+            addr_of_mut!((*at).plan).write(plan);
+            addr_of_mut!((*at).options).write(options);
+            addr_of_mut!((*at).messages).write(messages);
+            addr_of_mut!((*at).receivers).write(receivers);
+            addr_of_mut!((*at).places).write(places);
+            addr_of_mut!((*at).room).write(room);
+            addr_of_mut!((*at).place_bytes).write(place_bytes);
+            addr_of_mut!((*at).piece_bytes).write(piece_bytes);
+            let replies = addr_of_mut!((*at).replies).cast::<Option<Reply>>();
+            for k in 0..REPLIES {
+                replies.add(k).write(None);
+            }
+            addr_of_mut!((*at).written).write(None);
+            addr_of_mut!((*at).turn).write(0);
+            addr_of_mut!((*at).count).write(options.first);
+            addr_of_mut!((*at).handle).write(0);
+            addr_of_mut!((*at).quiet).write(quiet);
+            place.assume_init_mut()
+        }
     }
 
     /// How many bytes a sample it puts has at most.

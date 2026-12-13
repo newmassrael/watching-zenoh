@@ -941,3 +941,122 @@ fn a_joined_groups_row_goes_to_an_owner_and_back_to_the_seat() {
     });
     SessionDrive::close(&*team);
 }
+
+/// Several groups under one path: a session that joins two groups on the loopback, both bundled
+/// under the path `groups`, gives both groups' rows to that path's task and none to the pool,
+/// as a path of a listener's port or of dialled endpoints holds their links. CONTROL: the same
+/// session with no path gives the rows to the pool. Turned red by a group's row placed with no
+/// path (`PathTasks::place` given the group's endpoint), or a path task that takes one group of
+/// its path alone.
+#[cfg(all(
+    wz_owners,
+    target_os = "linux",
+    feature = "link-tasks",
+    feature = "multicast-beside-unicast",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn a_path_holds_the_rows_of_the_several_groups_it_bundles() {
+    use std::sync::atomic::Ordering::SeqCst;
+    use wz_session_core::link_settings::{LinkSettings, LinkStatements, PathTasks};
+    use wz_session_core::policy::ConcurrentReads;
+
+    let endpoints = ["udp/224.0.0.1:0#iface=lo", "udp/224.0.0.2:0#iface=lo"];
+    let mut policy = SessionPolicy::defaults();
+    policy
+        .select_concurrent_reads(ConcurrentReads::On)
+        .expect("a build carrying concurrent-reads admits it on");
+    // A pool of the test's own, so what it reads of the owners is this session's alone.
+    let pool = || {
+        let pool = Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
+        pool.name(core::num::NonZeroUsize::new(2));
+        &*pool
+    };
+    let config = |member: u8| CoopConfig {
+        whatami: WhatAmI::Peer,
+        zid: config_zid(member),
+        lease_ms: 60_000,
+        groups: endpoints
+            .iter()
+            .enumerate()
+            .map(|(row, endpoint)| GroupJoin {
+                endpoint: (*endpoint).to_owned(),
+                profile: profile(),
+                is_shm: false,
+                declarations: GroupDeclarations::Entities,
+                slot: wz_session_core::link_restriction::LinkSlot::group(row),
+                loopback: None,
+            })
+            .collect(),
+        ..client_config()
+    };
+    let links = || {
+        host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
+            .waited_by_owner()
+            .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
+            .closed()
+    };
+
+    let plain = Engine::open_with_policy(links(), host::Clock, host::Entropy, config(1), policy)
+        .expect("CONTROL: the member joins both groups");
+    plain.use_pool(pool());
+    SessionDrive::start_read_task(&*plain).expect("the read task starts");
+    eventually("CONTROL: both groups' rows given to the pool", || {
+        plain.takes.faces_owned.load(SeqCst) >= 2
+    });
+    assert_eq!(plain.path_task_count(), 0, "CONTROL: no path, no task");
+    SessionDrive::close(&*plain);
+
+    let mut statements = LinkStatements::new();
+    statements
+        .state_path(
+            "groups",
+            &endpoints,
+            LinkSettings::default(),
+            PathTasks {
+                receive: true,
+                lease_apart: false,
+                dispatch_bytes: None,
+            },
+        )
+        .expect("a path of the two groups");
+    let pathed = Engine::open_made_in(
+        links(),
+        host::Clock,
+        host::Entropy,
+        super::sim::Stated {
+            config: config(2),
+            statements,
+        },
+        policy,
+        crate::OpenKeyIds::none(),
+        crate::arena::OpenStorage {
+            memory: &crate::arena::AllocatorMemory,
+            plan: crate::arena::PlanFrom::config(),
+        },
+    )
+    .expect("the member joins both groups on a path");
+    pathed.use_pool(pool());
+    SessionDrive::start_read_task(&*pathed).expect("the read task starts");
+    assert_eq!(pathed.path_task_count(), 1);
+    let seen = || {
+        (
+            pathed.rows_of_path_task(0),
+            pathed.takes.faces_owned.load(SeqCst),
+            pathed.owners_holding(),
+            pathed.path_task_thread(0) != 0,
+        )
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while seen().0 < 2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        seen(),
+        (2, 0, 0, true),
+        "both groups' rows held by the running path task, none given to the pool"
+    );
+    SessionDrive::close(&*pathed);
+}

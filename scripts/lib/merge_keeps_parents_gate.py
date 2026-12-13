@@ -104,7 +104,7 @@ from typing import TypeVar
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from derived_merge import landing_derived  # noqa: E402
-from git_tree import FIXTURE_COMMIT_ENV, Fixture, GitError, git, repo_env, scratch_objects  # noqa: E402
+from git_tree import FIXTURE_COMMIT_ENV, Fixture, GitError, git, links_beside, repo_env, scratch_objects  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 
 T = TypeVar("T")
@@ -134,6 +134,8 @@ BX_TOML = "bx.toml"
 #: The prefix of the name a driver of `[land.merge.<name>]` is registered under for a re-merge.
 LAND_DRIVER_PREFIX = "wz-land-"
 LAND_HEADER = re.compile(r"^\[land\.merge\.([A-Za-z0-9_-]+)\]$", re.M)
+#: How long a session ended past its seconds is given to end of itself once asked (end_group).
+END_GRACE = 2.0
 POLICY = ("A merge carries its conflict resolution and nothing else; a fix the merged tree needs is "
           "a commit of its own right after the merge, with its own subject.")
 
@@ -248,15 +250,21 @@ def pinned_config(env: dict[str, str], land: LandMerges) -> dict[str, str]:
 def as_git_merge(root: Path, p1: str, p2: str, land: LandMerges) -> Iterator[dict[str, str]]:
     """The environment `git merge p2` gives its drivers in a checkout at `p1`: a git directory
     holding only a HEAD at `p1`, whose objects, refs and config are the clone's (`GIT_COMMON_DIR`),
-    the work tree of this checkout, where the drivers' programs are, and `GITHEAD_<p2>`; under the
-    configuration every clone re-merges with (pinned_config). The checkout's own HEAD, index and
-    files are not touched, and the objects it writes go to the scope's directory (scratch_objects)."""
-    top = _out(root, "rev-parse", "--show-toplevel").strip()
+    a work tree of links to this checkout's files (links_beside), where the drivers' programs are, and
+    `GITHEAD_<p2>`; under the configuration every clone re-merges with (pinned_config). The
+    re-merge runs in that work tree, where git writes the three files it hands a driver
+    (`.merge_file_XXXXXX`): a re-merge killed while a driver runs leaves them in the scope's
+    directory, which goes with the scope, and never in the checkout, whose HEAD, index and files
+    are not touched. The objects it writes go to the scope's directory (scratch_objects)."""
+    top = Path(_out(root, "rev-parse", "--show-toplevel").strip())
     common = _out(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
-    with scratch_objects(root), tempfile.TemporaryDirectory(prefix="wz-remerge-") as gitdir:
-        Path(gitdir, "HEAD").write_text(p1 + "\n", encoding="ascii")
-        yield pinned_config({**repo_env(root), "GIT_DIR": gitdir, "GIT_COMMON_DIR": common,
-                             "GIT_WORK_TREE": top, f"GITHEAD_{p2}": p2}, land)
+    with scratch_objects(root), tempfile.TemporaryDirectory(prefix="wz-remerge-") as scratch:
+        gitdir, tree = Path(scratch, "git"), Path(scratch, "tree")
+        gitdir.mkdir()
+        (gitdir / "HEAD").write_text(p1 + "\n", encoding="ascii")
+        links_beside(top, tree)
+        yield pinned_config({**repo_env(root), "GIT_DIR": str(gitdir), "GIT_COMMON_DIR": common,
+                             "GIT_WORK_TREE": str(tree), f"GITHEAD_{p2}": p2}, land)
 
 
 class TookTooLong(GitError):
@@ -264,10 +272,17 @@ class TookTooLong(GitError):
 
 
 def end_group(run: subprocess.Popen) -> None:
-    """End a process that leads a session of its own, and everything it started there."""
+    """End a process that leads a session of its own, and everything it started there: asked
+    first (SIGTERM), so git removes the files it hands a driver and a re-merge the scope it made,
+    then killed, with whatever of the session still runs, past END_GRACE seconds."""
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(run.pid, signal.SIGTERM)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        run.wait(timeout=END_GRACE)
     with contextlib.suppress(ProcessLookupError):
         os.killpg(run.pid, signal.SIGKILL)
     run.wait()
+
 
 
 def run_within(args: list[str], within: float, cwd: str, env: dict[str, str]) -> subprocess.CompletedProcess:
@@ -1080,6 +1095,76 @@ def selftest() -> int:
     got = regions("\n".join(plain))
     expect("CONTROL: regions of one marker length, an inner region whole, are found as before",
            got == [(2, 6), (8, 15)], got)
+
+    # A re-merge killed while a merge driver runs, as a landing preflight kills one past its seconds
+    # and a gate it ends early: git is gone before it removes the three files it hands the driver
+    # (`.merge_file_XXXXXX`), which it writes where it runs. Red when that is the checkout, or when
+    # the re-merge's scratch outlives its scope.
+    with Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-remerge-test-") as aside:
+        root, aside_dir = fx.root, Path(aside)
+        ran = aside_dir / "ran"
+        driver = aside_dir / "driver.sh"
+        git(root, "config", "merge.fx-driver.driver", f"sh {driver} %O %A %B")
+        kbase = fx.commit({".gitattributes": "k.txt merge=fx-driver\n", "k.txt": body})
+        kours = fx.commit({"k.txt": edit(body, 2, "ours")})
+        git(root, "reset", "-q", "--hard", kbase)
+        ktheirs = fx.commit({"k.txt": edit(body, 15, "theirs")})
+        git(root, "reset", "-q", "--hard", kours)
+        kmerged = fx.commit({"k.txt": edit(edit(body, 2, "ours"), 15, "theirs")})
+        git(root, "reset", "-q", "--hard", kours)
+        kmerge = git(root, "commit-tree", f"{kmerged}^{{tree}}", "-m", "merge", "-p", kours, "-p", ktheirs,
+                     env=FIXTURE_COMMIT_ENV).decode().strip()
+
+        def leftovers() -> list[str]:
+            return sorted(p.name for p in root.iterdir() if p.name.startswith(".merge_file_"))
+
+        driver.write_text(f': > "{ran}"\nkill -KILL 0\n', encoding="utf-8")
+        with as_git_merge(root, kours, ktheirs, {}) as env:
+            where = Path(env["GIT_WORK_TREE"])
+            try:
+                remerge(env, kours, kours, ktheirs, within=60.0)
+                said = "the re-merge ended of itself"
+            except GitError as err:
+                said = str(err)
+        expect("CONTROL: the re-merge was killed while its driver ran", ran.is_file() and "rc=-9" in said, said)
+        expect("a re-merge killed while its driver runs leaves no file of git's in the checkout",
+               leftovers() == [], leftovers())
+        expect("the re-merge runs outside the checkout and its scratch goes with its scope",
+               not where.exists() and root not in (where, *where.parents), where)
+
+        # The gate itself ended from outside while its driver runs (a preflight ending what still
+        # runs): asked first, it removes its scratch on the way out. Red when SIGTERM ends it at once.
+        ran.unlink()
+        driver.write_text(f': > "{ran}"\nexec sleep 60\n', encoding="utf-8")
+        scratch = aside_dir / "tmp"
+        scratch.mkdir()
+        argv = [sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--range", f"{kbase}..{kmerge}"]
+        with subprocess.Popen(argv, cwd=root, env={**os.environ, "TMPDIR": str(scratch)},
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              start_new_session=True) as run:
+            # A guard against a hang, never a verdict: the driver starts in well under a second.
+            deadline = time.monotonic() + 60
+            while not ran.exists() and run.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            started = ran.exists()
+            end_group(run)
+        kept = sorted(p.name for p in scratch.iterdir())
+        expect("CONTROL: the gate was ended while its re-merge's driver ran", started, run.returncode)
+        expect("a gate ended while its driver runs leaves neither its scratch nor git's files",
+               kept == [] and leftovers() == [], (kept, leftovers()))
+
+    # A group ended past its seconds is asked to end before it is killed, so what it made it can
+    # remove. Red when end_group kills at once.
+    with tempfile.TemporaryDirectory(prefix="wz-end-group-test-") as aside:
+        ready, asked = Path(aside, "ready"), Path(aside, "asked")
+        script = f'trap \': > "{asked}"; exit 0\' TERM; sleep 60 & : > "{ready}"; wait'
+        with subprocess.Popen(["sh", "-c", script], start_new_session=True) as run:
+            deadline = time.monotonic() + 60
+            while not ready.exists() and run.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            end_group(run)
+        expect("an ended group is asked first: its trap of SIGTERM ran", ready.exists() and asked.exists(),
+               (ready.exists(), asked.exists(), run.returncode))
 
     # The repository's own history, where this clone holds it: the merge the gate was written for,
     # and four merges that resolved true conflicts and also changed lines git had merged cleanly to

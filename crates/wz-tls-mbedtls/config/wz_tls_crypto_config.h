@@ -120,7 +120,13 @@ void wz_tls_no_free(void *ptr);
 #define MBEDTLS_PLATFORM_EXIT_MACRO(status) abort()
 #endif
 
-/* The NIST curve reduction, as the kit's build has it. */
-#define MBEDTLS_ECP_NIST_OPTIM
+/* P-256 by the p256-m driver (vendor/tf-psa-crypto/drivers/p256-m), a constant-time
+ * implementation of the one curve, in place of the library's general elliptic curve and big number
+ * code. Every ECC choice above is one the driver accelerates (key generation, import and export,
+ * ECDSA and ECDH on secp256r1, crypto_adjust_config_enable_builtins.h), so none of the built-in ECC
+ * is compiled; a choice the driver does not take (deterministic ECDSA, another curve, a compressed
+ * point read) would build it again beside the driver. Big numbers stay only where RSA asks for
+ * them (WZ_TLS_RSA). */
+#define MBEDTLS_PSA_P256M_DRIVER_ENABLED
 
 #endif /* WZ_TLS_CRYPTO_CONFIG_H */

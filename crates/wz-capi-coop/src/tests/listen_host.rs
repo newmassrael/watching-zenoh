@@ -5547,3 +5547,130 @@ fn path_task_dispatch_runs_the_callbacks_apart_and_holds_back_the_read() {
         drop(listener);
     }
 }
+
+/// The door of `session`'s task named `name` ([`Engine::path_task_name`]).
+#[cfg(all(feature = "link-tasks", wz_owners))]
+fn path_door(session: &Engine, name: &core::ffi::CStr) -> usize {
+    (0..session.path_task_count())
+        .find(|door| session.path_task_name(*door) == Some(name))
+        .expect("the session names the task")
+}
+
+/// A path bundles dialled endpoints as it bundles a listener's port: a session that dials four
+/// peers, two of them under the path `pair` (which asks a lease task too) and one under the path
+/// `one`, gives each path's faces to that path's task, whose thread runs the callbacks of their
+/// puts, and the fourth peer's face to an owner of the pool. CONTROL: the fourth peer's puts are
+/// heard on neither path's thread. Turned red by a dialled link placed with no path or with
+/// another's (`PathTasks::place` given the dialled endpoint's text), or a path of several
+/// endpoints whose task holds one of them alone.
+#[cfg(all(feature = "link-tasks", wz_owners))]
+#[test]
+fn path_task_reads_the_dialled_links_it_bundles_one_or_several() {
+    use std::collections::BTreeSet;
+    use wz_session_core::link_settings::{LinkSettings, LinkStatements, PathTasks};
+
+    let peers: Vec<(Stepped, String)> = (0..4u8)
+        .map(|n| {
+            listening_to_own(|config| {
+                config.zid = config_zid(0xd1 + n);
+                config.lease_ms = 60_000;
+            })
+        })
+        .collect();
+    let endpoints: Vec<String> = peers.iter().map(|(_, at)| at.clone()).collect();
+    let config = listener_config(|config| {
+        config.zid = config_zid(0xa3);
+        config.lease_ms = 60_000;
+        config.endpoints = endpoints.clone();
+        // Each endpoint a peer of its own, so every one is dialled and none is an alternative.
+        config.dial_set = crate::DialSet::Every;
+    });
+    let mut statements = LinkStatements::new();
+    statements
+        .state_path(
+            "pair",
+            &[endpoints[0].as_str(), endpoints[1].as_str()],
+            LinkSettings::default(),
+            PathTasks {
+                lease_apart: true,
+                ..RECEIVE
+            },
+        )
+        .expect("a path of two dialled endpoints");
+    statements
+        .state_path(
+            "one",
+            &[endpoints[2].as_str()],
+            LinkSettings::default(),
+            RECEIVE,
+        )
+        .expect("a path of one dialled endpoint");
+    let engine = Engine::open_made_in(
+        super::host_links(super::LOOPBACK, wz_runtime_posix::host::TcpDial::DEFAULT)
+            .waited_by_owner(),
+        wz_runtime_posix::host::Clock,
+        wz_runtime_posix::host::Entropy,
+        super::sim::Stated { config, statements },
+        reading_concurrently(),
+        crate::OpenKeyIds::none(),
+        crate::arena::OpenStorage {
+            memory: &crate::arena::AllocatorMemory,
+            plan: crate::arena::PlanFrom::config(),
+        },
+    )
+    .expect("the session opens");
+    let (dialler, _) = stepped_listener(engine);
+    assert_eq!(
+        dialler.path_task_count(),
+        3,
+        "two receive tasks and one lease task"
+    );
+    let pair = path_door(&dialler, c"pair");
+    let one = path_door(&dialler, c"one");
+    let lease = path_door(&dialler, c"pair/lease");
+    let (heard, threads) = hearing_on_threads(&dialler, QUIET);
+    for (peer, _) in &peers {
+        until_known(peer);
+    }
+    until_reporting(
+        "each path's faces owned by its task, the fourth by the pool",
+        &[("dialler", &dialler)],
+        || {
+            for (peer, _) in &peers {
+                put_heard(peer, &heard);
+            }
+            dialler.rows_of_path_task(pair) == 2
+                && dialler.rows_of_path_task(one) == 1
+                && dialler.owners_holding() > 0
+        },
+    );
+    let (pair_thread, one_thread) = (
+        dialler.path_task_thread(pair),
+        dialler.path_task_thread(one),
+    );
+    assert!(
+        pair_thread != 0 && one_thread != 0,
+        "both receive tasks run"
+    );
+    assert_ne!(pair_thread, one_thread, "each path has a task of its own");
+    until("the pair's lease task runs", || {
+        dialler.path_task_thread(lease) != 0
+    });
+    let heard_on = |peer: &Engine| {
+        threads.lock().unwrap().clear();
+        for _ in 0..3 {
+            put_heard(peer, &heard);
+        }
+        threads.lock().unwrap().clone()
+    };
+    assert_eq!(heard_on(&peers[0].0), BTreeSet::from([pair_thread]));
+    assert_eq!(heard_on(&peers[1].0), BTreeSet::from([pair_thread]));
+    assert_eq!(heard_on(&peers[2].0), BTreeSet::from([one_thread]));
+    let outside = heard_on(&peers[3].0);
+    assert!(
+        !outside.contains(&pair_thread) && !outside.contains(&one_thread),
+        "CONTROL: a link of no path is read by neither path's task"
+    );
+    drop(dialler);
+    drop(peers);
+}
