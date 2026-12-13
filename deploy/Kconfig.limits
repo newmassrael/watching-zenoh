@@ -672,6 +672,26 @@ config WZ_LIMIT_MAX_TICKERS
 	  session reserves when it opens. Starting one more is refused, as an engine
 	  with no periodic jobs refuses it.
 
+config WZ_LIMIT_MAX_GATED_PUBLISHERS
+	int "MAX_GATED_PUBLISHERS"
+	default 4
+	help
+	  The publishers of a session of the C ABI's cooperative engine gated on each
+	  link by their history at once (link-history-gate): the rows of the table the
+	  session keeps beside its write filters'. Gating one more is refused, as the
+	  table being full. A build without link-history-gate keeps no row.
+
+config WZ_LIMIT_MAX_GATED_LINKS
+	int "MAX_GATED_LINKS"
+	default 8
+	help
+	  The links each gated publisher of a session of the C ABI's cooperative
+	  engine holds closed at once (link-history-gate): the links that came up after
+	  the gate and whose history has neither answered nor lapsed. The rows of each
+	  publisher's table are the fewer of this and the face sets the session holds. A
+	  link that comes up past them is not gated, and takes the publisher's puts at
+	  once.
+
 config WZ_LIMIT_GROUP_READS_PER_MOVE
 	int "GROUP_READS_PER_MOVE"
 	range 1 255

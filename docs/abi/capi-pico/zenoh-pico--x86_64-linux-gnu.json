@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 79,
+ "revision": 80,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -1436,7 +1436,7 @@
   "struct <z_view_keyexpr_t>": "struct <z_view_keyexpr_t> size=48 {_val@0:_z_declared_keyexpr_t}",
   "struct <z_view_slice_t>": "struct <z_view_slice_t> size=32 {_val@0:_z_slice_t}",
   "struct <z_view_string_t>": "struct <z_view_string_t> size=32 {_val@0:_z_string_t}",
-  "struct <zext_advanced_publisher_options_t>": "struct <zext_advanced_publisher_options_t> size=48 {struct_size@0:size_t; storage@8:zext_history_storage_t}",
+  "struct <zext_advanced_publisher_options_t>": "struct <zext_advanced_publisher_options_t> size=56 {struct_size@0:size_t; storage@8:zext_history_storage_t; link_history_ms@48:uint32_t; reserved_link_history@52:uint8_t[4]}",
   "struct <zext_advanced_subscriber_losses_t>": "struct <zext_advanced_subscriber_losses_t> size=16 {struct_size@0:size_t; unattributed@8:uint64_t}",
   "struct <zext_advanced_subscriber_options_t>": "struct <zext_advanced_subscriber_options_t> size=56 {struct_size@0:size_t; storage@8:zext_history_storage_t; link_history@48:_Bool; reserved_link_history@49:uint8_t[7]}",
   "struct <zext_channel_counts_t>": "struct <zext_channel_counts_t> size=88 {struct_size@0:size_t; capacity@8:size_t; held@16:size_t; most_held@24:size_t; taken@32:uint64_t; refused@40:uint64_t; dropped@48:uint64_t; not_kept@56:uint64_t; closed@64:_Bool; reserved@65:uint8_t[7]; held_bytes@72:size_t; most_held_bytes@80:size_t}",
@@ -2560,7 +2560,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 79",
+  "ZEXT_ABI_REVISION": "= 80",
   "ZEXT_API": "text ",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
