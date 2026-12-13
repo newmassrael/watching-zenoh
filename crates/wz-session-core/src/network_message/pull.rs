@@ -9,8 +9,9 @@ use super::*;
 /// The records of `payload`, a frame's, each read where it lies as soon as its kind is read, judged
 /// by the owned rule, and handed to `each`, until `each` takes no more, a transport message begins,
 /// a record does not decode, or the payload ends: how far the pull read, up to a record `each` left
-/// and not past it, and whether `each` ended it with a record still unread. A transport message begins where the last record ends and is the
-/// batch's to read.
+/// and not past it, and whether `each` ended it with a record still unread. A transport message
+/// begins where the last record ends and is the batch's to read. `each` is asked whether it takes a
+/// record that follows one it was handed, and a Request, before it is read ([`EachRecord::takes`]).
 ///
 /// Every consumer reads every body it is handed, and a record's end is known only once its body is
 /// read, so the body is read in the step that reads its kind: one cursor goes through the payload
@@ -24,11 +25,11 @@ pub(super) fn hand_records<'f>(
     let read = |cursor: &SceCursor<'_>| payload.len().saturating_sub(cursor.remaining());
     while let Some(mid) = record_at(&cursor) {
         let at = read(&cursor);
-        match lend_next(rules, mid, &mut cursor, each)? {
-            Handed::Next => {}
-            Handed::Last => return Ok((read(&cursor), record_at(&cursor).is_some())),
-            Handed::Left => return Ok((at, true)),
+        let (follows, request) = (at != 0, is_request(mid));
+        if (follows || request) && !each.takes(follows, request) {
+            return Ok((at, true));
         }
+        lend_next(rules, mid, &mut cursor, each)?;
     }
     Ok((read(&cursor), false))
 }
@@ -40,9 +41,21 @@ fn record_at(cursor: &SceCursor<'_>) -> Option<u8> {
     (!is_transport_mid(mid)).then_some(mid)
 }
 
-/// The record at `cursor`, whose id is `mid`, read past and handed to `each`; what `each` said of
-/// taking another. A MID this build has no decoder for takes the rest of the payload as one skipped
-/// record, as the owned walk's `Unknown` does: its length is unknowable.
+/// Whether `mid` names a Request, in a build that reads one.
+fn is_request(mid: u8) -> bool {
+    #[cfg(feature = "codec-request")]
+    {
+        mid == wire_const::N_MID_REQUEST
+    }
+    #[cfg(not(feature = "codec-request"))]
+    {
+        let _ = mid;
+        false
+    }
+}
+
+/// The record at `cursor`, whose id is `mid`, read past and handed to `each`. A MID this build
+/// has no decoder for takes the rest of the payload as one skipped record, as the owned walk's `Unknown` does: its length is unknowable.
 ///
 /// The view of each kind is made in a body of that kind's own (`lend_view`), so the frame a
 /// record is handed over from holds its own kind's view and no larger one: a Push is handed from
@@ -52,7 +65,7 @@ fn lend_next<'f>(
     mid: u8,
     cursor: &mut SceCursor<'f>,
     each: &mut dyn EachRecord<'f>,
-) -> Result<Handed, crate::parse_error::InboundParseError> {
+) -> Result<(), crate::parse_error::InboundParseError> {
     // A build that reads no kind of record judges no chain.
     #[cfg(not(any(
         all(feature = "codec-push", feature = "rx-push"),
@@ -97,7 +110,7 @@ fn lend_next<'f>(
 }
 
 /// A record of kind `V` read at `cursor` into a view made in this body's own frame, judged and
-/// handed to `each` ([`lend_slot`]); what `each` said of taking another. One body for each kind,
+/// handed to `each` ([`lend_slot`]). One body for each kind,
 /// so a kind's frame is as large as its own view.
 #[cfg(any(
     all(feature = "codec-push", feature = "rx-push"),
@@ -111,7 +124,7 @@ fn lend_view<'f, V: LentView<'f>>(
     rules: crate::ext_admit::ChainRules,
     cursor: &mut SceCursor<'f>,
     each: &mut dyn EachRecord<'f>,
-) -> Result<Handed, crate::parse_error::InboundParseError> {
+) -> Result<(), crate::parse_error::InboundParseError> {
     let mut view = V::default();
     lend_slot(rules, view.slot(), cursor, each)
 }
@@ -179,8 +192,7 @@ impl<'f> LentView<'f> for wz_codecs::oam::OamView<'f> {
     }
 }
 
-/// `body` read at `cursor`, judged by the owned rule, and handed to `each`; what `each` said
-/// of taking another.
+/// `body` read at `cursor`, judged by the owned rule, and handed to `each`.
 #[cfg(any(
     all(feature = "codec-push", feature = "rx-push"),
     feature = "codec-request",
@@ -194,14 +206,14 @@ fn lend_slot<'f>(
     mut body: BodySlot<'_, 'f>,
     cursor: &mut SceCursor<'f>,
     each: &mut dyn EachRecord<'f>,
-) -> Result<Handed, crate::parse_error::InboundParseError> {
+) -> Result<(), crate::parse_error::InboundParseError> {
     body.read(rules, cursor)?;
     // The session's namespace strips the record's key in place or drops it, before it is lent.
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
     if let Some(ingress) = each.ingress() {
         if !body.admit(ingress) {
             each.refuse_record(body.walked());
-            return Ok(Handed::Next);
+            return Ok(());
         }
     }
     each.take_record(body.walked())

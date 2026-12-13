@@ -1967,6 +1967,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// so the peer's stream drains and the peer finds room for what it owes in turn
     /// (`Self::keep_request`). In a session that keeps no Request it does, for the datagram a
     /// Request was left in would be read again at once (`Self::leaves_request`).
+    // Out of line: a link's take asks it between two units of its run, and the walk between two
+    // takes.
+    #[inline(never)]
     fn reads_on(&self) -> bool {
         #[cfg(feature = "queryable")]
         if self.owes_unkept() {

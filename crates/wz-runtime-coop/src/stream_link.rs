@@ -1834,7 +1834,7 @@ struct RxHalf<C: CellFlag> {
     /// count.
     #[cfg(test)]
     switches: Cell<usize>,
-    /// What the session asked of the batch lent to it, while it was.
+    /// What the receive under way lends next, as the session asks while it is lent a batch.
     asked: Cell<Asked>,
     /// The handshake message the link reads through while its unit is longer than the buffer
     /// ([`Through`]), between the receives that read it, until it is passed over; `None` for
@@ -1847,17 +1847,28 @@ struct RxHalf<C: CellFlag> {
     reads_through: bool,
 }
 
-/// What the session asked, while a batch was lent to it, of the receive that lent it.
+/// What a receive does next: lend its first batch, and then what the session asked of the batch it
+/// was lent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Asked {
+    /// Nothing is lent yet: the next batch is, read from the stream where the buffer holds none.
+    Lend,
+    /// The batch is passed over, and the next one lent where the buffer holds it whole
+    /// ([`SessionDatagramLink::read_on`]).
+    ReadOn,
     /// The batch is passed over, and the receive returns.
     Nothing,
     /// The batch stays at the front, lent again by the next receive
     /// ([`SessionDatagramLink::keep`]).
     Keep,
-    /// The batch is passed over, and the next one lent where the buffer holds it whole
-    /// ([`SessionDatagramLink::read_on`]).
-    ReadOn,
+}
+
+impl Asked {
+    /// Whether the receive lends the unit it reads next, rather than only saying what lies there.
+    #[inline(always)]
+    fn lends(self) -> bool {
+        matches!(self, Self::Lend | Self::ReadOn)
+    }
 }
 
 /// What a receive found behind the bytes it spent, for the next receive, as zenoh-pico's peer
@@ -2327,7 +2338,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 moves: Cell::new(0),
                 #[cfg(test)]
                 switches: Cell::new(0),
-                asked: Cell::new(Asked::Nothing),
+                asked: Cell::new(Asked::Lend),
                 #[cfg(feature = "handshake-sieve")]
                 through: Cell::new(None),
                 #[cfg(feature = "handshake-sieve")]
@@ -2528,11 +2539,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // for the next receive (`behind`): one reading of the front serves both. The part of a
         // batch the last receive found there is what a reading would find again, nothing having
         // been read since, so this receive reads the stream for the rest first.
-        let mut lent = false;
-        // Whether the receive hands over the next unit it reads: its first, and one behind a batch
-        // the session asked to be read on from (`SessionDatagramLink::read_on`), which lies whole
-        // in the buffer or waits for the next receive.
-        let mut hands = true;
+        // A batch the session asks to be read on from (`SessionDatagramLink::read_on`) is followed
+        // by the next where the buffer holds it whole: the stream is not read for it.
+        //
+        // What was lent is kept in the link and not in a flag of the loop: a flag the first turn
+        // sets has the compiler copy the whole loop for the first.
+        self.rx.asked.set(Asked::Lend);
         // The front is read at the end of a turn, so a receive that knows nothing of it starts as
         // past a unit of no bytes. A flag the first turn clears instead, false from the second
         // turn on, has the compiler copy the whole loop for the first.
@@ -2542,8 +2554,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         };
         // The loop ends with the front it read last, or none where the next receive reads it again.
         let last = loop {
-            if !hands || (lent && matches!(unit, Front::Partial { .. })) {
-                break Some(unit);
+            match self.rx.asked.get() {
+                Asked::Lend => {}
+                Asked::ReadOn if !matches!(unit, Front::Partial { .. }) => {}
+                _ => break Some(unit),
             }
             match unit {
                 Front::Skip(used) => start = start.wrapping_add(used),
@@ -2552,17 +2566,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     let end = body.wrapping_add(len);
                     self.rx.asked.set(Asked::Nothing);
                     f(bytes.get(body..end).unwrap_or_default());
-                    let asked = self.rx.asked.get();
-                    hands = asked == Asked::ReadOn;
                     // A batch kept is lent again by the next receive; one let go is passed over
                     // there.
-                    if asked != Asked::Keep {
+                    if self.rx.asked.get() != Asked::Keep {
                         start = start.wrapping_add(used);
                         self.framing.passed();
                         #[cfg(feature = "handshake-sieve")]
                         self.rx.through.set(None);
                     }
-                    lent = true;
                 }
                 // A handshake message longer than the buffer is read through, what the session
                 // does not run passed over; any other unit is answered as the framing answers a
@@ -2656,7 +2667,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                                 unit = match self.through_step(through, bytes, start, held) {
                                     Ok(now) => {
                                         held = now;
-                                        self.front_of(bytes, start, held, hands)
+                                        self.front_of(
+                                            bytes,
+                                            start,
+                                            held,
+                                            self.rx.asked.get().lends(),
+                                        )
                                     }
                                     Err(answer) => answer,
                                 };
@@ -2679,7 +2695,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     }
                 }
             }
-            unit = self.front_of(bytes, start, held, hands);
+            unit = self.front_of(bytes, start, held, self.rx.asked.get().lends());
         };
         // Nothing of the link's own is left in the buffer, no part of a batch and no batch kept:
         // a pooled buffer goes back for any link to read into. The facts of a part of a batch are
@@ -2695,7 +2711,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.rx.behind.set(Behind::after(last));
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
         self.keep_pool(&mut buf);
-        lent
+        self.rx.asked.get() != Asked::Lend
     }
 
     /// Take the receive pool the session told the link to keep (`Self::shape_rx_pool`) where the
