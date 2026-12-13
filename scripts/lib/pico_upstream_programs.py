@@ -191,8 +191,8 @@ they are. DIR must be empty, and outside the checkout or under a path git ignore
 then plays the scenarios asked (`--only` to one part, `--sets` else the sets it was built for) as a
 run plays them, building nothing: it is refused where the inputs of this checkout and host differ
 from the ones DIR records, naming each part, since a stale build judges nothing, and before any play
-where DIR holds no build a scenario asked needs. A Windows program names the host's loopback adapter
-in its text, so a Windows host builds what it plays, and a release plays from its package.
+where DIR holds no build a scenario asked needs. A Windows program names the adapter its host sends
+the group by in its text, so a Windows host builds what it plays, and a release plays from its package.
 
 ## What a pass is
 
@@ -409,8 +409,8 @@ class Program:
     `tls`: its body is its arm of the tls/ link (`tls_guard`). `crypto`: it calls Mbed TLS itself,
     and is linked with an Mbed TLS crypto library (`Library.crypto`). `iface_lo`: how many times its
     text writes the group interface `#iface=lo`, which a host with no interface of that name builds
-    as its own loopback's name (`with_loopback`). `arms`: the threading arms it plays in, True
-    zenoh-pico's multi-threaded one (`Z_FEATURE_MULTI_THREAD 1`). `needs_off`: the other switches its
+    as the adapter it sends the group by (`with_group_adapter`). `arms`: the threading arms it plays
+    in, True zenoh-pico's multi-threaded one (`Z_FEATURE_MULTI_THREAD 1`). `needs_off`: the other switches its
     text gates its code on being off (`gate_needs_off`); against a header that states one of them on
     it compiles to the stub `main` its gate leaves (`played_by_header`)."""
 
@@ -583,17 +583,26 @@ def inline_pems(text: str, name: str) -> dict[str, bytes]:
 # `iface` as an adapter's name, the GUID the system knows it by
 # (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_windows.c` @
 # `if (_z_str_eq(tmp->AdapterName, iface) == true) {`), and no adapter is named `lo`: on a Windows host
-# a program is built with its loopback adapter's name in that place (`with_loopback`), the same group on
-# the same interface.
+# a program is built with the name of the adapter the host sends the group by in that place
+# (`with_group_adapter`). Not the loopback adapter's: zenoh-pico there joins the group on the adapter it
+# is named and sends by the host's own choice, since the socket it sends on names the interface by the
+# address it is bound to, every address (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_windows.c` @
+# `(const char *)&((SOCKADDR_IN *)lsockaddr)->sin_addr.s_addr, addrlen) < 0)) {`), so named any other
+# adapter no session of it hears another.
 IFACE_LO = '#iface=lo"'
+# The group those programs join (`vendor/zenoh-pico/tests/z_perf_rx.c` @
+# `llocator = "udp/224.0.0.224:7447#iface=lo";`), by which `group_source` asks the host its route.
+PICO_GROUP = ("224.0.0.224", 7447)
 # Each adapter of a Windows host as .NET lists it: its id (the adapter name zenoh-pico compares), its
-# type, its status and whether it has IPv4.
+# status and its IPv4 addresses.
 ADAPTERS_PS = ("[System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | ForEach-Object { "
-               "'{0}|{1}|{2}|{3}' -f $_.Id, $_.NetworkInterfaceType, $_.OperationalStatus, "
-               "$_.Supports([System.Net.NetworkInformation.NetworkInterfaceComponent]::IPv4) }")
+               "$n = $_; $a = @($n.GetIPProperties().UnicastAddresses | "
+               "Where-Object { $_.Address.AddressFamily -eq 'InterNetwork' } | "
+               "ForEach-Object { $_.Address.ToString() }) -join ','; "
+               "'{0}|{1}|{2}' -f $n.Id, $n.OperationalStatus, $a }")
 
 
-def with_loopback(text: str, program: Program, adapter: str) -> str:
+def with_group_adapter(text: str, program: Program, adapter: str) -> str:
     """The program's text with `adapter` for the interface `lo` its multicast locators name; refused
     when the text names it another number of times than the table says (`Program.iface_lo`)."""
     count = text.count(IFACE_LO)
@@ -603,13 +612,24 @@ def with_loopback(text: str, program: Program, adapter: str) -> str:
     return text.replace(IFACE_LO, f'#iface={adapter}"')
 
 
-def windows_loopback(listing: str) -> str | None:
-    """The id of the first loopback adapter that is up with IPv4 in a listing of `ADAPTERS_PS`."""
+def windows_adapter_of(listing: str, address: str) -> str | None:
+    """The id of the adapter that is up and holds the IPv4 `address` in a listing of `ADAPTERS_PS`."""
     for line in listing.splitlines():
         words = line.strip().split("|")
-        if len(words) == 4 and words[1] == "Loopback" and words[2] == "Up" and words[3] == "True" and words[0]:
+        if len(words) == 3 and words[0] and words[1] == "Up" and address in words[2].split(","):
             return words[0]
     return None
+
+
+def group_source(group: tuple[str, int] = PICO_GROUP) -> str | None:
+    """The address this host sends `group` from when a socket names no interface, read off a connected
+    datagram socket, which sends nothing; None when the host has no route to it."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as asked:
+        try:
+            asked.connect(group)
+        except OSError:
+            return None
+        return asked.getsockname()[0]
 
 
 PROGRAM_LIST = (
@@ -917,7 +937,7 @@ PERF_UP = "Start listening."
 # Any argument puts the perf pair in its peer arm, both sides in the group below with no router; its
 # client arm (no argument) is not judged (`ARMS_NOT_JUDGED`).
 PERF_PEER = ("peer",)
-PERF_GROUP = "its two sessions join the fixed group udp/224.0.0.224:7447 on the loopback"
+PERF_GROUP = "its two sessions join the fixed group udp/224.0.0.224:7447 on one interface"
 # The router release the client arm's stall was measured against; the selftest holds it to the
 # router's pin (`zenohd_pin`), so a pin that moves leaves this reason unproven until the arm is
 # played again at the new release.
@@ -957,8 +977,8 @@ def program_test_scenarios() -> list[Scenario]:
     side ending on the end packet (`PERF_PEER`); the unicast peer test alone, its four sessions on
     the ports it fixes (upstream's `unicast_peer_test` job); the multicast peer test alone, its four
     sessions in the group it fixes on `lo` (upstream's `multicast_peer_test` job), on a Windows
-    host on its loopback adapter (`with_loopback`); the TLS configuration test alone (`add_test`),
-    its two sessions on the port it fixes; and each C++ program alone (`add_test` of `tests/cpp`).
+    host on the adapter it sends the group by (`with_group_adapter`); the TLS configuration test alone
+    (`add_test`), its two sessions on the port it fixes; and each C++ program alone (`add_test` of `tests/cpp`).
     The peer arm of the fragment pair joins the same group on `lo`, and `fragment.py` plays it
     (`SCRIPT_CASES`); no script or CI job of zenoh-pico at the pin plays the perf pair in either
     arm, so it has no case there."""
@@ -983,7 +1003,7 @@ def program_test_scenarios() -> list[Scenario]:
         # Each of the four nodes puts five samples and queries five times; each asserts it received
         # fifteen of each from the other three, and the asserts are the verdict.
         Scenario(p(test, "z_test_peer_multicast"), router=False, witnesses=PEER_MULTICAST_HEARD,
-                 own_network="its four sessions join the fixed group udp/224.0.0.224:7447 on the loopback",
+                 own_network="its four sessions join the fixed group udp/224.0.0.224:7447 on one interface",
                  bound_s=120.0),
         # A peer listens on tls/127.0.0.1:7447 and a client dials it, one put between them; its exit
         # status is the verdict (`add_test`).
@@ -2534,15 +2554,16 @@ class Windows:
         self.width = width
         self.adapters: str | None = None
 
-    def loopback(self) -> str | None:
-        """The name zenoh-pico knows this host's loopback adapter by (`IFACE_LO`), or None when the
-        system lists none that is up with IPv4."""
+    def group_adapter(self) -> str | None:
+        """The name zenoh-pico knows the adapter this host sends its group by (`IFACE_LO`), or None when
+        the host has no route to the group or lists no such adapter that is up."""
         if self.adapters is None:
             listed = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ADAPTERS_PS],
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8",
                                     errors="replace")
             self.adapters = listed.stdout if listed.returncode == 0 else ""
-        return windows_loopback(self.adapters)
+        source = group_source()
+        return windows_adapter_of(self.adapters, source) if source is not None else None
 
     def run_in_vs(self, work: pathlib.Path, name: str, lines: list[str]) -> bool:
         """Whether every line, run in order in the environment `vcvarsall.bat` sets up for the width,
@@ -2569,7 +2590,7 @@ class Windows:
         return pwp.run_cl_said(self.vs, self.vcvars, work, name, args, std)
 
     def compile(self, program: Program, lib: Library, work: pathlib.Path) -> Compiled:
-        src = prepared(program, work, self.loopback() if program.iface_lo else None)
+        src = prepared(program, work, self.group_adapter() if program.iface_lo else None)
         crypto = lib.crypto if program.crypto and lib.crypto is not None else Crypto([], [])
         exe = work / f"{program.name}.exe"
         calls = cl_calls(program, lib, crypto, src, exe, work)
@@ -2642,7 +2663,7 @@ def cl_calls(program: Program, lib: Library, crypto: Crypto, src: pathlib.Path, 
 
 def prepared(program: Program, work: pathlib.Path, adapter: str | None = None) -> pathlib.Path:
     """The program's source to compile: upstream's file, or a copy with its correction made and, given
-    `adapter`, that interface in the place of `lo` (`with_loopback`)."""
+    `adapter`, that interface in the place of `lo` (`with_group_adapter`)."""
     src = PICO / program.path
     if not src.is_file():
         raise Refusal(f"{src} is missing; run `git submodule update --init vendor/zenoh-pico`")
@@ -2651,7 +2672,7 @@ def prepared(program: Program, work: pathlib.Path, adapter: str | None = None) -
         return src
     text = corrected(src.read_text(encoding="utf-8"), corrections, program.name)
     if adapter is not None:
-        text = with_loopback(text, program, adapter)
+        text = with_group_adapter(text, program, adapter)
     copy = work / src.name
     copy.write_text(text, encoding="utf-8", newline="\n")
     return copy
@@ -4533,9 +4554,9 @@ class Builder:
         program = PROGRAMS[path]
         work = self.scratch / "build" / letter / program.set / program.name
         work.mkdir(parents=True, exist_ok=True)
-        if program.iface_lo and self.host.name == "windows" and self.host.loopback() is None:
-            done = Built(None, f"{program.path} names the interface lo, and this host lists no loopback adapter "
-                               "that is up with IPv4 to name in its place", measured=False)
+        if program.iface_lo and self.host.name == "windows" and self.host.group_adapter() is None:
+            done = Built(None, f"{program.path} names the interface lo, and this host has no adapter that is up "
+                               f"and sends {PICO_GROUP[0]} to name in its place", measured=False)
             self.built[key] = done
             return done
         if program.crypto and self.libs[letter].crypto is None:
@@ -5127,8 +5148,8 @@ def judged(args: argparse.Namespace, runner: Runner, host, subject: Library,
 
 PREBUILT_SCHEMA = "pico-upstream-prebuilt/1"
 PREBUILT_MANIFEST = "manifest.json"
-PREBUILT_HOST = ("a tree built once and played elsewhere is a Linux host's: a Windows program names the host's "
-                 "loopback adapter in its text, so it is built on the host that plays it, and "
+PREBUILT_HOST = ("a tree built once and played elsewhere is a Linux host's: a Windows program names the adapter "
+                 "its host sends the group by in its text, so it is built on the host that plays it, and "
                  "a Windows release plays from its package (--package)")
 # The tools a tree built once is made with, besides the source: each one's own words of what it is.
 TOOLCHAIN_COMMANDS = (("rustc", ("rustc", "-vV")), ("cargo", ("cargo", "-V")), ("cc", ("cc", "--version")),
@@ -7081,17 +7102,23 @@ def selftest() -> int:
                    for p in PROGRAM_LIST if p.iface_lo))
     multicast = PROGRAMS["tests/z_test_peer_multicast.c"]
     multicast_text = (PICO / multicast.path).read_text(encoding="utf-8")
-    expect("a Windows build names its loopback adapter in the place of lo, every time",
-           with_loopback(multicast_text, multicast, "{X}").count('#iface={X}"') == multicast.iface_lo
-           and IFACE_LO not in with_loopback(multicast_text, multicast, "{X}"))
+    expect("a Windows build names the adapter its host sends the group by in the place of lo, every time",
+           with_group_adapter(multicast_text, multicast, "{X}").count('#iface={X}"') == multicast.iface_lo
+           and IFACE_LO not in with_group_adapter(multicast_text, multicast, "{X}"))
     expect("a program that names lo otherwise than the table says is refused",
-           refused(lambda: with_loopback(multicast_text + IFACE_LO, multicast, "{X}")))
+           refused(lambda: with_group_adapter(multicast_text + IFACE_LO, multicast, "{X}")))
     expect("the multicast peer test plays on both hosts",
            SCENARIO_BY_ID["tests/z_test_peer_multicast"].hosts == HOSTS)
-    adapters = "{A}|Ethernet|Up|True\n{B}|Loopback|Down|True\n{C}|Loopback|Up|False\n{D}|Loopback|Up|True\n"
-    expect("the loopback adapter is the first loopback that is up with IPv4",
-           windows_loopback(adapters) == "{D}" and windows_loopback("{A}|Ethernet|Up|True\n") is None
-           and windows_loopback("") is None)
+    adapters = "{A}|Up|127.0.0.1\n{B}|Down|192.0.2.7\n{C}|Up|\n{D}|Up|198.51.100.1,192.0.2.7\n"
+    expect("the group's adapter is the one that is up and holds the address the host sends the group from",
+           windows_adapter_of(adapters, "192.0.2.7") == "{D}" and windows_adapter_of(adapters, "127.0.0.1") == "{A}"
+           and windows_adapter_of(adapters, "192.0.2") is None and windows_adapter_of("", "192.0.2.7") is None)
+    expect("the group the programs that name lo join is the one the host is asked its route to",
+           all(f"udp/{PICO_GROUP[0]}:{PICO_GROUP[1]}{IFACE_LO}" in (PICO / p.path).read_text(encoding="utf-8")
+               for p in PROGRAM_LIST if p.iface_lo))
+    expect("a host is asked the address it sends a destination from with nothing sent, and one it has no route "
+           "to has none", group_source(("127.0.0.1", 9)) == "127.0.0.1"
+           and group_source(("255.255.255.255", 9)) is None)
     verify_steps = script_tls_steps((PICO / TLS_VERIFY).read_text(encoding="utf-8"))
     routed_steps = script_tls_steps((PICO / ROUTED).read_text(encoding="utf-8"))
     expect("tls_verify.sh writes four files and runs openssl five times, each file before the command that reads it",
