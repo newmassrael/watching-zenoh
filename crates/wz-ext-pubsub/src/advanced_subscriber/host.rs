@@ -94,7 +94,7 @@ use super::plans::{
 use super::state::PendingSpan;
 use super::state::{
     key_only, Delivery, HoldBack, HoldFrom, HoldIn, HostOut, Miss, OnSample, RecoveryRequest,
-    SampleMissListener, SourceTag, State,
+    SampleMissListener, SourceKey, SourceTag, State,
 };
 use super::walked::WalkedSample;
 use crate::advanced_cache::CacheMemoryAt;
@@ -1939,43 +1939,27 @@ fn walk_late_publisher(
     let Some(source) = parse_heartbeat_source(contract, token.keyexpr) else {
         return;
     };
-    let (zid, eid) = match &source {
-        AdvPublisherSource::Sequenced { zid, eid } => (Some(zid), Some(*eid)),
-        AdvPublisherSource::Timestamped { zid } => (Some(zid), None),
-        AdvPublisherSource::Unidentified => (None, None),
-    };
+    let key = SourceKey::of_publisher(&source);
     if token.kind != LivelinessSampleKind::Put {
         // A departed publisher has nothing to recover, but its retention flag is how the sweep
         // learns it is not alive any more.
-        #[cfg(feature = "advanced-retention")]
-        if let Some(zid) = zid {
-            state.set_source_alive(zid, eid, false);
-        }
+        mark_alive(state, &source, false);
         return;
     }
-    let finish = match &source {
-        AdvPublisherSource::Sequenced { zid, eid } => state
-            .handle_late_publisher(zid, *eid, now)
-            .map(Finish::Source),
-        AdvPublisherSource::Timestamped { zid } => state
-            .handle_late_timestamped_publisher(zid, now)
-            .map(Finish::Source),
-        AdvPublisherSource::Unidentified => {
+    let finish = match &key {
+        Some(key) => state.late_source(key, now).map(Finish::Source),
+        None => {
             // Counted globally, since there is no source to count it against.
             state.open_global_history_slot();
             Some(Finish::History)
         }
     };
-    if let Some(zid) = zid {
-        mark_alive(state, zid, eid);
-    }
+    mark_alive(state, &source, true);
     let Some(finish) = finish else {
         return;
     };
-    let on = match &source {
-        AdvPublisherSource::Sequenced { zid, eid } => {
-            EntityGlobalId::new(zid, *eid).map(AskOn::Source)
-        }
+    let on = match key {
+        Some(SourceKey::Sequenced(source)) => Some(AskOn::Source(source)),
         _ => state
             .keep_key(token.keyexpr)
             .map(|kept| AskOn::Key(kept.into_word())),
@@ -2000,13 +1984,19 @@ fn walk_late_publisher(
     }
 }
 
-/// Mark the publisher `(zid, eid)` alive, as its liveliness token says, for the sweep that spares
-/// a live source. A build without the sweep (`advanced-retention`) reads no such word.
-fn mark_alive(state: &mut State, zid: &[u8], eid: Option<u32>) {
+/// Mark the publisher `source` alive or gone, as its liveliness token says, for the sweep that
+/// spares a live source. A build without the sweep (`advanced-retention`) reads no such word.
+fn mark_alive(state: &mut State, source: &AdvPublisherSource, alive: bool) {
     #[cfg(feature = "advanced-retention")]
-    state.set_source_alive(zid, eid, true);
+    match source {
+        AdvPublisherSource::Sequenced { zid, eid } => {
+            state.set_source_alive(zid, Some(*eid), alive);
+        }
+        AdvPublisherSource::Timestamped { zid } => state.set_source_alive(zid, None, alive),
+        AdvPublisherSource::Unidentified => {}
+    }
     #[cfg(not(feature = "advanced-retention"))]
-    let _ = (state, zid, eid);
+    let _ = (state, source, alive);
 }
 
 /// Hand the recovery get `request` asks for to the host, its mark taken back when it does not go
@@ -2047,7 +2037,10 @@ fn walk_heartbeat(state: &mut State, contract: AdvancedContract, view: &SampleRe
     let Some(last_sn) = heartbeat_number(view.payload) else {
         return;
     };
-    if let Some(request) = state.handle_heartbeat(&zid, eid, last_sn, now) {
+    let request = zid
+        .entity(eid)
+        .and_then(|source| state.beacon_of(source, last_sn, now));
+    if let Some(request) = request {
         ask_recovery(state, request);
     }
 }

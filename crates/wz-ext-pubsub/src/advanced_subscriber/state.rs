@@ -31,6 +31,8 @@ use wz_session_core::sink::SampleRef;
 use super::held::span_table;
 #[cfg(feature = "advanced-recovery")]
 use super::held::{Held, Kept, Order};
+#[cfg(feature = "engine-host")]
+use super::plans::AdvPublisherSource;
 use super::walked::WalkedSample;
 #[cfg(feature = "advanced-recovery")]
 use crate::advanced_cache::chunks::Chain;
@@ -694,7 +696,7 @@ fn sn_of(key: u64) -> u32 {
 /// The name a source is ordered under, which is also its kind: the subscriber keeps both kinds in
 /// one table ([`State::sources`]), a row of each kind keyed by its own name.
 #[derive(Clone, PartialEq)]
-enum SourceKey {
+pub(super) enum SourceKey {
     /// A publisher that numbers its samples, by the `(zid, eid)` its samples' `source_info`
     /// names.
     Sequenced(EntityGlobalId),
@@ -717,6 +719,30 @@ impl SourceKey {
             Self::Timestamped(_) => Order::Sn,
         }
     }
+
+    /// The name the samples of the publisher an `@adv` key names are ordered under; `None` for a
+    /// key no zid was read from.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn of_publisher(source: &AdvPublisherSource) -> Option<Self> {
+        match source {
+            AdvPublisherSource::Sequenced { zid, eid } => zid.entity(*eid).map(Self::Sequenced),
+            AdvPublisherSource::Timestamped { zid } => Some(Self::Timestamped(zid.clone())),
+            AdvPublisherSource::Unidentified => None,
+        }
+    }
+}
+
+/// The row of `source`, met now, made when it has none: `None` when every row holds samples back or
+/// waits on a get.
+// Out of line: a sample's, a beacon's and a token's meeting of their source are this one body.
+#[cfg(feature = "advanced-recovery")]
+#[inline(never)]
+fn meet<'a>(
+    sources: &'a mut Sources<SourceKey, SourceState>,
+    source: &SourceKey,
+    now_ms: u64,
+) -> Option<Met<'a, SourceState>> {
+    sources.entry_met(source, || SourceState::new(now_ms), |_, row| row.idle())
 }
 
 /// What the first byte of a hold-back span lies on: its table's and its chunks' alignment.
@@ -2013,7 +2039,7 @@ impl State {
             tag,
             made,
             value: state,
-        }) = sources.entry_met(&source, || SourceState::new(now_ms), |_, row| row.idle())
+        }) = meet(sources, &source, now_ms)
         else {
             // Every row holds samples back or waits on a get: a source with none goes on as it
             // came, ordered by nothing.
@@ -2389,11 +2415,20 @@ impl State {
         hb_sn: u32,
         now_ms: u64,
     ) -> Option<RecoveryRequest> {
+        // A beacon's zid is one a token decoded, 1..=16 bytes: no other names a source.
+        self.beacon_of(EntityGlobalId::new(zid, eid)?, hb_sn, now_ms)
+    }
+
+    /// [`Self::handle_heartbeat`] of the publisher `source`.
+    pub(super) fn beacon_of(
+        &mut self,
+        source: EntityGlobalId,
+        hb_sn: u32,
+        now_ms: u64,
+    ) -> Option<RecoveryRequest> {
         if !self.retransmission {
             return None;
         }
-        // A beacon's zid is one a token decoded, 1..=16 bytes: no other names a source.
-        let source = EntityGlobalId::new(zid, eid)?;
         // R2617 — A BEACON FROM A SOURCE NOT MET WHILE A HISTORY GET IS OUT ASKS
         // NOTHING: the history get is already fetching that publisher in full,
         // so a per-source `_sn=..hb` GET would ask for the same samples twice.
@@ -2415,19 +2450,23 @@ impl State {
         let global_pull_in_flight = false;
         let contract = self.contract.linked();
         let key = SourceKey::Sequenced(source);
-        let newly_seen = !self.sources.contains_key(&key);
-        if newly_seen && global_pull_in_flight && contract == AdvancedContract::ZenohPico {
+        if global_pull_in_flight
+            && contract == AdvancedContract::ZenohPico
+            && !self.sources.contains_key(&key)
+        {
             return None;
         }
-        let sources = &mut self.sources;
         // A beacon from a source the table has no row for asks nothing: every row is busy.
-        let (slot, state) =
-            sources.entry(&key, || SourceState::new(now_ms), |_, row| row.idle())?;
+        let Met {
+            tag,
+            made,
+            value: state,
+        } = meet(&mut self.sources, &key, now_ms)?;
         // R2621 — a beacon is the publisher saying it is still there, which is
         // exactly what upstream's heartbeat arm refreshes `latest_access` for.
         #[cfg(feature = "advanced-retention")]
         state.retention.touch(now_ms);
-        if newly_seen && global_pull_in_flight {
+        if made && global_pull_in_flight {
             return None;
         }
         // A source nothing of which was delivered: zenoh asks only with no GET
@@ -2451,7 +2490,7 @@ impl State {
         let from_sn = state.last_sn().map(|s| s.wrapping_add(1));
         Some(RecoveryRequest {
             source,
-            tag: sources.tag(slot),
+            tag,
             from_sn,
             to_sn: Some(hb_sn),
         })
@@ -2476,7 +2515,7 @@ impl State {
     ) -> Option<SourceTag> {
         // A token's zid is 1..=16 bytes; no other names a source to recover.
         let source = EntityGlobalId::new(zid, eid)?;
-        self.late_source(SourceKey::Sequenced(source), now_ms)
+        self.late_source(&SourceKey::Sequenced(source), now_ms)
     }
 
     /// R2553 — the same trigger for a TIMESTAMPED publisher, keyed by zid
@@ -2503,7 +2542,7 @@ impl State {
         now_ms: u64,
     ) -> Option<SourceTag> {
         let id = TimestampZid::new(zid)?;
-        self.late_source(SourceKey::Timestamped(id), now_ms)
+        self.late_source(&SourceKey::Timestamped(id), now_ms)
     }
 
     /// The late-publisher trigger of either kind ([`Self::handle_late_publisher`],
@@ -2513,13 +2552,13 @@ impl State {
     /// `// we should query with the appropriate range to avoid unnecessary retransmissions`).
     /// None when every row is busy: the history of a source with none is not asked for.
     #[cfg(feature = "advanced-history")]
-    fn late_source(&mut self, source: SourceKey, now_ms: u64) -> Option<SourceTag> {
+    pub(super) fn late_source(&mut self, source: &SourceKey, now_ms: u64) -> Option<SourceTag> {
         let (sources, mut out) = self.parts();
         let Met {
             tag,
             made,
             value: state,
-        } = sources.entry_met(&source, || SourceState::new(now_ms), |_, row| row.idle())?;
+        } = meet(sources, source, now_ms)?;
         // A sequenced source first met by its token asks for its periodic job before its history
         // is asked for, as zenoh-pico's liveliness callback spawns it
         // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @

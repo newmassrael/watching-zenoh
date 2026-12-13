@@ -73,7 +73,7 @@ impl core::fmt::Debug for MissCallback {
 
 impl Drop for MissCallback {
     fn drop(&mut self) {
-        if let Some(drop) = self.drop.take() {
+        if let Some(drop) = self.drop {
             // SAFETY: `Self::raw`'s contract: this is the one drop, after the last call, as a
             // row lets its callback go only once no call of it runs.
             unsafe { drop(self.context) };

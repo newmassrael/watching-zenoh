@@ -346,8 +346,8 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
         Some(Met { tag, made, value })
     }
 
-    /// The tag of the row in `slot`, which a get asked for the source it holds carries.
-    #[cfg(feature = "advanced-recovery")]
+    /// The tag of the row in `slot`.
+    #[cfg(all(test, feature = "advanced-recovery"))]
     pub(super) fn tag(&self, slot: usize) -> SourceTag {
         SourceTag::at(&self.generations, slot)
     }
