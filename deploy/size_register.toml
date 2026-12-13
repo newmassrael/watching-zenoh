@@ -2302,6 +2302,7 @@ section = "2"
 status = "branch"
 branch = "ship-caps-1216"
 change = "I3ada41b60236db7754d6b4fb2ce31b13c3c3f8a0"
+measured = ["pico-client-coop-nostd=+0", "pico-api-coop-nostd=+0"]
 families = ["advanced", "rest"]
 cases = ["*"]
 owner = "ship-caps-1216"
@@ -2314,6 +2315,7 @@ section = "2"
 status = "branch"
 branch = "ship-caps-1216"
 change = "I68ee0cff889988100da254d1bfcb443a451f717c"
+measured = ["pico-client-coop-nostd=+0", "pico-api-coop-nostd=-16"]
 families = ["publish-tx"]
 cases = ["*"]
 owner = "ship-caps-1216"
