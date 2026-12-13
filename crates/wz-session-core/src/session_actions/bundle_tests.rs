@@ -2836,6 +2836,83 @@ mod egress_gate {
         );
     }
 
+    /// A put asked room for from its parts (`SessionLinkActions::promise_push`) and sent under that
+    /// room (`SessionLinkActions::send_promised_push`) is written in the frames the owned message
+    /// of the same parts is under its own (`SessionLinkActions::send_network_message_reserved_chain`),
+    /// one that fits a frame and one cut to a chain alike, the gate asked of it once, by the
+    /// promise; one the gate refuses is answered so and holds no room. The CONTROL is the promise,
+    /// which writes nothing. Turned red by a send that asks the gate again or writes the put in
+    /// another form, or by a promise that keeps a put the gate refused.
+    #[test]
+    fn a_put_promised_room_from_its_parts_is_written_as_the_owned_one() {
+        use crate::session_actions::{PushParts, PushPromise};
+
+        const LONG: &[u8] = &[0x5a; 70_000];
+        let meta = crate::metadata::PushMetadata::default();
+        let key = NamedKey::literal("lab/open/a").expect("a key");
+        for value in [&b"value"[..], LONG] {
+            let parts = PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value,
+                meta: &meta,
+                head: None,
+            };
+            let (actions, link) = established_bundle();
+            let asked = Asked::default();
+            actions.set_egress_gate(Some(gate(&asked)));
+            let Some(Ok(PushPromise::Held(room))) =
+                actions.promise_push(key, parts, SEND, EgressAsk::Admission)
+            else {
+                panic!("the link promises the put room");
+            };
+            assert_eq!(
+                asked_of(&asked),
+                [(
+                    JudgedKind::Push(DataArm::Put),
+                    Some(String::from("lab/open/a"))
+                )],
+                "asked once, as a Push of its literal"
+            );
+            assert_eq!(written(&link), 0, "CONTROL: a promise writes nothing");
+            assert_eq!(actions.send_promised_push(key, parts, room), Some(Ok(())));
+            assert!(
+                asked_of(&asked).is_empty(),
+                "the send asks the gate nothing"
+            );
+
+            let (owned, owned_link) = established_bundle();
+            let push = crate::push_build::build_push_literal("lab/open/a", value).expect("a push");
+            assert_eq!(
+                owned.send_network_message_reserved_chain(
+                    NetworkMessage::Push(Box::new(push)),
+                    SEND.reliable,
+                    SEND.express,
+                    SEND.priority,
+                    crate::link::RoomPermit::trivial()
+                ),
+                Ok(())
+            );
+            let frames =
+                |link: &CountingLink| link.frames.lock().expect("no write panicked").clone();
+            assert_ne!(written(&link), 0, "the put is written under its room");
+            assert!(
+                frames(&link) == frames(&owned_link),
+                "a put of {} bytes is written as the owned message is",
+                value.len()
+            );
+
+            let asked_whole = Arc::new(AtomicUsize::new(1));
+            actions.set_egress_gate(Some(one_message(&asked_whole)));
+            assert!(
+                matches!(
+                    actions.promise_push(key, parts, SEND, EgressAsk::Admission),
+                    Some(Ok(PushPromise::Refused))
+                ),
+                "a put its gate refuses is promised nothing"
+            );
+        }
+    }
+
     /// A gate that gives what it admits a QoS of its own (`EgressVerdict::AdmitWith`) has each
     /// send write the message as the same send of a message that carried that QoS would.
     #[cfg(wz_egress_qos)]
@@ -2851,7 +2928,7 @@ mod egress_gate {
         use crate::qos::Priority;
         use crate::query_parts::{GetParts, QueryParts};
         use crate::sample::QosLevel;
-        use crate::session_actions::{EgressAsk, EgressVerdict, SendAs};
+        use crate::session_actions::{EgressAsk, EgressVerdict, PushParts, PushPromise, SendAs};
         use crate::wire_key::WireKey;
 
         /// The QoS the gate gives: a band and a flag no send below names of itself.
@@ -2921,6 +2998,26 @@ mod egress_gate {
             );
         }
 
+        fn promised_put(actions: &Actions, qos: Option<QosLevel>) {
+            let key = NamedKey::literal("lab/a").expect("a key");
+            let meta = PushMetadata {
+                qos,
+                ..PushMetadata::default()
+            };
+            let parts = PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value: b"value",
+                meta: &meta,
+                head: None,
+            };
+            let Some(Ok(PushPromise::Held(room))) =
+                actions.promise_push(key, parts, sent_as(qos), EgressAsk::Admission)
+            else {
+                panic!("the link promises the put room");
+            };
+            assert_eq!(actions.send_promised_push(key, parts, room), Some(Ok(())));
+        }
+
         fn get(actions: &Actions, qos: Option<QosLevel>) {
             assert_eq!(
                 actions.send_get_parts(GetParts {
@@ -2935,12 +3032,13 @@ mod egress_gate {
             );
         }
 
-        const SENDS: [(Sending, &str); 6] = [
+        const SENDS: [(Sending, &str); 7] = [
             (put, "put"),
             (owned_put, "owned put"),
             (offered_put, "offered put"),
             (literal_put, "literal put"),
             (put_with_meta, "put with metadata"),
+            (promised_put, "put under a promise of its room"),
             (get, "get"),
         ];
 
@@ -8905,6 +9003,70 @@ mod unicast_transport {
                 "the Close reads as a refused link exactly on a link its node admits"
             );
         }
+    }
+
+    /// A peer's Close, whatever its reason byte, ends the link marked as a Close: the cause reads
+    /// as the peer's ending the link, the handshake's end as the peer's Close, and a cause told
+    /// before the Close keeps its place, a handshake's end then read as its link lost; with none
+    /// told it reads as unanswered. Turned red by a Close that is not marked (the mark
+    /// `step_session` writes for `PeerClose`), a cause that reads the mark into itself, a Close
+    /// told over an earlier cause, or a told cause read as no end.
+    #[cfg(all(feature = "alloc", feature = "codec-close", feature = "rx-in-place"))]
+    #[test]
+    fn a_peers_close_is_kept_as_why_its_link_ended() {
+        use crate::link::{LinkCause, LinkCauseKind};
+        use crate::transport_refusal::HandshakeLoss;
+
+        for reason in [crate::close_reason::CloseReason::MaxSessions as u8, 0x42] {
+            let (actions, _link) = bundle();
+            let mut engine = engine(&actions);
+            assert_eq!(
+                actions.handshake_loss(),
+                HandshakeLoss::Unanswered,
+                "CONTROL: none told"
+            );
+            let close = [wz_codecs::wire_const::T_MID_CLOSE, reason];
+            let mut reader = crate::drive::DatagramReader::new();
+            let _ = crate::drive::dispatch_datagram(
+                &close,
+                &*actions,
+                &mut engine,
+                &mut reader,
+                0,
+                &mut |_: IterationEvent<'_, '_>| {},
+            );
+            assert_eq!(
+                actions.handshake_loss(),
+                HandshakeLoss::ClosedByPeer,
+                "{reason}"
+            );
+            assert_eq!(
+                actions.end_cause(),
+                LinkCause::new(LinkCauseKind::ClosedByPeer, 0)
+            );
+        }
+        let (actions, _link) = bundle();
+        let mut engine = engine(&actions);
+        actions.note_end_cause(LinkCause::new(LinkCauseKind::Timeout, 0));
+        let close = [wz_codecs::wire_const::T_MID_CLOSE, 0];
+        let mut reader = crate::drive::DatagramReader::new();
+        let _ = crate::drive::dispatch_datagram(
+            &close,
+            &*actions,
+            &mut engine,
+            &mut reader,
+            0,
+            &mut |_: IterationEvent<'_, '_>| {},
+        );
+        assert_eq!(
+            actions.handshake_loss(),
+            HandshakeLoss::LinkLost,
+            "the first cause is kept"
+        );
+        assert_eq!(
+            actions.end_cause(),
+            LinkCause::new(LinkCauseKind::Timeout, 0)
+        );
     }
 
     /// A transport message other than a `Frame` that the in-place receive reads (a KeepAlive

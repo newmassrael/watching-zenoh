@@ -12,14 +12,14 @@ link, one copy of the code the tests share, and the files as modules.
 
 The layout this tool makes, for a crate `C` whose files are `tests/<name>.rs`:
 
-    tests/it/main.rs          `mod files;`          (cargo finds `tests/<dir>/main.rs` by itself),
+    tests/it/main.rs          `mod files;`          (the target `<package>_it`, by a `[[test]]` table),
                               and a helper module two files share, once (`shared_helpers`)
     tests/it/files/mod.rs     `mod <name>;` for every file moved, in order
     tests/it/files/<name>.rs  the file, moved with `git mv`, its text UNCHANGED but for a `crate::`
                               path of its code, which names the file's own module now
 
 The test of a file is `files::<name>::<test>` and a script that ran one file ran
-`--test <name>`, which is `--test it files::<name>::` now. libtest's filter is a substring and
+`--test <name>`, which is `--test <package>_it files::<name>::` now. libtest's filter is a substring and
 `files::` is the prefix that makes it exact: `a::` is a substring of `b_a::`, `files::a::` is not
 of `files::b_a::`.
 
@@ -86,7 +86,7 @@ HEADER = """\
 //!
 //! Every file of `files/` was a test file of `tests/` and so an executable of its own,
 //! linked against the whole dependency tree; they are modules of this one now, and the test of a
-//! file is `files::<name>::<test>` (`cargo test --test it files::<name>::` runs one file). The
+//! file is `files::<name>::<test>` (`cargo test --test <package>_it files::<name>::` runs one file). The
 //! files that must be their own process (a global allocator, a test table that sets more than the
 //! features a file requires) stay in `tests/`. A file that required features carries them as an
 //! inner `cfg` attribute at its top. See `scripts/lib/merge_tests.py`.
@@ -531,11 +531,23 @@ def apply(crate: Path, keep: set[str], exclusive: list[str]) -> int:
         moved += len(names)
         print(f"  tests/{target}: {len(names)} file(s)")
     if gated:
-        manifest_path.write_text(remove_tables(manifest, gated))
+        manifest = remove_tables(manifest, gated)
         print(f"  {len(gated)} [[test]] table(s) of Cargo.toml became a file-level feature gate")
+    package = re.search(r'(?ms)^\[package\][^\[]*?^name\s*=\s*"([^"]+)"', manifest)
+    manifest_path.write_text(manifest.rstrip("\n") + "\n" + target_tables(package.group(1) if package else crate.name,
+                                                                         sorted(merge)))
     print(f"{crate.name}: {moved} file(s) moved into {len(merge)} target(s), {len(stay)} stay, "
           f"{rebased} line(s) with a crate:: path rebased")
     return 0
+
+
+def target_tables(package: str, targets: list[str]) -> str:
+    """The `[[test]]` table of each merged target, named after its package (`<package>_<target>`,
+    `-` as `_`): a run of several packages prints a test by its executable's name alone, so two
+    packages' targets of one name would leave a record unable to say whose test ran
+    (`scripts/lib/test_sets.py`, `--check`)."""
+    stem = package.replace("-", "_")
+    return "".join(f'\n[[test]]\nname = "{stem}_{t}"\npath = "tests/{t}/main.rs"\n' for t in targets)
 
 
 # A `cargo test -- --list` output: a `Running ...` header per executable, then `name: test` lines.
@@ -739,6 +751,10 @@ def selftest() -> int:
         merge, stay = classify(crate, set())
         check("a table of features is dissolved and any other table keeps its file",
               merge == {"it": ["a", "b"]} and {n for n, _ in stay} == {"c", "d"})
+    check("a merged target is named after its package",
+          target_tables("wz-a", ["it", "it_x"])
+          == '\n[[test]]\nname = "wz_a_it"\npath = "tests/it/main.rs"\n'
+             '\n[[test]]\nname = "wz_a_it_x"\npath = "tests/it_x/main.rs"\n')
     if failures == 0:
         print("merge_tests: selftest OK")
     return 1 if failures else 0

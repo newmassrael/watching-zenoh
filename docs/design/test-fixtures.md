@@ -419,7 +419,7 @@ product another leg made without `--after` naming it.
 
 A package a call builds itself was keyed whole, its `tests`, `examples` and `benches` with it,
 whatever the call compiled. A call now carries its targets (`Ask.targets`, `_targets_of`): the
-ones its words name (`--lib`, `--test it`, `--bins`, `--examples`), else its subcommand's
+ones its words name (`--lib`, `--test <target>`, `--bins`, `--examples`), else its subcommand's
 own set (`cargo test`: library, binaries, tests and examples; `build`, `check`, `clippy`,
 `doc`, `run`: library and binaries). `lane_graph.untargeted` leaves out the files below those
 three directories that belong to no target the package's builds compile: the whole directory of

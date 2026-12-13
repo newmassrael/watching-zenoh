@@ -304,6 +304,25 @@ mod kernel {
         Some((JoinHandle(id), ThreadId(id)))
     }
 
+    /// What a kind of thread the library starts is for: nothing an image's thread is told, as the
+    /// image's call that starts one takes no name.
+    pub struct ThreadRole(());
+
+    impl ThreadRole {
+        /// The role `_role`.
+        pub const fn new(_role: &'static str) -> Self {
+            Self(())
+        }
+    }
+
+    /// [`spawn`]: an image's thread is not named.
+    pub fn spawn_as(
+        _role: &'static ThreadRole,
+        body: impl FnOnce() + Send + 'static,
+    ) -> Option<(JoinHandle, ThreadId)> {
+        spawn(body)
+    }
+
     /// Sleep the calling thread for `ms` milliseconds.
     pub fn sleep_ms(ms: u64) {
         // SAFETY: the image's contract (module doc).
@@ -628,9 +647,25 @@ mod sys {
     /// (`wz_host_sync::spawn_fn`): a thread of the engine may drop the last hold of the session it
     /// runs, so the session cannot keep the record past it.
     pub fn spawn(body: impl FnOnce() + Send + 'static) -> Option<(JoinHandle, ThreadId)> {
-        let thread = wz_host_sync::spawn_fn(body)?;
+        wz_host_sync::spawn_fn(body).map(started)
+    }
+
+    /// What a kind of thread the library starts is for, which names its threads
+    /// (`wz_host_sync::ThreadRole`).
+    pub use wz_host_sync::ThreadRole;
+
+    /// [`spawn`] on a thread named by `role` and the count of its threads before it, which the
+    /// thread gives itself before `body` runs (`wz_host_sync::spawn_as`).
+    pub fn spawn_as(
+        role: &'static ThreadRole,
+        body: impl FnOnce() + Send + 'static,
+    ) -> Option<(JoinHandle, ThreadId)> {
+        wz_host_sync::spawn_as(role, body).map(started)
+    }
+
+    fn started(thread: wz_host_sync::Thread) -> (JoinHandle, ThreadId) {
         let id = ThreadId(thread.id());
-        Some((JoinHandle { thread }, id))
+        (JoinHandle { thread }, id)
     }
 
     /// Sleep the calling thread for `ms` milliseconds.

@@ -678,6 +678,25 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             true => Quiet::Over,
             false => Quiet::Unbegun,
         };
+        // Every field named, so a field added to the endpoint and not written here does not compile.
+        let _every_field = |endpoint: &Self| {
+            let Self {
+                plan: _,
+                options: _,
+                messages: _,
+                receivers: _,
+                places: _,
+                room: _,
+                place_bytes: _,
+                piece_bytes: _,
+                replies: _,
+                written: _,
+                turn: _,
+                count: _,
+                handle: _,
+                quiet: _,
+            } = endpoint;
+        };
         let at = place.as_mut_ptr();
         // SAFETY: `at` is `place`'s, valid for writes of a `Self`; every field is written once
         // here, each reply of the array among them, before the place is read as an endpoint.

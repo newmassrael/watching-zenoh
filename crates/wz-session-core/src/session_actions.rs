@@ -2494,6 +2494,12 @@ impl<R: SessionRuntime> LinkState<R> {
     }
 }
 
+/// The bit of a session's end cause word (`SessionLinkActions::end_cause`) that marks the end as
+/// the peer's Close, apart from a link its peer let go of, which ends as the peer's too: above the
+/// cause's own bits (`LinkCause::to_bits`, its number and kind below bit 40) and below its mark
+/// (bit 63).
+const PEER_CLOSE_MARK: u64 = 1 << 40;
+
 /// R311il / R311y205 — the runtime-agnostic session action bundle one logical
 /// FSM instance drives. Consumers hold it as
 /// [`R::ActionsHandle<T>`](crate::link::SessionRuntime::ActionsHandle) (tokio
@@ -2936,6 +2942,56 @@ pub enum WireRoom {
     /// No room within `wait_before_close`: the message is the congestion drop the send would
     /// have made, counted and its expiry settled as the send settles it, and is not sent.
     Expired,
+}
+
+/// Room a link promised for every frame of a Push its sender writes from its parts
+/// ([`SessionLinkActions::promise_push`]): the permit, and how the Push leaves under it
+/// ([`SessionLinkActions::send_promised_push`]) as the link's egress gate left it. It holds
+/// nothing of the Push, whose parts its sender still has; dropped unsent, it gives the room back.
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+#[derive(Debug)]
+#[must_use = "the room is given back as it drops: send the Push under it"]
+pub struct PushRoom {
+    /// The band and the express flag the gate left the Push, and its channel.
+    send: SendAs,
+    /// The QoS the gate left the Push.
+    #[cfg(wz_egress_qos)]
+    qos: Option<crate::sample::QosLevel>,
+    permit: crate::link::RoomPermit,
+}
+
+/// What a link answers a Push it is asked room for before any of it is sent
+/// ([`SessionLinkActions::promise_push`]).
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+#[derive(Debug)]
+pub enum PushPromise {
+    /// Room for every frame of it, to be sent under.
+    Held(PushRoom),
+    /// The link has too little room for it now, and holds none of it.
+    NoRoom,
+    /// The link's egress gate refuses the Push, and was asked no room.
+    Refused,
+}
+
+/// Write the Push of `value` in the form `form` on the key of `mapping_id` and `suffix`: what its
+/// send writes into the slot its link lends, and what its length is measured over.
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+#[inline(always)]
+fn write_push_form(
+    sink: &mut crate::tx_buf::TxSink<'_>,
+    (mapping_id, suffix): (crate::wire_id::ExprId, Option<&str>),
+    value: &[u8],
+    qos: crate::sample::QosLevel,
+    form: PushForm<'_>,
+) -> Result<(), sce_forge_runtime::codec::CodecError> {
+    match form {
+        PushForm::Head(head) => head.write(sink, value),
+        PushForm::Plain => crate::lent_push::write_plain_put(sink, mapping_id, suffix, value, qos),
+        #[cfg(feature = "transport-tx-lend")]
+        PushForm::Publication(kind, meta) => {
+            crate::lent_push::write_publication(sink, mapping_id, suffix, kind, value, meta)
+        }
+    }
 }
 
 /// How a message's encoder reaches [`SessionLinkActions::dispatch_network_message_at`]: a trait
@@ -10620,9 +10676,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Why the session's link ended is `cause`, unless a cause was told already: the first is
     /// kept, so a teardown that follows a loss does not tell over it.
     pub fn note_end_cause(&self, cause: crate::link::LinkCause) {
+        self.note_end(cause, false);
+    }
+
+    /// [`Self::note_end_cause`], with the end marked as the Close its peer sent where
+    /// `peer_close`: the one record of why the link ended, which the cause and how a handshake
+    /// ended ([`Self::handshake_loss`]) are both read from.
+    pub(crate) fn note_end(&self, cause: crate::link::LinkCause, peer_close: bool) {
+        let mark = if peer_close { PEER_CLOSE_MARK } else { 0 };
         let _ = self.end_cause.compare_exchange(
             0,
-            cause.to_bits(),
+            cause.to_bits() | mark,
             Ordering::AcqRel,
             Ordering::Acquire,
         );
@@ -10630,8 +10694,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Why the session's link ended ([`Self::note_end_cause`]); unstated while nothing was told.
     pub fn end_cause(&self) -> crate::link::LinkCause {
-        crate::link::LinkCause::from_bits(self.end_cause.load(Ordering::Acquire))
+        let word = self.end_cause.load(Ordering::Acquire);
+        crate::link::LinkCause::from_bits(word & !PEER_CLOSE_MARK)
             .unwrap_or(crate::link::LinkCause::UNSTATED)
+    }
+
+    /// How the handshake of the session's link ended that this end did not close, read off the
+    /// one record of why its link ended (`Self::note_end`): the peer's Close where the end is
+    /// marked so, its link lost where another cause was told, and unanswered where none was, as
+    /// nothing ended it before the deadline it was given up at.
+    pub fn handshake_loss(&self) -> crate::transport_refusal::HandshakeLoss {
+        use crate::transport_refusal::HandshakeLoss;
+        let word = self.end_cause.load(Ordering::Acquire);
+        if word & PEER_CLOSE_MARK != 0 {
+            HandshakeLoss::ClosedByPeer
+        } else if word != 0 {
+            HandshakeLoss::LinkLost
+        } else {
+            HandshakeLoss::Unanswered
+        }
     }
 
     /// The session's transport is closed whole: by this side, by the peer's Close of the
@@ -12575,34 +12656,153 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let crate::network_message::NetworkMessage::Push(push) = msg else {
                 return Ok(1);
             };
-            let encode_body = crate::frame_encode::push_body(push);
-            #[cfg(feature = "transport-tx-lend")]
-            let body_len = crate::tx_buf::try_encoded_len(as_encoder(&encode_body));
-            #[cfg(not(feature = "transport-tx-lend"))]
-            let body_len = {
-                let mut buf = alloc::vec::Vec::new();
-                let written = {
-                    let mut sink = crate::tx_buf::TxSink::new(&mut buf);
-                    encode_body(&mut sink)
-                };
-                written.map(|()| buf.len())
-            };
-            // A body the codec cannot write is refused by the send itself; one frame is asked.
-            let Ok(body_len) = body_len else {
-                return Ok(1);
-            };
-            let (mtu, _) = self
-                .negotiated_tx_limits_for(crate::reliability::Reliability::from_reliable_bool(
-                    reliable,
-                ))
-                .ok_or(SendWireError::TransportUnavailable)?;
-            Ok(crate::frame_encode::chain_frames(body_len, mtu))
+            let body = crate::frame_encode::push_body(push);
+            match self.frames_of_body(as_encoder(&body), reliable) {
+                // A body the codec cannot write is refused by the send itself; one frame is asked.
+                Err(SendWireError::Codec(_)) => Ok(1),
+                frames => frames,
+            }
         }
         #[cfg(not(feature = "transport-fragmentation"))]
         {
             let _ = (msg, reliable);
             Ok(1)
         }
+    }
+
+    /// How many frames the message `body` writes takes on the link a message of `reliable` leaves
+    /// on ([`Self::wire_frames_of`]), or the refusal of one the codec cannot write.
+    #[cfg(all(
+        feature = "codec-push",
+        feature = "alloc",
+        feature = "transport-fragmentation"
+    ))]
+    fn frames_of_body(
+        &self,
+        body: &dyn crate::tx_buf::WireWrite,
+        reliable: bool,
+    ) -> Result<usize, SendWireError> {
+        #[cfg(feature = "transport-tx-lend")]
+        let body_len = crate::tx_buf::try_encoded_len(body);
+        #[cfg(not(feature = "transport-tx-lend"))]
+        let body_len = {
+            let mut buf = alloc::vec::Vec::new();
+            let written = body.write_body(&mut crate::tx_buf::TxSink::new(&mut buf));
+            written.map(|()| buf.len())
+        };
+        let body_len = body_len.map_err(SendWireError::Codec)?;
+        let (mtu, _) = self
+            .negotiated_tx_limits_for(crate::reliability::Reliability::from_reliable_bool(
+                reliable,
+            ))
+            .ok_or(SendWireError::TransportUnavailable)?;
+        Ok(crate::frame_encode::chain_frames(body_len, mtu))
+    }
+
+    /// Ask the link, without waiting, to promise room for every frame of the Push `parts` hold on
+    /// `key`, sent as `send` says, before any of it is sent: the link's egress gate is asked of it
+    /// as `ask` says, and the room is asked for the Push as the gate leaves it, on the band it
+    /// names. The Push is then sent under that room ([`Self::send_promised_push`]) from the same
+    /// key and parts, so a sender that asks several links before it sends to any keeps a permit
+    /// for each and no copy of the message.
+    ///
+    /// `None`, with neither the gate nor the link asked, where the owned message is what goes out
+    /// ([`crate::lent_push::LENT_PUBLICATION_MAY_DECLINE`]), which the caller then asks for
+    /// ([`Self::egress_judged_for_room`]). An error where the link cannot send at all, or the codec
+    /// cannot write the Push.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    pub fn promise_push(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: PushParts<'_>,
+        send: SendAs,
+        ask: EgressAsk,
+    ) -> Option<Result<PushPromise, SendWireError>> {
+        if self.rewrites_originated_keys() {
+            return None;
+        }
+        let form = parts.form(key)?;
+        // The network counters classify a publication by its owned message.
+        #[cfg(all(feature = "transport-stats", feature = "transport-tx-lend"))]
+        if matches!(form, PushForm::Publication(..)) {
+            return None;
+        }
+        #[cfg(wz_egress_gate)]
+        let mut overwritten = None;
+        #[cfg(wz_egress_gate)]
+        let Some((parts, send)) = self.egress_judged_push(key, parts, send, ask, &mut overwritten) else {
+            return Some(Ok(PushPromise::Refused));
+        };
+        #[cfg(wz_egress_gate)]
+        let form = parts.form(key).unwrap_or(form);
+        #[cfg(not(wz_egress_gate))]
+        let _ = ask;
+        #[cfg(feature = "transport-fragmentation")]
+        let frames = {
+            let qos = push_qos(parts.meta.qos);
+            let named = (key.wire().id(), key.wire().suffix());
+            let write = |sink: &mut crate::tx_buf::TxSink<'_>| {
+                write_push_form(sink, named, parts.value, qos, form)
+            };
+            self.frames_of_body(as_encoder(&write), send.reliable)
+        };
+        // Without the fragmentation no message is cut.
+        #[cfg(not(feature = "transport-fragmentation"))]
+        let frames = {
+            let _ = form;
+            Ok(1)
+        };
+        let promised = frames
+            .and_then(|frames| self.try_reserve_wire_frames(send.reliable, send.priority, frames));
+        Some(promised.map(|permit| match permit {
+            Some(permit) => PushPromise::Held(PushRoom {
+                send,
+                #[cfg(wz_egress_qos)]
+                qos: parts.meta.qos,
+                permit,
+            }),
+            None => PushPromise::NoRoom,
+        }))
+    }
+
+    /// Send the Push `parts` hold on `key` under `room`, which the link promised for it
+    /// ([`Self::promise_push`] of the same key and parts): as the link's egress gate left it when
+    /// the room was asked, the gate asked nothing again, and no frame of it asking for room
+    /// ([`Self::send_network_message_reserved_chain`]). The permit is held, as there, until the
+    /// last frame and its flush are on the link. `None`, with nothing sent and the room given
+    /// back, where the owned message is what goes out, as no link that promised the room answers.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    pub fn send_promised_push(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: PushParts<'_>,
+        room: PushRoom,
+    ) -> Option<Result<(), SendWireError>> {
+        #[cfg(wz_egress_qos)]
+        let mut overwritten = None;
+        #[cfg(wz_egress_qos)]
+        let parts = if room.qos == parts.meta.qos {
+            parts
+        } else {
+            let meta = overwritten.insert(crate::metadata::PushMetadata {
+                qos: room.qos,
+                ..parts.meta.clone()
+            });
+            PushParts { meta, ..parts }
+        };
+        let form = parts.form(key)?;
+        let sent = self.send_push_at(
+            DispatchStage::ReservedChain,
+            key,
+            parts.value,
+            parts.meta.qos,
+            form,
+            room.send,
+        );
+        // Held to here, so that the room stays promised until the frames and their flush are on
+        // the link.
+        drop(room.permit);
+        sent.map(|sent| sent.map(|_| ()))
     }
 
     /// [`Self::try_reserve_wire_room`] for `frames` frames at once, on the same link
@@ -13639,15 +13839,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         };
         #[cfg(not(feature = "transport-stats"))]
         let class = crate::stats::NetworkStatsClass::unread();
-        let write = |sink: &mut crate::tx_buf::TxSink<'_>| match form {
-            PushForm::Head(head) => head.write(sink, value),
-            PushForm::Plain => {
-                crate::lent_push::write_plain_put(sink, mapping_id, suffix, value, qos)
-            }
-            #[cfg(feature = "transport-tx-lend")]
-            PushForm::Publication(kind, meta) => {
-                crate::lent_push::write_publication(sink, mapping_id, suffix, kind, value, meta)
-            }
+        let write = |sink: &mut crate::tx_buf::TxSink<'_>| {
+            write_push_form(sink, (mapping_id, suffix), value, qos, form)
         };
         let encode = as_encoder(&write);
         // The Push's own size, worked out from its parts where they say it: a Push has no size
@@ -17318,8 +17511,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(not(feature = "transport-stats"))]
         let class = crate::stats::NetworkStatsClass::unread();
         let mut buf = crate::tx_buf::SliceTxBuf::new(out);
+        // Stored through the buffer type every other send stores a reply through, so the store is
+        // one body in the image rather than a second for this buffer.
+        let stored: &mut dyn crate::tx_buf::TxBuf<Error = sce_forge_runtime::codec::CodecError> =
+            &mut buf;
         if writer
-            .encode_tx(&mut crate::tx_buf::TxSink::over(&mut buf))
+            .encode_tx(&mut crate::tx_buf::TxSink::over(stored))
             .is_err()
         {
             return Ok(None);
@@ -19300,6 +19497,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionActionsBinding<R, T> {
     /// ([`SessionLinkActions::note_end_cause`]).
     pub fn note_end_cause(&self, cause: crate::link::LinkCause) {
         self.inner.note_end_cause(cause);
+    }
+
+    /// Tell the bundle this binding acts on why the session's link ended, marked as its peer's
+    /// Close where `peer_close` ([`SessionLinkActions::note_end`]).
+    pub(crate) fn note_end(&self, cause: crate::link::LinkCause, peer_close: bool) {
+        self.inner.note_end(cause, peer_close);
     }
 
     /// The four `set_close_reason_*` actions: stage the reason the link's
