@@ -594,6 +594,60 @@ fn a_latest_get_hands_each_key_it_held_after_its_final() {
     });
 }
 
+/// What a get held to its Final is handed by the read that ended it, one reply after another: a get
+/// asked from inside the first of its three held replies hands out none of the other two, so no
+/// reply is handed while the callback is inside another. The CONTROL is that other get, issued and
+/// open. Turned red by an issue that hands out every get ended in the session and not the one its
+/// own holds ended: the two replies left are then handed inside the first, on the asking thread,
+/// which in a build with threads runs the callback beside the read.
+#[test]
+fn a_get_asked_meanwhile_hands_out_no_reply_of_a_get_the_read_ended() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(
+            &sim,
+            sim.config(),
+            Command::AnswerOnKeys("demo/m/**", &["demo/m/a", "demo/m/b", "demo/m/c"], b"v"),
+        );
+        // The replies being handed now, and how many each found being handed, itself counted.
+        let (handing, found) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(Mutex::new(Vec::new())),
+        );
+        let other_get = Arc::new(Mutex::new(None));
+        let inside: Inside = {
+            let (handing, found) = (handing.clone(), found.clone());
+            let (engine, other_get) = (engine.clone(), other_get.clone());
+            Arc::new(move || {
+                let first = {
+                    let mut found = found.lock().unwrap();
+                    found.push(handing.fetch_add(1, Ordering::SeqCst) + 1);
+                    found.len() == 1
+                };
+                if first {
+                    let asked = ask(&engine, "demo/g/a", &remote_get(), None);
+                    *other_get.lock().unwrap() = Some(asked);
+                }
+                handing.fetch_sub(1, Ordering::SeqCst);
+            })
+        };
+        let opts =
+            remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::Latest);
+        let (issued, leg) = ask_running(&engine, "demo/m/**", &opts, None, Some(inside));
+        assert_eq!(issued, Ok(1), "one leg: the link's peer");
+        sim.reads_until(&engine, "the leg to end", || ended(&leg));
+        let (issued, other) = other_get.lock().unwrap().take().expect("the other get ran");
+        assert_eq!(issued, Ok(1), "CONTROL: the other get is issued");
+        assert!(!ended(&other), "CONTROL: and open");
+        assert_eq!(
+            *found.lock().unwrap(),
+            vec![1; 3],
+            "each held reply with no other being handed"
+        );
+        assert_eq!(leg.lock().unwrap().replies.len(), 3, "each reply once");
+    });
+}
+
 /// A get that consolidates nothing hands its replies to its callback in the order its peer sent
 /// them, each once, and ends once, after the last: three replies on three keys, each handed to its
 /// get by the read itself. Turned red by a reply handed out of its order, lost or handed twice, or
@@ -1822,8 +1876,8 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
 
 /// A get whose one leg is its last and whose request its link refused is refused, and told so: its
 /// callback is told it was refused and handed nothing, though the forget of its last leg ended
-/// the get answered and the ended gets are handed out between that hold and the call's return,
-/// as another thread's step may (`Takes::hands_out_mid_issue`). The CONTROL is the first get,
+/// the get answered and the issue hands out what its holds ended between that hold and the call's
+/// return (`Takes::hands_out_mid_issue`). The CONTROL is the first get,
 /// issued and open. Turned red by a refusal not marked in the hold whose forget ended the get
 /// (`refuse_get_in` in `Session::ask_legs`'s walk of the links, or in its hold of the legs
 /// no link took): the hand-out tells the get answered.
@@ -1862,7 +1916,7 @@ fn a_get_refused_after_its_last_leg_ended_it_is_told_refused_whatever_runs_betwe
 /// the hold after the walk of the groups, whether or not the session joined one, as it does for a
 /// session whose group holds no member. A get whose one link refused its request is refused in
 /// that hold, and told so: its callback is told it was refused and handed nothing, though the
-/// ended gets are handed out between that hold and the call's return
+/// issue hands out what its holds ended between that hold and the call's return
 /// (`Takes::hands_out_mid_issue`). The CONTROL is the first get, issued and open. Turned red by
 /// the asker's end after the groups' walk not refusing a get the call answers an error for
 /// (`Session::ask_legs`): the hand-out tells the get answered.
@@ -1898,8 +1952,8 @@ fn a_get_refused_after_the_groups_walk_is_told_refused_whatever_runs_between() {
     });
 }
 
-/// A get whose ended gets are handed out between the holds of its issue, as another thread's step
-/// may (`Takes::hands_out_mid_issue`), stands through them while its leg is owed: the call
+/// A get whose issue hands out what its holds ended between two of them
+/// (`Takes::hands_out_mid_issue`) stands through them while its leg is owed: the call
 /// answers one leg, the get is open at its return, and the stand-in's reply and Final end it
 /// later. The CONTROL is the hand-out itself, which runs inside the issue. Turned red by an issue
 /// that ends its row in a hold where a leg is still owed (`Session::ask_legs`, the row's end read

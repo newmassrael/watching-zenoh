@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Write which hold ended on the row a get ends, and let go of it in one body.
+'''
+changes = '''
+- test(capi-coop): Ask the second get inside the held reply.
+- refactor(capi-coop): Walk a claim apart from a walk a test names.
+- refactor(capi-coop): Number the claim a get ends under.
+- fix(capi-coop): Hand an ended get out on the thread that ended it.
+- test(capi-coop): Hand a get's held replies on the reading thread.
+'''
+verification = '''
+- coop get 51; session_tables 262; clippy; 16 static gates; size -16, -224, +144 and no RAM; 240 plays of z_client_test passed before the reduction
+'''
+carry = '''
+- api keeps 144 bytes: a correctness fix after a second reduction; the reduced tip was not played
+'''
