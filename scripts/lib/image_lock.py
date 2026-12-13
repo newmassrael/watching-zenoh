@@ -190,6 +190,7 @@ PROGRAM_PACKAGE = {
     "cmake": "cmake",
     "curl": "curl",
     "ld": "binutils",
+    "llvm-symbolizer": "llvm",
     "python3": "python3",
     "qemu-system-arm": "qemu-system-arm",
     "strace": "strace",
@@ -203,6 +204,8 @@ NOT_IN_IMAGE = {
     "a machine tool (bx.toml [tools.zephyr-sdk]).",
     "libprotobuf-dev": "descriptor.proto for protoc, the adjudicator Layer C1bn holds the .proto "
     "door against; the adjudicators stay on the machine.",
+    "llvm": "llvm-symbolizer, which names the functions of a sanitizer's report in Layers Vasan and "
+    "Vtsan; those lanes run on the machines.",
     "netbase": "/etc/protocols, the registry Layer C1bn holds the IP protocol furniture against; "
     "an adjudicator's input, which stays on the machine.",
     "protobuf-compiler": "protoc, the adjudicator of Layer C1bn and the build of mnemosyne-cli, "
@@ -962,24 +965,21 @@ def selftest() -> int:
 
     # Red if the command line build.sh reads gives another variant's words, or takes a name that
     # is no variant's.
-    def cli(*args: str) -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), *args],
-                              capture_output=True, text=True, check=False)
+    def cli(*args: str) -> str:
+        a = parser().parse_args(args)
+        return variant_text(a, asked_variant(a))
 
-    expect(json.loads(cli("--variants").stdout) == [v.name for v in VARIANTS], "--variants")
+    expect(json.loads(cli("--variants")) == [v.name for v in VARIANTS], "--variants")
     for v in VARIANTS:
-        expect(cli("--select-key", "--variant", v.name).stdout.split() == list(v.key),
-               f"--select-key of {v.name}")
-        expect(cli("--context", "--variant", v.name).stdout.split() == list(v.context),
-               f"--context of {v.name}")
-    expect(cli("--select-key", "--variant", "no-such-variant").returncode == 2,
-           "a name that is no variant's is refused")
+        expect(cli("--select-key", "--variant", v.name).split() == list(v.key), f"--select-key of {v.name}")
+        expect(cli("--context", "--variant", v.name).split() == list(v.context), f"--context of {v.name}")
+    refused(lambda: cli("--select-key", "--variant", "no-such-variant"), "a name that is no variant's")
 
     print(f"image_lock selftest: {cases} cases pass")
     return 0
 
 
-def main() -> int:
+def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="the build image's lock, recipe and census")
     group = ap.add_mutually_exclusive_group(required=True)
     group.add_argument("--check", action="store_true")
@@ -997,27 +997,45 @@ def main() -> int:
     group.add_argument("--oci-diff", nargs=2, metavar="TAR")
     ap.add_argument("--variant", metavar="NAME",
                     help="the variant a command is about; bx.toml's [image] select names the default")
-    a = ap.parse_args()
+    return ap
+
+
+def asked_variant(a: argparse.Namespace) -> Variant:
+    """The variant the command `a` is about; BUILD for a command about none."""
+    about = a.recipe_manifest or a.recipe_hash or a.build_args or a.context or a.select_key \
+        or a.workflow_recipe
+    return (variant_named(a.variant) if a.variant else variant_of(read_decl().select)) if about else BUILD
+
+
+def variant_text(a: argparse.Namespace, variant: Variant) -> str | None:
+    """What the command `a` prints where it prints the variants or a fact of `variant`, and None
+    for any other: these read files and nothing else, so the selftest asks them by their words."""
+    if a.variants:
+        return json.dumps([v.name for v in VARIANTS]) + "\n"
+    if a.recipe_manifest:
+        return recipe_manifest(ROOT, variant)
+    if a.recipe_hash:
+        return recipe_hash(ROOT, variant) + "\n"
+    if a.build_args:
+        return "\n".join(build_args(ROOT, variant)) + "\n"
+    if a.context:
+        return "\n".join(variant.context) + "\n"
+    if a.select_key:
+        return " ".join(variant.key) + "\n"
+    return None
+
+
+def main() -> int:
+    a = parser().parse_args()
     if a.selftest:
         return selftest()
     if a.check:
         return check()
     try:
-        about = a.recipe_manifest or a.recipe_hash or a.build_args or a.context or a.select_key \
-            or a.workflow_recipe
-        variant = (variant_named(a.variant) if a.variant else variant_of(read_decl().select)) if about else BUILD
-        if a.variants:
-            print(json.dumps([v.name for v in VARIANTS]))
-        elif a.recipe_manifest:
-            sys.stdout.write(recipe_manifest(ROOT, variant))
-        elif a.recipe_hash:
-            print(recipe_hash(ROOT, variant))
-        elif a.build_args:
-            print("\n".join(build_args(ROOT, variant)))
-        elif a.context:
-            print("\n".join(variant.context))
-        elif a.select_key:
-            print(" ".join(variant.key))
+        variant = asked_variant(a)
+        said = variant_text(a, variant)
+        if said is not None:
+            sys.stdout.write(said)
         elif a.container is not None:
             value, why = container(a.container)
             github_output({"container": value})

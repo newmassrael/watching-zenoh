@@ -2194,6 +2194,7 @@ fn client_config() -> CoopConfig {
         reply_keys: Default::default(),
         wire_dialect: Default::default(),
         liveliness_to_self: None,
+        interest_timeout: None,
         namespace: None,
         gossip: None,
         node: None,
@@ -6884,6 +6885,9 @@ mod walk_lookup;
 // What a listening peer allocates while the faces of the nodes that dial it come and go.
 #[cfg(all(feature = "push", feature = "listen"))]
 mod listener_heap;
+// What a put sent under promises of its faces' room allocates.
+#[cfg(wz_promises)]
+mod promised_put_heap;
 // What a session allocates when it listens on a port again after its open.
 #[cfg(all(feature = "listen", feature = "listen-in-background"))]
 mod relisten_heap;
@@ -7063,6 +7067,17 @@ mod host_unixsock;
 ))]
 #[cfg(feature = "push")]
 mod host_app;
+// A publish to one node that falls back to its groups, over a program that carries a stream
+// beside the groups, the sessions stepped by the test's turns on the simulated world's clock.
+#[cfg(all(
+    unix,
+    feature = "publish-fallback",
+    feature = "app-transport",
+    feature = "listen",
+    feature = "multicast-beside-unicast",
+    feature = "threads"
+))]
+mod publish_fallback;
 // Two sessions over a serial wire of two pty pairs, the line's links composed as every ABI's are.
 #[cfg(all(
     feature = "push",

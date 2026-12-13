@@ -10,7 +10,7 @@
 //! transport of its own: the locator the hub gossips is one the other peer's dial reaches.
 //!
 //! ```text
-//! cargo test -p wz-capi-pico --features gossip,config-document,object-pool,app-transport,time-base,session-step,config-drive --test it files::coop_gossip_mesh::
+//! cargo test -p wz-capi-pico --features gossip,config-document,object-pool,app-transport,time-base,session-step,config-drive --test wz_capi_pico_it files::coop_gossip_mesh::
 //! ```
 //!
 //! The sessions are sessions of the simulated world (`crate::world`) over streams of the

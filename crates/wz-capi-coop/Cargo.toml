@@ -185,6 +185,7 @@ default = [
     "scouting-ext-read-past",
     "outbound-key-canon",
     "declaration-refusal-excludes",
+    "unheld-token-retraction",
     "multicast-locator-keys",
     "query-replies-with-final",
     "multicast-send-hold",
@@ -624,6 +625,15 @@ atomic-tx = ["wz-session-core/publish-statements", "wz-runtime-coop/room-promise
 # nothing. Without it the engine refuses such a publish by name, and its reach of a put keeps no
 # byte of a target, as the zenoh-pico preset builds it.
 publish-target = ["wz-session-core/publish-statements"]
+# `publish-fallback`: a publish addressed to one node that falls back to its groups (its options'
+# `node_fallback`, `wz-session-core`'s `publish-fallback`) is sent, where no face it may use is up
+# to the node under the take that decides it, on the one group of those it may use whose member
+# table holds the node at the lowest place, which every member of that group takes; where such a
+# face is up, on that face alone, its room or none, so the node never takes the publish twice and
+# never one ahead of an earlier one still queued on its face (`peer_target::fallback_leg`).
+# Without it the engine refuses such a publish by name, as it does in the router role, whose
+# router sends the session's publishes to their nodes by its own routes. Off by default.
+publish-fallback = ["publish-target", "group", "wz-session-core/publish-fallback"]
 # `publish-targets`: a publish addressed to a set of nodes, all of them or none (its options'
 # `target_nodes`, `wz-capi-port`'s `publish-targets`, which turns on the session core's), judged once under the take that decides
 # it: sent to the face of each node it names and to no other face, to no group, and to the
@@ -656,11 +666,13 @@ filter-listeners = ["wz-session-core/filter-listeners"]
 # then each group whose member table holds it is asked, and that member's replies and Final alone
 # are taken. Without it the engine refuses such a get by name and asks no link.
 get-to-peer = ["query", "wz-session-core/addressed-gets"]
-# `link-report`: a get's options may carry the caller's report of what became of each of its
-# sends, link by link: each face its walk asks is noted by its link's slot and its peer as its leg
-# is decided, and settled once the plan's write came to it; each group by its slot as its leg is
-# written. Without it the engine refuses a report by name and asks no link, as it does in the
-# router role, whose router asks the faces for the session.
+# `link-report`: a get's or a publish's options may carry the caller's report of what became of
+# each of its sends, link by link: each face it goes to is noted by its link's slot and its peer as
+# its leg is decided, and settled once the leg's write came to it; each group by its slot as its
+# leg is written. A publish is reported where each face's leg is sent apart or under the send lock,
+# and not beside the all-or-none form, a retry or a set of nodes, whose passes note no face; there
+# and without the feature the engine refuses a report by name, as it does in the router role,
+# whose router sends to the faces for the session.
 link-report = ["query", "wz-session-core/link-report"]
 # `link-peer`: each sample, query and reply a face's link carried names the node at the link's far
 # end, as its handshake named it (`wz-session-core`'s `link-peer`), read off the face as the
@@ -824,6 +836,10 @@ outbound-key-canon = [
 # join whose transfer repairs what it missed (`engine::replay::exclude_refusing`). Without it a
 # refusal is the refusing destination's miss alone, as zenoh-pico's peer reads no peer's refusal.
 declaration-refusal-excludes = []
+# `unheld-token-retraction`: a peer's retraction of a token the session does not hold is told under
+# the key its extension carries, as zenoh's session tells it, the session core's feature of the same
+# name. Without it such a retraction tells nothing, as zenoh-pico's session drops it.
+unheld-token-retraction = ["wz-session-core/unheld-token-retraction"]
 # `multicast-locator-keys`: a host group's `#ttl=`, `#bind=` and `#dscp=`, read by the session
 # core's feature of the same name and given to the group's sockets (`host_group`). Without it the
 # three are refused when the group's endpoint is read, and no send socket is marked.
@@ -1625,16 +1641,18 @@ wz-ext-pubsub = { path = "../wz-ext-pubsub", features = ["engine-host", "group-m
 # faces share (`peer-row-pools`), in every test build. The tests select every value of a policy
 # and of a limit, which `policy-selection` and `limit-selection` keep in its domain for the test
 # build alone (the latter in the C library's form), and state each statement of a publish the
-# engine refuses or honours (`publish-statements`, `tests::link_sets`), which a library without
-# them never sees. They read the paths a link's units were read by (`rx-path-counts`), which no
-# library counts. They set the count of moves the delivery plans are read under (`test-doors`), to
-# reach its turn without that many moves.
+# engine refuses or honours (`publish-statements`, `tests::link_sets`), a target's fallback to its
+# groups among them (`publish-fallback`), which a library without them never sees. They read the
+# paths a link's units were read by (`rx-path-counts`), which no library counts. They set the count
+# of moves the delivery plans are read under (`test-doors`), to reach its turn without that many
+# moves.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "limit-selection",
     "test-doors",
     "policy-selection",
     "rx-path-counts",
     "publish-statements",
+    "publish-fallback",
     "pubsub-source-info",
     "peer-row-pools",
     "session-unicast-accept",

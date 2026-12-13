@@ -66,11 +66,13 @@ before submission: nothing of them has to wait for the integrator.
      refused, with the one command that gives the first. A lookup that cannot be made refuses nothing.
 
 Nothing here waits without an end or compiles. The gates of 5 run side by side, beside the rest, and
-are ended `GATE_SECS` after they started; the merges of 1 and 2 are ended `MERGE_SECS` after the first
-started. What was ended is said and refuses nothing, since the integrator judges it again (the lanes,
-for gate `arms`). A gate
-whose binary is not kept for its sources (`scripts/wz-verify.sh`) is said and not run (`no_binary`).
-The seconds of each part are printed.
+are ended `GATE_SECS` after they started, gate 0m, which makes the item's merges again,
+`MERGE_GATE_SECS` later for each of them (a merge it passed once is not made again: its
+`KEPT_MERGES`). The merges of 1 and 2 are ended `MERGE_SECS` after the first started. What was ended is
+said and refuses nothing, since the integrator judges it again (the lanes, for gate `arms`), so a
+time the gate's own work does not fit in lets past what holds the queue. A gate whose binary is not
+kept for its sources (`scripts/wz-verify.sh`) is said and not run (`no_binary`). The seconds of each
+part are printed.
 
 Every object these merges write goes to a directory of this process (`git_tree.scratch_objects`)
 and is gone when the judgment is made. No lane or build runs (owner decision 2026-12-05, no lane
@@ -157,6 +159,10 @@ GATE_LINES_SHOWN = 20
 #: ended by then is said and refuses nothing: the integrator judges it again.
 GATE_SECS = 15.0
 MERGE_SECS = 15.0
+#: The seconds more gate 0m is given for each merge of the item. One whose generated files are derived
+#: again took 11 to 14 s on a workstation of 32 CPUs at a load of 22 (2026-12-13), and an item that is
+#: returned for a merge holds the queue for longer than any item's merges take to read.
+MERGE_GATE_SECS = 30.0
 #: What runs a gate of tools/wz-verify, and the action of bx.toml that makes its binary in the fleet.
 WZ_VERIFY = "scripts/wz-verify.sh"
 WZ_VERIFY_ACTION = "[actions.wz-verify]"
@@ -187,7 +193,9 @@ class TipGate:
     paths that must be the commit's. `reads`, where the gate does not itself read only what the
     item moves, names what it judges by: an item that moves none of it is not judged again. `binary`
     says it runs the binary of tools/wz-verify, which is not built to judge an item. `judge` names
-    what judges the item where the gate did not: for a gate of the hook, the integrator."""
+    what judges the item where the gate did not: for a gate of the hook, the integrator. `each_merge`,
+    where the gate makes each merge of the item again, is the seconds it is given for each of them
+    beside what every gate is given."""
 
     name: str
     script: str
@@ -196,6 +204,7 @@ class TipGate:
     reads: tuple[str, ...] = ()
     binary: bool = False
     judge: str = "the integrator judges it"
+    each_merge: float = 0.0
 
     def argv(self, base: str, range_: str, head: str) -> list[str]:
         return [word.format(base=base, range=range_, head=head) for word in self.command]
@@ -204,7 +213,8 @@ class TipGate:
 #: 1b and 1d are not here: they read what the integrator files on the candidate.
 TIP_GATES = (
     TipGate("0m", "scripts/lib/merge_keeps_parents_gate.py",
-            ("python3", "-I", "-B", "scripts/lib/merge_keeps_parents_gate.py", "--range", "{base}..{head}")),
+            ("python3", "-I", "-B", "scripts/lib/merge_keeps_parents_gate.py", "--range", "{base}..{head}"),
+            each_merge=MERGE_GATE_SECS),
     # The file is sourced and not the program, so `$0` names something else.
     TipGate("0d", "scripts/lib/merge_drivers.py",
             ("python3", "-I", "-B", "scripts/lib/merge_drivers.py", "--check", "--clone", "--tree", "{head}")),
@@ -742,13 +752,14 @@ class Gates:
 
     def __init__(self, root: Path, base: str, head: str, gates: tuple[TipGate, ...] = TIP_GATES,
                  within: float = GATE_SECS, clock: Callable[[], float] = still) -> None:
-        self.within, self.clock, self.ends = within, clock, clock() + within
+        self.within, self.clock, self.began = within, clock, clock()
         self.notes: list[str] = []
         self.running: list[tuple[TipGate, subprocess.Popen, IO[bytes]]] = []
         base = _text(root, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
         head = _text(root, "rev-parse", "--verify", f"{head}^{{commit}}").strip()
         range_ = f"{_text(root, 'merge-base', base, head).strip()}..{head}"
         at_head = _text(root, "rev-parse", "HEAD").strip() == head
+        self.merges = int(_text(root, "rev-list", "--count", "--merges", f"{base}..{head}"))
         for gate in gates:
             if not _text(root, "ls-tree", "--name-only", head, "--", gate.script).strip():
                 self.notes.append(f"gate {gate.name} was not run: {head[:12]} has no {gate.script}")
@@ -775,6 +786,10 @@ class Gates:
                 continue
             self.running.append((gate, run, said))
 
+    def seconds(self, gate: TipGate) -> float:
+        """What `gate` is given, from when the gates started."""
+        return self.within + gate.each_merge * self.merges
+
     def told(self, stages: Stages) -> tuple[list[tuple[TipGate, str]], list[str]]:
         """The gates that refuse the commit, each with the end of what it printed, and a note for
         each that did not judge it. A status reads as the hook reads it (scripts/lib/push-verdict.sh)."""
@@ -782,9 +797,10 @@ class Gates:
         for gate, run, said in self.running:
             try:
                 with stages.of(f"gate {gate.name}"):
-                    status = run.wait(timeout=max(0.0, self.ends - self.clock()))
+                    left = self.began + self.seconds(gate) - self.clock()
+                    status = run.wait(timeout=max(0.0, left))
             except subprocess.TimeoutExpired:
-                self.notes.append(f"gate {gate.name} did not end in {self.within:.0f} s and refuses nothing here: "
+                self.notes.append(f"gate {gate.name} did not end in {self.seconds(gate):.0f} s and refuses nothing here: "
                                   f"{gate.judge}")
                 continue
             if status == 0:
@@ -1285,6 +1301,20 @@ def selftest() -> int:
         # Red when a gate past its time refuses the item, is waited for, or is not said.
         expect("a gate that does not end in its time is a note, and refuses nothing",
                got == [] and len(said) == 1 and "gate slow did not end in 0 s" in said[0], (got, said))
+        # The hook's gate 0m makes each merge of the item again, so its time is the merges'. The item that
+        # waits ends by itself: what is read is whether it was waited for.
+        merged_item = merge_of(judged, judged, main)
+        paced = TipGate("0m", "gate.sh", ("bash", "-c", "sleep 0.2; echo carries; exit 1"), each_merge=600.0)
+        got, said = tip_gates(root, start, merged_item, (paced,), 0.0)
+        # Red when the merges of an item, however many, get the time of one gate, and the refusal is lost.
+        expect("a gate that reads the item's merges is given time for each, and its refusal is told",
+               [(g.name, text) for g, text in got] == [("0m", "carries")] and said == [], (got, said))
+        got, said = tip_gates(root, start, judged, (TipGate("0m", "gate.sh", ("bash", "-c", "sleep 600"),
+                                                            each_merge=600.0),), 0.0)
+        expect("CONTROL: an item with no merge gives it no more time than another gate",
+               got == [] and len(said) == 1 and "gate 0m did not end in 0 s" in said[0], (got, said))
+        shipped = next(g for g in TIP_GATES if g.name == "0m")
+        expect("gate 0m is given time for each merge", shipped.each_merge >= GATE_SECS, shipped.each_merge)
         lanes = TipGate("arms", "gate.sh", ("bash", "-c", "sleep 600", "{range}"), judge="the lanes judge it")
         got, said = tip_gates(root, start, judged, (lanes,), 0.0)
         # Red when a gate the integrator does not run says the integrator judges what it left.

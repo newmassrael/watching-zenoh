@@ -456,6 +456,10 @@ outbound-key-canon = []
 # `wz-runtime-tokio/src/session/mod.rs` @ `/// announces a subscriber it registers. A refusal sends nothing and leaves the row as it was.`),
 # which is the form with the capability off.
 declaration-refusal-excludes = []
+# A retraction of a token not held told under its key (`wz-capi-pico/unheld-token-retraction`):
+# this engine's runtime takes the session core with its defaults, which tell it, so the feature
+# only carries the capability's name.
+unheld-token-retraction = []
 # The numbered key a pico config states its session's limits by (`wz-capi-pico/config-limits`):
 # the pico ABI's own crate reads it on either engine, so the feature only carries the name.
 config-limits = []
@@ -800,6 +804,7 @@ locality-check = ["unstable-api"]
 encoding-parts = ["unstable-api"]
 publication-options = ["unstable-api"]
 publication-targets = ["publication-options"]
+publication-fallback = ["publication-targets", "link-report"]
 publisher-settings = ["unstable-api", "encoding-parts"]
 publisher-metadata = ["publisher-settings"]
 # The tls/ link of the cooperative engine and the doors that place its TLS library's memory
@@ -1093,6 +1098,12 @@ tokio = { version = "1", features = ["test-util"] }
 # Decision D4 — the InitAck a far end answers a scouted open with, from the one source of
 # synthetic session frames.
 wz-session-wire-fixtures = { path = "../wz-session-wire-fixtures" }
+# A publish's fallback of its node to its groups and its report of its sends, which the tests state
+# so that the fan-out's refusal of both is read; the library takes the session core without them.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = [
+    "publish-fallback",
+    "link-report",
+] }
 
 [lints]
 workspace = true

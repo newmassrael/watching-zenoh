@@ -53,10 +53,10 @@ use std::sync::{Arc, Mutex};
 use wz_capi_pico::result::Z_ERR_TRANSPORT_TX_FAILED;
 use wz_capi_pico::{
     z_bytes_copy_from_buf, z_bytes_to_slice, z_closure_sample, z_config_default,
-    z_declare_subscriber, z_loaned_bytes_t, z_loaned_sample_t, z_owned_config_t, z_owned_session_t,
-    z_owned_slice_t, z_owned_subscriber_t, z_put, z_sample_payload, z_session_loan, z_slice_data,
-    z_slice_drop, z_slice_len, z_slice_loan, z_slice_move, z_undeclare_subscriber,
-    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, Z_OK,
+    z_declare_subscriber, z_loaned_bytes_t, z_loaned_sample_t, z_owned_bytes_t, z_owned_config_t,
+    z_owned_session_t, z_owned_slice_t, z_owned_subscriber_t, z_put, z_sample_payload,
+    z_session_loan, z_slice_data, z_slice_drop, z_slice_len, z_slice_loan, z_slice_move,
+    z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, Z_OK,
 };
 
 use crate::streams::Streams;
@@ -181,28 +181,50 @@ fn holds(delivered: &Delivered, size: usize) -> bool {
     delivered.lock().unwrap().contains_key(&size)
 }
 
-/// One `z_put` of `payload` on `key`, asserting it returns `Z_OK`.
-unsafe fn put(session: &z_owned_session_t, key: &std::ffi::CStr, payload: &[u8]) {
+/// The put on `key` of the bytes `bytes` makes, made again after the world turned until the link
+/// has taken it whole, and answering `Z_OK` then.
+///
+/// A chain past what one put places on the link (its bound, `APP_LINK_QUEUE_BYTES`, and its slot)
+/// is the link's to refuse, with `Z_ERR_TRANSPORT_TX_FAILED`, and goes on from where it was cut
+/// when the put is made again: a host profile's ceiling of 300,000 bytes is past the bound of
+/// 262,144. No put is refused for its size, and one within the bound is taken by its first put.
+unsafe fn put_whole(
+    world: &World,
+    session: &z_owned_session_t,
+    key: &std::ffi::CStr,
+    size: usize,
+    bytes: impl Fn() -> z_owned_bytes_t,
+) {
     let mut ke: z_view_keyexpr_t = std::mem::zeroed();
     assert_eq!(z_view_keyexpr_from_str(&mut ke, key.as_ptr()), Z_OK);
-    let mut bytes = std::mem::zeroed();
-    assert_eq!(
-        z_bytes_copy_from_buf(&mut bytes, payload.as_ptr(), payload.len()),
-        Z_OK,
-        "z_bytes_copy_from_buf failed for {} bytes",
-        payload.len()
-    );
-    assert_eq!(
-        z_put(
+    let mut answer = Z_ERR_TRANSPORT_TX_FAILED;
+    for _ in 0..PUTS_PAST_THE_LINKS_BOUND {
+        answer = z_put(
             z_session_loan(session),
             z_view_keyexpr_loan(&ke),
-            wz_capi_pico::z_bytes_move(&mut bytes),
+            wz_capi_pico::z_bytes_move(&mut bytes()),
             std::ptr::null(),
-        ),
-        Z_OK,
-        "z_put returned an error for {} bytes",
-        payload.len()
-    );
+        );
+        if answer != Z_ERR_TRANSPORT_TX_FAILED {
+            break;
+        }
+        world.for_ms(DECLARED_MS);
+    }
+    assert_eq!(answer, Z_OK, "z_put returned an error for {size} bytes");
+}
+
+/// [`put_whole`] of a copy of `payload`.
+unsafe fn put(world: &World, session: &z_owned_session_t, key: &std::ffi::CStr, payload: &[u8]) {
+    put_whole(world, session, key, payload.len(), || {
+        let mut bytes: z_owned_bytes_t = std::mem::zeroed();
+        assert_eq!(
+            z_bytes_copy_from_buf(&mut bytes, payload.as_ptr(), payload.len()),
+            Z_OK,
+            "z_bytes_copy_from_buf failed for {} bytes",
+            payload.len()
+        );
+        bytes
+    });
 }
 
 /// `size` letters kept for as long as the program runs, for a payload that lends their bytes
@@ -217,30 +239,21 @@ fn lent_letters(size: usize) -> &'static std::ffi::CStr {
     )
 }
 
-/// One `z_put` on `key` of a payload lending the bytes of `text`, asserting it returns `Z_OK`.
+/// [`put_whole`] of a payload lending the bytes of `text`.
 unsafe fn put_lent(
+    world: &World,
     session: &z_owned_session_t,
     key: &std::ffi::CStr,
     text: &'static std::ffi::CStr,
 ) {
-    let mut ke: z_view_keyexpr_t = std::mem::zeroed();
-    assert_eq!(z_view_keyexpr_from_str(&mut ke, key.as_ptr()), Z_OK);
-    let mut bytes = std::mem::zeroed();
-    assert_eq!(
-        wz_capi_pico::z_bytes_from_static_str(&mut bytes, text.as_ptr()),
-        Z_OK
-    );
-    assert_eq!(
-        z_put(
-            z_session_loan(session),
-            z_view_keyexpr_loan(&ke),
-            wz_capi_pico::z_bytes_move(&mut bytes),
-            std::ptr::null(),
-        ),
-        Z_OK,
-        "z_put returned an error for {} lent bytes",
-        text.to_bytes().len()
-    );
+    put_whole(world, session, key, text.to_bytes().len(), || {
+        let mut bytes: z_owned_bytes_t = std::mem::zeroed();
+        assert_eq!(
+            wz_capi_pico::z_bytes_from_static_str(&mut bytes, text.as_ptr()),
+            Z_OK
+        );
+        bytes
+    });
 }
 
 #[test]
@@ -253,12 +266,12 @@ fn a_fragmented_put_is_rejoined_up_to_the_ceiling_and_dropped_past_it() {
     unsafe {
         let (acceptor, dialer, mut subscriber) = pair(&world, &streams, &delivered);
 
-        // Each size once, its arrival waited for in turns. Every `z_put` return code is asserted:
-        // the defect's signature is Z_OK *with* no delivery, so a silent drop fails on the
-        // delivery, never on the return code.
+        // Each size put whole, its arrival waited for in turns. The answer of every put is asserted
+        // (`put_whole`): the defect's signature is Z_OK *with* no delivery, so a silent drop fails
+        // on the delivery, never on the return code.
         for &size in SIZES {
             let ke_str = std::ffi::CString::new(format!("frag/{size}")).unwrap();
-            put(&dialer, &ke_str, &payload_of(size));
+            put(&world, &dialer, &ke_str, &payload_of(size));
             world.until(
                 &format!("the subscriber to receive the {size}-byte put"),
                 || holds(&delivered, size),
@@ -269,8 +282,8 @@ fn a_fragmented_put_is_rejoined_up_to_the_ceiling_and_dropped_past_it() {
         // dropped by the acceptor. The put after it rides the same reliable conduit, so once it
         // has arrived the acceptor has read every fragment of the dropped chain before it, and
         // the absence below is a verdict and not an impatience.
-        put_lent(&dialer, c"frag/past", lent_letters(PAST));
-        put(&dialer, c"frag/after", &payload_of(AFTER));
+        put_lent(&world, &dialer, c"frag/past", lent_letters(PAST));
+        put(&world, &dialer, c"frag/after", &payload_of(AFTER));
         world.until(
             &format!(
                 "the session to deliver after a chain past the {CEILING}-byte ceiling: \
@@ -331,45 +344,14 @@ fn a_put_past_every_ceiling_is_sent_as_pico_sends_it_and_dropped_by_the_receiver
         // largest message a session delivers and so no payload past the ceiling. The size of the
         // put is not what this test asks about, the sender's answer past the ceiling is.
         const TOO_BIG: usize = 2 * CEILING;
-        let mut ke: z_view_keyexpr_t = std::mem::zeroed();
-        assert_eq!(
-            z_view_keyexpr_from_str(&mut ke, c"frag/toobig".as_ptr()),
-            Z_OK
-        );
-        let letters = lent_letters(TOO_BIG);
         // The sender is zenoh-pico's on either engine: it fragments the chain and answers Z_OK;
-        // the drop is the receiver's ceiling, held by the test above. A chain past what one put
-        // places on the link (its bound, `APP_LINK_QUEUE_BYTES`, and its slot) is the link's to
-        // refuse, with Z_ERR_TRANSPORT_TX_FAILED, and goes on from where it was cut when the put
-        // is made again after the world has turned: twice a host profile's ceiling of 300,000
-        // bytes is past the bound of 262,144. No put is refused for its size.
-        let mut answer = Z_ERR_TRANSPORT_TX_FAILED;
-        for _ in 0..PUTS_PAST_THE_LINKS_BOUND {
-            let mut bytes = std::mem::zeroed();
-            assert_eq!(
-                wz_capi_pico::z_bytes_from_static_str(&mut bytes, letters.as_ptr()),
-                Z_OK
-            );
-            answer = z_put(
-                z_session_loan(&*dialer),
-                z_view_keyexpr_loan(&ke),
-                wz_capi_pico::z_bytes_move(&mut bytes),
-                std::ptr::null(),
-            );
-            if answer != Z_ERR_TRANSPORT_TX_FAILED {
-                break;
-            }
-            world.for_ms(DECLARED_MS);
-        }
-        assert_eq!(
-            answer, Z_OK,
-            "a put past every ceiling is sent as zenoh-pico sends it, and z_put answers Z_OK"
-        );
+        // the drop is the receiver's ceiling, held by the test above.
+        put_lent(&world, &dialer, c"frag/toobig", lent_letters(TOO_BIG));
 
         // A dropped chain must not cost the session: the receiver discards the chain's fragments
         // and the reliable conduit goes on, so an ordinary put after the dropped chain arrives,
         // and once it has, every fragment of the chain before it has been read.
-        put(&dialer, c"frag/after", &payload_of(AFTER));
+        put(&world, &dialer, c"frag/after", &payload_of(AFTER));
         world.until(
             "the session to deliver after a refused oversize put: the 1-SN gap the refusal \
              leaves in the conduit ring is NOT tolerated",
