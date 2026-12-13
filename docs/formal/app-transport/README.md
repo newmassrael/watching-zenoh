@@ -111,9 +111,9 @@ again with them.
 ## Who closes a link both sides end (2026-12-14)
 
 A link ends from either side, and the two ends can cross. `HANDLES` of `transport.h` says who
-closes it: the session calls no close for a link whose end the program told it first, and closes
-every other link exactly once, also one whose end the program tells while the session is already
-letting it go. `CloseOnce` says at most once and `NoCloseOnGone` is about the first case; two action
+closes it: the session calls no close for a link whose end it heard before it let the link go, and
+closes every other link exactly once, also one whose end the program tells while the session is
+already letting it go. `CloseOnce` says at most once and `NoCloseOnGone` is about the first case; two action
 properties say the rest, by the state the program's word meets:
 
 | State when the program tells the end | In the table | Close |
