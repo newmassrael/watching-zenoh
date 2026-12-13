@@ -157,10 +157,11 @@ const char *wz_capi_c_layout_name(size_t index);
  * `interceptors`, transport/link/tls in one with no tls/ or quic/ link,
  * gateway/south in one without `router-node`. For such a key
  * wz_capi_c_config_disposition answers WZ_CAPI_C_CONFIG_NOT_IN_BUILD.
- * Nor is a key the engine this library's sessions run on drops: the
- * socket buffers of a link on the tokio engine, an interest's wait and
- * the plugins on the cooperative one. For such a key
- * wz_capi_c_config_disposition answers
+ * Nor is a key this library's sessions read and do not act on:
+ * `plugins` in every build, routing/interests/timeout in one with
+ * neither `liveliness-get` nor `router-node`, and
+ * routing/router/linkstate/transport_weights in one without
+ * `router-node`. For such a key wz_capi_c_config_disposition answers
  * WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED. Since revision
  * @abi-revision(config-not-in-build). */
 size_t wz_capi_c_config_honoured_count(void);
@@ -1552,12 +1553,8 @@ z_result_t wz_capi_c_identity_make(const char *certificate,
  * success, which is what the z_* twins do on every path.
  *
  * A session opened as a router (the `router-node` role) routes
- * between its own faces on the cooperative engine and carries these
- * statements as any session does. On the tokio engine it is a node
- * that writes to its faces by its own tables and reads none of them: a
- * call stating one there answers Z_EUNAVAILABLE, the code every
- * operation that node does not carry answers, and sends or declares
- * nothing.
+ * between its own faces and carries these statements as any session
+ * does.
  * ------------------------------------------------------------------ */
 
 /* A call stated something this build's policy does not allow. Nothing

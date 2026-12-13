@@ -209,7 +209,7 @@ os-host = [
     # link's QoS state whatever the build.
     "wz-capi-coop/session-extqos",
     # The region a document names the session by (`region_name`), which upstream's handshake
-    # announces whatever the build, as the tokio engine's does.
+    # announces whatever the build.
     "wz-capi-coop/region-name",
     # A link's buffers as zenoh's pipeline shapes them, of the allocator: the batches of each
     # priority's queue, made at the open or on traffic as `transport/link/tx/queue/allocation/mode`
@@ -329,8 +329,7 @@ concurrent-reads = [
 ]
 # The threads the cooperative engine starts (its read task, a team's owners) named by their role and
 # how many of the role's threads were started before it (`wz-capi-coop`'s `thread-names`), as
-# zenoh-c's runtime names each of its threads. The tokio engine names the threads it starts
-# whatever is named, so nothing is forwarded to it.
+# zenoh-c's runtime names each of its threads.
 thread-names = ["wz-capi-coop?/thread-names"]
 # A listen locator the open does not require tried once and the open going on, one the network
 # refuses listened on again behind it, and a connection that arrives past `accept_pending`
@@ -1006,38 +1005,13 @@ workspace = true
 # (scripts/lib/each_feature.py).
 
 [[package.metadata.wz.each-feature.needs]]
-one-of = ["os-host", "engine-tokio"]
-says = "a build needs an engine to run its sessions"
-
-[[package.metadata.wz.each-feature.excludes]]
-together = ["engine-tokio", "os-host"]
-says = "a build has one engine, and this one names both"
-
-[[package.metadata.wz.each-feature.needs]]
-when = ["engine-tokio"]
-one-of = ["router-node"]
-says = "runs the router node (`router-node`) alone"
+one-of = ["os-host"]
+says = "a build needs the engine its sessions run on"
 
 [[package.metadata.wz.each-feature.needs]]
 when = ["tls-material-at-link", "tls-empty-roots-refused"]
 one-of = ["transport_tls", "transport_quic"]
 says = "are what a TLS link provides"
-
-[[package.metadata.wz.each-feature.excludes]]
-together = ["app-transport", "engine-tokio"]
-says = "opens sessions over the program's transport on the cooperative"
-
-[[package.metadata.wz.each-feature.excludes]]
-together = ["reassembly-router", "engine-tokio"]
-says = "chooses the cooperative engine's (`os-host`) reassembly stage"
-
-[[package.metadata.wz.each-feature.excludes]]
-together = ["config-drive", "engine-tokio"]
-says = "lets the application drive a session on the cooperative engine"
-
-[[package.metadata.wz.each-feature.excludes]]
-together = ["session-step", "engine-tokio"]
-says = "steps a session on the cooperative engine (`os-host`) alone"
 
 # The integration tests as one executable (`scripts/lib/merge_tests.py`), named after the crate:
 # a run of several packages prints a test by its executable's name alone, which must say whose

@@ -5181,15 +5181,9 @@ def lane_forms_derived(decl: dict, arms_text: str, source: pathlib.Path = PICO_S
     a set that would hold no form is not one."""
     import z8_upstream_suite
 
-    coop = sorted(cid for cid, cap in decl["caps"].items() if "c" in cap.get("coop_only_abis", []))
     bundles = sorted(feature for feature in manifest_features(WZ_MANIFEST) if feature.startswith("domain-"))
     arms = pico_header_arms(arms_text)
     sets = {
-        "capi-c-coop": (
-            ("# The capabilities the c ABI carries on its cooperative engine alone (`coop_only_abis` in",
-             "# deploy/wz-config.toml), which C1ch builds on `os-host`."),
-            "the c ABI's capabilities on its cooperative engine alone",
-            {"coop-only": ",".join(coop)} if coop else {}),
         "pico-header-arms": (
             ("# wz's pico C library of each header arm of zenoh-pico: the features the config.h",
              "# zenoh-pico's CMake renders from the arm's options (scripts/lib/pico_header_arms.toml)",
@@ -11021,16 +11015,16 @@ def cmd_selftest() -> int:
                 bad_arms = str(exc)
             # Red if a declaration a lane would read wrong is taken.
             expect(f"{what} in the declaration of the arms is refused", bool(bad_arms))
-        no_coop = {**decl, "caps": {cid: {**cap, "coop_only_abis": []} for cid, cap in decl["caps"].items()}}
         # Red if a set with no form is written, which a lane would read as nothing to build.
-        expect("a derived set with no form is left out", "capi-c-coop" not in lane_forms_derived(no_coop, arms_text))
+        expect("a derived set with no form is left out",
+               "pico-header-arms" not in lane_forms_derived(decl, "\n"))
         import row_table
 
         emitted = row_table.parse(emit_lane_forms(decl))
         # Red if the derived file is not a table of lane forms that holds every derived set.
         expect("the derived forms are a table of lane forms with each set",
                set(row_table.grouped(emitted, "forms"))
-               == {"capi-c-coop", "pico-header-arms", "wz-domain-bundles", "zenoh-examples"})
+               == {"pico-header-arms", "wz-domain-bundles", "zenoh-examples"})
         # Red if the row C1cn builds names other features than the build its environment is
         # resolved and judged for (`stand_in_builds`).
         expect("the form of the family's zenoh on the cooperative engine is the stand-in build judged here",
