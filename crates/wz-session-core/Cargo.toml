@@ -1930,6 +1930,13 @@ link-loss-count = []
 # accessors (the pico ABI's `link-accessors`).
 row-said-at = []
 
+# `told-link-facts`: a change of a session's faces is told with what the link said beyond its row
+# (`face::NumberedRow::said`): the NICs, the name on the peer's certificate, the band and the
+# class its handshake settled, so the snapshot a watcher gathers of the rows says what the
+# snapshot of the standing face says. Off by default, as a watcher of rows reads none of them:
+# named by the engine whose watchers are told snapshots.
+told-link-facts = []
+
 # `declaration-sync-watch`: the no-progress watch of the peer's initial declarations
 # (`DECLARATION_SYNC_RX_NO_PROGRESS_MS` under a reacting `reliable-gap-reconnect`): the progress
 # each event the engine notes shows (`SessionLinkActions::note_declare_finals_in`), the deadline it

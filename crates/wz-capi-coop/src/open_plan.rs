@@ -213,7 +213,8 @@ pub enum PlanNotOpened {
     /// carry, named with the feature that would: the compression
     /// `transport/unicast/compression/enabled` asks for, without `transport-compression`, or
     /// the links to one peer `transport/unicast/max_links` asks for above one, without
-    /// `transport-multilink`, or the admin space `adminspace/enabled` turns on, without
+    /// `transport-multilink`, or the region `region_name` names the session by, without
+    /// `region-name`, or the admin space `adminspace/enabled` turns on, without
     /// `admin-space`. A
     /// link that offered no compression its peer was told to expect would run uncompressed, and
     /// nothing would say so. Kept in every build, so a match on the refusals is one in each.
@@ -295,6 +296,15 @@ impl PlannedOpen {
             return Err(PlanNotOpened::NotInBuild(UnsupportedCapability {
                 capability: "compression",
                 feature: "transport-compression",
+            }));
+        }
+        // A session that names no region is placed in another subregion of its router than the one
+        // the document names it for, and nothing would say so.
+        #[cfg(not(feature = "region-name"))]
+        if plan.offer.region.is_some() {
+            return Err(PlanNotOpened::NotInBuild(UnsupportedCapability {
+                capability: "region_name",
+                feature: "region-name",
             }));
         }
         // A count of links to one peer above one runs the multilink extension, which a build without
@@ -480,6 +490,12 @@ impl PlannedOpen {
             // A plan read for a build without it that stated one of its keys was refused by the key.
             #[cfg(not(feature = "auth-pubkey"))]
             pubkey: None,
+            // The region the document names the node by (`region_name`).
+            #[cfg(feature = "region-name")]
+            region: plan.offer.region.and_then(|region| region.name()),
+            // A plan read for a build without it that names one was refused above.
+            #[cfg(not(feature = "region-name"))]
+            region: None,
             // No document key states one: a test's offer is laid over the planned config.
             handshake_offer: None,
             // The links to one peer the document's `transport/unicast/max_links` states, `None` for
@@ -1713,6 +1729,43 @@ mod tests {
                 r#"{ mode: "client", transport: { unicast: { compression: { enabled: true } } } }"#
             ),
             Some(crate::SessionCompression::Lz4)
+        );
+    }
+
+    /// The region a document names the session by is the one its links announce, and a document that
+    /// names none announces none. Turned red by a factory that leaves the plan's region out, which
+    /// has a router that filters its subregions by name place the session in another one.
+    #[cfg(feature = "region-name")]
+    #[test]
+    fn the_documents_region_is_the_sessions() {
+        let region = |document| opened(document, Some("client"), ROUTER).config.region;
+        assert_eq!(region(r#"{ mode: "client" }"#), None);
+        assert_eq!(
+            region(r#"{ mode: "client", region_name: "north" }"#)
+                .as_ref()
+                .map(|name| name.as_str()),
+            Some("north")
+        );
+    }
+
+    /// A build without `region-name` refuses a document that names the session's region, naming the
+    /// feature, and opens one that names none. Turned red by a factory that drops the region.
+    #[cfg(not(feature = "region-name"))]
+    #[test]
+    fn a_build_without_the_region_name_refuses_a_document_that_names_one() {
+        let made = |document| {
+            PlannedOpen::of(
+                plan(document, Some("client"), ROUTER).expect("a document the reader reads"),
+                choices(),
+            )
+        };
+        assert!(made(r#"{ mode: "client" }"#).is_ok_and(|open| open.config.region.is_none()));
+        assert_eq!(
+            made(r#"{ mode: "client", region_name: "north" }"#).err(),
+            Some(PlanNotOpened::NotInBuild(UnsupportedCapability {
+                capability: "region_name",
+                feature: "region-name",
+            }))
         );
     }
 
