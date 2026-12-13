@@ -1165,7 +1165,7 @@ fn write_with_retry(far: &FarEnd, held: &[Entity], a: &mut Reader) {
     let stated_retry = retry(a);
     let key = view(KEYS[usize::from(a.u8()) % KEYS.len()]);
     // A delete carries no payload to fragment.
-    let chained = door % 2 == 0 && chained(a.len());
+    let chained = door.is_multiple_of(2) && chained(a.len());
     let publisher = held.iter().find_map(|entity| match &entity.held {
         Held::Publisher(p) => Some(&**p),
         _ => None,
