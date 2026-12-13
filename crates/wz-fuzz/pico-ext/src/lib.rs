@@ -9,6 +9,7 @@
 //! package builds it (`../Cargo.toml` says how the features are chosen), and hold every answer to
 //! the door's own documentation in `crates/wz-capi-pico/src`.
 
+pub mod contract;
 pub mod far_end;
 
 use std::ffi::CString;
@@ -85,6 +86,11 @@ impl<'a> Reader<'a> {
 
     pub fn is_empty(&self) -> bool {
         self.data.is_empty()
+    }
+
+    /// How many bytes are left.
+    pub fn len(&self) -> usize {
+        self.data.len()
     }
 }
 

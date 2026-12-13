@@ -13,135 +13,138 @@
 //! plan has real content and still sends nothing. The requirement is about
 //! re-injection, and until this test the tool opened no socket at all.
 //!
-//! # Why the peer is a real wz session and the witness is what it DECODED
+//! # Why the peer is a real session and the witness is what its subscriber heard
 //!
 //! A recording proxy would prove bytes moved; it would not prove they are a
-//! session a conforming peer accepts. So the peer here runs the same
-//! `accept_and_open_session` every wz acceptor runs, completes a real
-//! handshake, and the assertion is on the records its own transport read out of
-//! the frames that arrived, each lent where its frame lies and read as its message.
-//!
-//! Reading the decoded messages rather than declaring a subscriber is
-//! deliberate: `declare_subscriber` would pull the subscriber plane into this
-//! crate's `wz` feature set, and Cargo unifies features across a build, so the
-//! binary under test would silently be built with planes it does not pin. That
-//! is the hazard `run_silent_acceptor_e2e` was written to avoid, one crate
-//! over.
+//! session a conforming peer accepts. So the peer here is a session of the
+//! zenoh API on the cooperative engine, listening on a loopback port, and the
+//! assertion is on what its subscriber was handed: each sample decoded by that
+//! session's own transport, under the key and with the bytes it carried. It
+//! reads them once the tool's transport has closed, which the session tells
+//! after all it was sent on it: no test here waits on a clock.
 
-use std::sync::{Arc, Mutex};
+use std::net::TcpListener;
+use std::process::{Command, Output};
+use std::sync::{Arc, Condvar, Mutex};
 
-use tokio::net::TcpListener;
+use wz_host_test_support::{free_port, refusing_port};
+use zenoh::pubsub::Subscriber;
+use zenoh::sample::SampleKind;
+use zenoh::{Config, Session, Wait};
 
-use wz::runtime_tokio::runtime_impl::TokioTime;
-use wz::runtime_tokio::session_glue::{
-    drive_session_until_terminal_with_extra_deadline, ExtraDeadline, IterationEvent, LoopStages,
-    NetworkMessage, SessionInitParams, SessionTimeouts, SigningKey, WhatAmI,
-};
-use wz::runtime_tokio::session_open::{
-    accept_and_open_session, DialedLink, OpenedSessionParts, DEFAULT_OPEN_TICK_MS,
-};
-use wz_runtime_tokio_test_support::refusing_port;
+/// What the peer decoded: a keyexpr and the payload under it, per sample.
+type Samples = Vec<(String, Vec<u8>)>;
 
-/// Bound on the acceptor's inbound poll, so a handshake regression fails fast
-/// instead of hanging the suite.
-const ITER_CAP: usize = 4096;
+/// What the peer was handed so far, and whether a transport of its closed.
+#[derive(Default)]
+struct Heard {
+    samples: Samples,
+    closed: bool,
+}
 
-/// What the peer decoded: a keyexpr and the payload under it.
-type Heard = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+/// A peer listening on `tcp/127.0.0.1:<port>`, its subscriber on every key
+/// recording each put it is handed.
+struct Peer {
+    session: Session,
+    _subscriber: Subscriber<()>,
+    heard: Arc<(Mutex<Heard>, Condvar)>,
+    port: u16,
+}
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_binary_dials_a_peer_and_that_peer_decodes_the_captured_samples() {
+impl Peer {
+    fn listening() -> Self {
+        let port = free_port();
+        let mut config = Config::default();
+        for (key, value) in [
+            ("mode", String::from("\"peer\"")),
+            ("listen/endpoints", format!("[\"tcp/127.0.0.1:{port}\"]")),
+            ("scouting/multicast/enabled", String::from("false")),
+        ] {
+            config.insert_json5(key, &value).expect("a peer's key");
+        }
+        let session = zenoh::open(config).wait().expect("the peer opens");
+        let heard = Arc::new((Mutex::new(Heard::default()), Condvar::new()));
+        let recorder = heard.clone();
+        let subscriber = session
+            .declare_subscriber("**")
+            .callback(move |sample| {
+                if sample.kind() != SampleKind::Put {
+                    return;
+                }
+                recorder.0.lock().expect("not poisoned").samples.push((
+                    sample.key_expr().as_str().to_owned(),
+                    sample.payload().to_bytes().into_owned(),
+                ));
+            })
+            .wait()
+            .expect("the peer's subscriber");
+        let ends = heard.clone();
+        session
+            .info()
+            .transport_events_listener()
+            .callback(move |event| {
+                if event.kind() == SampleKind::Delete {
+                    ends.0.lock().expect("not poisoned").closed = true;
+                    ends.1.notify_all();
+                }
+            })
+            .background()
+            .wait()
+            .expect("the peer's transport events");
+        Self {
+            session,
+            _subscriber: subscriber,
+            heard,
+            port,
+        }
+    }
+
+    fn locator(&self) -> String {
+        format!("tcp/127.0.0.1:{}", self.port)
+    }
+
+    /// Every sample the subscriber was handed over the tool's one transport, read
+    /// once that transport has closed. Asked only once the tool reported that it
+    /// reached this peer, since one that never dialled closes nothing.
+    fn heard(&self) -> Samples {
+        let (heard, ended) = &*self.heard;
+        ended
+            .wait_while(heard.lock().expect("not poisoned"), |heard| !heard.closed)
+            .expect("not poisoned")
+            .samples
+            .clone()
+    }
+
+    fn close(self) {
+        let _ = self.session.close().wait();
+    }
+}
+
+/// Run the binary under test with `args` to its exit.
+fn replay(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_wz-replay"))
+        .args(args)
+        .output()
+        .expect("the binary runs")
+}
+
+#[test]
+fn the_binary_dials_a_peer_and_that_peer_decodes_the_captured_samples() {
     let scratch = std::env::temp_dir().join(format!("wz-replay-live-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).expect("a scratch directory");
     let capture = scratch.join("two.pcapng");
     std::fs::write(&capture, fixture::two_sample_capture()).expect("a fixture");
+    let peer = Peer::listening();
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("local_addr");
-
-    let heard: Heard = Arc::new(Mutex::new(Vec::new()));
-    let recorder = heard.clone();
-
-    // The acceptor's session engine is `!Send`, so it runs on THIS task rather
-    // than a spawned one -- the arrangement every in-process handshake test in
-    // this workspace uses.
-    let acceptor = async move {
-        let (stream, _peer) =
-            tokio::time::timeout(std::time::Duration::from_secs(8), listener.accept())
-                .await
-                .expect(
-                    "the spawned wz-replay never dialled. A binary that exits on its \
-                     argv never connects, and a bare accept waits for that forever -- \
-                     which does not fail the test, it cancels the job",
-                )
-                .expect("accept");
-        let clock = TokioTime::new();
-        // R2455 — dismantling an `OpenedSession` goes through `into_parts`.
-        let OpenedSessionParts {
-            mut engine,
-            actions,
-            inbound,
-            writer_handle,
-            clock: _,
-        } = accept_and_open_session(
-            DialedLink::Tcp(stream),
-            peer_init_params(),
-            clock,
-            None,
-            DEFAULT_OPEN_TICK_MS,
-        )
-        .await
-        .expect("the replay tool opens a session this peer accepts")
-        .into_parts();
-
-        let mut driver = inbound;
-        let timeouts = SessionTimeouts::spec_defaults();
-        let _ = drive_session_until_terminal_with_extra_deadline(
-            &mut driver,
-            &actions,
-            &mut engine,
-            Some(ITER_CAP),
-            &clock,
-            &timeouts,
-            |event: IterationEvent<'_, '_>| {
-                let IterationEvent::InPlace(record) = event else {
-                    return;
-                };
-                if let Some(sample) = record.to_message().as_ref().and_then(keyexpr_and_payload) {
-                    recorder.lock().expect("not poisoned").push(sample);
-                }
-            },
-            ExtraDeadline {
-                next_ms: || None,
-                revised: None,
-            },
-            // The peer is handed each record lent where its frame lies, and reads its message.
-            LoopStages {
-                intake: (),
-                after_dispatch: || core::future::ready(()),
-            },
-        )
-        .await;
-        drop(actions);
-        writer_handle.drain().await;
-    };
-
-    // The tool under test, as a PROCESS. `--gap 0` because the schedule has its
-    // own tests and a live run that waited its default 100 ms per sample would
-    // only make this test slower.
-    let child = async {
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_wz-replay"))
-            .arg(&capture)
-            .arg("--connect")
-            .arg(format!("tcp/{addr}"))
-            .arg("--gap")
-            .arg("0")
-            .output()
-            .await
-            .expect("the binary runs")
-    };
-
-    let (_, out) = tokio::join!(acceptor, child);
+    // `--gap 0` because the schedule has its own tests and a live run that
+    // waited its default 100 ms per sample would only make this test slower.
+    let out = replay(&[
+        capture.to_str().expect("a UTF-8 path"),
+        "--connect",
+        &peer.locator(),
+        "--gap",
+        "0",
+    ]);
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     let _ = std::fs::remove_dir_all(&scratch);
@@ -154,10 +157,10 @@ async fn the_binary_dials_a_peer_and_that_peer_decodes_the_captured_samples() {
         stdout.contains("2 of 2 emission(s) sent to"),
         "and SAY how many of the plan reached the wire: {stdout}"
     );
-
+    let heard = peer.heard();
+    peer.close();
     // THE CLAIM: the peer decoded the capture's own samples, by keyexpr and by
     // byte. A count alone would pass on a tool that published anything at all.
-    let heard = heard.lock().expect("not poisoned").clone();
     assert_eq!(
         heard,
         vec![
@@ -177,8 +180,8 @@ async fn the_binary_dials_a_peer_and_that_peer_decodes_the_captured_samples() {
 /// arms run against the same acceptor in one test, because the two failures
 /// they exclude are opposite and a suite that only proved the first would ship
 /// a channel that cries wolf on every run.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_alert_reaches_a_peer_and_a_clean_capture_sends_it_nothing() {
+#[test]
+fn the_alert_reaches_a_peer_and_a_clean_capture_sends_it_nothing() {
     let scratch = std::env::temp_dir().join(format!("wz-replay-alert-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).expect("a scratch directory");
     // A record under a keyexpr id this capture never saw declared: read,
@@ -192,87 +195,16 @@ async fn the_alert_reaches_a_peer_and_a_clean_capture_sends_it_nothing() {
     let clean = scratch.join("clean.pcapng");
     std::fs::write(&clean, fixture::clean_capture()).expect("a fixture");
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("local_addr");
-
-    let heard: Heard = Arc::new(Mutex::new(Vec::new()));
-    let recorder = heard.clone();
-
-    let acceptor = async move {
-        let (stream, _peer) =
-            tokio::time::timeout(std::time::Duration::from_secs(8), listener.accept())
-                .await
-                .expect(
-                    "the spawned wz-replay never dialled. A binary that exits on its \
-                     argv never connects, and a bare accept waits for that forever -- \
-                     which does not fail the test, it cancels the job",
-                )
-                .expect("accept");
-        let clock = TokioTime::new();
-        // R2455 — dismantling an `OpenedSession` goes through `into_parts`.
-        let OpenedSessionParts {
-            mut engine,
-            actions,
-            inbound,
-            writer_handle,
-            clock: _,
-        } = accept_and_open_session(
-            DialedLink::Tcp(stream),
-            peer_init_params(),
-            clock,
-            None,
-            DEFAULT_OPEN_TICK_MS,
-        )
-        .await
-        .expect("the alert opens a session this peer accepts")
-        .into_parts();
-
-        let mut driver = inbound;
-        let timeouts = SessionTimeouts::spec_defaults();
-        let _ = drive_session_until_terminal_with_extra_deadline(
-            &mut driver,
-            &actions,
-            &mut engine,
-            Some(ITER_CAP),
-            &clock,
-            &timeouts,
-            |event: IterationEvent<'_, '_>| {
-                let IterationEvent::InPlace(record) = event else {
-                    return;
-                };
-                if let Some(sample) = record.to_message().as_ref().and_then(keyexpr_and_payload) {
-                    recorder.lock().expect("not poisoned").push(sample);
-                }
-            },
-            ExtraDeadline {
-                next_ms: || None,
-                revised: None,
-            },
-            // The peer is handed each record lent where its frame lies, and reads its message.
-            LoopStages {
-                intake: (),
-                after_dispatch: || core::future::ready(()),
-            },
-        )
-        .await;
-        drop(actions);
-        writer_handle.drain().await;
-    };
-
-    let alerting = async {
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_wz-replay"))
-            .arg(&short)
-            .arg("--alert")
-            .arg("--alert-key")
-            .arg("site/health")
-            .arg("--connect")
-            .arg(format!("tcp/{addr}"))
-            .output()
-            .await
-            .expect("the binary runs")
-    };
-
-    let (_, out) = tokio::join!(acceptor, alerting);
+    let peer = Peer::listening();
+    let locator = peer.locator();
+    let out = replay(&[
+        short.to_str().expect("a UTF-8 path"),
+        "--alert",
+        "--alert-key",
+        "site/health",
+        "--connect",
+        &locator,
+    ]);
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
@@ -289,14 +221,15 @@ async fn the_alert_reaches_a_peer_and_a_clean_capture_sends_it_nothing() {
         "and say that it went: {stdout}"
     );
     assert!(
-        stdout.contains(&format!("tcp/{addr} -- 1 emission(s) after 1 attempt(s)")),
+        stdout.contains(&format!("{locator} -- 1 emission(s) after 1 attempt(s)")),
         "naming the destination and what it took: {stdout}"
     );
+    let heard = peer.heard();
+    peer.close();
 
     // THE CLAIM: the peer decoded the notification, under the operator's key,
     // and its body names the leg that was short. A count alone would pass on a
     // tool that published anything at all.
-    let heard = heard.lock().expect("not poisoned").clone();
     assert_eq!(heard.len(), 1, "exactly one notification: {heard:?}");
     assert_eq!(
         heard[0].0, "site/health",
@@ -309,38 +242,23 @@ async fn the_alert_reaches_a_peer_and_a_clean_capture_sends_it_nothing() {
          {body}"
     );
 
-    // THE OTHER HALF, against a fresh acceptor: a capture with nothing to
-    // report must publish nothing. A channel that fires every run is ignored.
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    // THE OTHER HALF: a capture with nothing to report must publish nothing,
+    // and must not even dial. A listener the tool is pointed at holds in its
+    // backlog any connection the tool made, so asking it once the tool has
+    // exited tells whether it dialled without waiting on a dial that never comes.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("local_addr");
-    let quiet: Heard = Arc::new(Mutex::new(Vec::new()));
-    let recorder = quiet.clone();
-    let acceptor = async move {
-        // A connection is never expected here, so the accept is RACED against
-        // the tool finishing rather than awaited -- a bare await would hang the
-        // suite on the behaviour this arm exists to prove.
-        if let Ok(Ok((stream, _))) =
-            tokio::time::timeout(std::time::Duration::from_secs(2), listener.accept()).await
-        {
-            drop(stream);
-            recorder
-                .lock()
-                .expect("not poisoned")
-                .push((String::from("<a session was opened at all>"), Vec::new()));
-        }
-    };
-    let silent = async {
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_wz-replay"))
-            .arg(&clean)
-            .arg("--alert")
-            .arg("--connect")
-            .arg(format!("tcp/{addr}"))
-            .output()
-            .await
-            .expect("the binary runs")
-    };
-    let (_, out) = tokio::join!(acceptor, silent);
+    listener
+        .set_nonblocking(true)
+        .expect("a listener asked without waiting");
+    let out = replay(&[
+        clean.to_str().expect("a UTF-8 path"),
+        "--alert",
+        "--connect",
+        &format!("tcp/{addr}"),
+    ]);
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let dialled = listener.accept().is_ok();
     let _ = std::fs::remove_dir_all(&scratch);
     assert!(
         out.status.success(),
@@ -351,10 +269,7 @@ async fn the_alert_reaches_a_peer_and_a_clean_capture_sends_it_nothing() {
         "and the tool must SAY it sent nothing, so silence and not-running \
          never look alike: {stdout}"
     );
-    assert!(
-        quiet.lock().expect("not poisoned").is_empty(),
-        "a complete capture must not even dial"
-    );
+    assert!(!dialled, "a complete capture must not even dial");
 }
 
 /// R311y750 (carry N3) — the alert FANS to every destination, retries the one
@@ -380,15 +295,15 @@ async fn the_alert_reaches_a_peer_and_a_clean_capture_sends_it_nothing() {
 /// * exit 2 — a named destination that was not reached is a fault. A watchdog
 ///   that exits 0 with half its fan-out unreachable has taught its reader to
 ///   ignore the signal it exists to give.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_alert_fans_to_every_destination_and_retries_the_one_that_is_down() {
+#[test]
+fn an_alert_fans_to_every_destination_and_retries_the_one_that_is_down() {
     let scratch = std::env::temp_dir().join(format!("wz-replay-fan-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).expect("a scratch directory");
     let short = scratch.join("aliased.pcapng");
     std::fs::write(&short, fixture::aliased_capture(false)).expect("a fixture");
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let live_addr = listener.local_addr().expect("local_addr");
+    let peer = Peer::listening();
+    let live = peer.locator();
     // A port nothing listens on, HELD so it refuses for the whole test.
     //
     // R2781 (open-debt item 810) — this used to bind a port to learn a free
@@ -399,95 +314,24 @@ async fn an_alert_fans_to_every_destination_and_retries_the_one_that_is_down() {
     // accepted there. A held, never-listening socket gives the number to
     // nobody. `released_port_gate.py` now refuses the old shape tree-wide.
     let dead = refusing_port();
-    let dead_addr = dead.addr();
+    let dead_locator = format!("tcp/{}", dead.addr());
 
-    let heard: Heard = Arc::new(Mutex::new(Vec::new()));
-    let recorder = heard.clone();
-
-    let acceptor = async move {
-        let (stream, _peer) =
-            tokio::time::timeout(std::time::Duration::from_secs(8), listener.accept())
-                .await
-                .expect(
-                    "the spawned wz-replay never dialled. A binary that exits on its \
-                     argv never connects, and a bare accept waits for that forever -- \
-                     which does not fail the test, it cancels the job",
-                )
-                .expect("accept");
-        let clock = TokioTime::new();
-        // R2455 — dismantling an `OpenedSession` goes through `into_parts`.
-        let OpenedSessionParts {
-            mut engine,
-            actions,
-            inbound,
-            writer_handle,
-            clock: _,
-        } = accept_and_open_session(
-            DialedLink::Tcp(stream),
-            peer_init_params(),
-            clock,
-            None,
-            DEFAULT_OPEN_TICK_MS,
-        )
-        .await
-        .expect("the alert opens a session this peer accepts")
-        .into_parts();
-
-        let mut driver = inbound;
-        let timeouts = SessionTimeouts::spec_defaults();
-        let _ = drive_session_until_terminal_with_extra_deadline(
-            &mut driver,
-            &actions,
-            &mut engine,
-            Some(ITER_CAP),
-            &clock,
-            &timeouts,
-            |event: IterationEvent<'_, '_>| {
-                let IterationEvent::InPlace(record) = event else {
-                    return;
-                };
-                if let Some(sample) = record.to_message().as_ref().and_then(keyexpr_and_payload) {
-                    recorder.lock().expect("not poisoned").push(sample);
-                }
-            },
-            ExtraDeadline {
-                next_ms: || None,
-                revised: None,
-            },
-            // The peer is handed each record lent where its frame lies, and reads its message.
-            LoopStages {
-                intake: (),
-                after_dispatch: || core::future::ready(()),
-            },
-        )
-        .await;
-        drop(actions);
-        writer_handle.drain().await;
-    };
-
-    let alerting = async {
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_wz-replay"))
-            .arg(&short)
-            .arg("--alert")
-            .arg("--connect")
-            .arg(format!("tcp/{live_addr}"))
-            .arg("--connect")
-            .arg(format!("tcp/{dead_addr}"))
-            .arg("--alert-retries")
-            .arg("2")
-            // Short on purpose: this is the retry SCHEDULE's only appearance in
-            // wall-clock, and its shape is measured in `delivery`'s unit tests.
-            .arg("--alert-backoff-ms")
-            .arg("10")
-            .output()
-            .await
-            .expect("the binary runs")
-    };
-
-    let (_, out) = tokio::join!(acceptor, alerting);
+    let out = replay(&[
+        short.to_str().expect("a UTF-8 path"),
+        "--alert",
+        "--connect",
+        &live,
+        "--connect",
+        &dead_locator,
+        "--alert-retries",
+        "2",
+        // Short on purpose: this is the retry SCHEDULE's only appearance in
+        // wall-clock, and its shape is measured in `delivery`'s unit tests.
+        "--alert-backoff-ms",
+        "10",
+    ]);
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    let heard = heard.lock().expect("not poisoned").clone();
     let _ = std::fs::remove_dir_all(&scratch);
 
     assert_eq!(
@@ -501,13 +345,13 @@ async fn an_alert_fans_to_every_destination_and_retries_the_one_that_is_down() {
         "the live destination must still have been delivered to: {stdout}"
     );
     assert!(
-        stdout.contains(&format!(
-            "tcp/{live_addr} -- 1 emission(s) after 1 attempt(s)"
-        )),
+        stdout.contains(&format!("{live} -- 1 emission(s) after 1 attempt(s)")),
         "the reachable one takes ONE attempt: {stdout}"
     );
+    let heard = peer.heard();
+    peer.close();
     assert!(
-        stdout.contains(&format!("tcp/{dead_addr} -- FAILED after 2 attempt(s)")),
+        stdout.contains(&format!("{dead_locator} -- FAILED after 2 attempt(s)")),
         "the unreachable one is retried to the policy's limit and then named: \
          {stdout}"
     );
@@ -533,74 +377,6 @@ async fn an_alert_fans_to_every_destination_and_retries_the_one_that_is_down() {
 /// saw a plan and exit 0 would believe their replay went out.
 #[test]
 fn the_refusal_without_live_is_gated_by_the_lane_and_not_by_this_file() {}
-
-/// Pull the keyexpr and payload out of one decoded message, for the Put shapes
-/// a replay emits.
-fn keyexpr_and_payload(message: &NetworkMessage) -> Option<(String, Vec<u8>)> {
-    use wz_codecs::push::PushOwnedVariant;
-    use wz_codecs::wireexpr::WireexprOwnedVariant;
-    let NetworkMessage::Push(push) = message else {
-        return None;
-    };
-    let put = match &push.body {
-        PushOwnedVariant::CodecZenohMsgPut(m) | PushOwnedVariant::Default { body: m, .. } => m,
-        PushOwnedVariant::CodecZenohMsgDel(_) => return None,
-    };
-    // A replay publishes a LITERAL keyexpr -- it declares no ids of its own --
-    // so the suffix is the whole name and an id here would be a defect rather
-    // than a case to resolve.
-    // Two arms rather than an or-pattern: the local and nonlocal wire forms are
-    // distinct types even though their fields read alike, which is the same
-    // distinction `KeyexprSpaces::resolve` turns into a choice of TABLE.
-    let (id, suffix) = match &push.keyexpr.body {
-        WireexprOwnedVariant::WireexprLocal(a) => (
-            a.id,
-            a.suffix
-                .as_option()
-                .map(|s| s.as_text().into_inner().as_str()),
-        ),
-        WireexprOwnedVariant::WireexprNonlocal(a) => (
-            a.id,
-            a.suffix
-                .as_option()
-                .map(|s| s.as_text().into_inner().as_str()),
-        ),
-    };
-    assert_eq!(id, 0, "a replay must publish literal keyexprs");
-    // The payload is read through the layout SSOT: a replay emits inline Puts,
-    // and a sliced one would be a defect in what the tool sent, not a shape to
-    // flatten here.
-    let payload = wz_session_core::put_payload::inline_bytes(put)
-        .expect("a replay publishes an inline Put")
-        .to_vec();
-    Some((suffix.unwrap_or("").to_string(), payload))
-}
-
-fn peer_init_params() -> SessionInitParams {
-    SessionInitParams {
-        whatami: WhatAmI::Peer,
-        // Distinct from the replay tool's own zid, or the handshake is a node
-        // talking to itself.
-        zid: [0x02, 0x02, 0x02, 0x02].into(),
-        seq_num_res: wz_session_core::policy::SnResolution::Bits32,
-        req_id_res: 2,
-        batch_size: 65535,
-        lease_ms: 10_000,
-        keep_alive: wz::runtime_tokio::session_glue::KeepAliveConf::default(),
-        initial_sn: 0,
-        cookie: Vec::new(),
-        tx_queue: wz::runtime_tokio::session_glue::TxQueueConf::of_snapshot(
-            &wz_runtime_tokio_test_support::fixture_policy(),
-            &wz_session_core::limits::SessionLimits::BUILD,
-        ),
-        link_rx: wz::runtime_tokio::session_glue::LinkRxConf::default(),
-        policy: wz_runtime_tokio_test_support::fixture_policy(),
-        limits: wz_session_core::limits::SessionLimits::BUILD,
-        cookie_signing_key: SigningKey::new(vec![0xAB; 32]).expect("32 bytes").into(),
-        region: None,
-        key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
-    }
-}
 
 // The same two-sample capture the plan tests use, so what goes on the wire is
 // something an earlier test already said the extraction reads.
