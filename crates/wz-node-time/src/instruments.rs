@@ -40,7 +40,6 @@
 use core::alloc::Layout;
 #[cfg(feature = "event-ring")]
 use core::cell::UnsafeCell;
-#[cfg(feature = "event-ring")]
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -52,7 +51,7 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::process_limits::ProcessRows;
 
 #[cfg(feature = "clock-source")]
-use crate::clock_registry::{ClockRegistry, ClockSlot, ReadCallback};
+use crate::clock_registry::{ClockRegistry, ClockSlot, ReadCallback, RegisteredOrSystem};
 #[cfg(feature = "event-ring")]
 use crate::event_log::{EventLog, Slot};
 
@@ -160,6 +159,9 @@ struct Placed {
     clocks_at: usize,
 }
 
+// Out of line: the size of the block, where it lies and where each instrument lies in it are asked
+// in turn, and each inlined copy carried the checks of every step.
+#[inline(never)]
 fn placed(slots: Slots) -> Option<Placed> {
     let layout = Layout::new::<()>();
     #[cfg(feature = "event-ring")]
@@ -329,18 +331,14 @@ impl Instruments {
         {
             // SAFETY: the caller's: the registry's places lie inside the block, aligned, after the
             // log's slots.
-            let base =
-                unsafe { block.as_ptr().add(placed.clocks_at) }.cast::<ClockSlot<ReadCallback>>();
-            // An empty place is not all-zero bytes, so each is written whatever the block held.
-            for at in 0..slots.clocks {
-                // SAFETY: as above.
-                unsafe { base.add(at).write(ClockSlot::new()) };
-            }
-            // SAFETY: the places are written, and are the registry's alone until the release takes
-            // them back, before the block can go.
-            let laid: &'static mut [ClockSlot<ReadCallback>] =
+            let base = unsafe { block.as_ptr().add(placed.clocks_at) }
+                .cast::<MaybeUninit<ClockSlot<ReadCallback>>>();
+            // SAFETY: the places hold whatever the block did, as an unwritten one may, and are the
+            // registry's alone until the release takes them back, before the block can go.
+            let places: &'static mut [MaybeUninit<ClockSlot<ReadCallback>>] =
                 unsafe { core::slice::from_raw_parts_mut(base, slots.clocks) };
-            self.clocks.lend(laid);
+            // An empty place is not all-zero bytes, so each is written whatever the block held.
+            self.clocks.lend_unwritten(places);
         }
         self.word.store(word(generation, OPEN), Ordering::SeqCst);
         Ok(Opened { generation })
@@ -465,6 +463,16 @@ pub fn with_log<R>(each: impl FnOnce(&EventLog<'static>) -> R) -> Result<R, Clos
 #[cfg(feature = "clock-source")]
 pub fn clocks() -> &'static ClockRegistry<'static, ReadCallback> {
     PROCESS.clocks()
+}
+
+/// The time the process's nodes and doors read: its registry of clocks, and the system clock while
+/// none is registered.
+// Out of line: the registry is made the trait's object in this crate, so its readings are compiled
+// once and not again in each crate that reads the time.
+#[cfg(feature = "clock-source")]
+#[inline(never)]
+pub fn epoch() -> RegisteredOrSystem {
+    RegisteredOrSystem(clocks())
 }
 
 /// `each` handed the process's registry of clocks, or the reason the instruments are closed

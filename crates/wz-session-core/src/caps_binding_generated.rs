@@ -34,6 +34,18 @@ pub const KEY_ARENA_BYTES: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::OPEN_COMMITTED_ROWS`] is bound.
+pub const OPEN_COMMITTED_ROWS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Local),
+    range: None,
+    storage: Storage::Quota,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Open),
+    wire: Wire::None,
+};
+
 /// Where [`super::MAX_SUBSCRIPTIONS`] is bound.
 pub const MAX_SUBSCRIPTIONS: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
@@ -328,6 +340,18 @@ pub const ENGINE_ROWS: LimitBinding = LimitBinding {
     driven: Some(Driven::Local),
     range: None,
     storage: Storage::Capacity,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
+/// Where [`super::HELD_COMMITTED_SLOTS`] is bound.
+pub const HELD_COMMITTED_SLOTS: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((0, 4294967295)),
+    storage: Storage::BuildConstant,
     scope: &[Scope::Runtime],
     binding_heap: Some(Binding::Build),
     binding_fixed: Some(Binding::Build),
@@ -788,6 +812,18 @@ pub const GROUP_READS_PER_MOVE: LimitBinding = LimitBinding {
     binding_heap: Some(Binding::Live),
     binding_fixed: Some(Binding::Live),
     wire: Wire::Timing,
+};
+
+/// Where [`super::GROUP_RECEIVE_BURST`] is bound.
+pub const GROUP_RECEIVE_BURST: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((1, 1024)),
+    storage: Storage::Capacity,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
 };
 
 /// Where [`super::ADVANCED_CACHE_BYTES`] is bound.

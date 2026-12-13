@@ -235,7 +235,22 @@ verification to minutes):
    library's threads is read where the sources declare it (`ThreadRole::new("<role>")`) and held to
    the rules a package holds the library's bytes to (`shipped_names.py`), since a debugger and the
    host's process tools show it and the library that ships holds it: a role named by the core is
-   refused, and one in the extension's namespace (`zext-<what it does>`) is public;
+   refused, and one in the extension's namespace (`zext-<what it does>`) is public. A role is the
+   one way a thread of a library is named, whichever engine starts it: a source of any crate that
+   builds a thread of std's itself, names a runtime's workers or hands the system a name is refused,
+   unless it is listed with why no library holds it (`NAMED_PAST_A_ROLE`). The comments of
+   the headers a family ships are held to public names too, where the headers of a library shipped
+   beside them and the package's examples are public as well; a header no package ships
+   (`zext_testing.h`) is not read. The headers of the libraries a release ships beside them that no
+   register numbers (the dissection's and the replay's) name no path, file, module, round, commit or
+   debt item of this repository and no name of wz's that no shipped header holds; they describe
+   zenoh's messages, so a type, a citation of a file of zenoh's public repository, a value of
+   hexadecimal digits in quotes or cut short and an address are public there. And a name of an API
+   (`zext_*`, `z_*`, `zp_*`, `ze_*`, `zc_*`) that a comment of any of those headers says is one a
+   program can use: a header shipped with it declares it, a header of the pico ABI does, or it is
+   zenoh-pico's or zenoh-c's own, which is read from the baselines and the sources of the library that
+   exports it, since their headers are not in this repository. A name with a part left open
+   (`zext_X_options_default`, `z_ring_channel_*_new`) is held to be the shape of one that is there;
 7. **main holds no pending record**: pre-push gate 1b (`abi_register.py --landed <sha>:`)
    refuses a push to `main` whose commit holds a file under `docs/abi/pending/`.
 

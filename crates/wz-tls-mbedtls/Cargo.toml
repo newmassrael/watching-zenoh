@@ -91,6 +91,14 @@ wz-command-seal = { path = "../wz-command-seal" }
 # The vectors of RFC 9001 appendix A, which the `quic` tests hold the library to.
 wz-quic = { path = "../wz-quic", features = ["conformance"] }
 
+# What a record of 1 KB costs, sealed and opened (benches/record_cost.rs): the instrument a change
+# of the library's configuration is held to, the same program built before and after. `harness =
+# false` because the libtest bench harness is nightly-only and this toolchain is pinned stable.
+[[bench]]
+name = "record_cost"
+harness = false
+required-features = ["vendored"]
+
 [features]
 # `wz-runtime-coop`'s session tier needs a form of its task pool, and the two forms are mutually
 # exclusive selectors; the default is the heap form, as `wz-runtime-posix`'s is, so a

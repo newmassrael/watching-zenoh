@@ -28,6 +28,12 @@ Each allocated section of the library is one part, by its flags, type and name (
 - `other`: every other allocated section: unwind tables, the tables of the dynamic linker,
   the GOT, the init arrays.
 
+The `ship` image is a DLL (scripts/lib/ship_image.py), whose parts follow its sections' flags
+(`pe_part`): what executes is `text`, what is written `data` or, with no initial image, `bss`, and
+every other section the loader keeps is `rodata`, the unwind and import tables among them. A DLL is
+shipped with them, and the release's row of deploy/pico_host_ceiling.json counts them in its text, so
+this image has no `other` and its `text` and `rodata` are that row's text.
+
 FLASH is text + rodata + data.rel.ro + data, and RAM is data + bss. An image grew when its flash or
 its RAM grew. `other` is printed and not judged: it is what a host shared library carries for its
 loader and its unwinder, which the device images these libraries stand for do not.
@@ -47,6 +53,23 @@ fingerprint (`fingerprint_key`): one tree has a receipt for each fingerprint it 
 and a build under a new one replaces none. A receipt of the older name `<image>.r3` is read as one
 more receipt of its tree, of the fingerprint it holds and no known machine.
 
+## A capability turned on
+
+The shipped profile gains capabilities, and a verdict that only reads its size would call each one
+growth, or, if it passed the growth, hide what every other capability grew beside it. So a `ship`
+receipt names the capabilities it was built with (`CAP` lines), and where the base's and the head's
+differ (`common`) the two are compared as built with the capabilities both have: that pair must not
+grow, as any image's must not. What the head's whole DLL holds over its own DLL of the common
+capabilities is the value of those the change turned on, and it is stated with them (`value`): a row
+of deploy/ship_capabilities.toml (scripts/lib/row_table.py),
+
+    "<capability>[, <capability>...]" = "flash <bytes>, ram <bytes>: <why the release carries it>"
+
+one row for each capability turned on or one for several, the several in order. The rows of what was
+turned on must sum to the value read, within `near`; a capability with no row, a row that says
+another value and a row of a capability the head's profile does not have are findings, each printed
+with the row to commit. The row stays as the record of what the capability cost when it came in.
+
 ## Only images of one fingerprint compare
 
 The same tree built on two machines is not always the same image: one pair of builds of one
@@ -57,7 +80,8 @@ judging it as one is wrong both ways. So a receipt names what wrote the image: t
 library (`getconf GNU_LIBC_VERSION`), the digest of each start file and static library the C
 driver links into a shared library (`crt`), the linker cargo was pointed at (`linker`), and the
 digest of the library's `.comment`, where its compiler and linker name themselves. Two receipts
-whose fingerprints differ in any line are not compared: exit 2, with the lines that differ.
+whose fingerprints differ in any line are not compared: exit 2, with the lines that differ. One
+line is of the base alone, `lints` (see "A base a new compiler would refuse").
 
 ## A pair is chosen, or built, under one fingerprint
 
@@ -102,6 +126,20 @@ is its own, so a head is not built to a fingerprint it cannot have. The base bui
 compiler gives the toolchain's share (`share`): one line of each image, the flash and RAM the
 compiler moved, which the landing's record keeps and nothing judges.
 
+## A base a new compiler would refuse
+
+wz's workspace denies every warning, and a newer compiler warns of code an older one took: the base
+of a landing that moves the toolchain then does not compile by the head's, whatever it weighs
+(rust 1.100 deprecated `fetch_update`, which a base of 1.97 calls). So a base built by the head's
+toolchain is built with the lints its workspace denies or forbids brought down to warnings
+(`warned`), in the manifest of the base worktree for that build alone. A lint level is no argument
+of code generation, and the same tree built both ways has the same sections and the same symbols.
+
+The build is said in its receipt: `FP lints warned`. So it is a receipt of its own beside one of the
+same tree with its lints held, and it stands for a base alone (`stands_for`): it compares with a
+head whose every other line it shares, and a receipt that has the line is never a head, whose lints
+hold as the landing's own build holds them. The head is always built as its tree states it.
+
 bx places a run by the machine's room and the tree's needs, and takes no version of a system tool
 as a need (bx docs/rfc/0078, 8: a declared expected version is an open decision of its owner), so
 the machine is named with `--host`, and the receipt the build leaves is
@@ -123,6 +161,13 @@ compared with a receipt of another fingerprint.
   fingerprints looked for and why when no pair can be built. `--tried` names each build this
   verdict already sent, with why when bx placed nothing there.
   `--toolchain-moved`: the two trees name other toolchains, and every base is built with the head's.
+- `common --receipts DIR --image I --base-tree T --head-tree T BASE HEAD`: from the receipts of two
+  whole images, one tab-separated line: `same`, or `split <image> <capabilities>`, the name the pair
+  of the common capabilities is kept under and those capabilities, comma-separated. A side that has
+  no other capability is that pair's receipt already, and is kept under that name too.
+- `value --label L --rows FILE BASE COMMON HEAD`: hold the rows of FILE to what HEAD holds over
+  COMMON, the head built with the capabilities it shares with BASE (HEAD itself when it turned none
+  on); exit 0 when they state it, 1 on a finding, 2 when a file cannot be read.
 - `keep --receipts DIR --tree T --image I FILE`: keep FILE, one build's receipt, under the key of
   its fingerprint, and print where.
 - `share --receipts DIR --image I [--candidates FILE] [--built] BASE JUDGED`: the toolchain's share
@@ -131,6 +176,8 @@ compared with a receipt of another fingerprint.
   tab-separated line: `share <line>`, or `build <host|-> <why>` to build the base by its own
   toolchain where JUDGED was built (`-`: where bx places it), or, with `--built` (that build was
   made), `none <why>`; exit 2 when a receipt cannot be read.
+- `warned`: the workspace manifest on stdin, printed with the lints it denies or forbids brought
+  down to warnings.
 - `--selftest`: the verdict of synthetic receipts, a literal moved into a named table among them,
   and the plans of synthetic stores of receipts.
 """
@@ -146,13 +193,28 @@ import re
 import sys
 import tempfile
 from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import row_table  # noqa: E402  (the form of the capabilities' values)
 
 #: The parts flash and RAM are made of, in the order they are printed.
 FLASH = ("text", "rodata", "data.rel.ro", "data")
 RAM = ("data", "bss")
 PARTS = ("text", "rodata", "data.rel.ro", "data", "bss", "other")
+#: The characteristics of a section of a DLL (PE/COFF) its part is read from.
+PE_UNINITIALIZED, PE_DISCARDABLE = 0x00000080, 0x02000000
+PE_EXECUTE, PE_WRITE = 0x20000000, 0x80000000
+#: The value a row of deploy/ship_capabilities.toml states.
+STATED = re.compile(r"flash (-?[0-9]+), ram (-?[0-9]+): (\S.*)")
+#: A crate's disambiguator in a demangled name: a hash of its version and features, so it moves when a
+#: capability is turned on and no body did.
+DISAMBIGUATOR = re.compile(r"(?<=\w)\[[0-9a-f]{9,16}\]")
+#: How near the value read a stated one is: this many bytes, or this share of it when that is more.
+#: The same capability reads a little differently over another base.
+NEAR_BYTES, NEAR_SHARE = 256, 0.02
 #: The symbols of a library the verdict lists, the kinds `nm` gives code, constants and data.
 SYMBOL_KINDS = frozenset("tTrRdDbB")
 SHOWN = 5
@@ -171,6 +233,13 @@ HERE = "."
 #: The fingerprint's lines a toolchain move changes: the compiler, and the digest of the library's
 #: `.comment`, where the compiler names itself.
 TOOLCHAIN_KEYS = frozenset(("rustc", "comment"))
+
+
+#: The fingerprint's line of a base built with its denied lints brought down to warnings, and its value.
+LINTS_KEY, LINTS_WARNED = "lints", "warned"
+#: The header of a manifest's table, and one that states lint levels.
+_TABLE = re.compile(r"^\s*\[")
+_LINT_TABLE = re.compile(r"^\s*\[(?:workspace\.)?lints[.\]]")
 
 
 class Unreadable(Exception):
@@ -193,6 +262,18 @@ def part(name: str, kind: str, flags: str) -> str | None:
     if name in (".data", ".tdata") or name.startswith(".data."):
         return "data"
     return "other"
+
+
+def pe_part(flags: int) -> str | None:
+    """The part a section of a DLL with the characteristics `flags` counts in; `None` for one the
+    loader drops once the image is placed (`.reloc`)."""
+    if flags & PE_DISCARDABLE:
+        return None
+    if flags & PE_UNINITIALIZED:
+        return "bss"
+    if flags & PE_WRITE:
+        return "data"
+    return "text" if flags & PE_EXECUTE else "rodata"
 
 
 def section_line(line: str) -> tuple[str, str, int, str] | None:
@@ -223,6 +304,8 @@ class Receipt:
         self.symbols: dict[str, int] = defaultdict(int)
         self.fingerprint: dict[str, list[str]] = defaultdict(list)
         self.host: str | None = None
+        self.capabilities: frozenset[str] = frozenset(
+            line[4:].strip() for line in text.splitlines() if line.startswith("CAP "))
         sections = symbols = 0
         for line in text.splitlines():
             if line.startswith("HOST "):
@@ -241,12 +324,20 @@ class Receipt:
                 if where is not None:
                     self.parts[where] += size
                     sections += 1
+            elif line.startswith("PSEC "):
+                p = line.split()
+                if len(p) != 4 or not p[2].isdigit() or not re.fullmatch(r"[0-9a-f]+", p[3]):
+                    raise Unreadable(f"{what}: a DLL's section line is not `PSEC <name> <size> <flags>`: {line!r}")
+                where = pe_part(int(p[3], 16))
+                if where is not None:
+                    self.parts[where] += int(p[2])
+                    sections += 1
             elif line.startswith("SYM "):
                 p = line.split(None, 3)
                 if len(p) != 4 or not p[1].isdigit():
                     raise Unreadable(f"{what}: a symbol line is not `SYM <size> <kind> <name>`: {line!r}")
                 if p[2] in SYMBOL_KINDS:
-                    self.symbols[f"{p[2]} {p[3]}"] += int(p[1])
+                    self.symbols[f"{p[2]} {DISAMBIGUATOR.sub('', p[3])}"] += int(p[1])
                     symbols += 1
         if not sections:
             raise Unreadable(f"{what}: no allocated section (a receipt of the symbols alone is an old "
@@ -275,11 +366,32 @@ def moved_symbols(base: Receipt, head: Receipt) -> list[tuple[int, str]]:
     return sorted(moved, key=lambda m: (-m[0], m[1]))
 
 
+def stands_for(fingerprint: dict[str, list[str]], side: str) -> dict[str, list[str]] | None:
+    """The fingerprint a receipt compares by as `side`: its own less `LINTS_KEY` for the base;
+    `None` for a head that has that line, which is no head (see "A base a new compiler would refuse")."""
+    if LINTS_KEY not in fingerprint:
+        return fingerprint
+    return {k: v for k, v in fingerprint.items() if k != LINTS_KEY} if side == "base" else None
+
+
 def unlike(base: Receipt, head: Receipt) -> list[str]:
-    """Each line of the fingerprint the two receipts do not share, `<key>: <base> | <head>`."""
+    """Each line of the fingerprint that keeps the two receipts apart, `<key>: <base> | <head>`."""
     keys = list(base.fingerprint) + [k for k in head.fingerprint if k not in base.fingerprint]
     return [f"{k}: {'; '.join(base.fingerprint.get(k, ['-']))} | {'; '.join(head.fingerprint.get(k, ['-']))}"
-            for k in keys if base.fingerprint.get(k) != head.fingerprint.get(k)]
+            for k in keys if (k in head.fingerprint if k == LINTS_KEY
+                              else base.fingerprint.get(k) != head.fingerprint.get(k))]
+
+
+def warned(manifest: str) -> str:
+    """`manifest` with every lint its lint tables deny or forbid brought down to a warning."""
+    out, lints = [], False
+    for line in manifest.splitlines(keepends=True):
+        if _TABLE.match(line):
+            lints = _LINT_TABLE.match(line) is not None
+        elif lints and not line.lstrip().startswith("#"):
+            line = re.sub(r'"(?:deny|forbid)"', '"warn"', line)
+        out.append(line)
+    return "".join(out)
 
 
 def verdict(label: str, base: Receipt, head: Receipt) -> tuple[bool, list[str]]:
@@ -320,6 +432,108 @@ def compare(label: str, base_path: Path, head_path: Path, diff: Path) -> int:
         for d, k in moved[:SHOWN]:
             print(f"      {d}\t{k}"[:166])
     return 1 if grew else 0
+
+
+# -- a capability turned on -----------------------------------------------------------------------
+
+def common_name(image: str, capabilities: list[str]) -> str:
+    """The name the pair of `image` built with `capabilities` alone is kept under."""
+    return f"{image}-at-{hashlib.sha256(','.join(capabilities).encode()).hexdigest()[:12]}"
+
+
+def common_main(args: argparse.Namespace) -> int:
+    try:
+        base = Receipt(args.base.read_text(), str(args.base))
+        head = Receipt(args.head.read_text(), str(args.head))
+        if base.capabilities == head.capabilities:
+            print("same")
+            return 0
+        both = sorted(base.capabilities & head.capabilities)
+        if not both:
+            raise Unreadable(f"{args.base} and {args.head} share no capability, so no pair of them compares")
+        name = common_name(args.image, both)
+        for tree, path, receipt in ((args.base_tree, args.base, base), (args.head_tree, args.head, head)):
+            if receipt.capabilities == frozenset(both):
+                keep(args.receipts, tree, name, path)
+    except (OSError, Unreadable) as err:
+        print(f"size-verdict: {err}", file=sys.stderr)
+        return 2
+    print(f"split\t{name}\t{','.join(both)}")
+    return 0
+
+
+def near(stated: int, read: int) -> bool:
+    """Whether a stated value says the value read."""
+    return abs(stated - read) <= max(NEAR_BYTES, NEAR_SHARE * abs(read))
+
+
+def value_findings(rows: dict[str, str], base: Receipt, common: Receipt, head: Receipt) -> list[str]:
+    """What `rows` (capabilities -> value) do not say of the capabilities `head` has and `base` does
+    not, whose value is what `head` holds over `common`."""
+    on = head.capabilities - base.capabilities
+    flash, ram = head.flash() - common.flash(), head.ram() - common.ram()
+    findings: list[str] = []
+    covered: set[str] = set()
+    said_flash = said_ram = 0
+    for key, value in rows.items():
+        names = key.split(", ")
+        stated = STATED.fullmatch(value)
+        if stated is None or names != sorted(set(names)):
+            findings.append(f'the row "{key}" is not "<capability>[, <capability>...]", in order and each once, '
+                            '= "flash <bytes>, ram <bytes>: <why>"')
+            continue
+        absent = [n for n in names if n not in head.capabilities]
+        if absent:
+            findings.append(f'the row "{key}" names {", ".join(absent)}, which the profile does not have: '
+                            "it leaves with the capability")
+            continue
+        new = [n for n in names if n in on]
+        if not new:
+            continue
+        if len(new) != len(names):
+            findings.append(f'the row "{key}" states one value for what this change turns on ({", ".join(new)}) and '
+                            "what the base already has: give what it turns on a row of its own")
+            continue
+        twice = [n for n in names if n in covered]
+        if twice:
+            findings.append(f'the row "{key}" states {", ".join(twice)} a second time')
+            continue
+        covered.update(names)
+        said_flash += int(stated.group(1))
+        said_ram += int(stated.group(2))
+    if findings:
+        return findings
+    owed = sorted(on - covered)
+    if owed:
+        return [f"{', '.join(owed)} turned on with no value stated; the row to commit, with why the release "
+                f'carries it: "{", ".join(owed)}" = "flash {flash - said_flash}, ram {ram - said_ram}: <why>"']
+    if on and not (near(said_flash, flash) and near(said_ram, ram)):
+        return [f"{', '.join(sorted(on))} read flash {flash}, ram {ram}, and the rows state flash {said_flash}, "
+                f"ram {said_ram}: state what is read"]
+    return []
+
+
+def value_main(args: argparse.Namespace) -> int:
+    try:
+        rows = row_table.parse(args.rows.read_text(encoding="utf-8")).values()
+        base, common, head = (Receipt(p.read_text(), str(p)) for p in (args.base, args.common, args.head))
+        differ = unlike(common, head)
+        if differ:
+            raise Unreadable(f"{args.label}: the head and the head of the common capabilities were built by "
+                             f"different tools: {'; '.join(differ)[:400]}")
+    except (OSError, ValueError, Unreadable) as err:
+        print(f"size-verdict: {err}", file=sys.stderr)
+        return 2
+    on, off = sorted(head.capabilities - base.capabilities), sorted(base.capabilities - head.capabilities)
+    if on:
+        print(f"  {args.label:<6} turned on {', '.join(on)}: flash {head.flash() - common.flash():+d}  "
+              f"ram {head.ram() - common.ram():+d}")
+    if off:
+        print(f"  {args.label:<6} turned off {', '.join(off)}, so the base is read without them")
+    findings = value_findings(rows, base, common, head)
+    for finding in findings:
+        print(f"      {finding}")
+    return 1 if findings else 0
 
 
 # -- the receipts of a tree, by fingerprint -----------------------------------------------------
@@ -489,12 +703,15 @@ def held(fingerprint: dict[str, list[str]], name: str) -> str:
 
 def agreement(fingerprint: dict[str, list[str]], said: dict[str, str]) -> tuple[str, list[str]]:
     """Whether a machine's tools, as bx says them, are the fingerprint's: `agrees` when every name of
-    `ASKED` is said and the same, `differs` with the lines when one is said otherwise, else `unsaid`."""
-    differ = [f"{n}: {held(fingerprint, n)} | {said[n]}" for n in ASKED
+    `ASKED` the fingerprint holds is said and the same, `differs` with the lines when one is said
+    otherwise, else `unsaid`. A tool it does not hold wrote nothing of the image (the `ship` DLL is the
+    toolchain's alone)."""
+    asked = [n for n in ASKED if n in fingerprint]
+    differ = [f"{n}: {held(fingerprint, n)} | {said[n]}" for n in asked
               if n in said and said[n] != held(fingerprint, n)]
     if differ:
         return "differs", differ
-    return ("agrees" if all(n in said for n in ASKED) else "unsaid"), []
+    return ("agrees" if asked and all(n in said for n in asked) else "unsaid"), []
 
 
 # -- the next step of one image's verdict -----------------------------------------------------
@@ -552,14 +769,17 @@ def plan(base: list[Kept], head: list[Kept], built: dict[str, list[str]], versio
     `("ask-candidates",)`, `("ask-versions",)` or `("cannot", why)`. Two receipts of different keys
     are never given to compare, and no machine is named to bx before bx said it takes the run there.
     `versions` and `candidates` are `None` until bx was asked. When the toolchain moved, a base
-    receipt is never wanted for the head (see "A landing that moves the toolchain")."""
-    pairs = [(min(b.mtime, h.mtime), b.key, b, h) for b in base for h in head if b.key == h.key]
+    receipt is never wanted for the head (see "A landing that moves the toolchain"), and one whose
+    lints were warned never is: the toolchain that built it is not its tree's."""
+    head = [h for h in head if stands_for(h.fingerprint, "head") is not None]
+    pairs = [(min(b.mtime, h.mtime), b.key, b, h) for b in base for h in head
+             if stands_for(b.fingerprint, "base") == h.fingerprint]
     if pairs:
         _, _, b, h = max(pairs, key=lambda p: (p[0], p[1]))
         return ("compare", str(b.path), str(h.path))
     trees = {"base": base, "head": head}
     wanted = sorted(((k, side) for side in SIDES for k in trees[side]
-                     if not (toolchain_moved and side == "base")), key=lambda t: (-t[0].mtime, t[1]))
+                     if side == "head" or not (toolchain_moved or LINTS_KEY in k.fingerprint)), key=lambda t: (-t[0].mtime, t[1]))
     looked: list[str] = []
     for want, side in wanted:
         build = other_side(side)
@@ -577,12 +797,15 @@ def plan(base: list[Kept], head: list[Kept], built: dict[str, list[str]], versio
     # on one of those is the common case, and it proves its fingerprint by its receipt.
     if wanted and versions is None:
         return ("ask-versions",)
-    order = sorted(SIDES, key=lambda s: (bool(trees[s]), SIDES.index(s)))
+    # Where the toolchain moved, a base first is built for a head that can still land under another
+    # fingerprint and is never built to the base's.
+    order = sorted(reversed(SIDES) if toolchain_moved else SIDES, key=lambda s: bool(trees[s]))
     for side in order:
         if (side, "-") not in tried:
             return ("build", side, "-", f"the {side} where bx places it: no machine is left for a "
                     "fingerprint of the other side's receipts" if wanted else
-                    f"the {side} where bx places it: neither tree has a receipt")
+                    f"the {side} where bx places it: " + ("no receipt is one a head is built to" if trees["base"]
+                                                          else "neither tree has a receipt"))
     for side in SIDES:
         if tried[(side, "-")]:
             looked.append(f"the {side} where bx places it: {tried[(side, '-')]}")
@@ -626,9 +849,9 @@ def plan_main(args: argparse.Namespace) -> int:
 # -- the toolchain's share -----------------------------------------------------------------------
 
 def toolchain_only(a: dict[str, list[str]], b: dict[str, list[str]]) -> bool:
-    """Whether two fingerprints differ, and only in the toolchain's lines."""
-    keys = set(a) | set(b)
-    moved = {k for k in keys if a.get(k) != b.get(k)}
+    """Whether two fingerprints of one base differ, and only in the toolchain's lines."""
+    a, b = (stands_for(f, "base") or {} for f in (a, b))
+    moved = {k for k in set(a) | set(b) if a.get(k) != b.get(k)}
     return bool(moved) and moved <= TOOLCHAIN_KEYS
 
 
@@ -704,12 +927,45 @@ BASE_SYMBOLS = {"T wz::step": 4000, "r wz::ENCODING_NAMES": 140, "d wz::TABLE": 
                 "D wz::CONFIG": 64, "B wz::STATE": 128}
 
 
+MANIFEST = """[workspace]
+members = ["a"]  # "deny" is a word of a member's here
+[workspace.lints.rust]
+# "deny" in a comment stays
+warnings = "deny"
+unsafe_code = { level = "forbid", priority = 1 }
+unused = "allow"
+[workspace.lints.clippy]
+all = "deny"
+[profile.release]
+panic = "deny"
+"""
+
+
 def selftest() -> int:
     failures: list[str] = []
 
     def expect(what: str, ok: bool, got: object = "") -> None:
         if not ok:
             failures.append(f"{what}: {got!r}")
+
+    changed = [(a, b) for a, b in zip(MANIFEST.splitlines(), warned(MANIFEST).splitlines()) if a != b]
+    expect("each lint denied or forbidden is warned of, in the lint tables alone",
+           len(warned(MANIFEST).splitlines()) == len(MANIFEST.splitlines())
+           and [b for _, b in changed] == ['warnings = "warn"', 'unsafe_code = { level = "warn", priority = 1 }',
+                                           'all = "warn"'], changed)
+    expect("a package's own lint table is read as the workspace's",
+           warned('[lints.rust]\nwarnings = "deny"\n') == '[lints.rust]\nwarnings = "warn"\n')
+    expect("a manifest that denies nothing stays as it is", warned("[package]\nname = \"deny\"\n")
+           == "[package]\nname = \"deny\"\n")
+    said_manifest, stdin = io.StringIO(), sys.stdin
+    sys.stdin = io.StringIO(MANIFEST)
+    try:
+        with contextlib.redirect_stdout(said_manifest):
+            warned_rc = main(["warned"])
+    finally:
+        sys.stdin = stdin
+    expect("warned prints the manifest of its stdin", warned_rc == 0 and said_manifest.getvalue() == warned(MANIFEST),
+           said_manifest.getvalue())
 
     def judge(sections: dict[str, int], symbols: dict[str, int]) -> tuple[bool, Receipt, Receipt]:
         base = Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS), "base")
@@ -1013,6 +1269,42 @@ def selftest() -> int:
         got = share_step(kept(store, "T16", "x", []), judged_of(here_base), everyone, False)
         expect("a judged base built here gives a build bx places", got[:2] == ("build", "-"), got)
 
+        # A base the head's compiler would refuse, built with its denied lints as warnings.
+        fp_warned = fp_new + f"FP {LINTS_KEY} {LINTS_WARNED}\n"
+        new_head18 = put("T18", fp_new, "pc2")
+        own_base17 = put("T17", fp_a, "pc1")
+        lax_base = put("T17", fp_warned, "pc2")
+        expect("a base whose lints were warned is a receipt of its own", lax_base.name != new_head18.name
+               and own_base17 != lax_base, lax_base)
+        got = step("T21", "T22", moved=True)
+        expect("with no receipt of either, the head is built first when the toolchain moved",
+               got[:3] == ("build", "head", "-") and "neither tree has a receipt" in got[3], got)
+        expect("... and the base when it stays", step("T21", "T22")[:3] == ("build", "base", "-"))
+        got = step("T17", "T22", moved=True)
+        expect("... and a base's receipt is not said to be missing", got[:3] == ("build", "head", "-")
+               and "neither" not in got[3], got)
+        got = step("T17", "T18", moved=True)
+        expect("... which the head whose every other line it shares is judged against",
+               got == ("compare", str(lax_base), str(new_head18)), got)
+        got = share_step(kept(store, "T17", "x", []), judged_of(lax_base), everyone, False)
+        expect("... and the toolchain's share is read from it", got[0] == "share", got)
+        held_base = put("T17", fp_new, "pc2")
+        got = share_step([k for k in kept(store, "T17", "x", []) if k.path != own_base17], judged_of(lax_base),
+                         everyone, True)
+        expect("the same base with its lints held is no base by another toolchain",
+               got[0] == "none" and held_base.exists(), got)
+        put("T19", fp_warned, "pc2")
+        got = step("T18", "T19", moved=True)
+        expect("a receipt whose lints were warned is never the head: the head is built as its tree states it",
+               got[:2] == ("build", "head"), got)
+        got = step("T19", "T20")
+        expect("... and, built by another toolchain than its tree's, is never wanted for a head",
+               got[0] == "build" and got[2] == "-", got)
+        lax, strict = (Receipt(p.read_text(), str(p)) for p in (lax_base, new_head18))
+        expect("compare takes the lints' line from the base alone",
+               unlike(lax, strict) == [] and unlike(strict, lax) == ["lints: - | warned"]
+               and unlike(lax, lax) == ["lints: warned | warned"], (unlike(strict, lax), unlike(lax, lax)))
+
         legacy = store / "T7" / f"x.{FORM}"
         legacy.parent.mkdir(parents=True)
         legacy.write_text(_receipt(BASE_SECTIONS, BASE_SYMBOLS, fp_b))
@@ -1068,10 +1360,116 @@ def selftest() -> int:
                and f"compare\t{new_base}\t{new_head}" in said.getvalue(), said.getvalue())
         expect("share exits 2 when the judged receipt cannot be read", unread_rc == 2, unread_rc)
 
+    selftest_ship(expect)
+
     for failure in failures:
         print(f"size_verdict selftest: FAIL {failure}")
     print(f"size_verdict selftest: {'FAIL' if failures else 'ok'} ({len(failures)} failure(s))")
     return 1 if failures else 0
+
+
+def _dll(text: int, capabilities: str, data: int = 64, compiler: str = "rustc 1.100.0") -> str:
+    """The receipt of a DLL of `text` bytes of code, with each of `capabilities`."""
+    return (f"PSEC .text {text} 60000020\nPSEC .rdata 1000 40000040\nPSEC .pdata 200 40000040\n"
+            f"PSEC .data {data} c0000040\nPSEC .bss 32 c0000080\nPSEC .reloc 90 42000040\n"
+            f"SYM {text} t wz::step\n" + "".join(f"CAP {c}\n" for c in capabilities.split())
+            + f"FP rustc {compiler}\n")
+
+
+def selftest_ship(expect: Callable[..., None]) -> None:
+    """The `ship` image: a DLL's parts, the pair of the common capabilities and the stated values."""
+    dll = Receipt(_dll(5000, "a b"), "dll")
+    expect("a DLL's parts follow its sections' flags, and what the loader drops is none", dll.parts == {
+        "text": 5000, "rodata": 1200, "data.rel.ro": 0, "data": 64, "bss": 32, "other": 0}, dll.parts)
+    named = Receipt(_dll(1, "a").replace("wz::step", "<wz_x[ea89d7e34cdedb59]::S<[u8; 16]>>::step"), "named")
+    expect("a name is read without its crates' hashes, which move with the capabilities",
+           list(named.symbols) == ["t <wz_x::S<[u8; 16]>>::step"], list(named.symbols))
+    expect("a DLL names its capabilities", dll.capabilities == {"a", "b"}, dll.capabilities)
+    try:
+        Receipt("PSEC .text many 60000020\nSYM 1 t x\nFP rustc y\n", "bad")
+        expect("a DLL's section line that is none is refused", False)
+    except Unreadable:
+        pass
+    expect("a fingerprint of the toolchain alone agrees on the toolchain alone",
+           agreement(dll.fingerprint, {"rustc": "rustc 1.100.0", "cc": "any"}) == ("agrees", [])
+           and agreement(dll.fingerprint, {"rustc": "rustc 1.97.0"})[0] == "differs"
+           and agreement(dll.fingerprint, {"cc": "any"})[0] == "unsaid")
+
+    def findings(rows: dict[str, str], base: str, common: str, head: str) -> list[str]:
+        return value_findings(rows, *(Receipt(t, "r") for t in (base, common, head)))
+
+    base, common, head = _dll(5000, "a b"), _dll(4990, "a b"), _dll(9090, "a b c", 80)
+    expect("a capability's value is read over the head without it", findings(
+        {"c": "flash 4116, ram 16: a door"}, base, common, head) == [], findings(
+        {"c": "flash 4116, ram 16: a door"}, base, common, head))
+    expect("... within what another base moves it by", findings(
+        {"c": "flash 3900, ram 0: a door"}, base, common, head) == [])
+    expect("one that states another value is a finding", "state what is read" in "".join(findings(
+        {"c": "flash 1000, ram 16: a door"}, base, common, head)))
+    expect("... a larger one too", "state what is read" in "".join(findings(
+        {"c": "flash 9000, ram 16: a door"}, base, common, head)))
+    expect("one with no row is a finding that prints the row", findings({}, base, common, head)[0].endswith(
+        '"c" = "flash 4116, ram 16: <why>"'), findings({}, base, common, head))
+    two = _dll(9090, "a b c d", 80)
+    expect("two rows, and one row of two, sum to the value", findings(
+        {"c": "flash 4000, ram 16: x", "d": "flash 116, ram 0: y"}, base, common, two) == []
+        and findings({"c, d": "flash 4116, ram 16: x"}, base, common, two) == [])
+    expect("the row asked for is what the stated ones leave", findings(
+        {"c": "flash 4000, ram 16: x"}, base, common, two)[0].endswith('"d" = "flash 116, ram 0: <why>"'))
+    expect("a row of what the base has says nothing of this change", findings(
+        {"a": "flash 1, ram 0: x"}, base, base, base) == [])
+    for what, rows in (("of a capability the profile does not have", {"z": "flash 1, ram 0: x"}),
+                       ("across what is turned on and what was", {"b, c": "flash 4116, ram 16: x"}),
+                       ("with no reason", {"c": "flash 4116, ram 16: "}),
+                       ("whose capabilities are not in order", {"d, c": "flash 4116, ram 16: x"}),
+                       ("beside another of one capability", {"c": "flash 4000, ram 16: x", "c, d": "flash 116, ram 0: y"})):
+        expect(f"a row {what} is a finding", len(findings(rows, base, common, two)) == 1,
+               findings(rows, base, common, two))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = Path(tmp) / "receipts"
+        src = Path(tmp) / "one"
+
+        def put(tree: str, text: str) -> Path:
+            src.write_text(text)
+            return keep(store, tree, "ship", src)
+
+        def said(*argv: str) -> tuple[int, str]:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                rc = main(list(argv))
+            return rc, out.getvalue()
+
+        def common_of(b: Path, h: Path) -> tuple[int, str]:
+            return said("common", "--receipts", str(store), "--image", "ship", "--base-tree", "B",
+                        "--head-tree", "H", str(b), str(h))
+
+        b, h = put("B", base), put("H", head)
+        name = common_name("ship", ["a", "b"])
+        expect("one set of capabilities is one pair", common_of(b, b) == (0, "same\n"), common_of(b, b))
+        expect("a capability turned on asks for the pair of the common ones",
+               common_of(b, h) == (0, f"split\t{name}\ta,b\n"), common_of(b, h))
+        expect("... whose base is the whole base, built already, and whose head is not",
+               len(kept(store, "B", name, [])) == 1 and not kept(store, "H", name, []))
+        expect("... and is no receipt of the whole image", len(kept(store, "B", "ship", [])) == 1)
+        away = put("B", _dll(5000, "a x"))
+        expect("a capability turned off leaves both sides to build", common_of(away, h)
+               == (0, f"split\t{common_name('ship', ['a'])}\ta\n")
+               and not kept(store, "B", common_name("ship", ["a"]), []), common_of(away, h))
+        expect("two images of no common capability do not compare",
+               common_of(put("B", _dll(5000, "x")), h)[0] == 2)
+
+        rows, at = Path(tmp) / "rows.toml", Path(tmp) / "at"
+        at.write_text(common)
+        b = put("B", base)
+        for text, rc in (('# rows\n\n"c" = "flash 4116, ram 16: a door"\n', 0), ("# rows\n\n", 1), ("no table", 2)):
+            rows.write_text(text)
+            got = said("value", "--label", "ship", "--rows", str(rows), str(b), str(at), str(h))
+            expect(f"value exits {rc}", got[0] == rc, got)
+        at.write_text(_dll(4990, "a b", compiler="rustc 1.97.0"))
+        rows.write_text('# rows\n\n"c" = "flash 4116, ram 16: a door"\n')
+        expect("a value is read of one fingerprint", said("value", "--label", "ship", "--rows", str(rows),
+                                                          str(b), str(at), str(h))[0] == 2)
 
 
 def main(argv: list[str]) -> int:
@@ -1079,6 +1477,7 @@ def main(argv: list[str]) -> int:
         return selftest()
     parser = argparse.ArgumentParser(prog="size_verdict.py")
     sub = parser.add_subparsers(dest="mode", required=True)
+    sub.add_parser("warned")
     cmp = sub.add_parser("compare")
     cmp.add_argument("--label", required=True)
     cmp.add_argument("--diff", required=True, type=Path)
@@ -1093,6 +1492,19 @@ def main(argv: list[str]) -> int:
     pln.add_argument("--toolchain-moved", action="store_true")
     pln.add_argument("base")
     pln.add_argument("head")
+    cm = sub.add_parser("common")
+    cm.add_argument("--receipts", required=True, type=Path)
+    cm.add_argument("--image", required=True)
+    cm.add_argument("--base-tree", required=True)
+    cm.add_argument("--head-tree", required=True)
+    cm.add_argument("base", type=Path)
+    cm.add_argument("head", type=Path)
+    vl = sub.add_parser("value")
+    vl.add_argument("--label", required=True)
+    vl.add_argument("--rows", required=True, type=Path)
+    vl.add_argument("base", type=Path)
+    vl.add_argument("common", type=Path)
+    vl.add_argument("head", type=Path)
     kp = sub.add_parser("keep")
     kp.add_argument("--receipts", required=True, type=Path)
     kp.add_argument("--tree", required=True)
@@ -1106,10 +1518,17 @@ def main(argv: list[str]) -> int:
     sh.add_argument("base")
     sh.add_argument("judged", type=Path)
     args = parser.parse_args(argv)
+    if args.mode == "warned":
+        sys.stdout.write(warned(sys.stdin.read()))
+        return 0
     if args.mode == "plan":
         return plan_main(args)
     if args.mode == "share":
         return share_main(args)
+    if args.mode == "common":
+        return common_main(args)
+    if args.mode == "value":
+        return value_main(args)
     if args.mode == "keep":
         try:
             print(keep(args.receipts, args.tree, args.image, args.file))

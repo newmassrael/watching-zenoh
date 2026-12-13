@@ -3158,7 +3158,7 @@ pub struct SharedSession {
     /// The prefix the node's keys carry on the wire, installed on every session the node opens
     /// before its first wire byte. See [`SessionResources::namespace`].
     #[cfg(feature = "routing-namespace")]
-    namespace: Option<wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr>,
+    namespace: Option<wz_session_core::namespace::Namespace>,
     /// The policy the node's config states for its traffic, installed on every face. When it is
     /// not inert the send and receive lanes that step around a per-message verdict are off for
     /// this node's sessions. See [`SessionResources::policy`].
@@ -3319,8 +3319,10 @@ pub struct SessionResources {
     /// The `namespace` the node's config states: every key a session of the node publishes
     /// leaves prefixed with it and every key it receives is relative to it. `None` is a node
     /// whose keys are the wire's, which every node was until the key reached a session.
+    /// Its keys are drawn once of the node's source, which each session's ingress hashes the ids
+    /// its peer chooses under.
     #[cfg(feature = "routing-namespace")]
-    pub namespace: Option<wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr>,
+    pub namespace: Option<wz_session_core::namespace::Namespace>,
     /// The aggregates of `aggregation/subscribers` and `aggregation/publishers`: every session
     /// of the node declares a subscriber, and asks for a publisher's subscribers, under the first
     /// aggregate that includes its key, once per aggregate and per face, as upstream's session
@@ -3824,7 +3826,7 @@ impl SharedSession {
 
     /// The namespace the node's keys are prefixed with, for the sessions it dials and accepts.
     #[cfg(feature = "routing-namespace")]
-    pub fn node_namespace(&self) -> Option<&wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr> {
+    pub fn node_namespace(&self) -> Option<&wz_session_core::namespace::Namespace> {
         self.namespace.as_ref()
     }
 
@@ -9317,7 +9319,7 @@ impl FaceForwarder for CApiForwarder {
 
     /// The prefix the node's keys carry on the wire, for the sessions its listener accepts.
     #[cfg(feature = "routing-namespace")]
-    fn session_namespace(&self) -> Option<wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr> {
+    fn session_namespace(&self) -> Option<wz_session_core::namespace::Namespace> {
         self.shared.node_namespace().cloned()
     }
 

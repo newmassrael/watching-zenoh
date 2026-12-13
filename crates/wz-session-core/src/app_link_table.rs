@@ -1335,8 +1335,8 @@ impl LentQueues {
     /// `base` is aligned to [`crate::bounded::ARENA_ALIGN`] and reaches [`Self::bytes`] of
     /// `rows`, `bare` and `queue` bytes, valid for reads and writes, the queues among them
     /// written (an arena's zeroed span is), which nothing reaches but the one table they are lent
-    /// to ([`AppLinkTable::lend_rows`]) from then until the lender withdraws them
-    /// ([`AppLinkTable::withdraw`]).
+    /// to from then until they are withdrawn: for a session, as long as what it keeps the storage
+    /// by is held ([`Self::kept_by`]).
     pub const unsafe fn over(base: NonNull<u8>, rows: usize, bare: usize, queue: Quota) -> Self {
         Self {
             base,
@@ -1379,6 +1379,16 @@ impl LentQueues {
             queue,
             per_link: Some(memory),
         }
+    }
+
+    /// The storage with `hold`, what it stands by: the one form a session lends it in
+    /// (`SessionTransport::lend_rows`), whose lease then keeps the hold until the rows are
+    /// withdrawn.
+    ///
+    /// # Safety
+    /// The storage stands, as [`Self::over`] asks, for as long as `hold` is not dropped.
+    pub const unsafe fn kept_by<K>(self, hold: K) -> KeptQueues<K> {
+        KeptQueues { queues: self, hold }
     }
 
     /// Whether each link takes its queues of a memory of its own as it takes its row, the storage
@@ -1447,6 +1457,14 @@ impl LentQueues {
             None => Link::with_storage(0, 0),
         }
     }
+}
+
+/// A session's storage for the rows of its links and what it stands by
+/// ([`LentQueues::kept_by`]): the storage is there for as long as `hold` is, and the two are lent
+/// together, so no table reaches rows whose memory went back.
+pub struct KeptQueues<K> {
+    pub(crate) queues: LentQueues,
+    pub(crate) hold: K,
 }
 
 /// Storage a test lends a table as an arena's span is lent: aligned as one, zero, given back
@@ -1696,8 +1714,9 @@ impl AppLinkTable {
     /// the program accepts for it or the group it joins ([`Self::reserve_lent`]), each holding what
     /// a link of any kind held to the session's bound takes. A link the session opens takes one of
     /// these rows and nothing of the heap, and none past them. The lender the session opens its
-    /// links by, and withdraws the rows by once its links are let go ([`Self::withdraw`]).
-    pub fn lend_rows(&mut self, queues: LentQueues) -> Lender {
+    /// links by, and withdraws the rows by once its links are let go ([`Self::withdraw`]). A
+    /// session lends them by `SessionTransport::lend_rows` alone, whose lease withdraws them.
+    pub(crate) fn lend_rows(&mut self, queues: LentQueues) -> Lender {
         // A count no table lives long enough to wrap, so no two lends share a lender.
         self.lenders = self.lenders.saturating_add(1);
         let lender = Lender(NonZeroU64::new(self.lenders).unwrap_or(NonZeroU64::MAX));
@@ -1717,13 +1736,19 @@ impl AppLinkTable {
     /// its row with no storage, so what the program hands in on it after is refused. Called once
     /// the lender's links are let go and none of its writers is offering what one holds, before the
     /// storage goes back to whoever gave it.
-    pub fn withdraw(&mut self, lender: Lender) {
+    pub(crate) fn withdraw(&mut self, lender: Lender) {
         self.rows.withdraw(lender);
         for row in self.rows.iter_mut() {
             if row.link.rows_of == Some(lender) {
                 row.link.rows_of = None;
             }
         }
+    }
+
+    /// The rows the table holds in storage sessions lent it ([`Self::lend_rows`]), free and held
+    /// alike: none once every lender has withdrawn its own.
+    pub fn lent_rows(&self) -> usize {
+        self.rows.lent_len()
     }
 
     /// The rows of the heap the table has room for before it must grow, free and held alike.

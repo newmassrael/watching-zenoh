@@ -95,16 +95,15 @@ extern "C" {
  * predate the version function as well, and a probe that crashes while
  * diagnosing is worse than the gap it was diagnosing.
  *
- * `capi_c_abi_pin.py` is what keeps it honest, and it is the worked
- * example of the paragraph above: it reads the symbol SET out of the
+ * The library's own checks keep it honest, and they are the worked
+ * example of the paragraph above: they read the symbol SET out of the
  * BUILT library and the number by CALLING it, holding the two against
  * each other rather than inferring one from the other. A symbol added
- * without moving this number is red rather than shipped.
+ * without moving this number is refused rather than shipped.
  *
  * The number is generated into wz_capi_c_revision.h from the register
- * of this library's ABI (docs/abi/capi-c/register.toml), which holds
- * each revision with what it changed and each function with the
- * revision that brought it; the landing of each change numbers it.
+ * of this library's ABI, which holds each revision with what it changed
+ * and each function with the revision that brought it.
  * ------------------------------------------------------------------ */
 
 #include "wz_capi_c_revision.h"
@@ -281,8 +280,7 @@ z_result_t wz_capi_c_config_validate_for_build(const z_loaned_config_t *config,
 
 /* What an open of this config would ask of the operating system
  * (revision @abi-revision(config-device-requires)), as ONE JSON object with
- * the keys of the target-build manifest
- * (docs/target-build-contract.md T9):
+ * these keys:
  *
  *     {"requires": [...], "may_require": [...] or null, "unknown": [...]}
  *
@@ -915,10 +913,11 @@ z_result_t wz_capi_c_session_max_message_bytes(const z_loaned_session_t *session
  * the Rust item, with ze_ spelt wz_capi_c_ (and ZE_ as WZ_CAPI_C_):
  *
  *   type T         ze_{owned,loaned,moved}_<t>_t, ze_<t>_loan,
- *                  ze_<t>_drop, ze_<t>_clone,
+ *                  ze_<t>_drop, a clone as z_<t>_clone is named,
  *                  ze_internal_<t>_null / _check
- *   method T::m    ze_<t>_<m>(object, ...); a constructor takes its
- *                  out-parameter first: Group::join -> ze_group_join
+ *   method m of T  ze_<t>_<m>(object, ...); a constructor takes its
+ *                  out-parameter first: join of Group is
+ *                  wz_capi_c_group_join
  *   builder        ze_<t>_options_t + ze_<t>_options_default
  *   stream result  a ze_closure_<item> callback, as zenoh-c does
  *   enum E         ze_<e>_t with ZE_<E>_<VARIANT>
@@ -1007,18 +1006,18 @@ typedef struct wz_capi_c_member_options_t {
   z_priority_t priority;
 } wz_capi_c_member_options_t;
 
-/* Upstream's Member::new defaults: no info, an 18 s lease refreshed
+/* The defaults of upstream's Member: no info, an 18 s lease refreshed
  * at 0.75 of it, AUTO liveliness, Z_PRIORITY_DATA_HIGH. */
 void wz_capi_c_member_options_default(wz_capi_c_member_options_t *this_);
 
-/* Member::new(id) plus the builder; NULL options are the defaults.
+/* Make a member of this id; NULL options are the defaults.
  * Z_EINVAL for an id with a wildcard (upstream refuses it too), an
  * info that is not UTF-8, or an unknown liveliness. */
 z_result_t wz_capi_c_member_new(wz_capi_c_owned_member_t *this_,
                                 const z_loaned_keyexpr_t *id,
                                 wz_capi_c_member_options_t *options);
 
-/* Member::id. */
+/* The member's id. */
 z_result_t wz_capi_c_member_id(const wz_capi_c_loaned_member_t *this_,
                                z_view_string_t *out);
 /* The member's info; false, with an empty view, when it has none. */
@@ -1076,32 +1075,32 @@ z_result_t wz_capi_c_group_event_member_id(const wz_capi_c_loaned_group_event_t 
 const wz_capi_c_loaned_member_t *wz_capi_c_group_event_member(
     const wz_capi_c_loaned_group_event_t *this_);
 
-/* Group::join. `member` is consumed on every path; `this_` holds a
+/* Join the group. `member` is consumed on every path; `this_` holds a
  * gravestone on failure. Z_EINVAL for a group or member id that is not
  * a canonical, wildcard-free key expression. */
 z_result_t wz_capi_c_group_join(wz_capi_c_owned_group_t *this_,
                                 const z_loaned_session_t *session,
                                 const z_loaned_keyexpr_t *group,
                                 wz_capi_c_moved_member_t *member);
-/* Group::group_id and Group::local_member_id. */
+/* The group's id, and the id of the member that joined it here. */
 z_result_t wz_capi_c_group_group_id(const wz_capi_c_loaned_group_t *this_,
                                     z_view_string_t *out);
 z_result_t wz_capi_c_group_local_member_id(const wz_capi_c_loaned_group_t *this_,
                                            z_view_string_t *out);
-/* Group::size: every member, this one included. */
+/* How many members the view holds, this one included. */
 size_t wz_capi_c_group_size(const wz_capi_c_loaned_group_t *this_);
-/* Group::view: `callback` once per member, ordered by id and this
+/* The view: `callback` once per member, ordered by id and this
  * member included, on the calling thread; then it is dropped. */
 z_result_t wz_capi_c_group_view(const wz_capi_c_loaned_group_t *this_,
                                 wz_capi_c_moved_closure_member_t *callback);
-/* Group::leader: the member with the greatest id, as an owned copy. */
+/* The leader: the member with the greatest id, as an owned copy. */
 z_result_t wz_capi_c_group_leader(const wz_capi_c_loaned_group_t *this_,
                                   wz_capi_c_owned_member_t *out);
-/* Group::subscribe: later events go to `callback`. Last-wins, as
+/* Subscribe to the group: later events go to `callback`. Last-wins, as
  * upstream's is; the replaced closure is dropped before this returns. */
 z_result_t wz_capi_c_group_subscribe(const wz_capi_c_loaned_group_t *this_,
                                      wz_capi_c_moved_closure_group_event_t *callback);
-/* Group::wait_for_view_size: whether the view reached `size` within
+/* Whether the view reached `size` within
  * `timeout_ms`. */
 bool wz_capi_c_group_wait_for_view_size(const wz_capi_c_loaned_group_t *this_,
                                         size_t size, uint64_t timeout_ms);
@@ -1360,10 +1359,10 @@ z_result_t wz_capi_c_snapshot_read(uint8_t *out, size_t capacity, size_t *length
 
 /* The conformance digest of this build, read from the configuration it
  * was built with: "sha256:" and 64 lowercase hex digits, NUL-terminated and
- * static. It is the digest wz_config.py prints in the conformance statement
- * of the configuration the library was built with (every capability of the
- * ABI and whether the build has it, every limit and policy value), so a
- * tester holding a statement can tell whether this library is that build.
+ * static. It is the digest the conformance statement of that configuration
+ * holds: the statement says every capability of the ABI and whether the
+ * build has it, every limit and every policy value, so a tester holding a
+ * statement can tell whether this library is that build.
  * Present in every build. */
 const char *wz_capi_c_conformance_digest(void);
 
@@ -1374,7 +1373,7 @@ const char *wz_capi_c_conformance_digest(void);
  * asks a node's verbs builds the library with it on. Both are pure calls over the caller's
  * memory, with no session and no allocation, and both are the library's one
  * copy: the key is the one a declared node's querier stated with the same
- * words asks (both are held to scripts/lib/verb_key_vectors.txt), and the
+ * words asks (both are checked against one list of keys), and the
  * reading is the one the node's own HOST-WZ-VERDICT line makes.
  *
  *     wz_capi_c_lifecycle_words_t w = { .verb = "close", .of = node_zid,
@@ -1472,8 +1471,8 @@ z_result_t wz_capi_c_lifecycle_read(const uint8_t *bytes, size_t len,
                                     wz_capi_c_lifecycle_read_t *out);
 
 /* THE IDENTITY A CLIENT PRESENTS (revision @abi-revision(identity-make)): a
- * P-256 key and a certificate self-signed over it, made on this computer by the contract of a
- * declared node's `--make-identity`, and the zid the key names. A pure call
+ * P-256 key and a certificate self-signed over it, made on this computer as a declared
+ * node makes its own, and the zid the key names. A pure call
  * over two paths: no session, no runtime. Call it once, before the first
  * session over TLS:
  *

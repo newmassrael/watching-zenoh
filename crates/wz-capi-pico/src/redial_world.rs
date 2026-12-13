@@ -297,3 +297,161 @@ fn a_session_under_no_redial_dials_a_lost_stream_no_more_and_is_not_due_at_once(
         }
     }
 }
+
+/// The payloads, each of one byte, the subscriber of the test below heard, in order.
+#[cfg(feature = "link-history-gate")]
+unsafe extern "C" fn keep_byte(
+    sample: *const crate::pubsub::z_loaned_sample_t,
+    context: *mut core::ffi::c_void,
+) {
+    // SAFETY: the context is the test's list, which outlives the subscriber, and the sample is
+    // loaned for the call.
+    unsafe {
+        let heard = &*context.cast::<std::sync::Mutex<Vec<u8>>>();
+        let payload = crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(sample));
+        heard
+            .lock()
+            .expect("the list")
+            .extend_from_slice(payload.expect("a payload").as_slice());
+    }
+}
+
+/// A publisher and a subscriber that each gate a new link on its history meet over a link that is
+/// lost and dialled again: the new link's history brings the sample put while there was none, and
+/// a put after it is heard at once, far inside the publisher's wait, as the history's answer
+/// opened its gate. The link that stood at the declarations is gated by neither. Turned red by a
+/// build whose engine refuses the history get of one node alone (`wz-capi-coop/get-to-peer` not
+/// selected by `link-history-gate`): no history comes, and the put after it is sent nowhere.
+#[cfg(feature = "link-history-gate")]
+#[test]
+fn a_link_dialled_again_brings_its_history_and_then_the_puts_made_after_it() {
+    use crate::advanced::{
+        ze_advanced_publisher_loan, ze_advanced_publisher_move,
+        ze_advanced_publisher_options_default, ze_advanced_publisher_options_t,
+        ze_advanced_publisher_put, ze_advanced_subscriber_move,
+        ze_advanced_subscriber_options_default, ze_advanced_subscriber_options_t,
+        ze_owned_advanced_publisher_t, ze_owned_advanced_subscriber_t,
+        ze_undeclare_advanced_publisher, ze_undeclare_advanced_subscriber,
+    };
+    use crate::history_storage::{
+        zext_advanced_publisher_options_t, zext_advanced_subscriber_options_t,
+        zext_declare_advanced_publisher, zext_declare_advanced_subscriber,
+    };
+    /// The publisher's wait, longer than the world's time moves before the last put is heard.
+    const WAIT_MS: u32 = 3_600_000;
+
+    let heard: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+    let heard_are = |wanted: &[u8]| *heard.lock().expect("the list") == wanted;
+    let world = World::new();
+    let listening = world.listening();
+    world.peer_next_open();
+    let dialling = world.dialling();
+    let both_up = || faces_up(&dialling) == 1 && faces_up(&listening) == 1;
+    world.turns_until("the link to come up", both_up);
+
+    // SAFETY: every pointer is to a live value of this frame or a node's session, the options are
+    // plain data their defaults fill, and each entity is undeclared once below.
+    let (mut publisher, mut subscriber) = unsafe {
+        let mut key: z_view_keyexpr_t = core::mem::zeroed();
+        assert_eq!(
+            z_view_keyexpr_from_str(&mut key, c"demo/gated".as_ptr()),
+            Z_OK
+        );
+        let mut options: ze_advanced_publisher_options_t = core::mem::zeroed();
+        ze_advanced_publisher_options_default(&mut options);
+        options.publisher_options.congestion_control = crate::qos::Z_CONGESTION_CONTROL_BLOCK;
+        options.cache.is_enabled = true;
+        options.cache.max_samples = 4;
+        let ext = zext_advanced_publisher_options_t {
+            link_history_ms: WAIT_MS,
+            ..zext_advanced_publisher_options_t::DEFAULT
+        };
+        let mut publisher = ze_owned_advanced_publisher_t::null_value();
+        assert_eq!(
+            zext_declare_advanced_publisher(
+                z_session_loan(dialling.place()),
+                &mut publisher,
+                z_view_keyexpr_loan(&key),
+                &options,
+                &ext,
+            ),
+            Z_OK
+        );
+        let mut options: ze_advanced_subscriber_options_t = core::mem::zeroed();
+        ze_advanced_subscriber_options_default(&mut options);
+        options.history.is_enabled = true;
+        let ext = zext_advanced_subscriber_options_t {
+            link_history: 1,
+            ..zext_advanced_subscriber_options_t::DEFAULT
+        };
+        let mut closure = crate::pubsub::z_moved_closure_sample_t {
+            _this: crate::pubsub::z_owned_closure_sample_t {
+                context: core::ptr::from_ref(&heard).cast_mut().cast(),
+                call: Some(keep_byte),
+                drop: None,
+            },
+        };
+        let mut subscriber = ze_owned_advanced_subscriber_t::null_value();
+        assert_eq!(
+            zext_declare_advanced_subscriber(
+                z_session_loan(listening.place()),
+                &mut subscriber,
+                z_view_keyexpr_loan(&key),
+                &mut closure,
+                &mut options,
+                &ext,
+            ),
+            Z_OK
+        );
+        (publisher, subscriber)
+    };
+    let put_byte = |byte: u8| {
+        let mut owned = z_owned_bytes_t::null_value();
+        // SAFETY: the byte and the payload are this frame's, the put consumes the payload, and
+        // the publisher is declared.
+        unsafe {
+            assert_eq!(
+                crate::bytes::z_bytes_copy_from_buf(&mut owned, &byte, 1),
+                Z_OK
+            );
+            let mut payload = z_moved_bytes_t { _this: owned };
+            ze_advanced_publisher_put(
+                ze_advanced_publisher_loan(&publisher),
+                &mut payload,
+                core::ptr::null_mut(),
+            )
+        }
+    };
+    world.turns_to_rest();
+    assert_eq!(put_byte(b'a'), Z_OK);
+    world.turns_until("the first put", || heard_are(b"a"));
+
+    // Kept by the publisher's cache and carried by no link: the stream is gone, and the session
+    // has had no turn to dial another.
+    world.fault(&dialling, Fault::Reset);
+    let _ = put_byte(b'b');
+    world.turns_until("the link to come up again", || {
+        world.dials() == 2 && both_up()
+    });
+    let again = world.now_ms();
+    world.turns_until("the history of the link dialled again", || heard_are(b"ab"));
+    assert_eq!(put_byte(b'c'), Z_OK);
+    world.turns_until("the put after the history", || heard_are(b"abc"));
+    assert!(
+        world.now_ms() - again < u64::from(WAIT_MS),
+        "the publisher's wait opened its gate, not the history"
+    );
+
+    // SAFETY: both are live and owned here, and given up by these calls.
+    unsafe {
+        assert_eq!(
+            ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)),
+            Z_OK
+        );
+        assert_eq!(
+            ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber)),
+            Z_OK
+        );
+    }
+    world.end([dialling, listening]);
+}

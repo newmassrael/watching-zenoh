@@ -8,7 +8,7 @@
 use super::*;
 #[cfg(wz_promises)]
 use wz_session_core::atomic_tx::{LegRoom, Rooms};
-#[cfg(wz_prepared_group_puts)]
+#[cfg(any(wz_prepared_group_puts, wz_promises))]
 use wz_session_core::session_tables::Presence;
 
 /// Whether this build keeps a bare put a take sent to every group for the bare puts after it
@@ -765,16 +765,16 @@ impl LinkLeg<'_> {
             .wire_frames_of(&msg, reliable)
             .and_then(|frames| actions.try_reserve_wire_frames(reliable, priority, frames));
         Ok(match promised {
-            Ok(Some(room)) => kept(promises.keep(
-                at,
-                atomic::Promised::Owned(Box::new(atomic::OwnedPush {
-                    msg,
-                    express,
-                    priority,
-                    room,
-                    shm,
-                })),
-            )),
+            Ok(Some(room)) => atomic::Promised::owned(atomic::OwnedPush {
+                msg,
+                express,
+                priority,
+                room,
+                shm,
+            })
+            .map_or(LegRoom::Absent, |promised| {
+                kept(promises.keep(at, promised))
+            }),
             Ok(None) => LegRoom::NoRoom,
             // A link that cannot send at all owes the put nothing.
             Err(_) => LegRoom::Absent,
@@ -805,7 +805,7 @@ impl LinkLeg<'_> {
                     priority,
                     room,
                     shm,
-                } = *owned;
+                } = *<atomic::OwnedPushes as Presence>::take(owned);
                 let reliable = self.put.send.reliable;
                 let sent = actions
                     .send_network_message_reserved_chain(msg, reliable, express, priority, room);
@@ -2109,6 +2109,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some((Some(Answer::Through(keyexpr)), sent))
     }
 
+    /// Whether a put of the session goes to its groups alone, so that one sent to them may be kept
+    /// and sent as kept: its transport is its groups, or none of its faces is up beside them, a
+    /// face that comes up after taking the puts after it. Never in a build that keeps none.
+    #[cfg(all(wz_prepared_group_puts, wz_send_lock))]
+    #[inline(always)]
+    fn puts_to_groups_alone(&self) -> bool {
+        #[cfg(feature = "multicast-beside-unicast")]
+        {
+            <GroupPutsKept as Presence>::KEPT && self.joins_groups && !self.direct.any_awake()
+        }
+        #[cfg(not(feature = "multicast-beside-unicast"))]
+        {
+            <GroupPutsKept as Presence>::KEPT && self.joins_groups
+        }
+    }
+
     /// Keep `put`, which a take sends to every group of a session that sends it to its groups
     /// alone, for the bare puts after it (`Self::put_prepared_group`), under that take: a bare put
     /// of its filter's way, whose facts are `plain`, named `keyexpr` and told the groups by
@@ -2459,10 +2475,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
         // The put's one wait, which every pass of its legs spends, a prepared put's among them.
         let wait = SendWait::of(droppable);
-        // A session whose transport is its groups sends a bare put its take kept for them as that
-        // take sent it, under the session's send lock alone.
+        // A session whose put goes to its groups alone sends a bare put its take kept for them as
+        // that take sent it, under the session's send lock alone.
         #[cfg(wz_prepared_group_puts)]
-        if self.joins_groups {
+        if self.puts_to_groups_alone() {
             if let Some(sent) = self.put_prepared_group(put, droppable) {
                 return sent;
             }
@@ -2607,10 +2623,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A session whose transport is its group sends the put there alone.
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         let to_group = !core.0.engine.config.groups.is_empty();
-        // One it sends to every group, its key not a plan's, is kept for the bare puts after it,
-        // which send it under the send lock alone (`Self::put_prepared_group`).
+        // One it sends to its groups alone and to every one, its key not a plan's, is kept for the
+        // bare puts after it, which send it under the send lock alone (`Self::put_prepared_group`).
         #[cfg(wz_prepared_group_puts)]
-        if to_group && groups.is_none() && planned.is_none() {
+        if groups.is_none() && planned.is_none() && self.puts_to_groups_alone() {
             self.keep_group_put(put, keyexpr, publication.wire.get(), plain);
         }
         let mut core = core;

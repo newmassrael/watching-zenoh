@@ -49,8 +49,10 @@ whole leaves it to the general path.
 The two are one piece of code (`engine/push/repeats.rs`, the cfg `wz_push_runs`): the walk of a frame's
 records asks its host what it knows of the bytes it stands at before it reads a record
 (`walk_lent_repeats`, `RepeatSink::take_repeats`), so a hit runs none of the reader; the walk of
-every other host is the one beside it, which asks nothing. Built where a read task beside the
-program's calls reads a host's faces, each with a place of its own, with no second link to join.
+every other host is the one beside it, which asks nothing. Built where the build names `push-runs`
+and a read task beside the program's calls reads a host's faces with the session's lock let go of,
+each with a send place of its own or all under the session's send lock, with no second link to join
+and no read team.
 
 Kept is a Put that says nothing but its key, its QoS and its payload, on a key its peer names, that
 reached exactly one subscriber; nothing is kept while an interceptor, a sample's judge or the

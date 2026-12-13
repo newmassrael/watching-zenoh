@@ -51,6 +51,8 @@ impl DocError {
     }
 }
 
+wz_session_core::nested_pieces!(DocError);
+
 impl Pieces for DocError {
     fn put_to(&self, out: &mut dyn PieceOut) {
         match self {

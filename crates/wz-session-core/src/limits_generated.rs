@@ -98,6 +98,28 @@ const _: LimitDomain = KeyArenaBytes::DOMAIN;
 /// How `KEY_ARENA_BYTES` is held: in no byte when its domain is one value.
 pub type KeyArenaBytesHeld = Limited<KeyArenaBytes, { KeyArenaBytes::HELD }>;
 
+/// `OPEN_COMMITTED_ROWS`: The rows of each table of a session whose memory is committed at
+/// its open (commit-rows): a declaration or a get that takes one of them never finds the
+/// system out of memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenCommittedRows;
+
+impl LimitSpec for OpenCommittedRows {
+    type Value = Quota;
+    const LIMIT: &'static str = "OPEN_COMMITTED_ROWS";
+    const DRIVEN: Option<Driven> = Some(Driven::Local);
+    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "commit-rows");
+    const CAPACITY: Option<usize> = None;
+    const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT, UNSELECTED);
+    const DEFAULT: Quota = Quota::from_build(caps::OPEN_COMMITTED_ROWS, false);
+}
+
+const _: LimitDomain = OpenCommittedRows::DOMAIN;
+
+/// How `OPEN_COMMITTED_ROWS` is held: in no byte when its domain is one value.
+/// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+pub type OpenCommittedRowsHeld = Limited<OpenCommittedRows, { OpenCommittedRows::HELD }>;
+
 /// `MAX_SUBSCRIPTIONS`: The subscribers a session holds at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaxSubscriptions;
@@ -2031,6 +2053,7 @@ impl SessionLimits {
         };
         limits.keep(&MaxKeyexprBytesHeld::build_default());
         limits.keep(&KeyArenaBytesHeld::build_default());
+        limits.keep(&OpenCommittedRowsHeld::build_default());
         limits.keep(&MaxSubscriptionsHeld::build_default());
         limits.keep(&MatchMemoSlotsHeld::build_default());
         limits.keep(&DeliveryLaneEventsHeld::build_default());
@@ -2155,6 +2178,23 @@ impl SessionLimits {
     /// Selects `KEY_ARENA_BYTES`, when the build's domain holds `value`.
     pub fn select_key_arena_bytes(&mut self, value: usize) -> Result<(), OutsideLimitDomain> {
         self.keep(&KeyArenaBytesHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `OPEN_COMMITTED_ROWS` as this snapshot holds it.
+    pub const fn open_committed_rows(&self) -> Quota {
+        self.open_committed_rows_held().get()
+    }
+
+    /// `OPEN_COMMITTED_ROWS` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn open_committed_rows_held(&self) -> OpenCommittedRowsHeld {
+        self.limit()
+    }
+
+    /// Selects `OPEN_COMMITTED_ROWS`, when the build's domain holds `value`.
+    pub fn select_open_committed_rows(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
+        self.keep(&OpenCommittedRowsHeld::select(value)?);
         Ok(())
     }
 
@@ -3488,8 +3528,14 @@ unsafe impl LimitField<SessionLimits> for KeyArenaBytes {
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for MaxSubscriptions {
+unsafe impl LimitField<SessionLimits> for OpenCommittedRows {
     const WORD: usize = word_after::<KeyArenaBytes, SessionLimits>();
+}
+
+// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+unsafe impl LimitField<SessionLimits> for MaxSubscriptions {
+    const WORD: usize = word_after::<OpenCommittedRows, SessionLimits>();
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
@@ -3907,7 +3953,7 @@ unsafe impl LimitField<SessionLimits> for PicoKeepalivesPerLease {
 }
 
 /// How many limits [`SessionLimits`] holds: the length of [`SESSION_LIMITS`].
-pub const SESSION_LIMIT_COUNT: usize = 72;
+pub const SESSION_LIMIT_COUNT: usize = 73;
 
 /// The id of every limit of [`SessionLimits`], in the order of [`SESSION_LIMITS`]: the text
 /// each row of the table finds its id in is joined from them when the build is compiled, so
@@ -3915,6 +3961,7 @@ pub const SESSION_LIMIT_COUNT: usize = 72;
 pub const SESSION_LIMIT_IDS: [&str; SESSION_LIMIT_COUNT] = [
     "MAX_KEYEXPR_BYTES",
     "KEY_ARENA_BYTES",
+    "OPEN_COMMITTED_ROWS",
     "MAX_SUBSCRIPTIONS",
     "MATCH_MEMO_SLOTS",
     "DELIVERY_LANE_EVENTS",
@@ -3992,6 +4039,7 @@ pub const SESSION_LIMIT_IDS: [&str; SESSION_LIMIT_COUNT] = [
 pub static SESSION_LIMITS: [LimitEntry<SessionLimits>; SESSION_LIMIT_COUNT] = [
     LimitEntry::of::<MaxKeyexprBytes>(),
     LimitEntry::of::<KeyArenaBytes>(),
+    LimitEntry::of::<OpenCommittedRows>(),
     LimitEntry::of::<MaxSubscriptions>(),
     LimitEntry::of::<MatchMemoSlots>(),
     LimitEntry::of::<DeliveryLaneEvents>(),
@@ -4607,11 +4655,11 @@ pub static RUNTIME_LIMITS: [LimitEntry<RuntimeLimits>; RUNTIME_LIMIT_COUNT] = [
 /// snapshot holds it and a document that states it is refused by name. The build's value is
 /// the storage itself, except for those in [`PROCESS_OPEN_COUNTS`], whose build value is the
 /// most the process reserves.
-pub static CAPACITY_LIMITS: PackedNames<55, { packed_len(&CAPACITY_LIMIT_IDS) }> =
+pub static CAPACITY_LIMITS: PackedNames<56, { packed_len(&CAPACITY_LIMIT_IDS) }> =
     PackedNames::new(CAPACITY_LIMIT_IDS);
 
 /// The words [`CAPACITY_LIMITS`] packs, in its order.
-const CAPACITY_LIMIT_IDS: [&str; 55] = [
+const CAPACITY_LIMIT_IDS: [&str; 56] = [
     "MATCH_MEMO_FIXED_SLOTS",
     "MATCH_MEMO_KEY_BYTES",
     "HELD_SESSIONS",
@@ -4645,6 +4693,7 @@ const CAPACITY_LIMIT_IDS: [&str; 55] = [
     "MAX_TICKERS",
     "MAX_GATED_PUBLISHERS",
     "MAX_GATED_LINKS",
+    "GROUP_RECEIVE_BURST",
     "ADVANCED_CACHE_BYTES",
     "MAX_SAMPLE_MISS_LISTENERS",
     "MAX_ADVANCED_SOURCES",
@@ -4672,11 +4721,11 @@ const CAPACITY_LIMIT_IDS: [&str; 55] = [
 /// Every limit that is a constant of the build, by its id: a number the code runs with that
 /// sizes no storage and only the build decides, so neither snapshot holds it, a document that
 /// states it is refused by name, and no reading of what the build reserves counts it.
-pub static BUILD_CONSTANT_LIMITS: PackedNames<1, { packed_len(&BUILD_CONSTANT_LIMIT_IDS) }> =
+pub static BUILD_CONSTANT_LIMITS: PackedNames<2, { packed_len(&BUILD_CONSTANT_LIMIT_IDS) }> =
     PackedNames::new(BUILD_CONSTANT_LIMIT_IDS);
 
 /// The words [`BUILD_CONSTANT_LIMITS`] packs, in its order.
-const BUILD_CONSTANT_LIMIT_IDS: [&str; 1] = ["LINK_CLOSE_LINGER_US"];
+const BUILD_CONSTANT_LIMIT_IDS: [&str; 2] = ["HELD_COMMITTED_SLOTS", "LINK_CLOSE_LINGER_US"];
 
 /// The capacities of the process pools whose count the config of the process's first open
 /// states, each up to the build's value, after which the pools are fixed: the build's value is

@@ -34,6 +34,7 @@ disallowed-methods = [
     { path = "wz_corpus::Corpus::work_tree", reason = "read another tree through Tracer::outside" },
     { path = "wz_corpus::Corpus::directory", reason = "read the tree through Context::corpus" },
     { path = "wz_corpus::Corpus::commit", reason = "read another commit through Tracer::outside" },
+    { path = "wz_corpus::Corpus::tree", reason = "a change's trees are read by change.rs, traced by the run's tracer" },
     { path = "wz_corpus::git::git", reason = "run git through Tracer::outside" },
     { path = "wz_corpus::git::git_line", reason = "run git through Tracer::outside" },
     { path = "wz_corpus::git::command", reason = "run git through Tracer::outside" },

@@ -668,7 +668,7 @@ where
                             // beacon must NOT re-announce: a consumer that builds
                             // per-peer state on arrival would rebuild it every join
                             // interval.
-                            if matches!(admission, JoinOutcome::Admitted) {
+                            if matches!(admission, JoinOutcome::Admitted | JoinOutcome::Returned) {
                                 on_event.event(IterationEvent::MulticastPeerArrived(
                                     MulticastPeerArrived {
                                         peer: MulticastPeerId::from_wire(
@@ -677,6 +677,7 @@ where
                                         // The role the judge admitted it by.
                                         whatami,
                                         locator: src,
+                                        after_gap: matches!(admission, JoinOutcome::Returned),
                                     },
                                 ));
                             }
@@ -1564,6 +1565,7 @@ pub fn dispatch_multicast_inbound_kept<
     const SLOTS: usize,
     const CAP: usize,
     S,
+    F,
     R,
     Grow: TableGrowth,
     W: crate::runtime_cell::WordCell,
@@ -1574,12 +1576,13 @@ pub fn dispatch_multicast_inbound_kept<
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     walk: GroupWalk,
-    on_event: &mut dyn EventSink,
+    on_event: &mut F,
     stats: &R,
 ) -> Option<GroupResume>
 where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
+    F: crate::driver_loop::EventSink + ?Sized,
     R: MulticastStatsRecorder + ?Sized,
 {
     walk_group_kept(dispatcher, reasm, params, datagram, walk, on_event, stats)
@@ -1591,6 +1594,7 @@ where
 pub(crate) fn walk_group_kept<
     const MAX_PEERS: usize,
     M: MemberChains,
+    F,
     R,
     Grow: TableGrowth,
     W: crate::runtime_cell::WordCell,
@@ -1600,10 +1604,11 @@ pub(crate) fn walk_group_kept<
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     walk: GroupWalk,
-    on_event: &mut dyn EventSink,
+    on_event: &mut F,
     stats: &R,
 ) -> Option<GroupResume>
 where
+    F: crate::driver_loop::EventSink + ?Sized,
     R: MulticastStatsRecorder + ?Sized,
 {
     let GroupDatagram { bytes, src, now_ms } = datagram;
@@ -1649,16 +1654,24 @@ where
 /// whose control arm is the group's (a JOIN, a KeepAlive, a Close). A head refused whole ends the
 /// walk: a member has no session to tell.
 #[cfg(feature = "reassembly")]
-fn walk_kept<const MAX_PEERS: usize, M: MemberChains, R, Grow, W: crate::runtime_cell::WordCell>(
+fn walk_kept<
+    const MAX_PEERS: usize,
+    M: MemberChains,
+    F,
+    R,
+    Grow,
+    W: crate::runtime_cell::WordCell,
+>(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut M,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     walk: GroupWalk,
-    on_event: &mut dyn EventSink,
+    on_event: &mut F,
     stats: &R,
 ) -> Option<GroupResume>
 where
+    F: crate::driver_loop::EventSink + ?Sized,
     R: MulticastStatsRecorder + ?Sized,
     Grow: TableGrowth,
 {
@@ -3028,6 +3041,7 @@ mod batch_walk_tests {
         polls: usize,
         lost: Vec<MulticastPeerLostReason>,
         arrived: usize,
+        returned: usize,
     }
 
     impl Heard {
@@ -3035,6 +3049,9 @@ mod batch_walk_tests {
             match event {
                 IterationEvent::Poll(_) => self.polls += 1,
                 IterationEvent::MulticastPeerLost(lost) => self.lost.push(lost.reason),
+                IterationEvent::MulticastPeerArrived(arrived) if arrived.after_gap => {
+                    self.returned += 1;
+                }
                 IterationEvent::MulticastPeerArrived(_) => self.arrived += 1,
                 _ => {}
             }
@@ -3143,10 +3160,10 @@ mod batch_walk_tests {
             assert_eq!(
                 feed(&mut d, &local, &peer_join(&[0x22; 4]), 5),
                 Heard {
-                    arrived: 1,
+                    returned: 1,
                     ..Heard::default()
                 },
-                "{mode:?}: its next JOIN admits it again"
+                "{mode:?}: its next JOIN admits it again, told as its return after the gap"
             );
             assert_eq!(
                 feed(&mut d, &local, &frame_at(0, true), 6),
@@ -4395,9 +4412,10 @@ mod namespaced_lent_tests {
         assert!(d.create().open());
         assert!(!d.notify_link_ready().release());
         if namespaced {
-            d.set_namespace(
+            d.set_namespace(crate::namespace::Namespace::with_keys(
                 crate::keyexpr_prefix::OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
-            );
+                crate::table_hasher::TableHasher::from_seeds(1, 2),
+            ));
         }
         let member = params(&[0x22; 4]);
         let mut unit = encode_join(
@@ -4509,9 +4527,10 @@ mod declared_lent_tests {
         assert!(d.create().open());
         assert!(!d.notify_link_ready().release());
         if namespaced {
-            d.set_namespace(
+            d.set_namespace(crate::namespace::Namespace::with_keys(
                 crate::keyexpr_prefix::OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
-            );
+                crate::table_hasher::TableHasher::from_seeds(1, 2),
+            ));
         }
         let member = params(&[0x22; 4]);
         let mut unit = encode_join(

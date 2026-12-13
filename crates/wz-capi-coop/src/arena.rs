@@ -138,6 +138,7 @@
 //! in (`ArenaMemory::reserves_zeroed`), or a region an image places.
 
 use core::alloc::Layout;
+use core::ffi::CStr;
 use core::ptr::NonNull;
 
 #[cfg(not(wz_on_use))]
@@ -172,6 +173,10 @@ use wz_session_core::byte_cells::LentByteCells;
 // A table's record takes whole spans of the arena, so its two rows take the one span the arena
 // lends the table.
 const _: () = assert!(LentByteCells::RECORD_BYTES % ARENA_ALIGN == 0);
+#[cfg(not(wz_on_use))]
+use wz_runtime_coop::kept::KeptHold;
+#[cfg(all(feature = "app-transport", not(wz_on_use)))]
+use wz_runtime_coop::session_drive::LentRows;
 #[cfg(all(feature = "app-transport", not(wz_on_use)))]
 use wz_session_core::app_link_table::LentQueues;
 #[cfg(feature = "app-transport")]
@@ -180,6 +185,8 @@ use wz_session_core::app_link_table::LinkQueueMemory;
 use wz_session_core::byte_cells::{CountedByteCells, CELL_HEAD};
 use wz_session_core::caps;
 use wz_session_core::handshake_bound::HANDSHAKE_MESSAGE_MAX_BYTES;
+#[cfg(feature = "commit-rows")]
+use wz_session_core::late_commit::CommitDoor;
 use wz_session_core::limit_binding::{Quota, UnlentRows};
 use wz_session_core::limits::SessionLimits;
 #[cfg(wz_links_lent)]
@@ -202,7 +209,7 @@ use crate::engine::FACE_PEER_ROW_BYTES;
 #[cfg(not(wz_on_use))]
 use crate::form::SessionLock;
 #[cfg(not(wz_on_use))]
-use crate::image::{ImageHold, ImageTail};
+use crate::image::ImageTail;
 use crate::open_source::EndpointList;
 use crate::CoopConfig;
 
@@ -231,6 +238,14 @@ const fn most(a: usize, b: usize) -> usize {
         a
     } else {
         b
+    }
+}
+
+/// The text of a name of this module's, each of them ASCII.
+const fn text_of(name: &'static CStr) -> &'static str {
+    match name.to_str() {
+        Ok(text) => text,
+        Err(_) => "",
     }
 }
 
@@ -327,66 +342,70 @@ pub enum ArenaPart {
 impl ArenaPart {
     /// What holds the bytes.
     pub const fn part(self) -> &'static str {
-        self.names().0
+        text_of(self.names().0)
     }
 
     /// The limit whose number sizes the row.
     pub const fn basis(self) -> &'static str {
-        self.names().1
+        text_of(self.names().1)
     }
 
-    /// Each part's name and the limit whose number sizes it, a row each.
-    const fn names(self) -> (&'static str, &'static str) {
+    /// Each part's name and the limit whose number sizes it, a row each: as C text, which a
+    /// C ABI's report hands over as it is.
+    pub(crate) const fn names(self) -> (&'static CStr, &'static CStr) {
         match self {
-            Self::EndpointTexts => ("endpoint texts", "MAX_STATIC_CONNECT + MAX_ADMIN_LOCATORS"),
-            Self::LinkReceiveBuffers => ("link receive buffers", RX_BASIS),
-            Self::LinkReceiveHeads => ("link receive heads", RX_BASIS),
-            Self::LinkTransmitRecord => ("link transmit record", TX_BASIS),
-            Self::LinkTransmitSlots => ("link transmit slots", TX_BASIS),
+            Self::EndpointTexts => (
+                c"endpoint texts",
+                c"MAX_STATIC_CONNECT + MAX_ADMIN_LOCATORS",
+            ),
+            Self::LinkReceiveBuffers => (c"link receive buffers", RX_BASIS),
+            Self::LinkReceiveHeads => (c"link receive heads", RX_BASIS),
+            Self::LinkTransmitRecord => (c"link transmit record", TX_BASIS),
+            Self::LinkTransmitSlots => (c"link transmit slots", TX_BASIS),
             Self::LinkGroupReceiveRecord => {
-                ("link group receive record", "PICO_MULTICAST_BATCH_BYTES")
+                (c"link group receive record", c"PICO_MULTICAST_BATCH_BYTES")
             }
             Self::LinkGroupReceiveBuffers => {
-                ("link group receive buffers", "PICO_MULTICAST_BATCH_BYTES")
+                (c"link group receive buffers", c"PICO_MULTICAST_BATCH_BYTES")
             }
-            Self::LinkPortDatagramRecord => ("link port datagram record", "UDP_PORT_SLOTS"),
-            Self::LinkPortDatagramSlots => ("link port datagram slots", "UDP_PORT_SLOTS"),
-            Self::UdpPortPeers => ("udp port peers", LINK_BASIS),
-            Self::UdpPortQueue => ("udp port queue", "UDP_PORT_SLOTS"),
-            Self::DirectFaces => ("direct faces", "MAX_FACES"),
-            Self::GroupRows => ("group rows", "MAX_TASKS"),
-            Self::PortRows => ("port rows", "MAX_ADMIN_LOCATORS"),
-            Self::LinkRooms => ("link rooms", ""),
-            Self::ReassemblyRecord => ("reassembly record", "REASSEMBLY_CHAINS"),
-            Self::ReassemblyBuffers => ("reassembly buffers", "REASSEMBLY_CHAINS"),
-            Self::HandedLegRecord => ("handed leg record", "HANDED_LEG_BYTES"),
-            Self::HandedLegPlaces => ("handed leg places", "HANDED_LEG_BYTES"),
-            Self::HandedLegs => ("handed legs", "HANDED_LEG_BYTES"),
-            Self::PeerTables => ("peer tables", ""),
-            Self::FaceRows => ("face rows", "MAX_FACES + 1"),
-            Self::FacePeers => ("face peers", "MAX_TASKS * MAX_GROUP_MEMBERS"),
-            Self::PeerAliasPool => ("peer alias pool", ALIAS_LIMITS.session.name()),
-            Self::PeerDeclarationPools => ("peer declaration pools", DECL_LIMITS.session.name()),
-            Self::PeerInterestPool => ("peer interest pool", INTEREST_LIMITS.session.name()),
-            Self::PeerRowDirectory => ("peer row directory", ""),
-            Self::KeptRequests => ("kept requests", ""),
-            Self::GossipNodes => ("gossip nodes", "MAX_GOSSIP_NODES + 1"),
-            Self::GossipFaces => ("gossip faces", "MAX_FACES + 1"),
-            Self::GossipOwed => ("gossip owed", "MAX_GOSSIP_NODES + 1, MAX_GOSSIP_LOCATORS"),
-            Self::LinkCellRecord => ("link cell record", LINK_BASIS),
-            Self::LinkCells => ("link cells", LINK_BASIS),
-            Self::AbiPlaceRecord(per) => ("ABI place record", places_basis(per)),
-            Self::AbiPlaces(per) => ("ABI places", places_basis(per)),
+            Self::LinkPortDatagramRecord => (c"link port datagram record", c"UDP_PORT_SLOTS"),
+            Self::LinkPortDatagramSlots => (c"link port datagram slots", c"UDP_PORT_SLOTS"),
+            Self::UdpPortPeers => (c"udp port peers", LINK_BASIS),
+            Self::UdpPortQueue => (c"udp port queue", c"UDP_PORT_SLOTS"),
+            Self::DirectFaces => (c"direct faces", c"MAX_FACES"),
+            Self::GroupRows => (c"group rows", c"MAX_TASKS"),
+            Self::PortRows => (c"port rows", c"MAX_ADMIN_LOCATORS"),
+            Self::LinkRooms => (c"link rooms", c""),
+            Self::ReassemblyRecord => (c"reassembly record", c"REASSEMBLY_CHAINS"),
+            Self::ReassemblyBuffers => (c"reassembly buffers", c"REASSEMBLY_CHAINS"),
+            Self::HandedLegRecord => (c"handed leg record", c"HANDED_LEG_BYTES"),
+            Self::HandedLegPlaces => (c"handed leg places", c"HANDED_LEG_BYTES"),
+            Self::HandedLegs => (c"handed legs", c"HANDED_LEG_BYTES"),
+            Self::PeerTables => (c"peer tables", c""),
+            Self::FaceRows => (c"face rows", c"MAX_FACES + 1"),
+            Self::FacePeers => (c"face peers", c"MAX_TASKS * MAX_GROUP_MEMBERS"),
+            Self::PeerAliasPool => (c"peer alias pool", ALIAS_LIMITS.session.c_name()),
+            Self::PeerDeclarationPools => (c"peer declaration pools", DECL_LIMITS.session.c_name()),
+            Self::PeerInterestPool => (c"peer interest pool", INTEREST_LIMITS.session.c_name()),
+            Self::PeerRowDirectory => (c"peer row directory", c""),
+            Self::KeptRequests => (c"kept requests", c""),
+            Self::GossipNodes => (c"gossip nodes", c"MAX_GOSSIP_NODES + 1"),
+            Self::GossipFaces => (c"gossip faces", c"MAX_FACES + 1"),
+            Self::GossipOwed => (c"gossip owed", c"MAX_GOSSIP_NODES + 1, MAX_GOSSIP_LOCATORS"),
+            Self::LinkCellRecord => (c"link cell record", LINK_BASIS),
+            Self::LinkCells => (c"link cells", LINK_BASIS),
+            Self::AbiPlaceRecord(per) => (c"ABI place record", places_basis(per)),
+            Self::AbiPlaces(per) => (c"ABI places", places_basis(per)),
             #[cfg(feature = "lookup-walk")]
-            Self::LookupRecord => ("lookup sockets record", ""),
+            Self::LookupRecord => (c"lookup sockets record", c""),
             #[cfg(feature = "lookup-walk")]
-            Self::Lookup => ("lookup sockets", ""),
-            Self::RuntimeState => ("runtime state", "MAX_TASKS + MAX_TIMERS"),
-            Self::LinkAdmissionState => ("link admission", ""),
+            Self::Lookup => (c"lookup sockets", c""),
+            Self::RuntimeState => (c"runtime state", c"MAX_TASKS + MAX_TIMERS"),
+            Self::LinkAdmissionState => (c"link admission", c""),
             #[cfg(all(feature = "app-transport", not(wz_on_use)))]
             Self::ProgramLinkQueues => (
-                "program link rows",
-                "MAX_FACES + MAX_ACCEPT_PENDING + groups + listens, APP_LINK_QUEUE_BYTES",
+                c"program link rows",
+                c"MAX_FACES + MAX_ACCEPT_PENDING + groups + listens, APP_LINK_QUEUE_BYTES",
             ),
         }
     }
@@ -563,11 +582,11 @@ use wz_capi_port::{KindRows, PlaceRow, PlacesPer, MOST_PLACE_ROWS};
 
 /// The limits a row of the ABI's places is counted by, as a report names them: none for the
 /// session's one place.
-const fn places_basis(per: PlacesPer) -> &'static str {
+const fn places_basis(per: PlacesPer) -> &'static CStr {
     match per {
-        PlacesPer::Session => "",
-        PlacesPer::RowOf(kind) => kind_limit(kind).name(),
-        PlacesPer::SessionCache => "ADVANCED_CACHE_BYTES, MAX_ADVANCED_SUBSCRIBERS",
+        PlacesPer::Session => c"",
+        PlacesPer::RowOf(kind) => kind_limit(kind).c_name(),
+        PlacesPer::SessionCache => c"ADVANCED_CACHE_BYTES, MAX_ADVANCED_SUBSCRIBERS",
     }
 }
 
@@ -1180,19 +1199,20 @@ impl HeldPlaces {
     }
 }
 
-/// What sizes the links' receive rows: the pool's limit in a build that listens, the batch in one
-/// that only dials, whose every link has a buffer of its own. Each buffer is of the batch, or of
+/// What sizes the links' receive rows: the pool's limit where the links share one, and what sizes
+/// the transmit rows where every link has a buffer of its own. Each buffer is of the batch, or of
 /// the handshake's room where that is wider ([`LINK_HANDSHAKE_BYTES`]).
-#[cfg(feature = "listen")]
-const RX_BASIS: &str = "RX_POOL_BUFFERS";
-#[cfg(not(feature = "listen"))]
-const RX_BASIS: &str = "PICO_UNICAST_BATCH_BYTES";
+const RX_BASIS: &CStr = if LINKS_SHARE_POOLS {
+    c"RX_POOL_BUFFERS"
+} else {
+    TX_BASIS
+};
 /// What sizes the links' transmit rows: a ring for each link the session may hold, whose bytes
 /// the batch sizes, or the handshake's room where that is wider.
 #[cfg(feature = "listen")]
-const TX_BASIS: &str = LINK_BASIS;
+const TX_BASIS: &CStr = LINK_BASIS;
 #[cfg(not(feature = "listen"))]
-const TX_BASIS: &str = "PICO_UNICAST_BATCH_BYTES";
+const TX_BASIS: &CStr = c"PICO_UNICAST_BATCH_BYTES";
 
 /// The buffers of the batch each link's transmit ring holds: one, as zenoh-pico keeps one write
 /// buffer for a transport (`vendor/zenoh-pico/src/transport/common/tx.c` @
@@ -1260,55 +1280,77 @@ pub enum ArenaLimit {
     ShapeDiffersFromBuild,
 }
 
-impl ArenaLimit {
-    /// The limit's id, as the build and a session's limits name it.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::MaxFaces => "MAX_FACES",
-            Self::MaxStaticConnect => "MAX_STATIC_CONNECT",
-            Self::MaxAdminLocators => "MAX_ADMIN_LOCATORS",
-            Self::MaxAcceptPending => "MAX_ACCEPT_PENDING",
-            Self::PicoFragMaxBytes => "PICO_FRAG_MAX_BYTES",
-            Self::DeliveryLaneEvents => "DELIVERY_LANE_EVENTS",
-            Self::DeliveryLaneCallbacks => "DELIVERY_LANE_CALLBACKS",
-            Self::MaxKeyexprBytes => "MAX_KEYEXPR_BYTES",
-            Self::KeyArenaBytes => "KEY_ARENA_BYTES",
-            Self::UdpPortSlots => "UDP_PORT_SLOTS",
-            Self::HandedLegBytes => "HANDED_LEG_BYTES",
-            Self::MaxDeclObservers => "MAX_DECL_OBSERVERS",
-            Self::MaxPendingQueries => "MAX_PENDING_QUERIES",
-            Self::MaxPendingLivelinessGets => "MAX_PENDING_LIVELINESS_GETS",
-            Self::MaxPendingReplies => "MAX_PENDING_REPLIES",
-            Self::MaxPendingFinals => "MAX_PENDING_FINALS",
-            Self::AdvancedCacheBytes => "ADVANCED_CACHE_BYTES",
-            Self::PicoUnicastBatchBytes => "PICO_UNICAST_BATCH_BYTES",
-            Self::MaxSubscriptions => "MAX_SUBSCRIPTIONS",
-            Self::MaxQueryables => "MAX_QUERYABLES",
-            Self::MaxHistoryQueryables => "MAX_HISTORY_QUERYABLES",
-            Self::MaxLocalTokens => "MAX_LOCAL_TOKENS",
-            Self::MaxLivelinessSubscriptions => "MAX_LIVELINESS_SUBSCRIPTIONS",
-            Self::MaxDeclaredKeyexprs => "MAX_DECLARED_KEYEXPRS",
-            Self::MaxPublishers => "MAX_PUBLISHERS",
-            Self::MaxQueriers => "MAX_QUERIERS",
-            Self::MaxMatchingListeners => "MAX_MATCHING_LISTENERS",
-            Self::MaxDeclWatches => "MAX_DECL_WATCHES",
-            Self::MaxTransportEventsListeners => "MAX_TRANSPORT_EVENTS_LISTENERS",
-            Self::MaxAdvancedPublishers => "MAX_ADVANCED_PUBLISHERS",
-            Self::MaxAdvancedSubscribers => "MAX_ADVANCED_SUBSCRIBERS",
-            Self::MaxLinkEventsListeners => "MAX_LINK_EVENTS_LISTENERS",
-            Self::MaxPeerKeyexprAliases => "MAX_PEER_KEYEXPR_ALIASES",
-            Self::SessionMaxPeerKeyexprAliases => "SESSION_MAX_PEER_KEYEXPR_ALIASES",
-            Self::MaxRemoteDecls => "MAX_REMOTE_DECLS",
-            Self::SessionMaxRemoteDecls => "SESSION_MAX_REMOTE_DECLS",
-            Self::MaxInboundSubInterests => "MAX_INBOUND_SUB_INTERESTS",
-            Self::SessionMaxInboundSubInterests => "SESSION_MAX_INBOUND_SUB_INTERESTS",
-            Self::MaxReplyPayloadBytes => "MAX_REPLY_PAYLOAD_BYTES",
-            Self::RxPoolBuffers => "RX_POOL_BUFFERS",
-            Self::ReassemblyChains => "REASSEMBLY_CHAINS",
-            Self::LimitsDifferFromBuild => "LIMITS_DIFFER_FROM_BUILD",
-            Self::ShapeDiffersFromBuild => "SHAPE_DIFFERS_FROM_BUILD",
+/// The names of [`ArenaLimit`], each limit's id as the build and a session's limits name it, read
+/// as text and as C text from one list.
+macro_rules! limit_names {
+    ($($limit:ident => $name:literal,)*) => {
+        impl ArenaLimit {
+            /// The limit's id, as the build and a session's limits name it.
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$limit => $name,)*
+                }
+            }
+
+            /// [`Self::name`] as C text, which a C ABI's report hands over as it is.
+            const fn c_name(self) -> &'static CStr {
+                match self {
+                    $(Self::$limit => const {
+                        match CStr::from_bytes_with_nul(concat!($name, "\0").as_bytes()) {
+                            Ok(name) => name,
+                            Err(_) => c"",
+                        }
+                    },)*
+                }
+            }
         }
-    }
+    };
+}
+
+limit_names! {
+    MaxFaces => "MAX_FACES",
+    MaxStaticConnect => "MAX_STATIC_CONNECT",
+    MaxAdminLocators => "MAX_ADMIN_LOCATORS",
+    MaxAcceptPending => "MAX_ACCEPT_PENDING",
+    PicoFragMaxBytes => "PICO_FRAG_MAX_BYTES",
+    DeliveryLaneEvents => "DELIVERY_LANE_EVENTS",
+    DeliveryLaneCallbacks => "DELIVERY_LANE_CALLBACKS",
+    MaxKeyexprBytes => "MAX_KEYEXPR_BYTES",
+    KeyArenaBytes => "KEY_ARENA_BYTES",
+    UdpPortSlots => "UDP_PORT_SLOTS",
+    HandedLegBytes => "HANDED_LEG_BYTES",
+    MaxDeclObservers => "MAX_DECL_OBSERVERS",
+    MaxPendingQueries => "MAX_PENDING_QUERIES",
+    MaxPendingLivelinessGets => "MAX_PENDING_LIVELINESS_GETS",
+    MaxPendingReplies => "MAX_PENDING_REPLIES",
+    MaxPendingFinals => "MAX_PENDING_FINALS",
+    AdvancedCacheBytes => "ADVANCED_CACHE_BYTES",
+    PicoUnicastBatchBytes => "PICO_UNICAST_BATCH_BYTES",
+    MaxSubscriptions => "MAX_SUBSCRIPTIONS",
+    MaxQueryables => "MAX_QUERYABLES",
+    MaxHistoryQueryables => "MAX_HISTORY_QUERYABLES",
+    MaxLocalTokens => "MAX_LOCAL_TOKENS",
+    MaxLivelinessSubscriptions => "MAX_LIVELINESS_SUBSCRIPTIONS",
+    MaxDeclaredKeyexprs => "MAX_DECLARED_KEYEXPRS",
+    MaxPublishers => "MAX_PUBLISHERS",
+    MaxQueriers => "MAX_QUERIERS",
+    MaxMatchingListeners => "MAX_MATCHING_LISTENERS",
+    MaxDeclWatches => "MAX_DECL_WATCHES",
+    MaxTransportEventsListeners => "MAX_TRANSPORT_EVENTS_LISTENERS",
+    MaxAdvancedPublishers => "MAX_ADVANCED_PUBLISHERS",
+    MaxAdvancedSubscribers => "MAX_ADVANCED_SUBSCRIBERS",
+    MaxLinkEventsListeners => "MAX_LINK_EVENTS_LISTENERS",
+    MaxPeerKeyexprAliases => "MAX_PEER_KEYEXPR_ALIASES",
+    SessionMaxPeerKeyexprAliases => "SESSION_MAX_PEER_KEYEXPR_ALIASES",
+    MaxRemoteDecls => "MAX_REMOTE_DECLS",
+    SessionMaxRemoteDecls => "SESSION_MAX_REMOTE_DECLS",
+    MaxInboundSubInterests => "MAX_INBOUND_SUB_INTERESTS",
+    SessionMaxInboundSubInterests => "SESSION_MAX_INBOUND_SUB_INTERESTS",
+    MaxReplyPayloadBytes => "MAX_REPLY_PAYLOAD_BYTES",
+    RxPoolBuffers => "RX_POOL_BUFFERS",
+    ReassemblyChains => "REASSEMBLY_CHAINS",
+    LimitsDifferFromBuild => "LIMITS_DIFFER_FROM_BUILD",
+    ShapeDiffersFromBuild => "SHAPE_DIFFERS_FROM_BUILD",
 }
 
 /// Why a session's open reserved no arena, and so bound, joined and dialled nothing.
@@ -1456,7 +1498,7 @@ impl EntityRows {
 }
 
 /// The limits a table of a row for each link is sized by.
-const LINK_BASIS: &str = "MAX_FACES + MAX_ACCEPT_PENDING";
+const LINK_BASIS: &CStr = c"MAX_FACES + MAX_ACCEPT_PENDING";
 
 /// The rows of a session's transport ([`ArenaPlan::transport`]): its links' buffers and the
 /// cells of their drivers, the reassembly buffers its links share, and the
@@ -1616,10 +1658,60 @@ impl TransportRows {
         }
         let at = arena.lend_zeroed_span(LentQueues::bytes(rows, bare, queue))?;
         // SAFETY: the span was lent here to the table alone, zero, on an arena's alignment, of
-        // the bytes the rows and their queues take, and it is the arena's, which outlives the
-        // session's links and so the lease that gives the rows back before them
-        // (`wz_session_core::app_transport::RowsLease`).
+        // the bytes the rows and their queues take, and it is the arena's, a count of whose block
+        // the rows are lent with (`SessionArena::keeps_rows`).
         Ok(Some(unsafe { LentQueues::over(at, rows, bare, queue) }))
+    }
+
+    /// The queues of the links over a program's transport as a memory that gives each link its own
+    /// gives them (`ArenaMemory::link_queues`): the bytes the table of their rows takes in the
+    /// arena, how many rows hold queues, and the bytes of one row's. `None` where the plan laid out
+    /// no such table.
+    #[cfg(all(feature = "app-transport", wz_rows_held))]
+    pub(crate) fn queues_apart(&self) -> Option<(usize, usize, usize)> {
+        let (rows, bare, queue) = self.program_queues;
+        let queue = queue?;
+        Some((
+            LentQueues::table_bytes(rows, bare, queue)?,
+            rows,
+            LentQueues::row_bytes(queue),
+        ))
+    }
+
+    /// Hand `each` the buffers the transport takes on use, each row the most the session's links
+    /// and groups take of it together, as [`Self::counted`] counts them.
+    #[cfg(all(wz_on_use, feature = "memory-rows"))]
+    pub(crate) fn taken_on_use(&self, each: &mut dyn FnMut(ArenaRow)) {
+        let mut row = |name, count, entry_bytes| {
+            each(ArenaRow {
+                name,
+                count,
+                entry_bytes,
+            });
+        };
+        row(ArenaPart::LinkReceiveBuffers, self.links, self.link_bytes);
+        row(
+            ArenaPart::LinkTransmitSlots,
+            self.links.saturating_mul(LINK_TX_SLOTS),
+            self.slot_bytes,
+        );
+        row(
+            ArenaPart::ReassemblyBuffers,
+            self.reassembly_chains,
+            self.reassembly_bytes,
+        );
+        #[cfg(feature = "group")]
+        row(
+            ArenaPart::LinkGroupReceiveBuffers,
+            self.group_rx.0,
+            self.group_rx.1,
+        );
+        #[cfg(feature = "udp-listen")]
+        row(
+            ArenaPart::LinkPortDatagramSlots,
+            self.port_rx.0,
+            self.port_rx.1,
+        );
     }
 
     /// The transport's tables, lent by `lend` in the order the plan laid them out: each made in
@@ -1771,7 +1863,8 @@ impl TransportRows {
     }
 
     /// The groups' buffers where the tables take their memory on use: each group's own, as long
-    /// as the buffer the arena would lend it (`Self::group_rx_from`), the plan's group batch;
+    /// as the buffer the arena would lend it (`Self::group_rx_from`), a burst of the plan's group
+    /// batch;
     /// unsized for a plan that counts no group, which joins none.
     #[cfg(all(feature = "group", wz_on_use))]
     pub(crate) fn groups_sized(&self) -> HeapGroups {
@@ -1967,9 +2060,10 @@ pub struct ArenaPlan<const ROWS: usize = ARENA_ROWS> {
     /// The rows laid out, in order, the first `len` of them: a row is written when it is laid
     /// out, and the rows past `len` are [`UNLAID_ROW`] in every plan, so two plans of the same rows
     /// are equal. Kept where a plan is read row by row, a build that lays its plans out at the
-    /// open and the tests: an open by a region reads `reserved` and the rows of each layer alone,
-    /// so a region carries no table of rows.
-    #[cfg(any(feature = "runtime-plan", test))]
+    /// open, one that reports its sessions' arenas (`memory-rows`) and the tests: an open by a
+    /// region reads `reserved` and the rows of each layer alone, so a region carries no table of
+    /// rows.
+    #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
     rows: [ArenaRow; ROWS],
     /// How many rows were laid out.
     len: usize,
@@ -2002,7 +2096,7 @@ impl ArenaPlan {
     #[inline(never)]
     pub const fn vacant() -> Self {
         Self {
-            #[cfg(any(feature = "runtime-plan", test))]
+            #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
             rows: [UNLAID_ROW; ARENA_ROWS],
             len: 0,
             reserved: Some(0),
@@ -2042,9 +2136,18 @@ impl ArenaPlan {
 /// (`lend_session`): every sum and every layer's rows of a listed plan, and no list of the rows,
 /// which only a report reads, so the open's frame holds no table of them and its walk writes none.
 /// A build without `runtime-plan` lists no rows in any plan and opens by [`ArenaPlan::vacant`], so
-/// it has no second kind of plan to make.
+/// it has no second kind of plan to make. A build whose sessions report their memory
+/// (`memory-rows`) over an arena lists them all: its report is of the plan the open reserved by.
 #[cfg(feature = "runtime-plan")]
-pub(crate) type OpenPlan = ArenaPlan<0>;
+pub(crate) type OpenPlan = ArenaPlan<
+    {
+        if cfg!(wz_rows_held) {
+            ARENA_ROWS
+        } else {
+            0
+        }
+    },
+>;
 
 impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// A plan of no rows, the place an open lays its plan out in ([`Self::count`]), listing the
@@ -2207,7 +2310,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         };
         self.transport.reassembly_chains = pool;
         self.transport.face_chains = face_chains(pool);
-        // The links' receive buffers, as a report reads them (`link_buffers`).
+        // The links' receive buffers, as `link_buffers` reads them.
         #[cfg(wz_links_lent)]
         match receive_buffers(links, limits) {
             Ok(rx_buffers) => self.transport.rx_buffers = rx_buffers,
@@ -2270,14 +2373,15 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             );
         }
         // A receive buffer for each group the session may join, lent after the links' tables
-        // (`TransportRows::group_rx_from`): as many as the plan counts groups, each of the largest
-        // batch a group the config names sends, held to the build's multicast batch. A group's
-        // datagram longer than it is dropped and counted by its transport. A config that names no
-        // group has no table of them in its plan.
+        // (`TransportRows::group_rx_from`): as many as the plan counts groups, each of
+        // `GROUP_RX_SLOTS` slots of the largest batch a group the config names sends, held to the
+        // build's multicast batch. A group's datagram longer than a slot is dropped and counted by
+        // its transport. A config that names no group has no table of them in its plan.
         #[cfg(feature = "group")]
         if shape.groups > 0 {
             let buffers = group_rows(shape.groups);
-            let bytes = least(shape.group_batch, limits.pico_multicast_batch_bytes());
+            let bytes = least(shape.group_batch, limits.pico_multicast_batch_bytes())
+                .saturating_mul(GROUP_RX_SLOTS);
             self.transport.group_rx = (buffers, bytes);
             // A row of the face table's peers for each member each group may hold, lent apart
             // from the table (`Self::face_peer_rows`).
@@ -2685,7 +2789,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             self.refuse(ArenaRefused::TooLarge);
             return;
         }
-        #[cfg(any(feature = "runtime-plan", test))]
+        #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
         if let Some((_, [slot, ..])) = self.rows.split_at_mut_checked(self.len) {
             *slot = row;
         }
@@ -2998,7 +3102,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     }
 
     /// The rows, in the order the plan laid them out.
-    #[cfg(any(feature = "runtime-plan", test))]
+    #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
     pub fn rows(&self) -> impl Iterator<Item = &ArenaRow> + '_ {
         self.rows.iter().take(self.len)
     }
@@ -3084,8 +3188,8 @@ pub struct LinkBuffers {
 
 /// The buffers of the links of a session that holds `links` links at most, joins no group,
 /// advertises `batch`, opens a stream where `streams` ([`links_open_streams`] of the links it
-/// opens over) and authenticates nothing, under `limits`: what its plan lays out for them, from the same reckoning
-/// ([`ArenaPlan::lay_out`]), so a report of the session's memory reads what its open reserves. A
+/// opens over) and authenticates nothing, under `limits`: what its plan lays out for them, from
+/// the same reckoning ([`ArenaPlan::lay_out`]), for a reader with no plan. A
 /// session whose links authenticate holds buffers as long as its handshake with the credentials
 /// where that is wider, which its open counts from them ([`PlanShape::of`]). Refused as the plan
 /// refuses the batch or a pool's limit.
@@ -3252,8 +3356,7 @@ const fn slot_bytes(link_bytes: usize, streams: bool, batch: u16, handshake: usi
 
 /// Whether the links `L` open a stream (`SessionLinks::STREAMS`): `false` for a stack of
 /// datagram sockets alone, whose sessions hold their links' transmit slots within UDP's link MTU
-/// whatever their config names ([`PlanShape::over`]). What a build's regions and the report of
-/// a session's memory ([`link_buffers`]) read, from the type the engine opens its links over.
+/// whatever their config names ([`PlanShape::over`]). What a build's regions read, from the type the engine opens its links over.
 pub const fn links_open_streams<L: crate::CoopLinks + ?Sized>() -> bool {
     <L as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::STREAMS
 }
@@ -3743,6 +3846,16 @@ pub(crate) const GROUP_FACES: usize = if !cfg!(feature = "group") {
     least(1, caps::MAX_TASKS)
 };
 
+/// The datagrams of a group's batch each group's receive buffer holds: a burst where the build
+/// joins its groups on the host's sockets and reads them in bursts (`group-rx-burst`), whose
+/// receive half takes as many in one call on a host that can
+/// (`wz_runtime_posix::group::GROUP_RX_SLOTS`), and one otherwise.
+#[cfg(feature = "group-host")]
+pub(crate) const GROUP_RX_SLOTS: usize = wz_runtime_posix::group::GROUP_RX_SLOTS;
+/// See the `group-host` form of this constant.
+#[cfg(all(feature = "group", not(feature = "group-host")))]
+pub(crate) const GROUP_RX_SLOTS: usize = 1;
+
 /// The groups of a session that names `groups` its plan counts and its open makes a place for
 /// (`GROUP_FACES`).
 pub(crate) const fn group_rows(groups: usize) -> usize {
@@ -4196,7 +4309,7 @@ pub const fn under_each_held_publish_drop<const N: usize, const M: usize>(
 }
 
 /// A row of a plan not laid out: what a plan holds past the rows it laid out.
-#[cfg(any(feature = "runtime-plan", test))]
+#[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
 const UNLAID_ROW: ArenaRow = ArenaRow {
     name: ArenaPart::EndpointTexts,
     count: 0,
@@ -4228,6 +4341,17 @@ pub trait ArenaMemory: Sync {
     /// region, the tables of buffers) and nowhere else. `false` unless the memory says so.
     fn reserves_zeroed(&self) -> bool {
         false
+    }
+
+    /// [`Self::reserve`] for an owner that commits a part of the block only as it uses it
+    /// (`commit-rows`): the block and the door its pages are committed by, none of them committed
+    /// yet, or no door where the memory gives its blocks whole, as every memory does that says
+    /// nothing here. A memory that hands a door out says its blocks zero
+    /// ([`Self::reserves_zeroed`]), as its pages are once they are committed. Given back by
+    /// [`Self::release`], whatever was committed.
+    #[cfg(feature = "commit-rows")]
+    fn reserve_late(&self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
+        self.reserve(layout).map(|block| (block, None))
     }
 
     /// The memory each link over a program's transport takes its queues of as it takes its row,
@@ -4286,6 +4410,16 @@ impl ArenaMemory for HostPages {
             return None;
         }
         wz_host_sync::pages::reserve(layout.size())
+    }
+
+    /// Addresses alone, their pages committed through the host's own call.
+    #[cfg(feature = "commit-rows")]
+    fn reserve_late(&self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
+        if layout.align() > wz_host_sync::pages::ALIGN {
+            return None;
+        }
+        let block = wz_host_sync::pages::reserve_addresses(layout.size())?;
+        Some((block, Some(wz_host_sync::pages::commit)))
     }
 
     fn reserves_zeroed(&self) -> bool {
@@ -4617,7 +4751,7 @@ pub(crate) struct SessionArena {
     arena: Arena,
     /// The count of the block the arena lies in, which every value placed in it that may outlive
     /// the session takes one of its own of (`Self::runtime_place`).
-    hold: ImageHold,
+    hold: KeptHold,
     /// Where the arena starts, which the tests read its bytes from.
     #[cfg(all(test, feature = "std"))]
     start: NonNull<u8>,
@@ -4661,7 +4795,13 @@ impl SessionArena {
         bytes: usize,
         memory: &'static dyn ArenaMemory,
     ) -> Result<Self, ArenaRefused> {
-        let (_, _, tail) = crate::image::take_with_arena::<[u8; 0], ()>(0, bytes, memory)?;
+        let (_, _, tail) = crate::image::take_with_arena::<[u8; 0], ()>(
+            0,
+            bytes,
+            #[cfg(wz_rows_late)]
+            false,
+            memory,
+        )?;
         Ok(Self::over(tail))
     }
 
@@ -4678,6 +4818,18 @@ impl SessionArena {
         // while a count of it is held, which the arena holds until the session lets it go, after
         // the runtime is made.
         unsafe { RuntimePlace::new(at, bytes, self.hold.kept()) }
+    }
+
+    /// `queues`, rows this arena lent the session's links (`TransportRows::program_queues_from`), with
+    /// a count of the block they lie in: the block stands until they are withdrawn, the session's
+    /// links let go before its arena or after it.
+    ///
+    /// # Safety
+    /// The storage of `queues` is a span this arena lent.
+    #[cfg(feature = "app-transport")]
+    pub(crate) unsafe fn keeps_rows(&self, queues: LentQueues) -> LentRows {
+        // SAFETY: the span lies in the block the count is of, by the caller.
+        unsafe { queues.kept_by(self.hold.clone()) }
     }
 
     /// The bytes reserved: the plan's.
