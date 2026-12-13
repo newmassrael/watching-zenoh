@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Carry the kept group puts in the release and state what they cost.
+'''
+changes = '''
+- docs(release): Count the behaviours the release carries.
+- docs(size): State what the kept group puts cost the release's DLL.
+- build(capi-pico): Carry the kept group puts in the release.
+'''
+verification = '''
+- group put 3,585 to 2,946 instructions an operation; ship +1,300 bytes and no RAM on the tree before window joins; package selftest; 14 static gates
+'''
+carry = '''
+- the size beside window joins is measured on main
+'''
