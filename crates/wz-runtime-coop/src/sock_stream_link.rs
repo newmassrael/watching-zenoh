@@ -390,7 +390,7 @@ where
     }
 
     #[cfg(feature = "app-link")]
-    fn lend_program_queues(&mut self, queues: wz_session_core::app_link_table::LentQueues) {
+    fn lend_program_queues(&mut self, queues: crate::session_drive::LentRows) {
         self.links.lend_program_queues(queues);
     }
 

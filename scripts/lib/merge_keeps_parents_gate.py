@@ -68,6 +68,14 @@ that follows (`COMMIT_FORMAT.md`, 3b): a merge carries no change but its conflic
 a fix the merged tree needs (a generic one side's new caller lacks) is a commit of its own after
 the merge.
 
+A merge is a commit, so what it carries never changes, and a range does not make again a merge that
+an earlier range of this clone was held to by the same rule: the clone's `KEPT_MERGES` names each
+merge that passed, under the digest of this program, the drivers declared and the files not compared
+(`rule_of`). A driver's own program is not in that digest: what the merge was held to is git's merge
+with the driver of that day, and a driver changed since adds nothing to the merge. A refusal is
+never kept, nor a pass where a driver refused a path (`REFUSED_WORD`), since that can be a tool this
+machine lacks. --check reads every merge again.
+
 A refusal names the file, the lines of R the merge does not keep, and the commits of each parent
 since the merge base that brought those lines. A merge of more than two parents is not judged,
 and says so.
@@ -89,6 +97,8 @@ failed.
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import io
 import os
 import re
 import signal
@@ -118,6 +128,11 @@ COMMITS_READ = 200
 LINES_SHOWN = 6
 #: How many of origin/main's merges `--check` judges.
 CHECKED = 20
+#: The file of the clone's common git directory that names the merges a range was held to (`keep`), one
+#: `<rule_of> <sha>` a line.
+KEPT_MERGES = "wz-merges-held"
+#: What a driver of this repository says where it refuses a path.
+REFUSED_WORD = re.compile(r"\bFAIL\b")
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 #: A conflict marker opening or closing a region, its run of characters caught: git writes an inner
 #: conflict (one inside a recursive merge's virtual base) with a longer run than the region around
@@ -586,7 +601,8 @@ def refusal_lines(v: Verdict) -> list[str]:
             out.append(f"    the re-merge gave it git's text merge: its attributes name the merge driver "
                        f"{f.undriven}, which this clone does not register (git config merge.{f.undriven}.driver)")
     if v.findings:
-        for line in v.said[:LINES_SHOWN]:
+        # A path a driver refused has git's text merge in the re-merge: its words first.
+        for line in sorted(v.said, key=lambda ln: REFUSED_WORD.search(ln) is None)[:LINES_SHOWN]:
             out.append(f"    the re-merge's drivers said: {line.strip()}")
         if len(v.said) > LINES_SHOWN:
             out.append(f"    the re-merge's drivers said {len(v.said) - LINES_SHOWN} more line(s)")
@@ -594,11 +610,50 @@ def refusal_lines(v: Verdict) -> list[str]:
     return out
 
 
+def rule_of(land: LandMerges, derived: frozenset[str]) -> str:
+    """The digest of what a merge is held to: this program and the git reads under it, the drivers
+    declared and the files not compared."""
+    digest = hashlib.sha256(repr((sorted(land.items()), sorted(derived))).encode("utf-8"))
+    for source in (Path(__file__).resolve(), Path(__file__).resolve().with_name("git_tree.py")):
+        digest.update(source.read_bytes())
+    return digest.hexdigest()[:32]
+
+
+def held_before(store: Path, rule: str) -> set[str]:
+    """The merges `store` names as held to `rule` (`keep`)."""
+    try:
+        lines = store.read_text(encoding="ascii", errors="replace").splitlines()
+    except OSError:
+        return set()
+    return {merge for by, _, merge in (line.partition(" ") for line in lines) if by == rule}
+
+
+def keep(store: Path, rule: str, verdict: Verdict) -> None:
+    """Name the verdict's merge in `store` where it passed and the re-merge is what any machine makes.
+    Ended before another merge is read, so a range cut short has kept what it read."""
+    if verdict.findings or verdict.unjudged or any(REFUSED_WORD.search(line) for line in verdict.said):
+        return
+    try:
+        with store.open("a", encoding="ascii") as out:
+            out.write(f"{rule} {verdict.merge}\n")
+    except OSError as err:
+        print(f"  merge gate: {verdict.merge[:12]} passed and is not kept: {err}", file=sys.stderr)
+
+
 def run_range(root: Path, rev_range: str, clock: Callable[[], float] = time.monotonic) -> int:
     started = clock()
+    verdicts: list[Verdict] = []
     try:
         land = checkout_land_merges(root)
-        verdicts = [judge(root, m, clock, land) for m in merges(root, rev_range)]
+        derived = _checkout_declares(root, landing_derived)
+        found = merges(root, rev_range)
+        store = Path(_out(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip(), KEPT_MERGES)
+        rule = rule_of(land, derived)
+        before = held_before(store, rule).intersection(found)
+        for merge in found:
+            if merge not in before:
+                verdicts.append(judge(root, merge, clock, land, derived))
+                keep(store, rule, verdicts[-1])
     except GitError as err:
         print(f"merge gate: {err}", file=sys.stderr)
         return EXIT_USAGE
@@ -612,11 +667,12 @@ def run_range(root: Path, rev_range: str, clock: Callable[[], float] = time.mono
             print(f"  {line}", file=sys.stderr)
     took = clock() - started
     if refused:
-        print(f"merge gate FAIL: {len(refused)} of {len(verdicts)} merge(s) of {rev_range} carry a change "
+        print(f"merge gate FAIL: {len(refused)} of {len(found)} merge(s) of {rev_range} carry a change "
               f"outside their conflict resolution ({took:.1f} s). {POLICY}", file=sys.stderr)
         return EXIT_FAIL
-    print(f"  merge gate: {len(verdicts)} merge(s) of {rev_range}, each its parents' re-merge and its "
-          f"resolution ({took:.1f} s)")
+    read = f"; {len(before)} of them held to it before, not made again" if before else ""
+    print(f"  merge gate: {len(found)} merge(s) of {rev_range}, each its parents' re-merge and its "
+          f"resolution ({took:.1f} s{read})")
     return EXIT_OK
 
 
@@ -1050,6 +1106,59 @@ def selftest() -> int:
         v = judge(root, one, still, derived=frozenset())
         expect("CONTROL: the derived file differs from the re-merge", [f.path for f in v.findings] == ["docs/view.md"],
                refusal_lines(v))
+
+    # A merge a range was held to is not made again for the next range that carries it: its driver
+    # says in a file each time it runs, and on stderr what `aside/says` holds.
+    with Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-merge-kept-test-") as aside:
+        root, ran, says = fx.root, Path(aside, "ran"), Path(aside, "says")
+        says.write_text("the driver's words", encoding="utf-8")
+        git(root, "config", "merge.fx-kept.driver",
+            f'echo x >>"{ran}"; cat "{says}" >&2; git merge-file -q %A %O %B')
+        kbase = fx.commit({".gitattributes": "k.txt merge=fx-kept\n", "k.txt": body})
+        kours = fx.commit({"k.txt": edit(body, 2, "ours")})
+        git(root, "reset", "-q", "--hard", kbase)
+        ktheirs = fx.commit({"k.txt": edit(body, 15, "theirs")})
+        both = edit(edit(body, 2, "ours"), 15, "theirs")
+        git(root, "reset", "-q", "--hard", kours)
+
+        def merge_to(text: str, message: str) -> str:
+            tree = fx.commit({"k.txt": text})
+            git(root, "reset", "-q", "--hard", kours)
+            return git(root, "commit-tree", f"{tree}^{{tree}}", "-m", message, "-p", kours, "-p", ktheirs,
+                       env=FIXTURE_COMMIT_ENV).decode().strip()
+
+        def told(merge: str) -> tuple[int, int, bool]:
+            """The status of a range of `merge` alone, how many re-merges it made, and whether it says
+            that it made none."""
+            ran.unlink(missing_ok=True)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                status = run_range(root, f"{kours}..{merge}", still)
+            return status, len(ran.read_text(encoding="utf-8").split()) if ran.exists() else 0, \
+                "1 of them held to it before" in out.getvalue()
+
+        clean, carries = merge_to(both, "clean"), merge_to(edit(both, 9, "a fix"), "carries")
+        got = [told(clean), told(clean)]
+        # Red when a range makes again a merge an earlier one held to the same rule.
+        expect("a merge is made again for the first range that carries it and not for the next, which says so",
+               got == [(EXIT_OK, 1, False), (EXIT_OK, 0, True)], got)
+        # Red when a refusal is kept, or a merge the store does not name is taken for one it does.
+        got = [told(carries), told(carries)]
+        expect("a refused merge is refused each time it is read", got == [(EXIT_FAIL, 1, False)] * 2, got)
+        (root / "bx.toml").write_text('[land.merge.x]\npaths  = ["other.txt"]\ndriver = "true"\n', encoding="utf-8")
+        got = told(clean)
+        expect("another declaration of the merges reads it again", got == (EXIT_OK, 1, False), got)
+        (root / "bx.toml").unlink()
+        says.write_text("fx: FAIL k.txt: a tool is missing", encoding="utf-8")
+        refuses = merge_to(both, "the driver refuses")
+        # Red when a re-merge a driver refused in, which another machine may not repeat, is kept.
+        got = [told(refuses), told(refuses)]
+        expect("a merge whose driver refused is read again", got == [(EXIT_OK, 1, False)] * 2, got)
+        v = judge(root, merge_to(edit(both, 9, "a fix"), "carries too"), still)
+        v.said = [f"line {n}" for n in range(LINES_SHOWN)] + v.said
+        # Red when the words of the driver that failed are among the lines a refusal leaves out.
+        expect("a refusal shows first what a driver that refused said",
+               any(": FAIL k.txt: a tool is missing" in ln for ln in refusal_lines(v)), refusal_lines(v))
 
     # bx.toml read as the landing queue reads it: each table's paths and driver; a table without
     # either is refused rather than skipped.

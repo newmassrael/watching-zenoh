@@ -3845,6 +3845,9 @@ TEST_DOORS = "testing-doors"
 #: (`pico_windows_package.py` `RELEASE_PROFILES`, `LIKE_PROFILE`, `THREAD_ARMS`).
 RELEASE_PICO_PROFILES = ("host-peer-ext-admin", "host-peer-ext-admin-st", "host-peer-admin",
                          "host-peer-admin-st")
+#: The profile of the host comparison (one job, a client that asks queries, in four implementations)
+#: and the features of the zenoh-c library it is (`comparison_profile_findings`).
+COMPARISON_PROFILE = ("host-client-tcp-query", ("os-host", "query"))
 
 
 #: The capability every secure link provides (its row's `provided_by`): a library whose features
@@ -8914,6 +8917,12 @@ def kconfig_tool_prefix(tool: str = KCONFIG_TOOL) -> pathlib.Path | None:
     return tool_prefix(entry, lambda path: (ROOT / path).read_text(encoding="utf-8"))
 
 
+def venv_sites(venv: pathlib.Path) -> list[pathlib.Path]:
+    """Where the virtual environment `venv` keeps its modules: lib/python*/site-packages on Linux and
+    macOS, Lib/site-packages on Windows; none where no environment is there."""
+    return sorted(venv.glob("lib/python*/site-packages")) + sorted(venv.glob("Lib/site-packages"))
+
+
 def kconfiglib_module():
     """The pinned kconfiglib, from the interpreter or a venv of the machine (`kconfig_tool_prefix`,
     the runs' and then the hooks'); None if none holds it.
@@ -8921,16 +8930,14 @@ def kconfiglib_module():
     scripts/provision-kconfiglib.sh installs it there, at the version and hashes
     scripts/requirements-kconfig.txt pins, for every checkout of the machine; bx-provision runs
     the same script for `[tools.kconfiglib]`. kconfiglib is pure Python, so a venv's site-packages
-    serves the interpreter that runs this tool. A venv keeps it in lib/python*/site-packages on
-    Linux and macOS and in Lib/site-packages on Windows.
+    (`venv_sites`) serves the interpreter that runs this tool.
     """
     try:
         return importlib.import_module("kconfiglib")
     except ImportError:
         pass
     for venv in filter(None, (kconfig_tool_prefix(tool) for tool in (KCONFIG_TOOL, KCONFIG_HOOK_TOOL))):
-        sites = sorted(venv.glob("lib/python*/site-packages")) + sorted(venv.glob("Lib/site-packages"))
-        for site in sites:
+        for site in venv_sites(venv):
             sys.path.insert(0, str(site))
             try:
                 return importlib.import_module("kconfiglib")
@@ -9345,6 +9352,22 @@ def stand_in_build_findings(decl: dict) -> list[str]:
             continue
         findings += [f"{name}: {finding}" for finding in stand_in_domain_findings(decl, abi, carries, env)]
     return findings
+
+
+def comparison_profile_findings(decl: dict, profile: pathlib.Path | None = None) -> list[str]:
+    """Where the host comparison's profile (`COMPARISON_PROFILE`, or a copy of it at `profile`) is not
+    the one build every figure measured with it is of. It is written as its difference from
+    zenoh-c's defconfig, so a capability that defconfig turns on joins the build unless the profile
+    turns it off."""
+    name, want = COMPARISON_PROFILE
+    try:
+        have = features_for(decl, BASE_ABI["zenoh-c"],
+                            resolved_caps(decl, resolve([profile or PROFILES / f"{name}.conf"])))
+    except PresetError as exc:
+        return [f"{name}: {exc}"]
+    return ([f"{name}: builds `{feat}`, which the build it measures has not: turn its capability off there"
+             for feat in have if feat not in want]
+            + [f"{name}: builds no `{feat}`, which the build it measures has" for feat in want if feat not in have])
 
 
 def resolved_build(decl: dict, abi: str, kconf) -> tuple[list[str], list[str]]:
@@ -10020,11 +10043,13 @@ def cmd_check() -> int:
             {"package_features": [r for r in decl["package_features"] if r["package"] == package]},
             lambda _p, names=manifest_names: names)
     findings += package_fixture_findings(decl)
-    # The environment a stand-in build is given comes from its original's configuration, read on
-    # the pinned interpreter; without it that is said, as --check-presets says it.
+    # The environment a stand-in build is given comes from its original's configuration, and the
+    # comparison profile is one, both read on the pinned interpreter; without it that is said, as
+    # --check-presets says it.
     stand_ins_judged = kconfiglib_module() is not None
     if stand_ins_judged:
         findings += [f"a stand-in build: {finding}" for finding in stand_in_build_findings(decl)]
+        findings += comparison_profile_findings(decl)
     elif KCONFIG_REQUIRED:
         findings.append("kconfiglib is absent, but WZ_KCONFIG_REQUIRE=1 says this job provisions it, "
                         "so the stand-in builds' environments cannot be judged")
@@ -10052,7 +10077,7 @@ def cmd_check() -> int:
         print(f"  wz-config: {len(stand_in_builds())} stand-in build(s) keep every policy's default in "
               f"the domain they carry")
     else:
-        print("  wz-config: the stand-in builds SKIP, kconfiglib is absent (scripts/provision-kconfiglib.sh)")
+        print("  wz-config: the stand-in builds and the comparison profile SKIP, kconfiglib is absent (scripts/provision-kconfiglib.sh)")
     return 0
 
 
@@ -14496,11 +14521,22 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
 
         with tempfile.TemporaryDirectory() as tmp:
             d = pathlib.Path(tmp)
-            comparison = PROFILES / "host-client-tcp-query.conf"
-            expect("the host comparison preset, a client, resolves to its build on the "
-                   "cooperative engine",
-                   cargo_args(decl, "c", resolved_caps(decl, resolve([comparison])))
-                   == "--no-default-features --features os-host,query")
+            expect("the host comparison preset, a client, is the build it measures",
+                   comparison_profile_findings(decl) == [])
+            stated = (PROFILES / f"{COMPARISON_PROFILE[0]}.conf").read_text(encoding="utf-8")
+
+            def comparison(name: str, edited: str) -> list[str]:
+                return comparison_profile_findings(decl, preset(d, name, edited, ""))
+
+            # A capability zenoh-c's defconfig turns on and the profile does not turn off.
+            got = comparison("grown.conf", stated.replace("CONFIG_WZ_CAP_THREAD_NAMES=n\n", ""))
+            expect("a capability the comparison preset leaves to zenoh-c's default is named",
+                   len(got) == 1 and "builds `thread-names`" in got[0])
+            got = comparison("shrunk.conf", stated + "CONFIG_WZ_CAP_QUERY=n\n")
+            expect("a capability the comparison preset loses is named",
+                   any("builds no `query`" in finding for finding in got))
+            expect("a comparison preset that does not resolve is a finding",
+                   len(comparison("unread.conf", stated + "CONFIG_WZ_CAP_NO_SUCH=y\n")) == 1)
             expect("a symbol the tree does not have is refused",
                    refused([preset(d, "unknown.conf", "CONFIG_WZ_CAP_NO_SUCH=y\n")], "NO_SUCH"))
             expect("an assignment a select overrides is refused",

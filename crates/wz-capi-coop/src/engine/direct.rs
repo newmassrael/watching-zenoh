@@ -2018,9 +2018,11 @@ struct GroupHand<
 }
 
 #[cfg(feature = "group")]
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    super::group::StepReader for GroupHand<'_, '_, L, C, Abi>
+impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    super::group::StepReader for GroupHand<'_, 'a, L, C, Abi>
 {
+    type Sink = DirectSink<'a, L, C, Abi>;
+
     fn walk<X: GroupStepReads>(&mut self, reads: &mut X, now_ms: u64) {
         // The run goes on at its own readings: the step's, `now_ms`, is the first of them.
         let _ = now_ms;
@@ -2041,8 +2043,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
     }
 
-    fn end(&mut self, end: impl FnOnce(&mut dyn wz_session_core::driver_loop::EventSink)) {
-        end(&mut *self.hand);
+    fn sink(&mut self) -> &mut DirectSink<'a, L, C, Abi> {
+        &mut *self.hand
     }
 }
 
@@ -16407,7 +16409,7 @@ fn refuse_with_reason<P: SharedPump<N>, N: wz_runtime_coop::link_cells::CountKin
     let mut storage = [0u8; 4];
     let mut close = wz_session_core::tx_buf::SliceTxBuf::new(&mut storage);
     if wz_session_core::handshake_encode::encode_close_into(
-        &mut close,
+        &mut wz_session_core::tx_buf::EncodeBuf::from(&mut close),
         wz_session_core::close_reason::CloseReason::MaxLinks as u8,
         false,
     )

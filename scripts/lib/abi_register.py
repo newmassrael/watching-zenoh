@@ -146,7 +146,13 @@ project's, a module, an item, a type or a value of the sources (a::b, `AbCd`), a
 program, a commit, a round or an item of the debt register, and a name of wz's (wz_*, WZ_*, wz-*)
 that is not public. What is public is read from the family's shipped headers and no list kept here
 (public_names): each name their code holds, comments apart, each file of them, and the functions the
-register has rows of, which those headers declared. A name before a '*' is the prefix of one.
+register has rows of, which those headers declared. A name before a '*' is the prefix of one, as one
+that ends in '_' is. An option of a program that is not wz's (FOREIGN_PROGRAMS), written after its
+name, and a member of a public type (zext_x_t::member) are public.
+
+The comments of a header the family ships are read by the same author and hold no such name either
+(header_word_findings). There the headers of a library a release ships beside the family's are public
+too, and the examples its package ships (Family.beside), which a comment may send the author to.
 
 ## Thread names
 
@@ -235,6 +241,8 @@ For each family:
    is told it, and it may have to name the word it takes away.
 6c. each role of the library's threads its sources declare is a name a shipped library may hold
    (section Thread names): role_findings.
+6d. each comment of a header the family ships holds public names alone (section Public words):
+   header_word_findings. A header no package ships (UNSHIPPED) is not read.
 
    The merge base's corrections are the first rows of the register's, as its revisions are;
    What a revision says reaches no package: a manual carries no revision history (owner,
@@ -246,7 +254,7 @@ For each family:
 
 The words of the core's design in a header a family ships (wz_capi_c.h and wz_capi_c_revision.h for
 capi-c) are capi_manual.py --check's to judge, with every other header a package or a bundle ships;
-this program does not read them again.
+this program reads those headers for internal names alone (6d).
 
 The index, a commit and the merge base are read with git by --check and --landed alone; the
 selftest reads its fixtures, and runs git only on the repository its landing arms make.
@@ -311,6 +319,14 @@ INTERNAL_WORDS = (
     (re.compile(r"(?<![\w-])(?:R[0-9]{3,5}(?:[a-z][0-9]*)?|[Rr]ound [0-9]{3,5}[a-z]?)(?![\w-])"), "a round"),
     (re.compile(r"(?<![\w-])debt-[a-z][\w-]*|\b[Oo]pen[- ]debt\b|\bdebt item\b"), "an item of the debt register"),
 )
+#: The programs that are not wz's whose options a text may say, right after the program's name: a
+#: program's author runs them.
+FOREIGN_PROGRAMS = ("protoc",)
+#: The word before a place of a text, over the stars that open the lines of a comment.
+WORD_BEFORE = re.compile(r"([\w.+-]+)[\s*]+\Z")
+#: The headers of a family's directory no package ships: wz's test hooks, whose capability no release
+#: has (TEST_DOORS of wz_config.py).
+UNSHIPPED = ("zext_testing.h",)
 #: A name of wz's, the header it is the name of when '.h' follows, and whether a '*' follows it.
 WZ_NAME = re.compile(r"(?<![\w.-])(?P<name>(?:wz|WZ)(?:_\w*|-[\w-]+))(?P<header>\.h\b)?(?P<rest>\*)?")
 #: A name in the code of a header, and the comments that are not its code.
@@ -406,6 +422,9 @@ class Family:
     headers: Path
     # The sources a thread of the family's library may be started in, which its roles are read from.
     thread_sources: tuple[Path, ...]
+    # What a package ships beside those headers that one of their comments may name: each a directory
+    # and the suffix of its files.
+    beside: tuple[tuple[Path, str], ...]
     # The directory capi_abi_baseline_gate.py --write writes at filing, or None.
     baselines: Path | None
 
@@ -499,6 +518,15 @@ def role_findings(sources: dict[str, str]) -> list[str]:
     return out
 
 
+def _public_word(text: str, word: re.Match, public: frozenset[str]) -> bool:
+    """Whether 'word', a match of INTERNAL_WORDS in 'text', names what is public: a name of 'public',
+    a member of one, or an option of one of FOREIGN_PROGRAMS."""
+    if word.group(0).split("::")[0] in public:
+        return True
+    before = WORD_BEFORE.search(text, 0, word.start()) if word.group(0).startswith("--") else None
+    return before is not None and before.group(1) in FOREIGN_PROGRAMS
+
+
 def internal_words(text: str, public: frozenset[str]) -> list[str]:
     """Each internal name of 'text' (section Public words) as '<name>, <what it is>', once each, in
     the order 'text' first says them; 'public' is public_names of its family."""
@@ -506,13 +534,14 @@ def internal_words(text: str, public: frozenset[str]) -> list[str]:
     taken: list[range] = []
     for pattern, what in INTERNAL_WORDS:
         for m in pattern.finditer(text):
-            if any(m.start() in span for span in taken):
+            if any(m.start() in span for span in taken) or _public_word(text, m, public):
                 continue
             taken.append(range(m.start(), m.end()))
             found.setdefault(f"{m.group(0)!r}, {what}", m.start())
     for m in WZ_NAME.finditer(text):
         name = m.group("name") + (m.group("header") or "")
-        known = any(have.startswith(name) for have in public) if m.group("rest") else name in public
+        prefix = m.group("rest") or name.endswith("_")
+        known = any(have.startswith(name) for have in public) if prefix else name in public
         if not known and not any(m.start() in span for span in taken):
             found.setdefault(f"{m.group(0)!r}, a name no shipped header holds", m.start())
     return sorted(found, key=lambda word: found[word])
@@ -924,8 +953,8 @@ def render_c_header(register: dict) -> str:
         " * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial",
         " * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael",
         " *",
-        " * wz_capi_c_revision.h -- the revision of this library's wz-own function set,",
-        " * whose meaning wz_capi_c.h states.",
+        " * wz_capi_c_revision.h -- the revision of the function set this",
+        " * library has beside zenoh-c's, whose meaning wz_capi_c.h states.",
         " *",
         " * GENERATED from the register of the ABI; do not edit. The landing of",
         " * each change numbers it.",
@@ -968,6 +997,7 @@ PICO = Family(
     token_dirs=(Path("crates/wz-capi-core/include"), Path("crates/wz-capi-pico/src")),
     headers=Path("crates/wz-capi-core/include"),
     thread_sources=(Path("crates/wz-capi-pico/src"), *ENGINE_SOURCES),
+    beside=((Path("crates/wz-capi-pico/examples/c"), ".c"), (Path("crates/wz-capi-pico/examples/c"), ".h")),
     baselines=BASELINES)
 CAPI_C = Family(
     name="capi-c", register=C_REGISTER, rows="symbol", head=C_HEAD, catalog=C_HEADER,
@@ -977,6 +1007,7 @@ CAPI_C = Family(
     token_dirs=(Path("crates/wz-capi-c/include"), Path("crates/wz-capi-c/src")),
     headers=Path("crates/wz-capi-c/include"),
     thread_sources=(Path("crates/wz-capi-c/src"), *ENGINE_SOURCES),
+    beside=((Path("crates/wz-capi-dissect/include"), ".h"),),
     baselines=None)
 FAMILIES = (PICO, CAPI_C)
 BY_NAME = {family.name: family for family in FAMILIES}
@@ -1079,8 +1110,9 @@ def notes_fs(root: Path, family: Family | None = None) -> list[str]:
 
 
 def documents_fs(root: Path, family: Family | None = None) -> list[str]:
-    """The files checks 6b and 6c read beside the register: the shipped headers of 'family', its
-    baselines and the sources that declare a role of its library's threads."""
+    """The files checks 6b to 6d read beside the register: the shipped headers of 'family', what its
+    package ships beside them, its baselines and the sources that declare a role of its library's
+    threads."""
     family = family or PICO
     found = [path for directory, suffix in _documents(family)
              for path in (root / directory).rglob(f"*{suffix}") if path.is_file()]
@@ -1090,7 +1122,25 @@ def documents_fs(root: Path, family: Family | None = None) -> list[str]:
 
 
 def _documents(family: Family) -> list[tuple[Path, str]]:
-    return [(family.headers, ".h")] + ([(family.baselines, ".json")] if family.baselines else [])
+    return [(family.headers, ".h"), *family.beside] + ([(family.baselines, ".json")] if family.baselines else [])
+
+
+def shipped_headers(documents: dict[str, str], family: Family) -> dict[str, str]:
+    """The headers the library of 'family' ships, of 'documents' (documents_fs, by path)."""
+    return {path: text for path, text in documents.items() if path.endswith(".h")
+            and Path(path).is_relative_to(family.headers) and Path(path).name not in UNSHIPPED}
+
+
+def header_word_findings(register: dict, family: Family, documents: dict[str, str]) -> list[str]:
+    """Each internal name (section Public words) in the comments of a header 'family' ships (check
+    6d), once a header; 'documents' are the texts of documents_fs, by path."""
+    headers = shipped_headers(documents, family)
+    beside = {path: text for path, text in documents.items()
+              if any(Path(path).is_relative_to(directory) and path.endswith(suffix)
+                     for directory, suffix in family.beside)}
+    public = public_names({**headers, **beside}, register)
+    return [f"{path}: a comment tells a reader {word}: say it in public names" for path, text in sorted(headers.items())
+            for word in internal_words("\n".join(C_COMMENT.findall(text)), public)]
 
 
 def growth_findings(base: dict, now: dict, family: Family | None = None) -> list[str]:
@@ -1234,6 +1284,7 @@ def check(read, names: list[str], notes: dict[str, list[str]], bases: dict[str, 
         findings += told_findings(register, mine, family)
         held = {path: read(Path(path)) or "" for path in documents.get(family.name, [])}
         findings += told_word_findings(register, mine, family, held)
+        findings += header_word_findings(register, family, held)
         # Two families' libraries share an engine, whose role is one finding.
         findings += [finding for finding in role_findings(
             {path: text for path, text in held.items() if path.endswith(".rs")}) if finding not in findings]
@@ -1254,7 +1305,7 @@ def told_word_findings(register: dict, records: list[dict], family: Family, docu
     'register' with the corrections among 'records' filed, in the reasons its baselines record for
     it, the corrections' own in their place, and in what each of 'records' will say (check 6b);
     'documents' are the texts of documents_fs, by path."""
-    headers = {path: text for path, text in documents.items() if path.endswith(".h")}
+    headers = shipped_headers(documents, family)
     if not headers:
         return [f"{family.headers}: no shipped header to read the public names of {family.name} from"]
     public = public_names(headers, register)
@@ -2227,12 +2278,14 @@ def word_arms(arm, base: dict) -> None:
     baseline and a pending record say is held to it."""
     c_base = fixture_c_register()
     header = C_HEADER.as_posix()
-    public = public_names({header: C_HEADER_FIXTURE}, c_base)
+    mentions = C_HEADER_FIXTURE.replace("wz_capi_c_old(void) is", "wz_capi_c_mentioned(void) is")
+    public = public_names({header: mentions}, c_base)
     arm("words: a name of a header's code, its file and a retired function's row are public, a name its "
         "comments alone say is not",
         {"wz_capi_c_layout", "wz_capi_c.h", "wz_capi_c_old"} <= public and "wz_capi_c_mentioned" not in public, public)
     said = "wz_capi_c_layout and `wz_capi_c_lay*` (wz_capi_c.h), WZ_CAPI_C_H; the keys connect/endpoints and " \
-           "zext/key-ids of a JSON5 document, host-peer-ext, 2026-12-13, 0xFF01, 1048576, zext/session.h, R0"
+           "zext/key-ids of a JSON5 document, host-peer-ext, 2026-12-13, 0xFF01, 1048576, zext/session.h, R0, " \
+           "each wz_capi_c_ name, `wz_capi_c_layout::has` and what protoc\n * --include_imports -o writes"
     arm("words: the public names, a document's keys and numbers are no finding",
         internal_words(said, public) == [], internal_words(said, public))
     for name, text, words in (
@@ -2247,6 +2300,9 @@ def word_arms(arm, base: dict) -> None:
             ("a commit", "6605fe6922 states it", ["6605fe6922"]),
             ("an item of the debt register", "headed by a size (debt-not-frozen)", ["debt-not-frozen"]),
             ("a prefix no header holds", "wz_capi_c_gone_* go", ["wz_capi_c_gone_*"]),
+            ("a prefix with no star no header holds", "the wz_capi_c_gone_ names", ["wz_capi_c_gone_"]),
+            ("an option after no foreign program's name", "a node's --wz-mode, protoc or --help", ["--wz-mode", "--help"]),
+            ("a member of a type that is not public", "`zext_gone_t::has`", ["zext_gone_t::has"]),
             ("a name a header's comment alone says", "wz_capi_c_mentioned", ["wz_capi_c_mentioned"])):
         found = internal_words(text, public)
         arm(f"words: {name} is found, once and as it is said",
@@ -2283,6 +2339,27 @@ def word_arms(arm, base: dict) -> None:
                                                      for family in (CAPI_C, twin)}, (CAPI_C, twin)))
     arm("check: a role of an engine two families share is one finding, and one a library may ship is none",
         len(checked[0]) == 1 and checked[0][0].startswith(engine) and checked[1] == [], checked)
+
+    lib, own = "crates/wz-capi-dissect/include/wz_dissect.h", "crates/wz-capi-core/include/zext_testing.h"
+    told = "/* See wz_x.py,\n * wz_x.py and wz_dissect_wrap of wz_dissect.h. */ // --wz-mode\nint wz_capi_c_word;\n"
+    texts = {header: C_HEADER_FIXTURE + told}
+    for beside, words in (({}, ["wz_x.py", "wz_dissect_wrap", "wz_dissect.h", "--wz-mode"]),
+                          ({lib: "/* wz_x.py */ int wz_dissect_wrap(void);\n"}, ["wz_x.py", "--wz-mode"])):
+        found = header_word_findings(c_base, CAPI_C, {**texts, **beside})
+        arm(f"headers: a comment's internal names are findings of its header, once each, with "
+            f"{'the library beside it' if beside else 'no library beside it'} read",
+            [f.split("tells a reader '")[1].split("', ")[0] for f in found] ==
+            [w for w in words if w != "--wz-mode"] + ["--wz-mode"]
+            and all(f.startswith(f"{header}: a comment ") for f in found), found)
+    found = header_word_findings(c_base, CAPI_C, {header: mentions.replace(
+        "#endif", 'char wz_capi_c_path[] = "scripts/lib/wz_x.py";\n#endif')})
+    arm("headers: the code of a header is not judged, its comments are", found == [
+        f"{header}: a comment tells a reader 'wz_capi_c_mentioned', a name no shipped header holds: "
+        "say it in public names"], found)
+    found = header_word_findings(base, PICO, {own: "/* See wz_x.py. */\nint zext_hold(void);\n",
+                                              REVISION_H.as_posix(): "/* As zext_hold and periodic.c do. */\n",
+                                              "crates/wz-capi-pico/examples/c/periodic.c": "int main(void);\n"})
+    arm("headers: one no package ships is not read, and an example the package ships may be named", found == [], found)
 
     headers = {header: C_HEADER_FIXTURE}
     named = dict(c_base, revisions=[dict(c_base["revisions"][0], summary="A sender (`crate::sender`).\n"),
@@ -2459,7 +2536,7 @@ def landing_arms(arm, base: dict, text: str) -> None:
 
 C_HEADER_FIXTURE = (
     "#ifndef WZ_CAPI_C_H\n#define WZ_CAPI_C_H\n"
-    "/* wz_capi_c_mentioned(void) is prose, not a declaration. */\n"
+    "/* wz_capi_c_old(void) is prose, not a declaration. */\n"
     "int32_t wz_capi_c_abi_version(void);\n"
     "size_t wz_capi_c_layout(size_t *out, size_t cap);\n"
     "#endif\n"
@@ -2634,8 +2711,8 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
         arm("capi-c: check: a function the header declares and no row holds is refused",
             any(f.startswith("wz_capi_c_new: a function wz_capi_c.h declares that no row") for f in findings()),
             findings())
-        lay(header=C_HEADER_FIXTURE.replace("#endif", "/* Each door of the library (R2300). */\n#endif"))
-        arm("capi-c: check: the header's words are capi_manual.py's, not judged here",
+        lay(header=C_HEADER_FIXTURE.replace("#endif", "/* Each door of the library (rule E2). */\n#endif"))
+        arm("capi-c: check: the words of the core's design in a header are capi_manual.py's, not judged here",
             findings() == [], findings())
         lay(header=C_HEADER_FIXTURE.replace("size_t wz_capi_c_layout(size_t *out, size_t cap);\n", ""))
         arm("capi-c: check: a function the header lost is refused",
@@ -2702,7 +2779,8 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
             file_tree(root, broken, (PICO, CAPI_C, Family(
                 name="capi-x", register=Path("docs/abi/capi-x/register.toml"), rows="symbol", head="",
                 catalog=C_HEADER, read_catalog=catalog_capi_c, catalog_noun="function", row_re=C_DOOR_RE,
-                render=lambda register: {}, token_dirs=(), headers=C_HEADER.parent, thread_sources=(), baselines=None)))
+                render=lambda register: {}, token_dirs=(), headers=C_HEADER.parent, thread_sources=(), beside=(),
+                baselines=None)))
             gone = False
         except Refusal:
             gone = True

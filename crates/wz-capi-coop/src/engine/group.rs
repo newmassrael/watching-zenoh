@@ -3578,7 +3578,7 @@ impl<T: GroupTransport> GroupPlace<T> {
             Ok(begun) if D::READS => {
                 let mut reads = step.reads(begun, most, parts, stats);
                 reader.walk(&mut reads, now_ms);
-                reader.end(|events| reads.settle(events));
+                reads.settle(reader.sink());
                 None
             }
             // A reader that reads nothing is handed only the stop's step, which ends at its begin
@@ -3608,8 +3608,12 @@ pub(super) trait StepReader {
     /// the socket holds, or a run of datagrams waited for in its receive ([`GroupStepReads`]).
     fn walk<X: GroupStepReads>(&mut self, reads: &mut X, now_ms: u64);
 
-    /// Hand `end` the sink the step's end tells the departures it judges.
-    fn end(&mut self, end: impl FnOnce(&mut dyn EventSink));
+    /// The sink the step's end tells the departures it judges, of the reader's own type, so a
+    /// build's one reader hands it without an object.
+    type Sink: EventSink + ?Sized;
+
+    /// That sink.
+    fn sink(&mut self) -> &mut Self::Sink;
 }
 
 /// Walk `reads`, a begun step's reads as a face's receive, at the step's reading `now_ms`, into
@@ -3630,10 +3634,12 @@ pub(super) fn walk_reads<X: FaceRx, H: EventSink>(
 impl StepReader for wz_session_core::driver_loop::Unread {
     const READS: bool = false;
 
+    type Sink = Self;
+
     fn walk<X: GroupStepReads>(&mut self, _reads: &mut X, _now_ms: u64) {}
 
-    fn end(&mut self, end: impl FnOnce(&mut dyn EventSink)) {
-        end(self);
+    fn sink(&mut self) -> &mut Self {
+        self
     }
 }
 
@@ -5672,13 +5678,15 @@ mod place_tests {
         }
     }
 
-    impl StepReader for SinkHand<'_> {
+    impl<'e> StepReader for SinkHand<'e> {
+        type Sink = dyn EventSink + 'e;
+
         fn walk<X: GroupStepReads>(&mut self, reads: &mut X, now_ms: u64) {
             walk_reads(reads, now_ms, self);
         }
 
-        fn end(&mut self, end: impl FnOnce(&mut dyn EventSink)) {
-            end(&mut *self.0);
+        fn sink(&mut self) -> &mut (dyn EventSink + 'e) {
+            &mut *self.0
         }
     }
 

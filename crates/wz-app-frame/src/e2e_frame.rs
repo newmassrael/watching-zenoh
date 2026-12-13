@@ -214,6 +214,8 @@ pub enum BuildError {
     },
 }
 
+wz_session_core::nested_pieces!(BuildError);
+
 impl Pieces for BuildError {
     fn put_to(&self, out: &mut dyn PieceOut) {
         match self {
@@ -300,6 +302,8 @@ pub enum OpenError {
         need: usize,
     },
 }
+
+wz_session_core::nested_pieces!(OpenError);
 
 impl Pieces for OpenError {
     fn put_to(&self, out: &mut dyn PieceOut) {

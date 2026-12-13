@@ -1501,8 +1501,6 @@ def selftest() -> int:
             reach(f"ran {legs[0].key}")
             assert said.read_text(encoding="utf-8") == f"planned 0\nran {legs[0].key}\n", said.read_text()
             said.unlink()
-            import contextlib
-
             printed = io.StringIO()
             with contextlib.redirect_stdout(printed):
                 assert run([by_first[0]], drive) == 7, driven
@@ -1516,10 +1514,17 @@ def selftest() -> int:
         os.environ.pop(REACH_ENV, None)
         if held is not None:
             os.environ[REACH_ENV] = held
-    leg_forms.selftest()
-    # The mode reaches it: neither a range nor a file, and both, are refused.
-    with contextlib.redirect_stderr(io.StringIO()):
-        assert main(["forms"]) == 2 and main(["forms", "--range", "a..b", "c.rs"]) == 2
+    # The mode `forms` hands what it was given to the one that answers (`leg_forms.main`, which
+    # refuses neither a range nor a file, and both).
+    asked: list[tuple[str | None, list[str]]] = []
+
+    def answer(_root: Path, span: str | None, paths: list[str]) -> int:
+        asked.append((span, paths))
+        return 2
+
+    for words in ([], ["--range", "a..b", "c.rs"], ["a.rs", "b.rs"]):
+        assert forms_mode(arguments().parse_args(["forms", *words]), answer) == 2, words
+    assert asked == [(None, []), ("a..b", ["c.rs"]), (None, ["a.rs", "b.rs"])], asked
     print("nondefault-legs selftest: OK")
     return 0
 
@@ -1548,7 +1553,12 @@ def check_tables(legs_text: str, leg_weights_text: str, build_text: str) -> tupl
                       f"(a plan of shards needs {WEIGHED_SHARE:.0%} of its legs and its keys)")
 
 
-def main(argv: list[str]) -> int:
+def forms_mode(args: argparse.Namespace, ask: Callable[[Path, str | None, list[str]], int]) -> int:
+    """The mode `forms` over this checkout, answered by `ask` (`leg_forms.main`)."""
+    return ask(HERE.parents[1], args.range, args.files)
+
+
+def arguments() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--check", action="store_true",
@@ -1577,6 +1587,11 @@ def main(argv: list[str]) -> int:
     reached = sub.add_parser("forms", help="the clippy commands of the forms a change has to compile in")
     reached.add_argument("--range", metavar="BASE..TIP", help="what the commits since the merge base changed")
     reached.add_argument("files", nargs="*", help="sources, every line of them asked for")
+    return parser
+
+
+def main(argv: list[str]) -> int:
+    parser = arguments()
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
@@ -1596,7 +1611,7 @@ def main(argv: list[str]) -> int:
     if args.mode is None:
         parser.error("give --selftest or a mode")
     if args.mode == "forms":
-        return leg_forms.main(HERE.parents[1], args.range, args.files)
+        return forms_mode(args, leg_forms.main)
     if args.mode == "parts":
         try:
             names = parts(args.table.read_text(encoding="utf-8"))
