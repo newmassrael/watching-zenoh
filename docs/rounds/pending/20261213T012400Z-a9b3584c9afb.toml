@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read an open that dials nothing as ended, so a lease door's accept is woken by every end of its opener.
+'''
+changes = '''
+- test(capi-pico): Read an open that dials nothing as ended, not waited on.
+'''
+verification = '''
+- deterministic red: without the wake connect the probe hung (exit 124); after: files::lease_door 3 passed; TSan hosted form 237 passed twice; clippy
+'''
+carry = '''
+- none
+'''
