@@ -349,6 +349,32 @@ def bx_commands(text: str) -> dict[str, dict[str, str]]:
     return found
 
 
+def brought_back(text: str) -> list[str]:
+    """The places in the tree the commands and steps of bx.toml bring files of a run back to, in its order."""
+    return [place for listed in re.findall(r"^artifacts\s*=\s*\[(.*?)\]", text, re.MULTILINE | re.DOTALL)
+            for place in re.findall(r'"([^"]*)"', listed)]
+
+
+def not_ignored(places: list[str], rules: str) -> list[str]:
+    """Those of `places` git would not ignore in a tree whose one `.gitignore` holds `rules`.
+
+    Read in an empty tree: in a checkout the machine's own ignore rules are read beside these, and a
+    `target` that is a symbolic link to a build cache has git refuse each place under it.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = pathlib.Path(tmp)
+        (tree / ".gitignore").write_text(rules, encoding="utf-8")
+        git = ["git", "-C", tmp, "-c", f"core.excludesFile={os.devnull}"]
+        subprocess.run([*git, "init", "-q", "--template="], env=env, check=True, capture_output=True)
+        done = subprocess.run([*git, "check-ignore", "-z", "--stdin"], env=env, text=True, encoding="utf-8",
+                              input="".join(f"{place}\0" for place in places), capture_output=True)
+    if done.returncode not in (0, 1):
+        raise Refusal(f"git check-ignore answered {done.returncode}: {done.stderr.strip()}")
+    ignored = set(done.stdout.split("\0"))
+    return [place for place in places if place not in ignored]
+
+
 def selftest() -> int:
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     import jobs as wz_jobs
@@ -462,6 +488,16 @@ def selftest() -> int:
            and len(read) == len(SIZE_PROFILES) + 1
            and all(declared[name]["artifacts"] == f'["{words[1]}/report"]' for name, words in asked)
            and len({words[1] for _, words in asked}) == len(asked), asked)
+    # bx lands what a run leaves only where git does not look, and refuses the command before it starts.
+    places = brought_back((ROOT / "bx.toml").read_text(encoding="utf-8"))
+    rules = (ROOT / ".gitignore").read_text(encoding="utf-8")
+    expect("git ignores each place bx.toml brings files of a run back to",
+           {f"{words[1]}/report" for _, words in asked} <= set(places) and not_ignored(places, rules) == [],
+           not_ignored(places, rules))
+    expect("a place no rule names is found, whatever stands beside it, and an array over lines is read whole",
+           not_ignored(["build/a/report", "build/a-st/report"], "/build/a/\n") == ["build/a-st/report"]
+           and not_ignored(["build/a/report"], "") == ["build/a/report"]
+           and brought_back('artifacts = ["a/b",\n             "c"]\nneeds = ["d"]\n') == ["a/b", "c"])
     reserved = re.search(r"want_mb = (\d+)", declared.get("pico-size-features-windows", {}).get("memory", ""))
     expect("the table's command asks for the memory of a build on each core of the machine it was read on",
            reserved is not None and pico_windows_package.build_width(200, {}, wz_jobs.Limits(
