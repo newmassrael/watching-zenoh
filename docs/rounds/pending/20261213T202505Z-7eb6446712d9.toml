@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Close the gate reds of layer C0 that had an owner in no lane.
+'''
+changes = '''
+- docs(facts): Name the held memory by the file that keeps it.
+- fix(session-core): Gate the promises of a publish with its session.
+- fix(capi-pico): Build no transfer clock in a core without its doors.
+- fix(test-legs): Count a test whose result line another write tore.
+- test(capi-core): Expect no Hello of a node that names no role.
+- refactor(face-send): Hold the note of a gate's answer once.
+- test(ci): Run the workspace reader's selftest in Layer C0.
+- fix(oracle-provenance): Name the roots that are wz's own.
+- fix(citations): Lower the basename ratchet to 1001.
+- test(abi-register): Cite the fixture's sources under real roots.
+- docs(family): Name each derived file as its crate holds it.
+- docs(citations): Anchor the zenoh paths cited by line or bare.
+'''
+verification = '''
+- 16 static gates; named tests and clippy of each touched crate; size 0, 0, 0 and the release -112
+'''
+carry = '''
+- layers C0, C0s and Z are run on main after the landing
+'''
