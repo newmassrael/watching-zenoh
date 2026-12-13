@@ -5536,7 +5536,7 @@ mod in_place {
         let out = b"from the send place, ".repeat(24);
         put_beside_the_reads(&first, "demo/crossed/out", &out);
         eventually("the second member to hear the put", || {
-            heard.lock().unwrap().iter().any(|got| *got == out)
+            heard.lock().unwrap().contains(&out)
         });
         let written: Vec<Vec<u8>> = network
             .datagrams
@@ -5601,10 +5601,10 @@ mod in_place {
         );
         hand_in(&network, 2, 9, &batch);
         eventually("the second member to hear the link form's put", || {
-            heard.lock().unwrap().iter().any(|got| *got == inbound)
+            heard.lock().unwrap().contains(&inbound)
         });
         assert!(
-            !heard.lock().unwrap().iter().any(|got| *got == bare),
+            !heard.lock().unwrap().contains(&bare),
             "CONTROL: a frame with no batch around it is dropped"
         );
         SessionDrive::close(&*second);
@@ -7733,7 +7733,7 @@ fn a_put_crosses_a_compressing_group_compressed() {
         let since = network.datagrams.lock().unwrap().len();
         put_beside_the_reads(&first, "demo/group/a", &payload);
         eventually("the second member to hear the put", || {
-            heard.lock().unwrap().iter().any(|got| *got == payload)
+            heard.lock().unwrap().contains(&payload)
         });
         let sent: Vec<Vec<u8>> = network.datagrams.lock().unwrap()[since..]
             .iter()
