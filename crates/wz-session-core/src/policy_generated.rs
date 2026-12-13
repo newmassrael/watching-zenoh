@@ -1608,6 +1608,55 @@ impl Default for LinkActivation {
     }
 }
 
+/// `lease-expiry`: When a link whose peer has gone quiet, or a group member that has, is
+/// let go for its lease. `after-last-receipt` is zenoh's: a message received stamps its
+/// time, the lease counts from the later of the establishment and the last message, and
+/// ends once it has passed. `once-a-lease` is zenoh-pico's: the lease is judged a lease
+/// after the judgment before, the establishment standing for the first one before (for a
+/// group, its first walk of the members), and a judgment keeps a peer heard since the one
+/// before and lets go of one that was not. A message received stamps its time under either
+/// value. So a peer is let go after between one and two leases of quiet. Either way the
+/// lease is the one the two ends adopted, or a member's capped by the group's; under
+/// `once-a-lease` a group judges its members together, the least of their leases apart. The
+/// library is built with one value, which no session or document chooses.
+/// Upstream: Ends a link whose peer has sent nothing for the lease since the last batch it
+/// read: a link's reader restarts a tracker on each batch, and the tracker, woken at its
+/// last restart plus the lease, finds no restart since and expires the link
+/// (`io/zenoh-transport/src/unicast/universal/link.rs` @
+/// `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeaseExpiry {
+    /// `after-last-receipt`.
+    AfterLastReceipt,
+    /// `once-a-lease`.
+    OnceALease,
+}
+
+impl LeaseExpiry {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::AfterLastReceipt => "after-last-receipt",
+            Self::OnceALease => "once-a-lease",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["after-last-receipt", "once-a-lease"];
+    const ALL: [Self; 2] = [Self::AfterLastReceipt, Self::OnceALease];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_LEASE_EXPIRY");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::AfterLastReceipt)
+    }
+}
+
+impl Default for LeaseExpiry {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// An upstream implementation an ABI stands in for: the sessions that ABI opens start from
 /// that implementation's own behaviour ([`SessionPolicy::of_original`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1630,6 +1679,19 @@ impl Original {
         }
     }
 }
+
+/// The original whose ABI the build serves alone, its `original-*` feature the only one on: a
+/// policy only the build decides is built at that original's own value there.
+const SERVED_ALONE: Option<Original> = match (
+    cfg!(feature = "original-zenoh-pico"),
+    cfg!(feature = "original-zenoh-c"),
+    cfg!(feature = "original-zenoh"),
+) {
+    (true, false, false) => Some(Original::ZenohPico),
+    (false, true, false) => Some(Original::ZenohC),
+    (false, false, true) => Some(Original::Zenoh),
+    _ => None,
+};
 
 /// Each policy whose value in an original's own build is not its declared default: the
 /// policy, the original and that value.
@@ -1671,6 +1733,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("redeclared-key-announce", Original::ZenohPico, "again"),
     ("reply-err-key", Original::ZenohPico, "empty"),
     ("link-refusal", Original::ZenohPico, "fin"),
+    ("lease-expiry", Original::ZenohPico, "once-a-lease"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -2049,6 +2112,12 @@ pub struct SessionPolicy {
     /// start binds its listeners and dials its connect endpoints before the open returns
     /// (`zenoh/src/api/session.rs` @ `runtime.start().await?;`).
     link_activation: LinkActivationBound,
+    /// `lease-expiry`. Upstream: Ends a link whose peer has sent nothing for the lease
+    /// since the last batch it read: a link's reader restarts a tracker on each batch, and
+    /// the tracker, woken at its last restart plus the lease, finds no restart since and
+    /// expires the link (`io/zenoh-transport/src/unicast/universal/link.rs` @
+    /// `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`).
+    lease_expiry: LeaseExpiryBound,
 }
 
 impl SessionPolicy {
@@ -2136,6 +2205,7 @@ impl SessionPolicy {
             declared_key_retire: Bound::build_default(),
             link_refusal: Bound::build_default(),
             link_activation: Bound::build_default(),
+            lease_expiry: Bound::build_default(),
         }
     }
 
@@ -2177,6 +2247,7 @@ impl SessionPolicy {
             redeclared_key_announce: Bound::inside(RedeclaredKeyAnnounce::of_original(original)),
             reply_err_key: Bound::inside(ReplyErrKey::of_original(original)),
             link_refusal: Bound::inside(LinkRefusal::of_original(original)),
+            lease_expiry: Bound::inside(LeaseExpiry::of_original(original)),
             ..Self::from_build()
         }
     }
@@ -3292,6 +3363,20 @@ impl SessionPolicy {
         value: LinkActivation,
     ) -> Result<(), OutsideDomain<LinkActivation>> {
         self.link_activation = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `lease-expiry` as this snapshot holds it.
+    pub const fn lease_expiry(&self) -> LeaseExpiry {
+        self.lease_expiry.get()
+    }
+
+    /// Selects `lease-expiry`, when the build's domain holds `value`.
+    pub fn select_lease_expiry(
+        &mut self,
+        value: LeaseExpiry,
+    ) -> Result<(), OutsideDomain<LeaseExpiry>> {
+        self.lease_expiry = Bound::select(value)?;
         Ok(())
     }
 }
@@ -11184,6 +11269,7 @@ impl PolicyValue for HeldRepliesAtDeadline {
         !Self::STATED && cfg!(feature = "original-zenoh-pico"),
     );
     const DEFAULT: Self = match Self::stated() {
+        Some(_) if !Self::STATED => Self::unstated(),
         Some(value) => value,
         None => Self::Deliver,
     };
@@ -11226,6 +11312,25 @@ impl HeldRepliesAtDeadline {
             _ => None,
         };
         stated.is_some()
+    }
+
+    /// The value the build runs where its environment states no value of the policy: the own
+    /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states
+    /// nothing of that value's allowance, as a policy only the build decides is built at one
+    /// value; else upstream's.
+    const fn unstated() -> Self {
+        let Some(original) = SERVED_ALONE else {
+            return Self::Deliver;
+        };
+        let own = match original {
+            Original::ZenohPico => Self::Discard,
+            _ => Self::Deliver,
+        };
+        if Self::own_allowance_stated(original) {
+            Self::Deliver
+        } else {
+            own
+        }
     }
 }
 
@@ -11731,6 +11836,115 @@ impl PolicyField for LinkActivation {
     }
 }
 
+/// How `lease-expiry` is held: in no byte when its domain is one value.
+type LeaseExpiryBound = Bound<LeaseExpiry, { LeaseExpiry::HELD }>;
+
+impl PolicyValue for LeaseExpiry {
+    const POLICY: &'static str = "lease-expiry";
+    const ALL: &'static [Self] = &[Self::AfterLastReceipt, Self::OnceALease];
+    const IDS: &'static [&'static str] = &["after-last-receipt", "once-a-lease"];
+    const NAMES: &'static str = "lease-expiry\0after-last-receipt\0once-a-lease";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_LEASE_EXPIRY_ALLOWS_AFTER_LAST_RECEIPT"),
+            option_env!("WZ_POLICY_LEASE_EXPIRY_ALLOWS_ONCE_A_LEASE"),
+        ],
+        Self::DEFAULT as usize,
+        BUILD_DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LEASE_EXPIRY_ALLOWS_ONCE_A_LEASE"),
+        Self::OnceALease as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(_) if !Self::STATED => Self::unstated(),
+        Some(value) => value,
+        None => Self::AfterLastReceipt,
+    };
+    const SCOPE: Scope = Scope::Link;
+    const BINDING: Binding = Binding::Build;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl LeaseExpiry {
+    /// Whether the build's environment states `lease-expiry` (`WZ_POLICY_LEASE_EXPIRY`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_LEASE_EXPIRY").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::OnceALease,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohPico => option_env!("WZ_POLICY_LEASE_EXPIRY_ALLOWS_ONCE_A_LEASE"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+
+    /// The value the build runs where its environment states no value of the policy: the own
+    /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states
+    /// nothing of that value's allowance, as a policy only the build decides is built at one
+    /// value; else upstream's.
+    const fn unstated() -> Self {
+        let Some(original) = SERVED_ALONE else {
+            return Self::AfterLastReceipt;
+        };
+        let own = match original {
+            Original::ZenohPico => Self::OnceALease,
+            _ => Self::AfterLastReceipt,
+        };
+        if Self::own_allowance_stated(original) {
+            Self::AfterLastReceipt
+        } else {
+            own
+        }
+    }
+}
+
+const _: () = assert!(
+    LeaseExpiry::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<LeaseExpiry>(LeaseExpiry::DEFAULT as usize),
+    "the default of lease-expiry is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for LeaseExpiry {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::LeaseExpiry);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_lease_expiry(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.lease_expiry.get()
+    }
+}
+
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
 const CARRIED: [bool; 31] = [
@@ -11896,6 +12110,7 @@ pub enum SnapshotField {
     DeclaredKeyRetire,
     LinkRefusal,
     LinkActivation,
+    LeaseExpiry,
 }
 
 impl SnapshotField {
@@ -12013,6 +12228,7 @@ impl SnapshotField {
             Self::DeclaredKeyRetire => DeclaredKeyRetire::NAMES,
             Self::LinkRefusal => LinkRefusal::NAMES,
             Self::LinkActivation => LinkActivation::NAMES,
+            Self::LeaseExpiry => LeaseExpiry::NAMES,
         }
     }
 
@@ -12135,6 +12351,7 @@ impl SnapshotField {
             Self::DeclaredKeyRetire => select_at::<DeclaredKeyRetire>(policy, index),
             Self::LinkRefusal => select_at::<LinkRefusal>(policy, index),
             Self::LinkActivation => select_at::<LinkActivation>(policy, index),
+            Self::LeaseExpiry => select_at::<LeaseExpiry>(policy, index),
         }
     }
 
@@ -12252,13 +12469,14 @@ impl SnapshotField {
             Self::DeclaredKeyRetire => held_at::<DeclaredKeyRetire>(policy),
             Self::LinkRefusal => held_at::<LinkRefusal>(policy),
             Self::LinkActivation => held_at::<LinkActivation>(policy),
+            Self::LeaseExpiry => held_at::<LeaseExpiry>(policy),
         }
     }
 }
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 49 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 50 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -12374,6 +12592,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<DeclaredKeyRetire>(),
     PolicyEntry::of::<LinkRefusal>(),
     PolicyEntry::of::<LinkActivation>(),
+    PolicyEntry::of::<LeaseExpiry>(),
 ];
 
 /// The profile `standard`: Every policy at upstream's behaviour, stated explicitly, so a

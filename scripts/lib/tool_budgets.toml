@@ -149,6 +149,18 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."build_path_independence.py"]
+mem_mb = 512
+where = "local"
+
+[tool."build_path_independence.py --run"]
+mem_mb = 512
+where = "bx"
+
+[tool."build_path_independence.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."build_tools.py"]
 mem_mb = 512
 where = "local"
@@ -1050,6 +1062,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."nondefault_records.py"]
+mem_mb = 512
+where = "local"
+
+[tool."nondefault_records.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."offline_build.py"]
 mem_mb = 512
 where = "local"
@@ -1208,6 +1228,14 @@ mem_mb = 12288
 where = "local"
 
 [tool."preflight_shapes.py --selftest"]
+mem_mb = 192
+where = "local"
+
+[tool."profile_input.py"]
+mem_mb = 512
+where = "local"
+
+[tool."profile_input.py --selftest"]
 mem_mb = 192
 where = "local"
 

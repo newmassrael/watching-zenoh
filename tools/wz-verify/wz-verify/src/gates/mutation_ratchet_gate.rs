@@ -60,8 +60,9 @@ pub const READS: Reads = Reads {
 };
 
 const TABLE: &str = "deploy/mutation_ratchet.json";
-/// The cargo workspace cargo-mutants copies; its outcomes name files relative to it.
-const WORKSPACE: &str = "crates";
+/// The directory of the workspace's members. cargo-mutants copies the workspace, whose root is the
+/// repository's, so its arguments and outcomes name a file by its path in the tree.
+const MEMBERS: &str = "crates";
 
 static SCOPE_NAME: LazyLock<Re> = LazyLock::new(|| Re::new(r"^[a-z0-9][a-z0-9-]*$", pyre::NONE));
 static VERSION: LazyLock<Re> = LazyLock::new(|| Re::new(r"^\d+\.\d+\.\d+$", pyre::NONE));
@@ -244,8 +245,7 @@ fn package_dirs(tree: &Corpus) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for (path, entry) in tree.entries() {
         let parts: Vec<&str> = path.split('/').collect();
-        if !entry.is_blob() || parts.len() != 3 || parts[0] != WORKSPACE || parts[2] != "Cargo.toml"
-        {
+        if !entry.is_blob() || parts.len() != 3 || parts[0] != MEMBERS || parts[2] != "Cargo.toml" {
             continue;
         }
         let Some(text) = tree
@@ -386,7 +386,7 @@ fn load_table(doc: &Pj, tree: &Corpus) -> Loaded {
         let krate = package.as_str().and_then(|p| packages.get(p));
         if krate.is_none() {
             findings.push(format!(
-                "{place}: no member of {WORKSPACE}/ is the package {}",
+                "{place}: no member of {MEMBERS}/ is the package {}",
                 pyjson::repr(package)
             ));
         }
@@ -417,10 +417,10 @@ fn load_table(doc: &Pj, tree: &Corpus) -> Loaded {
             };
             kept.push(path.to_string());
             if let Some(dir) =
-                krate.filter(|dir| !path.starts_with(&format!("{WORKSPACE}/{dir}/src/")))
+                krate.filter(|dir| !path.starts_with(&format!("{MEMBERS}/{dir}/src/")))
             {
                 findings.push(format!(
-                    "{place}: {path} is not under {WORKSPACE}/{dir}/src/, the package's own source"
+                    "{place}: {path} is not under {MEMBERS}/{dir}/src/, the package's own source"
                 ));
             } else if !path.ends_with(".rs") {
                 findings.push(format!("{place}: {path} is not a Rust source file"));
@@ -490,11 +490,7 @@ fn read_table(shown: &str, bytes: Result<Vec<u8>, String>, tree: &Corpus) -> Loa
 fn describe(mutant: &Pj) -> String {
     if let Pj::Str(name) = get(mutant, "name") {
         if !name.is_empty() {
-            return if name.starts_with(&pyjson::str_of(get(mutant, "file"))) {
-                format!("{WORKSPACE}/{name}")
-            } else {
-                name.clone()
-            };
+            return name.clone();
         }
     }
     let dict_or_empty = |v: &Pj| {
@@ -509,7 +505,7 @@ fn describe(mutant: &Pj) -> String {
     let function = dict_or_empty(get(mutant, "function"));
     let or_mark = |v: Option<&Pj>| v.map_or("?".to_string(), pyjson::str_of);
     let place = format!(
-        "{WORKSPACE}/{}:{}:{}",
+        "{}:{}:{}",
         pyjson::str_of(get(mutant, "file")),
         or_mark(start.get("line")),
         or_mark(start.get("column"))
@@ -628,7 +624,7 @@ fn read_outcomes(
             ));
             continue;
         };
-        let file = format!("{WORKSPACE}/{}", pyjson::str_of(get(mutant, "file")));
+        let file = pyjson::str_of(get(mutant, "file"));
         let package = get(mutant, "package");
         let scope = owner
             .get(file.as_str())
@@ -780,14 +776,17 @@ fn judge(
     (findings, tighter)
 }
 
-/// The arguments of `cargo-mutants` for one scope, run from the workspace.
+/// The arguments of `cargo-mutants` for one scope, run from the workspace: the copy leaves out
+/// what .gitignore names, the target directories among it, whatever the tool's default.
 fn mutants_argv(scope: &Scope, output: &str, jobs: i64) -> Vec<String> {
     let mut argv: Vec<String> = vec!["mutants".into(), "--package".into(), scope.package.clone()];
     for path in &scope.files {
         argv.push("--file".into());
-        argv.push(path.chars().skip(WORKSPACE.len() + 1).collect());
+        argv.push(path.clone());
     }
     argv.extend([
+        "--gitignore".to_string(),
+        "true".to_string(),
         "--output".to_string(),
         output.to_string(),
         "--timeout-multiplier".to_string(),
@@ -1218,7 +1217,9 @@ fn case_argv() -> Result<usize, String> {
         "--package",
         "wz-demo",
         "--file",
-        "wz-demo/src/b.rs",
+        "crates/wz-demo/src/b.rs",
+        "--gitignore",
+        "true",
         "--output",
         "/w/out",
         "--timeout-multiplier",
@@ -1304,7 +1305,12 @@ impl Writer {
     }
 
     fn plain(&mut self, mutants: &[(i128, &str, &str)]) -> Outcomes {
-        self.outcomes(mutants, Some("Success"), Some("1.2.3"), "wz-demo/src/a.rs")
+        self.outcomes(
+            mutants,
+            Some("Success"),
+            Some("1.2.3"),
+            "crates/wz-demo/src/a.rs",
+        )
     }
 }
 
@@ -1358,7 +1364,7 @@ fn case_check_rows() -> Result<usize, String> {
         &mutants_run(8, 2, 0, 1),
         Some("Success"),
         None,
-        "wz-demo/src/a.rs",
+        "crates/wz-demo/src/a.rs",
     );
     let (findings, _) = judged_findings(&table, vec![no_version], &["demo-a"]);
     ensure!(
@@ -1397,7 +1403,7 @@ fn case_check_rows() -> Result<usize, String> {
         &mutants_run(3, 1, 0, 1),
         Some("Success"),
         Some("1.2.3"),
-        "wz-demo/src/b.rs",
+        "crates/wz-demo/src/b.rs",
     );
     let (findings, _) = judged_findings(&table, vec![b], &["demo-b"]);
     ensure!(
@@ -1416,7 +1422,7 @@ fn case_check_rows() -> Result<usize, String> {
 fn case_check_refusals() -> Result<usize, String> {
     let table = fixture_table()?;
     let mut w = Writer::default();
-    let a = "wz-demo/src/a.rs";
+    let a = "crates/wz-demo/src/a.rs";
     let mut exploded = vec![(1, "Exploded", "0")];
     exploded.extend(mutants_run(8, 2, 0, 2));
     let cases: Vec<(Outcomes, &str, &str)> = vec![
@@ -1440,7 +1446,7 @@ fn case_check_refusals() -> Result<usize, String> {
                 &mutants_run(8, 2, 0, 1),
                 Some("Success"),
                 Some("1.2.3"),
-                "wz-demo/src/c.rs",
+                "crates/wz-demo/src/c.rs",
             ),
             "no scope",
             "a file no scope declares",
@@ -1614,8 +1620,8 @@ impl Gate for MutationRatchet {
         let scope = &table["scopes"]["session-core-sequence"];
         let file = scope["files"][0]
             .as_str()
-            .and_then(|path| path.strip_prefix(&format!("{WORKSPACE}/")))
-            .expect("the scope's first file is under the workspace");
+            .filter(|path| path.starts_with(&format!("{MEMBERS}/")))
+            .expect("the scope's first file is a member's");
         let count = |measure: &str| scope["row"][measure].as_u64().expect("the row counts it");
         let mutant = |line: u64, summary: &str| {
             let at = |column: u64| json!({"line": line, "column": column});

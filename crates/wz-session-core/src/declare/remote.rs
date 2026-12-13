@@ -991,7 +991,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
                         keyexpr: text,
                         complete,
                     },
-                    |count| quota.admits(count),
+                    |count| quota.admits_in::<P>(count),
                 )
             }
             .is_ok(),

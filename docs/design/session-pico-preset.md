@@ -163,7 +163,7 @@ build at all.
 
 | switch | what it builds | in the zenoh-pico preset | who names it |
 |---|---|---|---|
-| `face-send-places` (capability `WZ_CAP_FACE_SEND_PLACES`) | each face of a session that takes faces past the dial role's its own send place: in a build of one thread a lock-free place per face (`wz_face_places`); with `threads`, the place of each face apart from the session's send lock, the plans decided under the session's lock and written after it (`wz_plans`: `engine/plan.rs`, `replay::told_of`, `Told::delta`, `write_leg`, `write_plan`), the read team's leaders (`wz_leaders`) and the transmit hold (`wz_transmit_hold`) | off: every face shares one send place; with `threads`, zenoh-pico's three locks, the send-lock form (`wz_send_lock`) | profiles `host-peer-all`, `host-peer-all-st`, `host-peer-raweth`; the zenoh-c ABI and the Rust API, whose presets are zenoh's (a transmit queue per link); `wz-capi-coop`'s own default build; `router` and `transmit-hold`, which need it |
+| `face-send-places` (capability `WZ_CAP_FACE_SEND_PLACES`) | each face of a session that takes faces past the dial role's its own send place: in a build of one thread a lock-free place per face (`wz_face_places`); with `threads`, the place of each face apart from the session's send lock, the plans decided under the session's lock and written after it (`wz_plans`: `engine/plan.rs`, `replay::told_of`, `Told::delta`, `write_leg`, `write_plan`), the read team's leaders (`wz_leaders`) and the transmit hold (`wz_transmit_hold`) | off: every face shares one send place; with `threads`, zenoh-pico's three locks, the send-lock form (`wz_send_lock`) | profiles `host-peer-all`, `host-peer-all-st`, `host-peer-raweth`, and the release's `host-peer-ext`, `host-peer-ext-admin` and `host-peer-ext-admin-st`; the zenoh-c ABI and the Rust API, whose presets are zenoh's (a transmit queue per link); `wz-capi-coop`'s own default build; `router` and `transmit-hold`, which need it |
 | `concurrent-reads` | reads of one session from several threads at once | off | `host-peer-ext`, `host-peer-ext-admin` |
 | `read-team` | the read task as a team of threads | off | none of the release profiles |
 | the `declaration-sync-pacing` policy's `on` | a replay told in paced turns (`ReplayPacing::REACHABLE`) | off (the domain leaves it out) | a document that states it, where the build reaches it |
@@ -171,11 +171,11 @@ build at all.
 Later stages add a switch for each further form they find zenoh-pico without, named in the commit
 that adds it, with its row here.
 
-A release profile names a switch where the performance lane measures it winning a cell the preset
-form loses; until then it builds the preset form. `host-peer-ext-admin` names none of the four
-today, so the release library and its twin (`host-peer-admin`) both take the send-lock form after
-stage 1. Naming `face-send-places` there makes it a behaviour held apart (`RELEASE_BEHAVIOURS` of
-`scripts/lib/pico_windows_package.py`), with a ratchet row of its own.
+The release carries every capability that leaves a session's default behaviour zenoh-pico's
+(`docs/release-proof-pico-windows.md` section 9.1), so `host-peer-ext-admin` names
+`face-send-places` and `concurrent-reads`, each a behaviour held apart (`RELEASE_BEHAVIOURS` of
+`scripts/lib/pico_windows_package.py`) with a ratchet row of its own. Its twin (`host-peer-admin`),
+which holds zenoh-pico's size, names none of the four and takes the send-lock form of stage 1.
 
 ## 6. Stages
 

@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# gc-build-artifacts.sh — BUILD-AWARE garbage collection of crates/target.
+# gc-build-artifacts.sh — BUILD-AWARE garbage collection of the workspace's target/.
 #
 # Wraps a build command and keeps exactly what that build TOUCHED, deleting
 # everything else. The wrapper does NOT change directory, so the command must be
 # spelled the way it would be run by hand:
 #
 #     bash scripts/gc-build-artifacts.sh -- bash scripts/run-ci.sh
-#     (cd crates && bash ../scripts/gc-build-artifacts.sh -- cargo test -p wz)
+#     bash scripts/gc-build-artifacts.sh -- cargo test -p wz
 #
 # Sweeping after a FULL run-ci is the intended use: that run compiles the widest
 # feature surface this repo has, so what survives is the union every lane needs.
@@ -49,7 +49,7 @@
 #
 #     $ gc-build-artifacts.sh --dry-run -- true
 #     gc-build-artifacts: build exited 0
-#     [INFO] Would clean: 65.43 GiB from ".../crates/target"
+#     [INFO] Would clean: 65.43 GiB from ".../target"
 #
 # `true` completes successfully and compiles nothing. So do `cargo build --help`,
 # and — the realistic one — any run-ci lane that SKIPs for a missing external
@@ -70,13 +70,13 @@ set -uo pipefail
 # form fails safe — cargo errors out and the sweep is skipped — but only by luck.
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-# The cargo workspace lives in crates/. NOTE this is the MANIFEST directory, not
+# The cargo workspace's manifest is the repository root's. NOTE this is the MANIFEST directory, not
 # necessarily where the artifacts land: cargo-sweep resolves the real target via
 # `cargo metadata`, so `CARGO_TARGET_DIR` or a repo-root `.cargo/config.toml`
 # `[build] target-dir` redirects it elsewhere and the sweep follows. Neither is
 # set in this repo today (verified R311y445-review), but a developer with a
 # machine-wide shared target dir would have this GC reach beyond this project.
-PROJECT_DIR="$REPO_ROOT/crates"
+PROJECT_DIR="$REPO_ROOT"
 
 usage() {
     cat >&2 <<'EOF'

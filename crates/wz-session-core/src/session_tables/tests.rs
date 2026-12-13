@@ -8822,7 +8822,8 @@ fn a_listener_on_a_filter_leaves_the_filter_standing() {
 /// A value of a kept kind is held as itself; one of a kind not kept is refused.
 #[test]
 fn a_record_of_a_kept_kind_holds_its_value_and_one_not_kept_is_refused() {
-    let kept = <Present as Presence>::record(7_u64).expect("kept");
+    let mut kept = <Present as Presence>::record(6_u64).expect("kept");
+    *<Present as Presence>::read_mut(&mut kept) += 1;
     assert_eq!(*<Present as Presence>::read(&kept), 7);
     assert_eq!(<Present as Presence>::take(kept), 7);
     assert!(<Absent as Presence>::record(7_u64).is_none());

@@ -11,8 +11,11 @@
 #
 # A source is held when its package (the nearest directory above it with a
 # tracked Cargo.toml) lies inside a Cargo workspace: a tracked manifest with its
-# own `[workspace]` table. A `.rs` in no package (generated `out/`, fixtures) or
-# in a package outside every workspace (`third-party/`, patched in by path)
+# own `[workspace]` table, the nearest above the package, which does not list the
+# package's directory, or one above it, in its `exclude` (cargo's own rule: an
+# excluded path is no member, and no path dependency makes it one). A `.rs` in no
+# package (generated `out/`, fixtures) or in a package outside every workspace
+# (`third-party/`, patched in by path and excluded by the root's manifest)
 # carries bytes that are not wz's to format. The edition is the one cargo
 # resolves, because a guessed edition formats differently: the package's own
 # `edition`, its workspace's `[workspace.package]` one where it says
@@ -60,8 +63,43 @@ wz_fmt_manifest_of() {
     fi
 }
 
+# wz_fmt_workspace_excludes <spec> <workspace dir>: the paths the `exclude` of the
+# workspace's `[workspace]` table names, each from the root of the tree (the root
+# is `.`), one a line. The array may span lines; a `#` comment ends a line's reading.
+wz_fmt_workspace_excludes() {
+    local spec="$1" dir="$2" path
+    wz_fmt_read "$spec" "$(wz_fmt_manifest_of "$dir")" | awk '
+        !open && /^[ \t]*\[/ {
+            table = $0
+            sub(/#.*/, "", table)
+            gsub(/[ \t]/, "", table)
+            inws = (table == "[workspace]")
+            next
+        }
+        inws && !open && /^[ \t]*exclude[ \t]*=/ { open = 1; sub(/^[^=]*=/, "") }
+        open {
+            line = $0
+            sub(/#.*/, "", line)
+            while (match(line, /"[^"]*"|\047[^\047]*\047/)) {
+                print substr(line, RSTART + 1, RLENGTH - 2)
+                line = substr(line, RSTART + RLENGTH)
+            }
+            if (index(line, "]")) open = 0
+        }' | while IFS= read -r path; do
+        path="${path#./}"
+        path="${path%/}"
+        [[ -n "$path" ]] || continue
+        if [[ "$dir" == . ]]; then
+            printf '%s\n' "$path"
+        else
+            printf '%s/%s\n' "$dir" "$path"
+        fi
+    done
+}
+
 # wz_fmt_scope_load <spec> <who>: reads the packages and the workspaces of the
-# tree into WZ_FMT_PACKAGE_DIRS and WZ_FMT_WORKSPACE_DIRS. Fails, saying why as
+# tree into WZ_FMT_PACKAGE_DIRS and WZ_FMT_WORKSPACE_DIRS, and the directories the
+# workspaces exclude into WZ_FMT_EXCLUDED_DIRS. Fails, saying why as
 # <who>, where the listing fails or finds no workspace: a check that cannot read
 # its input must not report green.
 wz_fmt_scope_load() {
@@ -105,10 +143,25 @@ wz_fmt_scope_load() {
     fi
     WZ_FMT_PACKAGE_DIRS="$(_wz_fmt_manifest_dirs <<<"$manifests")"
     WZ_FMT_WORKSPACE_DIRS="$(_wz_fmt_manifest_dirs <<<"$workspaces")"
+    WZ_FMT_EXCLUDED_DIRS=""
+    local workspace excluded
+    while IFS= read -r workspace; do
+        [[ -n "$workspace" ]] || continue
+        if ! excluded="$(wz_fmt_workspace_excludes "$spec" "$workspace")"; then
+            echo "${who}: the exclude of $(wz_fmt_manifest_of "$workspace") could not be read." >&2
+            return 1
+        fi
+        if [[ -n "$excluded" ]]; then
+            WZ_FMT_EXCLUDED_DIRS="${WZ_FMT_EXCLUDED_DIRS}${excluded}"$'\n'
+        fi
+    done <<<"$WZ_FMT_WORKSPACE_DIRS"
 }
 
 # wz_fmt_place <path>: "<package dir><TAB><workspace dir>" of a source, or
-# nothing when it is in no package or its package is in no workspace.
+# nothing when it is in no package or its package is in no workspace. An
+# excluded directory lies below the workspace that excludes it, so the walk
+# up from the package meets it before that workspace, and a workspace nearer
+# than it before it.
 wz_fmt_place() {
     local dir="$1" pkg=""
     if [[ "$dir" == */* ]]; then dir="${dir%/*}"; else dir=.; fi
@@ -118,6 +171,9 @@ wz_fmt_place() {
         fi
         if [[ -n "$pkg" ]] && wz_fmt_listed "$dir" "$WZ_FMT_WORKSPACE_DIRS"; then
             printf '%s\t%s' "$pkg" "$dir"
+            return 0
+        fi
+        if [[ -n "$pkg" ]] && wz_fmt_listed "$dir" "${WZ_FMT_EXCLUDED_DIRS:-}"; then
             return 0
         fi
         [[ "$dir" != . ]] || return 0
@@ -403,6 +459,34 @@ _wz_fmt_selftest_arms() {
     _wz_fmt_expect "each formatted for the other edition is red, named by its own" \
         "${WZ_FMT_GRADED}|${WZ_FMT_UNFORMATTED}" \
         "2|e24/src/lib.rs (edition 2024)"$'\n'"inh/src/lib.rs (edition 2021)"$'\n'
+
+    # A package below the workspace that no workspace of its own holds is the workspace's
+    # until the workspace excludes it: graded red first, then ungraded under the exclude,
+    # which may span lines and name its path with a trailing slash. A package of a
+    # workspace nested in an excluded directory stays its own workspace's.
+    mkdir -p ext/pkg/src ext/own/src || return 1
+    printf '[package]\nname = "pkg"\nversion = "0.0.0"\nedition = "2021"\npublish = false\n' \
+        >ext/pkg/Cargo.toml
+    _wz_fmt_fixture gate-bad >ext/pkg/src/lib.rs
+    printf '%s\n' '[workspace]' '' '[package]' 'name = "own"' 'version = "0.0.0"' \
+        'edition = "2021"' 'publish = false' >ext/own/Cargo.toml
+    _wz_fmt_fixture gate-bad >ext/own/src/lib.rs
+    git add -A || return 1
+    wz_fmt_scope_load ':' 'rust-fmt-scope selftest' || return 1
+    wz_fmt_grade ':' 'rust-fmt-scope selftest' <<<$'ext/pkg/src/lib.rs\next/own/src/lib.rs' || return 1
+    _wz_fmt_expect "a package under the workspace and one of a nested workspace, both red" \
+        "${WZ_FMT_GRADED}|${WZ_FMT_UNFORMATTED}" \
+        "2|ext/pkg/src/lib.rs (edition 2021)"$'\n'"ext/own/src/lib.rs (edition 2021)"$'\n'
+    printf '%s\n' '[workspace]' 'members = ["fx", "e24", "inh"]' 'exclude = [' \
+        '    "ext/", # the excluded tree' ']' 'resolver = "2"' '' \
+        '[workspace.package]' 'edition = "2021"' >Cargo.toml
+    git add -A || return 1
+    wz_fmt_scope_load ':' 'rust-fmt-scope selftest' || return 1
+    _wz_fmt_expect "the exclude is read from the root of the tree" "${WZ_FMT_EXCLUDED_DIRS}" \
+        "ext"$'\n'
+    wz_fmt_grade ':' 'rust-fmt-scope selftest' <<<$'ext/pkg/src/lib.rs\next/own/src/lib.rs' || return 1
+    _wz_fmt_expect "the excluded package is ungraded, the nested workspace's still red" \
+        "${WZ_FMT_GRADED}|${WZ_FMT_UNFORMATTED}" "1|ext/own/src/lib.rs (edition 2021)"$'\n'
 
     echo "rust-fmt-scope selftest: ${pass}/$((pass + fail)) arm(s) pass"
     ((fail == 0))

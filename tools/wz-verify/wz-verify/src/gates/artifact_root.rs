@@ -155,8 +155,8 @@ fn selftest_failures() -> Vec<String> {
     );
     expect(
         is(
-            artifact_dir("/selftest/tree/crates/target", &on, tree),
-            "/selftest/out/crates/target",
+            artifact_dir("/selftest/tree/target", &on, tree),
+            "/selftest/out/target",
         ),
         "an absolute tree path is not mirrored",
     );

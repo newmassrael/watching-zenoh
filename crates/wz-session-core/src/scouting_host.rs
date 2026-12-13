@@ -505,10 +505,18 @@ fn hello_wire(whatami: u8, zid: &[u8], locators: &[&str]) -> Vec<u8> {
         (whatami & 0x03) | (zid_len_m1 << 4)
     ];
     bytes.extend_from_slice(zid);
+    // A length as the wire writes it: seven bits a byte, the low ones first.
+    let push_length = |bytes: &mut Vec<u8>, mut length: usize| {
+        while length >= 0x80 {
+            bytes.push(u8::try_from(length & 0x7f).expect("seven bits") | 0x80);
+            length >>= 7;
+        }
+        bytes.push(u8::try_from(length).expect("seven bits"));
+    };
     if !locators.is_empty() {
-        bytes.push(u8::try_from(locators.len()).expect("fewer than 128 locators"));
+        push_length(&mut bytes, locators.len());
         for locator in locators {
-            bytes.push(u8::try_from(locator.len()).expect("a locator shorter than 128 bytes"));
+            push_length(&mut bytes, locator.len());
             bytes.extend_from_slice(locator.as_bytes());
         }
     }

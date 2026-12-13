@@ -19,12 +19,17 @@ use wz_codecs::whatami::WhatAmI;
 
 use crate::caps;
 use crate::ext_admit::{ChainRules, ScoutingExtRule};
+use crate::limit_binding::Quota;
 use crate::limits::RuntimeLimits;
 use crate::scout_initiator::hello_advances_window;
 use crate::session_zid::{SessionZid, ZID_MAX};
 
 use super::read_hello;
 use super::window::HelloRecord;
+
+/// The longest locator a Hello read carries: the codec refuses the whole Hello past it, as
+/// upstream's, which reads a locator's length in one byte (`sources/codecs/locator.scxml`).
+const WIRE_LOCATOR_MAX: usize = 255;
 
 /// The bytes a variable-length integer takes for `value`: seven bits a byte.
 const fn vle_bytes(mut value: usize) -> usize {
@@ -576,13 +581,15 @@ impl<'a> TableHello<'a> {
         let hello = hello.body;
         // Lent, not checked again: `stage` took the Hello only when its zid names a node.
         let zid: &'a [u8] = hello.zid.into_inner().as_slice();
-        let locator_len = RuntimeLimits::BUILD.max_locator_len_held();
+        const LONGEST: Quota = RuntimeLimits::BUILD.max_locator_len();
+        // A bound no locator read can pass is compared with none.
+        const WIRE_HOLDS: bool = LONGEST.admits(WIRE_LOCATOR_MAX);
         let mut kept: usize = 0;
         let mut skipped: usize = 0;
         if let Some(list) = hello.locators.as_option() {
             for entry in list.inner().iter() {
                 let text: &'a str = entry.locator.into_inner().as_str();
-                if kept < most && locator_len.admits(text.len()) {
+                if kept < most && (WIRE_HOLDS || LONGEST.admits(text.len())) {
                     lend(kept, text);
                     kept = kept.saturating_add(1);
                 } else {

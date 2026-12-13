@@ -860,33 +860,32 @@ impl<L: LimitSpec<Value = Quota>, const HELD: usize> Limited<L, HELD> {
     /// Whether the table this bound limits admits a holder that would leave `count` in it. Asked
     /// before any state changes, with the count the request would leave (`occupied + 1`, or a
     /// size), so a quota lowered under what is held keeps what is in and refuses what is new.
-    ///
-    /// Where the build's domain is one value and that value is the capacity the storage was sized
-    /// by, the storage is the bound: it refuses the same request this would. Nothing is read or
-    /// compared then, decided in a `const` block when the build is compiled, so an image that
-    /// fixes the bound carries no comparison of its own.
+    /// A table that keeps its rows by a storage policy asks [`Self::admits_in`].
     pub const fn admits(&self, count: usize) -> bool {
-        if const { L::DOMAIN.is_singleton() && storage_is_the_bound::<L>() } {
-            true
-        } else {
-            self.get().admits(count)
-        }
+        self.get().admits(count)
     }
 
-    /// [`Self::admits`] of a table of the storage policy `P`, for a bound whose capacity is a
-    /// row's own room (a key's bytes): a row of a policy that grows has no room of its own to refuse
-    /// by, so there the value is compared whatever the build fixes.
+    /// [`Self::admits`], asked by a table that then puts the holder in storage of the policy
+    /// `P` and hands back that storage's own refusal.
+    ///
+    /// Where the build's domain is one value, that value is the capacity the storage was sized by
+    /// and `P` enforces a capacity, the storage is the bound: it refuses the same request this
+    /// would. Nothing is read or compared then, decided in a `const` block when the build is
+    /// compiled, so an image that fixes the bound carries no comparison of its own. A policy that
+    /// grows refuses nothing by itself, whatever the build sized by the limit, so the bound is
+    /// compared there.
     pub const fn admits_in<P: Storage>(&self, count: usize) -> bool {
-        if const { P::ENFORCES_CAPACITY } {
-            self.admits(count)
+        if const { P::ENFORCES_CAPACITY && L::DOMAIN.is_singleton() && storage_is_the_bound::<L>() }
+        {
+            true
         } else {
-            self.get().admits(count)
+            self.admits(count)
         }
     }
 }
 
 /// Whether the build's value of `L` is the capacity its storage was sized by, so that storage
-/// refuses past the value by itself.
+/// that enforces its capacity refuses past the value by itself.
 const fn storage_is_the_bound<L: LimitSpec<Value = Quota>>() -> bool {
     match (L::CAPACITY, L::DEFAULT.most()) {
         (Some(capacity), Some(most)) => capacity == most,
@@ -2009,7 +2008,8 @@ mod tests {
 
     /// A bound of a row's own bytes the build fixes at that room is left to the rows of a policy
     /// that refuses past it, and compared in a table whose rows grow, which would keep any length.
-    /// Turned red by `admits_in` asking `admits` alone, which compares nothing there.
+    /// Turned red by an `admits_in` that reads the build alone and not the policy. A caller that
+    /// names no storage is compared too: the bound cannot tell what would refuse in its place.
     #[cfg(feature = "alloc")]
     #[test]
     fn a_bound_the_build_fixes_is_compared_where_the_rows_grow() {
@@ -2031,6 +2031,7 @@ mod tests {
         assert_eq!(core::mem::size_of_val(&fixed), 0, "held in no byte");
         assert!(fixed.admits_in::<Heap>(8));
         assert!(!fixed.admits_in::<Heap>(9));
+        assert!(!fixed.admits(9), "no storage is named to refuse it");
         assert!(fixed.admits_in::<Static>(9), "left to the row's own room");
         let open = Limited::<Sized8, 1>::select(Quota::at_most(2)).expect("inside");
         assert!(!open.admits_in::<Static>(3), "a stated bound is compared");
