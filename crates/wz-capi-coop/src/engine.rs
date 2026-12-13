@@ -19765,23 +19765,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // Let go of the hold under the session's lock, the place the query came by read before,
         // as the last hold takes the row with it; or, with `keep`, leaves it owing its Final until
-        // the link took it (`FinalHolds::keeping_finals`).
+        // the link took it, by the table's one body for a turn's end (`FinalHolds::let_go`). A turn
+        // of a kept query holds nothing of the table and lets go of nothing there.
+        let kept = match release {
+            query::Release::Hold => Some(false),
+            query::Release::Kept => Some(true),
+            query::Release::Turn => None,
+        };
         let due = |keep: bool| {
             self.plane.with_holds(|holds| {
                 let at = holds.place_of(generation, rid);
-                let due = if keep {
-                    holds.keeping_finals(|holds| match release {
-                        query::Release::Hold => holds.release(generation, rid),
-                        query::Release::Kept => holds.release_kept(generation, rid),
-                        query::Release::Turn => None,
-                    })
-                } else {
-                    match release {
-                        query::Release::Hold => holds.release(generation, rid),
-                        query::Release::Kept => holds.release_kept(generation, rid),
-                        query::Release::Turn => None,
-                    }
-                };
+                let due = kept.and_then(|kept| holds.let_go(generation, rid, kept, keep));
                 (at, due)
             })
         };
