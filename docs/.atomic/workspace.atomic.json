@@ -6067,6 +6067,22 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5582": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "docs(u1-table-core): State T2 after the one-call find.",
+        "refactor(session-core): Find a lent id table's id in one call."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api 0/-48/-64; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
