@@ -6434,6 +6434,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5602": {
+      "decision_summary": "Anchor the bare zenoh-pico path a design page cited and hold the line-form ratchet at the count the tree has.",
+      "changes_bullets": [
+        "fix(citations): Anchor a pico path and hold the line ratchet at 295."
+      ],
+      "verification_bullets": [
+        "upstream_citation_anchor_gate --check pass (main failed it: bare 118 over 117, line 295 under 296); wz-verify upstream_citation_anchor tests 27/27; clippy"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
