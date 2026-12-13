@@ -711,9 +711,10 @@ impl GroupSource for Option<LentByteCells> {
 }
 
 /// Each group a buffer of its own taken from the heap as it is joined, as long as the buffer of
-/// the session's table would be (`Self::sized`): the source of a kind whose sessions take their links' memory on
-/// use, so a group holds what the session's table would have lent it and nothing is laid out for
-/// it before it is joined. The groups a session joins at once are its config's, which bounds them.
+/// the session's table would be (`Self::sized`): the source of a kind whose sessions take their
+/// links' memory on use, so a group holds what the session's table would have lent it and nothing
+/// is laid out for it before it is joined. The groups a session joins at once are its config's,
+/// which bounds them.
 #[cfg(all(
     feature = "session-unicast",
     feature = "alloc",

@@ -111,12 +111,12 @@ impl<S: MulticastSocket + 'static> GroupJoiner for HostGroups<S> {
 
 /// Join the group `group` names on `port` (its own port, or the one a first join of a port 0 was
 /// given), as `groups` joins one with its sockets' loopback `loopback`, receiving into `rx`, the
-/// session's or its own, cut into the slots it names, the transport's two halves made apart; `first`, the port the group was
-/// given is kept for its joins again. What the host refuses is told and answered as refused, each
-/// refusal where it is met, so the halves are made in the result the joiner answers and not moved
-/// from another. Port 0 is
-/// given its port by the bind of the joined socket, which the send socket addresses the group by,
-/// as upstream's multicast link reads the port of its bound socket
+/// session's or its own, cut into the slots it names, the transport's two halves made apart;
+/// `first`, the port the group was given, is kept for its joins again. What the host refuses is told
+/// and answered as refused, each refusal where it is met, so the halves are made in the result the
+/// joiner answers and not moved from another. Port 0 is given its port by the bind of the joined
+/// socket, which the send socket addresses the group by, as upstream's multicast link reads the
+/// port of its bound socket
 /// (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
 /// `We may have bind to port 0, so we need to retrieve the actual port`).
 fn join<S: MulticastSocket + 'static>(

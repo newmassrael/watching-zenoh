@@ -48,9 +48,10 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
 
     /// [`Self::push_encoded`], the message riding, where `coalesce` in a build that carries
     /// `group-tx-coalesce`, a frame left open for the messages sent after it, as a batch window
-    /// holds one (the `group-tx-coalesce` policy on): the frame leaves once it is full, at an express message, ahead of what the
-    /// state sends unframed, and at the holder's next step ([`Self::offer_held`]). Answered with
-    /// whether the place keeps a frame open outside a batch window, which that step owes the socket.
+    /// holds one (the `group-tx-coalesce` policy on): the frame leaves once it is full, at an
+    /// express message, ahead of what the state sends unframed, and at the holder's next step
+    /// ([`Self::offer_held`]). Answered with whether the place keeps a frame open outside a batch
+    /// window, which that step owes the socket.
     pub fn push_riding(
         &self,
         message: &OutboundMessage<'_>,

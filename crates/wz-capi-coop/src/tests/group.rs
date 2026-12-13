@@ -5308,8 +5308,8 @@ mod woken {
     }
 
     /// With `group-tx-coalesce` off, a put made while a read waits on the group's socket is written
-    /// by the putting thread before the put returns: the read, on a thread of its own, has no part in it,
-    /// and the datagram it waits for ends its wait after.
+    /// by the putting thread before the put returns: the read, on a thread of its own, has no part
+    /// in it, and the datagram it waits for ends its wait after.
     #[test]
     fn a_put_made_while_a_read_waits_is_written_by_the_putting_thread() {
         let (member, stack, transport) =
@@ -8513,8 +8513,8 @@ mod tx_coalesce {
     }
 
     /// With no read of the session waiting on its wake (none was started), a put with the policy
-    /// on leaves as it is made, as with it off: each put is on the group when it returns. Turned red by a put that leaves its frame open with no read to send it
-    /// (`GroupTx::coalesces`).
+    /// on leaves as it is made, as with it off: each put is on the group when it returns. Turned
+    /// red by a put that leaves its frame open with no read to send it (`GroupTx::coalesces`).
     #[test]
     fn with_no_read_waiting_each_put_leaves_as_it_is_made() {
         let network = Arc::new(Network::default());

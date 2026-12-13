@@ -2270,8 +2270,8 @@ wz_runtime_coop::with_heap_link_seams! {
         /// half's reader is its own, so the joined socket's receive may wait in it, where it can be
         /// given a time to wait for. `rx` is cut into `slots` slots of a datagram each, which a
         /// host whose sockets take several datagrams in one call reads at once
-        /// ([`crate::group::GROUP_RX_SLOTS`]). Each half is made where the result holds it: a half made apart
-        /// and moved in is a copy of the whole receive state.
+        /// ([`crate::group::GROUP_RX_SLOTS`]). Each half is made where the result holds it: a half
+        /// made apart and moved in is a copy of the whole receive state.
         pub fn halves(
             read: S,
             write: S,
@@ -4242,12 +4242,12 @@ mod tests {
 
     /// A half whose buffer holds several slots, on a host whose sockets take several datagrams in
     /// one call, takes a burst at once and lends its datagrams one a receive, in the order they
-    /// were sent, past what the group's own send socket sent and what was cut to its slot (counted);
-    /// keeps one to be lent again before the rest; reads the burst's rest before the socket in
-    /// `read_once`; and tells that it holds input a wait on the socket would not see. Over the
-    /// loopback address, which stands in for a group. Red when the half reads a datagram a call
-    /// (`MulticastSocket::RECEIVES_BURSTS` not read), lends two datagrams from one slot, reads the socket again before
-    /// the burst is lent, or keeps an own or cut datagram.
+    /// were sent, past what the group's own send socket sent and what was cut to its slot
+    /// (counted); keeps one to be lent again before the rest; reads the burst's rest before the
+    /// socket in `read_once`; and tells that it holds input a wait on the socket would not see.
+    /// Over the loopback address, which stands in for a group. Red when the half reads a datagram a
+    /// call (`MulticastSocket::RECEIVES_BURSTS` not read), lends two datagrams from one slot, reads
+    /// the socket again before the burst is lent, or keeps an own or cut datagram.
     #[cfg(all(
         feature = "group-rx-burst",
         any(target_os = "linux", target_os = "android")

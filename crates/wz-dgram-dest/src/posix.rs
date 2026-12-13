@@ -105,12 +105,12 @@ impl Receiver {
 
     /// Up to `N` datagrams of `socket` in one call of the host (`recvmmsg`): the `i`th into the
     /// `i`th of the slots of `width` bytes `buf` is cut into, and what [`Self::recv`] tells of
-    /// it handed to `each` with `i`, in the order taken. How many were taken: 0 when nothing is queued (or, for `wait`, when the
-    /// socket's receive timeout ran out before the first). `wait`: the first waits as the
-    /// socket's mode and timeout say and the rest are taken only where they are queued already
-    /// (`MSG_WAITFORONE`); otherwise none waits (`MSG_DONTWAIT`). `C`: the words of each
-    /// datagram's control buffer, 0 for a socket whose destinations are not read, which is told
-    /// none. The host's error number when the receive fails.
+    /// it handed to `each` with `i`, in the order taken. How many were taken: 0 when nothing is
+    /// queued (or, for `wait`, when the socket's receive timeout ran out before the first). `wait`:
+    /// the first waits as the socket's mode and timeout say and the rest are taken only where they
+    /// are queued already (`MSG_WAITFORONE`); otherwise none waits (`MSG_DONTWAIT`). `C`: the words
+    /// of each datagram's control buffer, 0 for a socket whose destinations are not read, which is
+    /// told none. The host's error number when the receive fails.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn recv_burst<const N: usize, const C: usize>(
         &self,

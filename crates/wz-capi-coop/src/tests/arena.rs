@@ -1275,8 +1275,8 @@ pub(super) fn group_join(batch_size: u16) -> wz_capi_port::group::GroupJoin {
 
 /// Where the tables take their memory on use, a session that joins groups lays out no buffer for
 /// them and sizes each group's own to a burst of the largest group's batch under the build's
-/// multicast batch, the length the arena would lend; one that names no group sizes none. Turned red by a plan that
-/// still lays the groups' buffers out on use, or a source sized to another length.
+/// multicast batch, the length the arena would lend; one that names no group sizes none. Turned red
+/// by a plan that still lays the groups' buffers out on use, or a source sized to another length.
 #[cfg(all(feature = "group", wz_on_use))]
 #[test]
 fn an_on_use_session_sizes_its_groups_buffers_and_lays_out_none() {
