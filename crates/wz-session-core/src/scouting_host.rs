@@ -273,7 +273,8 @@ pub fn decode_scouted_hello_by(
     rule: ScoutingExtRule,
     rules: crate::ext_admit::ChainRules,
 ) -> Option<ScoutedHello> {
-    let (whatami, hello) = read_hello(bytes, rule, rules)?;
+    let mut hello = ScoutingHelloView::default();
+    let whatami = read_hello(bytes, rule, rules, &mut hello)?;
     let hello = hello.body;
     // A Hello naming a zid no node has is no Hello, as for zenoh's decoder
     // (`crate::scouting_message::parse_scouting` cites it).
@@ -290,26 +291,27 @@ pub fn decode_scouted_hello_by(
     })
 }
 
-/// The Hello `bytes` hold and the role it names, read as a participant reads it: each entry of its
-/// chain shown to the chain admission as the read decodes it by `rules`, and the message refused
-/// where `rule` refuses the verdict. `None` for bytes that are no well-formed Hello, whose chain
+/// The role the Hello `bytes` hold names, the Hello read into `view`, the caller's own, as a
+/// participant reads it: each entry of its chain shown to the chain admission as the read decodes
+/// it by `rules`, and the message refused where `rule` refuses the verdict. A view handed back by
+/// value was moved twice on its way to the caller. `None` for bytes that are no well-formed Hello, whose chain
 /// `rule` refuses, or whose role bits name no role, as zenoh's decoder refuses them
 /// (`commons/zenoh-codec/src/scouting/hello.rs` @ `_ => return Err(DidntRead),`). The one read of a
 /// Hello for both forms a window keeps it in, and the one hook its chain is shown to, which the
 /// session's control reads show theirs to as well.
 #[inline(never)]
-fn read_hello(
-    bytes: &[u8],
+fn read_hello<'a>(
+    bytes: &'a [u8],
     rule: ScoutingExtRule,
     rules: crate::ext_admit::ChainRules,
-) -> Option<(WhatAmI, ScoutingHelloView<'_>)> {
+    view: &mut ScoutingHelloView<'a>,
+) -> Option<WhatAmI> {
     let mut hook = ChainAdmission::new(rules, ExtCarrier::Scouting(wire_const::S_MID_HELLO));
-    let mut view = ScoutingHelloView::default();
-    ScoutingHelloView::decode_with(&mut SceCursor::new(bytes), &mut view, &mut hook).ok()?;
+    ScoutingHelloView::decode_with(&mut SceCursor::new(bytes), view, &mut hook).ok()?;
     if rule.refuses(hook.verdict()) {
         return None;
     }
-    Some((WhatAmI::from_wire(view.body.cbyte)?, view))
+    WhatAmI::from_wire(view.body.cbyte)
 }
 
 /// The id the scouting machine is built under (the host gives a machine its id, and the generated
@@ -388,15 +390,12 @@ pub fn parse_multicast_locator(
     // zenoh-pico's separators of a `key=value;...` span (`INT_STR_MAP_LIST_SEPARATOR`,
     // `INT_STR_MAP_KEYVALUE_SEPARATOR`) are the grammar's.
     // zenoh-pico's link reads no key of a locator's metadata.
-    if let Some(pair) = pairs(parts.metadata).find(|pair| *pair != Err("")) {
+    if let Some(pair) = pairs(parts.metadata).next() {
         let (key, _) = pair.map_err(ScoutingLocatorRefusal::NoValue)?;
         return Err(ScoutingLocatorRefusal::UnreadKey(key));
     }
     let mut iface = None;
     for pair in pairs(parts.config) {
-        if pair == Err("") {
-            continue;
-        }
         match pair.map_err(ScoutingLocatorRefusal::NoValue)? {
             (IFACE_KEY, "") => return Err(ScoutingLocatorRefusal::NoInterface),
             (IFACE_KEY, name) => iface = Some(name),

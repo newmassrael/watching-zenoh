@@ -14,17 +14,24 @@
 //! - the face's link and class, which its handshake makes: an event of the link;
 //! - the rows its key reaches and the key gate: the count the session's tables move as a
 //!   subscriber's row is written and before it goes, and as a gate replaces another
-//!   ([`RowsMoved`]);
+//!   (`Session::rows_moves`);
+//! - the peer naming its keys over one link: a second link that joins the face
+//!   (`DirectSink::one_link`);
 //! - the session standing open, read for each Push.
 //!
 //! A row stands where the tables wrote it until they tell that it goes, which they do before it is
 //! retired, with the session held: a call is begun on it with the session held and the count
-//! unmoved ([`Session::begin_repeat`]). The call is ended before the next Push after the count
+//! unmoved ([`Session::begin_repeat`]). A read team begins it with a list of the rows held in its
+//! place (`published`), which no row leaves while a reader holds it. The call is ended before the next Push after the count
 //! moved, before any record read otherwise, and at the frame's end, so it is never held while a
 //! callback but its own row's runs, and an undeclaration waits for one callback at most, as it
 //! does for a Push read otherwise.
+//!
+//! The Pushes of one publisher that follow each other are handed in one delivery of the thread's
+//! (`Session::hand_stretch`), which ends before the next Push where a let-go is owed, so one a
+//! callback defers runs as soon as that callback returned, as it does for a Push read otherwise.
 
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::Ordering;
 
 use super::*;
 use wz_capi_port::EngineCallbacks;
@@ -32,7 +39,6 @@ use wz_session_core::driver_loop::InPlaceRecord;
 use wz_session_core::pubsub::RepeatedPush;
 use wz_session_core::qos::Priority;
 use wz_session_core::row_callback::{Listener, RowCall};
-use wz_session_core::session_tables::RowsPublished;
 
 /// How many Pushes a link's read keeps: the publishers on one link it hands runs of at once.
 const KEPT: usize = 4;
@@ -44,73 +50,18 @@ pub(in crate::engine) const KEPT_A_FRAME: usize = KEPT;
 /// A call begun on a subscriber's row.
 type SubscriberCall<Abi> = RowCall<EntityLatched<Abi>>;
 
-/// The count the session's tables move before a subscriber's row goes and after one is written,
-/// and as their key gate is replaced, each with the session held.
-pub(crate) struct RowsMoved(AtomicUsize);
-
-impl RowsMoved {
-    pub(in crate::engine) const fn new() -> Self {
-        Self(AtomicUsize::new(0))
-    }
-
-    /// The count, read with or without the session held.
-    #[inline]
-    fn now(&self) -> usize {
-        self.0.load(Ordering::SeqCst)
-    }
-
-    /// The handle the tables move the count by, which names it where it stays.
-    pub(in crate::engine) fn told(&self) -> MovedTo {
-        MovedTo(Some(NonNull::from(self)))
-    }
-}
-
-/// Where the session's tables tell that their subscribers' rows moved: `None`, which tells no one,
-/// until the engine names its count.
-#[derive(Default)]
-pub(crate) struct MovedTo(Option<NonNull<RowsMoved>>);
-
-// SAFETY: it names a count that is `Sync`, a field of the engine that outlives the tables told.
-unsafe impl Send for MovedTo {}
-// SAFETY: as `Send`; a shared handle tells nothing, as telling takes it mutably.
-unsafe impl Sync for MovedTo {}
-
-impl MovedTo {
-    fn moved(&self) {
-        if let Some(count) = self.0 {
-            // SAFETY: the count is a field of the engine whose tables hold this handle, declared
-            // after the engine's state so it outlives the tables (`Session::rows_moved`).
-            unsafe { count.as_ref() }.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-}
-
-// SAFETY: all zero bytes and `Default` are `None`, which tells no one.
-unsafe impl<Row> RowsPublished<Row> for MovedTo {
-    const TOLD: bool = true;
-
-    fn written(&mut self, _: usize, _: NonNull<Row>) {
-        self.moved();
-    }
-
-    fn withdrawn(&mut self, _: usize) {
-        self.moved();
-    }
-
-    fn gated(&mut self, _: bool) {
-        self.moved();
-    }
-}
-
 /// The Pushes a link's read keeps, each with the one subscriber's row it reached.
 pub(crate) struct PushRepeats<Abi: EngineCallbacks> {
     kept: [Kept<Abi>; KEPT],
-    /// The count ([`RowsMoved`]) the rows kept were reached at.
+    /// The count (`Session::rows_moves`) the rows kept were reached at.
     reached_at: usize,
     /// The place the next Push is kept in.
     next: usize,
     /// The place of the Push noted whose bytes its read has not told yet.
     noted: Option<usize>,
+    /// How many links had joined the face as these were kept (`DirectFace::joins`).
+    #[cfg(wz_face_joins)]
+    joins: usize,
     /// The pool of the links' receive buffers a Push's payload lies in.
     #[cfg(wz_links_lent)]
     rx_shares: Option<wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>>,
@@ -136,9 +87,27 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
             reached_at: 0,
             next: 0,
             noted: None,
+            #[cfg(wz_face_joins)]
+            joins: 0,
             #[cfg(wz_links_lent)]
             rx_shares: None,
         }
+    }
+
+    /// `joins` links have joined the face by now: what was kept before the last of them is
+    /// forgotten, the peer having named its keys over it as well.
+    #[cfg(wz_face_joins)]
+    pub(in crate::engine) fn joined_at(&mut self, joins: usize) {
+        if self.joins != joins {
+            self.forget();
+            self.joins = joins;
+        }
+    }
+
+    /// How many links had joined the face when these were last judged by it ([`Self::joined_at`]).
+    #[cfg(wz_face_joins)]
+    pub(in crate::engine) fn joins(&self) -> usize {
+        self.joins
     }
 
     /// Keep nothing: a record or event of the link that is no Push may change what those kept
@@ -151,9 +120,9 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
         self.noted = None;
     }
 
-    /// Note the Push `record`, handed as `sample` to the one row `call` was begun on, with the
-    /// session held.
-    fn note(
+    /// Note the Push `record`, handed as `sample` to the one row `call` was begun on, reached when
+    /// the rows had moved `reached_at` times.
+    pub(in crate::engine) fn note(
         &mut self,
         record: &InPlaceRecord<'_, '_>,
         sample: &SampleRef<'_>,
@@ -271,6 +240,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
+    /// How often the subscribers' rows and the key gate moved by now, read with or without the
+    /// session held.
+    #[inline]
+    fn rows_moves(&self) -> usize {
+        #[cfg(not(wz_pushes_apart))]
+        {
+            self.rows_moved.now()
+        }
+        #[cfg(wz_pushes_apart)]
+        {
+            self.published.moves()
+        }
+    }
+
     /// Note the Push `record`, read under `held` and handed as `sample` to the rows `calls` were
     /// begun on, all the rows its key reaches (`whole`), in what its link's read keeps: where it
     /// reaches one row and the key gate asks nothing of it.
@@ -291,72 +274,124 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 record,
                 sample,
                 call,
-                self.rows_moved.now(),
+                self.rows_moves(),
                 #[cfg(wz_links_lent)]
                 Some(held.0.engine.rx_shares),
             );
         }
     }
 
-    /// Hand the Push at the front of `rest`, the records of a frame not read yet, where it repeats
-    /// one `repeats` keeps, to its one subscriber through `run`: how many bytes it lies in, `None`
-    /// with nothing handed.
-    pub(in crate::engine) fn hand_repeat(
+    /// Hand the Pushes at the front of `rest`, the records of a frame not read yet, for as long as
+    /// each repeats one `repeats` keeps, to their subscribers through `run`, until `stops` answers
+    /// that none is handed so past the last: how many bytes those handed lie in.
+    pub(in crate::engine) fn hand_repeats(
         &self,
         repeats: &mut PushRepeats<Abi>,
         run: &mut PushRun<'_, L, C, Abi>,
         rest: &[u8],
-        reliable: bool,
-        priority: Priority,
-    ) -> Option<usize> {
+        (reliable, priority): (bool, Priority),
+        stops: impl Fn() -> bool,
+    ) -> usize {
+        let mut read = 0usize;
+        while self
+            .hand_stretch(repeats, run, rest, &mut read, (reliable, priority), &stops)
+            .is_some()
+        {}
+        read
+    }
+
+    /// Hand the Pushes of `rest` from `read` on that repeat the same one `repeats` keeps, in one
+    /// delivery of this thread's, `read` moved past each as it is handed: `None` where the read
+    /// goes on with no repeat, so whatever is asked once for them all is asked once: which Push they
+    /// repeat, their subscriber's row, and the receive buffer their payloads lie in. What another
+    /// thread or a callback may change between two of them is asked before each.
+    #[inline(always)]
+    fn hand_stretch(
+        &self,
+        repeats: &mut PushRepeats<Abi>,
+        run: &mut PushRun<'_, L, C, Abi>,
+        rest: &[u8],
+        read: &mut usize,
+        (reliable, priority): (bool, Priority),
+        stops: &impl Fn() -> bool,
+    ) -> Option<()> {
         if self.closed.load(Ordering::Acquire) {
             return None;
         }
         let reached_at = repeats.reached_at;
-        if self.rows_moved.now() != reached_at {
+        if self.rows_moves() != reached_at {
             repeats.forget();
             return None;
         }
-        let (kept, payload, len) = repeats.find(rest, reliable, priority)?;
+        let front = rest.get(*read..)?;
+        let (kept, mut payload, mut len) = repeats.find(front, reliable, priority)?;
         let call = run.on(kept.row?, reached_at)?;
-        let sample = kept.push.sample(payload);
-        #[cfg(wz_links_lent)]
-        let sample = SampleRef {
-            payload_cell: repeats
-                .rx_shares
-                .as_ref()
-                .and_then(|pool| super::payload_cell_in(pool, payload)),
-            ..sample
+        // SAFETY: the call was begun on its row (`Self::begin_repeat`) and does not end before this
+        // returns; nothing writes a row's record after it is declared.
+        let entity = unsafe { call.row() };
+        let Listener::Samples(row) = entity.callback() else {
+            return None;
         };
-        #[cfg(test)]
-        {
-            let takes = &self.takes;
-            let push = wz_session_core::driver_loop::RecordKind::Push as usize;
-            for count in [
-                &takes.repeats,
-                &takes.record_hands[push],
-                &takes.pinned_samples,
-                &takes.pinned_lent,
-            ] {
-                count.fetch_add(1, Ordering::Relaxed);
-            }
-        }
+        // One buffer holds every record of `rest`. Whether the pool keeps another free is asked once
+        // for them: another thread's link may take the last one while a callback keeps its share,
+        // whenever it is asked.
+        #[cfg(wz_links_lent)]
+        let cell = repeats
+            .rx_shares
+            .as_ref()
+            .and_then(|pool| super::payload_cell_in(pool, front));
+        let mut sample = kept.push.sample(payload);
         // A read a callback makes reads nothing, as in the hand-out of every other record.
         self.deliveries.hand(|| {
-            // SAFETY: the call was begun on its row (`Self::begin_repeat`) and has not ended;
-            // nothing writes a row's record after it is declared.
-            let entity = unsafe { call.row() };
-            if let Listener::Samples(row) = entity.callback() {
+            #[cfg(test)]
+            self.takes.repeat_deliveries.fetch_add(1, Ordering::Relaxed);
+            loop {
+                sample.payload = payload;
+                #[cfg(wz_links_lent)]
+                {
+                    sample.payload_cell = cell.filter(|_| !payload.is_empty());
+                }
+                #[cfg(test)]
+                {
+                    let takes = &self.takes;
+                    let push = wz_session_core::driver_loop::RecordKind::Push as usize;
+                    for count in [
+                        &takes.repeats,
+                        &takes.record_hands[push],
+                        &takes.pinned_samples,
+                        &takes.pinned_lent,
+                    ] {
+                        count.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
                 self.hand_subscriber(entity, row, &sample);
+                *read = read.saturating_add(len);
+                if stops() {
+                    return None;
+                }
+                // A let-go owed waits for this delivery's end, which the next Push would put off.
+                if self.closed.load(Ordering::Acquire)
+                    || self.rows_moves() != reached_at
+                    || self.deliveries.owes()
+                {
+                    return Some(());
+                }
+                let Some(next) = rest
+                    .get(*read..)
+                    .and_then(|front| kept.push.read(front, reliable, priority))
+                else {
+                    return Some(());
+                };
+                (payload, len) = next;
             }
-        });
-        Some(len)
+        })
     }
 
     /// Begin a call on the subscriber's row at `row`, reached when the rows had moved
     /// `reached_at` times: `None` where they moved since, where the session closed, and where the
     /// row begins no more calls.
     // Out of line: once a run.
+    #[cfg(not(wz_pushes_apart))]
     #[inline(never)]
     fn begin_repeat(
         &self,
@@ -364,13 +399,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached_at: usize,
     ) -> Option<SubscriberCall<Abi>> {
         let held = self.live()?;
-        if self.rows_moved.now() != reached_at {
+        if self.rows_moves() != reached_at {
             return None;
         }
         // SAFETY: the tables told no row written or going since this one was reached, which they do
         // with the session held, as it is: the row stands where it lay, read shared alone.
         let call = unsafe { row.as_ref() }.begin();
         drop(held);
+        call
+    }
+
+    /// [`Self::begin_repeat`] of a read team, which begins the call with nothing of the session
+    /// held, in the list of the rows it reads.
+    #[cfg(wz_pushes_apart)]
+    #[inline(never)]
+    fn begin_repeat(
+        &self,
+        row: NonNull<EntityLatched<Abi>>,
+        reached_at: usize,
+    ) -> Option<SubscriberCall<Abi>> {
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
+        let reading = self.published.read();
+        if reading.moves() != reached_at {
+            return None;
+        }
+        // SAFETY: the list holds each change the row was reached after and none since, so it names
+        // the row, which stands while the list is held (`PublishedRows`); read shared alone.
+        let call = unsafe { row.as_ref() }.begin();
+        drop(reading);
         call
     }
 }

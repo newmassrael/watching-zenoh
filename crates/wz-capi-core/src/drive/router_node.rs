@@ -645,7 +645,7 @@ pub(crate) fn open_router_blocking(
         offer,
         zid,
         timestamping,
-        #[cfg(feature = "scout")]
+        #[cfg(feature = "node-scouting")]
         scouting,
         listen_phase,
         policy,
@@ -768,9 +768,9 @@ pub(crate) fn open_router_blocking(
     //
     // A node that also scouts dials what its scouts find the same way: the accept loop drains ONE
     // receiver, so the two producers share the ends of one channel.
-    #[cfg(feature = "scout")]
+    #[cfg(feature = "node-scouting")]
     let scouts = role == NodeRole::Peer && scouting.as_ref().is_some_and(|plan| plan.scouts());
-    #[cfg(not(feature = "scout"))]
+    #[cfg(not(feature = "node-scouting"))]
     let scouts = false;
     let (dial_intents, scout_intents) = match (role, gossip) {
         (NodeRole::Peer, gossip) if gossip.is_some() || scouts => {
@@ -872,7 +872,7 @@ pub(crate) fn open_router_blocking(
                 groups,
                 dial_intents,
                 scout_intents,
-                #[cfg(feature = "scout")]
+                #[cfg(feature = "node-scouting")]
                 scouting,
                 runtime_limits,
                 node_shutdown,
@@ -978,7 +978,7 @@ async fn run_router(
     groups: Vec<GroupJoin>,
     dial_intents: Option<wz_runtime_tokio::accept_loop::DialIntentReceiver>,
     scout_intents: Option<wz_runtime_tokio::accept_loop::DialIntentSender>,
-    #[cfg(feature = "scout")] scouting: Option<ScoutingPlan>,
+    #[cfg(feature = "node-scouting")] scouting: Option<ScoutingPlan>,
     runtime_limits: wz_session_core::limits::RuntimeLimits,
     shutdown: Arc<Notify>,
     stop: Arc<AtomicBool>,
@@ -1039,7 +1039,7 @@ async fn run_router(
     if let Some(group) = &group {
         locators.push(group.locator.clone());
     }
-    #[cfg(feature = "scout")]
+    #[cfg(feature = "node-scouting")]
     let responder = match bound_responder(
         scouting.as_ref(),
         role.whatami(),
@@ -1058,12 +1058,12 @@ async fn run_router(
     };
     // Findable from the moment the listeners are bound, as a router answers (upstream starts the
     // responder after its bind, before it connects to anything).
-    #[cfg(feature = "scout")]
+    #[cfg(feature = "node-scouting")]
     let _findable = responder.map(Responder::start);
     // A node that scouts joins the group before it serves, so that a group it cannot join fails
     // the open (upstream's `start_scout` binds with a `?`), and asks it for the nodes it should
     // dial once it serves.
-    #[cfg(feature = "scout")]
+    #[cfg(feature = "node-scouting")]
     let scout = match (
         scouting.as_ref().filter(|plan| plan.scouts()),
         scout_intents,
@@ -1078,7 +1078,7 @@ async fn run_router(
         },
         _ => None,
     };
-    #[cfg(not(feature = "scout"))]
+    #[cfg(not(feature = "node-scouting"))]
     let _ = scout_intents;
     // The nodes this router dials (router to router federation), resolved here so the loop never
     // waits on a resolver. A target that is not an address of a node is a refusal of the open by
@@ -1180,7 +1180,7 @@ async fn run_router(
         face_drive,
     );
     // The scouting has no end of its own: it runs beside the faces until they are served no more.
-    #[cfg(feature = "scout")]
+    #[cfg(feature = "node-scouting")]
     let _summary = match scout {
         Some((plan, link, intents)) => {
             tokio::pin!(serve);
@@ -1195,7 +1195,7 @@ async fn run_router(
         }
         None => serve.await,
     };
-    #[cfg(not(feature = "scout"))]
+    #[cfg(not(feature = "node-scouting"))]
     let _summary = serve.await;
     // The node leaves its group as it ends, which announces the departure to the members, where
     // a face dropped with the node would leave it silently and they would hold the router until

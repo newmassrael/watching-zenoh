@@ -72,6 +72,8 @@ use crate::door_links::{DoorLinks, DoorRetry};
 use crate::link_slots::zext_link_set_t;
 #[cfg(feature = "publication-options")]
 use crate::pubsub::MovedBytes;
+#[cfg(feature = "publication-options")]
+use crate::result::ZEXT_ERR_POLICY_OFF;
 #[cfg(any(
     any(
         feature = "publication-options",
@@ -85,8 +87,12 @@ use crate::result::ZEXT_ERR_UNSUPPORTED;
 use crate::result::Z_EINVAL;
 #[cfg(feature = "publication-options")]
 use crate::result::Z_ERR_NULL;
-#[cfg(feature = "publication-options")]
-use crate::result::{ZEXT_ERR_POLICY_OFF, Z_OK};
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publish-retry",
+    feature = "switch-doors"
+))]
+use crate::result::Z_OK;
 #[cfg(feature = "publication-options")]
 use crate::sized::{Out, SizedOut};
 #[cfg(any(
@@ -706,11 +712,54 @@ fn fallback_reserved_zero(fallback: &[u8; 7], link_report: &[u8]) -> bool {
     feature = "switch-doors"
 ))]
 pub(crate) trait WriteOptions: SizedIn + Default {
-    /// What the struct holds.
-    fn members(&self) -> WriteMembers;
-    /// Whether every reserved byte is zero, as the program must leave it.
-    fn reserved_zero(&self) -> bool;
+    /// The form its bytes are read in.
+    const FORM: WriteForm;
 }
+
+/// The form the options of a write door are read in, every door's by one body.
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publish-retry",
+    feature = "switch-doors"
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WriteForm {
+    /// A put's, its set of links between its QoS and its retry.
+    Put,
+    /// A delete's, which a publisher's put and delete are laid out as (`lies_as_a_delete`).
+    #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
+    Delete,
+}
+
+/// Hold `$options` to the layout of a delete's options, member by member, as the one reading of
+/// [`WriteForm::Delete`] takes its bytes.
+#[cfg(any(feature = "publication-options", feature = "publish-retry"))]
+macro_rules! lies_as_a_delete {
+    ($options:ty: $($(#[$built:meta])* $member:ident),+ $(,)?) => {
+        const _: () = {
+            use core::mem::{align_of, offset_of, size_of};
+            assert!(size_of::<$options>() == size_of::<zext_delete_options_t>());
+            assert!(align_of::<$options>() == align_of::<zext_delete_options_t>());
+            assert!(
+                <$options as SizedIn>::BASE == <zext_delete_options_t as SizedIn>::BASE
+            );
+            $(
+                $(#[$built])*
+                assert!(
+                    offset_of!($options, $member) == offset_of!(zext_delete_options_t, $member)
+                );
+            )+
+        };
+    };
+}
+
+// A delete's options are read in the room of a put's.
+#[cfg(any(feature = "publication-options", feature = "publish-retry"))]
+const _: () = {
+    use core::mem::{align_of, size_of};
+    assert!(size_of::<zext_delete_options_t>() <= size_of::<zext_put_options_t>());
+    assert!(align_of::<zext_delete_options_t>() <= align_of::<zext_put_options_t>());
+};
 
 #[cfg(any(
     feature = "publication-options",
@@ -766,6 +815,16 @@ unsafe impl SizedIn for zext_put_options_t {
     feature = "switch-doors"
 ))]
 impl WriteOptions for zext_put_options_t {
+    const FORM: WriteForm = WriteForm::Put;
+}
+
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publish-retry",
+    feature = "switch-doors"
+))]
+impl zext_put_options_t {
+    /// What the struct holds.
     fn members(&self) -> WriteMembers {
         WriteMembers {
             qos: self.qos,
@@ -785,6 +844,7 @@ impl WriteOptions for zext_put_options_t {
         }
     }
 
+    /// Whether every reserved byte is zero, as the program must leave it.
     fn reserved_zero(&self) -> bool {
         #[cfg(feature = "publication-fallback")]
         let past_targets =
@@ -838,6 +898,12 @@ unsafe impl SizedIn for zext_delete_options_t {
 
 #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
 impl WriteOptions for zext_delete_options_t {
+    const FORM: WriteForm = WriteForm::Delete;
+}
+
+#[cfg(any(feature = "publication-options", feature = "publish-retry"))]
+impl zext_delete_options_t {
+    /// What the struct holds, its set of links the zero one.
     fn members(&self) -> WriteMembers {
         WriteMembers {
             qos: self.qos,
@@ -857,6 +923,7 @@ impl WriteOptions for zext_delete_options_t {
         }
     }
 
+    /// Whether every reserved byte is zero, as the program must leave it.
     fn reserved_zero(&self) -> bool {
         #[cfg(feature = "publication-fallback")]
         {
@@ -907,36 +974,30 @@ unsafe impl SizedIn for zext_publisher_put_options_t {
 
 #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
 impl WriteOptions for zext_publisher_put_options_t {
-    fn members(&self) -> WriteMembers {
-        WriteMembers {
-            qos: self.qos,
-            links: zext_link_set_t { slots: 0 },
-            retry: self.retry,
-            destination: self.destination,
-            attachment: self.attachment,
-            report: self.report,
-            #[cfg(feature = "publication-targets")]
-            targets: self.targets,
-            #[cfg(feature = "publication-targets")]
-            target_count: self.target_count,
-            #[cfg(feature = "publication-fallback")]
-            fallback: self.fallback,
-            #[cfg(feature = "publication-fallback")]
-            link_report: self.link_report,
-        }
-    }
-
-    fn reserved_zero(&self) -> bool {
-        #[cfg(feature = "publication-fallback")]
-        {
-            fallback_reserved_zero(&self.reserved_fallback, &self.reserved_link_report)
-        }
-        #[cfg(not(feature = "publication-fallback"))]
-        {
-            true
-        }
-    }
+    const FORM: WriteForm = WriteForm::Delete;
 }
+
+#[cfg(any(feature = "publication-options", feature = "publish-retry"))]
+lies_as_a_delete!(
+    zext_publisher_put_options_t: struct_size,
+    qos,
+    retry,
+    destination,
+    attachment,
+    report,
+    #[cfg(feature = "publication-targets")]
+    targets,
+    #[cfg(feature = "publication-targets")]
+    target_count,
+    #[cfg(feature = "publication-fallback")]
+    fallback,
+    #[cfg(feature = "publication-fallback")]
+    reserved_fallback,
+    #[cfg(feature = "publication-fallback")]
+    link_report,
+    #[cfg(feature = "publication-fallback")]
+    reserved_link_report,
+);
 
 #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
 impl Default for zext_publisher_delete_options_t {
@@ -976,36 +1037,30 @@ unsafe impl SizedIn for zext_publisher_delete_options_t {
 
 #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
 impl WriteOptions for zext_publisher_delete_options_t {
-    fn members(&self) -> WriteMembers {
-        WriteMembers {
-            qos: self.qos,
-            links: zext_link_set_t { slots: 0 },
-            retry: self.retry,
-            destination: self.destination,
-            attachment: self.attachment,
-            report: self.report,
-            #[cfg(feature = "publication-targets")]
-            targets: self.targets,
-            #[cfg(feature = "publication-targets")]
-            target_count: self.target_count,
-            #[cfg(feature = "publication-fallback")]
-            fallback: self.fallback,
-            #[cfg(feature = "publication-fallback")]
-            link_report: self.link_report,
-        }
-    }
-
-    fn reserved_zero(&self) -> bool {
-        #[cfg(feature = "publication-fallback")]
-        {
-            fallback_reserved_zero(&self.reserved_fallback, &self.reserved_link_report)
-        }
-        #[cfg(not(feature = "publication-fallback"))]
-        {
-            true
-        }
-    }
+    const FORM: WriteForm = WriteForm::Delete;
 }
+
+#[cfg(any(feature = "publication-options", feature = "publish-retry"))]
+lies_as_a_delete!(
+    zext_publisher_delete_options_t: struct_size,
+    qos,
+    retry,
+    destination,
+    attachment,
+    report,
+    #[cfg(feature = "publication-targets")]
+    targets,
+    #[cfg(feature = "publication-targets")]
+    target_count,
+    #[cfg(feature = "publication-fallback")]
+    fallback,
+    #[cfg(feature = "publication-fallback")]
+    reserved_fallback,
+    #[cfg(feature = "publication-fallback")]
+    link_report,
+    #[cfg(feature = "publication-fallback")]
+    reserved_link_report,
+);
 
 /// Whether `members` sets a member whose capability this build lacks: the QoS, the node, the
 /// attachment or the report without `publication-options`, the retry without `publish-retry`, the
@@ -1144,24 +1199,59 @@ impl WriteStatements {
         feature = "switch-doors"
     ))]
     pub(crate) unsafe fn of<T: WriteOptions>(at: *const T) -> (Option<WriteMembers>, Self) {
+        // SAFETY: the caller's, `T` read in the form it is laid out in.
+        unsafe { Self::of_form(at.cast::<u8>(), T::FORM) }
+    }
+
+    /// [`Self::of`] for the options at `at`, laid out as `form` says.
+    ///
+    /// # Safety
+    /// As [`Self::of`] requires of the struct of `form`.
+    #[cfg(any(
+        feature = "publication-options",
+        feature = "publish-retry",
+        feature = "switch-doors"
+    ))]
+    #[inline(never)]
+    unsafe fn of_form(at: *const u8, form: WriteForm) -> (Option<WriteMembers>, Self) {
         if at.is_null() {
             return (None, Self::none());
         }
+        let (own, base) = match form {
+            WriteForm::Put => (
+                core::mem::size_of::<zext_put_options_t>(),
+                <zext_put_options_t as SizedIn>::BASE,
+            ),
+            #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
+            WriteForm::Delete => (
+                core::mem::size_of::<zext_delete_options_t>(),
+                <zext_delete_options_t as SizedIn>::BASE,
+            ),
+        };
         // SAFETY: the caller's.
-        let options = match unsafe { crate::sized_in::read_in(at) } {
-            Ok(options) => Ok(options),
-            // Longer than this build's struct, with a byte set past it: this build's bytes are
-            // readable, and what they move in is spent as a read struct's is.
-            // SAFETY: the struct is longer than this build's, so this build's bytes are readable.
-            Err(ZEXT_ERR_UNSUPPORTED) => Err(unsafe { at.read_unaligned() }),
-            Err(code) => return (None, Self::refusing(code)),
+        let code = unsafe { crate::sized_in::judge_size(at, own, base) };
+        // A struct longer than this build's with a byte set past it is refused below: what it
+        // moves in is spent as a read struct's is.
+        if !matches!(code, Z_OK | ZEXT_ERR_UNSUPPORTED) {
+            return (None, Self::refusing(code));
+        }
+        let mut held = core::mem::MaybeUninit::<zext_put_options_t>::zeroed();
+        // SAFETY: a struct judged at least `base` bytes long, into `own` bytes of the widest form's.
+        unsafe { crate::sized_in::read_judged(at, held.as_mut_ptr().cast::<u8>(), own, base) };
+        let (members, reserved_zero) = match form {
+            WriteForm::Put => {
+                // SAFETY: zero bytes are a put's options, and so are the program's over them.
+                let read = unsafe { held.assume_init_ref() };
+                (read.members(), read.reserved_zero())
+            }
+            #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
+            WriteForm::Delete => {
+                // SAFETY: the same of a delete's, whose size and alignment `held` has.
+                let read = unsafe { &*held.as_ptr().cast::<zext_delete_options_t>() };
+                (read.members(), read.reserved_zero())
+            }
         };
-        let (read, whole) = match &options {
-            Ok(read) => (read, read.reserved_zero()),
-            Err(read) => (read, false),
-        };
-        let members = read.members();
-        let whole = whole && !lacks_capability(&members);
+        let whole = code == Z_OK && reserved_zero && !lacks_capability(&members);
         // SAFETY: the caller's: a moved payload or null.
         let attachment = unsafe { crate::pubsub::read_moved_bytes(members.attachment) };
         #[cfg(feature = "publication-options")]
@@ -1443,13 +1533,15 @@ impl WriteStatements {
 
     /// Write the report, where the program gave one, and hand back `code`, what the door answers:
     /// what the body found of the write, or for a write it answered before the engine took it,
-    /// sent where `code` is `Z_OK` and refused where it is not.
+    /// sent where `code` is `Z_OK` and refused where it is not. What the write moved in is let go
+    /// with it.
     #[cfg(any(
         feature = "publication-options",
         feature = "publish-retry",
         feature = "switch-doors"
     ))]
-    pub(crate) fn finish(&self, code: ZResult) -> ZResult {
+    #[inline(never)]
+    pub(crate) fn finish(self, code: ZResult) -> ZResult {
         #[cfg(feature = "publication-fallback")]
         if let Some(link_report) = &self.link_report {
             link_report.finish();
@@ -1650,9 +1742,9 @@ pub unsafe extern "C" fn zext_put(
             None => (DoorLinks::NONE, DoorRetry::NONE),
         };
         // SAFETY: the caller's.
-        stated.finish(unsafe {
-            crate::pubsub::put_ext(zs, keyexpr, payload, options, links, retry, &stated)
-        })
+        let code =
+            unsafe { crate::pubsub::put_ext(zs, keyexpr, payload, options, links, retry, &stated) };
+        stated.finish(code)
     })
 }
 
@@ -1678,7 +1770,8 @@ pub unsafe extern "C" fn zext_delete(
             None => DoorRetry::NONE,
         };
         // SAFETY: the caller's.
-        stated.finish(unsafe { crate::pubsub::delete_ext(zs, keyexpr, options, retry, &stated) })
+        let code = unsafe { crate::pubsub::delete_ext(zs, keyexpr, options, retry, &stated) };
+        stated.finish(code)
     })
 }
 
@@ -1703,9 +1796,10 @@ pub unsafe extern "C" fn zext_publisher_put(
         let (read, stated) = unsafe { WriteStatements::of(ext) };
         let retry = read.map_or(DoorRetry::NONE, |read| retry_shaped(read.retry));
         // SAFETY: the caller's.
-        stated.finish(unsafe {
+        let code = unsafe {
             crate::pubsub::publisher_put_ext(publisher, payload, options, retry, &stated)
-        })
+        };
+        stated.finish(code)
     })
 }
 
@@ -1726,9 +1820,9 @@ pub unsafe extern "C" fn zext_publisher_delete(
         let (read, stated) = unsafe { WriteStatements::of(ext) };
         let retry = read.map_or(DoorRetry::NONE, |read| retry_shaped(read.retry));
         // SAFETY: the caller's.
-        stated.finish(unsafe {
-            crate::pubsub::publisher_delete_ext(publisher, options, retry, &stated)
-        })
+        let code =
+            unsafe { crate::pubsub::publisher_delete_ext(publisher, options, retry, &stated) };
+        stated.finish(code)
     })
 }
 
@@ -2313,7 +2407,6 @@ mod publisher_options {
 ))]
 mod members {
     use super::*;
-    use crate::result::Z_OK;
 
     /// What reading `at` answers once admitted on a session of the default policy.
     fn answer_at<T: WriteOptions>(at: *const T) -> ZResult {
@@ -2506,6 +2599,67 @@ mod members {
         }
     }
 
+    /// What `options`, laid out as a delete's, hold.
+    #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
+    fn members_of<T: WriteOptions>(options: &T) -> WriteMembers {
+        assert_eq!(T::FORM, WriteForm::Delete);
+        // SAFETY: a struct of that form lies as a delete's does (`lies_as_a_delete`).
+        unsafe { &*core::ptr::from_ref(options).cast::<zext_delete_options_t>() }.members()
+    }
+
+    /// Every door's options are read where its own struct holds them, the set of links of a put
+    /// among them. Turned red by a form whose struct is not the door's, or a reading that takes a
+    /// put's members for a delete's.
+    #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
+    #[test]
+    fn every_door_reads_its_own_struct() {
+        let qos = zext_qos_t {
+            stated: u32::from(cfg!(feature = "publication-options")),
+            congestion_control: 1,
+            priority: 2,
+            reliability: 1,
+            is_express: 3,
+        };
+        let retry = if cfg!(feature = "publish-retry") {
+            zext_retry_t {
+                attempts: 4,
+                delay_ms: 5,
+            }
+        } else {
+            zext_retry_t::default()
+        };
+        macro_rules! reads {
+            ($options:ident) => {{
+                let options = $options {
+                    qos,
+                    retry,
+                    ..$options::default()
+                };
+                // SAFETY: a live struct of its size, every pointer null.
+                let (handed, _) = unsafe { WriteStatements::of(core::ptr::from_ref(&options)) };
+                let handed = handed.expect("options read whole");
+                assert_eq!(handed.qos, qos);
+                assert_eq!(handed.retry, retry);
+                assert!(handed.destination.is_null() && handed.report.is_null());
+            }};
+        }
+        reads!(zext_put_options_t);
+        reads!(zext_delete_options_t);
+        reads!(zext_publisher_put_options_t);
+        reads!(zext_publisher_delete_options_t);
+        let linked = zext_put_options_t {
+            links: zext_link_set_t {
+                slots: u64::from(cfg!(feature = "switch-doors")),
+            },
+            retry,
+            ..zext_put_options_t::default()
+        };
+        // SAFETY: as above.
+        let (handed, _) = unsafe { WriteStatements::of(core::ptr::from_ref(&linked)) };
+        let handed = handed.expect("options read whole");
+        assert_eq!((handed.links, handed.retry), (linked.links, retry));
+    }
+
     /// The members a delete's and a publisher's write share, compared.
     #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
     fn same_write(a: WriteMembers, b: WriteMembers) -> bool {
@@ -2524,7 +2678,7 @@ mod members {
         crate::sized_options::the_default_writes_no_further_than_its_size(
             &DELETE_DEFAULTS,
             &zext_delete_options_t::default(),
-            |a, b| a.struct_size == b.struct_size && same_write(a.members(), b.members()),
+            |a, b| a.struct_size == b.struct_size && same_write(members_of(a), members_of(b)),
             |at| {
                 // SAFETY: the check's buffers hold their `struct_size` bytes.
                 unsafe { zext_delete_options_default(at) }
@@ -2538,7 +2692,7 @@ mod members {
         crate::sized_options::the_default_writes_no_further_than_its_size(
             &PUBLISHER_PUT_DEFAULTS,
             &zext_publisher_put_options_t::default(),
-            |a, b| a.struct_size == b.struct_size && same_write(a.members(), b.members()),
+            |a, b| a.struct_size == b.struct_size && same_write(members_of(a), members_of(b)),
             |at| {
                 // SAFETY: as above.
                 unsafe { zext_publisher_put_options_default(at) }
@@ -2552,7 +2706,7 @@ mod members {
         crate::sized_options::the_default_writes_no_further_than_its_size(
             &PUBLISHER_DELETE_DEFAULTS,
             &zext_publisher_delete_options_t::default(),
-            |a, b| a.struct_size == b.struct_size && same_write(a.members(), b.members()),
+            |a, b| a.struct_size == b.struct_size && same_write(members_of(a), members_of(b)),
             |at| {
                 // SAFETY: as above.
                 unsafe { zext_publisher_delete_options_default(at) }
@@ -3138,7 +3292,6 @@ mod tests {
             let stated = read(&mut report);
             body(&stated);
             assert_eq!(stated.finish(code), code, "the code is handed back");
-            drop(stated);
             assert_eq!(
                 report,
                 zext_send_report_t {
@@ -3156,11 +3309,10 @@ mod tests {
                 };
                 // SAFETY: a live struct of its size; the report is the check's buffer.
                 let (_, stated) = unsafe { WriteStatements::of(core::ptr::from_ref(&options)) };
-                stated.finish(
-                    stated
-                        .admitted(None, None)
-                        .map_or_else(|code| code, |()| Z_OK),
-                )
+                let code = stated
+                    .admitted(None, None)
+                    .map_or_else(|code| code, |()| Z_OK);
+                stated.finish(code)
             },
             Z_EINVAL,
         );

@@ -85,6 +85,10 @@ const BELOW_CORE: [(&str, &[&str]); 2] = [
     ("wz-heap", &["wz-runtime-core"]),
 ];
 
+/// The members a crate below the core may use in its tests alone: the host's test fixtures, which
+/// name no member of the workspace themselves ([`grade`] holds them to it).
+const TEST_FIXTURES: [&str; 1] = ["wz-host-test-support"];
+
 /// The server modules not yet moved: a ratchet, empty since the last one moved.
 const IN_CORE: [&str; 0] = [];
 
@@ -551,10 +555,27 @@ fn grade(meta: &Value, in_core: &[&str], tree: &Tree) -> Result<(Vec<String>, St
             let Some(name) = str_of(dep, "name") else {
                 continue;
             };
-            if pkgs.contains_key(name) && !allowed.contains(&name) {
+            let in_tests = truthy(dep, "kind") == Some("dev") && TEST_FIXTURES.contains(&name);
+            if pkgs.contains_key(name) && !allowed.contains(&name) && !in_tests {
                 findings.push(format!(
                     "{platform} has a {} dependency on {name}: the platform is built on no crate \
                      of the stack above it (BELOW_CORE allows {shown})",
+                    dep_kind(dep)
+                ));
+            }
+        }
+    }
+
+    for fixtures in TEST_FIXTURES {
+        let Some(pkg) = pkgs.get(fixtures) else {
+            return Err(format!("{fixtures} is not a workspace member"));
+        };
+        for dep in dependencies(pkg) {
+            let name = str_of(dep, "name").unwrap_or("");
+            if pkgs.contains_key(name) {
+                findings.push(format!(
+                    "{fixtures} has a {} dependency on {name}: a crate below the core uses it in \
+                     its tests (TEST_FIXTURES), so it names no member of the workspace",
                     dep_kind(dep)
                 ));
             }
@@ -1429,11 +1450,12 @@ impl Fixture {
             })
         };
         let mut packages = vec![package(CORE, &self.core_deps)];
-        // Every crate of `BELOW_CORE` and every member its rows allow, so the fixture follows the
-        // table.
+        // Every crate of `BELOW_CORE`, every member its rows allow and the test fixtures, so the
+        // fixture follows the tables.
         let below: BTreeSet<&str> = BELOW_CORE
             .iter()
             .flat_map(|(name, allowed)| std::iter::once(*name).chain(allowed.iter().copied()))
+            .chain(TEST_FIXTURES)
             .collect();
         for name in below {
             if name == "wz-platform" {
@@ -1620,6 +1642,30 @@ fn rows() -> Vec<(&'static str, Fixture, bool, &'static str)> {
             ),
             true,
             "wz-platform has a dev dependency on wz-capi-port",
+        ),
+        (
+            "the platform uses the host fixtures in its tests",
+            platform(
+                vec![
+                    d("wz-host-sync"),
+                    dep("wz-host-test-support", Some("dev"), None),
+                ],
+                vec![],
+            ),
+            false,
+            "",
+        ),
+        (
+            "the platform is built on the host fixtures",
+            platform(vec![d("wz-host-test-support")], vec![]),
+            true,
+            "wz-platform has a normal dependency on wz-host-test-support",
+        ),
+        (
+            "the host fixtures name a member",
+            upper(vec![("wz-host-test-support", vec![d(CORE)])]),
+            true,
+            "wz-host-test-support has a normal dependency on wz-session-core",
         ),
         (
             "the platform reaches an upper crate on one target",
@@ -2295,7 +2341,7 @@ mod tests {
     fn layer_direction_gate_graph_and_source_rows_hold() {
         let mut report = Report::default();
         assert_eq!(graph_rows(&mut report), 0, "{}", report.stderr);
-        assert_eq!(report.stdout.lines().count(), 25 + 4);
+        assert_eq!(report.stdout.lines().count(), 28 + 4);
     }
 
     #[test]

@@ -12,14 +12,15 @@
 //!
 //! # The rule
 //!
-//! An `accept()` in an integration test (`crates/**/tests/*.rs`) of a file that spawns an external
-//! process (`Command::new` or `CARGO_BIN_EXE`) must have a deadline, because its partner is a
+//! An `accept()` in an integration test (`crates/**/tests/*.rs`), or in the harness library those
+//! tests share ([`HARNESS`]), of a file that spawns an external process (`Command::new` or
+//! `CARGO_BIN_EXE`) must have a deadline, because its partner is a
 //! foreign binary that can die, misread its argv or be built without the feature under test, and a
 //! test that waits forever does not fail: it spends the job and hides every verdict after it. A
 //! site passes when `timeout` or `deadline` appears in the six lines above it, or when it is a
 //! non-blocking listener (`set_nonblocking(true)` in the file) polled in a loop its owner ends with
 //! a stop flag. Accepts whose partner is in the same process are out of scope; they are counted and
-//! printed.
+//! printed. The library is read because a relay the tests share accepts there for all of them.
 //!
 //! The script takes no option but `--selftest`, found anywhere in its arguments; every other
 //! argument is ignored, and `run-ci.sh` runs it with none.
@@ -79,6 +80,9 @@ fn has_deadline(lines: &[&str], index: usize) -> bool {
         && lines.iter().any(|line| line.contains(NONBLOCKING_MARKER))
 }
 
+/// The library whose helpers the integration tests that spawn a foreign process run on.
+pub const HARNESS: &str = "crates/wz-integration-tests/src/";
+
 /// What the scan finds.
 struct Scan {
     files: usize,
@@ -89,7 +93,15 @@ struct Scan {
 }
 
 fn scan(corpus: &Corpus) -> Result<Scan, String> {
-    let files = test_sources::under(corpus, "crates/**/tests")?;
+    let mut files = test_sources::under(corpus, "crates/**/tests")?;
+    files.extend(
+        corpus
+            .files()
+            .iter()
+            .map(|file| file.path())
+            .filter(|path| path.starts_with(HARNESS) && path.ends_with(".rs"))
+            .map(str::to_string),
+    );
     let mut found = Scan {
         files: files.len(),
         total_sites: 0,
@@ -357,6 +369,7 @@ mod tests {
                 "let (s, _) = l.accept().unwrap();\n",
             ),
             ("crates/b/src/lib.rs", BARE),
+            ("crates/wz-integration-tests/src/lib.rs", BARE),
         ]);
         let found = scan(&corpus).unwrap();
         assert_eq!(
@@ -366,15 +379,19 @@ mod tests {
                 found.in_scope,
                 found.out_of_scope
             ),
-            (3, 3, 2, 1)
+            (4, 4, 3, 1)
         );
         assert_eq!(
             found.violations,
-            [(
-                "crates/a/tests/spawn.rs".to_string(),
+            [
+                "crates/a/tests/spawn.rs",
+                "crates/wz-integration-tests/src/lib.rs"
+            ]
+            .map(|path| (
+                path.to_string(),
                 2,
                 "let (s, _) = listener.accept().await.unwrap();".to_string()
-            )]
+            ))
         );
     }
 }

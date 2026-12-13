@@ -430,6 +430,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."crossimpl_links.py"]
+mem_mb = 512
+where = "local"
+
+[tool."crossimpl_links.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."debt_plane_census.py"]
 mem_mb = 512
 where = "local"
@@ -763,6 +771,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."image_lock.py"]
+mem_mb = 512
+where = "local"
+
+[tool."image_lock.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."image_top_report.py"]
 mem_mb = 512
 where = "local"
@@ -949,6 +965,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."lock_form_gate.py"]
+mem_mb = 512
+where = "local"
+
+[tool."lock_form_gate.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."logic_census_coverage_gate.py"]
 mem_mb = 512
 where = "local"
@@ -1059,6 +1083,14 @@ mem_mb = 512
 where = "local"
 
 [tool."nondefault_legs.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."nondefault_records.py"]
+mem_mb = 512
+where = "local"
+
+[tool."nondefault_records.py --selftest"]
 mem_mb = 128
 where = "local"
 
@@ -1220,6 +1252,14 @@ mem_mb = 12288
 where = "local"
 
 [tool."preflight_shapes.py --selftest"]
+mem_mb = 192
+where = "local"
+
+[tool."profile_input.py"]
+mem_mb = 512
+where = "local"
+
+[tool."profile_input.py --selftest"]
 mem_mb = 192
 where = "local"
 

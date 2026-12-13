@@ -58,6 +58,10 @@ pub(crate) struct PublishedRows<Row> {
     /// What the writer sleeps under and is woken by ([`Self::wait_off`]).
     gate: os::Mutex<()>,
     woken: os::Condvar,
+    /// How many changes were begun, counted before a list is written: a run of Pushes stands on
+    /// it (`repeats`), and calls no row past the telling that it goes.
+    #[cfg(wz_push_runs)]
+    moves: AtomicUsize,
     /// The spins writers waited for readers, and the times one slept on the gate.
     #[cfg(test)]
     spins: AtomicUsize,
@@ -82,6 +86,9 @@ struct RowList<Row> {
     short: bool,
     /// Whether the key gate admits a peer's message without asking anything of it.
     gate_open: bool,
+    /// How many changes were written here: `PublishedRows::moves` once none is under way.
+    #[cfg(wz_push_runs)]
+    moves: usize,
 }
 
 // SAFETY: a list is written only by the tables' holder, one at a time, and only while no reader
@@ -117,6 +124,14 @@ impl<Row> PublishedRows<Row> {
     /// The handle the tables tell these lists through, which names them where they stay.
     pub(in crate::engine) fn told(&self) -> PublishedTo<Row> {
         PublishedTo(Some(NonNull::from(self)))
+    }
+
+    /// How many changes were begun by now, read with no list held: a row reached in a list of as
+    /// many ([`Reading::moves`]) was told nothing of since.
+    #[cfg(wz_push_runs)]
+    #[inline]
+    pub(in crate::engine) fn moves(&self) -> usize {
+        self.moves.load(Ordering::SeqCst)
     }
 
     /// Hold the list the readers are turned to, until the reading drops.
@@ -180,6 +195,13 @@ impl<Row> PublishedRows<Row> {
     /// Write `change` into both lists, the one no reader holds first, readers turned to it and
     /// waited off the other before that one is written. Called by the tables' holder alone.
     fn change(&self, mut change: impl FnMut(&mut RowList<Row>)) {
+        #[cfg(wz_push_runs)]
+        self.moves.fetch_add(1, Ordering::SeqCst);
+        #[cfg(wz_push_runs)]
+        let mut change = |list: &mut RowList<Row>| {
+            change(list);
+            list.moves = list.moves.wrapping_add(1);
+        };
         // Written by the writer alone, which this is.
         let at = self.active.load(Ordering::Relaxed);
         let other = at ^ 1;
@@ -250,6 +272,12 @@ impl<Row> Reading<'_, Row> {
     /// Whether the key gate admits a peer's message without asking anything of it.
     pub(in crate::engine) fn gate_open(&self) -> bool {
         self.list().gate_open
+    }
+
+    /// How many changes the list holds.
+    #[cfg(wz_push_runs)]
+    pub(in crate::engine) fn moves(&self) -> usize {
+        self.list().moves
     }
 
     /// The rows the list names, with their places, in the order of their places; `None` for a list
@@ -378,6 +406,38 @@ mod tests {
         assert_eq!(found(&lists), None, "a list short of a row named every row");
         to.withdrawn(0);
         assert_eq!(found(&lists), None, "a short list named every row again");
+    }
+
+    /// A change is counted before any list is written and once in each list, so a reading taken
+    /// before one names fewer than were begun by the time the row it tells of goes, and one taken
+    /// after names as many, whichever side the readers are turned to. Turned red by a count moved
+    /// once the lists are written, or by one written to one side alone.
+    #[cfg(wz_push_runs)]
+    #[test]
+    fn a_change_is_counted_before_a_list_is_written_and_once_in_each() {
+        let lists = lists();
+        assert_eq!((lists.moves(), lists.read().moves()), (0, 0));
+        let row = &5u32;
+        for told in 1..=3 {
+            lists.told().written(4, NonNull::from(row));
+            assert_eq!((lists.moves(), lists.read().moves()), (told, told));
+        }
+        let reading = lists.read();
+        std::thread::scope(|scope| {
+            let lists = &*lists;
+            scope.spawn(move || lists.told().withdrawn(4));
+            while lists.moves() == 3 {
+                std::thread::yield_now();
+            }
+            assert_eq!(
+                reading.moves(),
+                3,
+                "a list a reader holds was written while it was held"
+            );
+            assert_eq!(reading.rows().map(Iterator::count), Some(1));
+            drop(reading);
+        });
+        assert_eq!((lists.moves(), lists.read().moves()), (4, 4));
     }
 
     /// A handle of no lists tells no one, and all of its zero bytes are that handle.

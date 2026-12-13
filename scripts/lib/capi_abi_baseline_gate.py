@@ -18,10 +18,20 @@ reading of the text for one data model.
     --against REV        with --check: judge the committed baselines' own change since REV
                          (default: the merge base with origin/main), so a hand-edited baseline is
                          judged as the headers are
+    --check --profile-file PATH --baselines DIR [--target T]...
+                         compare the arm of a profile kept outside this tree with the baselines its
+                         keeper holds in DIR (section A profile kept outside this tree)
+    --write --profile-file PATH --baselines DIR [--target T]... [--reason R]
+                         write those baselines
     --restate N --reason R
                          write R as the reason each baseline records for its change of revision
                          N: the landing's act for a correction of N's words (abi_register.py,
                          section Corrections); no compiler, and no fact of a baseline moves
+    --macros             hold the capability macros each arm's profile states to the baselines alone:
+                         no compiler, no header and no zenoh-pico checkout (section Declared changes)
+    --macros BASE..HEAD  what the commit HEAD brings of --macros' findings that the commit BASE has not,
+                         each read from the commit: what a submission and a landing are refused by
+                         (scripts/lib/land_preflight.py, gate 1j of .githooks/pre-push)
     --selftest           every class of change, and C++ linkage, on fixture headers
     --extract --population P --out M
                          write the ABI model of the population file P (any C library's headers,
@@ -99,6 +109,13 @@ arm and target at once and the records of one landing together:
     does not cover it, so a profile that turns a door on lands with the record that tells a
     reader so, and a filing never writes it into the revision of an unrelated record
     (unnamed_turn_ons). A macro no capability states is held by the kinds alone.
+Those macros are a function of the declaration and the profiles, so --macros reads them without the
+headers (stated_macros), in seconds and on any machine that holds the pinned Kconfig interpreter.
+The whole --check needs the pinned compiler and runs after a landing, and abi-file runs it only for
+a landing that holds a record, so a profile that turned a capability on with no record used to land
+and the next landing that held one was refused for it. --macros BASE..HEAD is asked of every item
+and of every landing: a macro HEAD's arms state otherwise than its baselines, that no pending record
+of HEAD declares and that BASE has not left so already, is refused.
 The default build of the pico C library, the one a build that names nothing makes, is a surface
 too: abi_stamp_gate.py pins its stamp (EXPECTED, the one list of what each family's default build
 states), and each baseline records the stamp pinned when it was written (its key `stamp`), so the
@@ -114,6 +131,29 @@ interface minor that moves with an addition are no change a record declares. A m
 break name who approved them (approved_by), which abi_register.py holds. --check judges a checkout
 that holds pending records by these rules, in place of reading its difference as a stale
 baseline, and refuses a difference no record declares; --write writes nothing when they fail.
+
+## A profile kept outside this tree
+
+The baselines above are of the combinations wz's own lanes build. A repository that ships a library
+of a profile of its own (pico_windows_package.py --build --profile-file) holds that library's surface
+itself, with the same probe: --profile-file PATH names the profile, read and refused as the package
+script reads it, and --baselines DIR the directory of its baselines, <ID>--<target>.json, which is the
+caller's to choose and lies in this checkout only where git ignores it: this repository keeps no other
+one's profile or baselines. --target names the targets held, each once or more (the Windows package's
+are x86_64-windows and x86-windows); with none, every target the profile's capabilities can be had on.
+
+The core's rules of a change do not judge such a baseline, because they ask for what its keeper
+cannot do: move the core's revision, its major or its register. A profile that turns a capability on
+changes its library's surface at the same revision of the core. So --write records an addition as it
+stands, and a break only with --reason, kept in the baseline's changes with the core's major and
+revision it was read at; so is a reading of an older core than the baseline records, which takes back
+what the newer one added. What a break asks of the library's own version is its keeper's rule.
+--check fails on every difference, naming each an addition or a break as classify does, on a
+baseline that is missing, of another revision or not as --write writes it, and on what the header
+rules and the C++ linkage find of that arm. It reads nothing of its keeper's history. A run that
+cannot judge (no pinned compiler, no Kconfig interpreter, a named target the profile is not held on)
+is refused, never deferred, and a baseline of the profile in DIR whose target was not asked is named
+as not judged.
 
 ## Formats
 
@@ -356,22 +396,40 @@ def arms() -> dict[str, dict]:
     import wz_config
 
     decl = wz_config.load_decl()
+    out = {}
+    for name, build in arm_builds(decl):
+        try:
+            out[name] = arm_of(decl, build)
+        except pk.Refusal as err:
+            raise Refusal(f"arm {name} does not resolve: {err}") from err
+    return out
+
+
+def arm_of(decl: dict, build: dict) -> dict:
+    """The arm of 'build' (`pico_windows_package.resolve_build`), as `arms` holds each."""
+    import pico_windows_package as pk
+
+    return {"headers": {target: pk.arm_header(decl, build["features"], build["env"], platform_of(decl, target))
+                        for target in TARGETS},
+            "on": set(build["features"]) & set(decl["caps"])}
+
+
+def arm_builds(decl: dict) -> Iterator[tuple[str, dict]]:
+    """Each pico-ABI arm by its name, with the build the package script resolves it to: the presets
+    it ships and each registered profile of the pico ABI."""
+    import pico_windows_package as pk
+    import wz_config
+
     names = [("--preset", o) for o in pk.PRESETS]
     for path in sorted(wz_config.PROFILES.glob("*.conf")):
         base = wz_config.preset_header(path.read_text(encoding="utf-8")).get("base")
         if wz_config.BASE_ABI.get(base) == "pico":
             names.append(("--profile", path.stem))
-    out = {}
     for option, name in names:
         try:
-            build = pk.resolve_build(decl, option, name)
-            out[name] = {"headers": {target: pk.arm_header(decl, build["features"], build["env"],
-                                                           platform_of(decl, target))
-                                     for target in TARGETS},
-                         "on": set(build["features"]) & set(decl["caps"])}
+            yield name, pk.resolve_build(decl, option, name)
         except pk.Refusal as err:
             raise Refusal(f"arm {name} does not resolve: {err}") from err
-    return out
 
 
 def platform_of(decl: dict, target: str) -> str:
@@ -386,14 +444,14 @@ def platform_of(decl: dict, target: str) -> str:
         raise Refusal(f"target {target}: {err}") from err
 
 
-def held_on(on: set[str], target: str) -> tuple[bool | None, str]:
+def held_on(on: set[str], target: str, decl: dict | None = None) -> tuple[bool | None, str]:
     """Whether an arm with the capabilities 'on' is held on 'target': the platform the catalogue
     (deploy/wz-config.toml) declares for the target provides every facility the arm may ask for.
     None, with the reason, when the catalogue cannot say: such a pair is not judged, which is not
-    a pass."""
+    a pass. 'decl' is the declaration where the caller has read it."""
     import wz_config
 
-    decl = wz_config.load_decl()
+    decl = wz_config.load_decl() if decl is None else decl
     try:
         platform = platform_of(decl, target)
     except Refusal as err:
@@ -1675,6 +1733,23 @@ def declared() -> list[dict]:
         raise Refusal(f"a pending record does not read: {err}") from err
 
 
+def unnumbered(lines: list[str]) -> list[str]:
+    """'lines' of classify without the numbers a landing writes (NUMBER_LINE_RE)."""
+    return [line for line in lines if not NUMBER_LINE_RE.search(line)]
+
+
+def undeclared(added: list[str], broken: list[str], kinds: set[str]) -> list[str]:
+    """What of 'added' and 'broken' (unnumbered) needs a record of a change not among 'kinds'."""
+    found = []
+    if broken and "break" not in kinds:
+        found.append(f"{len(broken)} break(s) of a signature, a value or a layout, and no pending "
+                     f'record declares change = "break"; first: {broken[0]}')
+    if added and not kinds & {"addition", "break"}:
+        found.append(f"{len(added)} addition(s), and no pending record declares change = "
+                     f'"addition"; first: {added[0]}')
+    return found
+
+
 def kind_findings(adds: list[str], breaks: list[str], records: list[dict],
                   said: Statements | None = None) -> list[str]:
     """What keeps the change the headers show ('adds' and 'breaks', classify's lines over every arm
@@ -1688,15 +1763,8 @@ def kind_findings(adds: list[str], breaks: list[str], records: list[dict],
     def numbers(kind: str, key: str) -> bool:
         return any(record[key] for record in records if record["change"] == kind)
 
-    added = [line for line in adds if not NUMBER_LINE_RE.search(line)]
-    broken = [line for line in breaks if not NUMBER_LINE_RE.search(line)]
-    found = []
-    if broken and "break" not in kinds:
-        found.append(f"{len(broken)} break(s) of a signature, a value or a layout, and no pending "
-                     f'record declares change = "break"; first: {broken[0]}')
-    if added and not kinds & {"addition", "break"}:
-        found.append(f"{len(added)} addition(s), and no pending record declares change = "
-                     f'"addition"; first: {added[0]}')
+    added, broken = unnumbered(adds), unnumbered(breaks)
+    found = undeclared(added, broken, kinds)
     if "addition" in kinds and not added and not numbers("addition", "adds"):
         found.append(f'{named("addition")}: change = "addition", and the headers add no name and '
                      "the record numbers no capability: a change of what a door does is "
@@ -1876,8 +1944,8 @@ def document_findings(base: dict, major: int, rev: int) -> list[str]:
     return found
 
 
-def baseline_path(arm: str, target: str) -> pathlib.Path:
-    return BASELINES / f"{arm}--{target}.json"
+def baseline_path(arm: str, target: str, directory: pathlib.Path = BASELINES) -> pathlib.Path:
+    return directory / f"{arm}--{target}.json"
 
 
 def load(path: pathlib.Path) -> dict | None:
@@ -2202,6 +2270,189 @@ def cmd_check(against: str | None) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------------------------
+# The capability macros alone (section Declared changes, --macros)
+
+# The capability macros zenoh-pico's template defines with no value (its `#cmakedefine`): on, the header
+# defines the name and says nothing more, and off it does not define it. The selftest reads the template.
+VALUELESS_MACROS = frozenset({"Z_FEATURE_UNSTABLE_API"})
+# The fact of a macro defined with no value (spelled_facts).
+VALUELESS = "text "
+
+
+def stated_macros(decl: dict, features: Iterable[str], platform: str) -> dict[str, str | None]:
+    """Each capability macro the declaration answers, as the probe would read it from the header of the
+    build of 'features' on 'platform' (`wz_config.pico_config_header`), None where that header defines
+    none: read without zenoh-pico's template, whose checkout a clone that only lands has not. A switch
+    zenoh-pico alone answers is not among them."""
+    import wz_config
+
+    enabled = wz_config.enabled_features(
+        wz_config.manifest_features(wz_config.MANIFESTS["pico"]), list(features))
+    states = wz_config.pico_switch_values(decl, enabled, platform)
+    states.update(dict.fromkeys(wz_config.header_unstated_switches(decl), 0))
+    states.update({wz_config.wz_feature_macro(cid): int(cid in enabled)
+                   for cid in wz_config.wz_own_header_features(decl, platform)})
+    return {name: (VALUELESS if on else None) if name in VALUELESS_MACROS else f"= {on}"
+            for name, on in states.items()}
+
+
+def macro_changes(recorded: dict[str, str], stated: dict[str, str | None]) -> tuple[list[str], list[str]]:
+    """classify over the capability macros alone, from a baseline's macros to the ones an arm states.
+    A Z_FEATURE_* name of one side alone is left to the headers, but a valueless one, which is off by
+    not being there: the template decides which switches are there, and 'stated' names each the
+    declaration answers."""
+    def held(name: str) -> bool:
+        return (name.startswith(CAPABILITY_STATEMENTS[0]) or name in VALUELESS_MACROS
+                or name in recorded and name in stated)
+
+    return classify({"macros": {name: fact for name, fact in recorded.items() if held(name)}},
+                    {"macros": {name: fact for name, fact in stated.items() if fact is not None and held(name)}},
+                    set())
+
+
+# A line of --macros, after FAIL_PREFIX: the baseline, what changed, and the capabilities that state the
+# macro, which a record names.
+MACRO_LINE_RE = re.compile(r"(?P<file>\S+\.json): (?P<change>.*?)(?: \[(?P<by>[^\]]*)\])?")
+
+
+def macro_findings() -> list[str]:
+    """Each change of a capability macro an arm of this tree states otherwise than its baseline that no
+    pending record declares, one a baseline, over every arm and target with a baseline
+    (MACRO_LINE_RE)."""
+    import wz_config
+
+    decl = wz_config.load_decl()
+    said, records = statements(decl), declared()
+    kinds = {record["change"] for record in records}
+    out = []
+    for name, build in arm_builds(decl):
+        on = set(build["features"]) & set(decl["caps"])
+        for target in TARGETS:
+            path = baseline_path(name, target)
+            base = load(path)
+            if base is None:
+                if held_on(on, target, decl)[0] and not kinds & {"addition", "break"}:
+                    out.append(f"{path.name}: an arm with no baseline")
+                continue
+            adds, breaks = macro_changes(
+                base["macros"], stated_macros(decl, build["features"], platform_of(decl, target)))
+            for line in [*(a for a in adds if undeclared([a], [], kinds) or unnamed_turn_ons([a], records, said)),
+                         *(b for b in breaks if undeclared([], [b], kinds))]:
+                by = ", ".join(sorted(said.states.get(line.split()[1].rstrip(":"), ())))
+                out.append(f"{path.name}: {line}" + (f" [{by}]" if by else ""))
+    return out
+
+
+def macro_summary(lines: list[str]) -> list[str]:
+    """'lines' of --macros as a person reads them: one a change, with how many baselines record the
+    macro otherwise, the first of them and the capability whose record would declare it."""
+    groups: dict[tuple[str, str], list[str]] = {}
+    for line in lines:
+        found = MACRO_LINE_RE.fullmatch(line)
+        groups.setdefault((found["change"], found["by"] or "") if found else (line, ""), []).append(
+            found["file"] if found else "")
+    return [change if not files[0] else
+            f"{change} in {len(files)} baseline(s), the first {files[0]}"
+            + (f": the capability {' or '.join(by.split(', '))}" if by else "") + ", which no pending record declares"
+            for (change, by), files in groups.items()]
+
+
+FAIL_PREFIX = "capi_abi_baseline_gate: FAIL "
+
+
+def cmd_macros() -> int:
+    no_arms = interpreter()
+    if no_arms:
+        print(f"capi_abi_baseline_gate: the capability macros were not judged: {no_arms}")
+        return 2
+    findings = macro_findings()
+    for line in findings:
+        print(f"{FAIL_PREFIX}{line}")
+    if findings:
+        return 1
+    print("capi_abi_baseline_gate: PASS the capability macros every arm states are its baselines' or a "
+          "pending record's")
+    return 0
+
+
+# What decides a capability macro's value or which record declares it: an item that moves none of it
+# brings no finding.
+MACRO_READS = ("configs", ":(glob)deploy/Kconfig*", "deploy/wz-config.toml",
+               "deploy/ship_capabilities.toml", "crates/wz-capi-pico/Cargo.toml", "docs/abi",
+               "scripts/lib/wz_config.py", "scripts/lib/pico_windows_package.py")
+# The files of a commit --macros runs on: those the resolution of a profile and the reading of a
+# record open, and the modules that make them. A file it lacks ends --macros without a finding,
+# which says it did not judge and is no pass; the process arms of the selftest run it on exactly this.
+MACRO_TREE_RE = re.compile(
+    r"bx\.toml|configs/.+|deploy/(?:Kconfig[^/]*|wz-config\.toml|ship_capabilities\.toml)|docs/abi/.+"
+    r"|(?:.+/)?Cargo\.toml|crates/wz-capi-(?:core|pico|c)/src/lib\.rs"
+    r"|crates/wz-capi-c/include/wz_capi_c\.h|crates/wz-zenoh/DEFAULT_CONFIG\.json5"
+    r"|scripts/requirements-kconfig\.txt|scripts/lib/[^/]+\.(?:py|toml)")
+
+
+def macros_at(rev: str, repository: pathlib.Path = ROOT) -> tuple[int, list[str]]:
+    """What --macros says of the commit 'rev' of 'repository', run by its own copy of this gate on its
+    own files: the exit status and the lines, 2 where it did not judge."""
+    import wz_config
+
+    names = subprocess.run(["git", "ls-tree", "-r", "-z", "--name-only", rev], cwd=repository,
+                           capture_output=True, text=True)
+    if names.returncode != 0:
+        return 2, [names.stderr.strip()]
+    paths = [path for path in names.stdout.split("\0") if MACRO_TREE_RE.fullmatch(path)]
+    with tempfile.TemporaryDirectory(prefix="wz-abi-macros-") as tmp:
+        packed = subprocess.run(["git", "archive", "--format=tar", rev, "--", *paths], cwd=repository,
+                                capture_output=True)
+        if packed.returncode != 0:
+            return 2, [packed.stderr.decode("utf-8", "replace").strip()]
+        subprocess.run(["tar", "-xf", "-", "-C", tmp], input=packed.stdout, check=True)
+        # Cargo reads the features of a workspace whose targets are there, and not what they hold.
+        for path in (path for path in names.stdout.split("\0") if path.endswith(".rs")):
+            source = pathlib.Path(tmp, path)
+            if not source.exists():
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.touch()
+        gate = pathlib.Path(tmp) / pathlib.Path(__file__).resolve().relative_to(ROOT)
+        # The declaration is judged by its own gates, over the whole workspace, which is not here.
+        done = subprocess.run([sys.executable, "-I", "-B", str(gate), "--macros"], cwd=tmp,
+                              env={**{name: value for name, value in os.environ.items()
+                                      if not name.startswith("GIT_")}, wz_config.UNJUDGED_ENV: "1"},
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    lines = done.stdout.strip().splitlines()
+    judged = done.returncode == 0 or any(line.startswith(FAIL_PREFIX) for line in lines)
+    return (done.returncode if judged else 2), lines
+
+
+def cmd_macros_added(base: str, head: str) -> int:
+    """--macros of the commit 'head' less what the commit 'base' already has."""
+    moved = subprocess.run(["git", "diff", "--name-only", base, head, "--", *MACRO_READS], cwd=ROOT,
+                           capture_output=True, text=True)
+    if moved.returncode != 0:
+        print(f"capi_abi_baseline_gate: the capability macros were not judged: {moved.stderr.strip()}")
+        return 2
+    if not moved.stdout.strip():
+        print("capi_abi_baseline_gate: PASS nothing that decides a capability macro moved")
+        return 0
+    status, lines = macros_at(head)
+    if status != 1:
+        print("\n".join(lines[-4:]))
+        return status
+    # Asked only now: a base that has the finding too is the base's to repay, not this change's. One
+    # whose gate has no --macros answers 2, and then every finding is this change's.
+    _, before = macros_at(base)
+    added = [line for line in lines if line.startswith(FAIL_PREFIX) and line not in before]
+    if not added:
+        print(f"capi_abi_baseline_gate: PASS {head[:12]} adds no finding to {base[:12]}'s")
+        return 0
+    for line in macro_summary([line.removeprefix(FAIL_PREFIX) for line in added]):
+        print(f"{FAIL_PREFIX}{line}")
+    print("  to land it: add docs/abi/pending/<name>.toml to the change: an addition that names each capability "
+          "a profile turns on in turns_on, or a break, with its reason and approver, for one turned off "
+          "(scripts/lib/abi_register.py, section A pending record)")
+    return 1
+
+
 def cxx_findings(every: list, facts: dict, deferred: list[str]) -> list[str]:
     """The C++ linkage findings of every arm held on CXX_TARGET, over the functions its C probe
     accepted there; an arm not held there leaves its linkage unread, which is said in 'deferred'."""
@@ -2398,6 +2649,178 @@ def cmd_write(reason: str | None) -> int:
         print(f"capi_abi_baseline_gate: NOT WRITTEN {line}")
     print(f"capi_abi_baseline_gate: wrote {written} baseline(s)")
     return 1 if refusals else 0
+
+
+# ---------------------------------------------------------------------------------------------
+# A profile kept outside this tree (the section of that name)
+
+@dataclasses.dataclass(frozen=True)
+class KeptArguments:
+    """What --check or --write of a profile kept outside this tree is asked: the profile's file, the
+    directory of its baselines, the targets named (none: every one it is held on) and the reason."""
+    writes: bool
+    profile: pathlib.Path
+    directory: pathlib.Path
+    targets: tuple[str, ...]
+    reason: str | None
+
+
+def kept_arguments(args: list[str]) -> KeptArguments | None:
+    """The arguments of a profile kept outside this tree, or None for words this mode does not take:
+    another option, one without its value, one given twice but --target, and --reason beside --check,
+    which records nothing."""
+    values: dict[str, list[str]] = {"--profile-file": [], "--baselines": [], "--target": [], "--reason": []}
+    rest = args[1:]
+    if args[:1] not in (["--check"], ["--write"]) or len(rest) % 2 or any(o not in values for o in rest[::2]):
+        return None
+    for option, value in zip(rest[::2], rest[1::2]):
+        values[option].append(value)
+    writes = args[0] == "--write"
+    if (len(values["--profile-file"]) != 1 or len(values["--baselines"]) != 1
+            or len(values["--reason"]) > (1 if writes else 0)):
+        return None
+    return KeptArguments(writes, pathlib.Path(values["--profile-file"][0]), pathlib.Path(values["--baselines"][0]),
+                         tuple(dict.fromkeys(values["--target"])), (values["--reason"] or [None])[0])
+
+
+def kept_directory_refusal(directory: pathlib.Path) -> str | None:
+    """Why 'directory' holds no baselines of a profile kept outside this tree, or None: it lies in this
+    checkout where git does not ignore it, so a commit of the core could take another repository's."""
+    place = directory.resolve()
+    if place != ROOT and ROOT not in place.parents:
+        return None
+    done = subprocess.run(["git", "check-ignore", "-q", "--", str(place / "baseline.json")], cwd=ROOT,
+                          capture_output=True)
+    if done.returncode == 0:
+        return None
+    return (f"{directory} is a directory of this checkout that git does not ignore: the baselines of a profile "
+            "kept outside this tree are kept with it, by the repository that ships its library")
+
+
+def kept_targets(on: set[str], asked: tuple[str, ...], held: Callable = held_on) -> list[str]:
+    """The targets a profile with the capabilities 'on' is held on, of 'asked', or of every one when
+    none is asked, where one it is not held on is named and left out. One asked that is no target, or
+    that it is not held on, is refused, and so is a profile held on none."""
+    unknown = [target for target in asked if target not in TARGETS]
+    if unknown:
+        raise Refusal(f"{unknown[0]!r} is no target ({', '.join(TARGETS)})")
+    out = []
+    for target in asked or TARGETS:
+        is_held, why = held(on, target)
+        if is_held:
+            out.append(target)
+        elif asked:
+            raise Refusal(f"the profile is not held on {target}: {why}")
+        else:
+            print(f"capi_abi_baseline_gate: not held on {target}: {why}")
+    if not out:
+        raise Refusal("the profile is held on no target, so nothing was read")
+    return out
+
+
+def kept_baseline(path: pathlib.Path) -> dict | None:
+    """The baseline its keeper holds at 'path', None when there is none; a file that is no baseline in
+    this format is refused, so nothing is written over it or judged by it."""
+    try:
+        doc = load(path)
+    except ValueError as err:
+        raise Refusal(f"{path}: no baseline read: {err}") from err
+    if doc is not None and (not isinstance(doc, dict) or doc.get("format") != FORMAT
+                            or doc.get("version") != FORMAT_VERSION or not isinstance(doc.get("revision"), int)):
+        raise Refusal(f"{path} is no baseline of format {FORMAT_VERSION}")
+    return doc
+
+
+def judge_kept(old: dict | None, facts: dict, major: int, rev: int,
+               reason: str | None) -> tuple[dict, list[str]]:
+    """The baseline --write makes of a profile kept outside this tree from 'facts', read at the core's
+    'major' and 'rev' over the one its keeper holds ('old'), and what refuses it: a break, or an older
+    core than 'old' records, with no reason."""
+    if old is None:
+        return document(major, rev, sorted(OPEN_ENUMS), [], facts), []
+    _, breaks = classify(old, current(facts), set(old.get("open_enums", [])))
+    was = (major_of(old), old["revision"])
+    refusals = []
+    if breaks and not reason:
+        refusals.append(f"{len(breaks)} break(s) need --reason; first: {breaks[0]}")
+    if (major, rev) < was and not reason:
+        refusals.append(f"the core read is of major {major} revision {rev}, older than the {was[0]} and {was[1]} "
+                        "the baseline records: --reason says why its surface goes back")
+    changes = list(old.get("changes", []))
+    if breaks or (major, rev) < was:
+        changes.append({"major": major, "revision": rev, "reason": reason, "breaks": breaks})
+    return document(major, rev, sorted(set(old.get("open_enums", [])) | OPEN_ENUMS), changes, facts), refusals
+
+
+def kept_findings(text: str, base: dict, facts: dict, major: int, rev: int) -> list[str]:
+    """What tells the baseline 'base', whose file holds 'text', from the one --write would leave of
+    'facts' at the core's 'major' and 'rev': its numbers, each addition and break, and else its bytes."""
+    adds, breaks = classify(base, current(facts), set(base.get("open_enums", [])))
+    found = (document_findings(base, major, rev) + [f"break: {line}" for line in breaks]
+             + [f"addition: {line}" for line in adds])
+    if not found and text != json.dumps(judge_kept(base, facts, major, rev, None)[0], indent=1) + "\n":
+        found = ["not the bytes --write writes of it: rewrite it with --write"]
+    return found
+
+
+def cmd_kept(asked: KeptArguments, read: Callable, linked: Callable) -> int:
+    """--check or --write of the profile 'asked' names, kept outside this tree. 'read' reads the facts
+    of its arm (probe_all) and 'linked' its C++ linkage (cxx_findings), as the core's arms are read."""
+    import pico_windows_package as pk
+    import wz_config
+
+    refused = kept_directory_refusal(asked.directory) or interpreter() or compiler()
+    if refused:
+        raise Refusal(f"{asked.profile.name} is not judged: {refused}")
+    decl = wz_config.load_decl()
+    try:
+        build = pk.resolve_profile_file(decl, asked.profile)
+    except pk.Refusal as err:
+        raise Refusal(f"the profile file does not resolve: {err}") from err
+    name, arm = build["profile"], arm_of(decl, build)
+    targets = kept_targets(arm["on"], asked.targets)
+    major, rev, _ = source_version()
+    paths = {target: baseline_path(name, target, asked.directory) for target in targets}
+    bases = {target: kept_baseline(path) for target, path in paths.items()}
+    if asked.writes:
+        facts = read([(name, arm, target) for target in targets])
+        made = {target: judge_kept(bases[target], facts[(name, target)], major, rev, asked.reason)
+                for target in targets}
+        refusals = [f"{paths[target].name}: {why}" for target, (_, whys) in made.items() for why in whys]
+        for line in refusals:
+            print(f"capi_abi_baseline_gate: NOT WRITTEN {line}")
+        if refusals:
+            return 1
+        asked.directory.mkdir(parents=True, exist_ok=True)
+        for target, (doc, _) in made.items():
+            paths[target].write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8", newline="\n")
+        print(f"capi_abi_baseline_gate: wrote {len(made)} baseline(s) of {name} on {', '.join(targets)}, "
+              f"ABI major {major} revision {rev}, to {asked.directory}")
+        return 0
+    # The C++ linkage of the arm is read on one target, whichever are held (CXX_TARGET).
+    probed = targets + [t for t in (CXX_TARGET,) if t not in targets and held_on(arm["on"], t)[0]]
+    facts = read([(name, arm, target) for target in probed])
+    findings, deferred = [], []
+    for target, path in paths.items():
+        base = bases[target]
+        if base is None:
+            findings.append(f"{path}: no baseline of {name} on {target}: --write writes it")
+            continue
+        findings += [f"{path.name}: {line}" for line in kept_findings(
+            path.read_text(encoding="utf-8"), base, facts[(name, target)], major, rev)]
+    findings += linked([(name, arm, target, True, "") for target in probed], facts, deferred)
+    findings += rule_lines({key: fact for key, fact in facts.items() if key[1] in paths})
+    unasked = sorted(p.name for p in asked.directory.glob(baseline_path(name, "*").name)
+                     if p not in paths.values())
+    for line in [*deferred, *(f"{file}: its target was not asked" for file in unasked)]:
+        print(f"capi_abi_baseline_gate: NOT JUDGED {line}")
+    for line in findings:
+        print(f"capi_abi_baseline_gate: FAIL {line}")
+    if findings:
+        return 1
+    print(f"capi_abi_baseline_gate: PASS {name} on {', '.join(targets)}, ABI major {major} revision {rev}, "
+          f"as {asked.directory} holds it")
+    return 0
 
 
 # ---------------------------------------------------------------------------------------------
@@ -2755,6 +3178,124 @@ def turned_on_arms(expect) -> None:
 # The capability the profile arms turn on (selftest_profile_arms): a door of the pico ABI the
 # zenoh-pico preset has off.
 SELFTEST_TURNED_ON = "peer-slots"
+# A registered profile that leaves it off, whose baselines record it 0.
+SELFTEST_TURNING_PROFILE = "configs/profiles/host-peer.conf"
+# One that turns it on.
+SELFTEST_TURNED_PROFILE = "configs/profiles/host-peer-all.conf"
+
+
+def macro_change_arms(expect) -> None:
+    """--macros' comparison of a baseline's macros with the ones an arm states, which needs neither
+    a compiler nor the Kconfig interpreter."""
+    bare = min(VALUELESS_MACROS)
+    recorded = {"ZEXT_FEATURE_DOOR": "= 0", "ZEXT_FEATURE_GONE": "= 1", "Z_FEATURE_PLANE": "= 1",
+                "Z_FEATURE_THEIRS": "= 1", "ZEXT_ABI_REVISION": "= 9"}
+    same = {"ZEXT_FEATURE_DOOR": "= 0", "ZEXT_FEATURE_GONE": "= 1", "Z_FEATURE_PLANE": "= 1",
+            "Z_FEATURE_UNHELD": "= 0", bare: None}
+    # Red if a macro only the headers decide is read as one the arm dropped or brought.
+    expect("macros: an arm that states what its baseline records has no change",
+           macro_changes(recorded, same) == ([], []))
+    expect("macros: one turned on is an addition, one turned off a break",
+           macro_changes(recorded, {**same, "ZEXT_FEATURE_DOOR": "= 1", "Z_FEATURE_PLANE": "= 0"})
+           == (["macro ZEXT_FEATURE_DOOR: = 0 -> = 1"], ["macro Z_FEATURE_PLANE: = 1 -> = 0"]))
+    gone = {name: on for name, on in same.items() if name != "ZEXT_FEATURE_GONE"}
+    expect("macros: a capability's own macro that comes is an addition, and one that goes a break",
+           macro_changes(recorded, {**gone, "ZEXT_FEATURE_NEW": "= 0"})
+           == (["macro ZEXT_FEATURE_NEW added"], ["macro ZEXT_FEATURE_GONE removed"]))
+    # Red if a switch the template defines with no value is read as one that has a value.
+    with_bare = {**recorded, bare: VALUELESS}
+    expect("macros: one defined with no value is on where it is defined, and gone where it is off",
+           macro_changes(with_bare, {**same, bare: VALUELESS}) == ([], [])
+           and macro_changes(with_bare, same) == ([], [f"macro {bare} removed"])
+           and macro_changes(recorded, {**same, bare: VALUELESS}) == ([f"macro {bare} added"], []))
+    expect("macros: a change is said once, with how many baselines it is of and the capability that states it",
+           macro_summary(["a.json: macro ZEXT_FEATURE_DOOR: = 1 -> = 0 [door]",
+                          "b.json: macro ZEXT_FEATURE_DOOR: = 1 -> = 0 [door]", "c.json: an arm with no baseline"])
+           == ["macro ZEXT_FEATURE_DOOR: = 1 -> = 0 in 2 baseline(s), the first a.json: the capability door, which "
+               "no pending record declares",
+               "an arm with no baseline in 1 baseline(s), the first c.json, which no pending record declares"])
+
+
+def macro_process_arms(expect, decl: dict) -> None:
+    """--macros BASE..HEAD as a submission and a landing run it, on a repository of the files of
+    this checkout it reads (MACRO_TREE_RE)."""
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    with tempfile.TemporaryDirectory(prefix="wz-abi-macros-selftest-") as tmp:
+        root = pathlib.Path(tmp)
+
+        def git(*args: str) -> str:
+            return subprocess.run(["git", "-c", "user.name=selftest", "-c", "user.email=selftest@invalid",
+                                   "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *args],
+                                  cwd=root, env=env, capture_output=True, text=True, check=True).stdout.strip()
+
+        def commit(files: dict[str, str]) -> str:
+            for name, text in files.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text, encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-q", "-m", "selftest")
+            return git("rev-parse", "HEAD")
+
+        def asked(base: str, head: str) -> tuple[int, str]:
+            done = subprocess.run([sys.executable, "-I", "-B", "scripts/lib/" + pathlib.Path(__file__).name,
+                                   "--macros", f"{base}..{head}"], cwd=root, env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            return done.returncode, done.stdout
+
+        tracked = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                                 cwd=ROOT, env=env, capture_output=True, text=True, check=True).stdout
+        git("init", "-q")
+        start = commit({name: (ROOT / name).read_text(encoding="utf-8") if MACRO_TREE_RE.fullmatch(name) else ""
+                        for name in tracked.split("\0")
+                        if (MACRO_TREE_RE.fullmatch(name) or name.endswith(".rs")) and (ROOT / name).is_file()})
+        import wz_config
+
+        # Red if a macro is read otherwise than the baselines' probe reads it, or if this checkout's
+        # profiles moved one with no pending record.
+        status, said = macros_at("HEAD", root)
+        expect(f"--macros: this checkout's arms state what their baselines record: {status} {said[:3]}", status == 0)
+        profile = (root / SELFTEST_TURNING_PROFILE).read_text(encoding="utf-8")
+        line = f"CONFIG_{decl['caps'][SELFTEST_TURNED_ON]['kconfig']}=y\n"
+        on = commit({SELFTEST_TURNING_PROFILE: profile + line})
+        status, said = asked(start, on)
+        macro = wz_config.wz_feature_macro(SELFTEST_TURNED_ON)
+        brought = set(re.findall(r"FAIL macro (\w+)", said))
+        # Red if a profile turns a public macro on and the change is let past with no pending record.
+        expect(f"--macros: a commit whose profile turns {macro} on with no record is refused, and told how: "
+               f"{status} {said}",
+               status == 1 and brought <= {wz_config.wz_feature_macro(cid) for cid in wz_config.closure(
+                   decl["caps"], {SELFTEST_TURNED_ON})}
+               and f"{FAIL_PREFIX}macro {macro}: = 0 -> = 1 in 4 baseline(s)" in said
+               and f"the capability {SELFTEST_TURNED_ON}," in said and "docs/abi/pending/" in said)
+        beside = commit({SELFTEST_TURNING_PROFILE: profile + line + "# a later change\n"})
+        status, said = asked(on, beside)
+        # Red if a landing that left a macro undeclared is charged to the next one.
+        expect(f"--macros: what the base left undeclared refuses no commit on it: {status} {said}",
+               status == 0 and "adds no finding" in said)
+        turned = (root / SELFTEST_TURNED_PROFILE).read_text(encoding="utf-8")
+        off = commit({SELFTEST_TURNED_PROFILE: turned.replace(line, "")})
+        status, said = asked(beside, off)
+        # Red if what the base owes is counted or named beside what the commit brings: whoever reads it
+        # repairs another change's macro.
+        expect(f"--macros: a commit that turns {macro} off is told of that alone, on a base that owes another: "
+               f"{status} {said}",
+               status == 1 and said.count(FAIL_PREFIX) == 1
+               and f"{FAIL_PREFIX}macro {macro}: = 1 -> = 0 in 4 baseline(s)" in said)
+        git("checkout", "-q", beside)
+        recorded = commit({"docs/abi/pending/selftest-turned-on.toml":
+                           f'summary = "A door."\nchange = "addition"\nturns_on = ["{SELFTEST_TURNED_ON}"]\n'})
+        status, said = asked(start, recorded)
+        expect(f"--macros: the same change with the record that names it passes: {status} {said}",
+               status == 0 and FAIL_PREFIX not in said)
+        apart = commit({"README.md": "apart\n"})
+        status, said = asked(recorded, apart)
+        expect(f"--macros: a commit that moves nothing a macro is decided by is not read: {status} {said}",
+               status == 0 and "nothing that decides a capability macro moved" in said)
+        bare = commit({"scripts/lib/wz_config.py": "raise SystemExit(1)\n"})
+        git("checkout", "-q", apart)
+        status, said = asked(apart, bare)
+        # Red if a gate that died before it judged reads as a pass or as a refusal.
+        expect(f"--macros: a commit it could not read is not judged: {status} {said}", status == 2)
 
 
 def selftest_profile_arms(expect) -> None:
@@ -2818,6 +3359,170 @@ def selftest_profile_arms(expect) -> None:
            any(macro in found for found in kind_findings(lines, breaks, [record(adds=(other,))], said)))
     expect("a profile's turn-on is covered by a record that turns it on, what it implies with it",
            kind_findings(lines, breaks, [record(turns_on=(SELFTEST_TURNED_ON,))], said) == [])
+    for target in TARGETS:
+        platform = platform_of(decl, target)
+        for name, build in builds.items():
+            stated = stated_macros(decl, build["features"], platform)
+            rendered = {found[1]: f"= {found[2]}" if found[2] else VALUELESS for found in re.finditer(
+                r"^[ \t]*#[ \t]*define[ \t]+((?:ZEXT|Z)_FEATURE_\w+)[ \t]*([01]?)[ \t]*$",
+                pk.arm_header(decl, build["features"], build["env"], platform), re.MULTILINE)}
+            # Red if --macros reads a macro otherwise than the header a package ships states it.
+            expect(f"--macros states each macro of {name} on {target} as the arm's header does",
+                   {m: v for m, v in stated.items() if v is not None and (m in rendered or m in VALUELESS_MACROS)}
+                   == {m: v for m, v in rendered.items() if m in stated}
+                   and {m for m in stated if m.startswith("ZEXT_")} == {m for m in rendered if m.startswith("ZEXT_")})
+    template = (PICO_INCLUDE / "zenoh-pico" / "config.h.in").read_text(encoding="utf-8")
+    expect("the switches --macros takes to be defined with no value are the template's",
+           set(re.findall(r"^\s*#\s*cmakedefine\s+(Z_FEATURE_\w+)\s*$", template, re.MULTILINE)) == VALUELESS_MACROS)
+    macro_process_arms(expect, decl)
+
+
+def refusal_of(call: Callable) -> str | None:
+    """The words a call is refused with, or None for one that is not."""
+    try:
+        call()
+    except Refusal as err:
+        return str(err)
+    return None
+
+
+def selftest_kept(expect) -> None:
+    """The baselines of a profile kept outside this tree, with no compiler: what --check and --write of
+    one take, where its baselines may lie, the targets it is held on, and how a change of it is judged."""
+    words = ["--profile-file", "a.conf", "--baselines", "d"]
+    expect("a kept profile's check takes its file, its baselines and each target once",
+           kept_arguments(["--check", *words, "--target", "x86-windows", "--target", "x86_64-windows",
+                           "--target", "x86-windows"])
+           == KeptArguments(False, pathlib.Path("a.conf"), pathlib.Path("d"), ("x86-windows", "x86_64-windows"), None)
+           and kept_arguments(["--write", *words, "--reason", "why"])
+           == KeptArguments(True, pathlib.Path("a.conf"), pathlib.Path("d"), (), "why"))
+    expect("a kept profile's words are refused whole: no file, no baselines, two of either, a word with no value, "
+           "another option, and a reason beside --check, which records nothing",
+           [kept_arguments(args) for args in (
+               ["--check", *words[:2]], ["--check", *words[2:]], ["--check", *words, *words[:2]],
+               ["--check", *words, "--target"], ["--check", *words, "--against", "HEAD"],
+               ["--check", *words, "--reason", "why"], ["--write", *words, "--reason", "a", "--reason", "b"],
+               ["--restate", *words])] == [None] * 8)
+    with tempfile.TemporaryDirectory() as tmp:
+        expect("a kept profile's baselines lie outside this checkout, or in it where git ignores them",
+               kept_directory_refusal(pathlib.Path(tmp)) is None
+               and kept_directory_refusal(ROOT / "target" / "kept-abi") is None
+               and all("does not ignore" in (kept_directory_refusal(place) or "")
+                       for place in (BASELINES, ROOT, ROOT / "configs" / "profiles")))
+        stray = pathlib.Path(tmp) / "a--x86-windows.json"
+        read = [refusal_of(lambda: kept_baseline(stray))]
+        for text in ("{", "[]", "{}", json.dumps({"format": FORMAT, "version": 1, "revision": 3}),
+                     json.dumps({"format": FORMAT, "version": FORMAT_VERSION})):
+            stray.write_text(text, encoding="utf-8")
+            read.append(refusal_of(lambda: kept_baseline(stray)))
+        expect("a file that is no baseline of this format is refused, and one that is not there is none",
+               read[0] is None and all(why is not None and stray.name in why for why in read[1:]))
+
+    def held(_: set[str], target: str) -> tuple[bool | None, str]:
+        return (target.endswith("windows"), "no facility")
+
+    expect("a kept profile is held on the targets asked, and on each it can be had on when none is",
+           kept_targets(set(), ("x86-windows",), held) == ["x86-windows"]
+           and kept_targets(set(), (), held) == ["x86_64-windows", "x86-windows"])
+    expect("a target that is none, one asked the profile is not held on, and a profile held on none are refused",
+           "no target" in (refusal_of(lambda: kept_targets(set(), ("x64",), held)) or "")
+           and "no facility" in (refusal_of(lambda: kept_targets(set(), (CXX_TARGET,), held)) or "")
+           and refusal_of(lambda: kept_targets(set(), (), lambda *_: (None, "no row"))) is not None)
+
+    def facts(*functions: str, door: int = 0) -> dict:
+        return {"functions": {name: f"int {name}(void)" for name in functions}, "types": {},
+                "macros": {"ZEXT_FEATURE_DOOR": f"= {door}"}}
+
+    first, whys = judge_kept(None, facts("z_a"), 2, 7, None)
+    grown, grown_whys = judge_kept(first, facts("z_a", "zext_b", door=1), 2, 7, None)
+    expect("a kept baseline is written first as the core's is, and takes what the profile adds at one revision of the "
+           "core with no reason",
+           not whys and tuple(first) == DOC_KEYS and first["changes"] == []
+           and not grown_whys and grown["functions"] == {"z_a": "int z_a(void)", "zext_b": "int zext_b(void)"}
+           and grown["changes"] == [] and grown["revision"] == 7)
+    taken, taken_whys = judge_kept(grown, facts("z_a"), 2, 7, "the door left the product")
+    expect("a break of a kept baseline needs its keeper's reason and is recorded with the core it was read at",
+           len(judge_kept(grown, facts("z_a"), 2, 7, None)[1]) == 1 and not taken_whys
+           and taken["changes"] == [{"major": 2, "revision": 7, "reason": "the door left the product",
+                                     "breaks": ["function zext_b removed",
+                                                "macro ZEXT_FEATURE_DOOR: = 1 -> = 0"]}])
+    expect("an older core than a kept baseline records needs the reason too, and a newer one none",
+           len(judge_kept(first, facts("z_a"), 2, 6, None)[1]) == 1
+           and len(judge_kept(first, facts("z_a"), 1, 9, None)[1]) == 1
+           and not judge_kept(first, facts("z_a"), 2, 6, "why")[1] and not judge_kept(first, facts("z_a"), 3, 8, None)[1])
+
+    def found(base: dict, read: dict, rev: int = 7, text: str | None = None) -> list[str]:
+        return kept_findings(json.dumps(base, indent=1) + "\n" if text is None else text, base, read, 2, rev)
+
+    expect("a kept baseline holds its own reading and no other: an addition, a break, another revision and other bytes "
+           "are each a finding that says which",
+           found(grown, facts("z_a", "zext_b", door=1)) == [] and found(taken, facts("z_a")) == []
+           and found(first, facts("z_a", "zext_b")) == ["addition: function zext_b added"]
+           and found(grown, facts("z_a", door=1)) == ["break: function zext_b removed"]
+           and len(found(first, facts("z_a"), 8)) == 1
+           and len(found(first, facts("z_a"), 7, json.dumps(first))) == 1)
+
+
+def selftest_kept_door(expect) -> None:
+    """--write and --check of a profile file as a caller asks them, over a reading that holds the
+    capability macros each target's header states, in the place of the compiler's."""
+    import io
+    from contextlib import redirect_stdout
+
+    import wz_config
+
+    decl = wz_config.load_decl()
+    head = f"# wz-preset: 1\n# catalog: {decl['catalog_version']}\n# base: zenoh-pico\n"
+    line = f"CONFIG_{decl['caps'][SELFTEST_TURNED_ON]['kconfig']}=y\n"
+    macro = wz_config.wz_feature_macro(SELFTEST_TURNED_ON)
+
+    def read(jobs: list) -> dict:
+        return {(name, target): {"functions": {"z_open": "int z_open(void)"}, "types": {}, RULES: [],
+                                 "macros": {m: f"= {on}" for m, on in
+                                            wz_config.wz_feature_states(arm["headers"][target]).items()}}
+                for name, arm, target in jobs}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        profile, kept = pathlib.Path(tmp) / "pkg-mine.conf", pathlib.Path(tmp) / "abi"
+
+        def asked(*args: str) -> tuple[int, str]:
+            said = io.StringIO()
+            words = [args[0], "--profile-file", str(profile), "--baselines", str(kept), *args[1:]]
+            with redirect_stdout(said):
+                rc = cmd_kept(kept_arguments(words), read, lambda every, facts, _: (
+                    [] if any(target == CXX_TARGET for _, _, target, _, _ in every) else ["no C++ linkage read"]))
+            return rc, said.getvalue()
+
+        windows = ("--target", "x86_64-windows", "--target", "x86-windows")
+        profile.write_text(head + line, encoding="utf-8")
+        absent, wrote, held = asked("--check", *windows), asked("--write", *windows), asked("--check", *windows)
+        files = sorted(p.name for p in kept.iterdir())
+        expect(f"a profile file's baselines are asked for, written where the caller says, and hold ({absent}, {wrote}, "
+               f"{held})",
+               absent[0] == 1 and absent[1].count("no baseline of pkg-mine") == 2 and wrote[0] == 0 == held[0]
+               and files == ["pkg-mine--x86-windows.json", "pkg-mine--x86_64-windows.json"]
+               and not any(BASELINES.glob("pkg-mine*")))
+        one = asked("--check", "--target", "x86-windows")
+        expect("a baseline whose target is not asked is said to be not judged",
+               one[0] == 0 and "NOT JUDGED pkg-mine--x86_64-windows.json" in one[1])
+        bytes_before = {name: (kept / name).read_bytes() for name in files}
+        profile.write_text(head, encoding="utf-8")
+        off, unsaid = asked("--check", *windows), asked("--write", *windows)
+        expect(f"a capability the profile no longer turns on breaks both baselines, and --write changes neither "
+               f"without a reason ({off}, {unsaid})",
+               off[0] == 1 and off[1].count(f"break: macro {macro}: = 1 -> = 0") == 2 and unsaid[0] == 1
+               and bytes_before == {name: (kept / name).read_bytes() for name in files})
+        said, again = asked("--write", *windows, "--reason", "the door left the product"), asked("--check", *windows)
+        expect(f"with the reason both are written and hold ({said}, {again})", said[0] == 0 == again[0])
+        profile.write_text(head + line, encoding="utf-8")
+        on = asked("--check", *windows)
+        expect(f"a capability turned on is an addition the check names and --write takes with no reason ({on})",
+               on[0] == 1 and on[1].count(f"addition: macro {macro}: = 0 -> = 1") == 2
+               and asked("--write", *windows)[0] == 0 == asked("--check", *windows)[0])
+        registered = wz_config.PACKAGE_PICO_PROFILE
+        expect("a registered profile is no profile file, so its baselines stay the core's",
+               "registered profile" in (refusal_of(lambda: cmd_kept(KeptArguments(
+                   False, registered, kept, (), None), read, lambda *_: [])) or ""))
 
 
 def cmd_selftest() -> int:
@@ -2900,7 +3605,9 @@ def cmd_selftest() -> int:
            and len(document_findings(unrecorded, 1, 3)) == 1)
     kind_arms(expect)
     turned_on_arms(expect)
+    macro_change_arms(expect)
     selftest_profile_arms(expect)
+    selftest_kept(expect)
     expect("one dump filter reaches every prefix: their common text, or each prefix alone",
            ast_filters(FN_PREFIXES) == ("z",) and ast_filters(("qx_",)) == ("qx_",)
            and ast_filters(("qx_", "qxp_")) == ("qx",) and ast_filters(("ab_", "cd")) == ("ab_", "cd"))
@@ -2996,6 +3703,8 @@ def cmd_selftest() -> int:
             return 1
         print(f"capi_abi_baseline_gate selftest: SKIP {why_not} (not a pass)")
         return 0
+    if interpreter() is None:
+        selftest_kept_door(expect)
     spelled = selftest_facts(SELFTEST_SPELLING)
     expect("a const pointer parameter is spelled with its const after the star",
            spelled["functions"].get("z_time_now_as_str")
@@ -3403,6 +4112,13 @@ def cmd_selftest() -> int:
 def main(argv: list[str]) -> int:
     args = list(argv)
     try:
+        if args[:1] in (["--check"], ["--write"]) and {"--profile-file", "--baselines"} & set(args):
+            kept = kept_arguments(args)
+            if kept is not None:
+                return cmd_kept(kept, probe_all, cxx_findings)
+            print("capi_abi_baseline_gate: a profile kept outside this tree is asked as --check or --write "
+                  "--profile-file PATH --baselines DIR [--target T]..., --write with [--reason R]", file=sys.stderr)
+            return 2
         if not args or args[0] in ("--check", "--against"):
             against = args[args.index("--against") + 1] if "--against" in args else None
             return cmd_check(against)
@@ -3410,6 +4126,10 @@ def main(argv: list[str]) -> int:
             return cmd_write(args[2] if len(args) == 3 else None)
         if len(args) == 4 and args[0] == "--restate" and args[1].isdigit() and args[2] == "--reason":
             return cmd_restate(int(args[1]), args[3])
+        if args == ["--macros"]:
+            return cmd_macros()
+        if len(args) == 2 and args[0] == "--macros" and all(args[1].partition("..")[::2]):
+            return cmd_macros_added(*args[1].partition("..")[::2])
         if args[0] == "--selftest":
             return cmd_selftest()
         if args[0] == "--compare" and (len(args) == 3 or (len(args) == 5 and args[3] == "--out")):

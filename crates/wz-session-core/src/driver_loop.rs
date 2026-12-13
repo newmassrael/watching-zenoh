@@ -929,6 +929,13 @@ mod no_records {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OwedToProjection;
 
+impl OwedToProjection {
+    /// Whether a Request or a Response is ever owed to its owned projection: never in a build that
+    /// keeps none, whose read owes the peer what it owes, so a caller whose read is out of line
+    /// keeps no arm for one.
+    pub const BUILT: bool = cfg!(all(feature = "alloc", not(feature = "rx-lent-only")));
+}
+
 /// One record of an inbound `Frame` decoded where the frame lies, with the
 /// frame's own reliability, SN and priority: what [`IterationEvent::InPlace`]
 /// carries.
@@ -2479,7 +2486,7 @@ pub trait RepeatSink: EventSink {
     /// Whether the walk reads the next record alone, tells the host where it lay
     /// ([`Self::read_alone`]) and asks it what it knows of the records after it
     /// ([`Self::take_repeats`]); else it reads what is left of the payload through.
-    fn asks_repeats(&self) -> bool;
+    fn asks_repeats(&mut self) -> bool;
 
     /// The record just handed, read alone ([`Self::asks_repeats`]), is `wire`.
     fn read_alone(&mut self, wire: &[u8]);
@@ -2756,10 +2763,11 @@ impl<'a> LentWalk<'a> {
 
     /// Whether the records are a link's that nothing between the walk and the host reads or counts
     /// and that lie in no frame a sample names, which a host that knows some of them by their
-    /// bytes may hand itself ([`walk_lent_repeats`]).
+    /// bytes may hand itself ([`walk_lent_repeats`]). A session's namespace is asked of each
+    /// record; one that names none keeps every record as it was sent (`LentIngress::keeps_all`).
     fn lends_repeats(&self) -> bool {
         #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-        if self.admit.is_some() {
+        if self.admit.as_ref().is_some_and(|admit| !admit.keeps_all()) {
             return false;
         }
         #[cfg(all(
@@ -3667,7 +3675,7 @@ mod repeats_tests {
             read
         }
 
-        fn asks_repeats(&self) -> bool {
+        fn asks_repeats(&mut self) -> bool {
             self.alone.len() < self.asks
         }
 
@@ -3749,6 +3757,54 @@ mod repeats_tests {
             "CONTROL: a host that asks of none is handed each after the first it does not know"
         );
         assert!(host.alone.is_empty());
+    }
+
+    /// A walk that asks another of each record before it is handed, as a session's namespace does,
+    /// hands its host no repeat, so none goes past what is asked; one whose every record is kept
+    /// as it was sent (`LentIngress::keeps_all`), as a session that names no namespace keeps it,
+    /// hands them as a walk that asks nothing does. Turned red by a walk that hands the repeats
+    /// of either whatever is asked of a record, or of neither.
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    #[test]
+    fn a_walk_asked_of_each_record_hands_no_repeat() {
+        struct EachAsked(usize);
+        impl crate::lent_ingress::LentIngress for EachAsked {
+            fn push(&mut self, _: &mut wz_codecs::wireexpr::WireexprView<'_>) -> bool {
+                self.0 += 1;
+                true
+            }
+        }
+        fn counts(
+            payload: &[u8],
+            known: &[u8],
+            admit: &mut dyn crate::lent_ingress::LentIngress,
+        ) -> (usize, usize) {
+            let mut host = Host {
+                known: known.to_vec(),
+                asks: 8,
+                room: usize::MAX,
+                handed: 0,
+                repeated: 0,
+                alone: Vec::new(),
+            };
+            let walk = LentWalk::new(
+                crate::ext_admit::ChainRules::BUILD,
+                payload,
+                true,
+                1,
+                Priority::DataHigh,
+                false,
+            )
+            .with_admission(admit);
+            walk_lent_repeats(walk, &mut host).expect("the payload walks");
+            (host.handed, host.repeated)
+        }
+        let known = push("demo/known");
+        let payload = [known.as_slice(); 3].concat();
+        let mut each = EachAsked(0);
+        assert_eq!(counts(&payload, &known, &mut each), (3, 0));
+        assert_eq!(each.0, 3, "each record was asked of");
+        assert_eq!(counts(&payload, &known, &mut ()), (0, 3));
     }
 
     /// A walk that may stop ends past the record its host takes no other after, whichever handed

@@ -50,8 +50,8 @@ named only as a build-dependency.
 | 8 | `engine` |  | `wz-session-mcu`, `wz-session-lwip`, `wz-capi-coop`, `wz-runtime-tokio`, `wz-capi-core` |
 | 9 | `preset` |  | `zenoh-collections`, `zenoh-buffers`, `zenoh-keyexpr`, `zenoh-macros`, `zenoh-protocol`, `zenoh-codec`, `zenoh-runtime`, `zenoh-core`, `zenoh-shm`, `zenoh-sync`, `zenoh-task`, `zenoh-util`, `zenoh-config`, `zenoh`, `zenoh-ext` |
 | 10 | `abi` |  | `wz-capi-c`, `wz-capi-pico` |
-| 11 | `application` |  | `wz`, `wz-rest`, `wz-storage-host`, `wz-mesh-client`, `wz-analyze`, `wz-replay`, `wz-ap-demo-app`, `wz-switchboard-example` |
-| 12 | `artifact` | chooses | `wz-capi-pico-lib`, `wz-capi-pico-ext`, `wz-capi-dissect`, `wz-capi-replay`, `wz-plugin-example`, `wz-volume-example`, `wz-ap-demo` |
+| 11 | `application` |  | `wz`, `wz-rest`, `wz-storage-host`, `wz-mesh-client`, `wz-analyze`, `wz-ap-demo-app`, `wz-switchboard-example` |
+| 12 | `artifact` | chooses | `wz-capi-pico-lib`, `wz-capi-pico-ext`, `wz-capi-dissect`, `wz-capi-replay`, `wz-replay`, `wz-plugin-example`, `wz-volume-example`, `wz-ap-demo` |
 | 13 | `test` | chooses | `wz-codecs-test-support`, `wz-session-core-test-support`, `wz-runtime-tokio-test-support`, `wz-host-test-support`, `wz-packet-fixtures`, `wz-session-wire-fixtures`, `wz-integration-tests`, `wz-host-interop-tests`, `wz-runtime-tokio-multicast-tests`, `wz-mcu-session-acceptor`, `wz-mcu-multicast-e2e`, `wz-e2e-harness`, `wz-e2e-pubsub`, `wz-e2e-queryable`, `wz-e2e-zget`, `wz-e2e-liveliness`, `wz-e2e-liveliness-token`, `wz-e2e-declare-observer`, `wz-e2e-silent-peer`, `wz-e2e-admin-probe`, `wz-conformance-suite` |
 | 14 | `tool` | build-only | `wz-cdylib-build`, `wz-codegen-build`, `wz-conformance-build`, `wz-switchboard-codegen` |
 

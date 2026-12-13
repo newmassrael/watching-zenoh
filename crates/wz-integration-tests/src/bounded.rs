@@ -35,6 +35,7 @@
 //! in this crate's tests is a test whose child can outlive it.
 
 use std::io::{self, Read};
+use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -53,6 +54,25 @@ const POLL: Duration = Duration::from_millis(10);
 /// when every holder of the pipe's write end has gone, and a grandchild that outlives
 /// the child can keep it open, so the wait is bounded and what was read is returned.
 const READER_GRACE: Duration = Duration::from_secs(5);
+
+/// The first connection dialled to `listener` before `deadline`, blocking as the test reads and
+/// writes it, or none once the deadline passes: the dialler is a process the test started, which
+/// can die before it dials.
+pub fn accept_before(listener: &TcpListener, deadline: Instant) -> Option<TcpStream> {
+    listener.set_nonblocking(true).ok()?;
+    loop {
+        match listener.accept() {
+            Ok((dialled, _)) => {
+                dialled.set_nonblocking(false).ok()?;
+                return Some(dialled);
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                thread::sleep(POLL);
+            }
+            Err(_) => return None,
+        }
+    }
+}
 
 /// `Command::output` with a deadline.
 pub trait BoundedOutput {

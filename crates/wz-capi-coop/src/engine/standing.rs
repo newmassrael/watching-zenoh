@@ -72,12 +72,19 @@ impl HeldFacts {
         self.facts.as_ref().filter(|_| !self.ended)
     }
 
-    /// Keep `facts`, what the face's link said of its peer as it came up, standing.
-    pub(super) fn bring_up(&mut self, facts: UpFacts, standing: &mut FacesStanding) {
-        let was = self.standing().is_some();
-        self.facts = Some(facts);
+    /// Keep what `facts` reads, what the face's link said of its peer as it came up, standing, and
+    /// lend it. An earlier link's facts go before it is read, so nothing of them is left under it
+    /// and the reading is made where it is kept.
+    #[inline(always)]
+    pub(super) fn bring_up(
+        &mut self,
+        standing: &mut FacesStanding,
+        facts: impl FnOnce() -> UpFacts,
+    ) -> &UpFacts {
+        standing.moved(self.standing().is_some(), true);
+        self.facts = None;
         self.ended = false;
-        standing.moved(was, true);
+        self.facts.insert(facts())
     }
 
     /// Mark the facts held as read off a session that ended: the face no longer stands, and its

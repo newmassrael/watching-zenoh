@@ -44,7 +44,7 @@ use wz_runtime_coop::ClockSource;
 
 use super::keep_alive_judge::OnLease;
 use super::replay::SendTo;
-use super::{CoopLinks, DynSink, FaceWires, LinkActions, Session, Timing};
+use super::{CoopLinks, DynSink, EndedGets, FaceWires, LinkActions, Session, Timing};
 
 /// What a turn of the keep-alives did ([`Session::lease_turn`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,10 +57,10 @@ pub struct LeaseTurn {
     pub next_in_ms: u64,
 }
 
-/// What a turn found of the session's gets: whether it ended one, which it hands out once the
+/// What a turn found of the session's gets: those it ended, which it hands out once the
 /// session's lock is let go of, and how long until the earliest deadline left.
 struct GetsSwept {
-    ended: bool,
+    ended: Option<EndedGets>,
     due_in_ms: u64,
 }
 
@@ -153,7 +153,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 #[cfg(not(feature = "query"))]
                 let gets = GetsSwept {
-                    ended: false,
+                    ended: None,
                     due_in_ms: u64::MAX,
                 };
                 Ok((tick_ms, gets))

@@ -323,8 +323,8 @@ pub(in crate::engine) enum Answer<'p> {
     /// answered as its drop, and handed to none of the session's own subscribers.
     Dropped,
     /// Addressed to a set of nodes one of which no face it may use reached when its take decided
-    /// it (`wz_session_core::peer_target::Target::faces`): sent to no face and handed to none of the session's own
-    /// subscribers, answered as `StatementNotHonoured::NodesUnreached`.
+    /// it (`wz_session_core::peer_target::Target::unreached`): sent to no face and handed to none
+    /// of the session's own subscribers, answered as `StatementNotHonoured::NodesUnreached`.
     #[cfg(feature = "publish-targets")]
     NodesUnreached,
 }
@@ -1538,11 +1538,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "publish-targets")]
         if let PutBy::Options(opts) = put.by {
             let own = self.own_node().under(opts.allowed_destination);
-            if opts
-                .target()
-                .faces(own, core::iter::empty, |_| {})
-                .unreached()
-            {
+            if opts.target().unreached(own, |_| false) {
                 return Answer::NodesUnreached;
             }
         }
@@ -2131,10 +2127,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached: &DroppedOn,
         wait: &SendWait,
     ) -> Option<Result<usize, FanoutError>> {
-        if reached.is_every() {
+        if reached.is_every() || reached.is_empty() {
             return None;
         }
-        reached.last()?;
         let send = if wait.droppable() {
             self.try_send_held()?
         } else {
@@ -4305,7 +4300,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 sender,
                 wait: Some(wait),
             };
-            self.legs_after_take(leg, fan, reached, reached.last())
+            self.legs_after_take(leg, fan, reached)
         };
         drop(send);
         if no_room.is_empty() {
@@ -4365,7 +4360,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     wait: Some(wait),
                 };
                 let to = again.map_or(reached, Again::faces);
-                let sent = self.legs_after_take(leg, fan, to, to.last());
+                let sent = self.legs_after_take(leg, fan, to);
                 if sent.is_err() {
                     outcome = sent;
                 }
@@ -5061,7 +5056,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return ToPublish::Live(live(LiveCore {
                     core: core::mem::ManuallyDrop::new(guard),
                     #[cfg(wz_send_lock)]
-                    send,
+                    send: core::mem::ManuallyDrop::new(send),
                 }));
             }
             #[cfg(wz_send_lock)]

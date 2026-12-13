@@ -3,7 +3,7 @@
 A promise, a protocol that refines it, and their configurations, in the form of
 `docs/formal/README.md` (SCE ADR 0115: a promise module at level 1, a protocol at level 2, a
 configuration per part that must fail without it, progress with the fairness it stands on). The
-model is of the transfer endpoint (`crates/wz-app-frame/src/transfer_endpoint.rs`): the receiver's
+model is of the transfer endpoint (`crates/wz-app-schema/src/transfer_endpoint.rs`): the receiver's
 place, as the machine `sources/session/transfer_receiving.scxml` and the host
 `transfer_endpoint/receiving.rs` keep it, and one receiver's part of a message being sent
 (`sources/session/transfer_peer.scxml`, the host `transfer_endpoint/sending.rs`).
@@ -103,7 +103,7 @@ the runs of the parts above; the others have each a run of their own:
 | `JudgingEnds` | `TransferProtocol_live_without_fairness_judging.cfg` | nothing in place: `Spec`, without the fairness of `LiveSpec` | kept: the promise is of safety |
 
 A counterexample the model finds is first written as a deterministic test of the endpoint
-(`crates/wz-app-frame/src/transfer_endpoint/tests.rs`, the simulated network `Net`), and then fixed.
+(`crates/wz-app-schema/src/transfer_endpoint/tests.rs`, the simulated network `Net`), and then fixed.
 
 ## Found
 

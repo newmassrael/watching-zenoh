@@ -16,10 +16,10 @@ use alloc::vec::Vec;
 
 use wz_session_core::json5::Json5Value;
 use wz_session_core::keyexpr_canon::validate_keyexpr;
-use wz_session_core::sentence;
 
-use crate::e2e_profile::read_name;
-use crate::json_doc::{read_json, DocError, Pointer};
+use crate::e2e_profile::read_own_name;
+use crate::json_doc::{read_json, DocError, Pointer, Refused};
+use crate::refusal;
 
 /// The key under which a definition's JSON names itself a key table.
 pub const KEYS_KEY: &str = "keys";
@@ -52,20 +52,19 @@ impl KeyTable {
 
     /// [`Self::parse`] of a document already read.
     pub fn from_tree(root: &Json5Value) -> Result<Self, DocError> {
+        Self::read(root).map_err(DocError::from)
+    }
+
+    // Out of line, so the reader stays one body of this crate, which runs once and is built for
+    // size, and is not made again inside a door that is built for speed.
+    #[inline(never)]
+    fn read(root: &Json5Value) -> Result<Self, Refused> {
         let doc = Pointer::text("");
-        let entries = doc.object(root)?;
-        doc.check_keys(entries, "name, keys")?;
-        let name = read_name(&doc.key("name"), doc.required(entries, "name")?)?;
+        let body = doc.members(root, "name, keys")?;
+        let name = read_own_name(&body)?;
         let path = doc.key(KEYS_KEY);
-        let members = path.object(doc.required(entries, KEYS_KEY)?)?;
-        if members.is_empty() || members.len() > MAX_KEYS {
-            return Err(path.refuse(sentence![
-                "a key table has 1 to ",
-                MAX_KEYS,
-                " keys, this one has ",
-                members.len()
-            ]));
-        }
+        let members = path.object(body.required(KEYS_KEY)?)?;
+        path.check_count(members.len(), MAX_KEYS, "a key table", "keys")?;
         let mut keys: Vec<(u64, String)> = Vec::with_capacity(members.len());
         for (number, key) in members {
             let here = path.key(number);
@@ -74,7 +73,7 @@ impl KeyTable {
             check_key(key, &here)?;
             let at = keys.partition_point(|(other, _)| *other < id);
             if keys.get(at).is_some_and(|(other, _)| *other == id) {
-                return Err(here.refuse(sentence!["the number ", id, " has a key already"]));
+                return Err(refusal![here, "the number ", id, " has a key already"]);
             }
             keys.insert(at, (id, String::from(key)));
         }
@@ -93,16 +92,19 @@ impl KeyTable {
     }
 }
 
-fn check_key(key: &str, path: &Pointer<'_>) -> Result<(), DocError> {
+fn check_key(key: &str, path: &Pointer<'_>) -> Result<(), Refused> {
     if let Err(refusal) = validate_keyexpr(key) {
-        return Err(path.refuse(sentence!["`", key, "` is not a key expression: ", refusal]));
-    }
-    if key.contains('*') {
-        return Err(path.refuse(sentence![
+        return Err(refusal![
+            path,
             "`",
             key,
-            "` is a pattern: a message is put on a literal key"
-        ]));
+            "` is not a key expression: ",
+            refusal
+        ]);
+    }
+    if key.contains('*') {
+        let why = "` is a pattern: a message is put on a literal key";
+        return Err(path.refuse_named("`", key, why));
     }
     Ok(())
 }

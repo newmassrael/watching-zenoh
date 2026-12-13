@@ -1562,7 +1562,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,788 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,195,275 hosted, +9,544 on one machine.
-         "os-host,link-udp,link-tcp,peer", 1_208_400,
+         "os-host,link-udp,link-tcp,peer,scout", 1_208_400,
          # The listening role without `accept-cookie`, as the zenoh-pico preset's peer listens:
          # each accept held with an empty cookie, so no cookie codec and no MAC is linked.
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
@@ -1645,7 +1645,7 @@ CASES: tuple[Case, ...] = (
     # one machine.
     # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
     # this day says: -28,336 on one machine; the budget moves by it and keeps its headroom.
-    Case("pico-peer", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-tcp,peer", 3_218_864,
+    Case("pico-peer", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-tcp,peer,scout", 3_218_864,
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 3,241,530 hosted, +2,124 on one machine.
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
@@ -1657,7 +1657,7 @@ CASES: tuple[Case, ...] = (
                  *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          **NOSTD_FORM,
-         note="peer implies scout and with it the UDP group"),
+         note="the peer, with the scout zenoh-pico's own build has beside it"),
     # The crate's default: zenoh-pico's own default build and nothing beyond it (owner, 2026-12-07;
     # `wz_config.default_build_findings` holds the manifest to it), so the case is that bundle
     # like for like and is held to WIN as the client and peer cases are.
@@ -1813,7 +1813,8 @@ CASES: tuple[Case, ...] = (
     # receive lane on a queue of the SCE document, the send gate's atomics and the dial of the
     # tcp and tls links begun without waiting. Not taken apart by symbol. Chosen with those
     # changes; the budget is that reading.
-    Case("capic-router-node", "wz-capi-c", "libwz_capi_c.so", "engine-tokio,router-node", 6_404_412,
+    Case("capic-router-node", "wz-capi-c", "libwz_capi_c.so",
+         "engine-tokio,router-node,peer-scouting", 6_404_412,
          # 2026-11-22, alias -- an aliased Put fanned out to clients is encoded once and its key re-
          # written per face in place (`LeafPush`, `docs/router-fanout-cost.md` row 6): 6,449,020 on
          # the fleet (+1,432 over the budget, router builds only; the pico and MCU cases held at main's).
@@ -1852,7 +1853,8 @@ CASES: tuple[Case, ...] = (
     # read yet: its budget is capic-router-node's, as a ceiling and not a reading, since the node
     # on the cooperative engine is to replace the tokio engine's and must not be larger than it.
     # The first reading sets the budget it grows from.
-    Case("capic-router-node-coop", "wz-capi-c", "libwz_capi_c.so", "os-host,router-node",
+    Case("capic-router-node-coop", "wz-capi-c", "libwz_capi_c.so",
+         "os-host,router-node,peer-scouting",
          6_404_412,
          forbid=(TOKIO_ENGINE, ROUTER_NODE, *COOP_REMOVED),
          require=(COOP_ENGINE, COOP_ROUTER),
@@ -2097,12 +2099,12 @@ CASES: tuple[Case, ...] = (
          forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_LISTEN, ADVANCED, *COOP_REMOVED),
          require=(COOP_ENGINE, COOP_SCOUT),
          note="the scouting client of the C ABI on the cooperative engine"),
-    Case("capic-peer", "wz-capi-c", "libwz_capi_c.so", "os-host,peer", 1_730_300,
+    Case("capic-peer", "wz-capi-c", "libwz_capi_c.so", "os-host,peer-scouting", 1_730_300,
          forbid=(TOKIO_ENGINE, ROUTER_NODE, ADVANCED, GOSSIP_CORE, COOP_GROUP, *COOP_REMOVED),
          require=(COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, UDP),
-         note="the peer of the C ABI on the cooperative engine"),
+         note="the peer of the C ABI on the cooperative engine, scouting as zenoh's does"),
     Case("capic-default-lean", "wz-capi-c", "libwz_capi_c.so",
-         "os-host,link-udp,timestamping,peer,scout,query,queryable,liveliness,liveliness-get,advanced,"
+         "os-host,link-udp,timestamping,peer,scout,peer-scouting,query,queryable,liveliness,liveliness-get,advanced,"
          "group,gossip,transport_tls,transport_quic,transport_quic_datagram,transport_ws,"
          "transport_unixsock-stream,transport_multilink,auth_pubkey,e2e-sender,config-verdict,"
          "transport_compression,auth_usrpwd,interceptors,multicast-transport",
@@ -2666,7 +2668,7 @@ def run_text_lines(script: str) -> int:
 
 def discards_unwind_tables(link: tuple[str, ...]) -> bool:
     """Whether linker arguments name the script that discards the unwind tables, by its path from
-    `crates/` (a wz library) or by its absolute path (a reference)."""
+    the tree's root (a wz library) or by its absolute path (a reference)."""
     return any(a.startswith("-Wl,-T,") and a.endswith(DISCARD_UNWIND_SCRIPT) for a in link)
 
 

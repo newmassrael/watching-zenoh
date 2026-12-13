@@ -579,7 +579,9 @@ impl<N: CountKind> LinkShape<N> {
     }
 
     /// The receive side `rx` asks for and the outbound storage of one link, from the session's
-    /// tables when it lent some.
+    /// tables when it lent some. Out of line in a build that listens: a port's accept claims a
+    /// link's buffers as a dial does, where a build that only dials has one caller.
+    #[cfg_attr(feature = "listen", inline(never))]
     fn claim(&self, rx: RxAsk) -> Result<LinkBuffers<N>, LinkOpenError> {
         match rx {
             RxAsk::Own(bytes) => self.lent.buffers_for(bytes, self.tx),

@@ -814,6 +814,72 @@ fn a_query_past_the_rows_ends_with_a_final_without_a_callback() {
     });
 }
 
+/// The Final that alone answers a query refused for want of a row carries the query's QoS in
+/// zenoh's dialect and none in zenoh-pico's, as the Final of a query that held its row does
+/// ([`a_finals_qos_extension_follows_the_sessions_wire_dialect`]): the one Final no row holds, so
+/// the session and not its table of Finals gives it its QoS. The CONTROL is zenoh's, whose Final
+/// carries the extension. Turned red by a refused query's Final written past the session's
+/// dialect.
+#[test]
+fn a_refused_querys_final_follows_the_sessions_wire_dialect() {
+    use wz_session_core::wire_dialect::WireDialect;
+    let qos = wz_session_core::sample::QosLevel::from_parts(
+        wz_session_core::qos::Priority::Data,
+        wz_session_core::qos::CongestionControl::Block,
+        false,
+    );
+    each_seed(|seed| {
+        for (dialect, carries) in [(WireDialect::Zenoh, true), (WireDialect::Pico, false)] {
+            let limits =
+                super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open(
+                crate::CoopConfig {
+                    limits,
+                    ..sim.config()
+                }
+                .spoken_in(dialect),
+            );
+            let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+            let slot = kept.clone();
+            declare(&engine, "demo/fr/**", move |engine, _query, row| {
+                let held = engine.keep_query(row).expect("room to keep the query");
+                slot.lock()
+                    .unwrap()
+                    .push(held.expect("the query this callback answers"));
+            });
+            sim.steps_until(&engine, 0, "the router to see the queryable", || {
+                router.seen(|s| s.declares) >= 1
+            });
+            router.send(Command::Query(1, "demo/fr/a"));
+            sim.steps_until(&engine, 0, "the callback to keep the one query", || {
+                kept.lock().unwrap().len() == 1
+            });
+            router.send(Command::QueryOf(2, "demo/fr/b", qos));
+            sim.steps_until(&engine, 0, "the refused query's final", || {
+                !router.seen(|s| s.final_headers.is_empty())
+            });
+            assert_eq!(engine.queries_refused(), 1, "the second query is refused");
+            assert_eq!(
+                router.seen(|s| {
+                    s.final_headers
+                        .iter()
+                        .map(|header| header & 0x80 != 0)
+                        .collect::<Vec<_>>()
+                }),
+                vec![carries],
+                "{dialect:?}: whether the refused query's Final carries an extension"
+            );
+            let rest: Vec<QueryRow> = kept.lock().unwrap().drain(..).collect();
+            for held in rest {
+                engine.release_query(held);
+            }
+            sim.rest(&engine);
+        }
+    });
+}
+
 /// Held to two Finals, a session answers a frame of six queries whole: each query's Final leaves
 /// before the next query of the frame is read, so none finds the rows taken by the Finals of the
 /// queries before it. Every query reaches the callback, none is refused, and the router hears
@@ -1302,11 +1368,18 @@ fn a_link_takes_no_row_that_another_links_unsent_finals_hold() {
         let sim = Sim::new(seed);
         let first = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let second = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::None);
+        let base = sim.config();
         let engine = sim.open_ip(CoopConfig {
             zid: config_zid(0xf9),
             limits: lowered(|l| l.select_max_pending_finals(Quota::at_most(ROWS as usize))),
             endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
+            // A lane of one batch, as a link of the arena holds whatever its queue says: the first
+            // link's Finals find no room behind it where a link has lanes of its own too.
+            tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                sizes: [1; wz_session_core::qos::Priority::NUM],
+                ..base.tx_queue
+            },
+            ..base
         });
         engine
             .attach_face(&format!("tcp/{SECOND_AT}"))
@@ -1954,6 +2027,8 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
                 zid: config_zid(0xf3),
                 endpoints: vec![format!("tcp/{STAND_IN_AT}")],
                 tx_queue: TxQueueConf {
+                    // The one frame a link of the arena keeps, kept by a lane of its own too.
+                    sizes: [1; wz_session_core::qos::Priority::NUM],
                     wait_before_close_us: WAIT_US,
                     expiry_keeps_session: keeps,
                     ..base.tx_queue

@@ -313,6 +313,147 @@ fn a_put_the_history_makes_while_it_answers_does_not_leak_onto_the_asking_link()
     });
 }
 
+/// A put of the gated publisher `filter` made with `opts`.
+#[cfg(feature = "publish-target")]
+fn put_with(engine: &IpEngine, filter: FilterId, opts: &PublishOptions<'_>) -> FilteredPut {
+    engine.publish_filtered(filter, b"live", wz_capi_port::FilteredWrite::Options(opts))
+}
+
+/// A gate and a node the put names are asked together: a put to the second node alone while its
+/// link's gate is closed reaches none, not even the first, whose link is open, and once the wait
+/// opened the gate the same put reaches the second alone. The CONTROL is a put to the first node,
+/// which its open link carries. Turned red by `FaceWires::reaches_node` that asks the gate and not
+/// the node, the node and not the gate, or a reach that asks neither (`Reach::asks_peer`).
+#[cfg(feature = "publish-target")]
+#[test]
+fn a_put_to_a_node_behind_a_closed_gate_reaches_none_until_it_opens() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let mut filter = None;
+        let three = on_three_links(&sim, |engine| {
+            let queryable = history(engine, HISTORY, || {});
+            let gated = publisher(engine);
+            assert_eq!(
+                engine.gate_write_filter_links(gated, queryable, wait()),
+                Ok(())
+            );
+            filter = Some(gated);
+        });
+        let Three {
+            first,
+            second,
+            third,
+            engine,
+        } = &three;
+        let filter = filter.expect("gated");
+        let to = |zid| {
+            PublishOptions::put()
+                .with_target_peer(super::config_zid(zid).expect("the stand-in's id"))
+        };
+        for (what, node, sent) in [
+            ("CONTROL: an open link", super::ROUTER_ZID, [1, 0, 0]),
+            ("a closed gate", SECOND_ZID, [0, 0, 0]),
+        ] {
+            pushes_after_a_barrier(&sim, engine, [first, second, third]);
+            assert!(matches!(
+                put_with(engine, filter, &to(node)),
+                FilteredPut::Sent(Ok(_))
+            ));
+            assert_eq!(
+                pushes_after_a_barrier(&sim, engine, [first, second, third]),
+                sent,
+                "seed {seed:#x}: {what}"
+            );
+        }
+        sim.advance_ms(u64::from(WAIT_MS));
+        put_with(engine, filter, &to(SECOND_ZID));
+        assert_eq!(
+            pushes_after_a_barrier(&sim, engine, [first, second, third]),
+            [0, 1, 0],
+            "seed {seed:#x}: the gate opened, the named node alone"
+        );
+    });
+}
+
+/// A set one node of which lies behind a closed gate is unreached and sent to none, the first
+/// node, whose link is open, among them; once the wait opened the gate the same set is sent to
+/// both its nodes and not to the third. The CONTROL is a set of the first node alone, sent while
+/// the gates are closed. Turned red by a set judged without its gates (`Session::decide_put`), or
+/// by one judged by the first of its nodes.
+#[cfg(feature = "publish-targets")]
+#[test]
+fn a_set_with_a_node_behind_a_closed_gate_is_sent_to_none_until_it_opens() {
+    use wz_session_core::peer_target::TargetNodes;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let mut filter = None;
+        let three = on_three_links(&sim, |engine| {
+            let queryable = history(engine, HISTORY, || {});
+            let gated = publisher(engine);
+            assert_eq!(
+                engine.gate_write_filter_links(gated, queryable, wait()),
+                Ok(())
+            );
+            filter = Some(gated);
+        });
+        let Three {
+            first,
+            second,
+            third,
+            engine,
+        } = &three;
+        let filter = filter.expect("gated");
+        let set = [super::ROUTER_ZID, SECOND_ZID].map(|zid| {
+            super::config_zid(zid)
+                .expect("the stand-in's id")
+                .to_padded()
+        });
+        let to = |nodes| {
+            put_with(
+                engine,
+                filter,
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_target_nodes(TargetNodes::new(nodes).expect("a set of nodes")),
+            )
+        };
+        pushes_after_a_barrier(&sim, engine, [first, second, third]);
+        let control = to(&set[..1]);
+        assert!(
+            matches!(control, FilteredPut::Sent(Ok(_))),
+            "CONTROL, seed {seed:#x}: {control:?}"
+        );
+        assert_eq!(
+            pushes_after_a_barrier(&sim, engine, [first, second, third]),
+            [1, 0, 0],
+            "CONTROL, seed {seed:#x}"
+        );
+        let short = to(&set);
+        assert!(
+            matches!(
+                short,
+                FilteredPut::Sent(Err(wz_capi_port::FanoutError::NotHonoured(
+                    StatementNotHonoured::NodesUnreached
+                )))
+            ),
+            "seed {seed:#x}: {short:?}"
+        );
+        assert_eq!(
+            pushes_after_a_barrier(&sim, engine, [first, second, third]),
+            [0, 0, 0],
+            "seed {seed:#x}: sent to none"
+        );
+        sim.advance_ms(u64::from(WAIT_MS));
+        to(&set);
+        assert_eq!(
+            pushes_after_a_barrier(&sim, engine, [first, second, third]),
+            [1, 1, 0],
+            "seed {seed:#x}: the gate opened"
+        );
+    });
+}
+
 /// What a gate is refused for, with nothing gated: a cache that is no queryable, as the session's
 /// close; a publisher gated already, by name. The CONTROL is the first gate, which stands. Turned
 /// red by a gate that reads no table of its cache, or a second row for one publisher.

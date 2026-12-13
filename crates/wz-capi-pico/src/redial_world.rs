@@ -57,6 +57,36 @@ fn put(node: &Node) -> ZResult {
     }
 }
 
+/// The program goes on writing on `node`'s session: three puts, the world turned after each, as
+/// the program's stack reports and the session's read task runs between two calls of a program. A
+/// put that finds no room on its link waits for a turn, which no other thread of a test makes.
+fn puts(world: &World, node: &Node) {
+    for _ in 0..3 {
+        let _ = put(node);
+        world.turn();
+    }
+}
+
+/// Whether the next session holds the least room a link holds (`least_room`), each answer a build
+/// has.
+const LEAST_ROOMS: &[bool] = if cfg!(feature = "config-limits") {
+    &[false, true]
+} else {
+    &[false]
+};
+
+/// Have the next session `world` opens hold the least a link holds, one whole frame
+/// (`APP_LINK_QUEUE_BYTES`), where `least`: its link then has no room for a put behind another
+/// one the program's stack has not taken.
+fn least_room(world: &World, least: bool) {
+    #[cfg(feature = "config-limits")]
+    if least {
+        world.limit_next_open(&format!("APP_LINK_QUEUE_BYTES={}", crate::sim_world::FRAME));
+    }
+    #[cfg(not(feature = "config-limits"))]
+    let _ = (world, least);
+}
+
 /// When `node`'s session is next due, in milliseconds, as a step of it on the test's thread
 /// reports.
 fn next_due_ms(node: &Node) -> u32 {
@@ -82,10 +112,14 @@ fn step_answer(node: &Node) -> ZResult {
 #[test]
 fn a_peer_whose_dialled_stream_is_lost_dials_it_again() {
     for fault in FAULTS {
-        for driven in [true, false] {
+        for (driven, &least) in [true, false]
+            .into_iter()
+            .flat_map(|driven| LEAST_ROOMS.iter().map(move |least| (driven, least)))
+        {
             let world = World::new();
             let listening = world.listening();
             world.peer_next_open();
+            least_room(&world, least);
             let dialling = if driven {
                 world.driven()
             } else {
@@ -94,19 +128,21 @@ fn a_peer_whose_dialled_stream_is_lost_dials_it_again() {
             world.turns_until("the peer's link to come up", || {
                 faces_up(&dialling) == 1 && faces_up(&listening) == 1
             });
-            assert_eq!(world.dials(), 1, "CONTROL: {fault:?}, driven {driven}");
+            assert_eq!(
+                world.dials(),
+                1,
+                "CONTROL: {fault:?}, driven {driven}, least room {least}"
+            );
             world.fault(&dialling, fault);
-            // The program goes on writing: the first put's send would block where the send
-            // fails, the others wait behind it, and each after the loss finds no link.
-            for _ in 0..3 {
-                let _ = put(&dialling);
-            }
+            // The first put's send would block where the send fails, and each after the loss
+            // finds no link.
+            puts(&world, &dialling);
             let again = world.turn_until(|| {
                 world.dials() == 2 && faces_up(&dialling) == 1 && faces_up(&listening) == 1
             });
             assert!(
                 again,
-                "{fault:?}, driven {driven}: the peer dialled again ({} dials, {} faces up, next \
+                "{fault:?}, driven {driven}, least room {least}: the peer dialled again ({} dials, {} faces up, next \
                  due {} ms)",
                 world.dials(),
                 faces_up(&dialling),
@@ -129,12 +165,16 @@ fn a_lost_stream_is_dialled_in_the_turn_of_the_loss_and_each_reopen_period_after
     let reopen_ms = crate::session::PICO_REOPEN_MS.get();
     for fault in FAULTS {
         for driven in [true, false] {
-            for peer in [true, false] {
+            for (peer, &least) in [true, false]
+                .into_iter()
+                .flat_map(|peer| LEAST_ROOMS.iter().map(move |least| (peer, least)))
+            {
                 let world = World::new();
                 let listening = world.listening();
                 if peer {
                     world.peer_next_open();
                 }
+                least_room(&world, least);
                 let dialling = if driven {
                     world.driven()
                 } else {
@@ -143,12 +183,14 @@ fn a_lost_stream_is_dialled_in_the_turn_of_the_loss_and_each_reopen_period_after
                 world.turns_until("the link to come up", || {
                     faces_up(&dialling) == 1 && faces_up(&listening) == 1
                 });
-                assert_eq!(world.dials(), 1, "CONTROL: {fault:?}, driven {driven}");
+                assert_eq!(
+                    world.dials(),
+                    1,
+                    "CONTROL: {fault:?}, driven {driven}, peer {peer}, least room {least}"
+                );
                 world.refuse_dials();
                 world.fault(&dialling, fault);
-                for _ in 0..3 {
-                    let _ = put(&dialling);
-                }
+                puts(&world, &dialling);
                 // A send that fails is told at a later pass than the fault, so the loss is
                 // timed where the session holds no link any more.
                 world.turns_until("the loss", || faces_up(&dialling) == 0);
@@ -157,7 +199,7 @@ fn a_lost_stream_is_dialled_in_the_turn_of_the_loss_and_each_reopen_period_after
                 assert_eq!(
                     world.now_ms(),
                     lost_at,
-                    "{fault:?}, driven {driven}, peer {peer}: dialled again in the turn of the loss"
+                    "{fault:?}, driven {driven}, peer {peer}, least room {least}: dialled again in the turn of the loss"
                 );
                 for round in 3..=5 {
                     let refused_at = world.now_ms();
@@ -165,7 +207,7 @@ fn a_lost_stream_is_dialled_in_the_turn_of_the_loss_and_each_reopen_period_after
                     assert_eq!(
                         world.now_ms() - refused_at,
                         reopen_ms,
-                        "{fault:?}, driven {driven}, peer {peer}: dial {round} one reopen period \
+                        "{fault:?}, driven {driven}, peer {peer}, least room {least}: dial {round} one reopen period \
                          after the last was refused"
                     );
                 }
@@ -262,9 +304,7 @@ fn a_session_under_no_redial_dials_a_lost_stream_no_more_and_is_not_due_at_once(
                     "CONTROL: {fault:?}, driven {driven}, peer {peer}"
                 );
                 world.fault(&dialling, fault);
-                for _ in 0..3 {
-                    let _ = put(&dialling);
-                }
+                puts(&world, &dialling);
                 assert!(
                     world.turn_until(|| faces_up(&dialling) == 0),
                     "{fault:?}, driven {driven}, peer {peer}: the session saw its link go"
@@ -454,4 +494,41 @@ fn a_link_dialled_again_brings_its_history_and_then_the_puts_made_after_it() {
         );
     }
     world.end([dialling, listening]);
+}
+
+/// A put that waits for room no turn gives back, as the test's thread is the one that turns the
+/// world, ends the run and says so, not the runner's deadline: run in a process of its own, which
+/// it ends. Turned red by a world whose waits read its time once and sleep
+/// (`WorldTime::tell`), whose run never ends.
+#[cfg(feature = "config-limits")]
+#[test]
+fn a_put_waiting_on_a_world_its_own_thread_turns_ends_the_run_by_name() {
+    const WAITS: &str = "WZ_SIM_WORLD_WAITS";
+    if std::env::var_os(WAITS).is_some() {
+        let world = World::new();
+        let _listening = world.listening();
+        least_room(&world, true);
+        let dialling = world.dialling();
+        world.turns_until("the link to come up", || faces_up(&dialling) == 1);
+        world.fault(&dialling, Fault::SendFails);
+        for _ in 0..3 {
+            let _ = put(&dialling);
+        }
+        // Reached by a world whose waits ended: the process then ends well, and the test is red.
+        std::process::exit(0);
+    }
+    let ran = std::process::Command::new(std::env::current_exe().expect("this test's executable"))
+        .args([
+            "redial_world::a_put_waiting_on_a_world_its_own_thread_turns_ends_the_run_by_name",
+            "--exact",
+        ])
+        .env(WAITS, "1")
+        .output()
+        .expect("the test runs again");
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(
+        !ran.status.success() && said.contains("STALL: a call waits on the world's time"),
+        "{:?}: {said}",
+        ran.status
+    );
 }
