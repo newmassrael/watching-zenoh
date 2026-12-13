@@ -38,6 +38,10 @@ pub(crate) enum Head {
     /// no data from.
     #[cfg(feature = "reassembly")]
     Fragment(crate::inbound::FragmentHead<InPlaceExtChain>, usize),
+    /// A lean lowlatency unit, the whole of it a batch: what a link's receive reads a unit of an
+    /// established lean session as, ahead of its head ([`read_head`] answers none).
+    #[cfg(all(feature = "transport-lowlatency", feature = "session-unicast"))]
+    Lean,
     /// Any other message, which carries no data: the receive's control arm reads it.
     Control,
     /// A `Frame` or a `Fragment` refused whole, with the error its head's decode gave, or none
@@ -49,8 +53,10 @@ pub(crate) enum Head {
 /// unit lies: a `Frame`'s, and a `Fragment`'s in a build that reassembles, judged by its own
 /// extension chain under `rules`, as zenoh's decode of either refuses a chain with a mandatory
 /// entry it does not know; every other id is the control arm's.
-// Out of line where a link's receive and a member's both read a head here.
+// Out of line where a link's receive and a member's both read a head here; where only a link's
+// does, inlined into its read of a unit as if written there.
 #[cfg_attr(wz_group_walk, inline(never))]
+#[cfg_attr(not(wz_group_walk), inline)]
 pub(crate) fn read_head(rules: crate::ext_admit::ChainRules, unit: &[u8]) -> Head {
     match unit.first().map(|header| header & 0x1F) {
         Some(wire_const::T_MID_FRAME) => match crate::inbound::frame_head_in_place(rules, unit) {

@@ -1510,8 +1510,7 @@ where
     {
         // A dispatch that stopped inside a unit for a fragment that waits for a chain buffer, not
         // because the host took no further record.
-        resume.for_buffer =
-            matches!(stop, Some((_, Some(_)))) && units.last == DatagramPath::FragmentHeld;
+        resume.for_buffer = units.for_buffer && stop.is_some();
         if stop.is_some() {
             resume.at = stop;
         }
@@ -1523,7 +1522,8 @@ where
 
 /// The receive of a link's datagram as the walk of its units reads it ([`dispatch_units`]): each
 /// unit dispatched by [`dispatch_unit`] in the frame the datagram lies in, with what the receive
-/// stages its fragments in (`stage`), and the paths the first and the last unit took.
+/// stages its fragments in (`stage`), the path the first unit took, and whether a unit the walk
+/// stopped in waits for a chain buffer.
 #[cfg(feature = "codec-frame")]
 struct LinkUnits<'a, 'u, R: SessionRuntime, T: TimeSource, G, F: ?Sized> {
     frame: UnitFrame<'u>,
@@ -1536,9 +1536,11 @@ struct LinkUnits<'a, 'u, R: SessionRuntime, T: TimeSource, G, F: ?Sized> {
     on_event: &'a mut F,
     /// The path of the first unit read.
     first: Option<DatagramPath>,
-    /// The path of the last unit read: where the walk stopped inside it, whether it stopped for a
-    /// fragment that waits for a chain buffer.
-    last: DatagramPath,
+    /// Whether the unit the walk stopped inside is a fragment that waits for a chain buffer
+    /// (`DatagramPath::FragmentHeld`), not one whose host took no further record. Only a build
+    /// with an allocator keeps a datagram to read on from.
+    #[cfg(feature = "alloc")]
+    for_buffer: bool,
 }
 
 #[cfg(feature = "codec-frame")]
@@ -1566,7 +1568,8 @@ impl<'a, 'u, R: SessionRuntime, T: TimeSource, G, F: ?Sized> LinkUnits<'a, 'u, R
             stage,
             on_event,
             first: None,
-            last: DatagramPath::InPlace,
+            #[cfg(feature = "alloc")]
+            for_buffer: false,
         }
     }
 }
@@ -1594,7 +1597,10 @@ where
             self.on_event,
         );
         self.first.get_or_insert(path);
-        self.last = path;
+        #[cfg(feature = "alloc")]
+        if stopped {
+            self.for_buffer = path == DatagramPath::FragmentHeld;
+        }
         (used, stopped)
     }
 
@@ -2826,28 +2832,11 @@ where
     (DatagramPath::FragmentInPlace, unit.len(), false)
 }
 
-/// What the front of a unit is, read once off its header ([`read_unit`]): an admissible `Frame`,
-/// or (on a path that reassembles) an admissible `Fragment`, each decoded up to its payload, with
-/// the offset at which the payload starts; on a lean lowlatency session, a unit that is a batch
-/// from its first byte; a transport message that carries no data, read by the control arm; or a
-/// `Frame` or a `Fragment` refused whole, with the error its head's decode gave, if it gave one.
+/// What the front of a unit is, read once off its header ([`read_unit`]): the head a group
+/// member's walk reads too, or on a lean lowlatency session a unit that is a batch from its first
+/// byte (`Unit::Lean`).
 #[cfg(feature = "codec-frame")]
-enum Unit {
-    Frame(
-        crate::inbound::FrameHead<crate::inbound::InPlaceExtChain>,
-        usize,
-    ),
-    #[cfg(feature = "reassembly")]
-    Fragment(
-        crate::inbound::FragmentHead<crate::inbound::InPlaceExtChain>,
-        usize,
-    ),
-    /// A lean lowlatency unit: the whole unit is the batch.
-    #[cfg(feature = "transport-lowlatency")]
-    Lean,
-    Control,
-    Refused(Refused, Option<crate::parse_error::InboundParseError>),
-}
+use crate::unit_walk::Head as Unit;
 
 /// The unit at `unit`'s front, by the message id its header names, read once: a `Frame`'s head,
 /// and a `Fragment`'s in a build that reassembles, decoded where the unit lies and judged by its
@@ -2870,14 +2859,7 @@ fn read_unit<R: SessionRuntime, T: TimeSource>(
             Some(_) => Unit::Lean,
         };
     }
-    // The head a group member's walk reads too (`unit_walk::read_head`).
-    match crate::unit_walk::read_head(actions.chain_rules(), unit) {
-        crate::unit_walk::Head::Frame(head, payload_at) => Unit::Frame(head, payload_at),
-        #[cfg(feature = "reassembly")]
-        crate::unit_walk::Head::Fragment(head, payload_at) => Unit::Fragment(head, payload_at),
-        crate::unit_walk::Head::Control => Unit::Control,
-        crate::unit_walk::Head::Refused(refused, error) => Unit::Refused(refused, error),
-    }
+    crate::unit_walk::read_head(actions.chain_rules(), unit)
 }
 
 /// R77/R84 — compare the session's lease baseline against `params.lease` and
