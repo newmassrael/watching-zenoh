@@ -6,30 +6,48 @@
 //! from the faces they ask, so that the order of the asking, the sending and the giving back is
 //! one function a test drives without a link. A publish to a set of nodes (`publish-targets`) is
 //! sent under the same promises, every face of the set or none, each pass judged by
-//! `wz_session_core::atomic_tx::decide_set`.
+//! `wz_session_core::atomic_tx::Rooms::decide_set`.
 //!
 //! Upstream has no such form: its router sends a publish to each face on its own terms. The
 //! form is wz's, and a session whose policy does not admit it refuses it by name.
 
+use alloc::boxed::Box;
+#[cfg(wz_on_use)]
 use alloc::vec::Vec;
+#[cfg(not(wz_on_use))]
+use core::mem::MaybeUninit;
 
 use wz_capi_port::FanoutError;
 #[cfg(wz_atomic_tx)]
 use wz_session_core::admission_retry::AdmissionRetry;
+#[cfg(not(wz_face_places))]
 use wz_session_core::atomic_tx::LegRoom;
 #[cfg(wz_atomic_tx)]
-use wz_session_core::atomic_tx::{decide, AllOrNone};
+use wz_session_core::atomic_tx::{AllOrNone, Rooms};
 use wz_session_core::link::RoomPermit;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::qos::Priority;
-use wz_session_core::session_actions::EgressAsk;
+use wz_session_core::session_actions::{EgressAsk, PushRoom};
 
-/// One face's promise: the place of the face, the Push built for its link as the link's egress
-/// gate left it, the express flag and the band it leaves with, the room its link promised for
-/// every frame of it and the reference of shared memory the Push names, each given back as it
-/// drops unless the Push is sent under it.
-pub(in crate::engine) struct Promised {
-    pub(in crate::engine) at: usize,
+use crate::arena::DroppedOn;
+#[cfg(not(wz_on_use))]
+use crate::arena::MAX_FACE_SETS;
+
+/// One face's promise, given back as it drops unless the put's Push is sent under it: the room its
+/// link promised for every frame of the Push the link writes from the put's parts, which holds
+/// nothing of the Push; or, for a put the link is sent as an owned message, that message and its
+/// room.
+pub(in crate::engine) enum Promised {
+    Parts(PushRoom),
+    Owned(Box<OwnedPush>),
+}
+
+/// The promise of a face whose Push is an owned message: the descriptor of a buffer of shared
+/// memory, or the Push of a link that does not take the put from its parts
+/// (`lent_push::LENT_PUBLICATION_MAY_DECLINE`). The Push as the link's egress gate left it, the
+/// express flag and the band it leaves with, the room its link promised for every frame of it and
+/// the reference of shared memory it names.
+pub(in crate::engine) struct OwnedPush {
     pub(in crate::engine) msg: NetworkMessage,
     pub(in crate::engine) express: bool,
     pub(in crate::engine) priority: Priority,
@@ -65,89 +83,168 @@ impl HeldShm {
     }
 }
 
-/// The promise of the face at place `at` taken out of `held`, the promises of a pass that
-/// committed: `None` for a face that made none, or whose promise was taken already.
-pub(in crate::engine) fn promised_at(held: &mut [Option<Promised>], at: usize) -> Option<Promised> {
-    held.iter_mut()
-        .find(|promised| promised.as_ref().is_some_and(|promised| promised.at == at))
-        .and_then(Option::take)
+/// The promises a publish holds between asking its faces for room and sending to them, each at its
+/// face's place: one for every pass of the publish, emptied by each pass that sends nothing
+/// ([`Self::give_back`]).
+///
+/// A row for each face a session holds at most, on the publishing thread's stack, so a publish
+/// sent under promises takes nothing of the heap after the open. A build whose tables take their
+/// memory on use, whose bound on the faces is no size it reserves, takes the rows it uses from the
+/// allocator.
+pub(in crate::engine) struct Promises<H = Promised> {
+    /// The places whose rows were written since the last [`Self::give_back`].
+    on: DroppedOn,
+    #[cfg(not(wz_on_use))]
+    rows: [MaybeUninit<Option<H>>; MAX_FACE_SETS],
+    #[cfg(wz_on_use)]
+    rows: Vec<(usize, H)>,
+}
+
+impl<H> Promises<H> {
+    /// No promise.
+    pub(in crate::engine) fn none() -> Self {
+        Self {
+            on: DroppedOn::none(0),
+            #[cfg(not(wz_on_use))]
+            rows: [const { MaybeUninit::uninit() }; MAX_FACE_SETS],
+            #[cfg(wz_on_use)]
+            rows: Vec::new(),
+        }
+    }
+
+    /// The places of the faces that promised since the last [`Self::give_back`].
+    #[cfg(wz_face_places)]
+    pub(in crate::engine) fn places(&self) -> &DroppedOn {
+        &self.on
+    }
+
+    /// Keep `held`, the promise of the face at place `at`, in place of one kept for it before:
+    /// whether it was kept. A place past the build's faces is no face's, and its promise is given
+    /// back.
+    #[cfg(not(wz_on_use))]
+    pub(in crate::engine) fn keep(&mut self, at: usize, held: H) -> bool {
+        drop(self.take(at));
+        let Some(row) = self.rows.get_mut(at) else {
+            return false;
+        };
+        row.write(Some(held));
+        self.on.insert(at);
+        true
+    }
+
+    /// The promise of the face at place `at`, taken out: `None` for a face that made none, or
+    /// whose promise was taken already.
+    #[cfg(not(wz_on_use))]
+    pub(in crate::engine) fn take(&mut self, at: usize) -> Option<H> {
+        if !self.on.contains(at) {
+            return None;
+        }
+        let row = self.rows.get_mut(at)?;
+        // SAFETY: a place enters `on` only once its row is written (`Self::keep`).
+        unsafe { row.assume_init_mut() }.take()
+    }
+
+    /// See the form of a build that reserves its rows.
+    #[cfg(wz_on_use)]
+    pub(in crate::engine) fn keep(&mut self, at: usize, held: H) -> bool {
+        drop(self.take(at));
+        self.rows.push((at, held));
+        self.on.insert(at);
+        true
+    }
+
+    /// See the form of a build that reserves its rows.
+    #[cfg(wz_on_use)]
+    pub(in crate::engine) fn take(&mut self, at: usize) -> Option<H> {
+        let row = self.rows.iter().position(|(place, _)| *place == at)?;
+        Some(self.rows.swap_remove(row).1)
+    }
+
+    /// Give every promise still held back.
+    pub(in crate::engine) fn give_back(&mut self) {
+        #[cfg(not(wz_on_use))]
+        if let Some(last) = self.on.last() {
+            for at in 0..=last {
+                drop(self.take(at));
+            }
+        }
+        #[cfg(wz_on_use)]
+        self.rows.clear();
+        self.on = DroppedOn::none(0);
+    }
+}
+
+impl<H> Drop for Promises<H> {
+    fn drop(&mut self) {
+        self.give_back();
+    }
 }
 
 /// What each face's egress gate answered of a publish's Push when a pass first asked it, by the
 /// face's place. A rule that keeps what it admitted (a rate limit) counts a Push each time it is
 /// asked whether it leaves, so a further pass asks a face its gate admitted for the QoS alone and
 /// does not ask one it refused: the Push is one message, however many passes offer it.
-#[derive(Default)]
 pub(in crate::engine) struct Verdicts {
-    answered: Vec<(usize, bool)>,
+    answered: DroppedOn,
+    /// The faces of those whose gate admitted it.
+    admitted: DroppedOn,
 }
 
 impl Verdicts {
+    /// No face asked yet.
+    pub(in crate::engine) const fn none() -> Self {
+        Self {
+            answered: DroppedOn::none(0),
+            admitted: DroppedOn::none(0),
+        }
+    }
+
     /// How the gate of the face at `at` is asked on this pass: whole when no pass asked it yet,
     /// its QoS alone once it admitted the Push, and not at all once it refused it (`None`).
     pub(in crate::engine) fn ask_at(&self, at: usize) -> Option<EgressAsk> {
-        match self.answered.iter().find(|(place, _)| *place == at) {
-            None => Some(EgressAsk::Admission),
-            Some((_, true)) => Some(EgressAsk::Qos),
-            Some((_, false)) => None,
+        if !self.answered.contains(at) {
+            Some(EgressAsk::Admission)
+        } else if self.admitted.contains(at) {
+            Some(EgressAsk::Qos)
+        } else {
+            None
         }
     }
 
     /// Keep what the gate of the face at `at` answered when it was first asked: a later answer
     /// does not replace it.
     pub(in crate::engine) fn note(&mut self, at: usize, admitted: bool) {
-        if !self.answered.iter().any(|(place, _)| *place == at) {
-            self.answered.push((at, admitted));
+        if !self.answered.contains(at) {
+            self.answered.insert(at);
+            if admitted {
+                self.admitted.insert(at);
+            }
         }
-    }
-}
-
-/// What one pass of asking the faces found: each face's answer, in the order asked, and the
-/// promises of the faces that had room.
-pub(in crate::engine) struct Asked<H = Promised> {
-    pub(in crate::engine) rooms: Vec<LegRoom>,
-    pub(in crate::engine) held: Vec<H>,
-}
-
-impl<H> Default for Asked<H> {
-    fn default() -> Self {
-        Self {
-            rooms: Vec::new(),
-            held: Vec::new(),
-        }
-    }
-}
-
-impl<H> Asked<H> {
-    /// Whether the last face asked had too little room: an all-or-none pass ends there, and no
-    /// further face is asked.
-    pub(in crate::engine) fn short(&self) -> bool {
-        self.rooms.last() == Some(&LegRoom::NoRoom)
     }
 }
 
 /// The passes of a publish that reaches all of its faces or none. `ask` makes one pass of
-/// phase one, every face asked for its promise; when no face had too little (`decide`), `send`
-/// is handed every promise and sends each face its frames under it, and its answer ends the
-/// publish as `Some`. A pass that found a face short of room gives every promise back before
-/// anything else, and ends the publish as `None`, sent to no face, unless `retry` states further
-/// passes: `wait` is then asked for its delay and the faces are asked again. A refusal from
-/// `ask` or `send` ends the publish with it.
+/// phase one, every face asked for its promise, which it keeps in the publish's promises; when no
+/// face had too little (`Rooms::decide`), `send` is handed them and sends each face its frames
+/// under its own, and its answer ends the publish as `Some`. A pass that found a face short of
+/// room gives every promise back before anything else, and ends the publish as `None`, sent to no
+/// face, unless `retry` states further passes: `wait` is then asked for its delay and the faces
+/// are asked again. A refusal from `ask` or `send` ends the publish with it.
 #[cfg(wz_atomic_tx)]
 pub(in crate::engine) fn passes<H>(
     retry: Option<AdmissionRetry>,
-    mut ask: impl FnMut() -> Result<Asked<H>, FanoutError>,
-    mut send: impl FnMut(Vec<H>) -> Result<usize, FanoutError>,
+    mut ask: impl FnMut(&mut Promises<H>) -> Result<Rooms, FanoutError>,
+    mut send: impl FnMut(&mut Promises<H>) -> Result<usize, FanoutError>,
     mut wait: impl FnMut(u16),
 ) -> Result<Option<usize>, FanoutError> {
     let mut passes_left = retry.map_or(0, |retry| retry.attempts);
+    let mut promises = Promises::none();
     loop {
-        let Asked { rooms, held } = ask()?;
-        match decide(&rooms) {
-            AllOrNone::Commit => return send(held).map(Some),
+        match ask(&mut promises)?.decide() {
+            AllOrNone::Commit => return send(&mut promises).map(Some),
             AllOrNone::Abort => {
                 // Given back before the wait, so that the room is free for others meanwhile.
-                drop(held);
+                promises.give_back();
                 let (Some(retry), Some(left)) = (retry, passes_left.checked_sub(1)) else {
                     return Ok(None);
                 };
@@ -223,16 +320,16 @@ pub(in crate::engine) enum NodesPass {
     Lost,
 }
 
-#[cfg(all(test, wz_atomic_tx))]
-mod tests {
+#[cfg(test)]
+mod promises_tests {
     use super::*;
-    use core::cell::{Cell, RefCell};
+    use core::cell::Cell;
 
     /// A promise that counts itself held while it lives.
-    struct Held<'a>(&'a Cell<usize>);
+    pub(super) struct Held<'a>(&'a Cell<usize>);
 
     impl<'a> Held<'a> {
-        fn new(count: &'a Cell<usize>) -> Self {
+        pub(super) fn new(count: &'a Cell<usize>) -> Self {
             count.set(count.get() + 1);
             Self(count)
         }
@@ -244,16 +341,68 @@ mod tests {
         }
     }
 
-    /// A pass whose faces answer `rooms`, each that had room holding a promise.
-    fn pass<'a>(rooms: &[LegRoom], count: &'a Cell<usize>) -> Asked<Held<'a>> {
-        Asked {
-            rooms: rooms.to_vec(),
-            held: rooms
-                .iter()
-                .filter(|room| **room == LegRoom::Granted)
-                .map(|_| Held::new(count))
-                .collect(),
+    /// A face's promise is taken out once, at its place and no other; one kept again for a place
+    /// gives the one before it back; and every promise not taken is given back as the pass gives
+    /// its own back, or as the publish ends. Turned red by a row dropped twice or never, or by a
+    /// promise handed to another face's send.
+    #[test]
+    fn a_promise_is_taken_once_at_its_place_and_the_rest_are_given_back() {
+        let count = Cell::new(0);
+        let mut promises = Promises::none();
+        assert!(promises.take(0).is_none(), "no face promised");
+        assert!(promises.keep(0, Held::new(&count)));
+        assert!(promises.keep(1, Held::new(&count)));
+        assert!(promises.keep(1, Held::new(&count)), "the face asked again");
+        assert_eq!(count.get(), 2, "one promise a face");
+        drop(promises.take(0).expect("the face promised"));
+        assert!(promises.take(0).is_none(), "taken once");
+        assert_eq!(count.get(), 1, "the other face's stays held");
+        promises.give_back();
+        assert_eq!(count.get(), 0, "the pass gave it back");
+        assert!(promises.take(1).is_none(), "no promise outlives its pass");
+        assert!(promises.keep(1, Held::new(&count)));
+        drop(promises);
+        assert_eq!(count.get(), 0, "the publish ended");
+    }
+
+    /// A place past the faces a session holds keeps no promise and gives it back at once. Turned
+    /// red by a promise leaked there.
+    #[cfg(not(wz_on_use))]
+    #[test]
+    fn a_place_past_the_faces_keeps_no_promise() {
+        let count = Cell::new(0);
+        let mut promises = Promises::none();
+        assert!(promises.keep(MAX_FACE_SETS - 1, Held::new(&count)));
+        assert!(!promises.keep(MAX_FACE_SETS, Held::new(&count)));
+        assert_eq!(count.get(), 1, "the last face's alone");
+    }
+}
+
+#[cfg(all(test, wz_atomic_tx))]
+mod tests {
+    use super::promises_tests::Held;
+    use super::*;
+    use alloc::vec::Vec;
+    use core::cell::{Cell, RefCell};
+    use wz_session_core::atomic_tx::LegRoom;
+
+    /// A pass whose faces answer `rooms`, each that had room keeping its promise in `promises`.
+    fn pass<'a>(
+        rooms: &[LegRoom],
+        count: &'a Cell<usize>,
+        promises: &mut Promises<Held<'a>>,
+    ) -> Rooms {
+        for (at, room) in rooms.iter().enumerate() {
+            if *room == LegRoom::Granted {
+                assert!(promises.keep(at, Held::new(count)));
+            }
         }
+        rooms.iter().copied().collect()
+    }
+
+    /// How many of the first faces hold a promise, each taken out.
+    fn taken(promises: &mut Promises<Held<'_>>) -> usize {
+        (0..4).filter(|at| promises.take(*at).is_some()).count()
     }
 
     /// Every face promised room: every promise is handed to the send, which is the publish's
@@ -263,14 +412,15 @@ mod tests {
         let count = Cell::new(0);
         let answer = passes(
             None,
-            || {
+            |promises| {
                 Ok(pass(
                     &[LegRoom::Granted, LegRoom::Absent, LegRoom::Granted],
                     &count,
+                    promises,
                 ))
             },
-            |held| {
-                assert_eq!(held.len(), 2, "each face that promised room");
+            |promises| {
+                assert_eq!(taken(promises), 2, "each face that promised room");
                 Ok(7)
             },
             |_| panic!("a pass that committed waits for nothing"),
@@ -286,7 +436,7 @@ mod tests {
         let count = Cell::new(0);
         let answer = passes(
             None,
-            || Ok(pass(&[LegRoom::Granted, LegRoom::NoRoom], &count)),
+            |promises| Ok(pass(&[LegRoom::Granted, LegRoom::NoRoom], &count, promises)),
             |_| panic!("nothing is sent once a face had no room"),
             |_| panic!("a publish that states no retry does not wait"),
         );
@@ -307,16 +457,16 @@ mod tests {
                 attempts: 2,
                 delay_ms: 5,
             }),
-            || {
+            |promises| {
                 passes_made.set(passes_made.get() + 1);
                 let rooms = if passes_made.get() < 3 {
                     [LegRoom::Granted, LegRoom::NoRoom]
                 } else {
                     [LegRoom::Granted, LegRoom::Granted]
                 };
-                Ok(pass(&rooms, &count))
+                Ok(pass(&rooms, &count, promises))
             },
-            |held| Ok(held.len()),
+            |promises| Ok(taken(promises)),
             |delay_ms| {
                 assert_eq!(count.get(), 0, "nothing is held across the wait");
                 waits.borrow_mut().push(delay_ms);
@@ -331,9 +481,9 @@ mod tests {
                 attempts: 1,
                 delay_ms: 3,
             }),
-            || {
+            |promises| {
                 spent.set(spent.get() + 1);
-                Ok(pass(&[LegRoom::NoRoom], &count))
+                Ok(pass(&[LegRoom::NoRoom], &count, promises))
             },
             |_| panic!("no pass had room"),
             |_| {},
@@ -352,7 +502,7 @@ mod tests {
     fn a_refusal_while_asking_ends_the_publish_with_it() {
         let answer = passes::<()>(
             None,
-            || Err(FanoutError::ExceedsCapacity),
+            |_| Err(FanoutError::ExceedsCapacity),
             |_| panic!("nothing is sent"),
             |_| {},
         );
@@ -366,7 +516,7 @@ mod tests {
     /// refusal a later pass forgets (`Verdicts::note`).
     #[test]
     fn a_faces_gate_is_asked_whole_once_and_a_refusal_keeps_it_out() {
-        let mut verdicts = Verdicts::default();
+        let mut verdicts = Verdicts::none();
         assert_eq!(verdicts.ask_at(3), Some(EgressAsk::Admission), "first pass");
         verdicts.note(3, true);
         verdicts.note(5, false);
@@ -390,8 +540,8 @@ mod tests {
         let count = Cell::new(0);
         let answer = passes(
             None,
-            || Ok(pass(&[LegRoom::Absent], &count)),
-            |held| Ok(held.len()),
+            |promises| Ok(pass(&[LegRoom::Absent], &count, promises)),
+            |promises| Ok(taken(promises)),
             |_| {},
         );
         assert_eq!(answer, Ok(Some(0)));

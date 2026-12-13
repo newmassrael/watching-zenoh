@@ -51,18 +51,80 @@ pub enum AllOrNone {
     Abort,
 }
 
-/// The ending of a publish whose links answered `legs` when asked to reserve: [`AllOrNone::Abort`]
-/// when any link had no room, otherwise [`AllOrNone::Commit`]. A publish with no link that takes
-/// part (none, or all absent) commits, because there is nothing for it to be partial over.
+/// The ending of a publish whose links answered `legs` when asked to reserve ([`Rooms::decide`]).
 pub fn decide(legs: &[LegRoom]) -> AllOrNone {
-    if legs.contains(&LegRoom::NoRoom) {
-        AllOrNone::Abort
-    } else {
-        AllOrNone::Commit
+    legs.iter().copied().collect::<Rooms>().decide()
+}
+
+/// What the reserving phase found over the links asked so far: each answer is noted as it is
+/// given ([`Self::note`]), so a pass keeps this and no row for each link it asked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rooms {
+    asked: usize,
+    short: bool,
+    absent: bool,
+}
+
+impl Rooms {
+    /// Note what one more link answered.
+    pub fn note(&mut self, room: LegRoom) {
+        self.asked = self.asked.saturating_add(1);
+        match room {
+            LegRoom::Granted => {}
+            LegRoom::NoRoom => self.short = true,
+            LegRoom::Absent => self.absent = true,
+        }
+    }
+
+    /// How many links answered.
+    pub const fn asked(&self) -> usize {
+        self.asked
+    }
+
+    /// Whether a link had no room: an all-or-none pass asks no further link.
+    pub const fn is_short(&self) -> bool {
+        self.short
+    }
+
+    /// The ending of a publish whose links answered so: [`AllOrNone::Abort`] when any link had no
+    /// room, otherwise [`AllOrNone::Commit`]. A publish with no link that takes part (none, or
+    /// all absent) commits, because there is nothing for it to be partial over.
+    pub const fn decide(&self) -> AllOrNone {
+        if self.short {
+            AllOrNone::Abort
+        } else {
+            AllOrNone::Commit
+        }
+    }
+
+    /// The verdict of a pass of a write to a set of nodes whose asked faces answered so,
+    /// `expected` the faces the take that judged the set found: committed only where every one of
+    /// them was asked and promised room. A face that takes no part, or one fewer face asked than
+    /// the take found, leaves the set short of a node for good, which no wait mends, so it is read
+    /// before a face short of room.
+    pub const fn decide_set(&self, expected: usize) -> SetVerdict {
+        if self.asked < expected || self.absent {
+            return SetVerdict::Missing;
+        }
+        if self.short {
+            return SetVerdict::Short;
+        }
+        SetVerdict::Commit
     }
 }
 
-/// What one pass of a write to a set of nodes found of the faces of the set ([`decide_set`]).
+impl FromIterator<LegRoom> for Rooms {
+    fn from_iter<I: IntoIterator<Item = LegRoom>>(answers: I) -> Self {
+        let mut rooms = Self::default();
+        for room in answers {
+            rooms.note(room);
+        }
+        rooms
+    }
+}
+
+/// What one pass of a write to a set of nodes found of the faces of the set
+/// ([`Rooms::decide_set`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetVerdict {
     /// Every face of the set promised room: each is sent its frames under its promise.
@@ -73,21 +135,6 @@ pub enum SetVerdict {
     /// A face of the set took no part (its link down, or its egress gate refusing the write), or
     /// was not asked: nothing is sent, whatever room the others had.
     Missing,
-}
-
-/// The verdict of a pass of a write to a set of nodes over `rooms`, each asked face's answer,
-/// `expected` the faces the take that judged the set found: committed only where every one of
-/// them was asked and promised room. A face that takes no part, or one fewer face asked than the
-/// take found, leaves the set short of a node for good, which no wait mends, so it is read before
-/// a face short of room.
-pub fn decide_set(rooms: &[LegRoom], expected: usize) -> SetVerdict {
-    if rooms.len() < expected || rooms.contains(&LegRoom::Absent) {
-        return SetVerdict::Missing;
-    }
-    if rooms.contains(&LegRoom::NoRoom) {
-        return SetVerdict::Short;
-    }
-    SetVerdict::Commit
 }
 
 /// Why the atomic form of a publish could not be used.
@@ -134,11 +181,35 @@ pub const fn admit_by(
 mod tests {
     use super::*;
 
+    /// The verdict of a pass whose faces answered `rooms`, `expected` of them found.
+    fn decide_set(rooms: &[LegRoom], expected: usize) -> SetVerdict {
+        rooms
+            .iter()
+            .copied()
+            .collect::<Rooms>()
+            .decide_set(expected)
+    }
+
+    /// A pass keeps a count and what it found of the links, whichever link answered it: a link
+    /// with no room stays noted once another had some. Turned red by an answer that overwrites the
+    /// ones before it, or one not counted.
+    #[test]
+    fn a_pass_keeps_what_every_link_answered() {
+        let mut rooms = Rooms::default();
+        assert_eq!((rooms.asked(), rooms.is_short()), (0, false));
+        rooms.note(LegRoom::NoRoom);
+        rooms.note(LegRoom::Granted);
+        assert_eq!((rooms.asked(), rooms.is_short()), (2, true));
+        assert_eq!(rooms.decide(), AllOrNone::Abort);
+        rooms.note(LegRoom::Absent);
+        assert_eq!(rooms.decide_set(3), SetVerdict::Missing);
+    }
+
     /// Every face of the set promised room: committed; one fewer face asked than the take found,
     /// or a face that takes no part, is missing whatever room the rest had, before a face short
     /// of room is read; a face short of room alone is short; a set the take found no face for
     /// commits with nothing to send. Turned red by a verdict that commits with a face missing
-    /// (`rooms.len() < expected` dropped), or reads a missing face as short, which would wait
+    /// (`self.asked < expected` dropped), or reads a missing face as short, which would wait
     /// for room a lost link never makes.
     #[test]
     fn a_set_commits_only_with_every_face_of_it_promising_room() {

@@ -103,6 +103,8 @@ class = "E"
 tier = "presubmit"
 cadence = "change"
 reason = "its hosted job (codegen-verify) provisions what it runs against on the machine, which the key does not hold"
+# It writes the transport chart's TLA+ modules again and compares them with the committed ones.
+decl = ["docs/formal/transport/**"]
 
 [[lane]]
 id = "Bc"
@@ -1829,3 +1831,15 @@ nondet = ["scheduler", "wall-clock", "cores"]
 sample = { runs = 5, passes = 5 }
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-pico", "crates:wz-capi-pico-lib", "crates:wz-integration-tests"]
+
+[[lane]]
+id = "Msr"
+fn = "layer_msr_measurements"
+class = "S"
+tier = "postsubmit"
+cadence = "change"
+reason = "each leg prints figures measured in wall-clock time on the host's cores"
+nondet = ["wall-clock", "cores", "scheduler"]
+# One run: a leg asserts only the population behind its figures, which one run judges, and the
+# figures of more runs at one tree are read side by side from their logs, not voted on.
+sample = { runs = 1, passes = 1 }
