@@ -3,7 +3,7 @@
   "models": [
     {
       "module": "AppTransportService",
-      "decision": "zext_transport_t contract, crates/wz-capi-core/include/zext.h, \"the program's transport\"",
+      "decision": "zext_transport_t contract, crates/wz-capi-core/include/zext/transport.h, \"the program's transport\"",
       "abstract": true,
       "runs": []
     },
@@ -151,6 +151,13 @@
           "promise": "broken"
         },
         {
+          "config": "AppTransport_without_no_close_on_gone_owed.cfg",
+          "expect": "violates",
+          "property": "CloseOwedByLetGo",
+          "without": "NoCloseOnGone",
+          "promise": "broken"
+        },
+        {
           "config": "AppTransport_without_free_when_no_call_out.cfg",
           "expect": "violates",
           "invariant": "NothingOnFreed",
@@ -230,6 +237,13 @@
           "against": "ProgramClosedForgetsUp in place of ProgramClosed: an end that forgets whether the link came up, a link up that the program says is gone answering its open refused",
           "promise": "kept",
           "why": "the promise names no answer to an open: the mapping reads an ended link the same whether it came up first (StOf), so the table refines it with the mutant in"
+        },
+        {
+          "config": "AppTransport_mutant_end_takes_back_close.cfg",
+          "expect": "violates",
+          "property": "CloseOwedUntilClosed",
+          "against": "ProgramClosedTakesBackClose in place of ProgramClosed: an end the program tells while the session is letting the link go takes back the close the link owes",
+          "promise": "broken"
         },
         {
           "config": "AppTransport_without_one_call_per_link_mutant_close_kept_due.cfg",

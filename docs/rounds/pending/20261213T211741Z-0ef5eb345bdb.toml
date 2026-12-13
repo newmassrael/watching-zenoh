@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Quantify no lifecycle property over an empty set and show each transfer check fail.
+'''
+changes = '''
+- fix(formal): Quantify no lifecycle property over an empty set.
+- test(formal): Show each check of the transfer model fail.
+- docs(zext): Say a close may follow an end the program told.
+- docs(formal): State who closes a link both sides end.
+'''
+verification = '''
+- formal shards 0 to 5: the only legs left red are five recorded state counts and two symbolic legs on one engine operator; shard 2 lost its machine before its end
+'''
+carry = '''
+- the five counts await the owner; the engine operator is mended upstream; shard 2 is read again
+'''
