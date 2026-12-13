@@ -9026,6 +9026,22 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5750": {
+      "decision_summary": "Read the package tools' environment by name, and judge the leg records apart from C0s.",
+      "changes_bullets": [
+        "fix(legs): Judge the gate's leg records in a module of its own.",
+        "fix(pico-package): Read a build's source variable by its name."
+      ],
+      "verification_bullets": [
+        "selftests of nondefault_legs, nondefault_records, pico_windows_package; the record check over 959 legs; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "lane_digest --check is run beside the landing"
+      ]
     }
   },
   "inventory_entries": {
