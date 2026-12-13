@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read the census's shards from the commit the plan judges, so a nightly runs as many as there are.
+'''
+changes = '''
+- fix(ci): Read the census's shards from the commit the plan judges.
+'''
+verification = '''
+- lane_verdicts --check and --selftest 121/121; test_sets --check and --selftest 67/67; two named wz-verify tests; clippy of wz-verify
+'''
+carry = '''
+- the next hosted nightly is the first to make its matrix this way
+'''
