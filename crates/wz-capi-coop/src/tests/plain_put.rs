@@ -9,7 +9,7 @@
 
 use std::sync::atomic::Ordering;
 
-#[cfg(all(wz_prepared_puts, wz_face_places))]
+#[cfg(wz_prepared_puts)]
 use wz_capi_port::BatchStep;
 #[cfg(wz_prepared_puts)]
 use wz_capi_port::SubscriberSink;
@@ -1068,23 +1068,71 @@ fn a_lifted_filters_bare_puts_are_prepared_with_no_subscriber_declared() {
     });
 }
 
+/// How many puts read their write filter's word for their way (`Session::way_of`).
+#[cfg(wz_prepared_puts)]
+fn ways(engine: &IpEngine) -> usize {
+    engine.takes.ways.load(Ordering::SeqCst)
+}
+
+/// A publisher's bare put is asked for as prepared before its way is read where each face's place
+/// is apart, and under the session's send lock where the build names `window-joins`: the plan a
+/// take found standing says what its filter's word would, so a prepared put reads no word. A
+/// send-lock build without the switch reads the word of every put and sends as many prepared.
+/// CONTROL: the put that plans and the one that prepares read it once each, and every put reaches
+/// the router. Turned red by a build that reads a put's way before it asks for the prepared put
+/// (`Session::put_on_links`), or that never asks for it (`Session::put_on_faces`).
+#[cfg(wz_prepared_puts)]
+#[test]
+fn a_prepared_put_reads_no_way_where_it_is_asked_for_first() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        let (ready, read) = (prepared(&engine), ways(&engine));
+        for _ in 0..5 {
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
+        assert_eq!(
+            prepared(&engine) - ready,
+            3,
+            "each put after the one that plans and the one that prepares"
+        );
+        let first = cfg!(any(wz_face_places, wz_window_joins));
+        assert_eq!(
+            ways(&engine) - read,
+            if first { 2 } else { 5 },
+            "CONTROL: the two puts no plan prepared read the word, the prepared ones none"
+        );
+        sim.reads_until(&engine, "the router to receive every put", || {
+            router.seen(|s| s.pushes) == 5
+        });
+    });
+}
+
 /// How many puts were appended to the frame a link held open in the program's batch window.
-#[cfg(all(wz_prepared_puts, wz_face_places))]
+#[cfg(wz_prepared_puts)]
 fn joined(engine: &IpEngine) -> usize {
     engine.takes.joined.load(Ordering::SeqCst)
 }
 
 /// A publisher's bare puts sent as prepared, while the program's batch window is open, are
-/// appended to the frame the first of them opened, and every put of the window reaches the router
-/// once the window stops, in a build that counts the network's messages as in one that does not:
-/// there each put of the window is counted once, the joined ones as the one that opened the frame.
-/// CONTROL: the puts before the window and after it join none. Turned red by a put that asks the
-/// link as any send does while a frame is open (`LinkLeg::joins`), by one that joins a frame
-/// outside a window, by a build whose counters keep a put from joining, or by a joined put the
-/// counters miss (`SessionLinkActions::count_joined_push`).
-#[cfg(all(wz_prepared_puts, wz_face_places))]
+/// appended to the frame the first of them opened where the build names `window-joins`, and every
+/// put of the window reaches the router once the window stops, in a build that counts the
+/// network's messages as in one that does not: there each put of the window is counted once, the
+/// joined ones as the one that opened the frame. A build without the switch joins none, each put
+/// sent as any send is. CONTROL: the puts before the window and after it join none. Turned red by
+/// a put that asks the link as any send does while a frame is open (`LinkLeg::joins`), by one
+/// that joins a frame outside a window or in a build without the switch, by a build whose counters
+/// keep a put from joining, or by a joined put the counters miss
+/// (`SessionLinkActions::count_joined_push`), in each form that sends a prepared put, each face's
+/// own place's and the session's send lock's.
+#[cfg(wz_prepared_puts)]
 #[test]
-fn a_prepared_put_joins_the_frame_a_window_holds_open() {
+fn a_prepared_put_joins_the_frame_a_window_holds_open_where_the_build_names_it() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
@@ -1106,7 +1154,8 @@ fn a_prepared_put_joins_the_frame_a_window_holds_open() {
         assert_eq!(engine.batch_all(BatchStep::Start), 1, "the link's window");
         bare_puts(6);
         assert_eq!(prepared(&engine) - ready, 6, "each is sent as prepared");
-        assert_eq!(joined(&engine), 5, "the first opens the frame");
+        let joins = if cfg!(wz_window_joins) { 5 } else { 0 };
+        assert_eq!(joined(&engine), joins, "the first opens the frame");
         #[cfg(feature = "transport-stats")]
         assert_eq!(
             engine.transport_stats().tx.n_msgs_total() - counted,
@@ -1118,9 +1167,73 @@ fn a_prepared_put_joins_the_frame_a_window_holds_open() {
             router.seen(|s| s.pushes) == 9
         });
         bare_puts(2);
-        assert_eq!(joined(&engine), 5, "CONTROL: the window is closed");
+        assert_eq!(joined(&engine), joins, "CONTROL: the window is closed");
         sim.reads_until(&engine, "the router to receive every put", || {
             router.seen(|s| s.pushes) == 11
+        });
+    });
+}
+
+/// The puts of a batch window that state a report each settle it as sent: the first, which opens
+/// the frame, by its send, and the one after it, which the open frame takes with nothing asked of
+/// the link, as it is joined. CONTROL: the second put is joined to the first's frame. Turned red
+/// by a joined put that settles nothing (`LegAfterTake::joins_window`, `Session::legs_unheld`),
+/// whose entry stays as its take noted it, dropped.
+#[cfg(all(wz_write_reports, wz_window_joins, feature = "link-sets"))]
+#[test]
+fn a_put_joined_to_a_windows_frame_settles_its_report_as_sent() {
+    use std::sync::Mutex;
+    use wz_session_core::link_report::{LinkOutcome, LinkReport};
+
+    /// The outcomes of a put's sends, in the order the engine noted them.
+    #[derive(Debug, Default)]
+    struct Outcomes(Mutex<Vec<LinkOutcome>>);
+
+    impl LinkReport for Outcomes {
+        fn note(
+            &self,
+            _slot: Option<wz_session_core::link_restriction::LinkSlot>,
+            _node: Option<&wz_session_core::session_zid::SessionZid>,
+            outcome: LinkOutcome,
+        ) -> Option<usize> {
+            let mut noted = self.0.lock().unwrap();
+            noted.push(outcome);
+            Some(noted.len() - 1)
+        }
+
+        fn settle(&self, entry: usize, outcome: LinkOutcome) {
+            self.0.lock().unwrap()[entry] = outcome;
+        }
+    }
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        assert_eq!(engine.batch_all(BatchStep::Start), 1, "the link's window");
+        for (put, joins) in [("the first", 0), ("the second", 1)] {
+            let report = Outcomes::default();
+            assert_eq!(
+                engine.publish_filtered(
+                    filter,
+                    b"v",
+                    wz_capi_port::FilteredWrite::Options(
+                        &PublishOptions::put().with_link_report(&report),
+                    ),
+                ),
+                FilteredPut::Sent(Ok(0))
+            );
+            assert_eq!(joined(&engine), joins, "CONTROL: {put} put of the window");
+            assert_eq!(
+                report.0.lock().unwrap().as_slice(),
+                [LinkOutcome::Sent],
+                "{put} put's report"
+            );
+        }
+        assert_eq!(engine.batch_all(BatchStep::Stop), 1);
+        sim.reads_until(&engine, "the router to receive both puts", || {
+            router.seen(|s| s.pushes) == 2
         });
     });
 }

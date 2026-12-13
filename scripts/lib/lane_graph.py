@@ -322,6 +322,23 @@ def _laid_out(ref: str, wz: str | None) -> str:
     return ref[len(wz) + 1:] if ref != wz else ""
 
 
+def _excluded(text: str, root: str) -> set[str]:
+    """The directories `[workspace] exclude` names, from the tree's root. cargo makes no package
+    under one a member, whether a member's path dependency reaches it or not."""
+    for header, body in _sections(text):
+        if header != "workspace":
+            continue
+        m = re.search(r"(?ms)^\s*exclude\s*=\s*\[(.*?)\]", body)
+        if m is None:
+            return set()
+        names: list[str] = []
+        for line in m.group(1).splitlines():
+            names.extend(re.findall(r'"([^"]+)"', line.split("#", 1)[0]))
+        return {posixpath.normpath(posixpath.join(root, name)) if root else posixpath.normpath(name)
+                for name in names}
+    return set()
+
+
 def _members(text: str, root: str, manifest_dirs: set[str]) -> set[str]:
     """The member directories `[workspace] members` names (globs resolved against the manifests)."""
     for header, body in _sections(text):
@@ -472,9 +489,11 @@ def _workspace(tree, root: str, manifests: dict[str, str], names: dict[str, str 
     # Other workspace roots below this one are not part of it.
     nested = [d for d in manifests if d != root and _under(d, root)
               and (f"{d}/Cargo.lock" in tree.entries)]
+    excluded = _excluded(manifests[root], root)
 
     def inside(d: str) -> bool:
-        return _under(d, root) and not any(_under(d, n) for n in nested)
+        return (_under(d, root) and not any(_under(d, n) for n in nested)
+                and not any(_under(d, x) for x in excluded))
 
     wz = _wz_laid_out(root, manifests, gitlinks)
     member_dirs = _members(manifests[root], root, set(manifests)) | ({root} if names.get(root) else set())
@@ -2617,6 +2636,29 @@ def selftest() -> int:
     expect("a workspace that carries its wz reads the one it carries",
            held_core is not None and [held_core.packages[k].dirs for k in held_core.find("core")] == [("pin/wz/crates/core",)],
            broken(carried))
+    # A workspace at the root of the tree patches a crate with a copy in a directory it excludes:
+    # cargo makes the copy no member. Red if `exclude` is not read (`_excluded`), which leaves the
+    # copy inside the root and a member like the crates.
+    rooted = {
+        "Cargo.toml": ('[workspace]\nmembers = ["crates/a"]\nexclude = [\n    "third", # copies\n]\n\n'
+                       '[patch.crates-io]\nx = { path = "third/x" }\n'),
+        "Cargo.lock": ('version = 3\n\n[[package]]\nname = "a"\nversion = "0.1.0"\ndependencies = [\n "x",\n]\n\n'
+                       '[[package]]\nname = "x"\nversion = "1.0.0"\n'),
+        "crates/a/Cargo.toml": '[package]\nname = "a"\nversion = "0.1.0"\n\n[dependencies]\nx = "1"\n',
+        "crates/a/src/lib.rs": "\n",
+        "third/x/Cargo.toml": '[package]\nname = "x"\nversion = "1.0.0"\n',
+        "third/x/src/lib.rs": "\n",
+    }
+    root_ws = workspaces(MemoryTree(rooted, {})).get("")
+    expect("a root workspace's excluded patch copy is reached and is no member",
+           root_ws is not None and root_ws.members == tuple(root_ws.find("a"))
+           and [root_ws.packages[k].dirs for k in root_ws.find("x")] == [("third/x",)],
+           root_ws)
+    unexcluded = workspaces(MemoryTree({**rooted, "Cargo.toml": rooted["Cargo.toml"].replace(
+        'exclude = [\n    "third", # copies\n]\n', "")}, {})).get("")
+    expect("without the exclude the copy under the root is a member",
+           unexcluded is not None and sorted(unexcluded.packages[k].name for k in unexcluded.members) == ["a", "x"],
+           unexcluded)
 
     ftree = MemoryTree(FEATURE_FIXTURE)
     fws = workspaces(ftree)["feat"]
@@ -3131,14 +3173,15 @@ def check(root: Path) -> int:
         print(f"lane_graph: FAIL -- workspace {where} does not read as a package graph: {why}", file=sys.stderr)
     if broken(tree):
         return 1
-    ws = spaces.get("crates")
+    ws = spaces.get("")
     if ws is None:
-        print("lane_graph: FAIL -- no crates/ workspace with a Cargo.lock in this tree", file=sys.stderr)
+        print("lane_graph: FAIL -- no workspace with a Cargo.lock at the root of this tree", file=sys.stderr)
         return 1
     session = ws.find("wz-session-core")
     demo = ws.find("wz-ap-demo")
     if not session or not demo:
-        print("lane_graph: FAIL -- wz-session-core or wz-ap-demo is not a package of crates/", file=sys.stderr)
+        print("lane_graph: FAIL -- wz-session-core or wz-ap-demo is not a package of the root workspace",
+              file=sys.stderr)
         return 1
     widened = {ws.packages[k].name for k in reverse_closure(ws, session)}
     alone = {ws.packages[k].name for k in reverse_closure(ws, demo)}

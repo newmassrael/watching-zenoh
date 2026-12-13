@@ -11,7 +11,7 @@
 # table), no semihosting (Zephyr printk via the C `wz_log` seam).
 #
 # Standalone workspace (the empty `[workspace]` table) so cargo does not pull it
-# into crates/Cargo.toml's member build (where thumbv7m is not the host triple).
+# into the root Cargo.toml's member build (where thumbv7m is not the host triple).
 
 [workspace]
 

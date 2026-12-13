@@ -147,7 +147,7 @@ impl SendWait {
 
     /// A frame a face's link holds open in the program's batch window took the message, with
     /// nothing asked of the link.
-    #[cfg(all(feature = "push", wz_face_places))]
+    #[cfg(wz_window_joins)]
     pub(super) fn joined(&self) {
         self.took.set(true);
     }

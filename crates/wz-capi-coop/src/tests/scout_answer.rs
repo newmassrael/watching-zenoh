@@ -99,11 +99,7 @@ impl Drop for Stepped {
 /// What a survey of `group` asking for `what` by the loopback interface heard from the
 /// answering session for `budget_ms`: its role and its locators, `None` when it heard nothing of
 /// it. The survey ends at the first Hello of it.
-fn heard(
-    (group, port): (IpAddr, u16),
-    what: u8,
-    budget_ms: u64,
-) -> Option<(Option<WhatAmI>, Vec<String>)> {
+fn heard((group, port): (IpAddr, u16), what: u8, budget_ms: u64) -> Option<(WhatAmI, Vec<String>)> {
     let answering = config_zid(ANSWERING).expect("a zid");
     let ask = ScoutAsk {
         group,
@@ -160,7 +156,7 @@ fn a_peer_that_answers_is_found_with_the_port_it_listens_on() {
     assert!(!listening[0].ends_with(":0"), "{listening:?}");
 
     let (whatami, locators) = heard(group, ASKS_PEER, 5_000).expect("the scout hears the peer");
-    assert_eq!(whatami, Some(WhatAmI::Peer));
+    assert_eq!(whatami, WhatAmI::Peer);
     assert_eq!(locators, listening);
     until_counted(&session, "the Scout counted as answered", |counts| {
         counts.answered >= 1

@@ -25,10 +25,11 @@
 //! read" is an answer of its own ([`IfaceResolveError::Undetermined`], `None`) and never an empty
 //! table.
 //!
-//! On Windows the one question a multicast socket asks of the system is which adapter carries an
-//! address, read from the adapter table (`GetAdaptersAddresses`) as upstream reads it there; the
-//! others answer that they could not be read, which leaves a socket on the system's own choice of
-//! interface, as the host crate answers them there.
+//! On Windows the questions an `#iface=` asks (the adapter that carries an address, the addresses
+//! and the index of the adapter a name is) are read from the adapter table
+//! (`GetAdaptersAddresses`), where upstream reads them; which adapter an unpinned link or a
+//! scouting window takes is answered as could not be read, which leaves the socket on the interface
+//! the system's routing picks, as the host crate answers it there.
 
 #[cfg(all(target_os = "linux", feature = "interface-list-no-heap"))]
 mod netlink;
@@ -261,12 +262,30 @@ enum Question<'q, 'b> {
 
 /// What a walk saw of the interface a question names: whether an entry of it was listed, and
 /// whether any of its entries said it is up and running.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[derive(Default)]
 struct Seen {
     found: bool,
     up: bool,
     running: bool,
+}
+
+#[cfg(any(unix, windows))]
+impl Seen {
+    /// Why the interface answers with nothing: absent, down or without a carrier, refused in that
+    /// order as upstream refuses it; `Ok` when it is there, up and running.
+    fn usable(&self) -> Result<(), IfaceResolveError> {
+        if !self.found {
+            return Err(IfaceResolveError::NotFound);
+        }
+        if !self.up {
+            return Err(IfaceResolveError::NotUp);
+        }
+        if !self.running {
+            return Err(IfaceResolveError::NotRunning);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(unix)]
@@ -401,15 +420,7 @@ fn unicast_of_interface_in(
     if !read {
         return Err(IfaceResolveError::Undetermined);
     }
-    if !seen.found {
-        return Err(IfaceResolveError::NotFound);
-    }
-    if !seen.up {
-        return Err(IfaceResolveError::NotUp);
-    }
-    if !seen.running {
-        return Err(IfaceResolveError::NotRunning);
-    }
+    seen.usable()?;
     Ok(fold.kept)
 }
 
@@ -896,39 +907,78 @@ pub fn link_interface(v6: bool) -> Result<Option<LinkInterface>, IfaceResolveErr
     Err(IfaceResolveError::Undetermined)
 }
 
-/// See the Windows form of [`multicast_interface_addresses`]: a name is not resolved, and a
-/// locator that names one is left on the system's choice with a warning.
+/// The unicast addresses `keep` takes of the adapter named `name` (its `AdapterName`, its
+/// `FriendlyName` or its `Description`, the names upstream reads an adapter by), read from the
+/// adapter table now and folded into `out`. A name no adapter answers to, and one whose adapters
+/// are all down, are refused as on a POSIX host, where upstream joins by whatever address the table
+/// holds (`commons/zenoh-util/src/net/mod.rs` @
+/// `pub fn get_interface(name: &str) -> ZResult<Option<IpAddr>> {`): a group joined on an adapter
+/// that is down hears nothing and says nothing.
 #[cfg(windows)]
 pub fn unicast_addresses_of_interface(
     name: &str,
     keep: &dyn Fn(&IpAddr) -> bool,
     out: &mut [IpAddr],
 ) -> Result<Kept, IfaceResolveError> {
-    let _ = (name, keep, out);
-    Err(IfaceResolveError::Undetermined)
+    use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
+    let mut fold = Fold::new(out);
+    let mut seen = Seen::default();
+    let read = ask_adapters(
+        u32::from(AF_UNSPEC),
+        &mut AdapterQuestion::UnicastOfName {
+            name,
+            keep,
+            out: &mut fold,
+            seen: &mut seen,
+        },
+    );
+    if !read {
+        return Err(IfaceResolveError::Undetermined);
+    }
+    seen.usable()?;
+    Ok(fold.kept)
 }
 
-/// See [`unicast_addresses_of_interface`]'s Windows form.
+/// The index an IPv6 group is joined on and sent out of, of the adapter named `name`: the
+/// `Ipv6IfIndex` of the adapter whose IPv6 address [`unicast_addresses_of_interface`] gives first,
+/// by the same names and with the same refusals; a name whose adapters hold no IPv6 address has no
+/// such index and is [`IfaceResolveError::NotFound`].
 #[cfg(windows)]
 pub fn interface_index_of_name(name: &str) -> Result<u32, IfaceResolveError> {
-    let _ = name;
-    Err(IfaceResolveError::Undetermined)
+    use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
+    let mut first = None;
+    let mut seen = Seen::default();
+    let read = ask_adapters(
+        u32::from(AF_UNSPEC),
+        &mut AdapterQuestion::IndexOfName {
+            name,
+            first: &mut first,
+            seen: &mut seen,
+        },
+    );
+    if !read {
+        return Err(IfaceResolveError::Undetermined);
+    }
+    seen.usable()?;
+    first.ok_or(IfaceResolveError::NotFound)
 }
 
-/// The `Ipv6IfIndex` of every adapter that holds `address`, read from the IPv4 adapter table as
-/// upstream's `get_index_of_interface` reads it there and folded into `out`; a table that cannot
-/// be read is undetermined, not "no carrier".
+/// The `Ipv6IfIndex` of every adapter that holds `address`, the index upstream's
+/// `get_index_of_interface` gives for an address of either family, read from the adapter table and
+/// folded into `out`; a table that cannot be read is undetermined, not "no carrier". The table of
+/// both families, where upstream reads the IPv4 one alone, which lists no IPv6 address, so that an
+/// `#iface=` that is one would name an address no adapter holds.
 #[cfg(windows)]
 pub fn interface_indices_of_address(
     address: IpAddr,
     out: &mut [u32],
 ) -> Result<Kept, IfaceResolveError> {
-    use windows_sys::Win32::Networking::WinSock::AF_INET;
+    use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
     let mut fold = Fold::new(out);
     let read = ask_adapters(
-        u32::from(AF_INET),
+        u32::from(AF_UNSPEC),
         &mut AdapterQuestion::IndicesOf {
-            address,
+            address: address.to_canonical(),
             out: &mut fold,
         },
     );
@@ -1109,6 +1159,9 @@ pub fn interface_ipv4_of_name(name: &str) -> Option<Ipv4Addr> {
 struct Adapter<'a> {
     /// `Ipv6IfIndex`, which is the index upstream gives for an IPv4 address too.
     ipv6_if_index: u32,
+    /// Whether `OperStatus` says the adapter can pass packets, which an adapter that is disabled
+    /// or has no carrier does not.
+    up: bool,
     /// Every unicast address of the adapter, in the table's order.
     unicast: &'a [IpAddr],
     /// `AdapterName`, the bytes before its NUL.
@@ -1130,6 +1183,19 @@ impl Adapter<'_> {
             || self.friendly_name.iter().copied().eq(name.encode_utf16())
             || self.description.iter().copied().eq(name.encode_utf16())
     }
+
+    /// Whether a question of the adapter `name` takes its answer from this one: it answers to the
+    /// name and is up. What it is is noted in `seen`, the one status of the table standing for an
+    /// interface that is up and one that is running.
+    fn usable_as(&self, name: &str, seen: &mut Seen) -> bool {
+        if !self.answers_to(name) {
+            return false;
+        }
+        seen.found = true;
+        seen.up |= self.up;
+        seen.running |= self.up;
+        self.up
+    }
 }
 
 /// A question of the Windows adapter table, asked of each adapter the one walk of the table hands it
@@ -1148,6 +1214,21 @@ enum AdapterQuestion<'q, 'b> {
         address: IpAddr,
         each: &'q mut dyn FnMut(&str),
         unnamed: &'q mut bool,
+    },
+    /// The unicast addresses `keep` takes of every adapter that answers to `name` and is up, and
+    /// what the walk saw of the adapters of that name.
+    UnicastOfName {
+        name: &'q str,
+        keep: &'q dyn Fn(&IpAddr) -> bool,
+        out: &'q mut Fold<'b, IpAddr>,
+        seen: &'q mut Seen,
+    },
+    /// The `Ipv6IfIndex` of the first adapter that answers to `name`, is up and holds an IPv6
+    /// address, and what the walk saw of the adapters of that name.
+    IndexOfName {
+        name: &'q str,
+        first: &'q mut Option<u32>,
+        seen: &'q mut Seen,
     },
     /// The first IPv4 address of the first adapter that answers to `name` and holds one.
     Ipv4OfName {
@@ -1179,6 +1260,27 @@ impl AdapterQuestion<'_, '_> {
                     Err(_) => **unnamed = true,
                 }
             }
+            AdapterQuestion::UnicastOfName {
+                name,
+                keep,
+                out,
+                seen,
+            } => {
+                if !adapter.usable_as(name, seen) {
+                    return;
+                }
+                for address in adapter.unicast {
+                    if !address.is_multicast() && keep(address) {
+                        out.keep(*address);
+                    }
+                }
+            }
+            AdapterQuestion::IndexOfName { name, first, seen } => {
+                let usable = adapter.usable_as(name, seen);
+                if first.is_none() && usable && adapter.unicast.iter().any(IpAddr::is_ipv6) {
+                    **first = Some(adapter.ipv6_if_index);
+                }
+            }
             AdapterQuestion::Ipv4OfName { name, first } => {
                 if first.is_some() || !adapter.answers_to(name) {
                     return;
@@ -1204,6 +1306,7 @@ fn each_adapter(family: u32, visit: &mut dyn FnMut(&Adapter<'_>)) -> bool {
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH,
     };
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 
     const START_BYTES: u32 = 8192;
     const MAX_RETRIES: u32 = 3;
@@ -1263,6 +1366,7 @@ fn each_adapter(family: u32, visit: &mut dyn FnMut(&Adapter<'_>)) -> bool {
         };
         visit(&Adapter {
             ipv6_if_index: adapter.Ipv6IfIndex,
+            up: adapter.OperStatus == IfOperStatusUp,
             unicast: &unicast,
             adapter_name,
             friendly_name,
@@ -1350,6 +1454,7 @@ mod tests {
     /// them (`AdapterName` in bytes, `FriendlyName` and `Description` in UTF-16) for each visit.
     struct AdapterRow {
         ipv6_if_index: u32,
+        up: bool,
         unicast: alloc::vec::Vec<IpAddr>,
         names: [alloc::string::String; 3],
     }
@@ -1361,6 +1466,7 @@ mod tests {
             let description: alloc::vec::Vec<u16> = row.names[2].encode_utf16().collect();
             question.visit(&Adapter {
                 ipv6_if_index: row.ipv6_if_index,
+                up: row.up,
                 unicast: &row.unicast,
                 adapter_name: row.names[0].as_bytes(),
                 friendly_name: &friendly_name,
@@ -1398,6 +1504,43 @@ mod tests {
         fold.held().to_vec()
     }
 
+    /// What `unicast_addresses_of_interface` answers of a table of `rows`.
+    fn adapter_unicast_of_name(
+        rows: &[AdapterRow],
+        name: &str,
+        keep: &dyn Fn(&IpAddr) -> bool,
+    ) -> Result<alloc::vec::Vec<IpAddr>, IfaceResolveError> {
+        let mut out = [ip("::"); 8];
+        let mut fold = Fold::new(&mut out);
+        let mut seen = Seen::default();
+        ask_rows(
+            rows,
+            &mut AdapterQuestion::UnicastOfName {
+                name,
+                keep,
+                out: &mut fold,
+                seen: &mut seen,
+            },
+        );
+        seen.usable().map(|()| fold.held().to_vec())
+    }
+
+    /// What `interface_index_of_name` answers of a table of `rows`.
+    fn adapter_index_of_name(rows: &[AdapterRow], name: &str) -> Result<u32, IfaceResolveError> {
+        let mut first = None;
+        let mut seen = Seen::default();
+        ask_rows(
+            rows,
+            &mut AdapterQuestion::IndexOfName {
+                name,
+                first: &mut first,
+                seen: &mut seen,
+            },
+        );
+        seen.usable()?;
+        first.ok_or(IfaceResolveError::NotFound)
+    }
+
     /// What `interface_ipv4_of_name` answers of a table of `rows`.
     fn adapter_ipv4_of_name(rows: &[AdapterRow], name: &str) -> Option<Ipv4Addr> {
         let mut first = None;
@@ -1421,6 +1564,7 @@ mod tests {
         let unicast = [ip("10.0.0.9")];
         let named = Adapter {
             ipv6_if_index: 9,
+            up: true,
             unicast: &unicast,
             adapter_name: b"{A9}",
             friendly_name: &wide,
@@ -1470,16 +1614,19 @@ mod tests {
         let rows = alloc::vec![
             AdapterRow {
                 ipv6_if_index: 1,
+                up: true,
                 unicast: alloc::vec![ip("127.0.0.1"), ip("::1")],
                 names: names("{LOOPBACK}"),
             },
             AdapterRow {
                 ipv6_if_index: 12,
+                up: true,
                 unicast: alloc::vec![ip("fe80::5"), ip("10.0.0.5")],
                 names: names("{A}"),
             },
             AdapterRow {
                 ipv6_if_index: 14,
+                up: true,
                 unicast: alloc::vec![ip("fe80::5")],
                 names: names("{B}"),
             },
@@ -1505,16 +1652,19 @@ mod tests {
         let rows = alloc::vec![
             AdapterRow {
                 ipv6_if_index: 1,
+                up: true,
                 unicast: alloc::vec![ip("::1"), ip("127.0.0.1")],
                 names: Default::default(),
             },
             AdapterRow {
                 ipv6_if_index: 12,
+                up: true,
                 unicast: alloc::vec![ip("fe80::5"), ip("10.0.0.5")],
                 names: Default::default(),
             },
             AdapterRow {
                 ipv6_if_index: 14,
+                up: true,
                 unicast: alloc::vec![ip("fe80::5")],
                 names: Default::default(),
             },
@@ -1990,6 +2140,81 @@ mod tests {
         }
     }
 
+    /// An `#iface=` name is the adapters that answer to it and are up: their unicast addresses the
+    /// family filter takes, in the table's order, and the index of the first that holds an IPv6
+    /// one. A name no adapter has is not found, one whose adapters are all down is not up, and one
+    /// that holds nothing of the family answers with none. Turned red by a reading that takes the
+    /// address or the index of an adapter that is down, that reads one of the names alone, or that
+    /// answers a name it knows nothing of as one it could not read.
+    #[test]
+    fn an_adapter_name_answers_with_its_addresses_and_its_index_or_why_not() {
+        let named = |names: [&str; 3]| names.map(alloc::string::String::from);
+        let rows = alloc::vec![
+            AdapterRow {
+                ipv6_if_index: 2,
+                up: false,
+                unicast: alloc::vec![ip("fe80::2"), ip("10.0.0.2")],
+                names: named(["{A2}", "Ethernet", "Intel(R) Ethernet"]),
+            },
+            AdapterRow {
+                ipv6_if_index: 0,
+                up: true,
+                unicast: alloc::vec![ip("10.0.0.4"), ip("224.0.0.251")],
+                names: named(["{A4}", "Ethernet", "Realtek Ethernet"]),
+            },
+            AdapterRow {
+                ipv6_if_index: 5,
+                up: true,
+                unicast: alloc::vec![ip("fe80::5"), ip("10.0.0.5")],
+                names: named(["{A5}", "Ethernet", "Realtek Ethernet"]),
+            },
+            AdapterRow {
+                ipv6_if_index: 7,
+                up: false,
+                unicast: alloc::vec![ip("fe80::7"), ip("192.168.1.7")],
+                names: named(["{A7}", "Wi-Fi", "Wireless Adapter"]),
+            },
+        ];
+        for name in ["{A5}", "Ethernet", "Realtek Ethernet"] {
+            assert_eq!(adapter_index_of_name(&rows, name), Ok(5), "{name}");
+        }
+        assert_eq!(
+            adapter_unicast_of_name(&rows, "Ethernet", &IpAddr::is_ipv4),
+            Ok(alloc::vec![ip("10.0.0.4"), ip("10.0.0.5")]),
+            "the adapters that are up, a group's address left out"
+        );
+        assert_eq!(
+            adapter_unicast_of_name(&rows, "{A5}", &|_| true),
+            Ok(alloc::vec![ip("fe80::5"), ip("10.0.0.5")])
+        );
+        assert_eq!(
+            adapter_unicast_of_name(&rows, "{A4}", &IpAddr::is_ipv6),
+            Ok(alloc::vec::Vec::new()),
+            "up, and holds no address of the family"
+        );
+        assert_eq!(
+            adapter_index_of_name(&rows, "{A4}"),
+            Err(IfaceResolveError::NotFound),
+            "an adapter with no IPv6 address has no index to join an IPv6 group on"
+        );
+        assert_eq!(
+            adapter_unicast_of_name(&rows, "Wi-Fi", &|_| true),
+            Err(IfaceResolveError::NotUp)
+        );
+        assert_eq!(
+            adapter_index_of_name(&rows, "Wi-Fi"),
+            Err(IfaceResolveError::NotUp)
+        );
+        assert_eq!(
+            adapter_unicast_of_name(&rows, "eth0", &|_| true),
+            Err(IfaceResolveError::NotFound)
+        );
+        assert_eq!(
+            adapter_index_of_name(&rows, "eth0"),
+            Err(IfaceResolveError::NotFound)
+        );
+    }
+
     /// An adapter is named by any of its three names, and a name stands for the first IPv4 address
     /// of the first adapter of that name that holds one; a name no adapter answers to names none.
     /// Turned red by a reading of one of the names alone, or one that gave an IPv6 address.
@@ -1999,16 +2224,19 @@ mod tests {
         let rows = alloc::vec![
             AdapterRow {
                 ipv6_if_index: 3,
+                up: true,
                 unicast: alloc::vec![ip("fe80::3")],
                 names: named(["{A3}", "Ethernet", "Intel(R) Ethernet"]),
             },
             AdapterRow {
                 ipv6_if_index: 4,
+                up: true,
                 unicast: alloc::vec![ip("fe80::4"), ip("10.0.0.4"), ip("10.0.0.5")],
                 names: named(["{A4}", "Ethernet", "Realtek Ethernet"]),
             },
             AdapterRow {
                 ipv6_if_index: 7,
+                up: true,
                 unicast: alloc::vec![ip("192.168.1.7")],
                 names: named(["{A7}", "Wi-Fi", "Wireless Adapter"]),
             },
@@ -2129,6 +2357,44 @@ mod adapter_table_tests {
         println!("missing from the interface table: {missing:?}");
         println!("extra in the interface table: {extra:?}");
         assert!(missing.is_empty() && extra.is_empty());
+    }
+
+    /// Each adapter of this host that is up is found by its `AdapterName`, with every address it
+    /// holds, the index of one that holds an IPv6 address the one its IPv6 address finds; a name
+    /// no adapter has is not found. Turned red by a table read for one family, an index of another
+    /// adapter, or a status read wrong.
+    #[test]
+    fn an_adapter_of_this_host_is_found_by_its_name() {
+        let mut adapters: Vec<(String, u32, Vec<IpAddr>)> = Vec::new();
+        assert!(
+            each_adapter(u32::from(AF_UNSPEC), &mut |adapter| {
+                if adapter.up && !adapter.unicast.is_empty() {
+                    adapters.push((
+                        String::from_utf8_lossy(adapter.adapter_name).into_owned(),
+                        adapter.ipv6_if_index,
+                        adapter.unicast.to_vec(),
+                    ));
+                }
+            }),
+            "the adapter table is read"
+        );
+        assert!(!adapters.is_empty(), "the host's loopback is up");
+        for (name, index, unicast) in &adapters {
+            let mut held = [IpAddr::V4(Ipv4Addr::UNSPECIFIED); 64];
+            let kept = unicast_addresses_of_interface(name, &|_| true, &mut held)
+                .unwrap_or_else(|why| panic!("{name}: {why}"));
+            assert_eq!(&held[..kept.len], &unicast[..], "{name}");
+            if let Some(v6) = unicast.iter().find(|address| address.is_ipv6()) {
+                assert_eq!(interface_index_of_name(name), Ok(*index), "{name}");
+                let mut indices = [0u32; 16];
+                let kept = interface_indices_of_address(*v6, &mut indices).expect("the table");
+                assert!(indices[..kept.len].contains(index), "{name} holds {v6}");
+            }
+        }
+        assert_eq!(
+            interface_index_of_name("wz-no-such-interface"),
+            Err(IfaceResolveError::NotFound)
+        );
     }
 
     /// Every address an adapter holds is named, by the table of unicast addresses, as the adapter

@@ -3383,6 +3383,24 @@ implies = ["peer"]
 help = "Each face its own send place: a put to one peer does not wait behind a send to another, a droppable one passes over a peer another send holds, and a declaration holds every peer's place before the session's (wz-own). Off, every face shares one send place, the session's lock, as zenoh-pico sends to every peer under one transmit lock: a put is one leg that writes each peer in turn, and a declaration runs under that lock alone; the multi-threaded library takes one send lock of the session's before that lock, as zenoh-pico's transmit lock, and its read task reads each link without either."
 
 [[capability]]
+id = "window-joins"
+kconfig = "WZ_CAP_WINDOW_JOINS"
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico writes each put of a
+# batch through its transport's serialization of a message
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`). It changes what
+# a put costs, never what reaches the peer, and is off in that preset all the same, its bodies
+# being the library's size. A behaviour of the cooperative engine's sends (wz-capi-coop's feature of
+# the same name, `wz_window_joins`): a library that sends no put under its face's place alone (no
+# peer, or one thread with every face under the session's lock) joins nothing whatever is named,
+# so it implies nothing. The tokio engine's runtime writes each link through a writer of its own.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A put sent while the program's batch window is open is appended to the frame its peer's link holds open, with nothing asked of the link: under each face's own send place, or under the session's send lock of a multi-threaded peer; what reaches the peer is the same either way (wz-own). Off, as zenoh-pico writes each put of a batch through its transport's serialization of a message, each put of the window is sent as any send is, the link asked for its room, and the library links none of the join's bodies."
+
+[[capability]]
 id = "prepared-group-puts"
 kconfig = "WZ_CAP_PREPARED_GROUP_PUTS"
 default = "off"

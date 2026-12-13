@@ -63,7 +63,7 @@ const USER_HZ: f64 = 100.0;
 /// The release build of the demo. A measurement of a debug build is a number about something else,
 /// so unlike the fixtures that only need a working demo this one does not fall back to `target/debug`.
 fn release_demo_binary() -> PathBuf {
-    let demo = artifact("crates/target/release/wz-ap-demo");
+    let demo = artifact("target/release/wz-ap-demo");
     assert!(
         demo.is_file(),
         "{} not found; build it with `cargo build --release -p wz-ap-demo --no-default-features \

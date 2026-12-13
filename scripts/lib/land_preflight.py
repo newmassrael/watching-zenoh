@@ -52,7 +52,8 @@ before submission: nothing of them has to wait for the integrator.
      builds nothing (`changed_gate_selftests.py --range`, gate `arms`), so a table one commit
      changes meets the module that reads it before the landing and not in a lane after it; and what
      the item adds to the findings of the C ABIs' pending records (`abi_register.py --added`, gate
-     `abi`), whose words the landing files into rows that never change;
+     `abi`), whose words the landing files into rows that never change; and the size steps whose change
+     the item carries and files nowhere (`size_register_gate.py --unfiled`, gate `size`);
   6. where the item changes bx.toml: what the integrator's own reader (`bx-fleet decl validate`, the
      installed release's) says of the bx.toml main would hold after the item. The integrator reads
      that file before it looks at any item, and refuses a key its release does not know, so a file
@@ -250,6 +251,12 @@ TIP_GATES = (
     TipGate("abi", "scripts/lib/abi_register.py",
             ("python3", "-I", "-B", "scripts/lib/abi_register.py", "--added", "{range}"),
             judge="its filing and the lanes judge it"),
+    # No gate of the hook: a size step whose change the item carries and no record of it files
+    # (size_register_gate.py, "Landing"). Landed so, the register says of a body main holds that it
+    # waits on a branch, and whoever reads it plans the step again.
+    TipGate("size", "scripts/lib/size_register_gate.py",
+            ("python3", "-I", "-B", "scripts/lib/size_register_gate.py", "--unfiled", "{range}"),
+            judge="Layer C0 judges it after the landing"),
 )
 
 

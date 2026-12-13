@@ -113,7 +113,7 @@ fn a_refused_scouting_locator_is_told_by_its_cause_and_the_key_it_names() {
 fn hello(zid: u8) -> ScoutedHello {
     ScoutedHello {
         version: 0x09,
-        whatami: None,
+        whatami: WhatAmI::Peer,
         zid: [zid].into(),
         locators: Vec::new(),
     }
@@ -165,6 +165,20 @@ fn a_hello_naming_a_zero_zid_is_not_a_scouted_hello() {
     assert!(decode_scouted_hello(&hello_of(&[0, 0])).is_none());
     let named = decode_scouted_hello(&hello_of(&[0, 0x01])).expect("a Hello naming a zid");
     assert_eq!(named.zid, vec![0, 0x01]);
+}
+
+/// A scouting window does not record a Hello whose role bits name no role: it is no Hello, as for
+/// zenoh's decoder. CONTROL: the same Hello of each of the three roles is recorded with it. Turned
+/// red by a read that hands the bits on unjudged.
+#[test]
+fn a_hello_of_no_role_is_not_a_scouted_hello() {
+    let of_role =
+        |bits: u8| decode_scouted_hello(&hello_wire(bits, &[0x0A], &["tcp/10.0.0.1:7447"]));
+    assert!(of_role(0b11).is_none());
+    for role in [WhatAmI::Router, WhatAmI::Peer, WhatAmI::Client] {
+        let hello = of_role(role.to_wire()).expect("CONTROL: a Hello of a role");
+        assert_eq!(hello.whatami, role);
+    }
 }
 
 /// A Hello datagram naming a zid, with no locator, whose chain is the one unit extension headed

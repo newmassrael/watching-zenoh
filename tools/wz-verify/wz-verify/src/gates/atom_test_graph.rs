@@ -445,7 +445,7 @@ pub fn attribute_pulls(features: &Map<String, Value>) -> Owned {
 fn cargo_metadata(cx: &Context) -> Result<Arc<CargoMetadata>, String> {
     let corpus = cx.corpus().map_err(|e| e.to_string())?;
     let run = corpus
-        .cargo_metadata("crates", &["--no-deps", "--format-version", "1"])
+        .cargo_metadata("", &["--no-deps", "--format-version", "1"])
         .map_err(|e| e.to_string())?;
     if run.code != Some(0) {
         return Err(format!(

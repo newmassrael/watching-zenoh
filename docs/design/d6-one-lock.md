@@ -1,6 +1,8 @@
 # One lock: one raw lock, one session monitor, values with one holder (design D6)
 
-Status: design, fixed before code. Nothing below is built yet. Figures marked [measured] are read
+Status: built but for step D6.4, the side tables under the session's monitor, which was closed with
+no code on 2026-12-13, and O5 of `o1-one-owner.md` with it: section 13 reads each step in main's
+code, and each side lock's reader outside the monitor. The sections before 13 are the design as it was fixed before code. Figures marked [measured] are read
 from the size ledger's explain files (the 12-02 ruler, loaded bytes, owner lines) of the case named;
 figures marked [estimate] are this note's, read from the bodies they name, and are what the finished
 replacement is measured against, not results.
@@ -732,6 +734,34 @@ this lane holds too; the locks are D6.4's.
 | step | change | deletes | test, red when | estimate (api) |
 |---|---|---|---|---|
 | D6-L1 | D6.4: each plane's place read under the session's monitor, the plane's own lock gone where every reader of the plane holds the monitor | the planes' own locks and their take and release bodies | the planes' existing tests, unchanged; a test that a plane read beside a hold of the session takes no lock of its own (red when the plane's lock is kept: a counting lock reads a take) | 200 to 800 |
+
+**D6-L1 is closed with no code (2026-12-13), with O5 of `o1-one-owner.md`.** Each side lock was read
+for a reader outside the session's lock, in main's code at `245e758318`, and each has one by
+design:
+
+| lock | the reader outside the session's lock |
+|---|---|
+| `LinkRooms::rooms` | a send that waits for room, made with nothing held (`room_wait.rs` @ `fn look_for_room`), and a put that found the session held |
+| `Session::handed` (the one-lock form) | a put that found the session held, which is why the table is there |
+| `OwedAnswers::held` | the send of an owed answer, made under the face's send place (`owed.rs` @ `fn send_first_at`) |
+| `KeptRequests::kept` | the walk's look before it reads on, and a lent Request let go of after its dispatch (`parked.rs` @ `impl Drop for LentRequest`) |
+| `DeclWatches::table`, `Cell::slot` | the hand-out of a watch's call, which runs the program's code with no lock held |
+| `PathTask::held` | the task's own thread, which waits on the condition paired with it |
+| `Deliveries::others`, `deferred`, the let-go's gate | a thread inside a callback, with nothing of the session held |
+| the planes (`CoopLocks`) | the deliveries between a record and its callback (`plane_lock.rs`) |
+
+A lock put under the monitor would have its reader take the session's lock where it takes its own
+now, which is as many bytes and a longer hold. The bytes were small to begin with: in the images of
+`6e81be7263` the lock's bodies are one each and the session needs them all the same (api: `lock` 18,
+`unlock` 18, `hand_over` 21, `lock_contended` 194, the two calls of the futex 62; client: `lock` 15,
+`lock_held` 20), so a side lock gone gives back its call sites alone. The images of the api and the
+client link no `HandedTable`, `DeclWatches` or `PathTask` body. About 35 takes are left in the api
+image, at 20 to 30 B each [estimate]: 700 to 1,050 B at the most, had every one had no such reader,
+against 0 found.
+
+For O5 the same reading holds: the words it would turn into plain cells (`pending`, `owing`,
+`count`, `lined`) are those a reader asks with no lock before it takes one, so a thread beside the
+session reads each; with no thread they are cells already.
 
 Order: after irb-R1 (the waits' units), so the bodies D6-L1 reads are the ones R1 leaves; each
 plane is read for a reader outside the monitor before its lock goes, and kept where one is found.

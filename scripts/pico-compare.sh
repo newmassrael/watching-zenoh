@@ -294,10 +294,10 @@ wz_artifact_root_init "$root" || exit 2
 
 examples="$root/vendor/zenoh-pico/examples/unix/c11"
 pico_lib="$WZ_ARTIFACTS/target/zenoh-pico-build/lib"
-# The wz library of every mode is built as a deployer receives it (crates/Cargo.toml `ship`: fat LTO, one
+# The wz library of every mode is built as a deployer receives it (Cargo.toml `ship`: fat LTO, one
 # codegen unit), so a comparison with the original reads the library that ships and every arm one profile.
 wz_profile=ship
-wz_lib="$WZ_ARTIFACTS/crates/target/$wz_profile"
+wz_lib="$WZ_ARTIFACTS/target/$wz_profile"
 # The pico C library is a crate of its own, wz-capi-pico-lib (wz-capi-pico is the ABI's rlib). It has no `std`
 # (docs/size/win-budget/std-heap.md, S1) and is built as that library ships: the `capi-nostd` profile and its
 # configuration, for the host's own target, in a directory of its own. pico_form sets the words and the directory
@@ -309,7 +309,7 @@ pico_form() {
     triple="$(rustc -vV | sed -n 's/^host: //p')"
     [ -n "$triple" ] || { echo "pico-compare: NOT-MEASURED, rustc named no host target"; exit 2; }
     wz_pico_args=(--profile capi-nostd --config .cargo/capi-nostd.toml --target "$triple")
-    wz_pico_lib="$WZ_ARTIFACTS/crates/target/$triple/capi-nostd"
+    wz_pico_lib="$WZ_ARTIFACTS/target/$triple/capi-nostd"
 }
 out="$WZ_ARTIFACTS/target/pico-compare"
 mkdir -p "$out/bin"
@@ -2179,7 +2179,9 @@ subprofile_c() {
 # not counted. [ops] is a comma list (all of them), [size] the payload of a put and of a reply (8). The counts:
 # PICO_CMP_OPPROF_BASE and PICO_CMP_OPPROF_COUNT (2000 and 12000), PICO_CMP_OPPROF_GET_BASE and _GET_COUNT (200 and
 # 1200), PICO_CMP_OPPROF_OPEN_BASE and _OPEN_COUNT (20 and 120), PICO_CMP_OPPROF_DECL_BASE and _DECL_COUNT (16 and
-# 80). Each run's span begins at one instant every counted
+# 80). put-batched (op_probe.c), the put in the session's batch window of PICO_CMP_OPPROF_WINDOW (16) puts, is
+# measured only where [ops] names it (OPPROF_NAMED_OPS), its counts whole windows. Each run's span begins at one
+# instant every counted
 # process is given (-a -, scripts/host-bench/bench_window.h) once each has said it is ready, an event and not a
 # time: the instant is written to their standard input then, so a slow start of a process under valgrind delays
 # the run and cannot make it miss its instant (opprofile_trial). The peer is ready once its entity is declared,
@@ -2273,6 +2275,10 @@ subprofile_c() {
 
 OPPROF_OPS=put,get,declare-sub,declare-pub,declare-qbl,declare-recv,open,none
 
+# The operations opprofile measures only where [ops] names them, so that the default run, which the perf
+# matrix's rows are read from, keeps its operations: a put in the batch window (op_probe.c put-batched).
+OPPROF_NAMED_OPS=put-batched
+
 # The operations opprofile measures over multicast (PICO_CMP_TRANSPORT; A GROUP'S RECORDS): the put the multicast
 # cells of the performance matrix carry, the records other than a Push a member is sent (a query, a declaration), and
 # the paced loop the put's net is taken from; [ops] unset there means these.
@@ -2287,9 +2293,19 @@ opprofile_ops() {
     fi
 }
 
+# opprofile_measured: every operation [ops] may name over the transport of the run: those, and over TCP the ones
+# measured only where named.
+opprofile_measured() {
+    if [ "$bench_transport" = multicast ]; then
+        opprofile_ops
+    else
+        echo "$(opprofile_ops),$OPPROF_NAMED_OPS"
+    fi
+}
+
 # opprofile_takes <op>: whether <op> is one of them.
 opprofile_takes() {
-    case ",$(opprofile_ops)," in
+    case ",$(opprofile_measured)," in
         *",$1,"*) return 0 ;;
     esac
     return 1
@@ -2489,7 +2505,7 @@ opprofile_trial() {
     local op="$1" variant="$2" count="$3" size="$4" seconds="$5" guard="$6" stem="$7"
     local ready="${PICO_CMP_OPPROF_READY_S:-60}" start_ms="${PICO_CMP_OPPROF_START_MS:-2000}"
     local tries="${PICO_CMP_OPPROF_TRIES:-3}" try port peer probe start life why said peer_gate probe_gate overrun
-    local send_end=() counted=() peer_args=()
+    local send_end=() counted=() peer_args=() op_args=()
     if ! opprofile_queryable_alone "$op"; then
         counted=(valgrind --tool=callgrind "--callgrind-out-file=$stem.callgrind")
         opprofile_separate && counted+=(--separate-threads=yes)
@@ -2497,6 +2513,7 @@ opprofile_trial() {
     case "$op" in
         open) peer_args=(-N 0) ;;
         declare-recv) peer_args=(-N 0 -D "$count") ;;
+        put-batched) op_args=(-b "${PICO_CMP_OPPROF_WINDOW:-16}") ;;
     esac
     # What a process of the run may live at most, the readiness bounds included: a bound for timeout(1) only.
     life=$((2 * ready + seconds + (start_ms + 3 * guard) / 1000 + 150))
@@ -2532,7 +2549,9 @@ opprofile_trial() {
         fi
         if [ -z "$why" ]; then
             compose "$variant" "$pub_cpus" timeout "$life" ${counted[@]+"${counted[@]}"} \
-                "$out/bin/op_probe_$variant" -o "$op" -m peer "${send_end[@]}" -n "$count" -t "$seconds" -a - -r "$ready" -g $((2 * guard)) -s "$size"
+                "$out/bin/op_probe_$variant" -o "$op" -m peer "${send_end[@]}" -n "$count" -t "$seconds" -a - \
+                -r "$ready" -g $((2 * guard)) -s "$size" \
+                ${op_args[@]+"${op_args[@]}"}
             bench_launch_ready op_probe "$stem.op" $((ready + 30)) || why="$BENCH_WHY"
             probe="$BENCH_PID"
             probe_gate="$BENCH_GATE_FD"
@@ -2906,9 +2925,9 @@ PY
 
 opprofile() {
     local ops size="${2:-8}" seconds="${PICO_CMP_OPPROF_SECONDS:-20}"
-    local guard="${PICO_CMP_OPPROF_GUARD_MS:-1000}"
+    local guard="${PICO_CMP_OPPROF_GUARD_MS:-1000}" window="${PICO_CMP_OPPROF_WINDOW:-16}"
     local run op variant n base count status=0 list=() counts=() bin last
-    for n in "$size" "$seconds" "$guard" "${PICO_CMP_OPPROF_TRIES:-3}" \
+    for n in "$size" "$seconds" "$guard" "$window" "${PICO_CMP_OPPROF_TRIES:-3}" \
         "${PICO_CMP_OPPROF_READY_S:-60}" "${PICO_CMP_OPPROF_START_MS:-2000}"; do
         [[ "$n" =~ ^[0-9]+$ ]] || { echo "pico-compare: NOT-MEASURED, $n is not a whole number"; exit 2; }
     done
@@ -2923,12 +2942,18 @@ opprofile() {
     IFS=, read -r -a list <<<"$ops"
     for op in "${list[@]}"; do
         if ! opprofile_takes "$op"; then
-            echo "pico-compare: NOT-MEASURED, $op is not an operation measured over $bench_transport ($(opprofile_ops))"
+            echo "pico-compare: NOT-MEASURED, $op is not an operation measured over $bench_transport ($(opprofile_measured))"
             exit 2
         fi
         read -r base count <<<"$(opprofile_counts "$op")"
         [[ "$base" =~ ^[0-9]+$ ]] && [[ "$count" =~ ^[0-9]+$ ]] && [ "$count" -gt "$base" ] \
             || { echo "pico-compare: NOT-MEASURED, the counts of $op ($base, $count) are not two whole numbers, the second larger"; exit 2; }
+        # Whole windows in both runs, so that what the larger run does past the smaller is whole windows too.
+        if [ "$op" = put-batched ] \
+            && { [ "$window" -eq 0 ] || [ $((base % window)) -ne 0 ] || [ $((count % window)) -ne 0 ]; }; then
+            echo "pico-compare: NOT-MEASURED, the counts of put-batched ($base, $count) are not whole windows of PICO_CMP_OPPROF_WINDOW ($window) puts"
+            exit 2
+        fi
         if [ "$op" = get ] && [ "$base" -eq 0 ]; then
             echo "pico-compare: NOT-MEASURED, PICO_CMP_OPPROF_GET_BASE is 0, the count of the idle run"
             exit 2
@@ -2962,7 +2987,7 @@ opprofile() {
             "$wz_bench_lib/libwz_capi_pico.so"; do
             echo "sha256 ${bin##*/}=$(sha256sum "$bin" 2>/dev/null | cut -d ' ' -f 1)"
         done
-        echo "ops=$ops size=$size seconds=$seconds guard_ms=$guard"
+        echo "ops=$ops size=$size seconds=$seconds guard_ms=$guard window=$window"
         echo "ready_s=${PICO_CMP_OPPROF_READY_S:-60} start_ms=${PICO_CMP_OPPROF_START_MS:-2000} start=on readiness (op_probe -a -)"
         echo "transport=$bench_transport"
         echo "separate_threads=${PICO_CMP_SEPARATE_THREADS:-0}"
@@ -3261,7 +3286,7 @@ image_C=wz-host-c-peer, the preset with $PARITY_C_PEER_PROFILE merged onto it"
 # zenoh: upstream's examples package of the pinned tree, generated twice (z8_upstream_suite.py examples): `stock`
 # over upstream's zenoh from the registry, `wz` with the family patched in and wz-capi-core given the preset's
 # features. One manifest but for that, upstream's release profile, one starting lock (upstream's, raised to the
-# repository's crates/Cargo.lock wherever that locks a crate: z8_upstream_suite.py start_lock), the repository's
+# repository's Cargo.lock wherever that locks a crate: z8_upstream_suite.py start_lock), the repository's
 # compiler.
 # parity_build_rust <dir> [program...]: the programs built for arms P and W (parity_build_rust_arm), PARITY_PROGRAMS
 # when none is named.
@@ -4277,7 +4302,7 @@ selftest_group_ops() {
         if opprofile_takes "$op"; then held=taken; else held=refused; fi
         selftest_check "opprofile_takes: over a group $op is measured" "$held" taken
     done
-    for op in open declare-sub declare-pub declare-qbl; do
+    for op in open declare-sub declare-pub declare-qbl put-batched; do
         if opprofile_takes "$op"; then held=taken; else held=refused; fi
         selftest_check "opprofile_takes: over a group $op is refused" "$held" refused
     done
@@ -4292,7 +4317,7 @@ selftest_group_ops() {
     selftest_check "opprofile_read_task: over a group zenoh-pico's read is its multicast task" "$held" \
         _zp_multicast_read_task_fn/_zp_multicast_read_task_fn
     bench_transport=tcp
-    for op in open declare-sub get; do
+    for op in open declare-sub get put-batched; do
         if opprofile_takes "$op"; then held=taken; else held=refused; fi
         selftest_check "opprofile_takes: over tcp $op is measured" "$held" taken
     done

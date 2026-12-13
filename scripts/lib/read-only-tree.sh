@@ -20,7 +20,7 @@
 #
 # What is made read-only: the checkout, and the target of every symbolic link in
 # it named `target*` that points outside it. A checkout may hold `target` or
-# `crates/target` as a link to a machine cache; a write through that link is a
+# `target` as a link to a machine cache; a write through that link is a
 # write to a path of the checkout all the same, and leaving its target writable
 # would let exactly the defect this measures pass.
 

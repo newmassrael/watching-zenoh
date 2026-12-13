@@ -593,7 +593,7 @@ def ext_workspace_manifest(patched: bool) -> str:
 
 
 #: The repository's own lock: the versions the family's crates are built and tested with.
-REPOSITORY_LOCK = ROOT / "crates" / "Cargo.lock"
+REPOSITORY_LOCK = ROOT / "Cargo.lock"
 
 
 def lock_tables(text: str) -> tuple[str, list[str]]:

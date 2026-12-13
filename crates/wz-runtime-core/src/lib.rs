@@ -47,7 +47,7 @@
 //! - **TokioRuntime impl**: lives in `wz-runtime-tokio` from R252+.
 //! - **CoopRuntime / EmbassyRuntime impl**: lives in `wz-runtime-coop`
 //!   (re-introduced when Phase W gets to lwIP integration work, see
-//!   `crates/Cargo.toml` historical comment on the R63 removal).
+//!   `Cargo.toml` historical comment on the R63 removal).
 //! - **wz upper-layer reparameterisation**: 111 std/tokio call sites
 //!   (R230 §5.P inventory baseline) need to migrate to trait-mediated
 //!   calls; this is the multi-round R252+ work, with `Session` last
