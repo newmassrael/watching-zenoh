@@ -12,7 +12,8 @@ is answered with, and a named bundle of endpoints (a path) with tasks of its own
   `transport/unicast/open_timeout` and every accept to `accept_timeout`
   (`commons/zenoh-config/src/defaults.rs` @ `open_timeout: 10_000,` and
   `accept_timeout: 10_000,`); zenoh-pico's TCP endpoint carries a `tout` key of its own
-  (`vendor/zenoh-pico/include/zenoh-pico/link/config/tcp.h`), the socket's, not the handshake's.
+  (`vendor/zenoh-pico/include/zenoh-pico/link/config/tcp.h` @ `#define TCP_CONFIG_TOUT_STR "tout"`),
+  the socket's, not the handshake's.
 - **Two links that crossed** are settled by the node's transport manager, one rule per node: a
   link to a node it holds a transport to is handed to that transport
   (`io/zenoh-transport/src/unicast/manager.rs` @ `self.init_existing_transport_unicast(`).
