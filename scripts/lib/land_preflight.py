@@ -45,7 +45,8 @@ before submission: nothing of them has to wait for the integrator.
      but round descriptors (docs/design/land-submit-side.md, 8).
   5. what those of the pre-push hook's gates say that read the item alone and build nothing of it (the
      merges of its range, the merge drivers of this clone, its Rust sources' format, a module it removes, the fleet's plan it moves,
-     the layer of its test modules, the pinning lock's features): a candidate's refusal holds every
+     the layer of its test modules, the pinning lock's features, the capability macros its profiles turn on
+     with no pending record, which is waited for to its end): a candidate's refusal holds every
      item behind it, and these are the gates whose refusal the folder that submits can read now
      (`TIP_GATES`); and, beside them and no gate of the hook, the arms of the gate modules of
      scripts/lib the item changes or that declare they read a path it changes, each an arm that
@@ -206,7 +207,8 @@ class TipGate:
     says it runs the binary of tools/wz-verify, which is not built to judge an item. `judge` names
     what judges the item where the gate did not: for a gate of the hook, the integrator. `each_merge`,
     where the gate makes each merge of the item again, is the seconds it is given for each of them
-    beside what every gate is given."""
+    beside what every gate is given. `waited` says the gate is waited for to its end: it ends by itself in
+    seconds, and what it lets past is charged to the items behind this one."""
 
     name: str
     script: str
@@ -216,6 +218,7 @@ class TipGate:
     binary: bool = False
     judge: str = "the integrator judges it"
     each_merge: float = 0.0
+    waited: bool = False
 
     def argv(self, base: str, range_: str, head: str) -> list[str]:
         start = range_.partition("..")[0]
@@ -247,6 +250,8 @@ TIP_GATES = (
             reads=("crates", "docs/deterministic-tests", "tools/wz-verify"), binary=True),
     TipGate("1h", "scripts/lib/capi_library_build.py",
             ("python3", "-I", "-B", "scripts/lib/capi_library_build.py", "--check", "{head}:")),
+    TipGate("1j", "scripts/lib/capi_abi_baseline_gate.py",
+            ("python3", "-I", "-B", "scripts/lib/capi_abi_baseline_gate.py", "--macros", "{range}"), waited=True),
     # No gate of the hook: what the lanes declare held to the workspaces and the dispatch table. An item
     # that moved a workspace left every package 42 lanes declared naming none, each of them then keyed by
     # the whole tree, and the leg of Layer C0 that says so runs after the landing.
@@ -820,7 +825,7 @@ class Gates:
             self.running.append((gate, run, said))
 
     def seconds(self, gate: TipGate) -> float:
-        """What `gate` is given, from when the gates started."""
+        """What `gate` is given, from when the gates started, where it is not waited for (`TipGate.waited`)."""
         return self.within + gate.each_merge * self.merges
 
     def told(self, stages: Stages) -> tuple[list[tuple[TipGate, str]], list[str]]:
@@ -831,7 +836,7 @@ class Gates:
             try:
                 with stages.of(f"gate {gate.name}"):
                     left = self.began + self.seconds(gate) - self.clock()
-                    status = run.wait(timeout=max(0.0, left))
+                    status = run.wait(timeout=None if gate.waited else max(0.0, left))
             except subprocess.TimeoutExpired:
                 self.notes.append(f"gate {gate.name} did not end in {self.seconds(gate):.0f} s and refuses nothing here: "
                                   f"{gate.judge}")
@@ -1365,6 +1370,13 @@ def selftest() -> int:
                got == [] and len(said) == 1 and "gate 0m did not end in 0 s" in said[0], (got, said))
         shipped = next(g for g in TIP_GATES if g.name == "0m")
         expect("gate 0m is given time for each merge", shipped.each_merge >= GATE_SECS, shipped.each_merge)
+        held = TipGate("1j", "gate.sh", ("bash", "-c", "sleep 0.2; echo undeclared; exit 1"), waited=True)
+        got, said = tip_gates(root, start, judged, (held,), 0.0)
+        # Red when a gate that is waited for is given up like another, and its refusal reads as a pass.
+        expect("a gate that is waited for refuses past the time of the others",
+               [(g.name, text) for g, text in got] == [("1j", "undeclared")] and said == [], (got, said))
+        expect("the capability macros are waited for", [g.name for g in TIP_GATES if g.waited] == ["1j"],
+               [g.name for g in TIP_GATES if g.waited])
         lanes = TipGate("arms", "gate.sh", ("bash", "-c", "sleep 600", "{range}"), judge="the lanes judge it")
         got, said = tip_gates(root, start, judged, (lanes,), 0.0)
         # Red when a gate the integrator does not run says the integrator judges what it left.
