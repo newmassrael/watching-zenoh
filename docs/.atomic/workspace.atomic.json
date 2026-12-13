@@ -7063,6 +7063,22 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5637": {
+      "decision_summary": "Choose a config reader's defaults when it is called, so a module that imports it does not take crates/ for its input, and read no whole script for a word in a string.",
+      "changes_bullets": [
+        "fix(lane-digest): Read a script whole only for words its code spells.",
+        "fix(wz-config): Name no manifest reader as a parameter's default."
+      ],
+      "verification_bullets": [
+        "lane_digest --check is red without it, 1025 of 3186 units moved by one line of a test, and passes with it; wz_config --check and --selftest, pyrefs 13, clippy of wz-plan, sixteen static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
