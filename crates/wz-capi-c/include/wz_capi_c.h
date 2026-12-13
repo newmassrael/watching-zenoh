@@ -1570,7 +1570,13 @@ typedef struct wz_capi_c_entity_ext_t {
 } wz_capi_c_entity_ext_t;
 
 /* What a put, a delete or a publisher declaration states. `attempts` zero
- * states no retry; `all_or_none` non-zero states the all-or-none form. */
+ * states no retry; `all_or_none` non-zero states the all-or-none form: the
+ * publish begins once every link it may use has room for it, or for as much of
+ * it as the link's queue holds, and is dropped on all of them while one has
+ * not. Once begun it goes on to its end on every link, however long that takes.
+ * A link lost on the way is a lost link as any other, as one lost with a short
+ * publish still in its stack is: the code does not count it, and the node at
+ * its end may have received none of the publish. */
 typedef struct wz_capi_c_publish_ext_t {
   uint64_t link_mask;
   uint32_t attempts;

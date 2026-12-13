@@ -292,16 +292,16 @@ pub struct AclRule {
     /// by protocol, which is zenoh's `link_protocols: None`
     /// (`zenoh-config/src/lib.rs:134`).
     ///
-    /// FAIL-CLOSED on an indeterminate subject — see
-    /// [`LinkSubject::opt_matches_protocols`].
+    /// On a link whose protocol is not known a deny governs and an allow does
+    /// not — see [`AclRule::governs_link`].
     pub link_protocols: Vec<InterceptorLink>,
     /// R311y453 — the NIC-NAME subject axis: the rule governs only a face whose
     /// link sits on one of these interfaces. EMPTY means the rule does not narrow
     /// by interface (zenoh's `interfaces: None`).
     ///
-    /// FAIL-CLOSED on an indeterminate subject, and a link RESOLVED to no NIC (a
-    /// unix socket, pipe, serial, vsock) is a definite non-match — see
-    /// [`LinkSubject::opt_matches_interfaces`].
+    /// On a link whose NICs are not known a deny governs and an allow does not —
+    /// see [`AclRule::governs_link`]. A link RESOLVED to no NIC (a unix socket, a
+    /// pipe) is a definite non-match for both.
     pub interfaces: Vec<String>,
     /// R2631 — the USERNAME subject axis: the rule governs only a face whose peer
     /// authenticated as one of these. EMPTY means the rule does not narrow by
@@ -309,7 +309,7 @@ pub struct AclRule {
     ///
     /// `zenoh/src/net/routing/interceptor/authorization.rs` @ `let usernames = config_subject`
     ///
-    /// NOT fail-closed, and deliberately unlike the two link axes above: a face
+    /// Unlike the two link axes above for a deny rule: a face
     /// with NO username does not match a rule that names one. That is upstream's
     /// `(SubjectProperty::Exactly(_), None) => false`, and it is a definite answer
     /// rather than an indeterminate one — a session either authenticated a name or
@@ -419,13 +419,18 @@ impl AclRule {
     /// R311y453 — whether this rule's LINK subject axes admit `subject`, i.e.
     /// whether the rule governs the face the message arrived on at all.
     ///
-    /// Both axes must pass, and an axis left EMPTY does not narrow. Kept beside
-    /// the rule rather than in the enforcer so the three §5.16 interceptors
-    /// cannot drift on the policy: the downsampler and the low-pass call the same
-    /// two [`LinkSubject`] matchers.
+    /// Both axes must pass, and an axis left EMPTY does not narrow.
+    ///
+    /// A link whose NICs or protocol are not known (its resolver failed, its set
+    /// is past the build's bounds, a program's own transport) is answered by what
+    /// the rule would do to it: an ALLOW governs only a link that shows a value it
+    /// lists, since it would otherwise admit a link nobody identified, and a DENY
+    /// governs the unknown one. Upstream's `(Exactly(_), None) => false` is the
+    /// same answer for an allow and leaves the deny out; wz keeps the deny.
     pub fn governs_link(&self, subject: Option<&LinkSubject>) -> bool {
-        LinkSubject::opt_matches_protocols(subject, &self.link_protocols)
-            && LinkSubject::opt_matches_interfaces(subject, &self.interfaces)
+        let when_unknown = self.permission == Permission::Deny;
+        LinkSubject::protocol_listed(subject, &self.link_protocols).unwrap_or(when_unknown)
+            && LinkSubject::interface_listed(subject, &self.interfaces).unwrap_or(when_unknown)
     }
 
     /// R2631 — whether this rule's USERNAME axis admits the face's authenticated
@@ -1609,6 +1614,143 @@ mod tests {
             put_over_link(&allow_named, &link_named(None)),
             Permission::Deny,
         );
+    }
+
+    /// One kind of narrowing of a rule, and the faces each test of it is put to:
+    /// the link and the username a put arrives with.
+    struct Narrowing {
+        what: &'static str,
+        narrow: fn(&mut AclRule),
+        listed: (Option<LinkSubject>, Option<&'static str>),
+        other: (Option<LinkSubject>, Option<&'static str>),
+        /// The faces that do not carry the value the rule names one of.
+        unknown: Vec<(Option<LinkSubject>, Option<&'static str>)>,
+        /// Whether a deny rule so narrowed governs those faces.
+        deny_governs_unknown: bool,
+    }
+
+    /// Every kind a rule narrows a link or a user by. A face without a NIC list
+    /// or a protocol is one nobody could judge; a face without a name is one that
+    /// authenticated none, which is an answer.
+    fn narrowings() -> Vec<Narrowing> {
+        let over = |kind: Option<LinkKind>, nics: Option<&[&str]>| {
+            Some(LinkSubject {
+                kind,
+                interfaces: nics.map(|nics| {
+                    wz_session_core::link::InterfaceNames::listed(
+                        wz_session_core::link::InterfaceBounds::BUILD,
+                        nics.iter().copied(),
+                    )
+                    .expect("test NICs within the bounds")
+                }),
+                cert_common_name: None,
+                cert_credential_zid: None,
+            })
+        };
+        vec![
+            Narrowing {
+                what: "interface",
+                narrow: |rule| rule.interfaces = vec!["eth0".to_owned()],
+                listed: (over(Some(LinkKind::Tcp), Some(&["eth0"])), None),
+                other: (over(Some(LinkKind::Tcp), Some(&["eth1"])), None),
+                unknown: vec![(over(Some(LinkKind::Tcp), None), None), (None, None)],
+                deny_governs_unknown: true,
+            },
+            Narrowing {
+                what: "protocol",
+                narrow: |rule| rule.link_protocols = vec![InterceptorLink::Tcp],
+                listed: (over(Some(LinkKind::Tcp), None), None),
+                other: (over(Some(LinkKind::Udp), None), None),
+                unknown: vec![(over(None, Some(&["eth0"])), None), (None, None)],
+                deny_governs_unknown: true,
+            },
+            Narrowing {
+                what: "protocol and interface",
+                narrow: |rule| {
+                    rule.link_protocols = vec![InterceptorLink::Tcp];
+                    rule.interfaces = vec!["eth0".to_owned()];
+                },
+                listed: (over(Some(LinkKind::Tcp), Some(&["eth0"])), None),
+                other: (over(Some(LinkKind::Udp), None), None),
+                unknown: vec![
+                    (over(Some(LinkKind::Tcp), None), None),
+                    (over(None, Some(&["eth0"])), None),
+                ],
+                deny_governs_unknown: true,
+            },
+            Narrowing {
+                what: "username",
+                narrow: |rule| rule.usernames = vec![user("alice")],
+                listed: (None, Some("alice")),
+                other: (None, Some("bob")),
+                unknown: vec![(None, None)],
+                deny_governs_unknown: false,
+            },
+            Narrowing {
+                what: "certificate",
+                narrow: |rule| rule.cert_common_names = vec![cn("leaf.example")],
+                listed: (Some(link_named(Some("leaf.example"))), None),
+                other: (Some(link_named(Some("other.example"))), None),
+                unknown: vec![(Some(link_named(None)), None), (None, None)],
+                deny_governs_unknown: false,
+            },
+        ]
+    }
+
+    /// A rule narrowed to a value a face is not known to have never ADMITS the
+    /// face: an allow governs only a face that shows the value. A deny narrowed to
+    /// a NIC or a protocol governs the face it cannot judge.
+    ///
+    /// Each rule stands over the opposite default, so the verdict is the rule's
+    /// own permission exactly where it governs.
+    #[test]
+    fn a_narrowed_allow_admits_no_face_it_cannot_judge() {
+        for narrowing in narrowings() {
+            for permission in [Permission::Allow, Permission::Deny] {
+                let default_permission = match permission {
+                    Permission::Allow => Permission::Deny,
+                    Permission::Deny => Permission::Allow,
+                };
+                let mut rule = AclRule {
+                    permission,
+                    ..deny_rule(SubjectSelector::Any, "admin/**")
+                };
+                (narrowing.narrow)(&mut rule);
+                let policy = AclPolicy::new(AclConfig {
+                    default_permission,
+                    rules: vec![rule],
+                });
+                let verdict = |face: &(Option<LinkSubject>, Option<&'static str>)| {
+                    policy.decision(
+                        None,
+                        AclFlow::Ingress,
+                        AclMessage::Put,
+                        "admin/cfg",
+                        face.0.as_ref(),
+                        face.1,
+                    )
+                };
+                let case = format!("{permission:?} narrowed by {}", narrowing.what);
+                assert_eq!(verdict(&narrowing.listed), permission, "{case}: the value");
+                assert_eq!(
+                    verdict(&narrowing.other),
+                    default_permission,
+                    "{case}: another value"
+                );
+                let governs = permission == Permission::Deny && narrowing.deny_governs_unknown;
+                for face in &narrowing.unknown {
+                    assert_eq!(
+                        verdict(face),
+                        if governs {
+                            permission
+                        } else {
+                            default_permission
+                        },
+                        "{case}: no value, {face:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// R2698 — an EMPTY list is upstream's wildcard: the rule governs every

@@ -462,6 +462,52 @@ mod tests {
     }
 
     #[test]
+    fn change_refuses_a_function_deleted_with_its_calls_left() {
+        let (fx, _) = repository();
+        let library = "lib_open() { :; }\nlib_holds() { lib_open; }\n";
+        let before = fx.commit(
+            &[
+                ("scripts/lib/library.sh", Some(library)),
+                (
+                    "scripts/lane.sh",
+                    Some("source scripts/lib/library.sh\nlib_holds\n"),
+                ),
+            ],
+            &[],
+        );
+        let after = fx.commit(
+            &[("scripts/lib/library.sh", Some("lib_open() { :; }\n"))],
+            &[],
+        );
+        // Red when only the moved file's calls are held: the call is in the one that did not move.
+        let report = judged(&fx, &after, &[&before]);
+        assert_eq!(report.code, 1, "{}", report.stdout);
+        let said = untimed(&report.stderr);
+        assert_eq!(
+            said[0],
+            "change: shell_call_defined_gate: FAIL -- 1 finding(s) no parent of this change has"
+        );
+        assert!(
+            said[1].starts_with("  - `scripts/lane.sh`:2: calls the function `lib_holds`, "),
+            "{said:?}"
+        );
+        // Red when the call a parent holds is laid on an edit that only moves its line.
+        let lane = "source scripts/lib/library.sh\ntrue\nlib_holds\n";
+        let next = fx.commit(&[("scripts/lane.sh", Some(lane))], &[]);
+        assert_eq!(judged(&fx, &next, &[&after]).code, 0);
+        // Red when a script taken away with the definitions in it is no subject.
+        let gone = fx.commit(&[("scripts/lib/library.sh", None)], &[]);
+        let report = judged(&fx, &gone, &[&before]);
+        assert!(
+            report
+                .stderr
+                .contains("sources `scripts/lib/library.sh`, which the tree does not hold"),
+            "{}",
+            report.stderr
+        );
+    }
+
+    #[test]
     fn change_asks_nothing_of_paths_that_are_no_gates_subject() {
         let (fx, first) = repository();
         let second = fx.commit(&[("docs/.atomic/store.json", Some("{}\n"))], &[]);

@@ -409,6 +409,11 @@ pub const PARTED_LANES: &[(&str, &str, &[&str])] = &[
             "scripts/lib/nondefault_test_legs.toml",
         ],
     ),
+    (
+        "Vasan",
+        "WZ_VASAN_PART",
+        &["python3", "scripts/lib/verify_plan.py", "--parts", "asan"],
+    ),
 ];
 
 /// `LEG_PARTED`: the parted lanes whose parts are the components of their leg ledger.
@@ -417,11 +422,12 @@ pub const LEG_PARTED: &[&str] = &["C0", "C1ay", "C1mc"];
 /// `INPUT_PARTED`: the parted lanes whose part (`<crate>.<feature>`, or `<crate>` for a lane of
 /// [`CRATE_PARTED`]) reads less of the tree than the lane run whole
 /// ([`crate::digest::Digester::analyse`]).
-pub const INPUT_PARTED: &[&str] = &["C1bzr", "C1bz", "C1ef", "C1bnl", "FM"];
+pub const INPUT_PARTED: &[&str] = &["C1bzr", "C1bz", "C1ef", "C1bnl", "FM", "Vasan"];
 
-/// `FEATURE_PART_SEP`: what parts a crate from its feature in a part of [`INPUT_PARTED`]: a unit
-/// carries it ([`is_unit_name`]), a crate's name never holds it and a feature's name holds it only
-/// after the crate's.
+/// `FEATURE_PART_SEP`: what parts a crate from its feature in a part of [`INPUT_PARTED`], and a
+/// verification unit from its crate in a part of [`VERIFY_PARTED`]: a unit carries it
+/// ([`is_unit_name`]), neither a crate's name nor a verification unit's ever holds it, and a
+/// feature's name holds it only after the crate's.
 pub const FEATURE_PART_SEP: char = '.';
 
 /// `UNIT_NAME_MAX`: the longest unit name bx carries.
@@ -451,6 +457,11 @@ pub const LEG_TABLE_PARTED: &[&str] = &["C1bnl"];
 /// bx.toml (bx docs/rfc/0105), by the action that makes it: the planner lists them from the product
 /// ([`crate::formal_units`]), and a part's key reads what the product says its unit reads.
 pub const PRODUCT_PARTED: &[(&str, &str)] = &[("FM", "formal-units")];
+
+/// `VERIFY_PARTED`: the lanes of [`INPUT_PARTED`] whose parts are the units of
+/// `scripts/lib/verify_plan.py` (`<unit>.<crate>`) and the lane's legs of programs: a unit's key
+/// reads a test build of its crate, a leg's the packages the lane's entry declares.
+pub const VERIFY_PARTED: &[&str] = &["Vasan"];
 
 /// The action whose product parts `lane`, if it is a lane of [`PRODUCT_PARTED`].
 pub fn product_of(lane: &str) -> Option<&'static str> {
@@ -1782,6 +1793,7 @@ mod tests {
             "CRATE_PARTED": super::CRATE_PARTED,
             "LEG_TABLE_PARTED": super::LEG_TABLE_PARTED,
             "PRODUCT_PARTED": super::PRODUCT_PARTED.iter().copied().collect::<BTreeMap<_, _>>(),
+            "VERIFY_PARTED": super::VERIFY_PARTED,
             "asks": asked,
         });
         // Red if a table of the planner is not this port's, or the planner has a table, or a unit

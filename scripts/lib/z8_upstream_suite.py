@@ -81,6 +81,8 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -90,6 +92,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from typing import NamedTuple
@@ -202,6 +205,17 @@ RUN_BOUND_S = int(os.environ.get("Z8_RUN_BOUND_S", "1500"))
 #: thirty-two cores; a runner of a few cores is allowed three times that. `Z8_RUN_BOUND_S` still
 #: wins, so a person who asks for a bound gets it for every file.
 FILE_RUN_BOUND_S = {"regions": 1800}
+
+
+#: A test of an isolated file that has not ended in this many seconds is a failure of its own and the
+#: file goes on to the next: without it one test that hangs takes the bound of the whole file, and the
+#: reading judges none of those behind it. Upstream's own waits inside a test end at 60 s, so a test
+#: past this is not waiting on one of them (`Z8_TEST_BOUND_S`).
+TEST_BOUND_S = int(os.environ.get("Z8_TEST_BOUND_S", "180"))
+
+#: The last lines of each failed test printed into the run (`Z8_SHOW_FAILS`; 0 prints none): the
+#: report keeps only a failure's message, and the logs beside it stay on the machine that ran it.
+SHOW_FAILS = int(os.environ.get("Z8_SHOW_FAILS", "12"))
 
 
 def run_bound(name: str) -> int:
@@ -1693,11 +1707,13 @@ def isolated_files() -> set[str]:
 
 
 def isolated_run(
-    base: list[str], cwd: pathlib.Path, log: pathlib.Path, bound: int, env: dict[str, str] | None = None
+    base: list[str], cwd: pathlib.Path, log: pathlib.Path, bound: int, env: dict[str, str] | None = None,
+    runner: Callable[..., int | None] = run,
 ) -> int | None:
     """Run each test of a file in its own process; the logs are joined, the status is the worst.
 
-    `bound` is for the whole file. `None` when it ran out."""
+    `bound` is for the whole file. `None` when it ran out. A test past `TEST_BOUND_S` is written as a
+    failure, in the words the harness of a file writes one, and the file goes on."""
     listing = subprocess.run(
         [*base, "--", "--list", "--format", "terse"], cwd=cwd, env=env, capture_output=True, text=True
     )
@@ -1714,24 +1730,41 @@ def isolated_run(
             left = int(deadline - time.monotonic())
             if left <= 0:
                 return None
+            bounded = min(left, TEST_BOUND_S)
             one = log.with_name(log.name + ".one")
-            rc = run([*base, "--", "--exact", test, "--test-threads=1"], cwd, one, left, env)
+            rc = runner([*base, "--", "--exact", test, "--test-threads=1"], cwd, one, bounded, env)
             text = one.read_text(encoding="utf-8", errors="replace")
+            if rc is None and bounded < left:
+                text += (f"\ntest {test} ... FAILED (no end in {bounded} s)\n"
+                         "test result: FAILED. 0 passed; 1 failed; 0 ignored\n")
+                rc = 1
             fh.write(text)
-            if rc != 0 and os.environ.get("Z8_SHOW_FAILS"):
-                # The report keeps a failure's message, not the run: a flake that only a loaded
-                # host shows is read from the run itself, which is this (`Z8_SHOW_FAILS=<lines>`
-                # prints the last that many lines of each failed run).
-                keep = int(os.environ["Z8_SHOW_FAILS"])
-                print(f"--- failed run of {test} (last {keep} lines)")
-                print("\n".join(text.splitlines()[-keep:]))
-                print("--- end of the failed run", flush=True)
+            if rc != 0:
+                show_failure(test, text)
             one.unlink()
             if rc is None:
                 return None
             if rc != 0:
                 status = rc
     return status
+
+
+def show_failure(test: str, text: str) -> None:
+    """Print the last `SHOW_FAILS` lines of what a failed test wrote."""
+    if SHOW_FAILS <= 0:
+        return
+    print(f"--- failed run of {test} (last {SHOW_FAILS} lines)")
+    print("\n".join(text.splitlines()[-SHOW_FAILS:]))
+    print("--- end of the failed run", flush=True)
+
+
+def failure_texts(text: str) -> list[tuple[str, str]]:
+    """`(test, what it wrote)` of each failed test of a file run in one process: the blocks its
+    harness prints under `failures:` once every test ended."""
+    blocks = re.split(r"^---- (\S+) stdout ----\n", text, flags=re.M)
+    # What follows the last block, the list of names the harness ends with, is none of its test's.
+    return [(test, wrote.split("\nfailures:\n")[0].strip("\n"))
+            for test, wrote in zip(blocks[1::2], blocks[2::2])]
 
 
 class Build(NamedTuple):
@@ -1847,6 +1880,8 @@ def measure_row(name: str, build: Build, report: pathlib.Path) -> str:
         rc = isolated_run(base, cwd, rlog, run_bound(name), env)
     else:
         rc = run([*base, "--", "--test-threads=1"], cwd, rlog, run_bound(name), env)
+        for test, wrote in failure_texts(rlog.read_text(encoding="utf-8", errors="replace")):
+            show_failure(f"{name} {test}", wrote)
     text = rlog.read_text(encoding="utf-8", errors="replace")
     passed, failed, ignored = counts(text)
     ran = f"ran={passed + failed} passed={passed} ignored={ignored}"
@@ -1964,9 +1999,50 @@ def selftest_argv() -> None:
     assert args.selftest and args.command is None, args
 
 
+def selftest_one_hung_test() -> None:
+    """A test of an isolated file that does not end costs its own bound and is a failure by its name,
+    and the tests behind it are judged. Turned red by a file that stops at the test that hung, or by
+    a hung test that leaves no failure in the counts."""
+    ran: list[tuple[str, int]] = []
+
+    def runner(cmd: list[str], _cwd: pathlib.Path, log: pathlib.Path, bound: int, _env: object) -> int | None:
+        test = cmd[cmd.index("--exact") + 1]
+        ran.append((test, bound))
+        if test == "m::hangs":
+            log.write_text("running 1 test\ntest m::hangs ... waiting\n", encoding="utf-8")
+            return None
+        log.write_text(f"running 1 test\ntest {test} ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored\n",
+                       encoding="utf-8")
+        return 0
+
+    with tempfile.TemporaryDirectory() as made:
+        here = pathlib.Path(made)
+        listing = here / "listing.py"
+        listing.write_text('print("m::first: test\\nm::hangs: test\\nm::last: test")\n', encoding="utf-8")
+        log = here / "file.run.log"
+        base = [sys.executable, str(listing)]
+        with contextlib.redirect_stdout(io.StringIO()) as told:
+            status = isolated_run(base, here, log, 10 * TEST_BOUND_S, None, runner)
+        text = log.read_text(encoding="utf-8")
+        assert [t for t, _ in ran] == ["m::first", "m::hangs", "m::last"], ran
+        assert all(bound <= TEST_BOUND_S for _, bound in ran), ran
+        assert status not in (0, None) and counts(text) == (2, 1, 0), (status, text)
+        assert failed_tests(log) == ["m::hangs"], text
+        assert "failed run of m::hangs" in told.getvalue(), told.getvalue()
+        # The bound of the whole file still ends it: a test cut by what is left of that is no verdict.
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert isolated_run(base, here, log, 5, None, runner) is None
+    whole = ("running 2 tests\ntest a ... FAILED\n\nfailures:\n\n---- a stdout ----\n"
+             "thread 'a' panicked at x.rs:1:2:\nboom\n\n---- b stdout ----\nsaid\n\n"
+             "failures:\n    a\n    b\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored\n")
+    assert failure_texts(whole) == [("a", "thread 'a' panicked at x.rs:1:2:\nboom"), ("b", "said")], failure_texts(whole)
+    assert failure_texts("test result: ok. 1 passed; 0 failed; 0 ignored\n") == []
+
+
 def selftest() -> int:
     selftest_parts()
     selftest_argv()
+    selftest_one_hung_test()
     # A name with spaces and parentheses: the fields are read after the last `)`.
     stat = "4242 (wz-capi (r) x) S 17 4242 4242 0 -1 4194560 10 0 0 0 7 5 0 0 20 0 3 0 99 0 0"
     assert stat_fields(stat) == ("S", 17, 12), stat_fields(stat)

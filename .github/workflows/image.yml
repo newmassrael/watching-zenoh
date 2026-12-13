@@ -50,6 +50,9 @@ jobs:
     outputs:
       names: ${{ steps.variants.outputs.names }}
     steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -71,6 +74,9 @@ jobs:
       matrix:
         variant: ${{ fromJSON(needs.variants.outputs.names) }}
     steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout
         uses: actions/checkout@v4
 

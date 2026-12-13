@@ -2233,6 +2233,8 @@ wz-runtime-core = { path = "../wz-runtime-core", features = ["alloc"] }
 # every value a build does not leave out of a policy's domain stays selectable.
 # `link-wire-reports`: this runtime's drivers queue their writes (the writer queues) and a QUIC
 # link carries best-effort frames on a companion, which they report through the link trait.
+# `tcp-mss-batch`: the sessions of this runtime stand in for zenoh's, whose TCP and TLS links size
+# their batch by the connection.
 # `declaration-sync-watch`: this runtime notes every inbound event of a session
 # (`note_declare_finals_in`), so it watches the peer's initial declarations for progress.
 # `link-admission`: this runtime's nodes admit each link they dial or accept in its handshake
@@ -2240,7 +2242,7 @@ wz-runtime-core = { path = "../wz-runtime-core", features = ["alloc"] }
 # The reading of a socket's `std::io::Error` into why its link went, the table the cooperative
 # engine reads its host's numbers through too.
 wz-link-cause = { path = "../wz-link-cause", features = ["std"] }
-wz-session-core = { path = "../wz-session-core", features = ["alloc", "deferred-fire", "rx-shared-bytes", "transport-tx-lend", "action-trace", "rx-path-counts", "south-subregions", "handshake-regions", "interest-future", "policy-selection", "link-wire-reports", "declaration-sync-watch", "link-admission", "shared-application-half"] }
+wz-session-core = { path = "../wz-session-core", features = ["alloc", "deferred-fire", "rx-shared-bytes", "transport-tx-lend", "action-trace", "rx-path-counts", "south-subregions", "handshake-regions", "interest-future", "policy-selection", "link-wire-reports", "tcp-mss-batch", "declaration-sync-watch", "link-admission", "shared-application-half"] }
 # The admin space a node answers from (§5.23): the `local_data` view, every admin leg and the
 # config-write decoder, the server layer's (server-layer split, step 7). Pulled by
 # `adminspace-core`, which every admin feature here composes.

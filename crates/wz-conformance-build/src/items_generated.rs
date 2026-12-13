@@ -1113,6 +1113,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["at-open", "at-first-run"],
         "at-open",
     ),
+    (
+        "lease-expiry",
+        "WZ_POLICY_LEASE_EXPIRY",
+        &["after-last-receipt", "once-a-lease"],
+        "after-last-receipt",
+    ),
 ];
 
 /// Each policy that turns on what a capability's code carries: its environment name and the
@@ -1209,6 +1215,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_REDECLARED_KEY_ANNOUNCE", "zenoh-pico", "again"),
     ("WZ_POLICY_REPLY_ERR_KEY", "zenoh-pico", "empty"),
     ("WZ_POLICY_LINK_REFUSAL", "zenoh-pico", "fin"),
+    ("WZ_POLICY_LEASE_EXPIRY", "zenoh-pico", "once-a-lease"),
 ];
 
 /// The variable that forces the rule an allowance the build does not state follows.

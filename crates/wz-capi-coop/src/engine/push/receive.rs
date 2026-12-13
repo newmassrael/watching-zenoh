@@ -39,6 +39,9 @@ pub(in crate::engine) fn in_place_fallbacks(
 pub(crate) struct PushApart {
     pub(in crate::engine) naming: KeptNaming,
     pub(in crate::engine) face: Option<FaceKept>,
+    /// How many links had joined the face as this was kept (`DirectFace::joins`).
+    #[cfg(wz_face_joins)]
+    joins: usize,
 }
 
 /// What a Push's walk reads of the face its link serves: the class its key gate asks with, the link
@@ -63,6 +66,8 @@ impl PushApart {
         Self {
             naming: KeptNaming::new(),
             face: None,
+            #[cfg(wz_face_joins)]
+            joins: 0,
         }
     }
 
@@ -70,6 +75,16 @@ impl PushApart {
     pub(in crate::engine) fn forget(&mut self) {
         self.naming.forget();
         self.face = None;
+    }
+
+    /// `joins` links have joined the face by now: what was kept before the last of them is
+    /// forgotten, the peer having named its keys over it as well.
+    #[cfg(wz_face_joins)]
+    pub(in crate::engine) fn joined_at(&mut self, joins: usize) {
+        if self.joins != joins {
+            self.forget();
+            self.joins = joins;
+        }
     }
 }
 

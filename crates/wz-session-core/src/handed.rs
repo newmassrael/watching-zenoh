@@ -142,6 +142,16 @@ impl<const WORDS: usize> FaceSlots<WORDS> {
             .checked_add(word.ilog2() as usize)
     }
 
+    /// The lowest place of the set at or after `from`, `None` past [`Self::last`]: the step of a
+    /// walk of its places in order, which reads the words written and none past them. A set of
+    /// every face ([`Self::is_every`]) is walked up to that place.
+    pub fn next_from(&self, from: usize) -> Option<usize> {
+        if self.every {
+            return self.last().filter(|last| from <= *last).map(|_| from);
+        }
+        crate::get_legs::first_bit_from(self.held(), from)
+    }
+
     /// Whether the face that took place `at` at the table's mark `since` is one of the set: its
     /// place is in the set and it held it when the set was read. The one reading of a set, which
     /// a face's own send state makes as the session's table of rooms does.
@@ -762,6 +772,35 @@ mod tests {
             Some(65),
             "CONTROL: an empty first word is passed"
         );
+    }
+
+    /// A walk by steps names each place of a set once, in order and across its words, and ends
+    /// past the last; a set that names none has no step. A set of every face is walked through
+    /// every place up to its last. CONTROL: the places inserted out of order. Turned red by a step
+    /// that answers a place before `from`, one the set does not name, or none where one is left.
+    #[test]
+    fn a_walk_by_steps_names_each_place_of_a_set_once() {
+        fn walked<const N: usize>(set: &FaceSlots<N>) -> Vec<usize> {
+            let mut places = Vec::new();
+            let mut from = 0;
+            while let Some(at) = set.next_from(from) {
+                places.push(at);
+                from = at + 1;
+            }
+            places
+        }
+        let mut set = FaceSlots::<WORDS>::none(0);
+        assert_eq!(walked(&set), [0; 0], "an empty set has no step");
+        for at in [66, 0, 5] {
+            set.insert(at);
+        }
+        assert_eq!(walked(&set), [0, 5, 66]);
+        assert_eq!(set.next_from(usize::MAX), None, "past every word");
+        let mut every = FaceSlots::<WORDS>::none(0);
+        every.insert(2);
+        every.insert(WORDS * 64);
+        assert!(every.is_every(), "CONTROL: a place past the words");
+        assert_eq!(walked(&every), [0, 1, 2], "every place up to its last");
     }
 
     /// The same where the table takes its memory on use: its rows and its places its own, two of
