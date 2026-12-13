@@ -238,6 +238,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/gossip/grown.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/gossip/held.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/group.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/history_gates.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/hold.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/ingress.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/keep_alive_judge.rs` | S7 | |
@@ -372,6 +373,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/group_rules.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_stack.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/held_keys.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/history_gate.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_group.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_quic.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_app.rs` | excluded: test | Test-only file by its name. |

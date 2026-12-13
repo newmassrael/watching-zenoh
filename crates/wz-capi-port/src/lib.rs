@@ -1502,6 +1502,10 @@ pub enum StatementNotHonoured {
     /// one link's send from another's would leave it empty, which reads as a query that reached
     /// no link.
     LinkReport,
+    /// A publisher gated on each link by its history (`link-history-gate`): an engine that
+    /// gates none would send a new link its live puts before the history that link owes.
+    #[cfg(feature = "link-history-gate")]
+    LinkHistory,
 }
 
 impl StatementNotHonoured {
@@ -1588,6 +1592,10 @@ impl core::fmt::Display for StatementNotHonoured {
                  so it was sent to none"
             }
             Self::LinkReport => "this engine does not report a query's sends link by link",
+            #[cfg(feature = "link-history-gate")]
+            Self::LinkHistory => {
+                "this engine does not gate a publisher on each link by its history"
+            }
         })
     }
 }

@@ -1008,6 +1008,10 @@
 "wz-capi-coop:engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table:05532f95 group" = ""
 "wz-capi-coop:engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table:05532f95 grow-with-peers" = ""
 
+# The table of the gated publishers beside the write filters' (`link-history-gate`).
+"wz-capi-coop:engine::history_gates:::140143c2" = "wz-capi-coop|hook|engine::history_gates::|"
+"wz-capi-coop:engine::history_gates:::140143c2 link-history-gate" = ""
+
 # The issue's notes with the links numbered (`link-sets`): a face noted by its link's slot.
 "wz-capi-coop:engine::link_report:::303df9f3" = "wz-capi-coop|hook|engine::link_report::|"
 "wz-capi-coop:engine::link_report:::303df9f3 link-report" = ""
@@ -1858,6 +1862,13 @@
 "wz-capi-coop:tests::handshake_axes:::11e4169d handshake-offer" = ""
 "wz-capi-coop:tests::handshake_axes:::11e4169d listen" = ""
 "wz-capi-coop:tests::handshake_axes:::11e4169d negotiated-axes" = ""
+
+# A publisher gated on each link by its history (`link-history-gate`), in the world: the links
+# that come up after the gate, opened by an answer over the link or by the wait, and a put the
+# history makes while it answers, compiled with `listen`, which dials the links beside the first.
+"wz-capi-coop:tests::history_gate:::15fdd8a2" = "wz-capi-coop|hook|tests::history_gate::|"
+"wz-capi-coop:tests::history_gate:::15fdd8a2 link-history-gate" = ""
+"wz-capi-coop:tests::history_gate:::15fdd8a2 listen" = ""
 
 # A session over the program's transport that joins a group beside its links puts a buffer of
 # shared memory it gave up to a peer that reads it (`tests::host_app::beside_a_group`): the

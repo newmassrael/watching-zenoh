@@ -112,7 +112,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A plan sends to every face, too, so a publisher limited to a set is not planned either.
         let plans = match (put.by, row) {
             (PutBy::Plain { given: None, .. }, Some(row))
-                if key.matching.is_none() && link_sets::states_no_set(row.links()) =>
+                if key.matching.is_none()
+                    && link_sets::states_no_set(row.links())
+                    && key.ungated() =>
             {
                 #[cfg(feature = "group")]
                 let groups_left = !core.engine.groups.joins().next().is_some();
@@ -144,8 +146,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let reach = Reach::new(link_sets::of_put(put.links(), key.links), None);
                     let remote = opts.allowed_destination.allows_remote();
                     // A group is no one node's link, and reaches none.
+                    // A node whose link's gate is closed is not reached now.
+                    #[cfg(feature = "link-history-gate")]
+                    let gate = key.gate;
                     let up = || {
-                        core.faces
+                        let up = core
+                            .faces
                             .placed()
                             .filter(move |(_, place)| {
                                 remote
@@ -155,8 +161,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             .map(|(at, place)| {
                                 let facts = place.face.facts(place.row);
                                 (at, facts.and_then(|facts| facts.peer.as_ref()))
-                            })
-                            .map(|(at, peer)| (at, peer.map(SessionZid::as_slice)))
+                            });
+                        #[cfg(feature = "link-history-gate")]
+                        let up = up
+                            .filter(move |(_, peer)| core.engine.history_gates.passes(gate, *peer));
+                        up.map(|(at, peer)| (at, peer.map(SessionZid::as_slice)))
                     };
                     let own = own.under(opts.allowed_destination);
                     if opts.target().faces(own, up, |_| {}).unreached() {

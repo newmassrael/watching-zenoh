@@ -6872,6 +6872,9 @@ mod link_interest;
 #[cfg(feature = "listen")]
 mod declared_put;
 mod link_sets;
+// A publisher gated on each link by its history, its links dialled beside the dial role's.
+#[cfg(all(feature = "link-history-gate", feature = "listen"))]
+mod history_gate;
 // A publish to all of its faces or none, on a build that carries it out.
 #[cfg(wz_atomic_tx)]
 mod atomic_tx;

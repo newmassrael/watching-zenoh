@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A publisher gated on each link by its history (`link-history-gate`,
+//! `wz_capi_port::SessionApi::gate_write_filter_links`): a link that comes up after the gate takes
+//! none of the publisher's puts until the history queryable's callback returns for a query that
+//! came over it, or the publisher's wait passes; a link that stood before the gate is not gated.
+//!
+//! Each test runs in the simulated world (`tests::sim`) under each seed of its list: the session
+//! dials one router stand-in, is gated, and then dials two more, whose links come up gated. The
+//! clock stands still unless a test moves it.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::num::NonZeroU32;
+use std::sync::{Arc, Mutex};
+
+use wz_capi_port::{
+    EngineHolder, EntityRow, FilterId, FilterPlane, FilteredPut, QueryableSink, Refusal,
+    StatementNotHonoured, SubscriberSink, WireKey,
+};
+use wz_session_core::declare_form::InterestAsk;
+use wz_session_core::locality::Locality;
+use wz_session_core::publish_options::PublishOptions;
+
+use super::sim::{each_seed, IpEngine, Sim, StandIn};
+use super::{CatchAll, Command};
+use crate::EngineHold;
+
+/// The key the gated publisher writes on.
+const KEY: &str = "demo/gate/live";
+
+/// The key the history queryable answers on.
+const HISTORY: &str = "demo/gate/history/**";
+
+/// A key of the history, which a router's query asks.
+const ASKED: &str = "demo/gate/history/a";
+
+/// The publisher's wait: longer than the world's turns between two readings of a test.
+const WAIT_MS: u32 = 2_000;
+
+/// The second and the third router: other nodes, as a session holds one face for each zid.
+const SECOND_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
+const SECOND_ZID: u8 = 0xc4;
+const THIRD_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4)), 7447);
+const THIRD_ZID: u8 = 0xc5;
+
+fn wait() -> NonZeroU32 {
+    NonZeroU32::new(WAIT_MS).expect("a wait")
+}
+
+/// A queryable of the session on `key` whose callback runs `answer` and replies nothing.
+fn history(engine: &IpEngine, key: &str, answer: impl Fn() + Send + Sync + 'static) -> EntityRow {
+    engine
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Remote,
+                false,
+                false,
+                QueryableSink::shared(move |_, _, _| answer()),
+            ),
+        )
+        .expect("the engine has queryables in this build")
+        .id
+}
+
+/// A publisher's write filter on [`KEY`] that asks its peers.
+fn publisher(engine: &IpEngine) -> FilterId {
+    engine
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            KEY,
+            &WireKey::literal(),
+            Some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some(KEY),
+                aggregate: false,
+            }),
+            Locality::Remote,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id
+}
+
+/// A put of the publisher `filter`, sent as far as its gates let it: what it was answered.
+fn put(engine: &IpEngine, filter: FilterId) -> FilteredPut {
+    engine.publish_filtered(
+        filter,
+        b"live",
+        wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
+    )
+}
+
+/// [`put`], answered as sent.
+fn put_sent(engine: &IpEngine, filter: FilterId) {
+    let put = put(engine, filter);
+    assert!(
+        matches!(put, FilteredPut::Sent(Ok(_))),
+        "a gated put is answered as sent: {put:?}"
+    );
+}
+
+/// What each of `routers` was sent since the last reading, read once every one of them received a
+/// barrier sent after it, on a key no filter names, and the session rests, the barrier left out.
+fn pushes_after_a_barrier<const N: usize>(
+    sim: &Sim,
+    engine: &EngineHold<IpEngine>,
+    routers: [&StandIn; N],
+) -> [usize; N] {
+    let before = routers.map(|router| router.seen(|s| s.pushes));
+    engine
+        .publish_on_wire_all(
+            "demo/gate/barrier",
+            &WireKey::literal(),
+            b"barrier",
+            &PublishOptions::put().with_locality(Locality::Remote),
+        )
+        .expect("a put the links carry");
+    sim.reads_until(engine, "every router to receive the barrier", || {
+        routers
+            .iter()
+            .zip(before)
+            .all(|(router, before)| router.seen(|s| s.pushes) > before)
+    });
+    sim.rest(engine);
+    let mut sent = [0; N];
+    for ((sent, router), before) in sent.iter_mut().zip(routers).zip(before) {
+        *sent = router.seen(|s| s.pushes) - before - 1;
+    }
+    sent
+}
+
+/// The session's three routers: the first dialled at the open, before the gate; the other two
+/// dialled once `gate` gated the publisher, their links come up after it. Each router declares a
+/// subscriber on [`KEY`], so the filter holds back no put but by its gate.
+struct Three {
+    first: StandIn,
+    second: StandIn,
+    third: StandIn,
+    engine: EngineHold<IpEngine>,
+}
+
+fn on_three_links(sim: &Sim, gate: impl FnOnce(&EngineHold<IpEngine>)) -> Three {
+    let first = sim.stand_in(CatchAll::None);
+    let second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+    let third = sim.stand_in_as(THIRD_AT, THIRD_ZID, CatchAll::None);
+    let config = sim.config();
+    let policy = crate::engine::resolve_policy(&config);
+    let engine = sim.open_ip_under(config, policy);
+    sim.reads_until(&engine, "the first face to be up", || {
+        engine.faces_up() == 1
+    });
+    gate(&engine);
+    for at in [SECOND_AT, THIRD_AT] {
+        engine
+            .attach_face(&format!("udp/{at}"))
+            .expect("a router is dialled");
+    }
+    sim.reads_until(&engine, "three faces to be up", || engine.faces_up() == 3);
+    for router in [&first, &second, &third] {
+        router.send(Command::DeclareSubscriber(1, KEY));
+    }
+    sim.rest(&engine);
+    Three {
+        first,
+        second,
+        third,
+        engine,
+    }
+}
+
+/// The links that come up after the gate take none of the publisher's puts, the one that stood
+/// before it does; a query of the history over the second link opens that link's gate alone as
+/// its callback returns, and the wait opens the third's. The CONTROL is the first router, which
+/// receives every put. Turned red by a reach that reads no gate (`history_gates::passes` in
+/// `up_wires_on`), a link that comes up closing no gate (`link_up` in `bring_up_with`), a
+/// callback whose return opens no gate or every gate (`Session::history_returned`), or a
+/// deadline never read.
+#[test]
+fn only_the_link_the_history_answered_opens_and_the_wait_opens_the_rest() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let mut filter = None;
+        let three = on_three_links(&sim, |engine| {
+            let queryable = history(engine, HISTORY, || {});
+            let gated = publisher(engine);
+            assert_eq!(
+                engine.gate_write_filter_links(gated, queryable, wait()),
+                Ok(())
+            );
+            filter = Some(gated);
+        });
+        let Three {
+            first,
+            second,
+            third,
+            engine,
+        } = &three;
+        let filter = filter.expect("gated");
+        pushes_after_a_barrier(&sim, engine, [first, second, third]);
+        put_sent(engine, filter);
+        assert_eq!(
+            pushes_after_a_barrier(&sim, engine, [first, second, third]),
+            [1, 0, 0],
+            "seed {seed:#x}: the links that came up after the gate are closed"
+        );
+        second.send(Command::Query(7, ASKED));
+        sim.reads_until(engine, "the history's final", || {
+            second.seen(|s| s.answers.contains(&"final"))
+        });
+        put_sent(engine, filter);
+        assert_eq!(
+            pushes_after_a_barrier(&sim, engine, [first, second, third]),
+            [1, 1, 0],
+            "seed {seed:#x}: the second link's gate alone opened"
+        );
+        sim.advance_ms(u64::from(WAIT_MS));
+        put_sent(engine, filter);
+        assert_eq!(
+            pushes_after_a_barrier(&sim, engine, [first, second, third]),
+            [1, 1, 1],
+            "seed {seed:#x}: the wait opened the third"
+        );
+    });
+}
+
+/// While the history's callback runs for a query of the second link, that link's gate stays
+/// closed past the deadline the link came up with: a put the callback makes reaches the first
+/// router and the third, whose deadline passed, and NOT the second, over whose link the query
+/// came; once the callback returned the next put reaches all three. Turned red by
+/// `history_began` that does not close the gate anew (the deadline would open it in the
+/// callback), or a put inside the callback read against no gate.
+#[test]
+fn a_put_the_history_makes_while_it_answers_does_not_leak_onto_the_asking_link() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let clock = sim.clock();
+        // What the callback's put was answered, read once the callback ran.
+        let in_callback: Arc<Mutex<Option<FilteredPut>>> = Arc::default();
+        let mut filter = None;
+        let three = on_three_links(&sim, |engine| {
+            let gated = publisher(engine);
+            let reach = EngineHold::downgrade(engine);
+            let answered = Arc::clone(&in_callback);
+            let queryable = history(engine, HISTORY, move || {
+                // Past the deadline the links came up with, short of one a callback's own
+                // closing sets.
+                clock.0.fetch_add(
+                    u64::from(WAIT_MS) * 750,
+                    std::sync::atomic::Ordering::SeqCst,
+                );
+                if let Some(engine) = EngineHold::upgrade(&reach) {
+                    *answered.lock().unwrap() = Some(put(&engine, gated));
+                }
+            });
+            assert_eq!(
+                engine.gate_write_filter_links(gated, queryable, wait()),
+                Ok(())
+            );
+            filter = Some(gated);
+        });
+        let Three {
+            first,
+            second,
+            third,
+            engine,
+        } = &three;
+        let filter = filter.expect("gated");
+        // Half the wait passes before the query: the callback begins short of the deadline.
+        sim.advance_ms(u64::from(WAIT_MS) / 2);
+        pushes_after_a_barrier(&sim, engine, [first, second, third]);
+        second.send(Command::Query(7, ASKED));
+        sim.reads_until(engine, "the history's final", || {
+            second.seen(|s| s.answers.contains(&"final"))
+        });
+        let answered = in_callback.lock().unwrap().take();
+        assert!(
+            matches!(answered, Some(FilteredPut::Sent(Ok(_)))),
+            "seed {seed:#x}: the callback put: {answered:?}"
+        );
+        assert_eq!(
+            pushes_after_a_barrier(&sim, engine, [first, second, third]),
+            [1, 0, 1],
+            "seed {seed:#x}: the callback's put kept off the link it answers alone"
+        );
+        put_sent(engine, filter);
+        assert_eq!(
+            pushes_after_a_barrier(&sim, engine, [first, second, third]),
+            [1, 1, 1],
+            "seed {seed:#x}: opened as the callback returned"
+        );
+    });
+}
+
+/// What a gate is refused for, with nothing gated: a cache that is no queryable, as the session's
+/// close; a publisher gated already, by name. The CONTROL is the first gate, which stands. Turned
+/// red by a gate that reads no table of its cache, or a second row for one publisher.
+#[test]
+fn a_gate_is_refused_where_the_session_cannot_keep_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let config = sim.config();
+        let policy = crate::engine::resolve_policy(&config);
+        let engine = sim.open_ip_under(config, policy);
+        sim.reads_until(&engine, "the face to be up", || engine.faces_up() == 1);
+        let subscriber = engine
+            .declare_entity_on_wire(
+                "demo/gate/heard",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_: &wz_session_core::sink::SampleRef<'_>| {}),
+                ),
+            )
+            .expect("the session declares a subscriber")
+            .id;
+        let filter = publisher(&engine);
+        assert_eq!(
+            engine.gate_write_filter_links(filter, subscriber, wait()),
+            Err(Refusal::Closed),
+            "seed {seed:#x}: a subscriber is no history"
+        );
+        let cache = history(&engine, HISTORY, || {});
+        assert_eq!(
+            engine.gate_write_filter_links(filter, cache, wait()),
+            Ok(()),
+            "CONTROL, seed {seed:#x}"
+        );
+        let other = history(&engine, "demo/gate/other/**", || {});
+        assert_eq!(
+            engine.gate_write_filter_links(filter, other, wait()),
+            Err(Refusal::NotHonoured(StatementNotHonoured::LinkHistory)),
+            "seed {seed:#x}: gated already"
+        );
+    });
+}
