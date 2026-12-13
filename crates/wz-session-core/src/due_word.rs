@@ -240,6 +240,18 @@ impl<W: WordCell> DueWord<W> {
         self.write(Some(DUE_READING), due_ms.min(NONE));
     }
 
+    /// Bring the due down to `due_ms` where that is earlier than the due held: a due to be read
+    /// anew stays so, and a due being read is left to be read anew, as a re-arm leaves it.
+    /// Out of line for the reason [`Self::write`] is; a lowering that takes lowers the lender's
+    /// bound after it, as a write does.
+    #[inline(never)]
+    pub fn lower(&self, due_ms: u64) {
+        let (word, mark) = self.parts();
+        if lower_marked(word, mark, due_ms) {
+            self.lower_bound();
+        }
+    }
+
     /// The due as the timers last held it (`u64::MAX`: no duty armed), `None` where it is to be
     /// read anew: re-armed, being read, or no longer this link's.
     #[inline]
@@ -294,6 +306,12 @@ impl<W: WordCell> OwnDue<W> {
         self.write(Some(DUE_READING), due_ms.min(NONE));
     }
 
+    /// [`DueWord::lower`].
+    #[inline(never)]
+    pub fn lower(&self, due_ms: u64) {
+        lower_marked(&self.0, OWN_MARK, due_ms);
+    }
+
     /// [`DueWord::held`].
     #[inline]
     pub fn held(&self) -> Option<u64> {
@@ -317,6 +335,34 @@ fn write_marked<W: WordCell>(word: &W, mark: u64, from: Option<u64>, value: u64)
         if mark_of(seen) != mark || from.is_some_and(|from| seen & VALUE != from) {
             return false;
         }
+        match word.compare_exchange(seen, mark | value, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return true,
+            Err(now) => seen = now,
+        }
+    }
+}
+
+/// Bring the due `word` holds under `mark` down to `due_ms` where that is earlier: a held due later
+/// than it, or none, takes it; a due to be read anew stays so; a due being read is left to be read
+/// anew, as a re-arm leaves it, since the read may already have read past what brought it down.
+/// Nothing once the lend ended, and nothing for an instant the word holds no due at. Whether the
+/// write took. Inlined into the one out-of-line lowering of each form of the word.
+#[inline(always)]
+fn lower_marked<W: WordCell>(word: &W, mark: u64, due_ms: u64) -> bool {
+    if due_ms >= DUE_READING {
+        return false;
+    }
+    let mut seen = word.load(Ordering::Acquire);
+    loop {
+        if mark_of(seen) != mark {
+            return false;
+        }
+        let value = match seen & VALUE {
+            DUE_READ_ANEW => return false,
+            DUE_READING => DUE_READ_ANEW,
+            held if due_ms < held => due_ms,
+            _ => return false,
+        };
         match word.compare_exchange(seen, mark | value, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => return true,
             Err(now) => seen = now,
@@ -584,5 +630,61 @@ mod tests {
         assert_eq!(wait_due_ms(&word), NO_DUE, "no due");
         hold_own(&word, VALUE + 5);
         assert_eq!(wait_due_ms(&word), NO_DUE, "past the word's bits is none");
+    }
+
+    /// A lowering brings a held due down to an earlier instant and no further: a later instant
+    /// leaves it, no due held takes the instant, a due to be read anew stays so, a due being read
+    /// is left to be read anew so the read's hold does not write over it, and a word whose lend
+    /// ended takes nothing; a word of its own follows the same rule. CONTROL: the hold that
+    /// follows a read with no lowering between takes. Turned red by a lowering that raises a due,
+    /// writes over a due to be read anew, leaves a read's hold to write over it, or writes a word
+    /// no longer its link's.
+    #[test]
+    fn a_lowering_brings_the_due_down_and_never_up() {
+        let row = AtomicU64::new(NO_DUE);
+        // SAFETY: `row` outlives `link`, which alone writes it while lent.
+        let link = DueWord::of(Some(unsafe { DueLend::new(NonNull::from(&row), None) }));
+        link.begin_read();
+        link.hold(1_500);
+        assert_eq!(wait_due_ms(&row), 1_500, "CONTROL: a read's hold takes");
+        link.lower(900);
+        assert_eq!(wait_due_ms(&row), 900, "brought down");
+        link.lower(1_200);
+        assert_eq!(wait_due_ms(&row), 900, "never brought up");
+        link.begin_read();
+        link.hold(u64::MAX);
+        link.lower(700);
+        assert_eq!(wait_due_ms(&row), 700, "no due held takes the instant");
+        link.rearm();
+        link.lower(300);
+        assert_eq!(wait_due_ms(&row), 0, "a due to be read anew stays so");
+        link.begin_read();
+        link.lower(300);
+        link.hold(2_000);
+        assert_eq!(
+            wait_due_ms(&row),
+            0,
+            "a lowering during a read leaves the due to be read anew"
+        );
+        link.lower(u64::MAX);
+        assert_eq!(wait_due_ms(&row), 0, "an instant past the word's is no due");
+        end_lend(&row);
+        link.lower(100);
+        assert_eq!(wait_due_ms(&row), NO_DUE, "a lend ended takes nothing");
+
+        let own: OwnDue<AtomicU64> = OwnDue::default();
+        own.begin_read();
+        own.hold(1_500);
+        own.lower(900);
+        own.lower(1_200);
+        assert_eq!(own.wait_due_ms(), 900, "a word of its own: down, never up");
+        own.begin_read();
+        own.lower(300);
+        own.hold(2_000);
+        assert_eq!(
+            own.held(),
+            None,
+            "and read anew after a lowering during a read"
+        );
     }
 }
