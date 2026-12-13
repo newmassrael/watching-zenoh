@@ -3313,6 +3313,26 @@ pub(crate) mod send_rows {
     }
 }
 
+/// How many options [`put_options`] made on this thread, so a test can tell a door that sends a
+/// write with none from one that makes them. In test builds alone.
+#[cfg(test)]
+pub(crate) mod options_made {
+    use core::cell::Cell;
+
+    std::thread_local! {
+        static MADE: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn one() {
+        MADE.with(|made| made.set(made.get().wrapping_add(1)));
+    }
+
+    /// The options made so far.
+    pub(crate) fn count() -> usize {
+        MADE.with(Cell::get)
+    }
+}
+
 /// The options a put starts from: reliable, and the destination
 /// `z_put_options_default` gives, which is what a NULL options pointer means.
 ///
@@ -3327,6 +3347,8 @@ pub(crate) mod send_rows {
 /// Out of line: five doors start from it, and each copy inlined wrote the whole options value.
 #[inline(never)]
 fn put_options() -> PublishOptions<'static> {
+    #[cfg(test)]
+    options_made::one();
     let mut opts = PublishOptions::default()
         .with_reliability(Reliability::Reliable)
         .with_locality(crate::locality::default_locality!("local-subscriber"));
@@ -3787,6 +3809,70 @@ mod put_options_tests {
                 row(&PUBLISHER_DELETE_SEND),
                 "z_publisher_delete reads its options by its row"
             );
+
+            assert_eq!(
+                z_undeclare_publisher(z_publisher_move(&mut publisher)),
+                crate::result::Z_OK
+            );
+            z_session_drop(z_session_move(&mut session));
+        }
+    }
+
+    /// A publisher's put whose options carry nothing, and that states nothing beside them, makes
+    /// no options: it goes the plain way its publisher's filter keeps, NULL options and default
+    /// ones alike. CONTROL: a publisher's put whose options carry an attachment makes them, as a
+    /// publisher's delete does, whose options name its kind, and a session's put. Turned red by a
+    /// door that makes the options before it knows whether it sends them (`write_family`).
+    #[cfg(feature = "peer")]
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn a_publishers_put_that_carries_nothing_makes_no_options() {
+        use super::options_made::count;
+        use super::{
+            z_declare_publisher, z_loaned_keyexpr_t, z_owned_publisher_t, z_publisher_delete,
+            z_publisher_loan, z_publisher_move, z_publisher_put, z_put, z_undeclare_publisher,
+        };
+        use crate::session::{
+            listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        let key = "demo/send/plain";
+        let caller = z_loaned_keyexpr_t::borrowed(key.as_ptr(), key.len());
+        // SAFETY: every pointer is to a live value of this frame; each moved value is moved once.
+        unsafe {
+            let loaned = z_session_loan(&session);
+            let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+            assert_eq!(
+                z_declare_publisher(loaned, &mut publisher, &caller, core::ptr::null()),
+                crate::result::Z_OK
+            );
+            let made = count();
+            let mut payload = moved(b"v");
+            let _ = z_publisher_put(
+                z_publisher_loan(&publisher),
+                &mut payload,
+                core::ptr::null(),
+            );
+            let mut options = core::mem::zeroed::<z_publisher_put_options_t>();
+            z_publisher_put_options_default(&mut options);
+            let mut payload = moved(b"v");
+            let _ = z_publisher_put(z_publisher_loan(&publisher), &mut payload, &options);
+            assert_eq!(count() - made, 0, "neither put carries anything");
+
+            let (mut payload, mut attachment) = (moved(b"v"), moved(b"a"));
+            options.attachment = &mut attachment;
+            let _ = z_publisher_put(z_publisher_loan(&publisher), &mut payload, &options);
+            assert_eq!(count() - made, 1, "CONTROL: an attachment is carried");
+            let _ = z_publisher_delete(z_publisher_loan(&publisher), core::ptr::null());
+            assert_eq!(
+                count() - made,
+                2,
+                "CONTROL: a delete's options name its kind"
+            );
+            let mut payload = moved(b"v");
+            let _ = z_put(loaned, &caller, &mut payload, core::ptr::null());
+            assert_eq!(count() - made, 3, "CONTROL: a session's put makes them");
 
             assert_eq!(
                 z_undeclare_publisher(z_publisher_move(&mut publisher)),
