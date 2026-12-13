@@ -68,7 +68,9 @@ use wz_session_core::chain_staging::ChainStaging;
 use wz_session_core::due_word::DueLend;
 use wz_session_core::reassembly_dispatch::ChainPeers;
 use wz_session_core::row_link::RowGate;
-#[cfg(feature = "group")]
+#[cfg(feature = "listen-host-names")]
+use wz_session_core::transport_refusal::DialRefused;
+#[cfg(any(feature = "group", feature = "listen"))]
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, Refusal, TransportRefusal};
 
@@ -1008,10 +1010,56 @@ impl<T: TransportFaces> TransportState<T> {
     /// bound then.
     #[cfg(feature = "listen")]
     pub fn listen_row(&mut self, row: usize) -> Result<(), TransportRefusal> {
-        let endpoint = self.endpoints.listen_text(row);
         let refused =
             |why| TransportRefusal::Listen(EndpointRefusal::new(EndpointAt::Listen(row), why));
-        let at = parse_listen_locator(endpoint).map_err(|why| refused(Refusal::Locator(why)))?;
+        let at = match parse_listen_locator(self.endpoints.listen_text(row)) {
+            Ok(at) => at,
+            #[cfg(feature = "listen-host-names")]
+            Err(DialRefused::BadAddress) => return self.listen_host(row).map_err(refused),
+            Err(why) => return Err(refused(Refusal::Locator(why))),
+        };
+        self.listen_at(row, at)
+            .map_err(|why| refused(Refusal::Link(why)))
+    }
+
+    /// Listen on the endpoint the config lists in `row`, which names no address, on the first of
+    /// the addresses the network answers its host with that takes the port, as zenoh's listener
+    /// tries each (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @ `for da in addrs {`). Refused
+    /// as the last address was; as a text that names no address where it names no host either, or
+    /// one the network answers no address of; and as [`DialRefused::NoResolver`] over a network
+    /// that answers none.
+    #[cfg(feature = "listen-host-names")]
+    fn listen_host(&mut self, row: usize) -> Result<(), Refusal> {
+        let mut found = [crate::dial::UNRESOLVED; crate::dial::HOST_ADDRESSES];
+        let (link, count) = {
+            let name = crate::locator_text::read_listen_host(self.endpoints.listen_text(row))
+                .ok_or(Refusal::Locator(DialRefused::BadAddress))?;
+            let links = self.links.links();
+            if !links.resolves() {
+                return Err(Refusal::Locator(DialRefused::NoResolver));
+            }
+            (name.link(), links.resolve(&name, &mut found))
+        };
+        let mut refused = Refusal::Locator(DialRefused::BadAddress);
+        for at in found.iter().take(count) {
+            match self.listen_at(row, link.locator(*at)) {
+                Ok(()) => return Ok(()),
+                Err(why) => refused = Refusal::Link(why),
+            }
+        }
+        Err(refused)
+    }
+
+    /// Listen at `at`, the locator of the endpoint the config lists in `row`.
+    // Always inlined: a build that listens on addresses alone has the one caller.
+    #[cfg(feature = "listen")]
+    #[inline(always)]
+    fn listen_at(
+        &mut self,
+        row: usize,
+        at: crate::session_drive::Locator,
+    ) -> Result<(), LinkOpenError> {
+        let endpoint = self.endpoints.listen_text(row);
         // The key-wire form and the settings of a link taken on the port are the ones stated for
         // its endpoint (`key-wire-forms`, `link-settings`), which the port names by its row.
         #[cfg(any(feature = "key-wire-forms", feature = "link-settings"))]
@@ -1020,13 +1068,12 @@ impl<T: TransportFaces> TransportState<T> {
         let named = None;
         // Over the stack its endpoint states, where the links hold more than one.
         #[cfg(feature = "link-settings")]
-        let listened = {
+        {
             let carrier = self.carrier_of(endpoint);
             self.links.listen_on(at, endpoint, row, named, carrier)
-        };
+        }
         #[cfg(not(feature = "link-settings"))]
-        let listened = self.links.listen(at, endpoint, row, named);
-        listened.map_err(|why| refused(Refusal::Link(why)))
+        self.links.listen(at, endpoint, row, named)
     }
 
     /// End the handshake of the face at `at` that is over, and say why: the Close this end staged

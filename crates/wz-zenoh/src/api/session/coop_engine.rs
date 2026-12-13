@@ -1598,6 +1598,8 @@ mod tests {
     mod links;
     #[cfg(feature = "unstable")]
     mod links_host;
+    #[cfg(feature = "unstable")]
+    mod listen_names;
     #[cfg(all(
         feature = "unstable",
         feature = "app-transport",

@@ -155,6 +155,9 @@ engine-coop = [
     # Where the session's listeners are reached once bound, a port named 0 by the one the stack
     # chose, as upstream's runtime lists them after binding.
     "wz-capi-coop/host-locators",
+    # A listener's endpoint names its host by name or by address (`tcp/localhost:0`), as
+    # upstream's links resolve both.
+    "wz-capi-coop/listen-host-names",
     # The node's clock the roles `timestamping/enabled` names stamp with, built by the open as
     # upstream's runtime builds its HLC and lent as the session's (`Session::hlc`).
     "wz-capi-coop/timestamping",

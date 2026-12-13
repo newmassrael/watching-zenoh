@@ -185,8 +185,8 @@ pub struct HostTls<D, C, H: HostChannel = DefaultChannel> {
     /// The dial of each endpoint that stated material of its own, by the endpoint's row and its
     /// text as the engine is handed it.
     own_dials: Vec<EndpointDial<D, H>>,
-    /// The listener of each endpoint that stated material of its own, by the address it names:
-    /// `None` when that material has no certificate chain and key.
+    /// The listener of each endpoint that stated material of its own, by the address or the host it
+    /// names: `None` when that material has no certificate chain and key.
     own_listens: Vec<AddressListen<D, C, H>>,
 }
 
@@ -251,9 +251,44 @@ type OwnListen<D, C, H> = (
     Option<&'static <H as HostChannel>::Roots>,
 );
 
-/// The listener of the address a session's own endpoint names: `None` when its material has no
-/// certificate chain and key.
-type AddressListen<D, C, H> = (SocketAddr, Option<OwnListen<D, C, H>>);
+/// The listener of the address or the host a session's own endpoint names: `None` when its material
+/// has no certificate chain and key.
+type AddressListen<D, C, H> = (ListenedAt, Option<OwnListen<D, C, H>>);
+
+/// What an endpoint to listen on names its port at, by which its listener is found again.
+#[derive(Clone)]
+enum ListenedAt {
+    /// The address it names.
+    Address(SocketAddr),
+    /// The host it names, by the endpoint's whole text: which of the host's addresses it is bound
+    /// on is known only once the network answered them.
+    #[cfg(feature = "listen-host-names")]
+    Host(String),
+}
+
+impl ListenedAt {
+    /// What the text `endpoint` names, `None` for one no listener reads.
+    fn of(endpoint: &str) -> Option<Self> {
+        match parse_listen_locator(endpoint) {
+            Ok(Locator::Ip(at)) => Some(Self::Address(at.at)),
+            #[cfg(feature = "listen-host-names")]
+            Err(_) => wz_runtime_coop::locator_text::read_listen_host(endpoint)
+                .map(|_| Self::Host(String::from(endpoint))),
+            _ => None,
+        }
+    }
+
+    /// Whether a port bound at `at` for the text `endpoint` is this one.
+    fn names(&self, at: SocketAddr, endpoint: &str) -> bool {
+        #[cfg(not(feature = "listen-host-names"))]
+        let _ = endpoint;
+        match self {
+            Self::Address(own) => *own == at,
+            #[cfg(feature = "listen-host-names")]
+            Self::Host(own) => own == endpoint,
+        }
+    }
+}
 
 /// A dial of the channel `H` as the engine holds it, and the roots that dial verifies against.
 type HeldDial<'a, D, H> = (&'a RoleDial<D, H>, Option<RootsOf<H>>);
@@ -372,12 +407,12 @@ where
                     });
                 }
                 TlsRole::Listen => {
-                    let Ok(Locator::Ip(at)) = parse_listen_locator(&own.endpoint) else {
+                    let Some(at) = ListenedAt::of(&own.endpoint) else {
                         continue;
                     };
                     let listen =
                         Self::listen_of(inner.clone(), &own.tls, accept_timeout_ms, clock)?;
-                    made.own_listens.push((at.at, listen));
+                    made.own_listens.push((at, listen));
                 }
             }
         }
@@ -528,7 +563,11 @@ where
 
     // The channel listens over its dial's port, sized by the endpoint as that dial sizes one.
     fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<Timed<D, C, H>, LinkOpenError> {
-        let (listener, roots) = match self.own_listens.iter().find(|(own, _)| *own == at) {
+        let own = self
+            .own_listens
+            .iter()
+            .find(|(own, _)| own.names(at, endpoint));
+        let (listener, roots) = match own {
             Some((_, own)) => {
                 let (listener, roots) = own.as_ref().ok_or(LinkOpenError::Unsupported)?;
                 (listener, *roots)
