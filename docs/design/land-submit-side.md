@@ -11,7 +11,7 @@ the work; cost is not the measure, the lasting structure is.
 | # | Step | What runs here | Cost | Done again by the integrator |
 |---|---|---|---|---|
 | 1 | dirty tree refused, `git fetch origin main` | git | seconds | no |
-| 2 | `land_preflight.py --check` | `bx --land-queue --json`; git's merges of the item onto main's tip and the open items ahead, in scratch objects; gate 0m's judgment of the range's merges | seconds; reads git objects, builds nothing | the integrator makes the merge itself and its pre-push hook judges gate 0m: the preflight predicts what the integrator decides |
+| 2 | `land_preflight.py --check` | `bx --land-queue --json`; git's merges of the item onto main's tip and the open items ahead, in scratch objects; gate 0m's judgment of the item's own merges, each of which a clone makes again once | seconds; 41.6 s for an item of 10 merges, 5 of them with generated files to derive, at its first reading (32 CPUs, load 9 to 20, 2026-12-13); reads git objects, builds nothing | the integrator makes the merge itself and its pre-push hook judges gate 0m: the preflight predicts what the integrator decides |
 | 3 | `round_descriptor.py write` | reads the four prose files, writes the TOML, reads it back | under a second | the derive `file-round` reads it (`emit`) |
 | 4 | `file-round.sh --check` | `round_descriptor.py emit`; `append-round.sh --check-only`: `mnemosyne-cli query --list-sections` (0.29 s, 77 MB resident, measured on this tree), the home-path scan of the prose, and three gates of tools/wz-verify through `scripts/wz-verify.sh`: `upstream_citation_anchor_gate --prose`, `tree_citation_gate --prose`, `round_prose_shape --bullets` | the first gate builds tools/wz-verify in release into the worktree's own target directory, cold in a new worktree; on 2026-12-10 that rustc was killed for memory and the landing refused. The upstream gate reads the pinned upstream checkout where the machine has one | yes, all of it: the derive `file-round` runs `append-round.sh` on the candidate with the same impact resolution and the same gates before it appends |
 | 5 | `git commit` of the descriptor | pre-commit: schema pin, identity, the home-path delta of the staged blob, removed-module callers, `runci_plan.py --check --tree ':'` (passes untouched with no plan input staged), and `validate_once.py`; commit-msg | the new file changes the checkout, so `validate_once` misses its key and runs `mnemosyne-cli validate-workspace` (19-69 s, its docstring) | the pre-push hook's SSOT gate validates the candidate |
@@ -66,8 +66,12 @@ cargo configuration, the flags cargo reads and the C library it links, so it is 
 - the key is the content of the inputs as the checkout holds them, staged into a scratch index, so
   a checkout with changes of its own has a key too and is built once for that content, not once per
   call; the machine's C library is a part of the key;
-- one key is made once at a time: a lock of the key, and a second caller waits for the first;
-- the store keeps the entries used in the last seven days and at least the eight used last.
+- one key is made once at a time: a lock of the key, and a second caller waits for the first. An
+  entry is written under a name of its writer's own and renamed in, so no caller reads half of one;
+- the slots of a build machine share the store (`[view] shared` in bx.toml), so a run in a fresh
+  slot finds the binary another slot built;
+- keeping an entry prunes the store: the 32 entries used last stay, of those only what was used in
+  the last seven days, and past the 32 what was used within the hour.
 
 Making a missing entry is a placement, so it is bx's (owner rule: heavy builds go to bx):
 `[actions.wz-verify]` in bx.toml is a product action (bx RFC 0105), keyed by the same inputs, whose
@@ -184,7 +188,7 @@ whose commit the clone could not fetch is named and not judged, since an item th
 the two reads is such an item.
 
 **The hook's gates it can ask now** (`tip_gates`). The queue judges one candidate at a time, so a
-candidate the pre-push hook refuses costs every item behind it. Gates 0m, 1c, 1e, 1f, 1g and 1h read
+candidate the pre-push hook refuses costs every item behind it. Gates 0m, 1c, 1e, 1f, 1g, 1h and 1j read
 the item alone and build nothing of it, so the preflight runs them on its commit, side by side, and
 refuses the item a gate refuses; each is the hook's own command, which the selftest holds. A range
 starts at the merge base with main, not at its tip, where what main gained since would read as what
@@ -197,7 +201,9 @@ and refuses nothing, since the integrator asks it again.
 a prediction that has not come costs an item's return at worst, and waiting for it costs every
 submission. The gates start before the queue is read and are ended, with what they started, a fixed
 time later; the merges likewise, since a merge driver may derive a file. What was ended is said in
-one line and refuses nothing. Only an item ahead that changes a path the item changes is merged: one
+one line and refuses nothing. One gate is waited for (`TipGate.waited`): 1j, the capability macros a
+profile turns on with no pending record, which ends by itself in seconds and whose miss was charged
+to the next item that held a record. Only an item ahead that changes a path the item changes is merged: one
 that changes none of them decides neither a conflict nor what is left. What paths do not show, a
 directory one item renames and another adds to, is the integrator's to say. On 2026-12-11, sixteen
 items ahead took 44 of the preflight's 47 seconds; eighteen take one of six.

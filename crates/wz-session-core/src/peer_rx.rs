@@ -14,7 +14,9 @@
 //!
 //! The lease is judged here, once, for both kinds of peer ([`PeerRx::lapsed`]): a peer is lost once
 //! its lease, capped by the transport's own, has wholly passed since the millisecond it was last
-//! heard in.
+//! heard in. Where the session's `lease-expiry` is `once-a-lease` a group judges its members at
+//! judgments of its own instead (`MulticastDispatcher::sweep_one`), each asking whether it was heard
+//! since the one before ([`PeerRx::take_heard`]).
 
 use core::sync::atomic::Ordering;
 
@@ -38,6 +40,10 @@ pub struct RxHead {
     pub sn: u64,
 }
 
+/// No receipt since the last judgment that took them ([`PeerRx::take_heard`]): past every reading
+/// of a clock, so it is no receipt's.
+const UNHEARD: u64 = u64::MAX;
+
 /// What a transport keeps for one peer it receives from (the module's doc).
 pub struct PeerRx<W: WordCell = core::cell::Cell<u64>> {
     /// The peer's zenoh id; `None` while the row holds no peer.
@@ -46,7 +52,8 @@ pub struct PeerRx<W: WordCell = core::cell::Cell<u64>> {
     whatami: Option<WhatAmI>,
     /// The gates of the peer's channels, one pair per conduit.
     gates: RxConduitWords<W>,
-    /// The millisecond the peer was last heard in, on the session's monotonic clock.
+    /// The millisecond the peer was last heard in, on the session's monotonic clock; [`UNHEARD`]
+    /// once a judgment took the receipts before it.
     heard_ms: W,
     /// The lease the peer is held to, in milliseconds: the one it stated, before the transport's
     /// own cap ([`Self::lapsed`]).
@@ -89,6 +96,14 @@ impl<W: WordCell> PeerRx<W> {
         self.lease_ms.store(0, Ordering::Relaxed);
         self.patch
             .store(u64::from(crate::extpatch::NO_PATCH), Ordering::Relaxed);
+    }
+
+    /// Keep the id of the peer that left a row just cleared: what a group's table tells that
+    /// peer's return by ([`crate::multicast_dispatch`]). The row holds no peer by it; the table's
+    /// own address of the row says whether one does.
+    #[cfg(feature = "session-multicast")]
+    pub(crate) fn keep_id(&mut self, left: SessionZid) {
+        self.zid = Some(left);
     }
 
     /// The peer's zenoh id, `None` while the row holds no peer.
@@ -141,6 +156,16 @@ impl<W: WordCell> PeerRx<W> {
     pub fn honours_fragment_markers(&self) -> bool {
         u8::try_from(self.patch.load(Ordering::Relaxed))
             .is_ok_and(crate::extpatch::has_fragmentation_markers)
+    }
+
+    /// Whether the peer was heard, admitted or restated since this was last asked: what a judgment
+    /// under `once-a-lease` keeps it for. Asking takes the receipts, as zenoh-pico's lease task
+    /// takes a peer's mark back (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
+    /// `curr_peer->common._received = false;`).
+    pub fn take_heard(&self) -> bool {
+        let heard = self.heard_ms.load(Ordering::Relaxed) != UNHEARD;
+        self.heard_ms.store(UNHEARD, Ordering::Relaxed);
+        heard
     }
 
     /// The first millisecond at which [`Self::lapsed`] answers `true` as the peer was last heard,
@@ -211,6 +236,19 @@ mod tests {
         peer.heard(50);
         assert!(!peer.lapsed(150, u64::MAX), "the receipt started it again");
         assert!(peer.lapsed(151, u64::MAX));
+    }
+
+    /// A peer answers for its admission and for each receipt once, a receipt at the clock's first
+    /// millisecond with the others. Turned red by an answer that leaves the receipts.
+    #[test]
+    fn a_receipt_is_taken_once() {
+        let peer = admitted(100, 0);
+        assert!(peer.take_heard(), "its admission");
+        assert!(!peer.take_heard(), "taken");
+        peer.heard(50);
+        peer.heard(60);
+        assert!(peer.take_heard(), "heard since");
+        assert!(!peer.take_heard());
     }
 
     /// The lease due is the first millisecond the peer is judged lapsed, read as it was last heard:

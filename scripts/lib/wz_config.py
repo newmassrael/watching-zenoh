@@ -322,6 +322,9 @@ PROFILES = CONFIGS / "profiles"
 # kconfiglib there (`kconfig_tool_prefix`).
 BX_TOML = ROOT / "bx.toml"
 KCONFIG_TOOL = "kconfiglib"
+# The same pin for the repository's hooks, whose PATH a tool named for them heads: an entry whose
+# directory there holds no interpreter (scripts/provision-kconfiglib-hooks.sh).
+KCONFIG_HOOK_TOOL = "kconfiglib-hooks"
 # A job that provisions kconfiglib arms this; where it is set, an absent interpreter is a FAIL
 # in every command that needs one, never a SKIP.
 KCONFIG_REQUIRED = os.environ.get("WZ_KCONFIG_REQUIRE") == "1"
@@ -3447,9 +3450,11 @@ def policy_domain(pol: dict, env: dict[str, str], no_os: bool = False,
     (`own_defaults`), the originals whose ABI the build serves, is kept beside them where the
     environment states nothing of the policy and nothing of that value's allowance, and the build
     carries the policy's capability, as `Domain::keeping` keeps it. The
-    build's default (its `WZ_POLICY_<NAME>`, else upstream's) must be one of them; a domain
-    without it is refused here, as the generated module's constant refuses it in the build."""
-    default = env.get(pol["kconfig"], pol["default"])
+    build's default (its `WZ_POLICY_<NAME>`, else `unstated_build_default`: the own value of the one
+    original it serves for a policy only the build decides, so its domain is that value alone, else
+    upstream's) must be one of them; a domain without it is refused here, as the generated
+    module's constant refuses it in the build."""
+    default = env.get(pol["kconfig"], unstated_build_default(pol, env, carried, originals))
     defaults_only = policy_defaults_only(env, no_os, selects and pol.get("binding") != BUILD_BINDING)
     allowed: list[str] = []
     for value in policy_values(pol):
@@ -3842,6 +3847,9 @@ TEST_DOORS = "testing-doors"
 #: (`pico_windows_package.py` `RELEASE_PROFILES`, `LIKE_PROFILE`, `THREAD_ARMS`).
 RELEASE_PICO_PROFILES = ("host-peer-ext-admin", "host-peer-ext-admin-st", "host-peer-admin",
                          "host-peer-admin-st")
+#: The profile of the host comparison (one job, a client that asks queries, in four implementations)
+#: and the features of the zenoh-c library it is (`comparison_profile_findings`).
+COMPARISON_PROFILE = ("host-client-tcp-query", ("os-host", "query"))
 
 
 #: The capability every secure link provides (its row's `provided_by`): a library whose features
@@ -4558,13 +4566,17 @@ def reached_features(crate: str, start: list[str]) -> set[tuple[str, str]]:
 
 
 def features_turned_on(crate: str, start: list[str],
-              deps_of: Callable[[str], dict[str, tuple[str, bool, bool, list[str]]]] = workspace_dependencies,
+              deps_of: Callable[[str], dict[str, tuple[str, bool, bool, list[str]]]] | None = None,
               features_of: Callable[[str], dict] | None = None) -> set[tuple[str, str]]:
     """Every (crate, feature) of the workspace a build of `crate` with `start` turns on, as Cargo
     resolves it: a weak edge (`x?/f`) turns `f` on only once `x` is on by an edge of its own, where
     `reached_features` takes it as though it were. What a build is told it carries is read here,
     since both errors stop or change it: a policy stated of code the build lacks leaves its default
     outside the domain, and one left unstated where its code runs runs another value."""
+    # Not a default of the parameter: one naming the reader is read where the module is imported, so
+    # every importer, and every lane that runs one, would hold the manifests it reads.
+    if deps_of is None:
+        deps_of = workspace_dependencies
     if features_of is None:
         def features_of(of: str) -> dict:
             return manifest_features(ROOT / "crates" / of / "Cargo.toml")
@@ -5306,6 +5318,8 @@ def lane_forms_derived(decl: dict, arms_text: str, source: pathlib.Path = PICO_S
                        ) -> dict[str, tuple[tuple[str, ...], str, dict[str, str]]]:
     """The sets of `--emit lane-forms`, by name: the comment of each, what it is, and its forms;
     a set that would hold no form is not one."""
+    import z8_upstream_suite
+
     coop = sorted(cid for cid, cap in decl["caps"].items() if "c" in cap.get("coop_only_abis", []))
     bundles = sorted(feature for feature in manifest_features(WZ_MANIFEST) if feature.startswith("domain-"))
     arms = pico_header_arms(arms_text)
@@ -5327,6 +5341,12 @@ def lane_forms_derived(decl: dict, arms_text: str, source: pathlib.Path = PICO_S
             ("# Each `domain-*` bundle of the facade (crates/wz/Cargo.toml), checked alone (C1cn).",),
             "each domain bundle of the facade",
             {bundle: bundle for bundle in bundles}),
+        "zenoh-examples": (
+            ("# The family's zenoh (crates/wz-zenoh/Cargo.toml) as the cooperative arm of the Rust examples",
+             "# builds it (`z8_upstream_suite.examples_zenoh_features`), compiled under the environment",
+             "# `--resolve-stand-in-env` gives that build (C1cn)."),
+            "the family's zenoh as the Rust examples build it on an engine its default does not name",
+            {"coop": ",".join(z8_upstream_suite.examples_zenoh_features("coop"))}),
     }
     # A set with no form is left out, not written empty: a lane that reads it fails on a set the
     # tables do not hold (`row_table.forms`), where an empty one would build nothing and pass.
@@ -5342,8 +5362,8 @@ def emit_lane_forms(decl: dict) -> str:
         "# GENERATED by scripts/lib/wz_config.py --write (--emit lane-forms). Do not edit:",
         "# `wz_config.py --check` fails when this file is stale. The forms of builds lanes make",
         "# that other files decide, read beside scripts/lib/lane_forms.toml, in its form: from",
-        "# deploy/wz-config.toml, crates/wz/Cargo.toml, scripts/lib/pico_header_arms.toml and the",
-        "# zenoh-pico submodule's CMake and config.h.in.",
+        "# deploy/wz-config.toml, crates/wz/Cargo.toml, crates/wz-zenoh/Cargo.toml,",
+        "# scripts/lib/pico_header_arms.toml and the zenoh-pico submodule's CMake and config.h.in.",
     )
     rows = []
     for name, (comments, what, members) in lane_forms_derived(
@@ -7267,8 +7287,9 @@ def original_rust(pols: list[dict]) -> list[str]:
     out += ["}", "", "impl Original {", "    /// The original as the declaration names it.",
             "    pub const fn id(self) -> &'static str {", "        match self {"]
     out += [f"            Self::{camel(original)} => {rust_word(original)}," for original in BASE_ABI]
-    out += ["        }", "    }", "}", "",
-            "/// Each policy whose value in an original's own build is not its declared default: the",
+    out += ["        }", "    }", "}", ""]
+    out += served_alone_rust(pols)
+    out += ["/// Each policy whose value in an original's own build is not its declared default: the",
             "/// policy, the original and that value."]
     rows = [[rust_word(pol["id"]), f"Original::{camel(original)}", rust_word(value)]
             for pol in pols for original, value in own_defaults(pol).items()]
@@ -7285,6 +7306,23 @@ def original_rust(pols: list[dict]) -> list[str]:
     return out
 
 
+def served_alone_rust(pols: list[dict]) -> list[str]:
+    """`SERVED_ALONE`, the original whose ABI the build serves alone (its `original_feature` the only
+    one on), at whose own value a policy only the build decides is built (`builds_at_own`),
+    followed by a blank line; nothing where no policy is so built."""
+    if not any(builds_at_own(pol) for pol in pols):
+        return []
+    out = ["/// The original whose ABI the build serves alone, its `original-*` feature the only one on: a",
+           "/// policy only the build decides is built at that original's own value there.",
+           "const SERVED_ALONE: Option<Original> = match ("]
+    out += [f"    cfg!(feature = {rust_word(original_feature(original))})," for original in BASE_ABI]
+    out.append(") {")
+    for original in BASE_ABI:
+        alone = ", ".join("true" if other == original else "false" for other in BASE_ABI)
+        out.append(f"    ({alone}) => Some(Original::{camel(original)}),")
+    return out + ["    _ => None,", "};", ""]
+
+
 def rust_const_rows(head: str, rows: list[list[str]]) -> list[str]:
     """`<head> &[<rows>];`, a slice of tuples, as rustfmt lays it out: on one line when it fits; else
     the slice alone on the next line when its rows fit rustfmt's array width; else one row a line
@@ -7296,6 +7334,27 @@ def rust_const_rows(head: str, rows: list[list[str]]) -> list[str]:
     if len(inner) <= RUST_ARRAY_WIDTH and len(f"    &[{inner}];") <= RUST_MAX_WIDTH:
         return [head, f"    &[{inner}];"]
     return [f"{head} &["] + rust_tuple_rows(rows) + ["];"]
+
+
+def builds_at_own(pol: dict) -> bool:
+    """Whether a build that serves one original's ABI alone builds `pol` at that original's own
+    value where it states nothing of it: a policy only the build decides (`binding = "build"`), which
+    a build runs at one value, that some original gives a value of its own (`own_defaults`)."""
+    return pol.get("binding") == BUILD_BINDING and bool(own_defaults(pol))
+
+
+def unstated_build_default(pol: dict, env: dict[str, str], carried: bool,
+                           originals: tuple[str, ...]) -> str:
+    """The default of `pol` in a build whose environment `env` states no value of it: the own value
+    of the original whose ABI the build serves alone (`originals` is that one), where `pol` is one
+    such a build is built at (`builds_at_own`), the build carries it and its environment states
+    nothing of that value's allowance, as the domain keeps it (`Domain::keeping`); else
+    upstream's, the declared default. The generated `unstated` reads it so in the build."""
+    if builds_at_own(pol) and carried and len(originals) == 1:
+        own = own_defaults(pol).get(originals[0])
+        if own is not None and policy_allows_symbol(pol, own) not in env:
+            return own
+    return pol["default"]
 
 
 def own_defaults(pol: dict) -> dict[str, str]:
@@ -7386,7 +7445,39 @@ def policy_of_original_rust(pol: dict) -> list[str]:
             "    }",
             ""]
     out += own_allowance_stated_rust(pol, own)
+    if builds_at_own(pol):
+        out += [""] + unstated_rust(pol, own)
     return out + ["}", ""]
+
+
+def unstated_rust(pol: dict, own: dict[str, str]) -> list[str]:
+    """`unstated` of a policy a build that serves one original alone is built at
+    (`builds_at_own`): the value the build runs where its environment states none, that original's
+    own where the build carries the policy and states nothing of the value's allowance, so its
+    domain is that value alone, else upstream's; as `unstated_build_default` reads it."""
+    upstream = "off" if pol["kind"] == "bool" else pol["default"]
+    out = ["    /// The value the build runs where its environment states no value of the policy: the own",
+           "    /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states",
+           "    /// nothing of that value's allowance, as a policy only the build decides is built at one",
+           "    /// value; else upstream's.",
+           "    const fn unstated() -> Self {",
+           "        let Some(original) = SERVED_ALONE else {",
+           f"            return Self::{camel(upstream)};",
+           "        };",
+           "        let own = match original {"]
+    out += [f"            Original::{camel(original)} => Self::{camel(value)},"
+            for original, value in own.items()]
+    if len(own) < len(BASE_ABI):
+        out.append(f"            _ => Self::{camel(upstream)},")
+    out.append("        };")
+    carrier = carrier_feature(pol)
+    if carrier is None:
+        out.append("        if Self::own_allowance_stated(original) {")
+    else:
+        out += [f"        let carried = cfg!(feature = {rust_word(carrier)});",
+                "        if !carried || Self::own_allowance_stated(original) {"]
+    return out + [f"            Self::{camel(upstream)}", "        } else {", "            own",
+                  "        }", "    }"]
 
 
 def own_allowance_stated_rust(pol: dict, own: dict[str, str]) -> list[str]:
@@ -7796,8 +7887,12 @@ def policy_value_rust(pol: dict) -> list[str]:
     out.append("    )")
     out += rust_domain_keeping(pol, index, carrier)
     out[-1] += ";"
-    out += ["    const DEFAULT: Self = match Self::stated() {",
-            f"        {stated_arm}",
+    out.append("    const DEFAULT: Self = match Self::stated() {")
+    if builds_at_own(pol):
+        # `stated` reads an unstated policy as upstream's: a build that serves one original alone
+        # is built at that original's own value instead (`unstated`).
+        out.append("        Some(_) if !Self::STATED => Self::unstated(),")
+    out += [f"        {stated_arm}",
             f"        None => Self::{camel(upstream)},",
             "    };"]
     out += [f"    const SCOPE: Scope = Scope::{camel(pol['scope'])};",
@@ -8885,37 +8980,41 @@ def tool_prefix(entry: dict, read: Callable[[str], str]) -> pathlib.Path:
     return pathlib.Path(link.replace("{version}", found.group(1))).expanduser()
 
 
-def kconfig_tool_prefix() -> pathlib.Path | None:
+def kconfig_tool_prefix(tool: str = KCONFIG_TOOL) -> pathlib.Path | None:
     """The venv of the pinned kconfiglib in bx's tool store (`[tools.kconfiglib]` of bx.toml):
     bx places a run whose command names a script of the entry's `needed_by` only on a machine
-    that holds it, and this is where such a run finds it. None in a tree without bx.toml or the
+    that holds it, and this is where such a run finds it; `KCONFIG_HOOK_TOOL` is where a git hook or
+    a merge driver of the landing queue's integrator does. None in a tree without bx.toml or the
     entry."""
     if not BX_TOML.is_file():
         return None
-    entry = tool_entry(BX_TOML.read_text(encoding="utf-8"), KCONFIG_TOOL)
+    entry = tool_entry(BX_TOML.read_text(encoding="utf-8"), tool)
     if entry is None:
         return None
     return tool_prefix(entry, lambda path: (ROOT / path).read_text(encoding="utf-8"))
 
 
+def venv_sites(venv: pathlib.Path) -> list[pathlib.Path]:
+    """Where the virtual environment `venv` keeps its modules: lib/python*/site-packages on Linux and
+    macOS, Lib/site-packages on Windows; none where no environment is there."""
+    return sorted(venv.glob("lib/python*/site-packages")) + sorted(venv.glob("Lib/site-packages"))
+
+
 def kconfiglib_module():
-    """The pinned kconfiglib, from the interpreter or the machine's venv (`kconfig_tool_prefix`);
-    None if neither holds it.
+    """The pinned kconfiglib, from the interpreter or a venv of the machine (`kconfig_tool_prefix`,
+    the runs' and then the hooks'); None if none holds it.
 
     scripts/provision-kconfiglib.sh installs it there, at the version and hashes
     scripts/requirements-kconfig.txt pins, for every checkout of the machine; bx-provision runs
     the same script for `[tools.kconfiglib]`. kconfiglib is pure Python, so a venv's site-packages
-    serves the interpreter that runs this tool. A venv keeps it in lib/python*/site-packages on
-    Linux and macOS and in Lib/site-packages on Windows.
+    (`venv_sites`) serves the interpreter that runs this tool.
     """
     try:
         return importlib.import_module("kconfiglib")
     except ImportError:
         pass
-    venv = kconfig_tool_prefix()
-    if venv is not None:
-        sites = sorted(venv.glob("lib/python*/site-packages")) + sorted(venv.glob("Lib/site-packages"))
-        for site in sites:
+    for venv in filter(None, (kconfig_tool_prefix(tool) for tool in (KCONFIG_TOOL, KCONFIG_HOOK_TOOL))):
+        for site in venv_sites(venv):
             sys.path.insert(0, str(site))
             try:
                 return importlib.import_module("kconfiglib")
@@ -9330,6 +9429,22 @@ def stand_in_build_findings(decl: dict) -> list[str]:
             continue
         findings += [f"{name}: {finding}" for finding in stand_in_domain_findings(decl, abi, carries, env)]
     return findings
+
+
+def comparison_profile_findings(decl: dict, profile: pathlib.Path | None = None) -> list[str]:
+    """Where the host comparison's profile (`COMPARISON_PROFILE`, or a copy of it at `profile`) is not
+    the one build every figure measured with it is of. It is written as its difference from
+    zenoh-c's defconfig, so a capability that defconfig turns on joins the build unless the profile
+    turns it off."""
+    name, want = COMPARISON_PROFILE
+    try:
+        have = features_for(decl, BASE_ABI["zenoh-c"],
+                            resolved_caps(decl, resolve([profile or PROFILES / f"{name}.conf"])))
+    except PresetError as exc:
+        return [f"{name}: {exc}"]
+    return ([f"{name}: builds `{feat}`, which the build it measures has not: turn its capability off there"
+             for feat in have if feat not in want]
+            + [f"{name}: builds no `{feat}`, which the build it measures has" for feat in want if feat not in have])
 
 
 def resolved_build(decl: dict, abi: str, kconf) -> tuple[list[str], list[str]]:
@@ -10005,14 +10120,18 @@ def cmd_check() -> int:
             {"package_features": [r for r in decl["package_features"] if r["package"] == package]},
             lambda _p, names=manifest_names: names)
     findings += package_fixture_findings(decl)
-    # The environment a stand-in build is given comes from its original's configuration, read on
-    # the pinned interpreter; without it that is said, as --check-presets says it.
+    # The environment a stand-in build is given comes from its original's configuration, and the
+    # comparison profile is one, both read on the pinned interpreter; without it that is said, as
+    # --check-presets says it.
     stand_ins_judged = kconfiglib_module() is not None
     if stand_ins_judged:
         findings += [f"a stand-in build: {finding}" for finding in stand_in_build_findings(decl)]
+        findings += comparison_profile_findings(decl)
     elif KCONFIG_REQUIRED:
         findings.append("kconfiglib is absent, but WZ_KCONFIG_REQUIRE=1 says this job provisions it, "
                         "so the stand-in builds' environments cannot be judged")
+    else:
+        print("  wz-config: the stand-in builds and the comparison profile SKIP, kconfiglib is absent (scripts/provision-kconfiglib.sh)")
     if shutil.which("rustc") is None:
         findings.append("rustc is absent, so the platform triples cannot be checked against it")
     else:
@@ -10036,8 +10155,6 @@ def cmd_check() -> int:
     if stand_ins_judged:
         print(f"  wz-config: {len(stand_in_builds())} stand-in build(s) keep every policy's default in "
               f"the domain they carry")
-    else:
-        print("  wz-config: the stand-in builds SKIP, kconfiglib is absent (scripts/provision-kconfiglib.sh)")
     return 0
 
 
@@ -11116,7 +11233,13 @@ def cmd_selftest() -> int:
         emitted = row_table.parse(emit_lane_forms(decl))
         # Red if the derived file is not a table of lane forms that holds every derived set.
         expect("the derived forms are a table of lane forms with each set",
-               set(row_table.grouped(emitted, "forms")) == {"capi-c-coop", "pico-header-arms", "wz-domain-bundles"})
+               set(row_table.grouped(emitted, "forms"))
+               == {"capi-c-coop", "pico-header-arms", "wz-domain-bundles", "zenoh-examples"})
+        # Red if the row C1cn builds names other features than the build its environment is
+        # resolved and judged for (`stand_in_builds`).
+        expect("the form of the family's zenoh on the cooperative engine is the stand-in build judged here",
+               [("core", "wz-zenoh", row_table.form(emitted, "zenoh-examples", "coop").split(","))]
+               == stand_in_builds())
         # Every bench of the pico library builds that preset: the cargo words the rtt, thr, nodrop,
         # profile and tids modes and the batch arm build from name its list and nothing else.
         expect("a bench's cargo words name the preset's features on its engine, and what is asked over them",
@@ -12748,9 +12871,43 @@ Close early.
            and policy_domain(bmode, {"WZ_POLICY_WIRE_MODE": "off"}) == ["off"]
            and policy_domain(bmode, {"WZ_POLICY_WIRE_MODE_ALLOWS_OFF": "on"}) == ["os-default", "off"]
            and policy_domain(bmode, {POLICY_DOMAINS_ENV: "full"}) == ["os-default", "on", "off"]
-           and policy_domain(dict(bmode, **{ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off"}}), {},
-                             originals=("zenoh-pico",)) == ["os-default", "off"]
            and policy_domain(wmode, {}) == ["os-default", "on", "off"])
+    bown = dict(bmode, **{ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off"}})
+    expect("a policy only the build decides is built at the own value of the one original whose ABI "
+           "the build serves alone, its domain that value alone; a build of two originals, of none, "
+           "or one that states the policy or the value's allowance keeps upstream's default",
+           policy_domain(bown, {}, originals=("zenoh-pico",)) == ["off"]
+           and unstated_build_default(bown, {}, True, ("zenoh-pico",)) == "off"
+           and policy_domain(bown, {}, originals=("zenoh-pico", "zenoh-c")) == ["os-default", "off"]
+           and policy_domain(bown, {}, originals=("zenoh-c",)) == ["os-default"]
+           and policy_domain(bown, {}) == ["os-default"]
+           and policy_domain(bown, {"WZ_POLICY_WIRE_MODE": "os-default"},
+                             originals=("zenoh-pico",)) == ["os-default"]
+           and policy_domain(bown, {"WZ_POLICY_WIRE_MODE_ALLOWS_OFF": "on"},
+                             originals=("zenoh-pico",)) == ["os-default", "off"]
+           and policy_domain(bown, {"WZ_POLICY_WIRE_MODE_ALLOWS_OFF": "off"},
+                             originals=("zenoh-pico",)) == ["os-default"]
+           and policy_domain(bown, {POLICY_DOMAINS_ENV: "full"},
+                             originals=("zenoh-pico",)) == ["os-default", "on", "off"]
+           and unstated_build_default(bown, {}, False, ("zenoh-pico",)) == "os-default"
+           and unstated_build_default(dict(wmode, **{ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off"}}),
+                                      {}, True, ("zenoh-pico",)) == "os-default")
+    brust_own = emit_rust_policies(dict(pdecl, policies=[bown if p["id"] == "wire-mode" else p
+                                                         for p in pdecl["policies"]]))
+    expect("a policy only the build decides builds at the own value of the original the build "
+           "serves alone, read from the session core's original features; nothing else does",
+           "const SERVED_ALONE: Option<Original> = match (\n"
+           '    cfg!(feature = "original-zenoh-pico"),\n' in brust_own
+           and "    (true, false, false) => Some(Original::ZenohPico),\n" in brust_own
+           and "    const DEFAULT: Self = match Self::stated() {\n"
+               "        Some(_) if !Self::STATED => Self::unstated(),\n"
+               "        Some(value) => value,\n" in brust_own
+           and "        let own = match original {\n"
+               "            Original::ZenohPico => Self::Off,\n"
+               "            _ => Self::OsDefault,\n        };\n"
+               "        if Self::own_allowance_stated(original) {\n" in brust_own
+           and "SERVED_ALONE" not in emit_rust_policies(odecl)
+           and "Self::unstated()" not in emit_rust_policies(odecl))
     kbuild = "\n".join(policy_domain_kconfig(bmode) + policy_domain_kconfig(
         dict(weager, binding=BUILD_BINDING)))
     expect("a policy only the build decides allows only its chosen value unless one is set",
@@ -14475,11 +14632,22 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
 
         with tempfile.TemporaryDirectory() as tmp:
             d = pathlib.Path(tmp)
-            comparison = PROFILES / "host-client-tcp-query.conf"
-            expect("the host comparison preset, a client, resolves to its build on the "
-                   "cooperative engine",
-                   cargo_args(decl, "c", resolved_caps(decl, resolve([comparison])))
-                   == "--no-default-features --features os-host,query")
+            expect("the host comparison preset, a client, is the build it measures",
+                   comparison_profile_findings(decl) == [])
+            stated = (PROFILES / f"{COMPARISON_PROFILE[0]}.conf").read_text(encoding="utf-8")
+
+            def comparison(name: str, edited: str) -> list[str]:
+                return comparison_profile_findings(decl, preset(d, name, edited, ""))
+
+            # A capability zenoh-c's defconfig turns on and the profile does not turn off.
+            got = comparison("grown.conf", stated.replace("CONFIG_WZ_CAP_THREAD_NAMES=n\n", ""))
+            expect("a capability the comparison preset leaves to zenoh-c's default is named",
+                   len(got) == 1 and "builds `thread-names`" in got[0])
+            got = comparison("shrunk.conf", stated + "CONFIG_WZ_CAP_QUERY=n\n")
+            expect("a capability the comparison preset loses is named",
+                   any("builds no `query`" in finding for finding in got))
+            expect("a comparison preset that does not resolve is a finding",
+                   len(comparison("unread.conf", stated + "CONFIG_WZ_CAP_NO_SUCH=y\n")) == 1)
             expect("a symbol the tree does not have is refused",
                    refused([preset(d, "unknown.conf", "CONFIG_WZ_CAP_NO_SUCH=y\n")], "NO_SUCH"))
             expect("an assignment a select overrides is refused",

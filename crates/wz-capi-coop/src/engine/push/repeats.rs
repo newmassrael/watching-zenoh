@@ -23,6 +23,10 @@
 //! moved, before any record read otherwise, and at the frame's end, so it is never held while a
 //! callback but its own row's runs, and an undeclaration waits for one callback at most, as it
 //! does for a Push read otherwise.
+//!
+//! The Pushes of one publisher that follow each other are handed in one delivery of the thread's
+//! (`Session::hand_stretch`), which ends before the next Push where a let-go is owed, so one a
+//! callback defers runs as soon as that callback returned, as it does for a Push read otherwise.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -298,17 +302,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Hand the Push at the front of `rest`, the records of a frame not read yet, where it repeats
-    /// one `repeats` keeps, to its one subscriber through `run`: how many bytes it lies in, `None`
-    /// with nothing handed.
-    pub(in crate::engine) fn hand_repeat(
+    /// Hand the Pushes at the front of `rest`, the records of a frame not read yet, for as long as
+    /// each repeats one `repeats` keeps, to their subscribers through `run`, until `stops` answers
+    /// that the read takes no record past the one handed: how many bytes those handed lie in.
+    pub(in crate::engine) fn hand_repeats(
         &self,
         repeats: &mut PushRepeats<Abi>,
         run: &mut PushRun<'_, L, C, Abi>,
         rest: &[u8],
-        reliable: bool,
-        priority: Priority,
-    ) -> Option<usize> {
+        (reliable, priority): (bool, Priority),
+        stops: impl Fn() -> bool,
+    ) -> usize {
+        let mut read = 0usize;
+        while self
+            .hand_stretch(repeats, run, rest, &mut read, (reliable, priority), &stops)
+            .is_some()
+        {}
+        read
+    }
+
+    /// Hand the Pushes of `rest` from `read` on that repeat the same one `repeats` keeps, in one
+    /// delivery of this thread's, `read` moved past each as it is handed: `None` where the read
+    /// goes on with no repeat, so whatever is asked once for them all is asked once: which Push they
+    /// repeat, their subscriber's row, and the receive buffer their payloads lie in. What another
+    /// thread or a callback may change between two of them is asked before each.
+    #[inline(always)]
+    fn hand_stretch(
+        &self,
+        repeats: &mut PushRepeats<Abi>,
+        run: &mut PushRun<'_, L, C, Abi>,
+        rest: &[u8],
+        read: &mut usize,
+        (reliable, priority): (bool, Priority),
+        stops: &impl Fn() -> bool,
+    ) -> Option<()> {
         if self.closed.load(Ordering::Acquire) {
             return None;
         }
@@ -317,40 +344,68 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             repeats.forget();
             return None;
         }
-        let (kept, payload, len) = repeats.find(rest, reliable, priority)?;
+        let front = rest.get(*read..)?;
+        let (kept, mut payload, mut len) = repeats.find(front, reliable, priority)?;
         let call = run.on(kept.row?, reached_at)?;
-        let sample = kept.push.sample(payload);
-        #[cfg(wz_links_lent)]
-        let sample = SampleRef {
-            payload_cell: repeats
-                .rx_shares
-                .as_ref()
-                .and_then(|pool| super::payload_cell_in(pool, payload)),
-            ..sample
+        // SAFETY: the call was begun on its row (`Self::begin_repeat`) and does not end before this
+        // returns; nothing writes a row's record after it is declared.
+        let entity = unsafe { call.row() };
+        let Listener::Samples(row) = entity.callback() else {
+            return None;
         };
-        #[cfg(test)]
-        {
-            let takes = &self.takes;
-            let push = wz_session_core::driver_loop::RecordKind::Push as usize;
-            for count in [
-                &takes.repeats,
-                &takes.record_hands[push],
-                &takes.pinned_samples,
-                &takes.pinned_lent,
-            ] {
-                count.fetch_add(1, Ordering::Relaxed);
-            }
-        }
+        // One buffer holds every record of `rest`. Whether the pool keeps another free is asked once
+        // for them: another thread's link may take the last one while a callback keeps its share,
+        // whenever it is asked.
+        #[cfg(wz_links_lent)]
+        let cell = repeats
+            .rx_shares
+            .as_ref()
+            .and_then(|pool| super::payload_cell_in(pool, front));
+        let mut sample = kept.push.sample(payload);
         // A read a callback makes reads nothing, as in the hand-out of every other record.
         self.deliveries.hand(|| {
-            // SAFETY: the call was begun on its row (`Self::begin_repeat`) and has not ended;
-            // nothing writes a row's record after it is declared.
-            let entity = unsafe { call.row() };
-            if let Listener::Samples(row) = entity.callback() {
+            #[cfg(test)]
+            self.takes.repeat_deliveries.fetch_add(1, Ordering::Relaxed);
+            loop {
+                sample.payload = payload;
+                #[cfg(wz_links_lent)]
+                {
+                    sample.payload_cell = cell.filter(|_| !payload.is_empty());
+                }
+                #[cfg(test)]
+                {
+                    let takes = &self.takes;
+                    let push = wz_session_core::driver_loop::RecordKind::Push as usize;
+                    for count in [
+                        &takes.repeats,
+                        &takes.record_hands[push],
+                        &takes.pinned_samples,
+                        &takes.pinned_lent,
+                    ] {
+                        count.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
                 self.hand_subscriber(entity, row, &sample);
+                *read = read.saturating_add(len);
+                if stops() {
+                    return None;
+                }
+                // A let-go owed waits for this delivery's end, which the next Push would put off.
+                if self.closed.load(Ordering::Acquire)
+                    || self.rows_moved.now() != reached_at
+                    || self.deliveries.owes()
+                {
+                    return Some(());
+                }
+                let Some(next) = rest
+                    .get(*read..)
+                    .and_then(|front| kept.push.read(front, reliable, priority))
+                else {
+                    return Some(());
+                };
+                (payload, len) = next;
             }
-        });
-        Some(len)
+        })
     }
 
     /// Begin a call on the subscriber's row at `row`, reached when the rows had moved

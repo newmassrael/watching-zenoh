@@ -16,7 +16,17 @@
 //! region-pages: <point> faces=<n> anon_kib=<k> grown_kib=<k>
 //! region-pages: <point> faces=<n> reserved=<b> resident=<b> read=<b> vma_rss_kib=<k> vm_hwm_kib=<k>
 //! region-pages: map <point> pages=<runs>             (the held pages by index, `a-b,c`)
+//! region-pages: <point> <pools|stack> reserved=<b> resident=<b> read=<b>
+//! region-pages: pool <kind> slots=<n> slot_bytes=<b> bytes=<b>
+//! region-pages: row count=<n> entry_bytes=<b> bytes=<b> basis=<limit> part=<name>
 //! ```
+//!
+//! `pools` is what the process's first config mapped, the pools every object a program holds lies in,
+//! and `stack` the one its read task runs on, at the size the host gives a thread; the pools are then
+//! read kind by kind in a build that answers them (`object-pool`), and the session's parts as the
+//! library states them in one that answers those (`session-memory`). The first client says the same
+//! lines of its own process, each after `region-pages: dialler:`, so a session that listens is read
+//! beside one that listens for none.
 //!
 //! The points are `open` (the peer open, its read task running, no face), `one-face`,
 //! `max-faces` (clients dialled until the peer refuses one, at most ten), `all-left`
@@ -106,6 +116,17 @@ fn behind_a_guard(maps: &str, start: usize) -> bool {
     })
 }
 
+/// Whether the mapping of `maps` that `at` lies in grants any access.
+fn grants_access(maps: &str, at: usize) -> bool {
+    maps.lines().any(|line| {
+        let within = ranges(line)
+            .first()
+            .is_some_and(|&(start, end)| (start..end).contains(&at));
+        let perms = line.split_whitespace().nth(1).unwrap_or("");
+        within && !perms.starts_with("---")
+    })
+}
+
 /// The parts of the ranges of `after` that no range of `before` covers: what was mapped between
 /// the two reads, each part a range of its own, in address order.
 fn added(before: &[(usize, usize)], after: &[(usize, usize)]) -> Vec<(usize, usize)> {
@@ -129,6 +150,41 @@ fn added(before: &[(usize, usize)], after: &[(usize, usize)]) -> Vec<(usize, usi
         }
     }
     parts
+}
+
+/// What was mapped between `before` and `after`, two reads of `/proc/self/maps`: the largest of the
+/// stacks and the largest of the rest, each none when none was mapped. A range behind a guard is a
+/// thread's stack for its first `thread_stack` bytes alone: the kernel joins a mapping made beside
+/// another of the same grants to it, so a reservation may lie above the stack in the one range. A
+/// range that grants no access is neither: it is room the process keeps for later, as the
+/// allocator of the host keeps tens of megabytes for a thread's first block.
+fn mapped_between(before: &str, after: &str, thread_stack: usize) -> [Option<(usize, usize)>; 2] {
+    let (mut stacks, mut rest) = (Vec::new(), Vec::new());
+    for (start, end) in added(&ranges(before), &ranges(after)) {
+        if behind_a_guard(after, start) {
+            let top = end.min(start.saturating_add(thread_stack));
+            stacks.push((start, top));
+            if top < end {
+                rest.push((top, end));
+            }
+        } else if grants_access(after, start) {
+            rest.push((start, end));
+        }
+    }
+    [stacks, rest].map(|found| found.into_iter().max_by_key(|&(start, end)| end - start))
+}
+
+/// The bytes the host gives a thread's stack where the thread names none, of `limits`
+/// (`/proc/self/limits`): the soft limit of the process's stack, as glibc takes it. None where that
+/// is not a number.
+fn thread_stack(limits: &str) -> Option<usize> {
+    limits
+        .lines()
+        .find_map(|line| line.strip_prefix("Max stack size"))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
 }
 
 /// The pages of `[start, end)` the system holds for this process alone: present (bit 63 of each
@@ -256,6 +312,196 @@ fn written_kib() -> u64 {
     anonymous_kib(&rollup).expect("the rolled-up map counts anonymous pages")
 }
 
+/// Held by each test that opens a session and reads what its open mapped: another's open between
+/// its two reads would be read as its own.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static OPENS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    OPENS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The process's mappings now, as `/proc/self/maps` lists them.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+fn mappings() -> String {
+    std::fs::read_to_string("/proc/self/maps").expect("the mappings")
+}
+
+/// What a process mapped for a session beside the session's own reservation.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+struct Beside {
+    pools: Option<(usize, usize)>,
+    stack: Option<(usize, usize)>,
+}
+
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+impl Beside {
+    /// Print what each holds at `point`.
+    fn report(&self, point: &str) {
+        for (name, range) in [("pools", self.pools), ("stack", self.stack)] {
+            let Some((start, end)) = range else {
+                println!("region-pages: {point} {name} none");
+                continue;
+            };
+            println!(
+                "region-pages: {point} {name} reserved={} resident={} read={}",
+                end - start,
+                resident_pages(start, end) * PAGE,
+                read_pages(start, end) * PAGE,
+            );
+        }
+    }
+}
+
+/// A session with what its process mapped for it.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+struct Opened {
+    session: z_owned_session_t,
+    reservation: Option<(usize, usize)>,
+    beside: Beside,
+    written_before: u64,
+}
+
+/// Open a session of `mode` with `endpoint` under `key` and start its read task, reading the
+/// process's mappings around each step, and print what each mapped once the session has settled.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+unsafe fn open_read(mode: &std::ffi::CStr, key: u8, endpoint: &str) -> Opened {
+    let bare = mappings();
+    let cfg = unsafe { config(mode, key, endpoint) };
+    let configured = mappings();
+    let written_before = written_kib();
+    let mut session = unsafe { open(cfg) };
+    let opened = mappings();
+    unsafe { read_task(&mut session) };
+    let reading = mappings();
+    for (start, end) in added(&ranges(&configured), &ranges(&opened)) {
+        println!(
+            "region-pages: range start={start:#x} bytes={} stack={}",
+            end - start,
+            behind_a_guard(&opened, start)
+        );
+    }
+    let limits = std::fs::read_to_string("/proc/self/limits").expect("the process's limits");
+    let thread_stack = thread_stack(&limits).expect("the host bounds a stack by a number");
+    let [_, reservation] = mapped_between(&configured, &opened, thread_stack);
+    if reservation.is_none() {
+        // A session whose tables take their memory on use maps no reservation of its own.
+        println!("region-pages: no reservation");
+    }
+    std::thread::sleep(SETTLE);
+    let [_, pools] = mapped_between(&bare, &configured, thread_stack);
+    // The open starts the read task itself where its options say so, as they do by default.
+    let [stack, _] = mapped_between(&configured, &reading, thread_stack);
+    let beside = Beside { pools, stack };
+    beside.report("open");
+    print_pools();
+    print_rows(&session);
+    Opened {
+        session,
+        reservation,
+        beside,
+        written_before,
+    }
+}
+
+/// Print each pool the process keeps, by its kind.
+#[cfg(all(target_os = "linux", feature = "link-tcp", feature = "object-pool"))]
+fn print_pools() {
+    use wz_capi_pico::object_pool::{
+        zext_object_pool_get_kind, zext_object_pool_kind_t, ZEXT_OBJECT_POOL_KIND_GET,
+        ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK, ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK,
+        ZEXT_OBJECT_POOL_KIND_SAMPLE, ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK,
+    };
+
+    for kind in 0..=ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK {
+        let mut pool = zext_object_pool_kind_t::default();
+        // SAFETY: `pool` is this frame's, of the size it states.
+        if unsafe { zext_object_pool_get_kind(kind, &mut pool) } != Z_OK || pool.bytes == 0 {
+            continue;
+        }
+        let name = match kind {
+            ZEXT_OBJECT_POOL_KIND_SAMPLE => "samples",
+            ZEXT_OBJECT_POOL_KIND_GET => "gets",
+            ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK => "small-payload-blocks",
+            ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK => "medium-payload-blocks",
+            ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK => "large-payload-blocks",
+            _ => "other",
+        };
+        println!(
+            "region-pages: pool {kind}:{name} slots={} slot_bytes={} bytes={}",
+            pool.slots, pool.slot_bytes, pool.bytes
+        );
+    }
+}
+
+/// The same in a build that does not answer its pools: nothing.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    not(feature = "object-pool")
+))]
+fn print_pools() {}
+
+/// What the library states of `session`'s memory: its total, and each row with its part and its
+/// basis.
+#[cfg(all(target_os = "linux", feature = "link-tcp", feature = "session-memory"))]
+fn stated(
+    session: &z_owned_session_t,
+) -> (
+    wz_capi_pico::session_memory::zext_session_memory_t,
+    Vec<(
+        String,
+        String,
+        wz_capi_pico::session_memory::zext_session_memory_row_t,
+    )>,
+) {
+    use std::ffi::CStr;
+    use wz_capi_pico::session_memory::{
+        zext_session_get_memory, zext_session_get_memory_row, zext_session_memory_row_t,
+        zext_session_memory_t,
+    };
+
+    // SAFETY: the session is open and held by the caller, each struct is this frame's, of the size
+    // it states, and the strings of a row are the library's own.
+    unsafe {
+        let session = wz_capi_pico::z_session_loan(session);
+        let mut held = zext_session_memory_t::default();
+        assert_eq!(zext_session_get_memory(session, &mut held), Z_OK);
+        let rows = (0..held.rows)
+            .map(|index| {
+                let mut row: zext_session_memory_row_t = std::mem::zeroed();
+                row.struct_size = std::mem::size_of::<zext_session_memory_row_t>();
+                assert_eq!(zext_session_get_memory_row(session, index, &mut row), Z_OK);
+                let text = |text| CStr::from_ptr(text).to_str().expect("UTF-8").to_owned();
+                (text(row.part), text(row.basis), row)
+            })
+            .collect();
+        (held, rows)
+    }
+}
+
+/// Print each part of what `session` reserves, as the library states it.
+#[cfg(all(target_os = "linux", feature = "link-tcp", feature = "session-memory"))]
+fn print_rows(session: &z_owned_session_t) {
+    let (held, rows) = stated(session);
+    println!("region-pages: rows total={}", held.total_bytes);
+    for (part, basis, row) in rows {
+        println!(
+            "region-pages: row count={} entry_bytes={} bytes={} basis={basis:?} part={part:?}",
+            row.count, row.entry_bytes, row.total_bytes,
+        );
+    }
+}
+
+/// The same in a build that does not answer it: nothing.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    not(feature = "session-memory")
+))]
+fn print_rows(_session: &z_owned_session_t) {}
+
 /// Print the reading at `point`, `faces` clients dialled in: the process's pages written since
 /// `before` KiB were (`grown_kib`), which reads a session whose tables come from the allocator
 /// as well as one that maps a reservation, and the reservation's pages where the open mapped one.
@@ -333,19 +579,20 @@ unsafe fn read_task(session: &mut z_owned_session_t) {
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 fn be_a_client(endpoint: &str) {
     // SAFETY: the handles are this process's, made and used on this thread.
-    let mut session = unsafe { open(config(c"client", Z_CONFIG_CONNECT_KEY, endpoint)) };
-    unsafe { read_task(&mut session) };
+    let opened = unsafe { open_read(c"client", Z_CONFIG_CONNECT_KEY, endpoint) };
+    report("open", 1, opened.reservation, opened.written_before);
     println!("{CLIENT_OPEN}");
     let _ = std::io::stdout().flush();
     let mut rest = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut rest);
-    unsafe { close(session) };
+    unsafe { close(opened.session) };
 }
 
-/// Run this test again as a client of `endpoint`, and give it back once its session is open;
-/// none when its open was refused (the peer holds every face it admits).
+/// Run this test again as a client of `endpoint`, and give it back once its session is open, what
+/// it read of its own process told here when `tell`; none when its open was refused (the peer
+/// holds every face it admits).
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
-fn dial(endpoint: &str) -> Option<Child> {
+fn dial(endpoint: &str, tell: bool) -> Option<Child> {
     let mut child = Command::new(std::env::current_exe().expect("the test's executable"))
         .args([
             "--ignored",
@@ -364,7 +611,13 @@ fn dial(endpoint: &str) -> Option<Child> {
     let opened = BufReader::new(out)
         .lines()
         .map_while(Result::ok)
-        .any(|line| line.contains(CLIENT_OPEN));
+        .any(|line| {
+            // The harness opens the test's first line, so a reading is found within its line.
+            if let Some((_, read)) = line.split_once("region-pages: ").filter(|_| tell) {
+                println!("region-pages: dialler: {read}");
+            }
+            line.contains(CLIENT_OPEN)
+        });
     if opened {
         Some(child)
     } else {
@@ -390,36 +643,19 @@ fn a_listening_sessions_resident_pages_measured() {
         be_a_client(&endpoint);
         return;
     }
+    let _alone = alone();
     let endpoint = format!("tcp/127.0.0.1:{}", free_port());
     // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread.
-    let peer_cfg = unsafe { config(c"peer", Z_CONFIG_LISTEN_KEY, &endpoint) };
-    let before = ranges(&std::fs::read_to_string("/proc/self/maps").expect("the mappings"));
-    let written_before = written_kib();
-    let mut peer = unsafe { open(peer_cfg) };
-    let maps = std::fs::read_to_string("/proc/self/maps").expect("the mappings");
-    unsafe { read_task(&mut peer) };
-    let mapped = added(&before, &ranges(&maps));
-    for &(start, end) in &mapped {
-        let stack = behind_a_guard(&maps, start);
-        println!(
-            "region-pages: range start={start:#x} bytes={} stack={stack}",
-            end - start
-        );
-    }
-    let reservation = mapped
-        .iter()
-        .copied()
-        .filter(|&(start, _)| !behind_a_guard(&maps, start))
-        .max_by_key(|&(start, end)| end - start);
-    if reservation.is_none() {
-        // A session whose tables take their memory on use maps no reservation of its own.
-        println!("region-pages: no reservation");
-    }
-    std::thread::sleep(SETTLE);
+    let Opened {
+        session: mut peer,
+        reservation,
+        beside,
+        written_before,
+    } = unsafe { open_read(c"peer", Z_CONFIG_LISTEN_KEY, &endpoint) };
     report("open", 0, reservation, written_before);
     let mut clients = Vec::new();
     while clients.len() < wz_session_core::caps::MAX_FACES.min(MOST_CLIENTS) {
-        let Some(client) = dial(&endpoint) else {
+        let Some(client) = dial(&endpoint, clients.is_empty()) else {
             break;
         };
         clients.push(client);
@@ -430,6 +666,7 @@ fn a_listening_sessions_resident_pages_measured() {
     }
     assert!(!clients.is_empty(), "the peer admits a face");
     report("max-faces", clients.len(), reservation, written_before);
+    beside.report("max-faces");
     for mut client in clients {
         drop(client.stdin.take());
         let _ = client.wait();
@@ -443,6 +680,60 @@ fn a_listening_sessions_resident_pages_measured() {
     unsafe { z_session_drop(z_session_move(&mut peer)) };
 }
 
+/// The parts `zext_session_get_memory_row` states that lie outside the block of a session whose
+/// tables are placed at its open.
+#[cfg(all(target_os = "linux", feature = "link-tcp", feature = "session-memory"))]
+const OUTSIDE_THE_BLOCK: &[&str] = &[
+    "program link queues",
+    "process supervisor",
+    "message catalog entries",
+    "stream supervisor rows",
+    "e2e receiver sender slots",
+    "instance keyer fields",
+    "instance keyer instances",
+];
+
+/// The rows of the memory door that lie in a session's one block add up to the pages its open
+/// mapped for it, for a listener and for the session that dials it: the host is asked how much
+/// was mapped, so a row priced off anything but the layout the open reserved by is found here. A
+/// build whose tables take their memory on use maps no such block, and its sessions are held here
+/// to state a total alone: its block is held to its row where the engine asks for it
+/// (`wz-capi-coop`, `tests::on_use`). Turned red by a row left out, counted twice or priced by
+/// another table's row.
+#[cfg(all(target_os = "linux", feature = "link-tcp", feature = "session-memory"))]
+#[test]
+fn the_session_memory_door_states_the_bytes_the_open_mapped() {
+    let _alone = alone();
+    let endpoint = format!("tcp/127.0.0.1:{}", free_port());
+    // SAFETY (both unsafe calls): the handles are this test's, made and used on this thread.
+    let listener = unsafe { open_read(c"peer", Z_CONFIG_LISTEN_KEY, &endpoint) };
+    let dialler = unsafe { open_read(c"client", Z_CONFIG_CONNECT_KEY, &endpoint) };
+    for (opened, which) in [(&listener, "the listener"), (&dialler, "the dialler")] {
+        let (held, rows) = stated(&opened.session);
+        assert!(held.total_bytes > 0, "{which} states its memory");
+        if cfg!(feature = "tables-on-use") {
+            continue;
+        }
+        let (start, end) = opened
+            .reservation
+            .expect("an open maps its session's block");
+        let block: usize = rows
+            .iter()
+            .filter(|(part, _, _)| !OUTSIDE_THE_BLOCK.contains(&part.as_str()))
+            .map(|(_, _, row)| row.total_bytes)
+            .sum();
+        assert_eq!(
+            block.next_multiple_of(PAGE),
+            end - start,
+            "{which}: the rows of its block against the block"
+        );
+    }
+    unsafe {
+        close(dialler.session);
+        close(listener.session);
+    }
+}
+
 /// A range mapped between two reads is found whole, a range that grew is found by its new part
 /// alone, and a range that was there already is not found. Turned red by a range read again as
 /// mapped, or a grown range found from its old start.
@@ -452,6 +743,49 @@ fn what_was_mapped_between_two_reads_is_found_by_its_new_parts() {
     let after = [(0x1000, 0x3000), (0x5000, 0x7000), (0x8000, 0xb000)];
     assert_eq!(added(&before, &after), [(0x5000, 0x7000), (0x9000, 0xb000)]);
     assert!(added(&after, &after).is_empty(), "nothing new");
+}
+
+/// What a step mapped is found apart from the stack it mapped, and the other way round, also where
+/// the kernel joined the two into one range. Turned red by a stack taken for a reservation, a
+/// smaller range for the largest, a joined range given whole to either, or the room an allocator
+/// keeps taken for a reservation.
+#[test]
+fn a_stack_and_a_reservation_mapped_together_are_told_apart() {
+    let before = "1000-3000 rw-p 00000000 00:00 0\n";
+    let after = "1000-3000 rw-p 00000000 00:00 0\n\
+                 5000-6000 rw-p 00000000 00:00 0\n\
+                 8000-c000 rw-p 00000000 00:00 0\n\
+                 20000-21000 ---p 00000000 00:00 0\n\
+                 21000-31000 rw-p 00000000 00:00 0\n";
+    assert_eq!(
+        mapped_between(before, after, 0x10000),
+        [Some((0x21000, 0x31000)), Some((0x8000, 0xc000))]
+    );
+    assert_eq!(
+        mapped_between(before, after, 0x8000),
+        [Some((0x21000, 0x29000)), Some((0x29000, 0x31000))],
+        "the range behind the guard holds a stack and what lies above it"
+    );
+    assert_eq!(mapped_between(after, after, 0x10000), [None, None]);
+    let kept = format!("{after}40000-90000 ---p 00000000 00:00 0\n");
+    assert_eq!(
+        mapped_between(before, &kept, 0x10000),
+        [Some((0x21000, 0x31000)), Some((0x8000, 0xc000))],
+        "room that grants no access is no reservation, however large"
+    );
+}
+
+/// The size of a thread's stack is the soft limit, and a process without one states none. Turned
+/// red by the hard limit read in its place.
+#[test]
+fn a_threads_stack_is_the_soft_limit_of_the_process() {
+    let head = "Limit                     Soft Limit           Hard Limit           Units\n";
+    let of = |soft: &str| {
+        format!("{head}Max stack size            {soft}              unlimited            bytes\n")
+    };
+    assert_eq!(thread_stack(&of("8388608")), Some(8_388_608));
+    assert_eq!(thread_stack(&of("unlimited")), None);
+    assert_eq!(thread_stack(head), None);
 }
 
 /// The held pages are read as runs by page index. Turned red by a run that ends a page early or

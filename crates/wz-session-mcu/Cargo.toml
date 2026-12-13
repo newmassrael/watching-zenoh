@@ -142,6 +142,12 @@ transport-multicast = [
 # of a shared stage keeps by the session's policy (`group_drive::ReadyDriver::over`) and a lent
 # transmit state always, so an image selects the hold by its build and a session by its policy.
 multicast-send-hold = ["wz-session-core/storage-profile"]
+# A message pushed onto the group's stage may leave its frame open, outside a batch window, for the
+# messages pushed after it, the frame sent at the holder's next step (`GroupTxCore::push_riding`,
+# `GroupTxCore::offer_held`): a behaviour of a group's sends that zenoh-pico's does not have.
+# Without it every message leaves as it is pushed unless a window is open, and a step sends no
+# open frame.
+group-tx-coalesce = ["transport-batching"]
 # The group's batch window (`GroupTxCore::batch_start`): a message joins its conduit's open frame
 # until the frame fills, an express message takes it, or the window is flushed or stopped, the
 # session core's window over the group's conduits. The pump flushes it ahead of each beacon.
@@ -361,3 +367,9 @@ workspace = true
 [[package.metadata.wz.each-feature.needs]]
 one-of = ["session-slot", "alloc"]
 says = "needs a form of the task pool"
+
+# Named after the crate: another package of the workspace has a test target of the file's name, and a
+# run of several packages prints a test by its executable's name alone (`scripts/lib/test_sets.py`).
+[[test]]
+name = "wz_session_mcu_admin_reply_fits"
+path = "tests/admin_reply_fits.rs"

@@ -40,6 +40,8 @@
 //! `scripts/lib/wz_config.py --check` fails when a crate reads a `WZ_POLICY_*` itself, so the
 //! value a policy has is decided in one place.
 
+use core::num::NonZeroU64;
+
 #[path = "policy_generated.rs"]
 mod generated;
 
@@ -90,6 +92,73 @@ impl SnResolution {
         Self::WIDTHS
             .into_iter()
             .find(|width| width.zenoh_name() == text)
+    }
+}
+
+impl LeaseExpiry {
+    /// The millisecond at which the lease of a peer loses it under this rule, when nothing more is
+    /// heard from it: it was last heard in the millisecond `heard_ms`, at or after the open at
+    /// `open_ms` (`u64::MAX` for the instant before the clock's first), and it is held to
+    /// `lease_ms`. A receipt since only moves it later, so a host
+    /// holds it as the lease's due and reads it anew when that due comes; a receipt stamps its
+    /// time under either rule, so the receive path reads none.
+    ///
+    /// Under `after-last-receipt` a whole lease after the end of the millisecond it was heard in,
+    /// as zenoh's tracker expires a link it has read nothing on for the lease.
+    ///
+    /// Under `once-a-lease` the judgments fall a lease apart from the open, as zenoh-pico's lease
+    /// task wakes a lease after each of its turns
+    /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+    /// `_z_fut_fn_result_t _zp_unicast_lease_task_fn(void *ztu_arg, _z_executor_t *executor) {`):
+    /// a judgment keeps a peer heard after the one before it, as that task keeps one whose receive
+    /// marked it since its last turn (`if (curr_peer->common._received) {`), and the next loses
+    /// it. So the peer is lost a lease after the first judgment at or after its last receipt, and
+    /// the judgments that keep it need no turn of their own. A receipt in the judgment's own
+    /// millisecond counts for that judgment and not the next, as one the task's turn found marked:
+    /// whether it came before or after the turn within that millisecond is the race zenoh-pico's
+    /// own mark and turn run. The open stands for the judgment before the first, so a peer heard
+    /// only there is lost at the first, as zenoh-pico's first turn right after the open clears the
+    /// mark its handshake left. A lease of zero, which the wire carries, is judged each millisecond.
+    pub fn lost_at(self, open_ms: u64, heard_ms: u64, lease_ms: u64) -> u64 {
+        match self {
+            Self::AfterLastReceipt => heard_ms.saturating_add(lease_ms).saturating_add(1),
+            Self::OnceALease => {
+                let lease = NonZeroU64::new(lease_ms).unwrap_or(NonZeroU64::MIN);
+                // How far into its lease the last receipt came, counted from the millisecond after
+                // a judgment, so that one at a judgment is the last of the lease it ends.
+                let last = lease.get().wrapping_sub(1);
+                let into = heard_ms.wrapping_sub(open_ms).wrapping_add(last) % lease;
+                // The judgment that keeps it, then the one that loses it. The first passes the
+                // clock's last count only under a lease near that count, and the sum is then still
+                // past every reading.
+                heard_ms
+                    .wrapping_add(last.wrapping_sub(into))
+                    .saturating_add(lease.get())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+impl LeaseExpiry {
+    /// What a test of a machine built under the build's default rule expects of it: the one the
+    /// default names. A build that serves zenoh-pico alone holds `once-a-lease` alone.
+    pub(crate) fn of_the_build<T>(after_last_receipt: T, once_a_lease: T) -> T {
+        match <Self as crate::policy_binding::PolicyValue>::DEFAULT {
+            Self::AfterLastReceipt => after_last_receipt,
+            Self::OnceALease => once_a_lease,
+        }
+    }
+
+    /// When a peer last heard at `heard_ms` is lost under the build's default rule, its
+    /// transport open at `open_ms` and its lease `lease_ms`: apart from the rule's own
+    /// arithmetic, walking from judgment to judgment.
+    pub(crate) fn lapse_ms(open_ms: u64, heard_ms: u64, lease_ms: u64) -> u64 {
+        let mut judged_ms = open_ms;
+        while judged_ms < heard_ms {
+            judged_ms += lease_ms;
+        }
+        Self::of_the_build(heard_ms + 1 + lease_ms, judged_ms + lease_ms)
     }
 }
 
@@ -611,6 +680,7 @@ mod tests {
         carried!(QueryRepliesWithFinal, "carries-query-replies-with-final");
         carried!(ReassemblyRouter, "carries-reassembly-router");
         carried!(MulticastSendHold, "carries-multicast-send-hold");
+        carried!(GroupTxCoalesce, "carries-group-tx-coalesce");
         carried!(LinkAdmission, "carries-link-admission");
         carried!(HandshakeRegions, "carries-handshake-regions");
         carried!(ExtBodyRules, "carries-ext-body-rules");
@@ -741,6 +811,21 @@ mod tests {
             Some("keep-each")
         );
         assert_eq!(original_default("crossing-links", Original::Zenoh), None);
+        // zenoh's transmit task takes a group's batch once nothing more was written; zenoh-pico
+        // writes it at each message outside a window, the default, and the zenoh-c ABI carries no
+        // capability that coalesces.
+        assert_eq!(
+            original_default("group-tx-coalesce", Original::Zenoh),
+            Some("on")
+        );
+        assert_eq!(
+            original_default("group-tx-coalesce", Original::ZenohPico),
+            None
+        );
+        assert_eq!(
+            original_default("group-tx-coalesce", Original::ZenohC),
+            None
+        );
         // zenoh-pico's peers share one transmit lock, so a droppable put that finds it held is
         // dropped for every face; zenoh queues it on each transport's own queue.
         assert_eq!(
@@ -870,7 +955,13 @@ mod tests {
                 .select_crossing_links(own_or_build(original, CrossingLinks::STATED))
                 .expect("inside the domain");
             build
+                .select_group_tx_coalesce(own_or_build(original, GroupTxCoalesce::STATED))
+                .expect("inside the domain");
+            build
                 .select_held_publish_drop(own_or_build(original, HeldPublishDrop::STATED))
+                .expect("inside the domain");
+            build
+                .select_lease_expiry(own_or_build(original, LeaseExpiry::STATED))
                 .expect("inside the domain");
             assert_eq!(
                 opened,
@@ -907,7 +998,9 @@ mod tests {
                     "link-refusal",
                     "handshake-sieve",
                     "crossing-links",
+                    "group-tx-coalesce",
                     "held-publish-drop",
+                    "lease-expiry",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",
@@ -982,6 +1075,13 @@ mod tests {
                     LinkRefusal::Fin
                 );
             }
+            if !LeaseExpiry::STATED && !LeaseExpiry::own_allowance_stated(pico) {
+                assert!(LeaseExpiry::DOMAIN.contains(LeaseExpiry::OnceALease));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).lease_expiry(),
+                    LeaseExpiry::OnceALease
+                );
+            }
         }
         for (original, serves) in [
             (Original::ZenohC, cfg!(feature = "original-zenoh-c")),
@@ -1021,6 +1121,122 @@ mod tests {
                     original.id()
                 );
             }
+        }
+    }
+
+    /// A build that serves zenoh-pico's ABI alone, and states neither a policy only the build decides
+    /// that zenoh-pico gives a value of its own nor that value's allowance, is built at that value,
+    /// and a session the build opens at its defaults runs it, as one of the pico ABI does. A build
+    /// of no original, or of another beside zenoh-pico, opens at upstream's. Turned red by a
+    /// default that reads upstream's value in a build that serves zenoh-pico alone (`unstated`),
+    /// or zenoh-pico's in another.
+    #[test]
+    fn a_build_that_serves_zenoh_pico_alone_opens_at_its_values_of_the_build_only_policies() {
+        let pico = Original::ZenohPico;
+        let alone = cfg!(feature = "original-zenoh-pico")
+            && !cfg!(feature = "original-zenoh-c")
+            && !cfg!(feature = "original-zenoh");
+        let defaults = SessionPolicy::defaults();
+        if !LeaseExpiry::STATED && !LeaseExpiry::own_allowance_stated(pico) {
+            let opens = if alone {
+                LeaseExpiry::OnceALease
+            } else {
+                LeaseExpiry::AfterLastReceipt
+            };
+            assert_eq!(
+                <LeaseExpiry as PolicyValue>::DEFAULT,
+                opens,
+                "the build default, zenoh-pico alone: {alone}"
+            );
+            assert_eq!(defaults.lease_expiry(), opens);
+        }
+        if !HeldRepliesAtDeadline::STATED && !HeldRepliesAtDeadline::own_allowance_stated(pico) {
+            let opens = if alone {
+                HeldRepliesAtDeadline::Discard
+            } else {
+                HeldRepliesAtDeadline::Deliver
+            };
+            assert_eq!(defaults.held_replies_at_deadline(), opens);
+        }
+    }
+
+    /// Under `once-a-lease` the lease is judged a lease apart from the open, and a peer is lost at
+    /// the judgment after the first at or after its last receipt: a receipt in the same lease moves
+    /// nothing, one in a judgment's own millisecond counts for that judgment, and a peer that never
+    /// spoke after the open is lost a lease after it. The peer is lost at least a lease and less
+    /// than two after it was heard. A lease of zero is judged each millisecond, and one past the
+    /// clock loses no peer and overflows nothing. The CONTROL is zenoh's rule over the same
+    /// receipts, lost a lease after each. Turned red by judgments off a lease apart or not counted
+    /// from the open, by one that keeps a peer heard at or before the last, or by a sum that wraps.
+    #[test]
+    fn once_a_lease_loses_a_peer_at_the_second_judgment_after_it_was_heard() {
+        const PICO: LeaseExpiry = LeaseExpiry::OnceALease;
+        const ZENOH: LeaseExpiry = LeaseExpiry::AfterLastReceipt;
+        assert_eq!(ZENOH.lost_at(0, 10, 100), 111, "CONTROL");
+        assert_eq!(PICO.lost_at(0, 10, 100), 200);
+        assert_eq!(
+            PICO.lost_at(0, 99, 100),
+            200,
+            "the same lease moves nothing"
+        );
+        assert_eq!(
+            PICO.lost_at(0, 100, 100),
+            200,
+            "one at the judgment counts for that judgment"
+        );
+        assert_eq!(PICO.lost_at(0, 101, 100), 300, "and one after it does not");
+        assert_eq!(PICO.lost_at(0, 100, 40), 160, "the lease judged by");
+        assert_eq!(
+            PICO.lost_at(1_000, 9_000, 10_000),
+            21_000,
+            "the judgments count from the open"
+        );
+        assert_eq!(
+            PICO.lost_at(1_000, 1_000, 10_000),
+            11_000,
+            "a peer that never spoke after the open is lost a lease after it"
+        );
+        assert_eq!(ZENOH.lost_at(1_000, 1_000, 10_000), 11_001, "CONTROL");
+        for heard_ms in [1_000, 1_001, 1_039, 1_040, 1_041, 1_099, 5_000] {
+            let lost = PICO.lost_at(1_000, heard_ms, 40);
+            assert_eq!((lost - 1_000) % 40, 0, "{lost}: a judgment");
+            assert!(
+                lost >= heard_ms + 40 && lost < heard_ms + 2 * 40,
+                "{lost}: at least a lease and less than two after {heard_ms}"
+            );
+        }
+        assert_eq!(
+            PICO.lost_at(u64::MAX, 250, 100),
+            399,
+            "judged at 99, 199, 299 and 399 from the instant before the clock's first"
+        );
+        assert_eq!(ZENOH.lost_at(7, 7, 0), 8, "CONTROL");
+        assert_eq!(
+            PICO.lost_at(7, 7, 0),
+            8,
+            "no lease is judged each millisecond"
+        );
+        for rule in [PICO, ZENOH] {
+            assert_eq!(rule.lost_at(7, 9, u64::MAX), u64::MAX, "{rule:?}");
+        }
+    }
+
+    /// The rule the build opens with loses a peer when the tests of the machines that read it say it
+    /// does ([`LeaseExpiry::lapse_ms`]), which counts the judgments one by one. Turned red by a
+    /// rule whose arithmetic leaves them.
+    #[test]
+    fn the_builds_rule_loses_a_peer_at_the_judgment_the_tests_count_to() {
+        let rule = <LeaseExpiry as PolicyValue>::DEFAULT;
+        assert_eq!(
+            rule,
+            LeaseExpiry::of_the_build(LeaseExpiry::AfterLastReceipt, LeaseExpiry::OnceALease)
+        );
+        for heard_ms in 100..450 {
+            assert_eq!(
+                rule.lost_at(100, heard_ms, 100),
+                LeaseExpiry::lapse_ms(100, heard_ms, 100),
+                "heard at {heard_ms}"
+            );
         }
     }
 

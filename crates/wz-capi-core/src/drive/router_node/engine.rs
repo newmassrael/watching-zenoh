@@ -26,6 +26,7 @@ use wz_capi_port::{
     QueryableSink, Refusal, ReplyCallback, StatementNotHonoured, SubId, SubscriberSink, Tick,
     TickerId, TokenId, WireKey,
 };
+use wz_host_sync::ThreadRole;
 use wz_runtime_tokio::router_forward::MatchPlane;
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::face::{FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot, LinkTexts};
@@ -57,8 +58,9 @@ impl PeriodicJob {
         let waiting = Arc::clone(&stop);
         // Each tick runs in the span current where the job is started.
         let starter = CallerSpan::current();
-        std::thread::Builder::new()
-            .name("wz-node-periodic".into())
+        static PERIODIC: ThreadRole = ThreadRole::new("zext-timer");
+        PERIODIC
+            .builder()
             .spawn(move || {
                 let (flag, wake) = &*waiting;
                 loop {

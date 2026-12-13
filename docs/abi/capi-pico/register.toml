@@ -1314,6 +1314,134 @@ The close-tells-peers capability: a session's close tells the peer of each of it
 The initial-final-every-peer-link capability: every link a peer session meets a peer on, its first transport too, is told the end of the session's initial declarations, as zenoh's peer tells every new face, in a build with initial-final-every-peer-link (off by default, where the first transport is told none, as zenoh-pico pushes nothing to it).
 '''
 
+[[revision]]
+revision = 82
+major = 1
+records = ["prepared-group-puts", "thread-names"]
+summary = '''
+A bare put to the groups kept for the puts after it (prepared-group-puts, off by default): a bare put a take sent to every group of the session is sent after it with nothing of the session taken but the place it is sent under, to the same groups, named and stated as the take sent it, which a build without it sends by a take of the session.
+
+Each thread the library starts named by its role and how many of the role's threads were started
+before it (the thread-names capability): the read task's threads read wz-read-00 and on, a team's
+owners wz-owner-00 and on, a stream's supervision wz-stream-00 and on. No function, type or value
+a program uses changes. Off, as in the zenoh-pico preset, a thread keeps the name of the thread
+that started it, as zenoh-pico's tasks are started with no name.
+'''
+
+[[revision]]
+revision = 83
+major = 1
+records = ["publication-fallback", "thread-names-zext", "unheld-token-retraction"]
+summary = '''
+A write to one node that no established link reaches sent to the one multicast group, of those the session joined, whose members include the node, and what became of each send of a write, link by link (the publication-fallback capability): zext_put_options_t, zext_delete_options_t, zext_publisher_put_options_t and zext_publisher_delete_options_t gain fallback, its reserved bytes and link_report past their targets, none from a program built before them, and ZEXT_WRITE_FALLBACK_NONE and ZEXT_WRITE_FALLBACK_GROUP name the fallback. A link up to the node takes the write instead, and no group, so the node takes each write once and in order. Off, as in the zenoh-pico preset, either member set is refused ZEXT_ERR_UNSUPPORTED.
+
+The threads the library starts (the thread-names capability) are named in the extension's namespace:
+the read task's threads read zext-read-00 and on, a team's owners zext-owner-00 and on, a stream's
+supervision zext-stream-00 and on, each role counting its threads from the process's first as it
+did. The names changed and nothing else of them, so a tool that tells a thread of the library by its
+whole name reads the new one. No function, type or value a program uses changes, and a library
+without the capability names no thread, as before.
+A change of meaning, approved by the owner's delegate, 2026-12-13: A thread's name is shown by a debugger and the host's process tools in another's process, so it says
+which library the thread is of: the names said a word of the library's own sources, which no file of
+a release may hold.
+
+A retraction of a token the session does not hold (the unheld-token-retraction capability): told to
+the liveliness subscribers as a delete under the key it carries, as zenoh's session tells it. Off,
+as in the zenoh-pico preset, such a retraction tells nothing, as zenoh-pico's session drops it.
+'''
+
+[[revision]]
+revision = 84
+major = 1
+records = ["group-rx-burst", "group-tx-coalesce"]
+summary = '''
+A multicast group's joined socket read in bursts, one call of a host that can (recvmmsg on Linux and Android) taking up to the GROUP_RECEIVE_BURST limit's datagrams, in a build with group-rx-burst (off by default).
+
+A session's messages on a multicast group that leave their frame open for the messages sent after it, the frame sent at the next step of the session's waiting reader, under the group-tx-coalesce policy, in a build with group-tx-coalesce (off by default).
+'''
+
+[[revision]]
+revision = 85
+major = 1
+records = ["thread-names-engine"]
+summary = '''
+Three more threads the library starts are named in the extension's namespace: the one that sends a
+session's keep-alives reads zext-lease-00 and on, the one that scouts for the nodes a session
+connects to reads zext-scout-00 and on, and the one that sends a router's fragmented messages reads
+zext-chain-00 and on, each role counting its threads from the process's first. They are named with
+the thread-names capability alone, as every other thread of the library is: a library without it
+names none of the three, where it named them before, and each keeps the name of the thread that
+started it. No function, type or value a program uses changes.
+A change of meaning, approved by the owner's delegate, 2026-12-13: A thread's name is shown by a debugger and the host's process tools in another's process: these three
+said a word of the library's own sources, which no file of a release may hold, and showed it in a
+library whose capability says it names no thread.
+'''
+
+[[revision]]
+revision = 86
+major = 1
+records = ["commit-rows", "push-runs"]
+summary = '''
+A library with the commit-rows capability commits the rows of a session's
+tables and the slots of the pools of the objects a program holds past a
+guaranteed count as they are first used; the reports of both state the bytes
+committed apart from the bytes reserved (committed_bytes).
+
+The Pushes of one publisher on one link handed as a run (push-runs, off by default): a message that
+begins with the bytes of one of the last its link handed is handed to the same subscriber with no key
+read and none matched, the same samples in the same order as a build without it hands.
+'''
+
+[[revision]]
+revision = 87
+major = 1
+records = ["window-joins"]
+summary = '''
+A put of the program's batch window appended to the frame its peer's link holds open (the
+window-joins capability), with nothing asked of the link, under each face's own send place or
+under the session's send lock of a multi-threaded peer. What reaches the peer is the same either
+way. Off, as in the zenoh-pico preset, each put of the window is sent as any send is and the
+library links none of the join's bodies. No door and no layout changes; the host-peer-all and
+host-peer-raweth profiles turn it on.
+'''
+
+[[revision]]
+revision = 88
+major = 1
+records = ["face-send-places-in-release", "push-runs-in-release", "rx-key-plans-in-release"]
+summary = '''
+The extension profiles and both libraries of the release give each face a send place of its own
+(face-send-places): a put to one peer does not wait behind a send to another. No function, type or
+value a program uses changes. What a droppable put that finds a peer's send under way does stays
+the held-publish-drop policy's, which opens at every-face as before: it is dropped for every peer.
+
+The extension profiles and the release's multi-threaded library carry the runs of Pushes
+(push-runs): a subscriber is handed the same samples in the same order as before, for less time per
+message. The capability has no policy: there is no difference in what a session sends or answers for
+one to choose. The single-threaded library starts no read task and stays without it.
+
+The extension profiles and both libraries of the release carry the receive key plans (rx-key-plans):
+a message that names a key by the alias its peer declared reaches the same subscribers in the same
+order as before, and no subscriber's key is matched against it. The capability has no policy: there
+is no difference in what a session sends or answers for one to choose.
+'''
+
+[[revision]]
+revision = 89
+major = 1
+records = ["prepared-group-puts-in-release", "window-joins-in-release"]
+summary = '''
+The extension profiles and both libraries of the release keep a bare put sent to every group of the
+session for the bare puts after it (prepared-group-puts), which go to the same groups with the same
+message for less time each. The capability has no policy: there is no difference in what a session
+sends or answers for one to choose.
+
+The extension profiles and both libraries of the release carry window-joins: a put of the program's
+batch window is appended to the frame its peer's link holds open, with nothing asked of the link.
+What reaches the peer is the same with it and without, for less time each. The capability has no
+policy: there is no difference in what a session sends or answers for one to choose.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -1916,6 +2044,195 @@ Revision 73 was filed from one record, and the baselines it wrote also hold the 
 capabilities the arms above turned on, which had landed without a record of their own; its
 words named only the first change, so a reader of those libraries was not told the doors they
 gained.
+'''
+approved_by = "the owner's delegate, 2026-12-13"
+
+[[correction]]
+revision = 12
+records = ["capi-pico-12-public-names"]
+summary = '''
+It moved to 12 with the extension's final form, the one re-baseline before the first release (the
+owner, 2026-12-03). Every door, handle and struct of the `zext/` headers follows the conventions the
+opening comment of `zext.h` states: functions alone under a capability's guard, a sized struct
+opened by `size_t struct_size` with no hidden padding, flags as `bool`, typed constants per family,
+`get_`/`set_` names, a closure for every callback with its context last, one options struct per
+write and get in place of the `_with_retry` and `_on_links` doors, a pointer type for every door and
+the four generic macros for every handle. These are breaks, not additions: no release was recorded
+before them, so the frozen baselines were rewritten once, and a program built against 11 is rebuilt
+against 12. The extension interface's minor is 6 (the time base at 5, the session facts' outbound
+key gate at 6).
+'''
+reason = '''
+The words named a file, a module or a program of a source tree, which no reader of the register,
+the baselines or a manual has; a revision is said in public names and by what it changed.
+'''
+approved_by = "the owner's delegate, 2026-12-13"
+
+[[correction]]
+revision = 27
+records = ["capi-pico-27-public-names"]
+summary = '''
+On a session the application drives (ZEXT_DRIVE_APPLICATION) in a build with app-transport, a put
+or a delete with Z_CONGESTION_CONTROL_DROP that its link has no room for now is refused with
+Z_ERR_TRANSPORT_TX_FAILED, as one with Z_CONGESTION_CONTROL_BLOCK is. Before, it was dropped and
+answered Z_OK. A BLOCK one is refused at once on any thread of such a session: before, it waited
+for room up to its blocking wait, which on the drive thread only that thread's own step could make,
+and was refused after it. A build without app-transport runs such a session over the system's
+sockets, whose room the system makes, and keeps both as they were. zext/session.h, THE DRIVE OF A
+SESSION, states it.
+A change of meaning, approved by the owner's delegate: Preset parity: zenoh-pico answers no OK for
+an unsent message. A DROP message whose transmit lock is held is dropped and the error returned,
+which the put answers as a failed send, and a stream that does not take the whole frame fails the
+send too. zenoh-pico never answers Z_OK for a message that its link did not take. No signature,
+value or layout changes.
+'''
+reason = '''
+The words named a file, a module or a program of a source tree, which no reader of the register,
+the baselines or a manual has; a revision is said in public names and by what it changed.
+'''
+approved_by = "the owner's delegate, 2026-12-13"
+
+[[correction]]
+revision = 29
+records = ["capi-pico-29-public-names"]
+summary = '''
+`zext_config_apply_file`: a pico config is handed the zenoh JSON5 document in a file, read by the
+reader of `zext_config_apply_document` with its members and its refusals, in a library built with
+`config-document` for a host; the file is at most `ZEXT_CONFIG_FILE_MOST_BYTES`, and the door's
+pointer type is `zext_pfn_config_apply_file_t`.
+
+`zext_config_apply_document` reads the members of the document other than `zext`: `mode`, the
+endpoints and timeouts of `connect` and `listen`, `scouting` and `timestamping` are written to
+the zenoh-pico keys that spell them when the door is called, each locator of `connect/endpoints` a
+value of `Z_CONFIG_CONNECT_KEY` in place of those it held, dialled in the order the list names
+them. A member zenoh has and a pico session has no counterpart of is stepped over. A name zenoh's
+config does not have, a value of a form it does not take (`null` for an object such as `connect` or
+`scouting` among them, which a build with `gossip` took before as stating nothing), a member stated
+twice, `mode` `router`, more than one locator of `listen/endpoints`, an `id` or a `namespace` other
+than `null` and a scouting interface other than `auto` answer `ZEXT_ERR_CONFIG_INVALID_VALUE`, values the keys have no room for
+`ZEXT_ERR_CONFIG_FAILED_INSERT`, and the config is left as it was.
+A change of meaning, approved by the owner's delegate: Until now the door read the zext member alone
+and stepped over every other member without a word, so a program whose document states its mode,
+endpoints or scouting opened a session on values the document did not state; that program's document
+is now applied, or refused where it names a member zenoh's config does not have. zenoh 1.10.2 reads
+the same document so: it refuses a name its config does not have and applies the rest, and it takes
+no null for an object, so scouting: null is refused there too.
+'''
+reason = '''
+The words named a file, a module or a program of a source tree, which no reader of the register,
+the baselines or a manual has; a revision is said in public names and by what it changed.
+'''
+approved_by = "the owner's delegate, 2026-12-13"
+
+[[correction]]
+revision = 37
+records = ["capi-pico-37-public-names"]
+summary = '''
+The coop engine's links each encode their frames into a transmit ring of their own, claimed as the
+link opens and given back as it goes, and write them from there in the order they were lent: no link
+borrows a slot of a pool its session's links share. So the limit `TX_POOL_SLOTS` sizes nothing and
+is gone from the build's limits: a config or a session document that states it is refused as stating
+a limit the build does not have, and a refusal of an arena no longer names it.
+`zext_session_get_memory` counts the link transmit queues as a ring for each link the session may
+hold, its basis `LINK_TX_SLOTS` in a build that accepts links too (it was `TX_POOL_SLOTS`, the slots
+of the pool), and lists no row of link places or link reserve slots. No signature, type or layout
+changes.
+A change of meaning, approved by the owner, 2026-12-07: each link encodes into a transmit ring of its own, so the shared pool's TX_POOL_SLOTS limit is gone and the memory rows count a ring per link
+'''
+reason = '''
+The words named a file, a module or a program of a source tree, which no reader of the register,
+the baselines or a manual has; a revision is said in public names and by what it changed.
+'''
+approved_by = "the owner's delegate, 2026-12-13"
+
+[[correction]]
+revision = 38
+records = ["capi-pico-38-public-names"]
+summary = '''
+The host program arms of the pico C ABI library (`host-peer-all` and `host-peer-all-st`, on
+each of their eight targets) state the capacities of zenoh-pico's own make build, which runs
+zenoh-pico's programs on them, where they kept the MCU defaults: their config.h states
+Z_FRAG_MAX_SIZE 300000 where it stated 4096, and Z_BATCH_UNICAST_SIZE 65535 where it stated
+2048. A session of those arms rejoins a message of up to 300,000 bytes and advertises and reads
+batches of up to 65,535 bytes. No signature, type or layout changes; the other arms keep theirs.
+A break, approved by the owner's delegate, 2026-12-08: the host program capacities of host-peer-all
+and host-peer-all-st are deliberate: Z_FRAG_MAX_SIZE 300000, Z_BATCH_UNICAST_SIZE 65535
+
+The program's transport table zext_transport_t ends with a member uint32_t reserved, zero, after
+datagram_facts: it holds the four bytes a 64-bit target left as padding at the table's end, so
+every byte of the table is a member (64 bytes on a 64-bit target, as before, and 36 on a 32-bit
+one, where it was 32). zext_transport_new refuses a table whose reserved is not 0 with
+ZEXT_ERR_UNSUPPORTED, as it refuses a set byte past this library's table. The struct
+zext_datagram_meta_t is declared outside the app-transport guard, as every other type of
+zext/transport.h is: a program sees the type on every arm, and the doors that take it stay
+behind the guard.
+'''
+reason = '''
+The words named a file, a module or a program of a source tree, which no reader of the register,
+the baselines or a manual has; a revision is said in public names and by what it changed.
+'''
+approved_by = "the owner's delegate, 2026-12-13"
+
+[[correction]]
+revision = 5
+records = ["capi-pico-5-public-names"]
+summary = '''
+It moved to 5 when the structs a door reads from or writes into the program's memory took their own
+size: `struct_size` is now the first field of `zext_object_pool_counts_t`,
+`zext_object_pool_class_t`, `zext_session_memory_t`, `zext_session_memory_row_t`,
+`zext_replay_publisher_counts_t`, `zext_replay_subscriber_counts_t`, `zext_e2e_verdict_t` (and so of
+the verdict a `zext_replay_sample_t` carries), `zext_instance_key_t`, `zext_message_entry_t`,
+`zext_event_t` and `zext_segment_result_t`, so a program built against 4 hands structs whose first
+field the library reads as their size. The reading a program's resource source writes
+(`zext_resource_reading_t`) took one too, which the library sets before it calls the source. From 5
+on a field is added at the end, read or written only in a struct whose `struct_size` holds it, so
+adding one does not move the revision.
+'''
+reason = '''
+The words named a file, a module or a program of a source tree, which no reader of the register,
+the baselines or a manual has; a revision is said in public names and by what it changed.
+'''
+approved_by = "the owner's delegate, 2026-12-13"
+
+[[correction]]
+revision = 7
+records = ["capi-pico-7-public-names"]
+reason = '''
+The baselines' reason named an item of the repository's own record, which no reader of them has; the
+change is said in public names.
+'''
+approved_by = "the owner's delegate, 2026-12-13"
+
+[[correction]]
+revision = 76
+records = ["capi-pico-76-public-names"]
+summary = '''
+The capability static-key-ids (ZEXT_CAP_STATIC_KEY_IDS): a library built with a table of key ids,
+the key expressions and their ids every node of the deployment is built with, sends a key the table
+lists whole by its id with nothing declared, and reads a received id of the table with no
+allocation. No function, type or value of the ABI changes; a library built without it is as before.
+'''
+reason = '''
+The words named a file, a module or a program of a source tree, which no reader of the register,
+the baselines or a manual has; a revision is said in public names and by what it changed.
+'''
+approved_by = "the owner's delegate, 2026-12-13"
+
+[[correction]]
+revision = 82
+records = ["correct-rev-82-thread-names"]
+summary = '''
+A bare put to the groups kept for the puts after it (prepared-group-puts, off by default): a bare put a take sent to every group of the session is sent after it with nothing of the session taken but the place it is sent under, to the same groups, named and stated as the take sent it, which a build without it sends by a take of the session.
+
+Each thread the library starts named by its role and how many of the role's threads were started
+before it (the thread-names capability): the read task's threads are one role, a team's owners
+another and a stream's supervision a third, and a role's threads end in their count, from 00. No
+function, type or value a program uses changes. Off, as in the zenoh-pico preset, a thread keeps
+the name of the thread that started it, as zenoh-pico's tasks are started with no name.
+'''
+reason = '''
+The names the revision gave the threads were a word of the library's own sources, which no file of a
+release may hold; the revision that renames them says the names in use.
 '''
 approved_by = "the owner's delegate, 2026-12-13"
 
@@ -2548,3 +2865,48 @@ since = 81
 id = 146
 name = "initial-final-every-peer-link"
 since = 81
+
+[[capability]]
+id = 147
+name = "prepared-group-puts"
+since = 82
+
+[[capability]]
+id = 148
+name = "thread-names"
+since = 82
+
+[[capability]]
+id = 149
+name = "publication-fallback"
+since = 83
+
+[[capability]]
+id = 150
+name = "unheld-token-retraction"
+since = 83
+
+[[capability]]
+id = 151
+name = "group-rx-burst"
+since = 84
+
+[[capability]]
+id = 152
+name = "group-tx-coalesce"
+since = 84
+
+[[capability]]
+id = 153
+name = "commit-rows"
+since = 86
+
+[[capability]]
+id = 154
+name = "push-runs"
+since = 86
+
+[[capability]]
+id = 155
+name = "window-joins"
+since = 87

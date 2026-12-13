@@ -55,6 +55,17 @@
 //! refusal is judged by the held values alone: a session's own objects that still lie here (its
 //! declared keys) are held to the region's count at each take, as a pool holds any object.
 //!
+//! # Slots that wait for their pages
+//!
+//! A host's library with `commit-rows` whose build guarantees fewer slots than a pool has
+//! (`HELD_COMMITTED_SLOTS`) reserves the region's addresses and commits the head, the tail and the
+//! guaranteed slots of each pool ([`Reserved::lay_late`]); a take that finds no slot free among the
+//! ones committed commits the next chunk of its pool's (`wz_session_core::chunks`), and one the
+//! system has no page for is refused as a full pool's take is. The slots are the pool's from the
+//! start: its count, the opens judged by it and the reports state them all, and the reports state
+//! apart how many of their bytes are committed. The counts a program reserves itself, and memory it
+//! provides, are committed whole.
+//!
 //! # The counts and the limits of a session
 //!
 //! A session's entities are bounded by the limits it opens under: its declared keys by
@@ -89,6 +100,8 @@ use wz_capi_coop::arena::ArenaMemory;
 use wz_platform::sync::Lock;
 use wz_session_core::caps;
 use wz_session_core::chunks::{ChunkClass, ChunkPlan, ChunkTable};
+#[cfg(feature = "commit-rows")]
+use wz_session_core::late_commit::{commit_span, CommitDoor, LateBlock, LateRef, OpenCommit};
 #[cfg(any(test, feature = "object-pool"))]
 use wz_session_core::limit_binding::Quota;
 #[cfg(any(test, feature = "object-pool"))]
@@ -810,6 +823,10 @@ enum Origin {
     /// A session arena's memory, one block of this layout, given back to it when the pools are
     /// given up.
     Memory(&'static dyn ArenaMemory, Layout),
+    /// As [`Origin::Memory`], the block's addresses alone: its pages are committed by this door,
+    /// the guaranteed slots' as it is laid and the rest as they are first taken (`commit-rows`).
+    #[cfg(feature = "commit-rows")]
+    Late(&'static dyn ArenaMemory, Layout, CommitDoor),
     /// The program's, handed back untouched when the pools are given up.
     #[cfg(any(test, feature = "object-pool-region"))]
     Program,
@@ -822,6 +839,9 @@ impl Origin {
             #[cfg(any(test, feature = "object-pool"))]
             Origin::Heap(_) => false,
             Origin::Memory(memory, _) => memory.reserves_zeroed(),
+            // A memory hands a door out only for pages that read zero once they are committed.
+            #[cfg(feature = "commit-rows")]
+            Origin::Late(..) => true,
             #[cfg(any(test, feature = "object-pool-region"))]
             Origin::Program => false,
         }
@@ -837,6 +857,8 @@ impl Origin {
             #[cfg(any(test, feature = "object-pool"))]
             Origin::Heap(layout) => unsafe { crate::object::give(base, layout) },
             Origin::Memory(memory, layout) => memory.release(base, layout),
+            #[cfg(feature = "commit-rows")]
+            Origin::Late(memory, layout, _) => memory.release(base, layout),
             #[cfg(any(test, feature = "object-pool-region"))]
             Origin::Program => {}
         }
@@ -863,6 +885,9 @@ pub(crate) struct ClassReport {
     pub(crate) slot_bytes: usize,
     pub(crate) slots: usize,
     pub(crate) bytes: usize,
+    /// The bytes of them committed: all of them but the slots past the guaranteed ones that none
+    /// has reached yet (`commit-rows`).
+    pub(crate) committed: usize,
     pub(crate) in_use: usize,
     pub(crate) high_water: usize,
     pub(crate) refused: usize,
@@ -1145,6 +1170,19 @@ impl Pools {
             .fold(0, usize::saturating_add)
     }
 
+    /// The bytes of the slots of the pool at `pool` reserved and not committed yet (`commit-rows`).
+    #[cfg(any(test, feature = "object-pool"))]
+    fn waiting_in(&self, _pool: usize) -> usize {
+        #[cfg(feature = "commit-rows")]
+        {
+            self.table.waiting_in(_pool)
+        }
+        #[cfg(not(feature = "commit-rows"))]
+        {
+            0
+        }
+    }
+
     /// The pool at `pool` among the pools (a kind's number, or a pool of payload blocks after
     /// the kinds) alone: its slots' size, its slots and their bytes, and its own counts.
     #[cfg(any(test, feature = "object-pool"))]
@@ -1155,6 +1193,9 @@ impl Pools {
             slot_bytes: size,
             slots,
             bytes: slots.saturating_mul(size),
+            committed: slots
+                .saturating_mul(size)
+                .saturating_sub(self.waiting_in(pool)),
             in_use: count.in_use,
             high_water: count.high_water,
             refused: count.refused,
@@ -1167,15 +1208,18 @@ impl Pools {
         let count = self.counts.get(class).copied().unwrap_or_default();
         let pools = || {
             (0..POOLS)
-                .map(|pool| (self.table.capacity(pool), self.table.size(pool)))
-                .filter(move |&(_, size)| count_of(size) == class)
+                .map(|pool| (self.table.capacity(pool), self.table.size(pool), pool))
+                .filter(move |&(_, size, _)| count_of(size) == class)
         };
+        let bytes: usize = pools()
+            .map(|(slots, size, _)| slots.saturating_mul(size))
+            .sum();
+        let waiting: usize = pools().map(|(_, _, pool)| self.waiting_in(pool)).sum();
         ClassReport {
             slot_bytes: slot_bytes(class),
-            slots: pools().map(|(slots, _)| slots).sum(),
-            bytes: pools()
-                .map(|(slots, size)| slots.saturating_mul(size))
-                .sum(),
+            slots: pools().map(|(slots, _, _)| slots).sum(),
+            bytes,
+            committed: bytes.saturating_sub(waiting),
             in_use: count.in_use,
             high_water: count.high_water,
             refused: count.refused,
@@ -1202,6 +1246,10 @@ struct Context {
     /// Where the block came from, and so what letting it go does with it.
     origin: Origin,
     pools: Pools,
+    /// The account of the block's pages, where its memory commits them in parts ([`Origin::Late`]),
+    /// which each pool commits its next slots by.
+    #[cfg(feature = "commit-rows")]
+    late: Option<LateBlock>,
     /// The library's own log, which a sink the program sets is handed (`log-sink`).
     #[cfg(feature = "log-sink")]
     log: crate::log_sink::Log,
@@ -1257,6 +1305,9 @@ struct Reserved {
     /// What reaches a test's context's log, its own rather than the process's.
     #[cfg(all(test, feature = "log-sink"))]
     attached: &'static crate::log_sink::Attached,
+    /// The slots of each pool a test's region commits as it is laid.
+    #[cfg(all(test, feature = "commit-rows"))]
+    kept: usize,
 }
 
 impl Reserved {
@@ -1270,6 +1321,8 @@ impl Reserved {
         memory: build_memory,
         #[cfg(all(test, feature = "log-sink"))]
         attached: &crate::log_sink::ATTACHED,
+        #[cfg(all(test, feature = "commit-rows"))]
+        kept: caps::HELD_COMMITTED_SLOTS,
     };
 
     /// None reserved, its region to open instruments of its own rather than the process's: a
@@ -1291,6 +1344,8 @@ impl Reserved {
             attached: alloc::boxed::Box::leak(alloc::boxed::Box::new(
                 crate::log_sink::Attached::new(),
             )),
+            #[cfg(feature = "commit-rows")]
+            kept: caps::HELD_COMMITTED_SLOTS,
         }
     }
 
@@ -1424,6 +1479,14 @@ impl Reserved {
             let plan = first_plan()?;
             let tail = Tail::taken();
             let (block, origin) = region_bytes(plan, tail).ok().and_then(memory)?;
+            #[cfg(feature = "commit-rows")]
+            if let Origin::Late(_, layout, door) = origin {
+                // SAFETY: the block is the origin's, of the region's bytes, which `plan` and `tail`
+                // sized, its pages the door's to commit and none used yet.
+                return unsafe { self.lay_late(block, plan, tail, (origin, layout.size(), door)) }
+                    .then(|| self.pools_mut())
+                    .flatten();
+            }
             // SAFETY: no context is held; the block is the origin's, of the region's bytes, aligned
             // to the slot, and no one else's.
             unsafe { self.lay(block, plan, tail, origin) };
@@ -1454,6 +1517,8 @@ impl Reserved {
         unsafe {
             core::ptr::addr_of_mut!((*at).origin).write(origin);
             core::ptr::addr_of_mut!((*at).pools).write(Pools::unlaid());
+            #[cfg(feature = "commit-rows")]
+            core::ptr::addr_of_mut!((*at).late).write(None);
         }
         #[cfg(feature = "log-sink")]
         {
@@ -1475,6 +1540,64 @@ impl Reserved {
         #[cfg(not(any(feature = "event-ring", feature = "clock-source")))]
         let _ = tail;
         self.context = Some(context);
+    }
+
+    /// [`Self::lay`] over a block whose pages `door` commits, `bytes` of them: the head, the tail
+    /// and the guaranteed slots of each pool are committed here, the rest as a pool's slots are first
+    /// taken. `false`, the block given back whole and no context held, when the system has no page
+    /// for one of them.
+    ///
+    /// # Safety
+    /// As [`Self::lay`]'s, the block's bytes readable and writable once the door has answered for
+    /// them, and no context is held.
+    #[cfg(feature = "commit-rows")]
+    #[cold]
+    unsafe fn lay_late(
+        &mut self,
+        block: NonNull<u8>,
+        plan: &Plan,
+        tail: Tail,
+        (origin, bytes, door): (Origin, usize, CommitDoor),
+    ) -> bool {
+        #[cfg(test)]
+        let kept = self.kept;
+        #[cfg(not(test))]
+        let kept = caps::HELD_COMMITTED_SLOTS;
+        // The pools' end, where what the region holds after them starts.
+        let pools_end = HEAD.saturating_add(plan.table.bytes());
+        // SAFETY: the caller's: both spans lie in the block.
+        let whole = unsafe {
+            commit_span(door, block, 0, HEAD) && commit_span(door, block, pools_end, bytes)
+        };
+        if !whole {
+            // SAFETY: the caller's: the block is the origin's, and nothing was written in it.
+            unsafe { origin.free(block) };
+            return false;
+        }
+        // SAFETY: the caller's; the head and the tail are committed, and laying the pools writes
+        // no slot of a block that reads zero.
+        unsafe { self.lay(block, plan, tail, origin) };
+        let context = block.cast::<Context>().as_ptr();
+        // SAFETY: the context was laid at the block's first byte, reached by nothing else here: its
+        // account stands where it lies as long as its pools, which were laid by `plan` from `HEAD`
+        // and have handed out no slot.
+        let whole = unsafe {
+            (*context).late = Some(LateBlock::new(door));
+            let account = &*core::ptr::addr_of!((*context).late);
+            account.as_ref().is_some_and(|account| {
+                let mut walk = OpenCommit::new(block, HEAD, LateRef::new(NonNull::from(account)));
+                let pools = core::ptr::addr_of_mut!((*context).pools.table);
+                (*pools).commit(HEAD, &plan.table, kept, &mut walk) && walk.finish(pools_end)
+            })
+        };
+        if !whole {
+            if let Some(context) = self.context.take() {
+                // SAFETY: the context laid above, held by no one else and reached no more; it gives
+                // the block back as its origin says.
+                unsafe { Context::let_go(context) };
+            }
+        }
+        whole
     }
 
     /// Admit an open whose config states `held` against the region, reserved here when none is
@@ -1787,8 +1910,32 @@ fn arena_memory(memory: &'static dyn ArenaMemory, bytes: usize) -> Option<(NonNu
 /// program's `malloc`, so a program that let go of everything it made has nothing left on its
 /// heap; in an image the one block of static storage laid out for the build's region
 /// ([`REGION_BLOCK`]), so the image reserves nothing at run time and its pools are its own RAM.
+///
+/// A host's is reserved by its addresses where the build guarantees fewer slots than one of its
+/// pools has (`commit-rows`, `HELD_COMMITTED_SLOTS`).
 fn build_memory(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
+    #[cfg(feature = "commit-rows")]
+    if first_plan().is_some_and(|plan| {
+        plan.classes
+            .iter()
+            .any(|class| class.count > caps::HELD_COMMITTED_SLOTS)
+    }) {
+        return late_memory(POOLS_MEMORY, bytes);
+    }
     arena_memory(POOLS_MEMORY, bytes)
+}
+
+/// [`arena_memory`], the block's pages left to its owner to commit where `memory` commits them in
+/// parts ([`ArenaMemory::reserve_late`]); whole where it does not.
+#[cfg(feature = "commit-rows")]
+fn late_memory(memory: &'static dyn ArenaMemory, bytes: usize) -> Option<(NonNull<u8>, Origin)> {
+    let layout = region_layout(bytes)?;
+    let (base, door) = memory.reserve_late(layout)?;
+    let origin = match door {
+        Some(door) => Origin::Late(memory, layout, door),
+        None => Origin::Memory(memory, layout),
+    };
+    Some((base, origin))
 }
 
 /// The memory of the pools: the region's, unless a program provides another
@@ -3928,6 +4075,169 @@ mod tests {
         };
         assert!(memory.reserves_zeroed(), "the system's fresh pages");
         assert_eq!(Ok(layout.size()), region_bytes(plan, Tail::taken()));
+    }
+
+    /// The host's pages through their own door, which counts what is asked of it on this thread and
+    /// refuses the commit a test names.
+    #[cfg(all(feature = "commit-rows", feature = "os-host", any(unix, windows)))]
+    mod late {
+        use super::*;
+        use std::cell::{Cell, RefCell};
+        use std::vec::Vec;
+
+        std::thread_local! {
+            /// The host's door of the block reserved last.
+            static DOOR: Cell<Option<CommitDoor>> = const { Cell::new(None) };
+            /// The bytes of each commit answered, in order.
+            static COMMITS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+            /// The commits answered before every later one is refused; `None`, none is.
+            static ANSWERS: Cell<Option<usize>> = const { Cell::new(None) };
+            /// The blocks reserved and given back.
+            static BLOCKS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+        }
+
+        struct Doored;
+
+        unsafe fn door(at: NonNull<u8>, bytes: usize) -> bool {
+            match ANSWERS.get() {
+                Some(0) => return false,
+                Some(left) => ANSWERS.set(Some(left - 1)),
+                None => {}
+            }
+            let host = DOOR.get().expect("a block is reserved");
+            COMMITS.with_borrow_mut(|commits| commits.push(bytes));
+            // SAFETY: the caller's: the pages of a block the host's memory reserved.
+            unsafe { host(at, bytes) }
+        }
+
+        impl ArenaMemory for Doored {
+            fn reserve(&self, _layout: Layout) -> Option<NonNull<u8>> {
+                unreachable!("a region that waits for its pages is reserved by its addresses");
+            }
+
+            fn reserve_late(&self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
+                let (block, host) = wz_capi_coop::arena::HostPages.reserve_late(layout)?;
+                DOOR.set(host);
+                BLOCKS.set((BLOCKS.get().0 + 1, BLOCKS.get().1));
+                Some((block, Some(door)))
+            }
+
+            fn reserves_zeroed(&self) -> bool {
+                true
+            }
+
+            unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
+                BLOCKS.set((BLOCKS.get().0, BLOCKS.get().1 + 1));
+                // SAFETY: the caller's: the host's memory gave the block, given back once.
+                unsafe { wz_capi_coop::arena::HostPages.release(base, layout) }
+            }
+        }
+
+        fn doored(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
+            late_memory(&Doored, bytes)
+        }
+
+        /// A region that guarantees one slot of each pool.
+        fn one_kept() -> Reserved {
+            let mut reserved = Reserved::apart_from(doored);
+            reserved.kept = 1;
+            reserved
+        }
+
+        fn committed() -> usize {
+            COMMITS.take().iter().sum()
+        }
+
+        /// The pool the tests take from: the samples', of as many slots as each test of the runner's
+        /// holds.
+        const POOL: Kind = Kind::Sample;
+
+        /// The slots past the guaranteed one of each pool are reserved and reported, and not
+        /// committed: the report tells the two apart, a pool hands out every slot of its count, its
+        /// pages committed on the way and counted in the report, and the last refusal is the full
+        /// pool's. Turned red by slots committed as the region is laid, a slot handed out before
+        /// its pages are, or a report that states what is reserved as committed.
+        #[test]
+        fn a_pools_slots_past_the_guaranteed_one_are_committed_as_they_are_taken() {
+            let mut reserved = one_kept();
+            let pools = reserved.region().expect("the host has the memory");
+            let laid = committed();
+            let (kind, pool) = (POOL, POOL as usize);
+            let report = pools.pool_report(pool);
+            assert!(
+                report.committed < report.bytes,
+                "CONTROL: the pool has pages that wait: {report:?}"
+            );
+            assert!(laid < pools.table.bytes(), "the region was laid in {laid}");
+            let size = pools.table.size(pool);
+            let mut grown = 0;
+            for slot in 0..report.slots {
+                let place = pools.take(kind, size).expect("a slot of the pool's count");
+                // SAFETY: the slot is this test's, of `size` bytes, aligned to a slot.
+                unsafe { place.as_ptr().add(size - 1).write(1) };
+                grown += committed();
+                assert_eq!(
+                    pools.pool_report(pool).committed,
+                    report.committed + grown,
+                    "after slot {slot}"
+                );
+            }
+            assert_eq!(report.committed + grown, report.bytes, "all of them, once");
+            assert_eq!(pools.take(kind, size), None, "a full pool");
+            assert_eq!(pools.pool_report(pool).refused, 1);
+            drop(reserved);
+            assert_eq!(BLOCKS.get(), (1, 1));
+        }
+
+        /// A slot whose pages the system refuses is refused as a full pool's is, counted, with the
+        /// pool as it was, and is taken once the system has them. Turned red by a pool that counts
+        /// the slot taken, or hands out no slot afterwards.
+        #[test]
+        fn a_slot_whose_pages_are_refused_is_refused_alone() {
+            let mut reserved = one_kept();
+            let pools = reserved.region().expect("the host has the memory");
+            let (kind, pool) = (POOL, POOL as usize);
+            let size = pools.table.size(pool);
+            let before = pools.pool_report(pool);
+            ANSWERS.set(Some(0));
+            let held = (0..before.slots)
+                .take_while(|_| pools.take(kind, size).is_some())
+                .count();
+            assert!(
+                held > 0 && held < before.slots,
+                "{held} of {} slots lie in the pages committed",
+                before.slots
+            );
+            let refused = pools.pool_report(pool);
+            assert_eq!((refused.in_use, refused.refused), (held, 1));
+            assert_eq!(refused.committed, before.committed);
+            ANSWERS.set(None);
+            assert!(pools.take(kind, size).is_some(), "the system has them now");
+        }
+
+        /// A region refused any one of its commits, in their order, holds nothing and gives its block
+        /// back; with each answered it is laid. Turned red by a region laid over pages it has not,
+        /// or a block kept.
+        #[test]
+        fn a_region_refused_any_of_its_commits_gives_its_block_back() {
+            let mut answered = 0;
+            loop {
+                BLOCKS.set((0, 0));
+                ANSWERS.set(Some(answered));
+                let mut reserved = one_kept();
+                let laid = reserved.region().is_some();
+                let asked = COMMITS.take().len();
+                assert_eq!(asked, answered, "each commit is asked after the one before");
+                if laid {
+                    assert_eq!(BLOCKS.get(), (1, 0));
+                    break;
+                }
+                assert_eq!(BLOCKS.get(), (1, 1), "after {answered} commits");
+                assert!(reserved.pools().is_none());
+                answered += 1;
+            }
+            assert!(answered > 2, "CONTROL: the head, the tail and the pools");
+        }
     }
 
     /// A region reserved from a memory is given back to it, whole and once, when its pools are let

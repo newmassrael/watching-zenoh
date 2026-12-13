@@ -53,6 +53,19 @@ config WZ_LIMIT_KEY_ARENA_BYTES
 	  peer sends is dropped and counted. A key given back is taken again. It must be
 	  at least 1.
 
+config WZ_LIMIT_OPEN_COMMITTED_ROWS
+	int "OPEN_COMMITTED_ROWS"
+	depends on WZ_CAP_COMMIT_ROWS
+	default 4294967295
+	help
+	  The rows of each table of a session whose memory is committed at its open
+	  (commit-rows): a declaration or a get that takes one of them never finds the
+	  system out of memory. The rest of a table, up to its own limit, is committed a
+	  chunk at a time as rows past these are first used, and one whose chunk the
+	  system refuses is refused with an out-of-memory error. The default guarantees
+	  every row. A page a guaranteed row shares with the rows after it is committed
+	  with it.
+
 config WZ_LIMIT_MAX_SUBSCRIPTIONS
 	int "MAX_SUBSCRIPTIONS"
 	default 100
@@ -287,6 +300,19 @@ config WZ_LIMIT_ENGINE_ROWS
 	  storage policy it bounds nothing: an open takes a row of the heap when none
 	  is vacant, and the table keeps the row for the next open, as zenoh-pico
 	  allocates each session it opens.
+
+config WZ_LIMIT_HELD_COMMITTED_SLOTS
+	int "HELD_COMMITTED_SLOTS"
+	range 0 4294967295
+	default 4294967295
+	help
+	  The slots of each pool of the objects a program of the pico C ABI holds (its
+	  samples, queries, replies and payloads among them) whose memory is committed
+	  as the pools are reserved (commit-rows). The rest of a pool, up to its count,
+	  is committed a chunk at a time as slots past these are first taken, and an
+	  object whose chunk the system refuses is refused as one that finds its pool
+	  full is. The default guarantees every slot; a build without commit-rows
+	  commits the pools whole whatever it states.
 
 config WZ_LIMIT_HELD_SAMPLES
 	int "HELD_SAMPLES"
@@ -691,6 +717,20 @@ config WZ_LIMIT_GROUP_READS_PER_MOVE
 	  to the session meanwhile are late by the time this many datagrams take to read,
 	  at most. At least 1, which moves the links after each datagram.
 
+config WZ_LIMIT_GROUP_RECEIVE_BURST
+	int "GROUP_RECEIVE_BURST"
+	range 1 1024
+	default 16
+	help
+	  How many datagrams of a multicast group the C ABI's cooperative engine takes
+	  off the group's joined socket in one call, in a build with the group-rx-burst
+	  capability on a host whose sockets take several at once (recvmmsg on Linux and
+	  Android), and the slots of the group's batch each group's receive buffer holds
+	  for them: a session lays out this many batches for each group it may join. A
+	  burst costs the reader one call where each datagram cost one. Elsewhere a
+	  datagram is read a call and a buffer holds one batch. From 1, which reads a
+	  datagram a call, to 1024, the most one call takes.
+
 config WZ_LIMIT_ADVANCED_CACHE_BYTES
 	int "ADVANCED_CACHE_BYTES"
 	default 1712
@@ -827,8 +867,10 @@ config WZ_LIMIT_MAX_MEMBER_KEYEXPRS
 	  holds its own, and they are let go of when it leaves. One more is refused
 	  and counted, and a message that names it is dropped, as one naming an
 	  undeclared id is. The group's face reserves this many aliases for each of
-	  its MAX_GROUP_MEMBERS members when the session opens. The default is
-	  MAX_PEER_KEYEXPR_ALIASES, one peer's.
+	  its MAX_GROUP_MEMBERS members when a session that keeps them opens, as
+	  zenoh's does, and zenoh-pico's with the multicast-declarations policy on.
+	  A session with that policy off reserves MAX_PEER_KEYEXPR_ALIASES, one
+	  peer's, for the whole group. The default is MAX_PEER_KEYEXPR_ALIASES.
 
 config WZ_LIMIT_MAX_GOSSIP_NODES
 	int "MAX_GOSSIP_NODES"
@@ -1127,8 +1169,10 @@ config WZ_LIMIT_LINK_CLOSE_LINGER_US
 	  reads what the stack holds for it is reset by the peer's next send, and the
 	  stack throws away what it had not delivered. The close never waits less than
 	  one keep-alive interval there, and 0 keeps that interval alone. A close that
-	  lets go before its peer's end tells it as the link's loss. Upstream's TCP
-	  link lingers 10 seconds at its close (TCP_LINGER_TIMEOUT).
+	  lets go before its peer's end tells it as the link's loss. A link the session
+	  ends by itself, its peer silent past the lease, gone or refused, waits for no
+	  end of its peer: the thread that closes it reads the session's other links.
+	  Upstream's TCP link lingers 10 seconds at its close (TCP_LINGER_TIMEOUT).
 
 config WZ_LIMIT_QUERY_PARAMETERS_MAX_BYTES
 	int "QUERY_PARAMETERS_MAX_BYTES"

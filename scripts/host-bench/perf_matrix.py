@@ -57,10 +57,10 @@ committed rows.
         run of arm X's probe over tcp, udp and multicast, copied to DIR/run-text-X.ld and what laid it out to
         DIR/run-text-X.json; the library is linked again by the deployment's build (`wz_package.py --run-text`);
         exit 2 when a list was not had
-    perf_matrix.py package-include --out DIR --profile ID
-        arm X's headers when arm X is a package of wz's built by the registered profile ID
-        (`wz_package.py --profile`): the reference export's in DIR/include-X with the config.h of that profile's
-        build of the pico ABI (`wz_config.build_of`, its limits and policies with it) in place of the reference's
+    perf_matrix.py package-include --out DIR (--profile ID | --profile-file PATH)
+        arm X's headers when arm X is a package of wz's built by the registered profile ID or by the profile
+        file PATH, read as the package reads them (`profile_input.py`): the reference export's in
+        DIR/include-X with the config.h of that profile's build of the pico ABI (`wz_config.build_of`, its limits and policies with it) in place of the reference's
     perf_matrix.py pair-layout HEAD BASE OUT
         the one layout a pair (`scripts/pico-compare.sh perf-pair`) reads both sides by, from the records of the two
         sides' builds (HEAD and BASE, the run-text.json `perf-arms` writes): own when both were laid out by their own
@@ -345,6 +345,7 @@ from nodrop import FOREIGN_LIMIT, MAX_RUNS, RESOLUTION, busy_seconds, cpu_list  
 from parity import BALLAST_MIB, CHILD_MIB, Lost, Process  # noqa: E402
 from readiness import await_listed  # noqa: E402
 from kit_compare import bootstrap_ratio  # noqa: E402
+import profile_input  # noqa: E402  (the one reading of a profile: package-include's)
 import run_text  # noqa: E402  (the list a library's code is laid out by: the `run-text` commands)
 import text_faults  # noqa: E402  (the functions a native run faulted in: --fault-trace)
 from run_text import (  # noqa: E402
@@ -470,6 +471,10 @@ USAGE_KEYS = ("peak_rss_kib",)
 USAGE_PREFIX = "perf_probe usage "
 #: The lines a probe prints of its resident set by mapping, when PERF_SMAPS=1 asks (perf_probe.c).
 SMAPS_PREFIX = "perf_probe smaps "
+#: The lines a probe prints of what it reserves, by mapping and by the library's parts, when PERF_RESERVE_MAP=1
+#: asks (perf_probe.c), and the moments it reads the mappings at, in order.
+MAP_PREFIX = "perf_probe map "
+MAP_STAGES = ("start", "open", "ran")
 #: The line a role prints of the heap blocks its window obtained, under the heap shim (perf_probe.c).
 HEAP_KEYS = ("blocks", "messages")
 HEAP_PREFIX = "perf_probe heap "
@@ -571,10 +576,11 @@ def fields(text: str, role: str, keys: tuple[str, ...]) -> dict[str, str] | None
 
 def last_words(text: str) -> str:
     """What a program said last, for the reason of a lost cell: its last line before the usage line it ends
-    with (USAGE_PREFIX), its resident set by mapping (SMAPS_PREFIX) and its heap blocks (HEAP_PREFIX), or that
-    line when it said nothing else."""
+    with (USAGE_PREFIX), its resident set by mapping (SMAPS_PREFIX), its reservation (MAP_PREFIX) and its heap
+    blocks (HEAP_PREFIX), or that line when it said nothing else."""
     lines = [line for line in text.splitlines() if line.strip()]
-    said = [line for line in lines if not line.startswith((USAGE_PREFIX, SMAPS_PREFIX, HEAP_PREFIX))] or lines
+    ends = (USAGE_PREFIX, SMAPS_PREFIX, MAP_PREFIX, HEAP_PREFIX)
+    said = [line for line in lines if not line.startswith(ends)] or lines
     return said[-1][:160] if said else "nothing"
 
 
@@ -589,6 +595,8 @@ class Usage:
     smaps: dict | None = None
     #: The heap blocks its role's window obtained and the messages it counted there (`heap_of`), under the shim.
     heap: dict | None = None
+    #: What it reserved was made of (`reserve_map`), when the run asked with PERF_RESERVE_MAP=1.
+    reserved: dict | None = None
 
 
 def peak_rss_kib(text: str) -> int | None:
@@ -885,6 +893,84 @@ def smaps_figures(client: dict | None, server: dict | None) -> dict:
     return figures
 
 
+def reserve_map(text: str) -> dict | None:
+    """What a program printed of what it reserves (perf_probe.c, PERF_RESERVE_MAP=1): its mappings at each stage
+    (MAP_STAGES) it reached, and the parts its library states, the most bytes first; None when it printed none."""
+    stages: dict[str, list[dict]] = {}
+    parts: list[dict] = []
+    for line in text.splitlines():
+        if not line.startswith(MAP_PREFIX):
+            continue
+        kind, _, rest = line[len(MAP_PREFIX):].partition(" ")
+        head, _, name = rest.partition("name=")
+        words = dict(w.split("=", 1) for w in head.split() if "=" in w)
+        if kind == "region" and words.get("stage") in MAP_STAGES and "name=" in rest:
+            stages.setdefault(words["stage"], []).append(
+                {"start": words["start"], "size_kib": int(words["size_kib"]), "rss_kib": int(words["rss_kib"]),
+                 "name": name.strip()})
+        elif kind == "part" and "name=" in rest:
+            parts.append({"of": words["of"], "bytes": int(words["bytes"]), "count": int(words["count"]),
+                          "entry": int(words["entry"]), "basis": words["basis"], "name": name.strip()})
+    if not stages:
+        return None
+    return {"stages": stages, "parts": sorted(parts, key=lambda part: -part["bytes"])}
+
+
+def mapping_growth(before: list[dict], after: list[dict]) -> list[tuple[str, int, int, int]]:
+    """What the mappings grew by between two stages: for each size of a part (`smaps_class`) that is new or larger,
+    the part, how many there are, the KiB each reserves past what it reserved, and the KiB of them all that are
+    resident past what was; the most reserved first. A mapping is its start's, so one the host merged with its
+    neighbour reads as that neighbour's growth."""
+    was = {region["start"]: region for region in before}
+    grown: dict[tuple[str, int], list[int]] = {}
+    for region in after:
+        old = was.get(region["start"], {"size_kib": 0, "rss_kib": 0})
+        size, resident = region["size_kib"] - old["size_kib"], region["rss_kib"] - old["rss_kib"]
+        if size or resident:
+            row = grown.setdefault((smaps_class(region["name"]), size), [0, 0])
+            row[0] += 1
+            row[1] += resident
+    return sorted(((part, count, size, resident) for (part, size), (count, resident) in grown.items()),
+                  key=lambda row: (-row[1] * row[2], row[0], -row[3]))
+
+
+#: The sides of a cell by what their session does on a transport of links: the server listens, the client dials.
+MAP_SIDES = (("server", "listening"), ("client", "dialling"))
+
+
+def reserve_map_lines(cells: list[dict]) -> list[str]:
+    """What each arm's reservation is made of, from the first measured repetition of an arm on a transport that
+    asked: each side's mappings as each stage made them, their sums, and the library's parts."""
+    out: list[str] = []
+    seen: set[tuple] = set()
+    for cell in cells:
+        key = (cell["transport"], cell["arm"])
+        if cell.get("status") != "measured" or key in seen:
+            continue
+        for side, does in MAP_SIDES:
+            reading = cell["figures"].get(f"reserve_map_{side}")
+            if not reading:
+                continue
+            seen.add(key)
+            out.append(f"reserved by mapping: {cell['arm']} {cell['transport']} {side} ({does}), "
+                       f"{cell['workload']} of {cell['size']} bytes")
+            before: list[dict] = []
+            for stage in MAP_STAGES:
+                regions = reading["stages"].get(stage)
+                if regions is None:
+                    continue
+                out.append(f"  {stage}: {sum(r['size_kib'] for r in regions)} KiB reserved, "
+                           f"{sum(r['rss_kib'] for r in regions)} KiB resident")
+                for part, count, size, resident in mapping_growth(before, regions):
+                    out.append(f"    {part:<16} {count:>3} x {size:>7} KiB reserved {resident:>7} KiB resident")
+                before = regions
+            for part in reading["parts"]:
+                if part["bytes"]:
+                    out.append(f"    {part['of']:<8} {part['bytes'] / 1024:>9.1f} KiB = {part['count']} x "
+                               f"{part['entry']} B  {part['name']} ({part['basis']})")
+    return out
+
+
 # -- which code of a library a run holds resident (docs/size/win-budget/rss.md, R3) ------------------------------
 
 #: A demangled name with no path is one of the pico ABI's C doors when it carries a door's prefix.
@@ -1058,10 +1144,10 @@ def usage_of(proc: Process) -> Usage:
     child is not that figure: Linux keeps the resident set a process had before its exec as a floor of it,
     and the child is a copy of this runner until it executes the program."""
     text = proc.text()
-    rss, smaps, heap = peak_rss_kib(text), smaps_of(text), heap_of(text)
+    said = (peak_rss_kib(text), smaps_of(text), heap_of(text), reserve_map(text))
     if proc.rusage is None:
-        return Usage(0.0, 0.0, rss, smaps, heap)
-    return Usage(proc.rusage.ru_utime, proc.rusage.ru_stime, rss, smaps, heap)
+        return Usage(0.0, 0.0, *said)
+    return Usage(proc.rusage.ru_utime, proc.rusage.ru_stime, *said)
 
 
 def process_figures(client: Usage, server: Usage) -> dict:
@@ -1071,6 +1157,8 @@ def process_figures(client: Usage, server: Usage) -> dict:
                "rss_kib_client": client.rss_kib, "rss_kib_server": server.rss_kib, "rss_kib": both}
     figures.update(smaps_figures(client.smaps, server.smaps))
     figures.update(heap_figures(client.heap, server.heap))
+    figures.update({f"reserve_map_{side}": usage.reserved for side, usage in (("client", client), ("server", server))
+                    if usage.reserved is not None})
     return figures
 
 
@@ -2133,7 +2221,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     rows = summarize(cells)
     doc = {"schema": SCHEMA, "record": record, "metrics": METRICS, "cells": cells, "summary": rows}
     (run / "perf.json").write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    (run / "report.txt").write_text("\n".join(report_lines(rows)) + "\n", encoding="utf-8")
+    (run / "report.txt").write_text("\n".join(report_lines(rows) + reserve_map_lines(cells)) + "\n", encoding="utf-8")
     print(f"perf-matrix: {sum(c['status'] == 'measured' for c in cells)} measured, "
           f"{sum(c['status'] == 'lost' for c in cells)} lost, "
           f"{sum(c['status'] == 'not-applicable' for c in cells)} not applicable; {run}/perf.json", flush=True)
@@ -2572,10 +2660,6 @@ def cmd_lay_out_external(out: pathlib.Path, store: pathlib.Path, client_cpus: st
     return 0
 
 
-#: The registered profiles a package of wz's is built by (`scripts/lib/wz_package.py --profile`).
-PROFILES_DIR = ROOT / "configs" / "profiles"
-
-
 def cargo_named_features(cargo_args: list[str]) -> list[str]:
     """The features a build's cargo arguments name (`wz_config.cargo_args_of`), none where they name none."""
     if "--features" not in cargo_args:
@@ -2583,17 +2667,18 @@ def cargo_named_features(cargo_args: list[str]) -> list[str]:
     return [f for f in cargo_args[cargo_args.index("--features") + 1].split(",") if f]
 
 
-def cmd_package_include(out: pathlib.Path, profile: str) -> int:
-    """The headers arm X's probe compiles against when arm X is a package of wz's built by the registered profile
-    `profile` (`scripts/lib/wz_package.py --profile`): the reference export's (`reference` first) in OUT/include-X,
-    with the config.h of that profile's build of the pico ABI in place of the reference's, rendered from the
+def cmd_package_include(out: pathlib.Path, named: tuple[str, str]) -> int:
+    """The headers arm X's probe compiles against when arm X is a package of wz's built by the profile the option
+    and value `named` give (`profile_input.given`, as `scripts/lib/wz_package.py` takes it): the reference
+    export's (`reference` first) in OUT/include-X, with the config.h of that profile's build of the pico ABI in place of the reference's, rendered from the
     build the package's own resolver names (`wz_config.build_of` of the profile), its limits and policies with
     it, so the probe allocates the structs the package's library writes. Exit 0 written, 2 not."""
     import wz_config
 
-    conf = PROFILES_DIR / f"{profile}.conf"
-    if not wz_config.PLATFORM_ID_RE.match(profile) or not conf.is_file():
-        print(f"perf-matrix: NOT-MEASURED, `{profile}` is no registered profile ({PROFILES_DIR})", flush=True)
+    try:
+        profile = profile_input.given(*named)
+    except profile_input.Refusal as why:
+        print(f"perf-matrix: NOT-MEASURED, {why}", flush=True)
         return 2
     reference_include = out / "include-P"
     if not (reference_include / "zenoh-pico" / "config.h").is_file():
@@ -2603,16 +2688,17 @@ def cmd_package_include(out: pathlib.Path, profile: str) -> int:
     try:
         decl = wz_config.load_decl()
         table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
-        cargo, env = wz_config.build_of(decl, "pico", [conf])
+        cargo, env = wz_config.build_of(decl, "pico", [profile.path])
+        profile_input.refuse_unshippable(profile, cargo_named_features(cargo), table)
         built_env = {**os.environ, **dict(line.partition("=")[::2] for line in env)}
         header = wz_config.pico_config_header(decl, wz_config.enabled_features(table, cargo_named_features(cargo)),
                                               built_env)
-    except (wz_config.PresetError, KeyError, ValueError, OSError) as error:
-        print(f"perf-matrix: NOT-MEASURED, the build of profile {profile}: {error}", flush=True)
+    except (wz_config.PresetError, profile_input.Refusal, KeyError, ValueError, OSError) as error:
+        print(f"perf-matrix: NOT-MEASURED, the build of profile {profile.id}: {error}", flush=True)
         return 2
     conflicts = wz_config.pico_header_conflicts(decl, "pico", header)
     if conflicts:
-        print(f"perf-matrix: NOT-MEASURED, the config.h of profile {profile} reads back as another build: "
+        print(f"perf-matrix: NOT-MEASURED, the config.h of profile {profile.id} reads back as another build: "
               f"{'; '.join(conflicts)}", flush=True)
         return 2
     inc = out / "include-X"
@@ -2620,8 +2706,8 @@ def cmd_package_include(out: pathlib.Path, profile: str) -> int:
         shutil.rmtree(inc)
     shutil.copytree(reference_include, inc, symlinks=True)
     (inc / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8")
-    print(f"perf-matrix: arm X's headers: profile {profile}'s build, {len(cargo_named_features(cargo))} feature(s) "
-          f"named, {len(env)} limit and policy value(s)", flush=True)
+    print(f"perf-matrix: arm X's headers: the build of profile {profile.said}, "
+          f"{len(cargo_named_features(cargo))} feature(s) named, {len(env)} limit and policy value(s)", flush=True)
     return 0
 
 
@@ -4597,7 +4683,7 @@ def cmd_selftest() -> int:
     import capability_cost_gate as cost
 
     expect("the size gate reads the script and the section run-text writes, and counts the lines it writes",
-           (cost.CRATES / cost.RUN_TEXT_SCRIPT).resolve() == RUN_TEXT_SCRIPT.resolve()
+           (cost.ROOT / cost.RUN_TEXT_SCRIPT).resolve() == RUN_TEXT_SCRIPT.resolve()
            and cost.RUN_TEXT_SECTION == RUN_TEXT_SECTION
            and cost.run_text_lines(run_text_body([".text.a .text.unlikely.a", ".text.b .text.unlikely.b"])) == 2
            and cost.run_text_lines("/* head */\n" + run_text_body([])) == 0)
@@ -4640,6 +4726,44 @@ def cmd_selftest() -> int:
            not any(n.startswith("smaps_") for n in process_figures(Usage(1.0, 0.5, 4000, read_smaps), server)))
     expect("a lost cell's last words are not its resident set by part",
            last_words(smaps_text) == "perf_probe sub received=500")
+    mapped = ("perf_probe map region stage=start start=10 size_kib=132 rss_kib=8 name=[heap]\n"
+              "perf_probe map region stage=start start=20 size_kib=8 rss_kib=4 name=/r/lib-X/libwz_capi_pico.so\n"
+              "perf_probe map part of=plan bytes=5242880 count=1 entry=5242880 basis=- name=the session's block\n"
+              "perf_probe sub received=500\n"
+              "perf_probe map region stage=open start=10 size_kib=132 rss_kib=12 name=[heap]\n"
+              "perf_probe map region stage=open start=20 size_kib=8 rss_kib=4 name=/r/lib-X/libwz_capi_pico.so\n"
+              "perf_probe map region stage=open start=30 size_kib=8192 rss_kib=16 name=\n"
+              "perf_probe map region stage=open start=40 size_kib=8192 rss_kib=8 name=\n"
+              "perf_probe map region stage=open start=50 size_kib=5120 rss_kib=100 name=\n"
+              "perf_probe map part of=session bytes=4160000 count=10000 entry=416 basis=MAX_PENDING_QUERIES name=gets\n"
+              "perf_probe map region stage=open start=60 siz")
+    drawn = reserve_map(mapped)
+    expect("a reservation is read by stage and by the library's parts, the most bytes first, a line cut short left out",
+           drawn is not None and sorted(drawn["stages"]) == ["open", "start"]
+           and [len(drawn["stages"][s]) for s in ("start", "open")] == [2, 5]
+           and [p["name"] for p in drawn["parts"]] == ["the session's block", "gets"]
+           and drawn["parts"][1]["count"] == 10000 and drawn["parts"][1]["basis"] == "MAX_PENDING_QUERIES", drawn)
+    expect("a stage's mappings are read as what grew since the one before: the ones of a size together, the most "
+           "reserved first, one that only took pages with no size",
+           drawn is not None and mapping_growth(drawn["stages"]["start"], drawn["stages"]["open"])
+           == [("anonymous", 2, 8192, 24), ("anonymous", 1, 5120, 100), ("heap", 1, 0, 4)]
+           and mapping_growth([], []) == [])
+    drawing = process_figures(Usage(1.0, 0.5, 4000), Usage(0.25, 0.125, 6000, reserved=drawn))
+    expect("a cell keeps each side's reservation that was asked for, and no word of the one that was not",
+           drawing.get("reserve_map_server") is drawn and "reserve_map_client" not in drawing
+           and numbers(drawing) == numbers(process_figures(Usage(1.0, 0.5, 4000), Usage(0.25, 0.125, 6000))))
+    drawn_cells = [{"arm": "X", "transport": "tcp", "batching": False, "workload": "thr", "size": size, "rep": 1,
+                    "status": "measured", "figures": drawing} for size in (8, 64)]
+    told = reserve_map_lines(drawn_cells)
+    expect("the report says what an arm's reservation is made of once for a transport, and nothing where no run asked",
+           [line for line in told if line.startswith("reserved by mapping: ")]
+           == ["reserved by mapping: X tcp server (listening), thr of 8 bytes"]
+           and any("open: 21644 KiB reserved, 140 KiB resident" in line for line in told)
+           and any("10000 x 416 B  gets (MAX_PENDING_QUERIES)" in line for line in told)
+           and reserve_map_lines([{**drawn_cells[0], "figures": {}}]) == []
+           and reserve_map_lines([{**drawn_cells[0], "status": "lost", "figures": {}}]) == []
+           and reserve_map("perf_probe usage peak_rss_kib=3100\n") is None, told)
+    expect("what a program said last is read past its reservation", last_words(mapped) == "perf_probe sub received=500")
     started, control, held = started_peak_rss()
     expect("control: the maxrss of a reaped child carries the resident set of the runner that started it",
            control >= held)
@@ -5202,11 +5326,31 @@ def cmd_selftest() -> int:
                and all(external_trace_words(built, b"probe") != trace_words(arm, b"probe") for arm in LAID_ARMS)
                and all(binary_name("X", transport, {}) == "perf_probe_X" for transport in EXTERNAL_LAID_TRANSPORTS))
         with contextlib.redirect_stdout(io.StringIO()):
-            unregistered = [cmd_package_include(out, name) for name in ("no-such-profile", "../host-peer", "")]
-            no_reference = cmd_package_include(out, "host-peer")
-        expect("arm X's headers are a registered profile's alone, and over the reference's headers",
-               unregistered == [2, 2, 2] and no_reference == 2 and not (out / "include-X").exists()
-               and (PROFILES_DIR / "host-peer.conf").is_file())
+            unregistered = [cmd_package_include(out, ("--profile", name))
+                            for name in ("no-such-profile", "../host-peer", "")]
+            taken_name = out / "outside" / "host-peer.conf"
+            taken_name.parent.mkdir()
+            taken_name.write_bytes((wz_config.PROFILES / "host-peer.conf").read_bytes())
+            outside = [cmd_package_include(out, ("--profile-file", str(path)))
+                       for path in (taken_name, out / "outside" / "absent.conf")]
+            no_reference = cmd_package_include(out, ("--profile", "host-peer"))
+        expect("arm X's headers are a registered profile's or a profile file's alone, and over the reference's headers",
+               unregistered == [2, 2, 2] and outside == [2, 2] and no_reference == 2
+               and not (out / "include-X").exists())
+        if wz_config.kconfiglib_module() is not None:
+            kept = out / "outside" / "pkg-bench.conf"
+            kept.write_bytes((wz_config.PROFILES / "host-peer.conf").read_bytes())
+            (out / "include-P" / "zenoh-pico").mkdir(parents=True)
+            (out / "include-P" / "zenoh-pico" / "config.h").write_text("/* the reference's */\n", encoding="utf-8")
+            headers = []
+            for named in (("--profile", "host-peer"), ("--profile-file", str(kept))):
+                said = io.StringIO()
+                with contextlib.redirect_stdout(said):
+                    had = cmd_package_include(out, named)
+                headers.append((had, (out / "include-X" / "zenoh-pico" / "config.h").read_bytes()))
+            expect("a profile file gives arm X the headers the same lines registered give, and says its digest",
+                   headers[0] == headers[1] and headers[0][0] == 0
+                   and hashlib.sha256(kept.read_bytes()).hexdigest() in said.getvalue())
         expect("a build's features are read off its cargo arguments, none where they name none",
                cargo_named_features(["--no-default-features", "--features", "os-host,query"]) == ["os-host", "query"]
                and cargo_named_features(["--no-default-features"]) == [])
@@ -6336,8 +6480,8 @@ def main(argv: list[str]) -> int:
                           [f for f in asked.features.split(",") if f], first=asked.first_link,
                           run_text_list=pathlib.Path(asked.run_text) if asked.run_text else None,
                           frame_pointers=asked.frame_pointers)
-    if len(argv) == 6 and argv[1] == "package-include" and argv[2] == "--out" and argv[4] == "--profile":
-        return cmd_package_include(pathlib.Path(argv[3]), argv[5])
+    if len(argv) == 6 and argv[1] == "package-include" and argv[2] == "--out" and argv[4] in profile_input.OPTIONS:
+        return cmd_package_include(pathlib.Path(argv[3]), (argv[4], argv[5]))
     if len(argv) == 5 and argv[1] == "pair-layout":
         return cmd_pair_layout(pathlib.Path(argv[2]), pathlib.Path(argv[3]), pathlib.Path(argv[4]))
     if len(argv) >= 2 and argv[1] in ("lay-out", "lay-out-external"):

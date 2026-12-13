@@ -27,11 +27,14 @@ use std::time::Duration;
 
 use wz_capi_port::{BesideNext, BesideTurns, EngineCallbacks};
 use wz_host_sync::std_thread::{self, StdThread};
-use wz_host_sync::{Condvar, Mutex};
+use wz_host_sync::{Condvar, Mutex, ThreadRole};
 use wz_platform::caller_span::CallerSpan;
 use wz_runtime_coop::ClockSource;
 
 use super::{CoopDrive, CoopLinks, EngineHold, Session};
+
+/// The threads of the keep-alive turns ([`LeaseTask`]).
+static LEASE: ThreadRole = ThreadRole::new("zext-lease");
 
 /// The thread that sends a session's keep-alives beside its read ([`Session::lease_turn`]), as
 /// upstream zenoh's transmit task sends a link's KeepAlive apart from the receive task that calls
@@ -188,7 +191,7 @@ impl LeaseTask {
         // In the span current where the turns are started, as upstream's transmit task runs in
         // the span of the open that spawned it.
         let caller = CallerSpan::current();
-        let thread = std_thread::spawn("wz-lease".to_owned(), move || {
+        let thread = std_thread::spawn(&LEASE, move || {
             caller.in_scope(|| run_turns(&engine, &host));
         })
         .ok()?;

@@ -1359,9 +1359,8 @@ abis = ["core"]
 implies = []
 help = "Record how full each of the node's fixed pools has been and list every pool's occupancy and refusals."
 
-# The most memory a session holds, part by part, computed from the limits it opened under: each
-# table the session keeps to a limit (its entries times the bytes of one, read from the table's own
-# row type) and what the ABI and each link hold, summed. A program reads it once its session is
+# The most memory a session holds, part by part, read off the layout its open reserved by: its
+# state, each table it keeps to a limit, its links' buffers and the ABI's places, summed. A program reads it once its session is
 # open, to know what the limits it chose cost before the session runs. wz's own, with no
 # counterpart in an upstream library, so off in every original; a build without it links none of
 # the computation. The pico ABI's doors are zext_* and part of its unstable surface.
@@ -1373,7 +1372,22 @@ upstream_off = ["zenoh-pico"]
 default = "off"
 abis = ["core", "pico"]
 implies = ["unstable-api"]
-help = "Report the most memory a session holds, part by part, computed from the limits it opened under: its tables, its handle and the queues and buffers of its links (zext_session_get_memory, zext_session_get_memory_row, wz-own doors)."
+help = "Report the most memory a session holds, part by part, read off the layout its open reserved by: its state, its tables, its links' buffers and the places of its objects (zext_session_get_memory, zext_session_get_memory_row, wz-own doors)."
+
+# The memory a session's open and the process's first object reserve on a host is committed in two
+# steps: the addresses whole, and the rows of each table past a guaranteed count as the table first
+# adds a row there. wz's own, off in every original: without it the whole of a reservation is
+# committed at once, so a row within its limit never finds the system out of memory. A session whose
+# tables take their memory on use reserves none, and memory a program provides is laid whole.
+[[capability]]
+id = "commit-rows"
+kconfig = "WZ_CAP_COMMIT_ROWS"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+default = "off"
+abis = ["core", "pico"]
+implies = []
+help = "Commit the memory of a session's tables, and of the pools of the objects a program holds, past a guaranteed number of rows each (WZ_LIMIT_OPEN_COMMITTED_ROWS, WZ_LIMIT_HELD_COMMITTED_SLOTS) as the rows are first used, in chunks (wz-own). The addresses are reserved whole either way. A row past the guaranteed ones is refused with an out-of-memory error where the system has no page left for it, and one a peer asks for as at capacity. Off, the whole reservation is committed at once."
 
 # The report a panic of the C library on a host writes before it ends the process, formatted whole
 # with `core::fmt` (its message's arguments written out), for a debug build. The shipped library
@@ -1858,7 +1872,7 @@ upstream_on = ["zenoh", "zenoh-c"]
 abis = ["core", "pico", "c"]
 default_off_abis = ["pico"]
 implies = ["multi-thread"]
-help = "Each thread the library starts named by what it is for and how many of its kind were started before it (wz-read-00, wz-owner-00), so the system's tools and a reader of the process's threads tell it apart, as zenoh names each thread of its runtimes (wz-own). Off, as zenoh-pico starts its tasks with no name, a thread keeps the name of the thread that started it, and the library links no name of a role."
+help = "Each thread the library starts named by what it is for and how many of its kind were started before it (zext-read-00, zext-owner-00), so the system's tools and a reader of the process's threads tell it apart, as zenoh names each thread of its runtimes (wz-own). Off, as zenoh-pico starts its tasks with no name, a thread keeps the name of the thread that started it, and the library links no name of a role."
 
 # zenoh-pico's two predicates of a locality (whether it admits the session's own traffic, and the
 # traffic of others), which its library keeps in an internal header, exported as doors
@@ -1921,6 +1935,22 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["publication-options"]
 help = "One write to a set of nodes, sent to all of them or to none, the session's own subscribers among them where the set names its own node (the targets and target_count members of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, wz-own doors)."
+
+# A write to one node that no established link reaches, sent to the one multicast group whose
+# members include the node, and what became of each send of a write, link by link (the fallback
+# and link_report members of the options of the write doors, past their targets). Off by default:
+# zenoh-pico sends a write to one node on the link to it alone. Its members lie past the set's
+# and its report is the get's, so it implies both families. The cooperative engine sends the
+# fallback to the lowest group holding the node and never beside a link up to it.
+[[capability]]
+id = "publication-fallback"
+kconfig = "WZ_CAP_PUBLICATION_FALLBACK"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["publication-targets", "link-report"]
+help = "A write to one node that no link reaches sent to the one multicast group holding it, and what became of each send of a write, link by link (the fallback and link_report members of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, wz-own doors)."
 
 # A live publisher's settings, read back and changed for its next writes, and the encoding its
 # puts go with read as its parts (zext_publisher_get_settings, zext_publisher_set_settings,
@@ -3164,6 +3194,35 @@ abis = ["core", "pico"]
 implies = []
 help = "A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits on the socket until it takes the datagram, as zenoh-pico's group send blocks on its socket."
 
+# zenoh-pico preset: zenoh-pico's group send writes the batch at each message outside a batch
+# window (`vendor/zenoh-pico/src/transport/common/tx.c` @
+# `static z_result_t _z_transport_tx_flush_or_incr_batch(`). A behaviour of a group's sends, not a
+# door, so it implies nothing. Off in a build that names nothing, as a switch a profile turns on.
+[[capability]]
+id = "group-tx-coalesce"
+kconfig = "WZ_CAP_GROUP_TX_COALESCE"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A message a session sends on a multicast group may leave its frame open for the messages sent after it, the frame sent at the next step of the session's waiting reader, as zenoh's transmit task takes a batch (wz-own). Off, each message leaves in a datagram of its own unless the program opened a batch window, as zenoh-pico's group send writes."
+
+# zenoh-pico preset: zenoh-pico's group read takes one datagram a call
+# (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+# `z_result_t _z_multicast_recv_zbuf(_z_transport_multicast_t *ztm, size_t *to_read) {`). A
+# behaviour of a group's reads, not a door, so it implies nothing. Off in a build that names nothing,
+# as a switch a profile turns on.
+[[capability]]
+id = "group-rx-burst"
+kconfig = "WZ_CAP_GROUP_RX_BURST"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A group's joined socket is read in bursts: one call of a host that can (recvmmsg on Linux and Android) takes up to the GROUP_RECEIVE_BURST limit's datagrams into a buffer the session lays out that many batches long, lent one a receive (wz-own). Off, a group's socket is read a datagram a call into a buffer of one batch, as zenoh-pico's group read takes one."
+
 [[capability]]
 id = "multicast-beside-unicast"
 kconfig = "WZ_CAP_MULTICAST_BESIDE_UNICAST"
@@ -3324,6 +3383,40 @@ implies = ["peer"]
 help = "Each face its own send place: a put to one peer does not wait behind a send to another, a droppable one passes over a peer another send holds, and a declaration holds every peer's place before the session's (wz-own). Off, every face shares one send place, the session's lock, as zenoh-pico sends to every peer under one transmit lock: a put is one leg that writes each peer in turn, and a declaration runs under that lock alone; the multi-threaded library takes one send lock of the session's before that lock, as zenoh-pico's transmit lock, and its read task reads each link without either."
 
 [[capability]]
+id = "window-joins"
+kconfig = "WZ_CAP_WINDOW_JOINS"
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico writes each put of a
+# batch through its transport's serialization of a message
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`). It changes what
+# a put costs, never what reaches the peer, and is off in that preset all the same, its bodies
+# being the library's size. A behaviour of the cooperative engine's sends (wz-capi-coop's feature of
+# the same name, `wz_window_joins`): a library that sends no put under its face's place alone (no
+# peer, or one thread with every face under the session's lock) joins nothing whatever is named,
+# so it implies nothing. The tokio engine's runtime writes each link through a writer of its own.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A put sent while the program's batch window is open is appended to the frame its peer's link holds open, with nothing asked of the link: under each face's own send place, or under the session's send lock of a multi-threaded peer; what reaches the peer is the same either way (wz-own). Off, as zenoh-pico writes each put of a batch through its transport's serialization of a message, each put of the window is sent as any send is, the link asked for its room, and the library links none of the join's bodies."
+
+[[capability]]
+id = "prepared-group-puts"
+kconfig = "WZ_CAP_PREPARED_GROUP_PUTS"
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset, which keeps no put for a later one.
+# A choice of the build, which buys time per put to the groups at a cost in code: no image that
+# holds its size against zenoh-pico's carries it, and a profile that measures its time turns it on.
+# A behaviour of the cooperative engine (wz-capi-coop's feature of the same name), which sends each
+# put to the same groups, named and stated as a take sends it, with it or without it. The tokio
+# engine's runtime keeps its own send path whatever is named.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A bare put a take sent to every group of the session kept for the bare puts after it, which send it with nothing of the session taken but the place it is sent under: each group's own where each face has its place, the session's send lock in the multi-threaded library (wz-own). A session with groups beside its links keeps one only while no link is up. Off, each put to the groups is decided by a take of the session before it is sent, and the library keeps none. A build with no group builds nothing of it."
+
+[[capability]]
 id = "rx-key-plans"
 kconfig = "WZ_CAP_RX_KEY_PLANS"
 default = "off"
@@ -3339,6 +3432,24 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
 help = "A delivery plan in the row of each key a peer declared: a message that names the key by its alias reaches the subscribers the plan names, compiled again only after a subscriber came or went, and matches no subscriber's key (wz-own). Off, as zenoh-pico matches each subscription against the key of every message, the library carries no plan and each message walks the subscribers, which reaches the same subscribers in the same order."
+
+[[capability]]
+id = "push-runs"
+kconfig = "WZ_CAP_PUSH_RUNS"
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico reads each Push and
+# matches its key against its subscriptions (`vendor/zenoh-pico/src/session/subscription.c` @
+# `static z_result_t _z_subscription_get_infos(`), its receive cache off by default. A choice of
+# the build, which buys time per message at a cost in code and in what each link keeps: no image
+# that holds its size against zenoh-pico's carries it. A behaviour of the cooperative engine
+# (wz-capi-coop's feature of the same name), which hands the same subscriber the same samples in
+# the same order with it or without it. It implies the read task that hands the runs, which a
+# single-threaded build does not start.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["multi-thread"]
+help = "The Pushes of one publisher on one link handed as a run: a message that begins with the bytes of one of the last its link handed is handed to the same subscriber with its own payload, its key not read and no subscriber matched, until a subscriber comes or goes or the peer sends anything but a put (wz-own). Off, as zenoh-pico reads each message and matches each subscription against its key, the library keeps none and reads each, which hands the same subscribers the same samples in the same order."
 
 [[capability]]
 id = "concurrent-reads"
@@ -3540,6 +3651,26 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
 help = "A peer whose link refuses a change of the session's declarations leaves the view (wz-own): its link is ended, no later change reaches it, and its return is a join whose transfer repairs what it missed. Off, the refusing peer misses the change and keeps a stale or missing row until its link ends, as zenoh-pico's peer reads no peer's refusal. In neither form is a change taken back from the peers that took it."
+
+[[capability]]
+id = "unheld-token-retraction"
+kconfig = "WZ_CAP_UNHELD_TOKEN_RETRACTION"
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's session drops a
+# peer's retraction of a token id it does not hold
+# (`vendor/zenoh-pico/src/session/liveliness.c` @ `z_result_t _z_liveliness_process_remote_token_undeclare(_z_session_t *zn, uint32_t id,`),
+# where zenoh's tells it under the key the retraction's extension carries
+# (`zenoh/src/api/session.rs` @ `} else if m.ext_wire_expr.wire_expr != WireExpr::empty() {`).
+# Seen by the liveliness subscribers: off, a retraction by key of a token the session never heard
+# declared tells them nothing. A behaviour of the session core's liveliness subscribers (its
+# feature of the same name, through wz-capi-coop's), not a door, so it implies nothing; the tokio
+# engine's runtime takes the session core with its defaults, so it tells the retraction whatever is
+# named.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A peer's retraction of a token the session does not hold is told to the liveliness subscribers as a Delete under the key the retraction carries, as zenoh's session tells it. Off, such a retraction tells nothing, as zenoh-pico's session drops a retraction of an id it does not hold; a held token's retraction is told either way."
 
 # ## The upstream switches (a complete map: every upstream switch is classified)
 #
@@ -4097,6 +4228,35 @@ at least 1.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a zenoh session keeps each key it holds in an allocation of its own length. The arena is a budget of key text, as zenoh-pico's heap is. The default holds, with keys of the 20 bytes the keys of zenoh-pico's c11 examples average (`vendor/zenoh-pico/examples/unix/c11/z_pub.c` @ `demo/example/zenoh-pico-pub`) in blocks of 28 bytes, one key for each of the 332 entities a session holds at the build's defaults (100 subscribers, 100 queryables, 100 publishers, 16 queriers, 8 tokens and 8 liveliness subscribers, whose declarations, write filters, Interests and matching listeners name the same key and share its block), the 16 of one face's pending gets and the 80 rows of what one face's peer declares and asks, 428 keys and 11,984 bytes. Every keyed row holding a key of MAX_KEYEXPR_BYTES (256) apart would take 908 blocks of 264 bytes, 239,712 bytes (the one table set's 548, the engine record's 264, then 16 and 80). A declaration past the budget is refused with an out-of-memory error (crates/wz-capi-pico/src/keyexpr.rs, KeyNotHeld::NoRoom)."
+
+[[limit]]
+id = "OPEN_COMMITTED_ROWS"
+kconfig = "WZ_LIMIT_OPEN_COMMITTED_ROWS"
+kind = "bound"
+open_count = true
+driven = "local"
+default = 4294967295
+storage = "quota"
+scope = "session"
+binding_heap = "open"
+binding_fixed = "open"
+read = "snapshot"
+# Only an open that commits a block in two steps reads the count.
+read_by = "commit-rows"
+wire = "none"
+help = '''
+The rows of each table of a session whose memory is committed at its open
+(commit-rows): a declaration or a get that takes one of them never finds the
+system out of memory. The rest of a table, up to its own limit, is committed a
+chunk at a time as rows past these are first used, and one whose chunk the
+system refuses is refused with an out-of-memory error. The default guarantees
+every row. A page a guaranteed row shares with the rows after it is committed
+with it.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: a zenoh session and zenoh-pico take each entity's memory from the heap as it is declared, so neither guarantees a row before it is used."
 
 [[limit]]
 id = "MAX_SUBSCRIPTIONS"
@@ -4716,6 +4876,33 @@ allocates each session it opens.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the sessions a process opens: zenoh-pico allocates each session on its heap (`vendor/zenoh-pico/src/api/api.c` @ `(_z_session_t *)z_malloc(sizeof(_z_session_t));`) and reaches it from a weak handle there. The count binds a build on the fixed storage policy, whose table lies in static memory, two words a row under one lock (4 KiB on a 64-bit host); a build on the heap policy takes a row of the heap for an open that finds none vacant and keeps it for the next open, so nothing bounds its sessions but the heap, as zenoh-pico's. Two hundred fifty-six rows hold the sessions a host program opens at once, and the parallel run of a test suite, whose tests open their sessions side by side in one process, stays under them."
+
+[[limit]]
+id = "HELD_COMMITTED_SLOTS"
+kconfig = "WZ_LIMIT_HELD_COMMITTED_SLOTS"
+kind = "parameter"
+range = [0, 4294967295]
+default = 4294967295
+# The first object a program holds reserves the pools, before any config may be stated, so the
+# build alone decides it.
+storage = "build-constant"
+scope = "runtime"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "none"
+help = '''
+The slots of each pool of the objects a program of the pico C ABI holds (its
+samples, queries, replies and payloads among them) whose memory is committed
+as the pools are reserved (commit-rows). The rest of a pool, up to its count,
+is committed a chunk at a time as slots past these are first taken, and an
+object whose chunk the system refuses is refused as one that finds its pool
+full is. The default guarantees every slot; a build without commit-rows
+commits the pools whole whatever it states.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: zenoh-pico allocates each object a program holds on its heap as it is made, and guarantees none before."
 
 [[limit]]
 id = "HELD_SAMPLES"
@@ -5663,6 +5850,32 @@ zenoh = "none"
 reason = "No key of upstream's configuration states it: zenoh-pico's multicast read task reads one datagram and then looks at its lease, and upstream's group link is read by a task of its own. The bound is the cooperative engine's, which reads a group's input under the session's lock."
 
 [[limit]]
+id = "GROUP_RECEIVE_BURST"
+kconfig = "WZ_LIMIT_GROUP_RECEIVE_BURST"
+kind = "parameter"
+range = [1, 1024]
+default = 16
+storage = "capacity"
+scope = "runtime"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "none"
+help = '''
+How many datagrams of a multicast group the C ABI's cooperative engine takes
+off the group's joined socket in one call, in a build with the group-rx-burst
+capability on a host whose sockets take several at once (recvmmsg on Linux and
+Android), and the slots of the group's batch each group's receive buffer holds
+for them: a session lays out this many batches for each group it may join. A
+burst costs the reader one call where each datagram cost one. Elsewhere a
+datagram is read a call and a buffer holds one batch. From 1, which reads a
+datagram a call, to 1024, the most one call takes.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: upstream's multicast link reads one datagram a receive (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @ `self.mcast_sock.recv_from(buffer)`), and so does zenoh-pico's (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @ `rb = recvfrom(sock._fd, ptr, len, 0, (struct sockaddr *)&raddr, &replen);`). The default is GROUP_READS_PER_MOVE's, so the reads of one move cost one call."
+
+[[limit]]
 id = "ADVANCED_CACHE_BYTES"
 kconfig = "WZ_LIMIT_ADVANCED_CACHE_BYTES"
 kind = "bound"
@@ -5970,8 +6183,10 @@ this session at a time, to name them by a short id of its own. Each member
 holds its own, and they are let go of when it leaves. One more is refused
 and counted, and a message that names it is dropped, as one naming an
 undeclared id is. The group's face reserves this many aliases for each of
-its MAX_GROUP_MEMBERS members when the session opens. The default is
-MAX_PEER_KEYEXPR_ALIASES, one peer's.
+its MAX_GROUP_MEMBERS members when a session that keeps them opens, as
+zenoh's does, and zenoh-pico's with the multicast-declarations policy on.
+A session with that policy off reserves MAX_PEER_KEYEXPR_ALIASES, one
+peer's, for the whole group. The default is MAX_PEER_KEYEXPR_ALIASES.
 '''
 
 [limit.upstream]
@@ -6686,8 +6901,10 @@ byte and to end its own stream. A connection let go of while its peer still
 reads what the stack holds for it is reset by the peer's next send, and the
 stack throws away what it had not delivered. The close never waits less than
 one keep-alive interval there, and 0 keeps that interval alone. A close that
-lets go before its peer's end tells it as the link's loss. Upstream's TCP
-link lingers 10 seconds at its close (TCP_LINGER_TIMEOUT).
+lets go before its peer's end tells it as the link's loss. A link the session
+ends by itself, its peer silent past the lease, gone or refused, waits for no
+end of its peer: the thread that closes it reads the session's other links.
+Upstream's TCP link lingers 10 seconds at its close (TCP_LINGER_TIMEOUT).
 '''
 
 [limit.upstream]
@@ -9593,6 +9810,38 @@ the wait ends. A build without the multicast-send-hold capability has only off.
 '''
 
 [[policy]]
+id = "group-tx-coalesce"
+kind = "bool"
+kconfig = "WZ_POLICY_GROUP_TX_COALESCE"
+default = "off"
+capability = "group-tx-coalesce"
+upstream = "zenoh-pico writes each message into a datagram of its own unless its program opened a batch window (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_or_incr_batch(`): off. zenoh's group link is handed what its transmit queue holds by a task of its own, which takes the batch once nothing was written into it since its last look, so messages put in a row share a datagram (`io/zenoh-transport/src/common/pipeline.rs` @ `fn try_pull_deep(&mut self) -> Pull {`): on."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is timing: the members read the same messages, in fewer datagrams.
+wire = "timing"
+since = 2
+help = '''
+Whether a message the session sends on a multicast group leaves its frame open
+for the messages sent after it. Off, as zenoh-pico's group send, the batch is
+sent at each message unless the program opened a batch window. On, as zenoh's
+transmit task, the batch leaves once it is full, at an express message, ahead of
+the group's JOIN, KeepAlive or Close, and at the next step of the session's
+reader, which a message that left the frame open wakes; a droppable put that
+finds the group held by that step waits for it within its wait before a drop.
+A message sent while no reader of the session waits on the session's wake (none
+runs, or it waits in the group's receive) is sent at once, as off. A build
+without the group-tx-coalesce capability has only off.
+'''
+
+[policy.original_default]
+# zenoh's transmit task takes a group's batch once nothing more was written into it
+# (`io/zenoh-transport/src/common/pipeline.rs` @ `fn try_pull_deep(&mut self) -> Pull {`). The
+# zenoh-c ABI carries no group-tx-coalesce capability, so its sessions have only off.
+zenoh = "on"
+
+[[policy]]
 id = "govern-multicast"
 kind = "bool"
 kconfig = "WZ_POLICY_GOVERN_MULTICAST"
@@ -10031,6 +10280,43 @@ whose read task starts with its open, and one the application drives, open
 their links at the open under either value.
 '''
 
+[[policy]]
+id = "lease-expiry"
+kind = "choice"
+kconfig = "WZ_POLICY_LEASE_EXPIRY"
+choices = ["after-last-receipt", "once-a-lease"]
+default = "after-last-receipt"
+upstream = "Ends a link whose peer has sent nothing for the lease since the last batch it read: a link's reader restarts a tracker on each batch, and the tracker, woken at its last restart plus the lease, finds no restart since and expires the link (`io/zenoh-transport/src/unicast/universal/link.rs` @ `bail!(\"{link}: expired after {} milliseconds\", lease_tracker.timeout().as_millis());`)."
+scope = "link"
+binding = "build"
+mutability = "fixed"
+# `wire` is visible: when a quiet peer's link is ended is what that peer sees of it.
+wire = "visible"
+since = 2
+help = '''
+When a link whose peer has gone quiet, or a group member that has, is let go for
+its lease. `after-last-receipt` is zenoh's: a message received stamps its time,
+the lease counts from the later of the establishment and the last message, and
+ends once it has passed. `once-a-lease` is zenoh-pico's: the lease is judged a
+lease after the judgment before, the establishment standing for the first one
+before (for a group, its first walk of the members), and a judgment keeps a peer
+heard since the one before and lets go of one that was not. A message received
+stamps its time under either value. So a peer is let go after between one and
+two leases of quiet. Either way the lease is the one the two ends adopted, or a
+member's capped by the group's; under `once-a-lease` a group judges its members
+together, the least of their leases apart.
+The library is built with one value, which no session or document chooses.
+'''
+
+[policy.original_default]
+# zenoh-pico's lease task wakes once a lease, drops each peer it heard nothing from since its last
+# wake and marks the others unheard (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+# `return !peer->common._received;` and its filter's call, `_zp_unicast_peer_is_expired, NULL);`, made once a lease),
+# and a message read marks its peer heard (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+# `peer->common._received = true;`). Its group's lease task does the same to each member
+# (`vendor/zenoh-pico/src/transport/multicast/lease.c` @ `return !peer->common._received;`).
+zenoh-pico = "once-a-lease"
+
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
 # values in a `[profile.policies]` table, policy id = value; each value is one of its policy's, and
@@ -10083,6 +10369,7 @@ routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
 link-tie-order = "zid-number"
 crossing-links = "tie-by-zid"
+group-tx-coalesce = "off"
 query-unanswerable-final = "none"
 zid-derivation = "random"
 handshake-stray-message = "fail"
@@ -10177,6 +10464,7 @@ routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
 link-tie-order = "zid-bytes"
 crossing-links = "tie-by-zid"
+group-tx-coalesce = "off"
 query-unanswerable-final = "empty-final"
 zid-derivation = "address-ports"
 handshake-stray-message = "fail"
@@ -10268,6 +10556,7 @@ routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
 link-tie-order = "zid-number"
 crossing-links = "tie-by-zid"
+group-tx-coalesce = "off"
 query-unanswerable-final = "none"
 zid-derivation = "random"
 handshake-stray-message = "fail"

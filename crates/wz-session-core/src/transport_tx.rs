@@ -1694,7 +1694,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             // one writer of lent bytes.
             let mut frame = crate::tx_buf::SliceTxBuf::new(record.bytes_mut());
             let written = write
-                .write_lent(&mut frame)
+                .write_lent(&mut crate::tx_buf::EncodeBuf::from(&mut frame))
                 .map(|()| crate::tx_buf::TxBuf::len(&frame));
             let len = match written {
                 Ok(len) => len,
@@ -1729,7 +1729,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             // Written through the buffer the send places write their batches with, so a build has one
             // writer of lent bytes.
             let mut frame = crate::tx_buf::SliceTxBuf::new(slot.rest_mut());
-            if let Err(why) = write.write_lent(&mut frame) {
+            if let Err(why) = write.write_lent(&mut crate::tx_buf::EncodeBuf::from(&mut frame)) {
                 return Lend::Refused(why);
             }
             let written = crate::tx_buf::TxBuf::len(&frame);
@@ -3531,6 +3531,17 @@ impl<R: SessionRuntime> TxConduits<R> {
             let _ = sender;
             false
         }
+    }
+
+    /// Whether the conduit `priority` rides owes its link's next room to what its place keeps
+    /// (`SendPlace::room_is_owed`). A conduit another holds now answers no, as for
+    /// [`Self::keeps_chain_for`].
+    #[cfg(wz_chain_to_end)]
+    pub(crate) fn room_is_owed(&self, priority: Priority) -> bool {
+        R::try_with_own_lock(conduit_row(&self.conduits, priority), |batch| {
+            batch.place.room_is_owed()
+        })
+        .unwrap_or(false)
     }
 
     /// How many fragments left of the chain a conduit's place keeps for `sender`

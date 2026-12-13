@@ -75,8 +75,8 @@
                                        the same for the change from A to B applied to R
                                        (`plan_for_diff`); with --explain, why that unit
                                        moves there or not
-    python3 scripts/lib/lane_digest.py --check      every declared lane of HEAD has a digest, no
-                                                    presubmit lane is opaque, and a line added to
+    python3 scripts/lib/lane_digest.py --check      every declared lane of HEAD has a digest and
+                                                    names what HEAD holds, no presubmit lane is opaque, and a line added to
                                                     one crate's tests moves some unit and not a
                                                     unit of `_GUARD_UNMOVED`, explaining one it
                                                     moves (`_guard_selection`); prints the plan's
@@ -222,7 +222,8 @@ name`) and those name, transitively.
 So a config reader whose selftest imports a builder lends a lane that calls the reader none of the
 builder's cargo calls. A module whose use is not read (the module passed as a value, `import *`,
 `import_module`) or that can reach a definition by a name no code spells (`globals()`,
-`sys.modules`, `eval`, a module `__getattr__`, running itself) is read whole.
+`sys.modules`, `eval`, a module `__getattr__`, running itself) is read whole; a string or a
+comment that spells one is no code, so it does not (`_code_of`).
 
 Every unit runs through the planner (`scripts/lib/runci_plan.py --layer <id>`), and what it reads
 there, the hosted workflows and the dispatch script, a lane holds as its spec's `unit` and
@@ -318,6 +319,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tokenize
 import weakref
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, NamedTuple, Sequence
@@ -337,7 +339,8 @@ import jobs as wz_jobs  # noqa: E402  (the one count of every pool's workers)
 import tool_memory  # noqa: E402
 from wz_config import bx_tools, read_decl_toml  # noqa: E402
 import git_tree  # noqa: E402
-from git_tree import Fixture, GitError, GitTree, git, glob_regex, in_scratch, repo_env, scratch_objects  # noqa: E402
+from git_tree import (Fixture, GitError, GitTree, MemoryTree, git, glob_regex, in_scratch, repo_env,  # noqa: E402
+                      scratch_objects)
 
 SCHEMA = "wz-lane-digest/3"
 #: The form of a stored analysis (`_store`): one that holds what its making asked the tree's guard
@@ -508,6 +511,9 @@ class _ShellReader:
     def dollar(self, i: int) -> int:
         """The index after the expansion the `$` at i starts (i + 1 for a plain `$`)."""
         t = self.t
+        # The shell's process id, so a quote or a brace after it opens no expansion.
+        if t.startswith("$$", i):
+            return i + 2
         if t.startswith("$((", i):
             return self.matched(i + 3, 2, "a $((")
         if t.startswith("$(", i):
@@ -2972,11 +2978,11 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
 _NO_VALUE = frozenset({"store_true", "store_false", "store_const", "append_const", "count", "help", "version"})
 #: The argparse calls that parse a command line: given no list, the script's own.
 _PARSES = frozenset({"parse_args", "parse_known_args", "parse_intermixed_args", "parse_known_intermixed_args"})
-#: What calls a function, or reads or sets a name, by a name no code spells: a script that holds
-#: one is read whole.
+#: What calls a function, or reads or sets a name, by a name no code spells: a script whose code
+#: holds one (`_code_of`) is read whole.
 _UNREAD_MODES = ("__dict__", "vars(", "globals()", "sys.modules", "eval(", "exec(")
-#: What sets an option of argparse by a way no call site shows: a script that holds one has no
-#: argparse option a call site decides.
+#: What sets an option of argparse by a way no call site shows: a script whose code holds one has
+#: no argparse option a call site decides.
 _UNREAD_OPTIONS = ("set_defaults", "fromfile_prefix_chars", "Namespace(", "setattr(")
 
 
@@ -2987,6 +2993,35 @@ def _spelled_re(words: tuple[str, ...]) -> re.Pattern[str]:
 
 _UNREAD_MODE = _spelled_re(_UNREAD_MODES)
 _UNREAD_OPTION = _spelled_re(_UNREAD_OPTIONS)
+#: The tokens that open and close an f-string where `tokenize` splits one (Python 3.12 and later);
+#: None before, where an f-string is one STRING token.
+_FSTRING_START = getattr(tokenize, "FSTRING_START", None)
+_FSTRING_END = getattr(tokenize, "FSTRING_END", None)
+
+
+def _code_of(text: str) -> str:
+    """`text` with each comment and each string but an f-string blanked, line ends as LF: what a
+    search for a word its code spells reads. A string the code hands on (to `python -c`, a
+    message) and a comment call nothing, and a call that runs a string's text in this process is
+    itself a word the search finds (`eval(`, `exec(`). An f-string is kept whole, strings and
+    comments in its fields too, since those fields are code. The text itself when `tokenize` refuses it."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    starts = [0, *(m.end() for m in re.finditer("\n", text))]
+    kept: list[str] = []
+    at = inside = 0
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == _FSTRING_START:
+                inside += 1
+            elif tok.type == _FSTRING_END:
+                inside -= 1
+            elif inside == 0 and (tok.type == tokenize.COMMENT or (
+                    tok.type == tokenize.STRING and "f" not in re.match(r"[A-Za-z]*", tok.string).group(0).lower())):
+                kept += [text[at:starts[tok.start[0] - 1] + tok.start[1]], " "]
+                at = starts[tok.end[0] - 1] + tok.end[1]
+    except (tokenize.TokenError, SyntaxError):
+        return text
+    return "".join([*kept, text[at:]])
 
 
 class PyOptions(NamedTuple):
@@ -3020,7 +3055,7 @@ def py_options(text: str) -> PyOptions | None:
     nothing to decide when it has neither. None, no run of it read apart, when code may call a
     function by a name no code spells (`_UNREAD_MODES`) or change its command line, or the text
     does not parse. Kept by the text (`TEXTS_STORE`)."""
-    if _UNREAD_MODE.search(text):
+    if _UNREAD_MODE.search(text) and _UNREAD_MODE.search(_code_of(text)):
         return None
     return _kept_text(_text_file("options", text), lambda: _read_py_options(text),
                       lambda o: None if o is None else {"flags": o.flags, "valued": sorted(o.valued),
@@ -3146,7 +3181,8 @@ def _read_py_options(text: str) -> PyOptions | None:
     flags: dict[str, str] = {}
     valued: set[str] = set()
     others: set[str] = set()
-    decided = not _UNREAD_OPTION.search(text) and _argv_seams(module, line) is not None
+    decided = (not (_UNREAD_OPTION.search(text) and _UNREAD_OPTION.search(_code_of(text)))
+               and _argv_seams(module, line) is not None)
     tuples = _string_tuples(module)
     loops = _loop_strings(module, tuples)
     for node in parsed.nodes if decided else []:
@@ -4610,7 +4646,8 @@ def declared_forms(text: str, table: str | Sequence[str] | None) -> str:
     unrolled: its body once for each form, `${NAMES[i]}` and `${FEATURES[i]}` in it that form's name and feature list, as the
     lane builds them; any array the table bound is read at the loop's index in it, as bash reads
     it. A loop over an array the text binds another way too, or over a set the table does not
-    hold, is left as it is, and so is a loop whose body binds its index."""
+    hold, is left as it is, and so is a loop whose body binds its index. An array declared empty
+    before the statement that fills it through its name is bound by that statement alone."""
     if table is None or "_runci_forms_into" not in text:
         return text
     parsed = _forms_parsed(table)
@@ -4618,7 +4655,8 @@ def declared_forms(text: str, table: str | Sequence[str] | None) -> str:
         return text
     lines = text.splitlines()
     values: dict[str, list[str] | None] = {}
-    for line in lines:
+    filled_at: dict[str, int] = {}
+    for at, line in enumerate(lines):
         bound = _FORMS_INTO.match(line)
         if not bound:
             continue
@@ -4629,8 +4667,10 @@ def declared_forms(text: str, table: str | Sequence[str] | None) -> str:
         names, features = bound.group(1), bound.group(2)
         for array, held in ((names, got and [n for n, _ in got]), (features, got and [f for _, f in got])):
             values[array] = held if array not in values or values[array] == held else None
-    body = "\n".join(lines)
+            filled_at.setdefault(array, at)
     for array in list(values):
+        empty = re.compile(rf"(?<![\w$]){re.escape(array)}=\(\)(?=\s|$)")
+        body = "\n".join(empty.sub("", line) if at < filled_at[array] else line for at, line in enumerate(lines))
         other = re.search(rf"(?<![\w$]){re.escape(array)}(?:\[[^\]]*\])?\+?=", body) or re.search(
             rf"\b(?:read|mapfile|readarray|unset)\b[^\n]*(?<![\w$]){re.escape(array)}\b", body)
         if other or values[array] is None:
@@ -5374,7 +5414,10 @@ def _split_id(lane_id: str) -> tuple[str, str | None]:
 
 
 def _workspace_of(ctx: Ctx, directory: str) -> str | None:
-    """The workspace root a directory is in: the deepest root holding it."""
+    """The workspace root a directory is in: the deepest root holding it; None for a directory outside
+    the tree, which the workspace at the tree's root does not hold either."""
+    if directory.startswith("/") or directory.split("/")[0] == "..":
+        return None
     best = None
     for root in ctx.spaces:
         if directory == root or directory.startswith(root + "/") or root == "":
@@ -5393,6 +5436,16 @@ def _clean_path(path: str) -> str | None:
 def _in_gitlink(ctx: Ctx, path: str) -> str | None:
     """The submodule gitlink a path lies in, or None."""
     return next((g for g in ctx.tree.gitlinks() if path == g or path.startswith(g + "/")), None)
+
+
+def _manifest_dir(ctx: Ctx, cwd: str, root: str) -> str:
+    """The directory of the manifest cargo reads in `cwd`, a directory of the workspace at `root`: the
+    nearest one up from it, as cargo looks for it. A directory between the root and the packages
+    (`crates/`) holds none, so a call there is the workspace's own."""
+    place = cwd
+    while place != root and f"{place}/Cargo.toml" not in ctx.tree.entries:
+        place = posixpath.dirname(place)
+    return place
 
 
 def _resolve_call(ctx: Ctx, call: Call) -> tuple[list[tuple[str, str]], list[str], str]:
@@ -5459,11 +5512,12 @@ def _resolve_call(ctx: Ctx, call: Call) -> tuple[list[tuple[str, str]], list[str
     if root is None:
         return [], [], f"cargo {call.sub} in {cwd}, which is in no workspace with a lock"
     ws = ctx.spaces[root]
-    if cwd == root or call.whole:
+    place = _manifest_dir(ctx, cwd, root)
+    if place == root or call.whole:
         return [(root, k) for k in ws.members], [], ""
-    name = lane_graph.package_name(ctx.tree.text(f"{cwd}/Cargo.toml") or "")
+    name = lane_graph.package_name(ctx.tree.text(f"{place}/Cargo.toml") or "")
     pairs = [(root, k) for k in ws.find(name)] if name else []
-    return (pairs, [], "") if pairs else ([], [], f"cargo {call.sub} in {cwd}, which is no package of {root}")
+    return (pairs, [], "") if pairs else ([], [], f"cargo {call.sub} in {cwd}, which is no package of {root or '.'}")
 
 
 def _every_package(ctx: Ctx) -> tuple[list[tuple[str, str]], list[str]]:
@@ -5643,7 +5697,7 @@ def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) 
     shaped = not plus if by_member else bool(plus and feature)
     tree = ctx.tree
     memo = (tree.commit, lane, canon, crate)
-    found = lane_graph.resolve(ctx.spaces, f"crates:{crate}") if shaped and crate else []
+    found = lane_graph.product_package(ctx.spaces, crate) if shaped and crate else []
     if len(found) != 1:
         shape = "<crate>" if by_member else "<crate>.<feature>"
         raise DigestError(f"lane {lane} at {tree.commit[:12]}: part {part} is no {shape} "
@@ -5766,7 +5820,7 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analys
     if leg is None:
         raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is no leg of {table or 'its table'} "
                           "(row_table.leg_part)")
-    found = lane_graph.resolve(ctx.spaces, f"crates:{leg.package}")
+    found = lane_graph.product_package(ctx.spaces, leg.package)
     if len(found) != 1:
         raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is a leg of {leg.package}, "
                           "which is no one member of crates/")
@@ -5835,6 +5889,51 @@ def _unit_narrow(ctx: Ctx, lane: str, part: str,
             frozenset(), models)
 
 
+def _verify_narrow(ctx: Ctx, lane: str, part: str,
+                   whole: Analysis) -> tuple[Analysis, frozenset[str], frozenset[str]]:
+    """(the analysis, the sources its builds' scans read, none) of a part of a lane of
+    `runci_plan.VERIFY_PARTED`: `<unit>.<crate>`, a run of one crate's tests, or a leg that builds
+    the C library and runs programs against it, whose name holds no `runci_plan.FEATURE_PART_SEP`.
+    Of the files of local packages the part keeps what a test build of its crate reads
+    (`_leg_reach`), or of each package the lane's entry declares for a leg: every file of those
+    builds, whichever the whole lane lists, since a part names its crate and the lane's reading of
+    its scripts does not. No source a feature gates is left out: a unit's features are resolved
+    when the lane runs (`verify_plan.py`), from the profile and the manifests, so every file cargo
+    reads a package graph from stays in every part, whatever package it is in. Everything else of
+    the lane's key is the whole lane's. DigestError for a part whose crate is no one member of
+    `crates/`, or a leg of a lane that declares no package."""
+    unit, plus, crate = part.partition(runci_plan.FEATURE_PART_SEP)
+    if plus:
+        found = lane_graph.product_package(ctx.spaces, crate) if unit and crate else []
+        if len(found) != 1:
+            raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is no <unit>.<crate> "
+                              "of one member of crates/")
+    else:
+        entry = ctx.decls.get(lane)
+        found = sorted({node for spec in (entry.packages if entry is not None else ())
+                        for node in lane_graph.resolve(ctx.spaces, spec)})
+        if not found:
+            raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} reads the packages the lane's "
+                              "entry declares, and it declares none")
+    reaches = [_leg_reach(ctx, root, key, lane_graph.EVERY_FEATURE)[0] for root, key in found]
+    local = _locally(ctx)
+    files = {p for p in whole.files if lane_graph.graph_file(p) or not local(p)}
+    views = {p: v for p, v in whole.views.items() if p in files}
+    links = dict(whole.links)
+    commits = ctx.tree.gitlinks()
+    for reach in reaches:
+        files |= reach.files
+        links.update({p: commits[p] for p in reach.links if p in commits})
+    for p in files - views.keys():
+        # A file one build reads whole is listed whole, whatever another one's view of it.
+        held = [reach.views.get(p) for reach in reaches if p in reach.files]
+        if held and None not in held:
+            views[p] = held[0]
+    return (Analysis(whole.runci, whole.scripts, files, links, sorted({e for reach in reaches for e in reach.lock}),
+                     whole.opaque, views, whole.reads, whole.why, whole.via, whole.probes),
+            frozenset().union(*(reach.reads for reach in reaches)), frozenset())
+
+
 def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str,
             whole: Analysis) -> tuple[Analysis, frozenset[str], frozenset[str]]:
     """(the analysis of a part `<crate>.<feature>` of an `INPUT_PARTED` lane, the paths whose
@@ -5849,6 +5948,8 @@ def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str,
         return _leg_narrow(ctx, lane, part, whole)
     if lane in runci_plan.PRODUCT_PARTED:
         return _unit_narrow(ctx, lane, part, whole)
+    if lane in runci_plan.VERIFY_PARTED:
+        return _verify_narrow(ctx, lane, part, whole)
     crate, feature = _crate_reach(ctx, lane, canon, part, whole)
     left_out = (frozenset() if lane in runci_plan.CRATE_PARTED
                 else crate.sources - doc_part_sources.selected(crate.facts, feature))
@@ -7581,8 +7682,10 @@ def _unit(ctx: Ctx, lane: str, part: str | None) -> dict:
     entry = ctx.decls.get(lane)
     hosted = ctx.hosted.get(lane)
     image = runci_plan.tree_image(ctx.tree.text(BX_TOML) or "") if hosted is not None and hosted.image else None
-    return runci_plan.unit(lane, _ASKS[ctx.tree.tree].get(lane, runci_plan.Asks()), part,
-                           None if entry is None else entry.resources, image)
+    resources = None if entry is None else entry.resources
+    if resources is not None and part is not None and lane in runci_plan.PRODUCT_PARTED:
+        resources = runci_plan.part_resources(resources, formal_units.mem_of(_units(ctx, lane)).get(part))
+    return runci_plan.unit(lane, _ASKS[ctx.tree.tree].get(lane, runci_plan.Asks()), part, resources, image)
 
 
 def _locked_image(ctx: Ctx, image: dict) -> str:
@@ -7867,13 +7970,15 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
     # product cannot be made, the lane has no unit at all: it is unjudged there, never planned
     # under a key the product's units would not have.
     unjudged: set[str] = set()
+    mem_by_part: dict[str, dict[str, int]] = {}
     if only is not None:
         unjudged = {lane for lane in listing if lane in runci_plan.PRODUCT_PARTED and lane not in only}
         if unjudged:
             listing = parted = {k: v for k, v in listing.items() if k not in unjudged}
     for lane in [lane for lane in listing if lane in runci_plan.PRODUCT_PARTED]:
         try:
-            listed[lane] = formal_units.parts_of(_units(ctx, lane))
+            units_there = _units(ctx, lane)
+            listed[lane], mem_by_part[lane] = formal_units.parts_of(units_there), formal_units.mem_of(units_there)
         except DigestError as err:
             if judged and not isinstance(err.__cause__, formal_units.Unavailable):
                 raise DigestError(f"the planner refuses the tree of {rev}: {err}") from err
@@ -7911,6 +8016,7 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
                                     doors=_doors(ctx), modules_by_lane=tables.get("modules"),
                                     resources_by_lane={lane: e.resources for lane, e in ctx.decls.items()
                                                        if e.resources is not None},
+                                    mem_by_part=mem_by_part,
                                     image=runci_plan.tree_image(ctx.tree.text(BX_TOML) or ""))
         except ValueError as err:
             raise DigestError(f"the planner refuses the tree of {rev}: {err}") from err
@@ -9664,6 +9770,24 @@ def selftest() -> int:
         pairs, _links, why = _resolve_call(ctx, Call("test", (), "../tool/Cargo.toml", False, None, ""))
         expect("a manifest given relative to crates/ is found above it",
                why == "" and [ctx.spaces[r].packages[k].name for r, k in pairs] == ["tool"], (pairs, why))
+        rooted = MemoryTree({
+            "Cargo.toml": '[workspace]\nmembers = ["crates/app", "crates/core"]\n',
+            "Cargo.lock": 'version = 3\n\n[[package]]\nname = "app"\nversion = "0.1.0"\n\n'
+                          '[[package]]\nname = "core"\nversion = "0.1.0"\n',
+            **{f"crates/{name}/Cargo.toml": f'[package]\nname = "{name}"\nversion = "0.1.0"\n' for name in ("app", "core")},
+            **{f"crates/{name}/src/lib.rs": "\n" for name in ("app", "core")}}, {})
+        at_root = ctx._replace(tree=rooted, spaces=lane_graph.workspaces(rooted))
+        built = {}
+        for place in ("crates", ".", "crates/app", "crates/app/src", "/tmp/x", "../x"):
+            pairs, _links, why = _resolve_call(at_root, Call("clippy", (), None, False, place, ""))
+            built[place] = sorted(at_root.spaces[r].packages[k].name for r, k in pairs) or why
+        # Red if a call in crates/, which holds no manifest under a workspace at the root, names no package
+        # (a lane that clippies its members there is opaque), if one below a package is not that package's,
+        # or if a directory outside the tree is the root workspace's.
+        expect("a cargo call builds what the nearest manifest up from its directory is of",
+               built == {"crates": ["app", "core"], ".": ["app", "core"], "crates/app": ["app"], "crates/app/src": ["app"],
+                         "/tmp/x": "cargo clippy in /tmp/x, which is in no workspace with a lock",
+                         "../x": "cargo clippy in ../x, which is in no workspace with a lock"}, built)
         installs = [_resolve_call(ctx, call) for call in cargo_calls(
             'cargo install cargo-mutants --version "$v" --locked --root "$tmp/root"\n'
             'cargo "+$T" install "zenohd@$V" --locked --root "$B/x" --bin zenohd\n'
@@ -10129,6 +10253,13 @@ def selftest() -> int:
         expect(case["case"], (got_options, got_reads) == (case["options"], case["reads"]), (got_options, got_reads))
     expect("the reach table holds a case of each answer",
            {c["options"] for c in reach["cases"]} == {True, False} and len(reach["cases"]) >= 10, len(reach["cases"]))
+    sample = 'a = "\u00fc"  # vars(x)\r\nb = f"{eval(\'y\')}"\nc = rb"globals()" "sys.modules"\nexec(z)\n'
+    code = _code_of(sample)
+    # Red if a plain string or a comment keeps a word of `_UNREAD_MODES`, if an f-string's field or
+    # the code itself loses one, or if a text the tokenizer refuses is not searched as written.
+    expect("a comment and a plain string are blanked, an f-string and the code are kept",
+           (_UNREAD_MODE.findall(code), "\r" in code, _code_of("x = '\neval(y)\n"))
+           == (["eval(", "exec("], False, "x = '\neval(y)\n"), code)
     rows = python_refs('import subprocess\n\n\ndef roles(home):\n    found = (("checkout", "/c"), ("cargo", home))\n'
                        '    for role, path in found:\n        print(role, path)\n    return [r for r, _ in found]\n\n\n'
                        'if ["cargo", "build"] == argv():\n    pass\n')
@@ -10292,6 +10423,9 @@ def selftest() -> int:
            sorted(shell.funcs) == ["f", "g", "h", "k"] and shell.funcs["g"] == "g() { echo one; }"
            and shell.funcs["f"] == 'f() {\n    cat <<EOF\n}\nEOF\n    echo "}" \'{\' ${x:-}}\n}', shell)
     expect("the code outside the functions keeps no comment and no dispatch line", shell.top.strip() == "f", shell.top)
+    # Red if the quote after `$$` opens a `$"` string, which runs on to the text's next quote.
+    expect("the process id opens no string", sorted(parse_shell('f() {\n    part="$d/.part.$$"\n}\ng() {\n    echo "x"\n}\n').funcs)
+           == ["f", "g"])
     for bad, says in (('f() {\n    cat <<EOF\n    no end\n}\n', "heredoc"), ('f() {\n    echo "open\n}\n', 'a " is not closed'),
                       ('f() {\n    :\n', "a { is not closed"), ('f() (\n    :\n)\n', "is not a { } group"),
                       ('f() {\n    if true; then :; done\n}\n', "done closes no do")):
@@ -10613,6 +10747,59 @@ def selftest() -> int:
             except DigestError:
                 refused = True
             expect(f"a part that is no <crate> of a member has no digest ({bad})", refused)
+    # Red if a unit of a lane parted by its builds (`runci_plan.VERIFY_PARTED`) stops reading what a
+    # test build of its crate reads or the manifests its features are resolved from, or reads
+    # another unit's crate or a dependency's tests (a change there would take every unit's
+    # verdict); or if a leg of programs stops reading the packages the lane declares. The
+    # fixture's lane W becomes Vasan, declaring `core`.
+    verify_files = {**parted_files,
+                    RUNCI: _RUNCI_FIXTURE.replace("run_layer W layer_w_workspace", "run_layer Vasan layer_w_workspace"),
+                    lane_decl.DECL_PATH: _DECL_FIXTURE.replace(
+                        'id = "W"\n', 'id = "Vasan"\npackages = ["crates:core"]\n'),
+                    WORKFLOWS[0]: _CI_FIXTURE.replace("--layer W", "--layer Vasan"),
+                    "crates/core/tests/t.rs": "#[test]\nfn t() {}\n"}
+    expect("the verification fixture renames lane W, declares core and Vasan is parted by its builds",
+           "run_layer Vasan layer_w_workspace" in verify_files[RUNCI]
+           and 'packages = ["crates:core"]' in verify_files[lane_decl.DECL_PATH]
+           and "Vasan" in runci_plan.VERIFY_PARTED and "Vasan" in runci_plan.INPUT_PARTED)
+    with Fixture() as fx5b:
+        start = fx5b.commit(verify_files, lane_graph.FIXTURE_LINKS)
+        core = fx5b.commit({"crates/core/src/b.rs": "pub fn plain() { 1; }\n"}, None)
+        tests = fx5b.commit({"crates/core/tests/t.rs": "#[test]\nfn t() { 1; }\n"}, None)
+        app = fx5b.commit({"crates/app/src/main.rs": "fn main() { 2; }\n"}, None)
+        manifest = fx5b.commit({"crates/app/Cargo.toml": verify_files["crates/app/Cargo.toml"] + "\n[features]\nx = []\n"},
+                               None)
+
+        def dv(rev: str, unit: str) -> str:
+            return digest(fx5b.root, rev, f"Vasan:{unit}", env_reader=reader)
+
+        got = {
+            "a source of the crate moves its unit": dv(start, "u.core") != dv(core, "u.core"),
+            "a dependency's source moves the unit of the crate over it": dv(start, "u.app") != dv(core, "u.app"),
+            "a declared package's source moves a leg": dv(start, "programs") != dv(core, "programs"),
+            "a test of the crate moves its unit": dv(core, "u.core") != dv(tests, "u.core"),
+            "a dependency's test does not move the unit over it": dv(core, "u.app") == dv(tests, "u.app"),
+            "a source of another unit's crate moves neither": dv(tests, "u.core") == dv(app, "u.core")
+            and dv(tests, "programs") == dv(app, "programs"),
+            "and it moves its own": dv(tests, "u.app") != dv(app, "u.app"),
+            "a manifest moves every part": all(dv(app, p) != dv(manifest, p) for p in ("u.core", "u.app", "programs")),
+        }
+        expect("a unit reads a test build of its crate and the manifests, a leg the declared packages",
+               all(got.values()), [name for name, held in got.items() if not held])
+        for bad in ("u.nope", ".core", "u."):
+            try:
+                dv(start, bad)
+                refused = False
+            except DigestError:
+                refused = True
+            expect(f"a part whose crate is no member has no digest ({bad})", refused)
+        bare = fx5b.commit({lane_decl.DECL_PATH: _DECL_FIXTURE.replace('id = "W"', 'id = "Vasan"')}, None)
+        try:
+            dv(bare, "programs")
+            refused = False
+        except DigestError:
+            refused = True
+        expect("a leg of a lane that declares no package has no digest", refused)
     # Red if a unit of a lane parted by a product (`runci_plan.PRODUCT_PARTED`) reads a model its
     # judge does not say it reads (every unit would run on any model's change), stops reading one
     # it does, or holds still when its own line of the product moves; or if the lane is not listed
@@ -10622,7 +10809,8 @@ def selftest() -> int:
                     .replace("layer_w_workspace() {\n", 'layer_w_workspace() {\n    local part="${WZ_FM_PART:-}"\n'),
                     lane_decl.DECL_PATH: _DECL_FIXTURE.replace(
                         'id = "W"\nfn = "layer_w_workspace"\nclass = "E"\n',
-                        'id = "FM"\nfn = "layer_w_workspace"\nclass = "E"\ndecl = ["docs/formal/**"]\n'),
+                        'id = "FM"\nfn = "layer_w_workspace"\nclass = "E"\ndecl = ["docs/formal/**"]\n'
+                        'resources = { parallelism = 8, mem_gb = 8 }\n'),
                     WORKFLOWS[0]: _CI_FIXTURE.replace("--layer W", "--layer FM"),
                     "docs/formal/models.json": "{}\n", "docs/formal/A.tla": "a\n", "docs/formal/A.cfg": "a\n",
                     "docs/formal/B.tla": "b\n", "docs/formal/B.cfg": "b\n", "docs/formal/README.md": "r\n"}
@@ -10640,7 +10828,8 @@ def selftest() -> int:
              "generator": "unavailable",
              "inputs": [{"path": f"docs/formal/{p}",
                          "sha256": hashlib.sha256((tree.text(f"docs/formal/{p}") or "").encode()).hexdigest()}
-                        for p in inputs]} for unit, inputs in planned.items()]})
+                        for p in inputs]} for unit, inputs in planned.items()]},
+            formal_units.read_memory(tree.text(formal_units.MEMORY_RECORD) or formal_units.memory_text({})))
         (into / formal_units.PRODUCT_DIR).mkdir(parents=True)
         (into / formal_units.PRODUCT_DIR / formal_units.PRODUCT_FILE).write_text(json.dumps(product), encoding="utf-8")
         return into / formal_units.PRODUCT_DIR / formal_units.PRODUCT_FILE
@@ -10653,6 +10842,8 @@ def selftest() -> int:
             a_too = fx7.commit({"docs/formal/A.tla": "a2\n"}, None)
             readme = fx7.commit({"docs/formal/README.md": "r2\n"}, None)
             app7 = fx7.commit({"crates/app/src/main.rs": "fn main() { 7; }\n"}, None)
+            weighed = fx7.commit({formal_units.MEMORY_RECORD: formal_units.memory_text({
+                ("docs/formal/models.json", "A/A.cfg"): formal_units.Measured("0" * 64, 2, 1, 5, 8, "1" * 40)})}, None)
             parts7 = ("api-trace", "root.A.A.cfg", "root.B.B.cfg")
 
             def df(rev: str, part: str | None) -> str:
@@ -10668,6 +10859,8 @@ def selftest() -> int:
                                                                              "root.B.B.cfg"],
                 "a file of the models no unit reads moves no unit": moved7(a_too, readme) == [None, "api-trace"],
                 "a file the lane reads elsewhere moves every unit": moved7(readme, app7) == [None, *parts7],
+                "a unit's measurement moves the lane, the trace checker and that unit alone":
+                    moved7(app7, weighed) == [None, "api-trace", "root.A.A.cfg"],
             }
             expect("a unit reads what its judge says it reads and nothing else of the models", all(got.values()),
                    [name for name, held in got.items() if not held])
@@ -10675,7 +10868,14 @@ def selftest() -> int:
                 "FM": ("WZ_FM_PART", ["python3", "scripts/lib/formal_units.py", "parts"])}}, only={"FM"})]
             # Red if the lane is listed by running its lister, which reads a product no checkout has.
             expect("the lane is listed from its product", ids7 == [f"FM:{p}" for p in parts7], ids7)
-            expect("a product is laid once for each of its keys", len(laid_at) == len(set(laid_at)) == 4, laid_at)
+            # Red if a unit is planned with the lane's memory though its product says its own, or the
+            # plan and the digest of a part read another memory.
+            mem7 = [u["unit"]["mem_gb"] for u in lanes(fx7.root, weighed, tables={**tables, "parted": {
+                "FM": ("WZ_FM_PART", ["python3", "scripts/lib/formal_units.py", "parts"])}}, only={"FM"})]
+            keyed7 = [record(fx7.root, weighed, f"FM:{p}", env_reader=reader)["spec"]["unit"]["mem_gb"] for p in parts7]
+            expect("a unit asks its own memory, in its plan line and its record", mem7 == keyed7 == [8, 2, 8],
+                   (mem7, keyed7))
+            expect("a product is laid once for each of its keys", len(laid_at) == len(set(laid_at)) == 5, laid_at)
             for bad in ("root.Gone.gone.cfg", "core.f"):
                 try:
                     df(start, bad)
@@ -11724,9 +11924,18 @@ def selftest() -> int:
     # lane or a presubmit lane whose inputs are declared.
     tiered = {lane: lane_decl.LaneDecl(lane, "layer_x", "D", "", (), (), (), "", tier)
               for lane, tier in (("P", "presubmit"), ("Q", "postsubmit"), ("R", "presubmit"))}
-    got = tier_findings(tiered, ["P", "Q", "Z"])
-    expect("an opaque lane is refused presubmit, and only that lane",
-           len(got) == 1 and got[0].startswith("lane P is presubmit and opaque"), got)
+    got = tier_findings(tiered, {"P": ["no package a", "no package b"], "Q": ["w"], "Z": ["w"]})
+    expect("an opaque lane is refused presubmit, and only that lane, with why it is opaque",
+           len(got) == 1 and got[0].startswith("lane P is presubmit and opaque")
+           and got[0].endswith("; no package a; no package b"), got)
+    stale_tree = MemoryTree(lane_graph.FIXTURE, lane_graph.FIXTURE_LINKS)
+    stale = {lane: lane_decl.LaneDecl(lane, "layer_x", "D", "", (), (), (spec,), "", tier) for lane, spec, tier in
+             (("P", "crates:app", "presubmit"), ("Q", "crates:gone", "postsubmit"), ("R", "gone:*", "presubmit"))}
+    got = declaration_findings(stale, stale_tree, lane_graph.workspaces(stale_tree))
+    # Red if a postsubmit lane's stale declaration is passed over, as its opacity is.
+    expect("a package no workspace has is refused in a lane of either tier",
+           [f.split(";")[0] for f in got] == ["lane Q: package `crates:gone` is a local package of no workspace",
+                                              "lane R: package `gone:*` is a local package of no workspace"], got)
     # Red if `--check` reads a lane of legs whole beside the legs, or leaves a lane or a leg unread.
     units_asked = _asked_of_lanes(["C0", "C7", "C1bnl", "C1mc"],
                                   [("C0", "a"), ("C0", "b"), ("C7", None), ("C1bnl", "core.x"), ("C1mc", None)])
@@ -11972,6 +12181,10 @@ def selftest() -> int:
     expect("a loop over a declared set is one build of each form, on its base",
            [c.features for c in cargo_calls(unrolled)] == [("a", "b"), ("a",)]
            and '"b.m"' in unrolled and '"b.n"' in unrolled, unrolled)
+    declared = forms_lane.replace("    local -a names feats\n", "    names=()\n    local -a feats=()\n")
+    expect("an array declared empty before the set fills it is bound by the set alone",
+           [c.features for c in cargo_calls(declared_forms(declared, forms_table))] == [("a", "b"), ("a",)],
+           declared_forms(declared, forms_table))
     two = forms_lane.replace("    for i", "    _runci_forms_into names more planes || return 1\n    for i").replace(
         '"${feats[i]}"', '"${feats[i]}" --target "${more[i]}"')
     two_unrolled = declared_forms(two, forms_table)
@@ -11980,7 +12193,11 @@ def selftest() -> int:
     for what, table_text, lane_text in (
             ("a set the table does not hold", forms_table.replace("planes", "other"), forms_lane),
             ("an array the lane binds another way too", forms_table,
-             forms_lane.replace("    done\n", "    done\n    feats=(z)\n"))):
+             forms_lane.replace("    done\n", "    done\n    feats=(z)\n")),
+            ("an array the lane empties after the set filled it", forms_table,
+             forms_lane.replace("    for i", "    feats=()\n    for i")),
+            ("an array the lane binds to words before the set fills it", forms_table,
+             forms_lane.replace("    _runci_forms_into", "    feats=(z)\n    _runci_forms_into"))):
         kept = declared_forms(lane_text, table_text)
         expect(f"{what} leaves the loop unread", kept == lane_text
                and [c.features_known for c in cargo_calls(kept)] == [False], kept)
@@ -12703,13 +12920,23 @@ def _keep_in_a_new_process(root: Path, base: str, head: str, lanes: list[str], s
                              f"{done.stderr.decode(errors='replace')}")
 
 
-def tier_findings(decls: dict[str, lane_decl.LaneDecl], opaque: list[str]) -> list[str]:
-    """Rule 2 of the presubmit tier (docs/design/two-tier-verification.md, section 4). An opaque
+def tier_findings(decls: dict[str, lane_decl.LaneDecl], opaque: dict[str, list[str]]) -> list[str]:
+    """`opaque` is {lane: why its inputs are the whole tree}. Rule 2 of the presubmit tier (docs/design/two-tier-verification.md, section 4). An opaque
     lane's inputs are the whole tree, so every change selects it, and a gate that selects lanes by
     what a change touches cannot hold it: it would run on every landing."""
     return [f"lane {lane} is presubmit and opaque (its inputs are the whole tree): declare what it "
-            f"reads in {lane_decl.DECL_PATH} or make it postsubmit"
-            for lane in opaque if lane in decls and decls[lane].tier == "presubmit"]
+            f"reads in {lane_decl.DECL_PATH} or make it postsubmit; {'; '.join(why)}"
+            for lane, why in opaque.items() if lane in decls and decls[lane].tier == "presubmit"]
+
+
+def declaration_findings(decls: dict[str, lane_decl.LaneDecl], tree, spaces: dict[str, lane_graph.Workspace],
+                         ) -> list[str]:
+    """What an entry of any tier names that the tree does not hold. A package no workspace has makes
+    its lane opaque, which a postsubmit lane may be for a command this reader cannot read; a name
+    that went stale is no such debt, and `tier_findings` says nothing of a postsubmit lane."""
+    return [f"lane {lane}: {why}; its key does not hold what that stood for: correct it in {lane_decl.DECL_PATH}"
+            for lane, entry in decls.items()
+            for why in lane_decl.unresolved(entry, tree, lambda spec: bool(lane_graph.resolve(spaces, spec)))]
 
 
 def _asked_of_lanes(lanes: list[str], units: list[tuple[str, str | None]]) -> dict[str, list[tuple[str, str | None]]]:
@@ -12725,7 +12952,7 @@ def _asked_of_lanes(lanes: list[str], units: list[tuple[str, str | None]]) -> di
 
 def check(root: Path) -> int:
     """Every declared lane of HEAD has a digest, read with a fixed machine so the check asks the
-    tree and not this host, and no presubmit lane is opaque; prints how many lanes are opaque,
+    tree and not this host, every entry names what HEAD holds, and no presubmit lane is opaque; prints how many lanes are opaque,
     each a debt of its entry."""
     def fixed(channel: str | None) -> dict[str, str]:
         return {"rustc": "check", "cargo": "check", "cc": "check", "python": "check", "machine": "check"}
@@ -12736,7 +12963,7 @@ def check(root: Path) -> int:
         print(f"lane_digest: FAIL -- {err}", file=sys.stderr)
         return 1
     failed = 0
-    opaque: list[str] = []
+    opaque: dict[str, list[str]] = {}
     began, steps = time.monotonic(), []
 
     def step(what: str) -> None:
@@ -12762,9 +12989,10 @@ def check(root: Path) -> int:
             print(f"lane_digest: FAIL -- lane {lane}: {err}", file=sys.stderr)
             failed += 1
             continue
-        if any(rec["opaque"] for rec in recs):
-            opaque.append(lane)
-    for finding in tier_findings(ctx.decls, opaque):
+        why = list(dict.fromkeys(reason for rec in recs for reason in rec["opaque"]))
+        if why:
+            opaque[lane] = why
+    for finding in declaration_findings(ctx.decls, ctx.tree, ctx.spaces) + tier_findings(ctx.decls, opaque):
         print(f"lane_digest: FAIL -- {finding}", file=sys.stderr)
         failed += 1
     step("digesting the lanes")

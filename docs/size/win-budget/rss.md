@@ -643,11 +643,19 @@ target), so the file is made from the committed list's lines and the Windows bui
 
 1. The first link writes its map, names left mangled (`/lldmap:`, `/demangle:no`:
    `capi_library_build.first_link_args`).
-2. Each name of the map whose patterns are a line of the list, in the list's order (`run_text.order_names`,
-   the last word of each line of the map taken as a name), is written to an order file named by its content
-   (`capi_library_build.ordered_link_args`). A 32-bit x86 map writes each name behind one underscore, which
+2. The name of each section of the map whose patterns are a line of the list, in the list's order
+   (`run_text.order_names`), is written to an order file named by its content
+   (`capi_library_build.ordered_link_args`). Functions of one body are one section: the compiler makes the rest
+   of their names other names of the first (`z_bytes_move` of `z_bytes_loan`), and the linker folds sections
+   alike. An order names a section by its own name alone, every other name being one no section has (LNK4037),
+   so whichever of a section's names the list holds, the file holds its own, which the map writes first
+   (`run_text.link_sections`). A 32-bit x86 map writes each name behind one underscore, which
    lld-link puts back itself, so it is taken off. A map that holds no name of the list is refused.
 3. The second link is given `/ORDER:@<that file>`.
+
+Cargo knows neither the map nor the second link's DLL, so a build repeated in one target directory is answered
+from the link cargo holds and writes neither again. Each is kept under the content of the link that wrote it and
+read from there, and a link whose copy is gone is made again (`linked_with`).
 
 `pico_windows_package.py --build` runs the two: the one library is linked twice in any event, again under
 the name it ships as (`named_link`), so the layout costs no link. `--run-text LIST` names the list, wz's

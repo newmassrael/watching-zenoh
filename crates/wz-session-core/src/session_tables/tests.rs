@@ -2456,8 +2456,10 @@ fn queries_tokens_and_liveliness_reach_by_their_keys() {
 /// A peer's declaration meets the tables' write filters of its own kind on a key it intersects: a
 /// subscriber a publisher's filter and a queryable a querier's, never the other plane's, and a
 /// token every filter, since what reads it is not one. The CONTROL is the tables before any
-/// filter, which meet nothing. Turned red by a match that reads another plane's filter, or that
-/// reads the declaration's key against no filter's (`SessionTables::write_filters_meet`).
+/// filter, which meet nothing. The keys are whole ones in every build; a build that reads
+/// wildcards also meets a wild declaration with a filter's key and a declaration with a wild
+/// filter's. Turned red by a match that reads another plane's filter, or that reads the
+/// declaration's key against no filter's (`SessionTables::write_filters_meet`).
 #[test]
 fn a_peers_declaration_meets_the_filters_of_its_kind_on_a_key_they_share() {
     use crate::declare::remote::DeclKind;
@@ -2467,7 +2469,7 @@ fn a_peers_declaration_meets_the_filters_of_its_kind_on_a_key_they_share() {
         "CONTROL: tables with no filter meet nothing"
     );
     tables
-        .declare_write_filter(Plane::Subscribers, "demo/*", false)
+        .declare_write_filter(Plane::Subscribers, "demo/a", false)
         .unwrap();
     tables
         .declare_write_filter(
@@ -2479,21 +2481,33 @@ fn a_peers_declaration_meets_the_filters_of_its_kind_on_a_key_they_share() {
         )
         .unwrap();
     assert!(tables.write_filters_meet(DeclKind::Subscriber, "demo/a"));
-    assert!(
-        tables.write_filters_meet(DeclKind::Subscriber, "demo/**"),
-        "a wild declaration that intersects the filter's key meets it"
-    );
     assert!(!tables.write_filters_meet(DeclKind::Subscriber, "other/a"));
     assert!(
         !tables.write_filters_meet(DeclKind::Subscriber, "q/a"),
         "a querier's filter meets no subscriber"
     );
-    assert!(tables.write_filters_meet(DeclKind::Queryable, "q/*"));
+    assert!(tables.write_filters_meet(DeclKind::Queryable, "q/a"));
     assert!(
         !tables.write_filters_meet(DeclKind::Queryable, "demo/a"),
         "a publisher's filter meets no queryable"
     );
     assert!(tables.write_filters_meet(DeclKind::Token, "anything"));
+    #[cfg(feature = "keyexpr-wildcard-double")]
+    assert!(
+        tables.write_filters_meet(DeclKind::Subscriber, "demo/**"),
+        "a wild declaration that intersects the filter's key meets it"
+    );
+    #[cfg(feature = "keyexpr-wildcard-single")]
+    {
+        assert!(tables.write_filters_meet(DeclKind::Queryable, "q/*"));
+        tables
+            .declare_write_filter(Plane::Subscribers, "wild/*", false)
+            .unwrap();
+        assert!(
+            tables.write_filters_meet(DeclKind::Subscriber, "wild/a"),
+            "a declaration on a key a wild filter covers meets it"
+        );
+    }
 }
 
 /// Each write filter that asks opens an Interest of its own, a second one on the same kind and
@@ -3183,11 +3197,8 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
         !tables.owe_leg(first.handle, 2, LegOwes::Final),
         "nor takes one"
     );
-    let mut ends = Vec::new();
-    let mut cursor = 0;
-    while let Some(end) = tables.next_get(&mut cursor, GetPick::Ended) {
-        ends.push(end);
-    }
+    let claim = tables.take_ended_gets().expect("two gets ended");
+    let ends = claimed(&tables, claim);
     assert_eq!(ends.len(), 2, "each ended get is found once");
     assert!(ends.contains(&(first.handle, GetEnd::Answered)));
     assert!(ends.contains(&(second.handle, GetEnd::TimedOut)));
@@ -3573,9 +3584,7 @@ fn a_walk_finds_each_get_its_pick_names_standing_or_ended() {
     assert_eq!(tables.settle_get(last), Some(LegEnded::Over));
     let mut found = Vec::new();
     let mut cursor = 0;
-    while let Some((handle, _)) =
-        tables.next_get(&mut cursor, GetPick::Of(&|callback| *callback == 7))
-    {
+    while let Some((handle, _)) = tables.next_get(&mut cursor, &|callback| *callback == 7) {
         found.push(handle);
     }
     assert_eq!(found.len(), 2, "each once");
@@ -3584,7 +3593,7 @@ fn a_walk_finds_each_get_its_pick_names_standing_or_ended() {
     assert!(!found.contains(&other));
     assert!(tables.cancel_get(first, |_| {}).is_some());
     assert_eq!(
-        tables.next_get(&mut 0, GetPick::Of(&|callback| *callback == 7)),
+        tables.next_get(&mut 0, &|callback| *callback == 7),
         Some((last, GetEnd::Answered)),
         "a retired get is not found again"
     );
@@ -3615,7 +3624,7 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
     };
     let (first, other, last) = (begin(7), begin(8), begin(7));
     assert_eq!(tables.settle_get(last), Some(LegEnded::Over));
-    assert!(tables.owes_ended_get());
+    let claim = tables.take_ended_gets().expect("a get ended");
     let marked = core::cell::Cell::new(0u32);
     let mut retired = Vec::new();
     let mut cursor = 0;
@@ -3629,9 +3638,9 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
     }
     assert_eq!(retired, [first, last], "each once, the ended get too");
     assert_eq!(marked.get(), 2, "each marked before it left");
-    assert!(!tables.owes_ended_get(), "the ended get is retired");
+    assert_eq!(claimed(&tables, claim), [], "the ended get is retired");
     assert_eq!(
-        tables.next_get(&mut 0, GetPick::Of(&|callback| *callback == 8)),
+        tables.next_get(&mut 0, &|callback| *callback == 8),
         Some((other, GetEnd::Standing)),
         "CONTROL: another asker's get stands"
     );
@@ -3711,12 +3720,12 @@ fn a_get_is_cancelled_by_its_handle_and_a_stale_one_reaches_no_later_get() {
         "the stale handle reaches no later get"
     );
     assert_eq!(
-        tables.next_get(&mut 0, GetPick::Of(&|callback| *callback == 9)),
+        tables.next_get(&mut 0, &|callback| *callback == 9),
         Some((later, GetEnd::Standing)),
         "the later get stands"
     );
     assert_eq!(
-        tables.next_get(&mut 0, GetPick::Of(&|callback| *callback == 8)),
+        tables.next_get(&mut 0, &|callback| *callback == 8),
         Some((other, GetEnd::Standing)),
         "CONTROL: the other get stands"
     );
@@ -4006,10 +4015,8 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
         ));
         assert_eq!(held(&mut tables), 1, "CONTROL: the get holds its reply");
         assert!(tables.time_out_get(get));
-        let mut cursor = 0;
-        let (ended, end) = tables
-            .next_get(&mut cursor, GetPick::Ended)
-            .expect("the get ended");
+        let claim = tables.take_ended_gets().expect("the get ended");
+        let (ended, end) = tables.next_claimed(&mut 0, claim).expect("the get ended");
         assert_eq!((ended, end), (get, GetEnd::TimedOut));
         let mut taken = 0;
         while end.hands_held(at_deadline) {
@@ -4863,8 +4870,8 @@ fn held_tables(rows: &TableRows) -> SessionTables<Calls, Region> {
 /// cache's queryable and never by an application's, and a cache past them takes a row of
 /// `MAX_QUERYABLES`. Turned red by `TableRows::queryable_rows` leaving the kept rows out of the
 /// one table, by `queryables_room` letting an application take a kept row or counting a
-/// cache within the share against the application's bound, or by `queryables_held` counting the
-/// rows by another mark than the row's.
+/// cache within the share against the application's bound, or by `counted_under` telling the rows
+/// apart by another mark than the row's.
 #[test]
 fn history_caches_take_the_rows_kept_for_them_and_then_a_common_one() {
     let rows = TableRows {
@@ -5449,8 +5456,9 @@ fn a_snapshot_of_one_face_ends_at_the_faces_final() {
         Some(LegEnded::Owed),
         "read once its leg is asked, it stands"
     );
-    assert!(
-        !tables.owes_ended_get(),
+    assert_eq!(
+        tables.take_ended_gets(),
+        None,
         "CONTROL: the snapshot stands for its face's Final"
     );
     assert_eq!(
@@ -5459,11 +5467,8 @@ fn a_snapshot_of_one_face_ends_at_the_faces_final() {
         "its Interest's id names it"
     );
     assert_eq!(tables.answer_leg(snapshot, face), Some(LegEnded::Over));
-    assert!(tables.owes_ended_get());
-    assert_eq!(
-        tables.next_get(&mut 0, GetPick::Ended),
-        Some((snapshot, GetEnd::Answered))
-    );
+    let claim = tables.take_ended_gets().expect("the snapshot ended");
+    assert_eq!(claimed(&tables, claim), [(snapshot, GetEnd::Answered)]);
 }
 
 /// A build that asks for no liveliness snapshot holds queries alone: a snapshot finds no row
@@ -7992,8 +7997,8 @@ fn a_query_reaches_the_table_sets_queryables_by_the_registrys_rule() {
 
 /// The table set's liveliness subscribers are told a peer's tokens by the registry's rule: a live
 /// token reaches every subscriber on a key it intersects, a historical one only those that asked
-/// for history; a subscriber is found by its Interest's id, and the responder's end of its history
-/// marks it. A subscriber's row of the one table, on the token's key, is told nothing. Turned red
+/// for history; a subscriber is found by its Interest's id. A subscriber's row of the one table,
+/// on the token's key, is told nothing. Turned red
 /// by the liveliness subscribers' walk handing a subscriber's row (`fire_matching`'s kind check).
 #[test]
 fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule() {
@@ -8038,16 +8043,6 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
             .map(|(handle, _)| handle),
         Some(history.handle)
     );
-    let complete = |tables: &Tables| {
-        tables
-            .liveliness_subscribers()
-            .get(history.handle)
-            .unwrap()
-            .history_complete()
-    };
-    assert!(!complete(&tables));
-    tables.liveliness_lent().mark_history_complete(id);
-    assert!(complete(&tables));
 }
 
 /// A filter that asks the peers nothing holds no Interest and spends no id, and is judged on its
@@ -8818,7 +8813,8 @@ fn a_listener_on_a_filter_leaves_the_filter_standing() {
 /// A value of a kept kind is held as itself; one of a kind not kept is refused.
 #[test]
 fn a_record_of_a_kept_kind_holds_its_value_and_one_not_kept_is_refused() {
-    let kept = <Present as Presence>::record(7_u64).expect("kept");
+    let mut kept = <Present as Presence>::record(6_u64).expect("kept");
+    *<Present as Presence>::read_mut(&mut kept) += 1;
     assert_eq!(*<Present as Presence>::read(&kept), 7);
     assert_eq!(<Present as Presence>::take(kept), 7);
     assert!(<Absent as Presence>::record(7_u64).is_none());
@@ -9696,14 +9692,6 @@ fn pin_one(tables: &mut LatchedTables, fan: &mut PinnedFanOut<'_>) -> Option<Pin
 }
 
 /// Every row `fan` pins, each call ended at once: the number each row's closure was given.
-#[cfg(any(
-    all(
-        feature = "keyexpr-wildcard-single",
-        feature = "keyexpr-wildcard-double"
-    ),
-    feature = "key-set-closed",
-    feature = "link-sets"
-))]
 fn pinned_in_turn(tables: &mut LatchedTables, fan: &mut PinnedFanOut<'_>) -> Vec<u32> {
     let mut seen = Vec::new();
     while let Some(call) = pin_one(tables, fan) {
@@ -10965,62 +10953,90 @@ fn an_on_use_subscriber_undeclared_while_its_callback_runs_is_let_go_by_the_last
     assert!(!tables.subscribers().holds_slot(sub.handle));
 }
 
-/// The tables count the gets an answer or a deadline ended until each is retired, so a delivery
-/// reads whether an end is owed with no walk; a get retired while it stands (its asker cancelled
-/// it) is no end owed. Turned red by an end left uncounted in `end_leg` or `time_out_get`, by
-/// `cancel_get` not taking an ended get off the count, or by it taking a standing get off it.
+/// The gets of `claim` as a hand-out walks them.
+fn claimed(tables: &Tables, claim: EndedGets) -> Vec<(PendingGetHandle, GetEnd)> {
+    let mut cursor = 0;
+    core::iter::from_fn(|| tables.next_claimed(&mut cursor, claim)).collect()
+}
+
+/// A hold takes the gets that ended under it and no other: a claim names each of its gets once, the
+/// answered and the timed out, and neither a get that stands nor one another claim took, whichever
+/// lies first; a claim with nothing ended since the last is none. A get of a claim that is retired
+/// before it was handed out leaves the rest of the claim to find, its last among them. The CONTROL
+/// is the tables before a get ended, which hold no claim. Turned red by a claim that takes the ends
+/// of the one before it, by a walk that picks every ended get, or by one that stops short where a
+/// get of the claim left.
 #[test]
-fn the_tables_count_the_ended_gets_until_each_is_retired() {
+fn a_claim_names_the_gets_its_own_hold_ended() {
     let mut tables = of_build::<Calls>();
-    let answered = tables
-        .begin_get(
-            PendingGetAsk {
-                kind: GetKind::Query,
-                accept: ReplyAcceptance::Any,
-                mode: ConsolidationMode::None,
-                deadline: 100,
-                told: DeadlineTold::Reply,
-            },
-            7,
-        )
-        .unwrap();
-    let timed = tables
-        .begin_get(
-            PendingGetAsk {
-                kind: GetKind::Query,
-                accept: ReplyAcceptance::Any,
-                mode: ConsolidationMode::None,
-                deadline: 50,
-                told: DeadlineTold::Reply,
-            },
-            8,
-        )
-        .unwrap();
-    let cancelled = tables
-        .begin_get(
-            PendingGetAsk {
-                kind: GetKind::Query,
-                accept: ReplyAcceptance::Any,
-                mode: ConsolidationMode::None,
-                deadline: 70,
-                told: DeadlineTold::Reply,
-            },
-            9,
-        )
-        .unwrap();
-    assert!(!tables.owes_ended_get(), "no get ended");
-    assert!(tables.cancel_get(cancelled.handle, |_| {}).is_some());
-    assert!(
-        !tables.owes_ended_get(),
-        "a get retired standing is no end owed"
+    let gets: Vec<_> = (0..5)
+        .map(|callback| begun_get(&mut tables, GetKind::Query, callback).handle)
+        .collect();
+    assert_eq!(tables.take_ended_gets(), None, "CONTROL: no get ended");
+    assert!(tables.time_out_get(gets[3]));
+    let first = tables.take_ended_gets().expect("a get ended");
+    assert_eq!(tables.take_ended_gets(), None, "and is taken once");
+    for (get, answered) in [(gets[0], true), (gets[2], false), (gets[4], true)] {
+        if answered {
+            assert_eq!(tables.settle_get(get), Some(LegEnded::Over));
+        } else {
+            assert!(tables.time_out_get(get));
+        }
+    }
+    let second = tables.take_ended_gets().expect("three gets ended");
+    assert_eq!(claimed(&tables, first), [(gets[3], GetEnd::TimedOut)]);
+    assert_eq!(
+        claimed(&tables, second),
+        [
+            (gets[0], GetEnd::Answered),
+            (gets[2], GetEnd::TimedOut),
+            (gets[4], GetEnd::Answered)
+        ]
     );
-    assert_eq!(tables.settle_get(answered.handle), Some(LegEnded::Over));
-    assert!(tables.time_out_get(timed.handle));
-    assert!(tables.owes_ended_get());
-    assert!(tables.cancel_get(answered.handle, |_| {}).is_some());
-    assert!(tables.owes_ended_get(), "one end is still owed");
-    assert!(tables.cancel_get(timed.handle, |_| {}).is_some());
-    assert!(!tables.owes_ended_get(), "every end was handed out");
+    assert!(tables.cancel_get(gets[4], |_| {}).is_some());
+    assert!(tables.cancel_get(gets[0], |_| {}).is_some());
+    assert_eq!(
+        claimed(&tables, second),
+        [(gets[2], GetEnd::TimedOut)],
+        "the claim's first and last gone, the one between is found"
+    );
+    assert_eq!(claimed(&tables, first), [(gets[3], GetEnd::TimedOut)]);
+    assert!(tables.cancel_get(gets[2], |_| {}).is_some());
+    assert!(tables.cancel_get(gets[3], |_| {}).is_some());
+    assert_eq!(claimed(&tables, second), []);
+    assert_eq!(
+        tables.next_get(&mut 0, &|_| true),
+        Some((gets[1], GetEnd::Standing)),
+        "CONTROL: the get that stood stands"
+    );
+}
+
+/// The gets two holds leave for another thread are taken together by the first that asks, and by it
+/// alone; a hold that took its own ends meanwhile keeps them. The CONTROL is the leave with nothing
+/// ended, which leaves none. Turned red by a leave that drops what an earlier one left, by left
+/// gets a claim of another hold takes, or by a second taker that finds them again.
+#[test]
+fn gets_left_for_another_thread_are_taken_once_and_together() {
+    let mut tables = of_build::<Calls>();
+    let gets: Vec<_> = (0..3)
+        .map(|callback| begun_get(&mut tables, GetKind::Query, callback).handle)
+        .collect();
+    assert!(!tables.leave_ended_gets(), "CONTROL: no get ended");
+    assert_eq!(tables.take_left_gets(), None, "CONTROL: none was left");
+    assert!(tables.time_out_get(gets[2]));
+    assert!(tables.leave_ended_gets());
+    assert!(tables.time_out_get(gets[1]));
+    let own = tables.take_ended_gets().expect("a get ended");
+    assert_eq!(claimed(&tables, own), [(gets[1], GetEnd::TimedOut)]);
+    assert!(tables.time_out_get(gets[0]));
+    assert!(tables.leave_ended_gets());
+    let left = tables.take_left_gets().expect("two gets were left");
+    assert_eq!(
+        claimed(&tables, left),
+        [(gets[0], GetEnd::TimedOut), (gets[2], GetEnd::TimedOut)]
+    );
+    assert_eq!(tables.take_left_gets(), None, "taken by the first alone");
+    assert_eq!(claimed(&tables, own), [(gets[1], GetEnd::TimedOut)]);
 }
 
 /// The facts of the entity a row names, read by its table: its id and the declarations it holds,
@@ -12509,8 +12525,9 @@ fn a_get_of_a_link_and_two_groups_counts_each_groups_finals_by_place_and_ends_on
         None,
         "the first group's members all answered"
     );
-    assert!(
-        !tables.owes_ended_get(),
+    assert_eq!(
+        tables.take_ended_gets(),
+        None,
         "CONTROL: the second group still owes"
     );
     assert_eq!(tables.answer_leg(get.handle, second), Some(LegEnded::Owed));
@@ -12520,16 +12537,11 @@ fn a_get_of_a_link_and_two_groups_counts_each_groups_finals_by_place_and_ends_on
         None,
         "a Final past the last ends nothing"
     );
-    let mut cursor = 0;
+    let claim = tables.take_ended_gets().expect("the get ended");
     assert_eq!(
-        tables.next_get(&mut cursor, GetPick::Ended),
-        Some((get.handle, GetEnd::Answered)),
-        "ended answered"
-    );
-    assert_eq!(
-        tables.next_get(&mut cursor, GetPick::Ended),
-        None,
-        "and once"
+        claimed(&tables, claim),
+        [(get.handle, GetEnd::Answered)],
+        "ended answered, and once"
     );
 }
 
@@ -12784,9 +12796,6 @@ fn a_snapshots_interest_id_names_its_get_and_a_stale_one_is_dropped() {
         Err(NotPending::Stale),
         "a query's row answers no snapshot"
     );
-    assert_eq!(tables.stale_answers(), 0);
-    tables.count_stale_answer();
-    assert_eq!(tables.stale_answers(), 1, "a dropped answer is counted");
 }
 
 /// The tables' one-call reads (`keyexpr`, `subscriber`, `write_filter`, `matching_listener`)

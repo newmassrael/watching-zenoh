@@ -53,7 +53,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # name -> manifest. The ONE place the list is written.
 MANIFESTS: dict[str, Path] = {
-    "crates": ROOT / "crates" / "Cargo.toml",
+    # The wz stack: its packages are under `crates/`, its manifest is the root's.
+    "crates": ROOT / "Cargo.toml",
     "xtask": ROOT / "xtask" / "Cargo.toml",
 }
 

@@ -8,9 +8,9 @@ use core::num::NonZeroU64;
 
 use crate::e2e_profile::DocError;
 use crate::message_layout::Unread;
-use crate::transfer_message::{self, Cut, NoPlace};
+use crate::transfer_message::{self, Cut, NoPlace, Numbers};
 use crate::transfer_protocol::{
-    name_of, read, role_cell, value_called, write, AbortReason, Class, IdCount, Message, NoMessage,
+    name_of, read, value_called, write, AbortReason, Answered, Class, IdCount, Message, NoMessage,
     OfferResult, PieceOrder, PieceSize, Role, To, TransferProtocol,
 };
 
@@ -57,11 +57,11 @@ fn refused(text: &str) -> (String, String) {
     }
 }
 
-fn message<'t, 'p>(
-    protocol: &'t TransferProtocol,
+fn message<'p>(
+    protocol: &TransferProtocol,
     channel: &str,
     payload: &'p [u8],
-) -> Result<Message<'t, 'p>, NoMessage> {
+) -> Result<Message<'p>, NoMessage> {
     let at = protocol.channel(channel).expect(channel);
     read(protocol, &protocol.channels()[at], payload)
 }
@@ -190,8 +190,10 @@ fn a_message_written_is_read_back() {
         let bytes = written(&full, class, &given);
         let read_back = message(&full, channel, &bytes).expect("a message");
         assert_eq!(read_back.class, class);
+        let plan = full.plan();
+        let roles = plan.class(class).expect("a class").roles;
         for (role, value) in given {
-            let wanted = role_cell(read_back.roles, role).map(|_| value);
+            let wanted = roles.cell(role).map(|_| value);
             assert_eq!(read_back.role(role), wanted, "{class:?} {role:?}");
         }
     }
@@ -201,6 +203,31 @@ fn a_message_written_is_read_back() {
     assert_eq!(write(&full, Class::Piece, &wide, &mut out), None);
     assert_eq!(write(&full, Class::Piece, &[], &mut out[..13]), None);
     assert_eq!(write(&full, Class::Piece, &[], &mut out[..14]), Some(14));
+}
+
+/// The numbers of a message are those it was given, each by its role and no other: a role given
+/// none reads as none and as 0, and one given twice holds the last. Turned red by two roles that
+/// share a place, or a 0 given that reads as none.
+#[test]
+fn the_numbers_of_a_message_are_those_given() {
+    let mut numbers = Numbers::NONE;
+    assert!(Role::ALL.iter().all(|role| numbers.get(*role).is_none()));
+    for (at, role) in (0u64..).zip(Role::ALL) {
+        numbers.set(role, at);
+        assert_eq!(numbers.get(role), Some(at), "{role:?}");
+    }
+    for (at, role) in (0u64..).zip(Role::ALL) {
+        assert_eq!((numbers.get(role), numbers.or_zero(role)), (Some(at), at));
+    }
+    let given = Numbers::of(&[(Role::Last, 0), (Role::Id, 7), (Role::Id, 9)]);
+    assert_eq!(
+        (given.get(Role::Last), given.get(Role::Id)),
+        (Some(0), Some(9))
+    );
+    assert_eq!(
+        (given.get(Role::Total), given.or_zero(Role::Total)),
+        (None, 0)
+    );
 }
 
 /// One language for protocols unlike each other: the description is not one deployment's.
@@ -293,7 +320,8 @@ fn a_protocol_and_its_plan_read_and_write_alike() {
     for (class, row) in Class::ALL.iter().zip(plan.classes) {
         let Some(row) = row else { continue };
         let mut out = [0u8; 128];
-        let len = transfer_message::write(&plan, *class, &given, &mut out).expect("a message");
+        let len = transfer_message::write(&plan, *class, &Numbers::of(&given), &mut out)
+            .expect("a message");
         assert_eq!(written(&full, *class, &given), out[..len], "{class:?}");
         let channel = &full.channels()[usize::from(row.channel)];
         let by_plan = transfer_message::read(&plan, usize::from(row.channel), &out[..len]);
@@ -316,6 +344,59 @@ fn a_protocol_and_its_plan_read_and_write_alike() {
     assert_eq!(said, [Some(8), Some(9), None]);
     assert_eq!(AbortReason::of_word("lease"), Some(AbortReason::Lease));
     assert_eq!(AbortReason::of_word("late"), None, "a sender's own reason");
+}
+
+/// The two halves of an id, for a count at its low end, one in the middle of it and one that is
+/// all of it. Turned red by `IdCount::own` keeping the counting bits, or not closing up.
+#[test]
+fn an_id_is_its_count_and_the_senders_own() {
+    let low = IdCount { lsb: 0, width: 24 };
+    assert_eq!((low.count(0x0A00_0007), low.own(0x0A00_0007)), (7, 10));
+    let middle = IdCount { lsb: 4, width: 8 };
+    assert_eq!((middle.count(0xABCD), middle.own(0xABCD)), (0xBC, 0xAD));
+    let high = IdCount { lsb: 56, width: 8 };
+    assert_eq!(
+        (high.count(u64::MAX), high.own(u64::MAX)),
+        (0xFF, u64::MAX >> 8)
+    );
+    let whole = IdCount { lsb: 0, width: 64 };
+    assert_eq!((whole.count(u64::MAX), whole.own(u64::MAX)), (u64::MAX, 0));
+
+    // A protocol whose every bit counts leaves its sender none.
+    let full = protocol(FULL);
+    assert_eq!(
+        full.id_halves(0x05_0000_0007),
+        Some((0x05_0000_0007, Some(0)))
+    );
+    let every = protocol(&FULL.replace(r#""width":40"#, r#""width":64"#));
+    assert_eq!(every.id_halves(7), Some((7, None)));
+}
+
+/// What an answer comes to. Turned red by a rule of `TransferPlan::answered` that reads a result
+/// the protocol does not name as taken, or an end's busy as one to ask again.
+#[test]
+fn an_answer_comes_to_one_of_three() {
+    let full = protocol(FULL);
+    let plan = full.plan();
+    let offered = |result| plan.answered(Class::Answer, result);
+    assert_eq!(offered(Some(20)), Some(Answered::Accepted));
+    assert_eq!(offered(Some(30)), Some(Answered::Busy));
+    assert_eq!(offered(Some(40)), Some(Answered::Refused));
+    assert_eq!(offered(Some(41)), Some(Answered::Refused));
+    assert_eq!(offered(None), Some(Answered::Refused));
+    let ended = |result| plan.answered(Class::EndAnswer, result);
+    assert_eq!(ended(Some(20)), Some(Answered::Accepted));
+    assert_eq!(ended(None), Some(Answered::Accepted));
+    assert_eq!(ended(Some(30)), Some(Answered::Refused));
+    assert_eq!(ended(Some(41)), Some(Answered::Refused));
+    for class in Class::ALL {
+        let answers = matches!(class, Class::Answer | Class::EndAnswer);
+        assert_eq!(
+            plan.answered(class, Some(20)).is_some(),
+            answers,
+            "{class:?}"
+        );
+    }
 }
 
 /// A result is a word of the one table, each named once; any other word is refused where it

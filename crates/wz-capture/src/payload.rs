@@ -1535,6 +1535,7 @@ impl PayloadCensus {
                     elsewhere: shm,
                     sender: ctx.zid(direction),
                     observed_at_ns: frame.observed_at_ns,
+                    round_trip_ns: ctx.round_trip_ns(direction),
                     from_low: crate::agg::dir_index(direction) == 0,
                     carrier,
                 })

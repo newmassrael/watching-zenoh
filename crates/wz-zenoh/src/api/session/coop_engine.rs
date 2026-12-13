@@ -56,7 +56,8 @@ use zenoh_result::ZResult;
 
 use super::{
     open_document, port_glue, query_glue, GetsOwner, LivelinessRequest, LivelinessSubscription,
-    Publication, PublisherDeclaration, QueryRequest, QueryableDeclaration, Subscription,
+    Publication, PublisherDeclaration, QuerierDeclaration, QueryRequest, QueryableDeclaration,
+    Subscription,
 };
 #[cfg(feature = "unstable")]
 use crate::api::info::FaceSink;
@@ -853,27 +854,25 @@ impl CoopSession {
             if let Some(handle) =
                 port_glue::put_buffer(publication, || SessionApi::has_shm_peer(engine))
             {
-                return SessionApi::publish_shm_on_wire_all(
+                let answer = SessionApi::publish_shm_on_wire_all(
                     engine,
                     publication.key,
                     &wire,
                     handle,
                     &options,
-                )
-                .map(|_delivered| ())
-                .map_err(|refusal| port_glue::publish_error(refusal, publication));
+                );
+                return port_glue::publish_answer(answer, publication);
             }
         }
         let payload = publication.payload.to_bytes();
-        SessionApi::publish_on_wire_all(
+        let answer = SessionApi::publish_on_wire_all(
             self.drive.engine_ref(),
             publication.key,
             &wire,
             &payload,
             &options,
-        )
-        .map(|_delivered| ())
-        .map_err(|refusal| port_glue::publish_error(refusal, publication))
+        );
+        port_glue::publish_answer(answer, publication)
     }
 
     /// Take samples for what `subscription` says, through the port's one entry for an entity,
@@ -1092,19 +1091,47 @@ impl CoopSession {
         query_glue::ask(self.drive.engine_ref(), request)
     }
 
-    /// The id of a querier, which the engine holds nothing for: each get of it is asked as the
-    /// session's own is ([`Self::query`]), with the querier's destination, links and target, and
-    /// its undeclaration ends its gets by their owner ([`Self::cancel_gets_of`]).
-    ///
-    /// Upstream's declaration also asks its peers for their queryables on the key
+    /// Declare the querier `querier` says: the engine keeps a filter of the queryables on its key
+    /// and asks the peers behind its links for theirs as upstream's declaration does
     /// (`zenoh/src/api/session.rs` @
-    /// `options: InterestOptions::KEYEXPRS + InterestOptions::QUERYABLES,`), which only the
-    /// querier's matching reads. Here a matching
-    /// listener and a matching status read what the peers declared to the session themselves
-    /// ([`Self::matching_status`]), and each get is routed as the session's own is.
-    pub(super) fn declare_querier(&self) -> ZResult<Id> {
-        self.next_entity_id()
-            .ok_or_else(|| zerror!("the engine has no entity id left for a querier").into())
+    /// `options: InterestOptions::KEYEXPRS + InterestOptions::QUERYABLES,`), unless the querier asks
+    /// the session itself: a peer tells a node beyond it what it holds only where it was asked, and
+    /// the admin space of each lists the querier by its interest. Each get of it is asked as the
+    /// session's own is ([`Self::query`]), with the querier's destination, links and target, and no
+    /// filter holds one back. The id is released by [`Self::undeclare_querier`].
+    pub(super) fn declare_querier(&self, querier: QuerierDeclaration<'_>) -> ZResult<Id> {
+        let QuerierDeclaration {
+            key,
+            scope,
+            suffix,
+            destination,
+            links,
+            peer: _,
+        } = querier;
+        let wire = port_glue::wire_key_of(scope, suffix.clone());
+        let declared = SessionApi::declare_write_filter_on_link_set(
+            self.drive.engine_ref(),
+            wz_capi_port::FilterOrder {
+                plane: wz_capi_port::FilterPlane::Queryables {
+                    complete_required: false,
+                },
+                keyexpr: key,
+                wire: &wire,
+                ask: port_glue::interest_ask(scope, suffix.as_deref(), destination),
+                destination: port_glue::engine_locality(destination),
+                schema: None,
+            },
+            links,
+        )
+        .map_err(|refused| zerror!("the engine refused a querier: {refused}"))?;
+        // A filter's id is the 32 bits an `Id` holds.
+        Ok(declared.id)
+    }
+
+    /// Let go of the querier `id`: the engine retracts its interest. Its gets are ended by their
+    /// owner ([`Self::cancel_gets_of`]).
+    pub(super) fn undeclare_querier(&self, id: Id) {
+        SessionApi::undeclare_write_filter(self.drive.engine_ref(), id);
     }
 
     /// End every get `owner` asked that is still under way, without waiting for their callbacks.
@@ -1380,8 +1407,9 @@ pub(super) fn start_scout(
     let stopped = std::sync::Arc::clone(&stop);
     // In the span of the code that asked for the scout, as upstream's scout task is spawned in it.
     let caller = wz_platform::caller_span::CallerSpan::current();
-    let thread = std::thread::Builder::new()
-        .name("wz-scout".to_owned())
+    static SCOUT: wz_host_sync::ThreadRole = wz_host_sync::ThreadRole::new("zext-scout");
+    let thread = SCOUT
+        .builder()
         .spawn(move || {
             caller.in_scope(|| {
                 let sockets = wz_capi_coop::scout::AskSockets {
@@ -1412,18 +1440,18 @@ pub(super) fn start_scout(
     }))
 }
 
-/// A Hello as this crate tells it, or `None` for one that names no role or an id of no length.
+/// A Hello as this crate tells it, or `None` for one whose id zenoh's own type does not hold.
 fn hello_of(
     hello: &wz_session_core::scouting_host::ScoutedHello,
 ) -> Option<zenoh_config::wrappers::Hello> {
+    use wz_session_core::WhatAmI as EngineWhatAmI;
     use zenoh_protocol::core::{Locator, ZenohIdProto};
     use zenoh_protocol::scouting::HelloProto;
 
-    let whatami = match hello.whatami.map(|role| role.to_api()) {
-        Some(1) => WhatAmI::Router,
-        Some(2) => WhatAmI::Peer,
-        Some(4) => WhatAmI::Client,
-        _ => return None,
+    let whatami = match hello.whatami {
+        EngineWhatAmI::Router => WhatAmI::Router,
+        EngineWhatAmI::Peer => WhatAmI::Peer,
+        EngineWhatAmI::Client => WhatAmI::Client,
     };
     let zid = ZenohIdProto::try_from(hello.zid.as_slice()).ok()?;
     let locators = hello
@@ -1569,6 +1597,7 @@ mod tests {
     use crate::api::config::Config;
     use wz_host_test_support::free_port;
 
+    mod access_rules;
     mod auth;
     mod compression;
     // These meet in the simulated world, over the program's transport, on its time and turned by
@@ -1580,6 +1609,7 @@ mod tests {
     ))]
     mod gossip;
     #[cfg(all(
+        feature = "unstable",
         feature = "internal",
         feature = "app-transport",
         feature = "program-driver",
@@ -1587,6 +1617,12 @@ mod tests {
     ))]
     mod handshake;
     mod interceptors;
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    mod lean_transport;
     #[cfg(all(
         feature = "unstable",
         feature = "app-transport",
@@ -1596,6 +1632,8 @@ mod tests {
     mod links;
     #[cfg(feature = "unstable")]
     mod links_host;
+    #[cfg(feature = "unstable")]
+    mod listen_names;
     #[cfg(all(
         feature = "unstable",
         feature = "app-transport",
@@ -1603,6 +1641,27 @@ mod tests {
         feature = "time-base"
     ))]
     mod multilink;
+    #[cfg(all(
+        feature = "unstable",
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    mod node_admin;
+    #[cfg(all(
+        feature = "unstable",
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    mod regions;
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    mod router_rules;
+    mod router_rules_host;
 
     /// The NICs the host names for its loopback address, as its stack answers a socket bound
     /// there: what a link over loopback keeps from its making.
@@ -2084,7 +2143,7 @@ mod tests {
     fn a_document_that_configures_a_plugin_opens_on_this_engine() {
         let mut refused = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
         refused
-            .insert_json5("routing/interests/timeout", "5000")
+            .insert_json5("transport/link/tx/threads", "2")
             .expect("a key zenoh reads");
         assert!(crate::open(refused).wait().is_err(), "CONTROL");
         let mut config = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
@@ -2104,25 +2163,22 @@ mod tests {
         assert!(member.contains("demo/**"), "{member}");
     }
 
-    /// A document that states a key this engine does not act on is refused by the key, where the
-    /// same peer without it opens (the CONTROL). Turned red by an open that reads a key and leaves
-    /// it undone (`refuse_unmapped` handed another engine's carriage, or `resolve` leaving the key
-    /// out of `ignored`).
+    /// A document that states how long a current interest waits opens as the same peer without it
+    /// does (the CONTROL): the engine holds the session's own to it. Turned red by
+    /// `CoopBuild`'s `interest_timeout` left unstated, whose key the open then refuses.
     #[test]
-    fn a_key_the_engine_does_not_act_on_refuses_the_open() {
-        let opened = crate::open(peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), ""))
-            .wait()
-            .expect("CONTROL: the peer opens");
-        drop(opened);
-        const NOT_ACTED_ON: &str = "routing/interests/timeout";
-        let mut config = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
-        config
-            .insert_json5(NOT_ACTED_ON, "5000")
-            .expect("a key zenoh reads");
-        let refused = crate::open(config)
-            .wait()
-            .expect_err("a key the engine does not act on refuses the open");
-        assert!(refused.to_string().contains(NOT_ACTED_ON), "{refused}");
+    fn a_document_that_states_an_interests_wait_opens() {
+        for stated in [None, Some("5000")] {
+            let mut config = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
+            if let Some(value) = stated {
+                config
+                    .insert_json5("routing/interests/timeout", value)
+                    .expect("a key zenoh reads");
+            }
+            if let Err(refused) = crate::open(config).wait() {
+                panic!("{stated:?}: {refused}");
+            }
+        }
     }
 
     /// Two sessions whose endpoints state connection keys in their `#` config, which the open

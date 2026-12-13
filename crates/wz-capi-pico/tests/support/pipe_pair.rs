@@ -744,17 +744,44 @@ pub(crate) struct Pipe {
     lost_at_connect: AtomicU64,
 }
 
-/// What the listening side let go outside the pair, kept until it is known whose it was.
-#[derive(Default)]
+/// What the listening side let go outside the pair, kept until it is known whose it was. Both
+/// lists have their room from the start, so a side's close takes no memory a window would count as
+/// the library's.
 struct Pairing {
     /// Whether a dial is between handing the listening side its link and pairing the two ends.
     dialling: bool,
     /// The links let go while a dial was: its own accepted link, let go before it was paired, or
     /// one accepted beside the pair.
     let_go_while_dialling: Vec<zext_link_t>,
-    /// The listening ends the dialling side let go of first (`Pipe::unpair`), whose close by the
-    /// listening side comes after and is no link beside the pair.
+    /// The listening ends the dialling side let go of last (`Pairing::release`), whose close by the
+    /// listening side, if it comes, is of no link beside the pair: a session closes a link the
+    /// program reported closed only where its own close of it was under way already.
     released: Vec<zext_link_t>,
+}
+
+impl Pairing {
+    /// More links than a pair's two sessions let go of at once, and more than are let go of
+    /// between an end's release and the close the listening side was making of it.
+    const ROOM: usize = 16;
+
+    /// The dialling side let go of the pair whose listening end is `end`: the oldest released end
+    /// makes room for it.
+    fn release(&mut self, end: zext_link_t) {
+        if self.released.len() == Self::ROOM {
+            self.released.remove(0);
+        }
+        self.released.push(end);
+    }
+}
+
+impl Default for Pairing {
+    fn default() -> Self {
+        Self {
+            dialling: false,
+            let_go_while_dialling: Vec::with_capacity(Self::ROOM),
+            released: Vec::with_capacity(Self::ROOM),
+        }
+    }
 }
 
 /// What the listening side did with the link it accepted, read as the dialling end reads it: what
@@ -946,20 +973,21 @@ impl Pipe {
         self.ends.iter().all(|end| end.load(Ordering::SeqCst) != 0)
     }
 
-    /// Forget the pair `link` is an end of and tell the other end it closed.
-    fn unpair(&self, side: Side, link: u64) {
-        if self.ends[side.index()]
+    /// Forget the pair `link` is an end of: the other end, 0 for none, or `None` when `link` is
+    /// no end of the pair. Under the pairing's lock, so a close of the other end at the same moment
+    /// finds the pair whole or this end's letting go recorded, never neither.
+    fn unpair(&self, _: &mut Pairing, side: Side, link: u64) -> Option<u64> {
+        self.ends[side.index()]
             .compare_exchange(link, 0, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return;
-        }
+            .ok()?;
         self.waiting[side.index()].store(0, Ordering::SeqCst);
         let peer = self.ends[side.other().index()].swap(0, Ordering::SeqCst);
         self.waiting[side.other().index()].store(0, Ordering::SeqCst);
-        if side == Side::Dialling && peer != 0 {
-            self.pairing.lock().unwrap().released.push(peer);
-        }
+        Some(peer)
+    }
+
+    /// Tell the end `side` let go of, `peer`, that the pair closed.
+    fn tell_lost(&self, side: Side, peer: u64) {
         if peer != 0 {
             // The dial's connection was made when the listening program accepted it (`on_open`):
             // a loss that comes before the pipe's thread reported it is told after that report,
@@ -1033,7 +1061,7 @@ unsafe extern "C" fn on_open(
             let mut pairing = pipe.pairing.lock().unwrap();
             pairing.dialling = false;
             let mut let_go_first = false;
-            for closed in std::mem::take(&mut pairing.let_go_while_dialling) {
+            for closed in pairing.let_go_while_dialling.drain(..) {
                 if rc == Z_OK && closed == accepted {
                     let_go_first = true;
                 } else {
@@ -1140,18 +1168,23 @@ unsafe extern "C" fn on_send(
 unsafe extern "C" fn on_close(context: *mut c_void, link: zext_link_t) {
     let ctx = ctx(context);
     let pipe = &ctx.pipe;
-    if ctx.side == Side::Listening {
-        let mut pairing = pipe.pairing.lock().unwrap();
+    let mut pairing = pipe.pairing.lock().unwrap();
+    let peer = pipe.unpair(&mut pairing, ctx.side, link);
+    if ctx.side == Side::Dialling {
+        if let Some(peer) = peer.filter(|&peer| peer != 0) {
+            pairing.release(peer);
+        }
+    } else {
         let was_listener = pipe
             .listener
             .compare_exchange(link, 0, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok();
         if !was_listener {
-            if pipe.ends[Side::Listening.index()].load(Ordering::SeqCst) == link {
+            if peer.is_some() {
                 // Still paired, so the dialling end had not let it go first.
                 pipe.listening.lock().unwrap().0.let_go = true;
             } else if let Some(at) = pairing.released.iter().position(|&end| end == link) {
-                pairing.released.swap_remove(at);
+                pairing.released.remove(at);
             } else if pairing.dialling {
                 // Whose it was is known once the dial has its accepted link (`on_open`).
                 pairing.let_go_while_dialling.push(link);
@@ -1160,7 +1193,10 @@ unsafe extern "C" fn on_close(context: *mut c_void, link: zext_link_t) {
             }
         }
     }
-    pipe.unpair(ctx.side, link);
+    drop(pairing);
+    if let Some(peer) = peer {
+        pipe.tell_lost(ctx.side, peer);
+    }
 }
 
 unsafe extern "C" fn on_drained(context: *mut c_void, _link: zext_link_t) {
@@ -1266,7 +1302,7 @@ unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, context: *mut c_void
 /// Every queryable answers with this.
 pub(crate) const ANSWER: &CStr = c"answer";
 
-unsafe extern "C" fn on_query(query: *const z_loaned_query_t, _context: *mut c_void) {
+pub(crate) unsafe extern "C" fn on_query(query: *const z_loaned_query_t, _context: *mut c_void) {
     let mut payload: z_owned_bytes_t = std::mem::zeroed();
     if z_bytes_copy_from_str(&mut payload, ANSWER.as_ptr()) == Z_OK {
         // A reply into a session that is closing is refused; the asker's deadline answers it.

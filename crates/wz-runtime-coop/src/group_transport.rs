@@ -106,7 +106,8 @@ pub trait GroupTransport {
     /// Multicast one datagram to the group if the socket takes it now, and say whether it did:
     /// [`GroupSend::Full`] is a socket with no room for it, which nothing was sent to and which
     /// the caller may offer the same datagram again; [`GroupSend::Failed`] is a send the stack
-    /// refused for any other reason, after which the datagram is lost. The loop's data emit sends
+    /// refused for any other reason, after which the datagram is lost, and [`GroupSend::Lost`] one
+    /// after which the link is. The loop's data emit sends
     /// this way, so a datagram a full socket would have lost waits for room as the tokio group's
     /// writer waits for it.
     ///
@@ -526,8 +527,11 @@ pub enum GroupSend {
     Sent,
     /// The socket has no room for it now; nothing was sent.
     Full,
-    /// The send failed otherwise; the datagram is lost.
+    /// The send failed otherwise; the datagram is lost, and the next may well leave.
     Failed,
+    /// The stack refused the send for good: the group's link is lost with the datagram, its
+    /// carrier down from here on ([`GroupTransport::carrier_up`]).
+    Lost,
 }
 
 /// What one receive of a group's socket did, made after a wait found the socket ready by a reader
@@ -619,8 +623,9 @@ impl<O: AsRef<[u8]> + AsMut<[u8]>> GroupRx<O> {
 pub enum GroupBuffer {
     /// A buffer of the table the session lent, which the group gives back as it is left.
     Lent(ByteBuf),
-    /// One of the transport's own, this many bytes long: the session's group batch, the length a
-    /// buffer of its table would have, as a session that takes its links' memory on use gives it.
+    /// One of the transport's own, this many bytes long: the length a buffer of the session's table
+    /// would have (the session's group batch, or as many of them as the stack's receive takes at
+    /// once), as a session that takes its links' memory on use gives it.
     Sized(usize),
     /// None: the transport's own, of the largest datagram it reads whole, as links no session
     /// gave group buffers hold it.
@@ -705,10 +710,11 @@ impl GroupSource for Option<LentByteCells> {
     }
 }
 
-/// Each group a buffer of its own taken from the heap as it is joined, as long as the session's
-/// group batch (`Self::sized`): the source of a kind whose sessions take their links' memory on
-/// use, so a group holds what the session's table would have lent it and nothing is laid out for
-/// it before it is joined. The groups a session joins at once are its config's, which bounds them.
+/// Each group a buffer of its own taken from the heap as it is joined, as long as the buffer of
+/// the session's table would be (`Self::sized`): the source of a kind whose sessions take their
+/// links' memory on use, so a group holds what the session's table would have lent it and nothing
+/// is laid out for it before it is joined. The groups a session joins at once are its config's,
+/// which bounds them.
 #[cfg(all(
     feature = "session-unicast",
     feature = "alloc",
@@ -716,7 +722,7 @@ impl GroupSource for Option<LentByteCells> {
 ))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HeapGroups {
-    /// The bytes of a group's buffer, the session's group batch.
+    /// The bytes of a group's buffer, the length a buffer of the session's table would have.
     bytes: Option<usize>,
 }
 
@@ -726,7 +732,7 @@ pub struct HeapGroups {
     not(feature = "session-slot")
 ))]
 impl HeapGroups {
-    /// Every group a buffer of `bytes`, the session's group batch.
+    /// Every group a buffer of `bytes`, the length a buffer of the session's table would have.
     pub const fn sized(bytes: usize) -> Self {
         Self { bytes: Some(bytes) }
     }

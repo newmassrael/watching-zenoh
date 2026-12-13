@@ -503,8 +503,10 @@ mod config_disposition_tests {
 
     /// A key the reader honours that the engine of this library's sessions drops is answered
     /// declared unhonoured and left out of the enumeration: the tokio engine closes no link when
-    /// its peer's chain expires, and the cooperative one waits on no interest's answers and hosts
-    /// no plugin. The cooperative engine closes a
+    /// its peer's chain expires, and the cooperative one hosts no plugin, holds a current interest
+    /// to the timeout a document states where the library asks one, for a liveliness get or for a
+    /// node's clients, and weighs its links by the document's weights where the library holds a
+    /// node. The cooperative engine closes a
     /// `tls/` or `quic/` link at its peer's expiry, so there the key of it is honoured and
     /// enumerated. A key both act on whenever it is read is honoured and enumerated by either
     /// (the CONTROL). Turned red by the door answering the reader's word whatever the engine, or
@@ -527,7 +529,13 @@ mod config_disposition_tests {
                 WZ_CAPI_C_CONFIG_HONOURED
             }
         };
-        for (key, drops) in [("routing/interests/timeout", !tokio), ("plugins", !tokio)] {
+        let weighs = tokio || cfg!(feature = "router-node");
+        let bounds = weighs || cfg!(feature = "liveliness-get");
+        for (key, drops) in [
+            ("routing/interests/timeout", !bounds),
+            ("routing/router/linkstate/transport_weights", !weighs),
+            ("plugins", !tokio),
+        ] {
             assert_eq!(ask(key), (Z_OK, dropped_where(drops)), "{key}");
             assert_eq!(listed.contains(&key), !drops, "{key}");
         }

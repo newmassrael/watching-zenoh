@@ -25,6 +25,28 @@ of the list name, each with its manifest and its part (`product`). A planner rea
 reads them; one with neither has no units of the lane, never units of another key. A plan the
 fleet runs has them laid in its copy (`parts`).
 
+THE MEMORY OF A UNIT. The judge gives the tools it runs a heap of the memory it is told (`formal
+models --memory`), so what a unit is given is said here, with the unit, and is the same on every
+machine: an entry of the product carries `mem_gb`, the whole GB the unit's plan line asks and the
+lane hands the judge, and `memory`, what that rests on (`basis`, one of `BASES`) with the
+measurement there is:
+
+    measured    the judge ended as declared at `mem_gb`, which is above `max_kb`, the most KB
+                `samples` runs of this very unit (its `key`) held, measured at `commit`;
+    stale       `samples`, `max_kb` and `commit` are of the unit before its key moved: no
+                measurement of this one, which is given `UNMEASURED_GB` or what that one asked,
+                whichever is more;
+    unmeasured  no measurement: `UNMEASURED_GB`, a bound chosen for every unit and no reading.
+
+The measurements are `MEMORY_RECORD`, a file of the models' directory, so the product's key holds
+them; scripts/formal/unit_memory.py takes them and no hand writes one. `read_memory` reads it.
+
+A READER OF THE PRODUCT IGNORES A FIELD IT DOES NOT KNOW, of the document and of an entry: a field
+is added under the same schema word, and the word moves only when a field a reader has is taken
+away or comes to say something else. `mem_gb` and `memory` were added so, neither without the
+other. An entry with neither is one a commit from before them made, and its unit asks what the
+lane's entry of lanes.toml declares.
+
 A PART is the name a unit is planned by, `FM:<part>`: `<manifest>.<module>.<unit>`, the
 manifest its directory under docs/formal (`root` for docs/formal/models.json), when that is of
 the characters a unit name holds and fits `runci_plan.UNIT_NAME_MAX`; else those characters
@@ -35,10 +57,13 @@ only in case, are a plan this module refuses: the lane names a unit's leg by its
 Hosted, a job takes the units by `WZ_FM_SHARD` of `WZ_FM_SHARDS` (`slice_units`): in rounds of N
 from the heaviest down, the K-th of each round counted forward in even rounds and back in odd ones.
 
-    python3 scripts/lib/formal_units.py parts              the parts, from the product laid here
+    python3 scripts/lib/formal_units.py parts              the parts, from the product laid here, a
+                                                       line each: `<part>`, and `TAB <GB>` where
+                                                       its unit says its memory
     python3 scripts/lib/formal_units.py units --bin BIN [--part P | --shard K --shards N]
                                                        each unit of this tree the pinned judge BIN
-                                                       lists, `<part> TAB <manifest> TAB <unit>`
+                                                       lists, `<part> TAB <manifest> TAB <unit> TAB
+                                                       <GB>`
     python3 scripts/lib/formal_units.py product --bin BIN --out FILE
                                                        the product, as the action writes it
     python3 scripts/lib/formal_units.py units-at --at COMMIT
@@ -118,12 +143,31 @@ _SUFFIX_HEX = 10
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 #: What `unit_line` prefixes the hash of a unit's entry with, as the digest of a part lists it.
 UNIT_LINE = "formal-unit:"
+#: The measurements of what each unit holds (module docstring, THE MEMORY OF A UNIT), and their schema.
+MEMORY_RECORD = "docs/formal/unit-memory.json"
+MEMORY_SCHEMA = "wz-formal-unit-memory/1"
+#: The GB of a unit nothing measured: the `mem_gb` the lane's entry of lanes.toml declares, which
+#: the selftest of scripts/formal/unit_memory.py holds it to.
+UNMEASURED_GB = 8
+#: What a unit's memory rests on.
+MEASURED, STALE, UNMEASURED = BASES = ("measured", "stale", "unmeasured")
+KB_OF_GB = 1 << 20
+
+
+class Memory(NamedTuple):
+    """The memory of one unit (module docstring, THE MEMORY OF A UNIT): its GB, what they rest on,
+    and the measurement, None in each field where there is none."""
+    mem_gb: int
+    basis: str
+    samples: int | None = None
+    max_kb: int | None = None
+    commit: str | None = None
 
 
 class Unit(NamedTuple):
     """One unit of the product: its part, its manifest, the judge's name of it, its kind and
-    weight, its key, and each file the judge reads for it, a path of the repository with the
-    sha256 of its content."""
+    weight, its key, each file the judge reads for it, a path of the repository with the sha256 of
+    its content, and its memory, None in a product of before it was said."""
     part: str
     manifest: str
     unit: str
@@ -131,6 +175,12 @@ class Unit(NamedTuple):
     weight: int
     key: str
     inputs: tuple[tuple[str, str], ...]
+    memory: Memory | None = None
+
+    @property
+    def mem_gb(self) -> int | None:
+        """The GB its memory is, None where it says none."""
+        return None if self.memory is None else self.memory.mem_gb
 
 
 class Refused(ValueError):
@@ -226,9 +276,92 @@ def _list_unit(manifest: str, line: object) -> tuple[str, str, int, str, tuple[t
     return unit, kind, weight, key, tuple(sorted(read.items()))
 
 
-def product(lists: dict[str, list[object]]) -> dict:
+class Measured(NamedTuple):
+    """One measurement of `MEMORY_RECORD`: the key of the unit it was taken of, the GB the judge
+    ended as declared at, how many runs, the most KB one held, the workers each was given and the
+    commit they ran at."""
+    key: str
+    mem_gb: int
+    samples: int
+    max_kb: int
+    workers: int
+    commit: str
+
+
+#: The measurements by (manifest, unit).
+Measurements = dict[tuple[str, str], Measured]
+
+
+def gb_above(max_kb: int) -> int:
+    """The least whole GB above `max_kb` KB."""
+    return max_kb // KB_OF_GB + 1
+
+
+def _whole(value: object) -> bool:
+    """Whether `value` is an integer from 1."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def _is_commit(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{40}", value) is not None
+
+
+def read_memory(text: str) -> Measurements:
+    """The measurements `text` (a `MEMORY_RECORD`) holds; Refused for one of another schema, a row
+    of another shape, a unit measured twice, or one whose GB are not above what it held."""
+    try:
+        doc = json.loads(text)
+    except ValueError as err:
+        raise Refused(f"{MEMORY_RECORD} is no JSON: {err}") from err
+    if not isinstance(doc, dict) or doc.get("schema") != MEMORY_SCHEMA or not isinstance(doc.get("units"), list):
+        raise Refused(f"{MEMORY_RECORD} is no {MEMORY_SCHEMA} document")
+    out: Measurements = {}
+    for row in doc["units"]:
+        if not isinstance(row, dict) or set(row) != {"manifest", "unit", *Measured._fields}:
+            raise Refused(f"{MEMORY_RECORD}: a row of another shape: {row!r}")
+        at = (row["manifest"], row["unit"])
+        if not all(isinstance(name, str) and name for name in at):
+            raise Refused(f"{MEMORY_RECORD}: a row names no manifest and unit: {row!r}")
+        if at in out:
+            raise Refused(f"{MEMORY_RECORD}: {at[0]}: unit {at[1]} is measured twice")
+        counts = all(_whole(row[k]) for k in ("mem_gb", "samples", "max_kb", "workers"))
+        if not counts or not _matches("key", row["key"]) or not _is_commit(row["commit"]):
+            raise Refused(f"{MEMORY_RECORD}: {at[0]}: unit {at[1]}: no measurement: {row!r}")
+        if row["mem_gb"] < gb_above(row["max_kb"]):
+            raise Refused(f"{MEMORY_RECORD}: {at[0]}: unit {at[1]}: {row['mem_gb']} GB are not above the "
+                          f"{row['max_kb']} KB it held")
+        out[at] = Measured(**{k: row[k] for k in Measured._fields})
+    return out
+
+
+def memory_text(rows: Measurements) -> str:
+    """The one text of `MEMORY_RECORD` holding `rows`, by manifest and unit."""
+    units = [{"manifest": m, "unit": u, **rows[m, u]._asdict()} for m, u in sorted(rows)]
+    return json.dumps({"schema": MEMORY_SCHEMA, "units": units}, indent=1) + "\n"
+
+
+def measurements(root: Path) -> Measurements:
+    """What the tree at `root` records; none where it holds no record."""
+    try:
+        text = (root / MEMORY_RECORD).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    return read_memory(text)
+
+
+def memory_of(rows: Measurements, manifest: str, unit: str, key: str) -> Memory:
+    """The memory of the unit keyed `key`, of what `rows` measured (module docstring)."""
+    row = rows.get((manifest, unit))
+    if row is None:
+        return Memory(UNMEASURED_GB, UNMEASURED)
+    if row.key == key:
+        return Memory(row.mem_gb, MEASURED, row.samples, row.max_kb, row.commit)
+    return Memory(max(row.mem_gb, UNMEASURED_GB), STALE, row.samples, row.max_kb, row.commit)
+
+
+def product(lists: dict[str, list[object]], rows: Measurements | None = None) -> dict:
     """The product (module docstring) of the list lines of each manifest: every unit with its
-    part, the heaviest first. Refused for a line that does not read, a unit named twice in a
+    part and its memory by the measurements `rows`, the heaviest first. Refused for a line that does not read, a unit named twice in a
     manifest, a unit that reads no file, or two units of one part."""
     units: list[Unit] = []
     for manifest in sorted(lists):
@@ -242,7 +375,8 @@ def product(lists: dict[str, list[object]]) -> dict:
             # judge lists, every one of which reads its module or its configuration.
             if not inputs:
                 raise Refused(f"{manifest}: unit {unit}: no inputs, though the judge reads its modules")
-            units.append(Unit(part_name(manifest, unit), manifest, unit, kind, weight, key, inputs))
+            units.append(Unit(part_name(manifest, unit), manifest, unit, kind, weight, key, inputs,
+                              memory_of(rows or {}, manifest, unit, key)))
     _distinct(units)
     units.sort(key=lambda u: (-u.weight, u.part))
     return document(units)
@@ -253,7 +387,27 @@ def document(units: list[Unit]) -> dict:
     return {"schema": PRODUCT_SCHEMA,
             "units": [{"part": u.part, "manifest": u.manifest, "unit": u.unit, "kind": u.kind,
                        "weight": u.weight, "key": u.key,
-                       "inputs": [{"path": p, "sha256": h} for p, h in u.inputs]} for u in units]}
+                       "inputs": [{"path": p, "sha256": h} for p, h in u.inputs],
+                       **({} if u.memory is None else {"mem_gb": u.memory.mem_gb, "memory": {
+                           k: v for k, v in u.memory._asdict().items() if k != "mem_gb" and v is not None}})}
+                      for u in units]}
+
+
+def _entry_memory(manifest: str, unit: str, entry: dict) -> Memory | None:
+    """The memory an entry of the product says, the fields of `memory` this reader does not know left
+    unread; None for an entry that says none. Refused for one that does not say both its GB and what
+    they rest on, or lacks the measurement that basis has."""
+    if "mem_gb" not in entry and "memory" not in entry:
+        return None
+    mem_gb, said = entry.get("mem_gb"), entry.get("memory")
+    if not isinstance(said, dict) or not _whole(mem_gb) or said.get("basis") not in BASES:
+        raise Refused(f"{manifest}: unit {unit}: memory {mem_gb!r}, {said!r} says no GB and what they rest on")
+    if said["basis"] == UNMEASURED:
+        return Memory(mem_gb, UNMEASURED)
+    samples, max_kb, commit = (said.get(k) for k in ("samples", "max_kb", "commit"))
+    if not _whole(samples) or not _whole(max_kb) or not _is_commit(commit):
+        raise Refused(f"{manifest}: unit {unit}: memory {said!r} names no measurement")
+    return Memory(mem_gb, said["basis"], samples, max_kb, commit)
 
 
 def _product_unit(entry: object) -> Unit:
@@ -287,7 +441,7 @@ def _product_unit(entry: object) -> Unit:
         inputs.append((path, digest))
     if entry.get("part") != part_name(manifest, unit):
         raise Refused(f"{manifest}: unit {unit} is part {entry.get('part')!r}, not {part_name(manifest, unit)!r}")
-    return Unit(entry["part"], manifest, unit, kind, weight, key, tuple(inputs))
+    return Unit(entry["part"], manifest, unit, kind, weight, key, tuple(inputs), _entry_memory(manifest, unit, entry))
 
 
 def _distinct(units: list[Unit]) -> None:
@@ -319,7 +473,8 @@ def read_product(text: str) -> list[Unit]:
 
 def unit_line(unit: Unit) -> str:
     """What the digest of the unit's part lists the product with in place of its file: the unit's
-    entry alone, hashed field by field (the Rust planner hashes the same bytes)."""
+    entry alone, hashed field by field (the Rust planner hashes the same bytes). Its memory is not
+    of them: the part's plan line, which the digest holds too, says it (`mem_of`)."""
     fields = [unit.part, unit.manifest, unit.unit, unit.kind, str(unit.weight), unit.key]
     fields += [f"{p}\0{h}" for p, h in unit.inputs]
     return UNIT_LINE + hashlib.sha256("\0".join(fields).encode("utf-8")).hexdigest()
@@ -328,6 +483,12 @@ def unit_line(unit: Unit) -> str:
 def parts_of(units: list[Unit]) -> list[str]:
     """The parts of the lane: the trace checker's, then each unit's."""
     return [API_TRACE_PART, *(u.part for u in units)]
+
+
+def mem_of(units: list[Unit]) -> dict[str, int]:
+    """The GB of each part whose unit says its memory; the trace checker's, and a unit of a product
+    from before it was said, ask what the lane declares."""
+    return {u.part: u.mem_gb for u in units if u.mem_gb is not None}
 
 
 def slice_units(units: list[Unit], shard: int, shards: int) -> list[Unit]:
@@ -362,8 +523,8 @@ def system_run(argv: list[str], cwd: Path) -> subprocess.CompletedProcess:
 
 def list_with(binary: str, root: Path, run: Run) -> dict:
     """The product of the tree at `root` as the judge `binary` lists its units, each manifest
-    asked once from `root` (`formal models --manifest M --list`); Refused for a manifest the
-    judge cannot list."""
+    asked once from `root` (`formal models --manifest M --list`), and as the tree records what each
+    holds (`measurements`); Refused for a manifest the judge cannot list."""
     lists: dict[str, list[object]] = {}
     for manifest in manifests(root):
         done = run([binary, "formal", "models", "--manifest", manifest, LIST_FLAG], root)
@@ -380,7 +541,7 @@ def list_with(binary: str, root: Path, run: Run) -> dict:
         lists[manifest] = lines
     if not lists:
         raise Refused(f"no manifest of {FORMAL_ROOT} at {root}")
-    return product(lists)
+    return product(lists, measurements(root))
 
 
 #: The units each product read in this process, by `product_key` (`units_at`).
@@ -498,9 +659,9 @@ def product_store() -> Path:
 ANSWERED, REFUSED, UNAVAILABLE = 0, 2, 3
 
 
-def main(argv: list[str], here: Path, run: Run, lay: Lay | None = None, store: Path | None = None) -> int:
+def main(argv: list[str], here: Path, run: Run, lay: Lay, store: Path | None = None) -> int:
     """The command `argv` names, run from the tree at `here`, its programs by `run`; a commit's
-    product laid by `lay` (`LAY`) and kept in `store` (`product_store`), each when not given."""
+    product laid by `lay` and kept in `store` (`product_store` when not given)."""
     import argparse
 
     ap = argparse.ArgumentParser(prog="formal_units.py", description=__doc__.split("\n\n")[0])
@@ -522,7 +683,7 @@ def main(argv: list[str], here: Path, run: Run, lay: Lay | None = None, store: P
             if args.bin or args.part or args.out or args.shard or args.shards != 1:
                 ap.error("units-at takes --at alone")
             commit = commit_of(here, args.at, run)
-            units = units_at(here, commit, product_key(here, commit, run), store or product_store(), lay or LAY)
+            units = units_at(here, commit, product_key(here, commit, run), store or product_store(), lay)
             print(json.dumps(document(units), sort_keys=True))
             return ANSWERED
         if args.command == "parts":
@@ -532,7 +693,10 @@ def main(argv: list[str], here: Path, run: Run, lay: Lay | None = None, store: P
             except OSError as err:
                 raise Refused(f"no product of action {PRODUCT_ACTION} is laid here ({laid}): the plan uses "
                               f"it (bx.toml, plan_uses): {err}") from err
-            print("\n".join(parts_of(read_product(text))))
+            laid_units = read_product(text)
+            mem = mem_of(laid_units)
+            for part in parts_of(laid_units):
+                print(f"{part}\t{mem[part]}" if part in mem else part)
             return ANSWERED
         if args.command not in ("units", "product") or not args.bin:
             ap.error("parts, units or product with --bin, or units-at")
@@ -554,8 +718,9 @@ def main(argv: list[str], here: Path, run: Run, lay: Lay | None = None, store: P
                 raise Refused(f"part {args.part} is no unit of this tree's plan")
         else:
             units = slice_units(units, args.shard, args.shards)
+        mem = mem_of(units)
         for u in units:
-            print(f"{u.part}\t{u.manifest}\t{u.unit}")
+            print(f"{u.part}\t{u.manifest}\t{u.unit}\t{mem[u.part]}")
         return ANSWERED
     except Refused as err:
         print(f"formal-units: {err}", file=sys.stderr)
@@ -629,6 +794,82 @@ def selftest() -> int:
            and units[3].kind == "declaration" and len(units[3].inputs) == 4, units[3])
     expect("the parts are the trace checker's and each unit's",
            parts_of(units) == [API_TRACE_PART, *(u.part for u in units)])
+    # The memory of a unit. Red if a unit nothing measured is given no bound or passes for a measured
+    # one; if a measurement of the unit before its key moved is read as one of this unit, or lets it
+    # fall under the bound of an unmeasured one; or if the product loses what its memory rests on.
+    at = "1" * 40
+    samples_key = plans[root][0]["key"]
+    row = Measured(samples_key, 4, 3, 3 * KB_OF_GB + 5, 8, at)
+    samples_at = (root, "WzApi/WzApi_samples.cfg")
+    expect("a unit nothing measured is given the bound, and says so",
+           {u.memory for u in units} == {Memory(UNMEASURED_GB, UNMEASURED)}
+           and all((e["mem_gb"], e["memory"]) == (8, {"basis": "unmeasured"}) for e in made["units"]), made["units"][0])
+    weighed = product(plans, {samples_at: row})
+    expect("an entry says its GB itself, and its evidence under memory",
+           (weighed["units"][1]["mem_gb"], weighed["units"][1]["memory"]) == (
+               4, {"basis": "measured", "samples": 3, "max_kb": 3 * KB_OF_GB + 5, "commit": at}), weighed["units"][1])
+    held = read_product(json.dumps(weighed))
+    expect("a measured unit is given its own, with its evidence, and the others are not",
+           held[1].memory == Memory(4, MEASURED, 3, 3 * KB_OF_GB + 5, at)
+           and {u.memory for u in held if u is not held[1]} == {Memory(UNMEASURED_GB, UNMEASURED)}, held[1])
+    for was, gives in ((4, UNMEASURED_GB), (9, 9)):
+        old_row = row._replace(key=h["f"], mem_gb=was)
+        got = memory_of({samples_at: old_row}, *samples_at, samples_key)
+        expect(f"a measurement of another key is stale, {was} GB then",
+               got == Memory(gives, STALE, 3, 3 * KB_OF_GB + 5, at), got)
+    expect("the GB of each part, the trace checker's the lane's",
+           mem_of(held)[held[1].part] == 4 and API_TRACE_PART not in mem_of(held), mem_of(held))
+    expect("a unit's line is the same whatever its memory",
+           [unit_line(u) for u in held] == [unit_line(u) for u in units])
+    expect("a whole GB is above a maximum that is one", [gb_above(k) for k in (1, KB_OF_GB - 1, KB_OF_GB)] == [1, 1, 2])
+    # Red if a reader refuses a field it does not know, or an entry from before `memory` was said.
+    more = json.loads(json.dumps(product(plans, {samples_at: row})))
+    more["later"] = 1
+    for entry in more["units"]:
+        entry["later"] = {"x": 1}
+        entry["memory"]["later"] = 1
+    expect("a field this reader does not know is left unread", read_product(json.dumps(more)) == held)
+    before = json.loads(json.dumps(made))
+    for entry in before["units"]:
+        del entry["memory"], entry["mem_gb"]
+    bare = read_product(json.dumps(before))
+    expect("an entry that says no memory asks the lane's, and is written as it was read",
+           {(u.memory, u.mem_gb) for u in bare} == {(None, None)} and mem_of(bare) == {}
+           and document(bare) == before, bare[0])
+    bound = {"basis": "unmeasured"}
+    for name, said in [("no object", {"mem_gb": 4, "memory": 4}), ("no GB", {"memory": bound}),
+                       ("no basis", {"mem_gb": 4}), ("a GB of none", {"mem_gb": 0, "memory": bound}),
+                       ("a GB that is a boolean", {"mem_gb": True, "memory": bound}),
+                       ("another basis", {"mem_gb": 4, "memory": {"basis": "guessed"}})]:
+        spoiled = {**before, "units": [{**before["units"][0], **said}]}
+        got = refused(lambda: read_product(json.dumps(spoiled)))
+        expect(f"a memory of {name} is refused", "says no GB" in got, got)
+    for lost in ("samples", "max_kb", "commit"):
+        evidence = {"basis": "measured", "samples": 3, "max_kb": 5, "commit": at}
+        before["units"][0] |= {"mem_gb": 4, "memory": {k: v for k, v in evidence.items() if k != lost}}
+        got = refused(lambda: read_product(json.dumps(before)))
+        expect(f"a measured memory without its {lost} is refused", "names no measurement" in got, got)
+    # The record. Red if its text does not read back, or a row that is no measurement, or whose GB
+    # are not above what it held, is taken.
+    expect("the record reads as it is written", read_memory(memory_text({samples_at: row})) == {samples_at: row}
+           and read_memory(memory_text({})) == {})
+    one_row = json.loads(memory_text({samples_at: row}))["units"][0]
+    for name, rows, says in [
+        ("a field lacking", [{k: v for k, v in one_row.items() if k != "workers"}], "another shape"),
+        ("a field more", [{**one_row, "note": "x"}], "another shape"),
+        ("no unit named", [{**one_row, "unit": ""}], "names no manifest and unit"),
+        ("a unit twice", [one_row, one_row], "measured twice"),
+        ("no samples", [{**one_row, "samples": 0}], "no measurement"),
+        ("a key that is no sha256", [{**one_row, "key": "k"}], "no measurement"),
+        ("a commit that is none", [{**one_row, "commit": "main"}], "no measurement"),
+        ("GB its maximum passes", [{**one_row, "mem_gb": 3}], "are not above"),
+    ]:
+        got = refused(lambda: read_memory(json.dumps({"schema": MEMORY_SCHEMA, "units": rows})))
+        expect(f"a record with {name} is refused", says in got, got)
+    expect("a record of another schema is refused",
+           "is no wz-formal-unit-memory/1" in refused(lambda: read_memory('{"schema": "x", "units": []}')))
+    expect("a record that is no JSON is refused", "is no JSON" in refused(lambda: read_memory("{")))
+
     # Red if a line the pinned schema admits is refused, or one it does not admit is taken: the
     # list of the judge this module was written for, read before the pin moved, is among them.
     sample = plans[root][0]
@@ -927,7 +1168,7 @@ def selftest() -> int:
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 try:
-                    status = main(list(argv), here, judge)
+                    status = main(list(argv), here, judge, lay)
                 except SystemExit as stop:
                     status = stop.code if isinstance(stop.code, int) else 2
             return status, out.getvalue(), err.getvalue()
@@ -937,13 +1178,24 @@ def selftest() -> int:
         (here / PRODUCT_DIR).mkdir(parents=True)
         (here / PRODUCT_DIR / PRODUCT_FILE).write_text(json.dumps(made), encoding="utf-8")
         listed = command("parts")
-        expect("parts lists the trace checker's and each unit's", listed[1].split() == parts_of(units), listed)
+        expect("parts lists the trace checker's and each unit's with its GB",
+               listed[1].splitlines() == [API_TRACE_PART, *(f"{u.part}\t8" for u in units)], listed)
 
         def units_cmd(*more: str) -> tuple[int, str, str]:
             return command("units", "--bin", "judge", *more)
 
         one = units_cmd("--part", units[1].part)
-        expect("a part names its manifest and unit", one[1] == f"{units[1].part}\t{root}\tWzApi/WzApi_samples.cfg\n", one)
+        expect("a part names its manifest, unit and GB",
+               one[1] == f"{units[1].part}\t{root}\tWzApi/WzApi_samples.cfg\t8\n", one)
+        # Red if what the tree records does not reach what the lane hands the judge.
+        (here / MEMORY_RECORD).parent.mkdir(parents=True, exist_ok=True)
+        (here / MEMORY_RECORD).write_text(memory_text({samples_at: row}), encoding="utf-8")
+        own = units_cmd("--part", units[1].part)
+        expect("a measured unit names its own GB", own[1].endswith("\tWzApi/WzApi_samples.cfg\t4\n"), own)
+        (here / MEMORY_RECORD).write_text("{}", encoding="utf-8")
+        spoilt = units_cmd("--part", units[1].part)
+        expect("a record that does not read fails", spoilt[0] == 2 and MEMORY_SCHEMA in spoilt[2], spoilt)
+        (here / MEMORY_RECORD).unlink()
         expect("the trace checker's part names no unit", units_cmd("--part", API_TRACE_PART)[1] == "")
         unknown = units_cmd("--part", "root.Gone.gone.cfg")
         expect("a part the plan does not hold fails", unknown[0] == 2 and "is no unit" in unknown[2], unknown)
@@ -960,4 +1212,4 @@ if __name__ == "__main__":
     import tool_memory
 
     tool_memory.hold(__file__)
-    sys.exit(main(sys.argv[1:], Path.cwd(), system_run))
+    sys.exit(main(sys.argv[1:], Path.cwd(), system_run, LAY))

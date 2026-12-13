@@ -3,11 +3,14 @@
 //! The lane declaration `scripts/lib/lanes.toml` (`lane_decl.py`) and the one-line TOML reader
 //! it is read with (`wz_config.read_decl_toml`).
 
+use crate::error::Error;
 use crate::row_table;
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 use wz_corpus::glob_regex;
 use wz_corpus::py::{self, J};
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::Corpus;
 
 pub const DECL_PATH: &str = "scripts/lib/lanes.toml";
 /// Every schema word of the declaration, oldest first, and the keys each one added.
@@ -771,6 +774,49 @@ pub fn leg_packages(text: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// `lane_decl.unresolved`: what the entry names that the tree does not hold, a line each: a `decl`
+/// glob no path matches, a `packages` spec or a leg's package `is_package` refuses, a `legs` that
+/// is no table of legs. The lane's key cannot hold what such a name stood for.
+pub fn unresolved(
+    entry: &LaneDecl,
+    tree: &Corpus,
+    is_package: &dyn Fn(&str) -> bool,
+) -> Result<Vec<String>, Error> {
+    let mut out = vec![];
+    for pattern in &entry.decl {
+        let found = tree
+            .glob(pattern)
+            .map_err(|e| Error::Uncaught(format!("ValueError: {e}")))?;
+        if found.is_empty() {
+            out.push(format!("decl glob `{pattern}` matches no tracked path"));
+        }
+    }
+    for spec in entry.packages.iter().filter(|spec| !is_package(spec)) {
+        out.push(format!(
+            "package `{spec}` is a local package of no workspace"
+        ));
+    }
+    if entry.legs.is_empty() {
+        return Ok(out);
+    }
+    let Some(text) = tree.text(&entry.legs)? else {
+        out.push(format!("legs {} is not a tracked file", entry.legs));
+        return Ok(out);
+    };
+    match leg_packages(text) {
+        Ok(names) => {
+            for name in BTreeSet::from_iter(names).iter().filter(|n| !is_package(n)) {
+                out.push(format!(
+                    "a row of {} runs `{name}`, a local package of no workspace",
+                    entry.legs
+                ));
+            }
+        }
+        Err(err) => out.push(format!("legs {}: {err}", entry.legs)),
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -989,6 +1035,49 @@ mod tests {
         assert_eq!(leg_packages(legs).unwrap(), vec!["wz-a", "wz-b"]);
         assert!(leg_packages("# h\n\n\"wz-a:*:0\" = \"wz-a|hook\"\n").is_err());
         assert!(leg_packages("no table\n").is_err());
+    }
+
+    /// Red if a glob, a package, a leg table or a leg's package that names nothing is passed over.
+    #[test]
+    fn lane_decl_unresolved_says_what_the_tree_does_not_hold() {
+        let legs =
+            "# legs\n\n\"wz-a:filt:1\" = \"wz-a|hook|filt|\"\n\"wz-b:f:0\" = \"wz-b|lane|f|\"\n";
+        let tree = Corpus::in_memory([("docs/a.md", "a\n"), ("legs.toml", legs)]);
+        let words = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let entry = LaneDecl {
+            decl: words(&["docs/**"]),
+            packages: words(&[".:wz-a"]),
+            legs: "legs.toml".to_string(),
+            ..parse(GOOD).0[0].clone()
+        };
+        let known = |spec: &str| [".:wz-a", "wz-a", "wz-b"].contains(&spec);
+        assert_eq!(
+            unresolved(&entry, &tree, &known).unwrap(),
+            Vec::<String>::new()
+        );
+        let legs_at = |path: &str| LaneDecl {
+            legs: path.to_string(),
+            ..entry.clone()
+        };
+        let globbed = LaneDecl {
+            decl: words(&["docs/**", "gone/**"]),
+            ..entry.clone()
+        };
+        let moved = LaneDecl {
+            packages: words(&[".:wz-a", "crates:wz-a"]),
+            ..entry.clone()
+        };
+        for (stale, word) in [
+            (globbed, "decl glob `gone/**`"),
+            (moved, "package `crates:wz-a`"),
+            (legs_at("gone.toml"), "legs gone.toml is not"),
+            (legs_at("docs/a.md"), "legs docs/a.md: "),
+        ] {
+            let got = unresolved(&stale, &tree, &known).unwrap();
+            assert!(got.len() == 1 && got[0].contains(word), "{got:?}");
+        }
+        let got = unresolved(&entry, &tree, &|spec| known(spec) && spec != "wz-b").unwrap();
+        assert!(got.len() == 1 && got[0].contains("runs `wz-b`"), "{got:?}");
     }
 
     /// A tree keeps the declaration it was written in; each entry is read by the rules of the

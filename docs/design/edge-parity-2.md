@@ -607,6 +607,9 @@ made in it; `declare_on`'s and `declare_querier_into`'s bodies deleted. After L3
 engine's call is the relation's insert; this step does not wait on it. Estimate twin -700 / -1,100,
 client -400 / -700.
 
+What the landed step leaves: `declare_querier_into`, 366 B in the api image and 311 in `pdef`'s.
+It goes with the declaration's one step in the core (S2-3), as `edge-DR3b`.
+
 ### 8.7 DK1, the key expressions (withdrawn)
 
 Already in the code: the view constructors are one body over `how` flags (`key_from`), the relations

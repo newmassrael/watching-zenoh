@@ -1,9 +1,0 @@
-summary = '''
-Each thread the library starts named by its role and how many of the role's threads were started
-before it (the thread-names capability): the read task's threads read wz-read-00 and on, a team's
-owners wz-owner-00 and on, a stream's supervision wz-stream-00 and on. No function, type or value
-a program uses changes. Off, as in the zenoh-pico preset, a thread keeps the name of the thread
-that started it, as zenoh-pico's tasks are started with no name.
-'''
-change = "addition"
-adds = ["thread-names"]

@@ -40,10 +40,12 @@
 
 use core::net::SocketAddr;
 
-use crate::driver_loop::IterationEvent;
+use crate::driver_loop::{EventSink, IterationEvent};
+use crate::group_hold::Held;
 use crate::join_decode::{named_body, read_join};
 #[cfg(feature = "alloc")]
 use crate::link::RxBytes;
+use crate::member_row::MemberRow;
 #[cfg(feature = "reassembly")]
 use crate::multicast_dispatch::{ingest_multicast_fragment_in_place, LapseWalk, MemberChains};
 use crate::multicast_dispatch::{JoinOutcome, MulticastDispatcher, TableGrowth, TableRef};
@@ -196,13 +198,7 @@ impl MessageRead {
 /// network message handed up, attributed to its sender (see
 /// [`MulticastStatsRecorder`]); the datagram's bytes are the caller's to count,
 /// since it is the caller that read them. `&()` records nothing.
-pub fn dispatch_multicast_inbound<
-    F,
-    R,
-    Grow: TableGrowth,
-    const MAX_PEERS: usize,
-    W: crate::runtime_cell::WordCell,
->(
+pub fn dispatch_multicast_inbound<F, R, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     params: &MulticastParams,
     bytes: &[u8],
@@ -222,7 +218,7 @@ where
         #[cfg(feature = "alloc")]
         None,
         on_event,
-        &mut |_: usize| {},
+        &mut |_: usize, _: &mut W::Chains| {},
         stats,
     )
 }
@@ -234,7 +230,7 @@ pub fn dispatch_multicast_inbound_held<
     R,
     Grow: TableGrowth,
     const MAX_PEERS: usize,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     params: &MulticastParams,
@@ -245,7 +241,7 @@ pub fn dispatch_multicast_inbound_held<
     stats: &R,
 ) -> MulticastRxNext
 where
-    F: FnMut(IterationEvent<'_, '_>),
+    F: EventSink + ?Sized,
     R: MulticastStatsRecorder + ?Sized,
 {
     walk_multicast_inbound(
@@ -255,7 +251,7 @@ where
         #[cfg(feature = "alloc")]
         None,
         on_event,
-        &mut |_: usize| {},
+        &mut |_: usize, _: &mut W::Chains| {},
         stats,
     )
 }
@@ -279,7 +275,7 @@ pub fn dispatch_multicast_inbound_in<
     R,
     Grow: TableGrowth,
     const MAX_PEERS: usize,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     params: &MulticastParams,
@@ -303,7 +299,7 @@ where
         },
         Some(unit),
         on_event,
-        &mut |_: usize| {},
+        &mut |_: usize, _: &mut W::Chains| {},
         stats,
     )
 }
@@ -315,14 +311,7 @@ where
 ///
 /// `on_evict` is handed the pool-slot index of a member the walk drops, before
 /// the slot recycles; see [`dispatch_multicast_message`].
-fn walk_multicast_inbound<
-    F,
-    R,
-    E,
-    Grow: TableGrowth,
-    const MAX_PEERS: usize,
-    W: crate::runtime_cell::WordCell,
->(
+fn walk_multicast_inbound<F, R, E, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
@@ -332,8 +321,8 @@ fn walk_multicast_inbound<
     stats: &R,
 ) -> MulticastRxNext
 where
-    F: FnMut(IterationEvent<'_, '_>),
-    E: FnMut(usize),
+    F: EventSink + ?Sized,
+    E: FnMut(usize, &mut W::Chains),
     R: MulticastStatsRecorder + ?Sized,
 {
     let GroupDatagram { bytes, src, now_ms } = datagram;
@@ -389,14 +378,7 @@ fn unwrap_batch(params: &MulticastParams, datagram: &[u8]) -> Option<alloc::vec:
 /// [`RxBytes`] that `bytes` was taken from; each message of the batch is handed
 /// to [`dispatch_multicast_message`] with the range of it that starts at that
 /// message.
-fn walk_multicast_batch<
-    F,
-    R,
-    E,
-    Grow: TableGrowth,
-    const MAX_PEERS: usize,
-    W: crate::runtime_cell::WordCell,
->(
+fn walk_multicast_batch<F, R, E, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
@@ -406,8 +388,8 @@ fn walk_multicast_batch<
     stats: &R,
 ) -> MulticastRxNext
 where
-    F: FnMut(IterationEvent<'_, '_>),
-    E: FnMut(usize),
+    F: EventSink + ?Sized,
+    E: FnMut(usize, &mut W::Chains),
     R: MulticastStatsRecorder + ?Sized,
 {
     let GroupDatagram { bytes, src, now_ms } = datagram;
@@ -427,7 +409,7 @@ where
             },
             #[cfg(feature = "alloc")]
             msg_unit.as_ref(),
-            on_event,
+            Held::of(on_event),
             on_evict,
             stats,
         );
@@ -475,19 +457,19 @@ fn dispatch_multicast_message<
     Grow: TableGrowth,
     const MAX_PEERS: usize,
     const LENT: bool,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     #[cfg(feature = "alloc")] origin: Option<&RxBytes>,
-    on_event: &mut F,
+    mut on_event: Held<'_, F>,
     on_evict: &mut E,
     stats: &R,
 ) -> MessageRead
 where
-    F: FnMut(IterationEvent<'_, '_>),
-    E: FnMut(usize),
+    F: EventSink + ?Sized,
+    E: FnMut(usize, &mut W::Chains),
     R: MulticastStatsRecorder + ?Sized,
 {
     let GroupDatagram { bytes, src, now_ms } = datagram;
@@ -520,7 +502,12 @@ where
             MessageRead::unread(MulticastRxNext::Fragment)
         }
         _ => group_control::<F, R, E, Grow, MAX_PEERS, LENT, W>(
-            dispatcher, params, datagram, on_event, on_evict, stats,
+            dispatcher,
+            params,
+            datagram,
+            &mut on_event,
+            on_evict,
+            stats,
         ),
     }
 }
@@ -536,18 +523,18 @@ fn group_control<
     Grow: TableGrowth,
     const MAX_PEERS: usize,
     const LENT: bool,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
-    on_event: &mut F,
+    on_event: &mut Held<'_, F>,
     on_evict: &mut E,
     stats: &R,
 ) -> MessageRead
 where
-    F: crate::driver_loop::EventSink + ?Sized,
-    E: FnMut(usize),
+    F: EventSink + ?Sized,
+    E: FnMut(usize, &mut W::Chains),
     R: MulticastStatsRecorder + ?Sized,
 {
     let GroupDatagram { bytes, src, now_ms } = datagram;
@@ -587,14 +574,12 @@ where
                     // the Join's terms, so a Join it turns away there is a refusal and not an
                     // incompatible Join, whatever it advertises. zenoh-pico reads the terms first,
                     // and its rule meets the cap where the member is admitted.
-                    // SAFETY (each `exclusive` of this arm): a JOIN changes the table before
-                    // anything of it is handed out, and no hand-out is made while the change is.
                     if params.join_rule == GroupJoinRule::Zenoh {
                         // Whatever it advertises, another node's Join from a member's address
                         // says that the member is gone: what the member's lease would free only
                         // once the address falls silent, which the node now there keeps it from.
                         if dispatcher
-                            .get()
+                            .get(on_event.hold())
                             .peer_zid_by_src(src)
                             .is_some_and(|held| held != zid.as_slice())
                         {
@@ -606,7 +591,10 @@ where
                                 on_event,
                             );
                         }
-                        if unsafe { dispatcher.exclusive() }.turn_away_at_capacity(src) {
+                        if dispatcher
+                            .exclusive(on_event.hold())
+                            .turn_away_at_capacity(src)
+                        {
                             return done;
                         }
                     }
@@ -624,7 +612,8 @@ where
                             // A known member's Join under zenoh's rule admits and seeds
                             // nothing: it is read against what the member was admitted by.
                             if params.join_rule == GroupJoinRule::Zenoh
-                                && unsafe { dispatcher.exclusive() }
+                                && dispatcher
+                                    .exclusive(on_event.hold())
                                     .judge_rejoin(&zid, src, &baseline, peer_offers_qos, now_ms)
                                     .is_some()
                             {
@@ -636,7 +625,7 @@ where
                             // the one fact that separates a new peer from a live
                             // peer's periodic beacon.
                             #[cfg(feature = "transport-qos")]
-                            let admission = unsafe { dispatcher.exclusive() }.ingest_join_qos(
+                            let admission = dispatcher.exclusive(on_event.hold()).ingest_join_qos(
                                 zid,
                                 src,
                                 baseline,
@@ -644,7 +633,8 @@ where
                                 now_ms,
                             );
                             #[cfg(not(feature = "transport-qos"))]
-                            let admission = unsafe { dispatcher.exclusive() }
+                            let admission = dispatcher
+                                .exclusive(on_event.hold())
                                 .ingest_join(zid, src, baseline, now_ms);
                             // R2728 — announce the ARRIVAL, the half this surface
                             // lacked: the departure event has existed since R311y784
@@ -659,7 +649,7 @@ where
                             // beacon must NOT re-announce: a consumer that builds
                             // per-peer state on arrival would rebuild it every join
                             // interval.
-                            if matches!(admission, JoinOutcome::Admitted) {
+                            if matches!(admission, JoinOutcome::Admitted | JoinOutcome::Returned) {
                                 on_event.event(IterationEvent::MulticastPeerArrived(
                                     MulticastPeerArrived {
                                         peer: MulticastPeerId::from_wire(
@@ -668,6 +658,7 @@ where
                                         // The role the judge admitted it by.
                                         whatami,
                                         locator: src,
+                                        after_gap: matches!(admission, JoinOutcome::Returned),
                                     },
                                 ));
                             }
@@ -684,7 +675,7 @@ where
                             // then.
                             #[cfg(feature = "reassembly")]
                             dispatcher
-                                .get()
+                                .get(on_event.hold())
                                 .record_peer_patch(src, crate::multicast_join::join_patch(&view));
                         }
                         Err(mismatch) => {
@@ -703,7 +694,9 @@ where
                             // `drop_by_src_with` is a no-op when nothing is admitted at
                             // `src`, so the departure event cannot be manufactured for a
                             // peer that never existed.
-                            unsafe { dispatcher.exclusive() }.note_incompatible_join();
+                            dispatcher
+                                .exclusive(on_event.hold())
+                                .note_incompatible_join();
                             if params.join_rule == GroupJoinRule::Pico
                                 && matches!(
                                     mismatch,
@@ -728,7 +721,7 @@ where
             stats.transport_message_received();
             // A liveness ping refreshes the sender's lease (robustness if its
             // JOIN beacons are lost).
-            dispatcher.get().refresh_by_src(src, now_ms);
+            dispatcher.get(on_event.hold()).refresh_by_src(src, now_ms);
             MessageRead::unread(MulticastRxNext::Done)
         }
         Some(wire_const::T_MID_CLOSE) => {
@@ -792,20 +785,20 @@ fn let_go_of_member<
     Grow: TableGrowth,
     F,
     E,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     src: SocketAddr,
     reason: MulticastPeerLostReason,
     on_evict: &mut E,
-    on_event: &mut F,
+    on_event: &mut Held<'_, F>,
 ) where
-    F: crate::driver_loop::EventSink + ?Sized,
-    E: FnMut(usize),
+    F: EventSink + ?Sized,
+    E: FnMut(usize, &mut W::Chains),
 {
     let mut dropped = None;
-    // SAFETY: no hand-out is made while the table is changed.
-    unsafe { dispatcher.exclusive() }
+    dispatcher
+        .exclusive(on_event.hold())
         .drop_by_src_evicting(src, reason, on_evict, |lost| dropped = Some(lost));
     if let Some(lost) = dropped {
         on_event.event(IterationEvent::MulticastPeerLost(lost));
@@ -823,21 +816,22 @@ fn dispatch_multicast_frame_in_place<
     Grow: TableGrowth,
     const MAX_PEERS: usize,
     const LENT: bool,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     datagram: GroupDatagram<&[u8]>,
     walk: FrameWalk,
-    on_event: &mut F,
+    on_event: Held<'_, F>,
     on_evict: &mut E,
     stats: &R,
 ) -> FrameRead
 where
-    F: crate::driver_loop::EventSink + ?Sized,
-    E: FnMut(usize),
+    F: EventSink + ?Sized,
+    E: FnMut(usize, &mut W::Chains),
     R: MulticastStatsRecorder + ?Sized,
 {
-    match crate::inbound::parse_frame_in_place(dispatcher.get().chain_rules(), datagram.bytes) {
+    let rules = dispatcher.get(on_event.hold()).chain_rules();
+    match crate::inbound::parse_frame_in_place(rules, datagram.bytes) {
         Some(Ok((head, payload_at)))
             if head.ext_admission() == crate::ext_admit::ExtAdmission::Admissible =>
         {
@@ -885,7 +879,7 @@ fn member_frame_in_place<
     Grow: TableGrowth,
     const MAX_PEERS: usize,
     const LENT: bool,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     datagram: GroupDatagram<&[u8]>,
@@ -894,13 +888,13 @@ fn member_frame_in_place<
         usize,
     ),
     walk: FrameWalk,
-    on_event: &mut F,
+    mut on_event: Held<'_, F>,
     on_evict: &mut E,
     stats: &R,
 ) -> FrameRead
 where
-    F: crate::driver_loop::EventSink + ?Sized,
-    E: FnMut(usize),
+    F: EventSink + ?Sized,
+    E: FnMut(usize, &mut W::Chains),
     R: MulticastStatsRecorder + ?Sized,
 {
     let GroupDatagram { bytes, src, now_ms } = datagram;
@@ -918,14 +912,16 @@ where
             reliable,
             sn,
         };
-        let judged = dispatcher.get().admit_member_head(src, head, now_ms);
+        let judged = dispatcher
+            .get(on_event.hold())
+            .admit_member_head(src, head, now_ms);
         if lets_go && judged.reliable_gap(reliable).is_some() {
             let_go_of_member::<LENT, MAX_PEERS, _, _, _, _>(
                 dispatcher,
                 src,
                 MulticastPeerLostReason::ReliableGap,
                 on_evict,
-                on_event,
+                &mut on_event,
             );
             return FrameRead::ended(MulticastRxNext::Done, bytes);
         }
@@ -967,41 +963,25 @@ where
 /// (`place`: its reliability, SN and band), through what the group keeps of that member (its
 /// scope, its declarations, aliases and namespace) and the host's admission gate, as the group's
 /// receive lends a frame it admitted. Answers what the walk answers
-/// ([`EventSink::walk_lent`](crate::driver_loop::EventSink::walk_lent)).
-pub(crate) fn lend_member_records<
-    F,
-    R,
-    Grow: TableGrowth,
-    const MAX_PEERS: usize,
-    W: crate::runtime_cell::WordCell,
->(
+/// ([`EventSink::walk_lent`]).
+pub(crate) fn lend_member_records<F, R, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     src: SocketAddr,
     records: &[u8],
     place: (bool, u64, crate::qos::Priority),
     may_stop: bool,
-    on_event: &mut F,
+    mut on_event: Held<'_, F>,
     stats: &R,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError>
 where
-    F: crate::driver_loop::EventSink + ?Sized,
+    F: EventSink + ?Sized,
     R: MulticastStatsRecorder + ?Sized,
 {
     let (reliable, sn, priority) = place;
     #[cfg(not(all(feature = "transport-stats", feature = "alloc")))]
     let _ = stats;
-    // Each record is asked of the host's admission gate before it is handed, after the member's
-    // scope. The sink is the gate's type from here,
-    // so the walk's methods are its `EventSink`'s.
-    #[cfg(feature = "multicast-ingress-gate")]
-    use crate::driver_loop::EventSink as _;
-    #[cfg(feature = "multicast-ingress-gate")]
-    let mut gated =
-        crate::multicast_dispatch::GatedSink::new(dispatcher.get().ingress_gate(), on_event);
-    #[cfg(feature = "multicast-ingress-gate")]
-    let on_event = &mut gated;
     let member = dispatcher
-        .get()
+        .get(on_event.hold())
         .peer_zid_by_src(src)
         .map(MulticastPeerId::from_wire);
     if let Some(member) = member {
@@ -1014,7 +994,7 @@ where
         }
     };
     let walk = crate::driver_loop::LentWalk::new(
-        dispatcher.get().chain_rules(),
+        dispatcher.get(on_event.hold()).chain_rules(),
         records,
         reliable,
         sn,
@@ -1024,26 +1004,41 @@ where
         &mut counted,
     );
     #[cfg(all(feature = "alloc", feature = "codec-declare",))]
-    let walk = walk.with_member(dispatcher.get().member_sender(src));
+    let walk = walk.with_member(dispatcher.get(on_event.hold()).member_sender(src));
+    // SAFETY: the walk holds the sink's lock again after each record one of these is asked of, so
+    // it is held as the next is asked, and as they are let go of.
+    #[cfg(any(
+        feature = "routing-namespace",
+        feature = "multicast-declarations",
+        feature = "multicast-ingress-gate"
+    ))]
+    let rows = unsafe { dispatcher.across_records() };
     // The member's declarations are absorbed as it sent them, then its namespace strips each
     // record's key or drops the record, before the record is lent; a key it named through its own
     // alias is carried as its literal.
     #[cfg(feature = "multicast-declarations")]
-    let mut ingress = dispatcher.get().member_ingress(src);
+    let mut ingress = rows.member_ingress(src);
     #[cfg(feature = "multicast-declarations")]
     let walk = match ingress.as_mut() {
         Some(ingress) => walk.with_admission(ingress),
         None => walk,
     }
-    .with_aliases(dispatcher.get().member_aliases(src));
+    .with_aliases(rows.member_aliases(src));
     // The member's namespace strips each record's key, or drops the record, before it is lent.
     #[cfg(all(feature = "routing-namespace", not(feature = "multicast-declarations")))]
-    let mut namespace = dispatcher.get().namespace_scope(src);
+    let mut namespace = rows.namespace_scope(src);
     #[cfg(all(feature = "routing-namespace", not(feature = "multicast-declarations")))]
     let walk = match namespace.as_deref_mut() {
         Some(ingress) => walk.with_admission(ingress),
         None => walk,
     };
+    let on_event = on_event.lend();
+    // Each record is asked of the host's admission gate before it is handed, after the member's
+    // scope.
+    #[cfg(feature = "multicast-ingress-gate")]
+    let mut gated = crate::multicast_dispatch::GatedSink::new(rows.ingress_gate(), on_event);
+    #[cfg(feature = "multicast-ingress-gate")]
+    let on_event = &mut gated;
     on_event.walk_lent(walk)
 }
 
@@ -1070,7 +1065,7 @@ pub fn dispatch_multicast_inbound_reassembling<
     S,
     R,
     Grow: TableGrowth,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
     P,
 >(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
@@ -1112,7 +1107,7 @@ pub fn dispatch_multicast_inbound_reassembling_in<
     S,
     R,
     Grow: TableGrowth,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
     P,
 >(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
@@ -1159,7 +1154,7 @@ fn walk_multicast_inbound_reassembling<
     S,
     R,
     Grow: TableGrowth,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
     P,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
@@ -1172,7 +1167,7 @@ fn walk_multicast_inbound_reassembling<
 ) where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
-    F: FnMut(IterationEvent<'_, '_>),
+    F: EventSink + ?Sized,
     R: MulticastStatsRecorder + ?Sized,
 {
     let GroupDatagram { bytes, src, now_ms } = datagram;
@@ -1218,7 +1213,7 @@ fn walk_multicast_batch_reassembling<
     S,
     R,
     Grow: TableGrowth,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
     P,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
@@ -1231,7 +1226,7 @@ fn walk_multicast_batch_reassembling<
 ) where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
-    F: FnMut(IterationEvent<'_, '_>),
+    F: EventSink + ?Sized,
     R: MulticastStatsRecorder + ?Sized,
 {
     let GroupDatagram { bytes, src, now_ms } = datagram;
@@ -1256,8 +1251,8 @@ fn walk_multicast_batch_reassembling<
             },
             #[cfg(feature = "alloc")]
             msg_unit.as_ref(),
-            on_event,
-            &mut |idx: usize| reasm.let_go(idx),
+            Held::of(on_event),
+            &mut |idx: usize, chains: &mut W::Chains| reasm.let_go(idx, chains),
             stats,
         );
         match read.next {
@@ -1302,11 +1297,11 @@ fn walk_multicast_batch_reassembling<
 fn reassembling_tail<
     F,
     const MAX_PEERS: usize,
-    M: MemberChains,
+    M: MemberChains<W::Chains>,
     R,
     Grow: TableGrowth,
     const LENT: bool,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut M,
@@ -1316,7 +1311,7 @@ fn reassembling_tail<
     on_event: &mut F,
     stats: &R,
 ) where
-    F: crate::driver_loop::EventSink + ?Sized,
+    F: EventSink + ?Sized,
     R: MulticastStatsRecorder + ?Sized,
 {
     let GroupDatagram {
@@ -1324,19 +1319,20 @@ fn reassembling_tail<
         src,
         now_ms,
     } = datagram;
+    let mut on_event = Held::of(on_event);
     match next {
         MulticastRxNext::Done => {}
         MulticastRxNext::FrameOutOfOrder { reliable, priority } => {
-            clear_member_channel(dispatcher, reasm, src, priority, reliable)
+            let held = on_event.hold();
+            clear_member_channel(dispatcher, held, reasm, src, priority, reliable)
         }
         MulticastRxNext::Fragment => {
             // A walk that lends stages the fragment from where its datagram lies and lends the
             // records of a completed chain; one whose own chain a participant must refuse is
             // dropped whole, as zenoh's decode of a fragment refuses it.
             if LENT {
-                if let Some(Ok(fragment)) =
-                    crate::inbound::parse_fragment_in_place(dispatcher.get().chain_rules(), msg)
-                {
+                let rules = dispatcher.get(on_event.hold()).chain_rules();
+                if let Some(Ok(fragment)) = crate::inbound::parse_fragment_in_place(rules, msg) {
                     if fragment.0.ext_admission() == crate::ext_admit::ExtAdmission::Admissible {
                         stage_member_fragment::<_, MAX_PEERS, _, _, _, LENT, _>(
                             dispatcher,
@@ -1356,7 +1352,7 @@ fn reassembling_tail<
             }
         }
         MulticastRxNext::Close => {
-            member_closed::<F, MAX_PEERS, M, Grow, LENT, W>(dispatcher, reasm, src, on_event)
+            member_closed::<F, MAX_PEERS, M, Grow, LENT, W>(dispatcher, reasm, src, &mut on_event)
         }
     }
 }
@@ -1369,18 +1365,22 @@ fn reassembling_tail<
 #[cfg(feature = "reassembly")]
 fn clear_member_channel<
     const MAX_PEERS: usize,
-    M: MemberChains,
+    M: MemberChains<W::Chains>,
     Grow: TableGrowth,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
+    held: crate::group_hold::Hold<'_>,
     reasm: &mut M,
     src: SocketAddr,
     priority: crate::qos::Priority,
     reliable: bool,
 ) {
-    if let Some(idx) = dispatcher.get().peer_index_by_src(src) {
-        reasm.clear_channel(idx, priority, reliable);
+    let table = dispatcher.exclusive(held);
+    if let Some(idx) = table.peer_index_by_src(src) {
+        if let Some(chains) = table.member_chains_mut(idx) {
+            reasm.clear_channel(idx, chains, priority, reliable);
+        }
     }
 }
 
@@ -1392,24 +1392,25 @@ fn clear_member_channel<
 fn member_closed<
     F,
     const MAX_PEERS: usize,
-    M: MemberChains,
+    M: MemberChains<W::Chains>,
     Grow: TableGrowth,
     const LENT: bool,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut M,
     src: SocketAddr,
-    on_event: &mut F,
+    on_event: &mut Held<'_, F>,
 ) where
-    F: crate::driver_loop::EventSink + ?Sized,
+    F: EventSink + ?Sized,
 {
-    if let Some(idx) = dispatcher.get().peer_index_by_src(src) {
-        reasm.let_go(idx);
-    }
     let mut closed = None;
-    // SAFETY: no hand-out is made while the table is changed.
-    unsafe { dispatcher.exclusive() }.close_by_src_with(src, |lost| closed = Some(lost));
+    dispatcher.exclusive(on_event.hold()).drop_by_src_evicting(
+        src,
+        MulticastPeerLostReason::Closed,
+        |idx, chains| reasm.let_go(idx, chains),
+        |lost| closed = Some(lost),
+    );
     if let Some(lost) = closed {
         on_event.event(IterationEvent::MulticastPeerLost(lost));
     }
@@ -1424,11 +1425,11 @@ fn member_closed<
 fn stage_member_fragment<
     F,
     const MAX_PEERS: usize,
-    M: MemberChains,
+    M: MemberChains<W::Chains>,
     R,
     Grow: TableGrowth,
     const LENT: bool,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut M,
@@ -1438,10 +1439,10 @@ fn stage_member_fragment<
         usize,
     ),
     lets_go: bool,
-    on_event: &mut F,
+    on_event: Held<'_, F>,
     stats: &R,
 ) where
-    F: crate::driver_loop::EventSink + ?Sized,
+    F: EventSink + ?Sized,
     R: MulticastStatsRecorder + ?Sized,
 {
     let GroupDatagram {
@@ -1472,13 +1473,13 @@ fn stage_member_fragment<
             stats.network_record_received(zid, record.priority, &record.class)
         },
     );
-    if jumped {
+    if let Some(mut on_event) = jumped {
         let_go_of_member::<LENT, MAX_PEERS, _, _, _, _>(
             dispatcher,
             src,
             MulticastPeerLostReason::ReliableGap,
-            &mut |idx: usize| reasm.let_go(idx),
-            on_event,
+            &mut |idx: usize, chains: &mut W::Chains| reasm.let_go(idx, chains),
+            &mut on_event,
         );
     }
 }
@@ -1536,17 +1537,16 @@ pub struct GroupResume {
 /// aliases or gates what a member sends) reads the datagram whole, as
 /// [`dispatch_multicast_inbound_reassembling`] does, and never stops. A group that compresses its
 /// batches has the batch read whole too, lent from the buffer the decompression wrote.
-///
-/// [`EventSink::takes_another`]: crate::driver_loop::EventSink::takes_another
 #[cfg(feature = "reassembly")]
 pub fn dispatch_multicast_inbound_kept<
     const MAX_PEERS: usize,
     const SLOTS: usize,
     const CAP: usize,
     S,
+    F,
     R,
     Grow: TableGrowth,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
     P,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
@@ -1554,12 +1554,13 @@ pub fn dispatch_multicast_inbound_kept<
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     walk: GroupWalk,
-    on_event: &mut dyn crate::driver_loop::EventSink,
+    on_event: &mut F,
     stats: &R,
 ) -> Option<GroupResume>
 where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
+    F: crate::driver_loop::EventSink + ?Sized,
     R: MulticastStatsRecorder + ?Sized,
 {
     walk_group_kept(dispatcher, reasm, params, datagram, walk, on_event, stats)
@@ -1570,20 +1571,22 @@ where
 #[cfg(feature = "reassembly")]
 pub(crate) fn walk_group_kept<
     const MAX_PEERS: usize,
-    M: MemberChains,
+    M: MemberChains<W::Chains>,
+    F,
     R,
     Grow: TableGrowth,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut M,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     walk: GroupWalk,
-    on_event: &mut dyn crate::driver_loop::EventSink,
+    on_event: &mut F,
     stats: &R,
 ) -> Option<GroupResume>
 where
+    F: crate::driver_loop::EventSink + ?Sized,
     R: MulticastStatsRecorder + ?Sized,
 {
     let GroupDatagram { bytes, src, now_ms } = datagram;
@@ -1629,23 +1632,23 @@ where
 /// whose control arm is the group's (a JOIN, a KeepAlive, a Close). A head refused whole ends the
 /// walk: a member has no session to tell.
 #[cfg(feature = "reassembly")]
-fn walk_kept<const MAX_PEERS: usize, M: MemberChains, R, Grow, W: crate::runtime_cell::WordCell>(
+fn walk_kept<const MAX_PEERS: usize, M: MemberChains<W::Chains>, F, R, Grow, W: MemberRow>(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut M,
     params: &MulticastParams,
     datagram: GroupDatagram<&[u8]>,
     walk: GroupWalk,
-    on_event: &mut dyn crate::driver_loop::EventSink,
+    on_event: &mut F,
     stats: &R,
 ) -> Option<GroupResume>
 where
+    F: crate::driver_loop::EventSink + ?Sized,
     R: MulticastStatsRecorder + ?Sized,
     Grow: TableGrowth,
 {
     use crate::unit_walk::Head;
     let GroupDatagram { bytes, src, now_ms } = datagram;
     let GroupWalk { resume, may_stop } = walk;
-    let rules = dispatcher.get().chain_rules();
     let lets_go = gap_lets_go(params);
     let from = resume.map(|resume| (resume.message, resume.record));
     let (_, stop) =
@@ -1655,6 +1658,9 @@ where
                 src,
                 now_ms,
             };
+            // Held once a message of the datagram: the records of the one before let the lock go.
+            let mut held = Held::of(&mut *on_event);
+            let rules = dispatcher.get(held.hold()).chain_rules();
             let used = match crate::unit_walk::read_head(rules, msg) {
                 Head::Frame(head, payload_at) => {
                     let read = member_frame_in_place::<_, _, _, _, MAX_PEERS, true, _>(
@@ -1666,8 +1672,8 @@ where
                             may_stop,
                             lets_go,
                         },
-                        on_event,
-                        &mut |idx: usize| reasm.let_go(idx),
+                        held,
+                        &mut |idx: usize, chains: &mut W::Chains| reasm.let_go(idx, chains),
                         stats,
                     );
                     if let Some(stopped) = read.stopped_at {
@@ -1677,7 +1683,15 @@ where
                         MulticastRxNext::Done => read.end,
                         // A frame the SN gate refused clears its channel's chain and ends the walk.
                         MulticastRxNext::FrameOutOfOrder { reliable, priority } => {
-                            clear_member_channel(dispatcher, reasm, src, priority, reliable);
+                            let held = Held::of(&mut *on_event);
+                            clear_member_channel(
+                                dispatcher,
+                                held.hold(),
+                                reasm,
+                                src,
+                                priority,
+                                reliable,
+                            );
                             msg.len()
                         }
                         MulticastRxNext::Close | MulticastRxNext::Fragment => msg.len(),
@@ -1691,7 +1705,7 @@ where
                         message,
                         (head, payload_at),
                         lets_go,
-                        on_event,
+                        held,
                         stats,
                     );
                     msg.len()
@@ -1703,21 +1717,23 @@ where
                         dispatcher,
                         params,
                         message,
-                        on_event,
-                        &mut |idx: usize| reasm.let_go(idx),
+                        &mut held,
+                        &mut |idx: usize, chains: &mut W::Chains| reasm.let_go(idx, chains),
                         stats,
                     );
                     match read.next {
                         MulticastRxNext::Close => {
                             member_closed::<_, MAX_PEERS, _, _, true, _>(
-                                dispatcher, reasm, src, on_event,
+                                dispatcher, reasm, src, &mut held,
                             );
                             msg.len()
                         }
                         _ => read.step(msg).unwrap_or(msg.len()),
                     }
                 }
-                Head::Refused(..) => msg.len(),
+                // A group member has no session to end its batch by: the reason and the decode's
+                // error are told to no one.
+                Head::Refused(_why, _error) => msg.len(),
                 // Only a link's receive reads a unit as a lean batch.
                 #[cfg(all(feature = "transport-lowlatency", feature = "session-unicast"))]
                 Head::Lean => msg.len(),
@@ -1743,7 +1759,7 @@ pub fn sweep_multicast_reassembling<
     const CAP: usize,
     S,
     Grow: TableGrowth,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
     P,
 >(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
@@ -1760,7 +1776,7 @@ where
         &mut TableRef::of(dispatcher),
         reasm,
         now_ms,
-        on_event,
+        &mut Held::of(on_event),
     )
 }
 
@@ -1774,7 +1790,7 @@ pub fn sweep_multicast_kept<
     const CAP: usize,
     S,
     Grow: TableGrowth,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
     P,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
@@ -1787,7 +1803,7 @@ where
     P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     F: FnMut(IterationEvent<'_, '_>),
 {
-    sweep_group_kept(dispatcher, reasm, now_ms, on_event)
+    sweep_group_kept(dispatcher, reasm, now_ms, &mut Held::of(on_event))
 }
 
 /// [`sweep_multicast_kept`] with the members' fragments rejoined in `chains`, the face's Router
@@ -1796,17 +1812,17 @@ where
 pub(crate) fn sweep_group_kept<
     F,
     const MAX_PEERS: usize,
-    M: MemberChains,
+    M: MemberChains<W::Chains>,
     Grow: TableGrowth,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     chains: &mut M,
     now_ms: u64,
-    on_event: &mut F,
+    on_event: &mut Held<'_, F>,
 ) -> u64
 where
-    F: FnMut(IterationEvent<'_, '_>),
+    F: EventSink + ?Sized,
 {
     sweep_reassembling::<F, MAX_PEERS, M, Grow, true, W>(dispatcher, chains, now_ms, on_event)
 }
@@ -1816,20 +1832,22 @@ where
 fn sweep_reassembling<
     F,
     const MAX_PEERS: usize,
-    M: MemberChains,
+    M: MemberChains<W::Chains>,
     Grow: TableGrowth,
     const LENT: bool,
-    W: crate::runtime_cell::WordCell,
+    W: MemberRow,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut M,
     now_ms: u64,
-    on_event: &mut F,
+    on_event: &mut Held<'_, F>,
 ) -> u64
 where
-    F: FnMut(IterationEvent<'_, '_>),
+    F: EventSink + ?Sized,
 {
-    reasm.sweep_deadlines(now_ms, on_event);
+    reasm.sweep_deadlines(now_ms, &mut |event: IterationEvent<'_, '_>| {
+        on_event.event(event)
+    });
     // The two observers serve two different consumers and both are used here:
     // the slot INDEX aborts this node's own chains (private bookkeeping), the
     // DEPARTURE tells the application which peer went quiet. They are separate
@@ -1837,12 +1855,15 @@ where
     // Each expired member is let go of, and only then its departure handed out; the one walk
     // reads the next lapse of those left.
     let mut walk = LapseWalk::new();
-    // SAFETY (`exclusive`): no hand-out is made while the table is changed.
     while let Some(departed) =
-        unsafe { dispatcher.exclusive() }.sweep_one(now_ms, &mut walk, &mut |at| reasm.let_go(at))
+        dispatcher
+            .exclusive(on_event.hold())
+            .sweep_one(now_ms, &mut walk, &mut |at, chains| {
+                reasm.let_go(at, chains)
+            })
     {
         if let Some(lost) = departed {
-            on_event(IterationEvent::MulticastPeerLost(lost));
+            on_event.event(IterationEvent::MulticastPeerLost(lost));
         }
     }
     walk.next_due_ms()
@@ -1916,6 +1937,46 @@ mod batch_walk_tests {
         assert!(d.create().open());
         assert!(!d.notify_link_ready().release());
         d
+    }
+
+    /// The buffers of one member of the group ([`OwnTable`]), heap ones.
+    #[cfg(feature = "reassembly")]
+    type OwnBufs = crate::face_rejoin::RejoinPair<crate::chain_staging::HeapChain<4096>>;
+
+    /// A group's table whose rows hold their members' buffers.
+    #[cfg(feature = "reassembly")]
+    type OwnTable = MulticastDispatcher<
+        4,
+        crate::table_growth::FixedTable,
+        crate::member_row::RowWithChains<core::cell::Cell<u64>, OwnBufs>,
+    >;
+
+    /// What the members of an [`OwnTable`] claim their buffers of: four at most.
+    #[cfg(feature = "reassembly")]
+    type OwnChains =
+        crate::face_rejoin::MemberRejoin<4, 4096, crate::chain_staging::HeapStaging<4, 4096>>;
+
+    /// A running group whose rows hold their members' buffers, and what those are claimed of.
+    #[cfg(feature = "reassembly")]
+    fn running_own() -> (OwnTable, OwnChains) {
+        let mut d = OwnTable::new(MulticastConfig::new(5_000));
+        assert!(d.create().open());
+        assert!(!d.notify_link_ready().release());
+        let staging = crate::chain_staging::BuildsOwnStorage::new();
+        (d, OwnChains::new(staging))
+    }
+
+    /// Whether row `row` of `d` holds a buffer of its reliable channel.
+    #[cfg(feature = "reassembly")]
+    fn holds_reliable(d: &mut OwnTable, row: usize) -> bool {
+        d.member_chains_mut(row)
+            .is_some_and(|bufs| bufs.holds(true))
+    }
+
+    /// How many buffers the members of `chains`'s group may still claim.
+    #[cfg(feature = "reassembly")]
+    fn claims_left(chains: &OwnChains) -> usize {
+        crate::chain_staging::ChainStaging::available(chains.staging())
     }
 
     /// R311y633 (§17.6) — a multicast datagram carrying a JOIN AND a data
@@ -2809,7 +2870,8 @@ mod batch_walk_tests {
         /// The member as the table holds it: its role, and whether a quiet 2 s loses it.
         fn stands(mut d: MulticastDispatcher<4>) -> (WhatAmI, bool) {
             let member = d.members().next().expect("the member stands");
-            let lost = d.sweep(2_010) != 0;
+            d.sweep(2);
+            let lost = d.walk_to(2_010, |_| {}, |_| {}) != 0;
             (member.whatami, lost)
         }
         let as_admitted = (WhatAmI::Peer, false);
@@ -2993,6 +3055,7 @@ mod batch_walk_tests {
         polls: usize,
         lost: Vec<MulticastPeerLostReason>,
         arrived: usize,
+        returned: usize,
     }
 
     impl Heard {
@@ -3000,6 +3063,9 @@ mod batch_walk_tests {
             match event {
                 IterationEvent::Poll(_) => self.polls += 1,
                 IterationEvent::MulticastPeerLost(lost) => self.lost.push(lost.reason),
+                IterationEvent::MulticastPeerArrived(arrived) if arrived.after_gap => {
+                    self.returned += 1;
+                }
                 IterationEvent::MulticastPeerArrived(_) => self.arrived += 1,
                 _ => {}
             }
@@ -3108,10 +3174,10 @@ mod batch_walk_tests {
             assert_eq!(
                 feed(&mut d, &local, &peer_join(&[0x22; 4]), 5),
                 Heard {
-                    arrived: 1,
+                    returned: 1,
                     ..Heard::default()
                 },
-                "{mode:?}: its next JOIN admits it again"
+                "{mode:?}: its next JOIN admits it again, told as its return after the gap"
             );
             assert_eq!(
                 feed(&mut d, &local, &frame_at(0, true), 6),
@@ -3246,16 +3312,11 @@ mod batch_walk_tests {
     /// datagram the transport keeps, and is handed once, whole, at its last fragment; the buffer
     /// goes back then. A jump of the member's reliable channel lets the member go and gives back
     /// the buffer of its partial message. Turned red by a kept walk that stages a member's
-    /// fragment anywhere but its own row (`MemberChains::rejoin`), or that lets a member go and
+    /// fragment anywhere but its own row (`MemberChains::stage`), or that lets a member go and
     /// keeps its buffers (`MemberChains::let_go`).
     #[test]
     #[cfg(all(feature = "reassembly", feature = "codec-push"))]
     fn a_members_fragments_rejoin_in_its_own_buffers_on_the_kept_walk() {
-        use crate::chain_staging::{BuildsOwnStorage, HeapStaging};
-        use crate::face_rejoin::MemberRejoin;
-
-        type Rows = MemberRejoin<4, 4, 4096, HeapStaging<4, 4096>>;
-
         /// One fragment of the member's reliable channel at `sn`, with no markers.
         fn fragment(sn: u8, more: bool, payload: &[u8]) -> Vec<u8> {
             let more = if more {
@@ -3280,8 +3341,8 @@ mod batch_walk_tests {
         }
 
         fn feed(
-            d: &mut MulticastDispatcher<4>,
-            rows: &mut Rows,
+            d: &mut OwnTable,
+            rows: &mut OwnChains,
             local: &MulticastParams,
             unit: &[u8],
             now_ms: u64,
@@ -3326,8 +3387,7 @@ mod batch_walk_tests {
         let (head, tail) = push.split_at(push.len() / 2);
 
         let mut local = params(&[0x11; 4]);
-        let mut d = running::<4>();
-        let mut rows = Rows::new(HeapStaging::new());
+        let (mut d, mut rows) = running_own();
         feed(&mut d, &mut rows, &local, &silent_join, 0);
         let row = d
             .peer_index_by_src(PEER)
@@ -3337,7 +3397,7 @@ mod batch_walk_tests {
             Walked::default()
         );
         assert!(
-            rows.holds(row, true),
+            holds_reliable(&mut d, row),
             "the first fragment claims the row's buffer"
         );
         assert_eq!(
@@ -3349,7 +3409,7 @@ mod batch_walk_tests {
             "handed once, whole"
         );
         assert!(
-            !rows.holds(row, true),
+            !holds_reliable(&mut d, row),
             "the buffer goes back with the message"
         );
 
@@ -3360,7 +3420,7 @@ mod batch_walk_tests {
         {
             feed(&mut d, &mut rows, &local, &fragment(2, true, head), 3);
             assert!(
-                rows.holds(row, true),
+                holds_reliable(&mut d, row),
                 "CONTROL: a partial message holds the buffer"
             );
             assert_eq!(
@@ -3368,20 +3428,16 @@ mod batch_walk_tests {
                 1,
                 "the jump lets the member go"
             );
-            assert!(!rows.holds(row, true), "and its buffer with it");
+            assert!(!holds_reliable(&mut d, row), "and its buffer with it");
+            assert_eq!(claims_left(&rows), 4, "which the next member may claim");
         }
     }
     /// The frames a member's datagram `unit` lends on the walk of a datagram the transport keeps,
     /// counted by the report of each (an empty frame reports one).
     #[cfg(feature = "reassembly")]
     fn kept_frames(
-        d: &mut MulticastDispatcher<4>,
-        rows: &mut crate::face_rejoin::MemberRejoin<
-            4,
-            4,
-            4096,
-            crate::chain_staging::HeapStaging<4, 4096>,
-        >,
+        d: &mut OwnTable,
+        rows: &mut OwnChains,
         local: &MulticastParams,
         unit: &[u8],
     ) -> usize {
@@ -3413,7 +3469,7 @@ mod batch_walk_tests {
 
     /// The frames a member's datagram `unit` lends on the walk of a whole datagram.
     #[cfg(feature = "reassembly")]
-    fn whole_frames(d: &mut MulticastDispatcher<4>, local: &MulticastParams, unit: &[u8]) -> usize {
+    fn whole_frames(d: &mut OwnTable, local: &MulticastParams, unit: &[u8]) -> usize {
         let mut polls = 0usize;
         dispatch_multicast_inbound(
             d,
@@ -3440,9 +3496,6 @@ mod batch_walk_tests {
     #[test]
     #[cfg(feature = "reassembly")]
     fn a_members_frame_whose_own_chain_must_be_refused_is_lent_nothing() {
-        use crate::chain_staging::{BuildsOwnStorage, HeapStaging};
-        use crate::face_rejoin::MemberRejoin;
-
         /// An empty reliable `Frame` at `sn` whose own chain is `chain`.
         fn frame_with(sn: u8, chain: &[u8]) -> Vec<u8> {
             let mut unit = alloc::vec![
@@ -3461,8 +3514,7 @@ mod batch_walk_tests {
         const UNKNOWN_MANDATORY: &[u8] = &[0x1F];
 
         let local = params(&[0x11; 4]);
-        let mut d = running::<4>();
-        let mut rows = MemberRejoin::<4, 4, 4096, HeapStaging<4, 4096>>::new(HeapStaging::new());
+        let (mut d, mut rows) = running_own();
         assert_eq!(
             kept_frames(&mut d, &mut rows, &local, &peer_join(&[0x22; 4])),
             0
@@ -3506,12 +3558,8 @@ mod batch_walk_tests {
     #[test]
     #[cfg(feature = "reassembly")]
     fn a_members_two_frames_in_one_datagram_are_both_lent() {
-        use crate::chain_staging::{BuildsOwnStorage, HeapStaging};
-        use crate::face_rejoin::MemberRejoin;
-
         let local = params(&[0x11; 4]);
-        let mut d = running::<4>();
-        let mut rows = MemberRejoin::<4, 4, 4096, HeapStaging<4, 4096>>::new(HeapStaging::new());
+        let (mut d, mut rows) = running_own();
         kept_frames(&mut d, &mut rows, &local, &peer_join(&[0x22; 4]));
         let mut two = frame_at(0, true);
         two.extend_from_slice(&frame_at(1, true));
@@ -3529,6 +3577,110 @@ mod batch_walk_tests {
         );
     }
 
+    /// How the records of a member's datagram of two frames, of two Pushes and of one, are handed
+    /// by the walk of a whole datagram, or by that of one the transport keeps (`kept`), to a host
+    /// that lets its lock go for each: a session of the namespace `myns`, or of none.
+    #[cfg(all(feature = "reassembly", feature = "codec-push", feature = "rx-push"))]
+    fn locked_walk(kept: bool, namespaced: bool) -> crate::group_hold::Locked {
+        let local = params(&[0x11; 4]);
+        let (mut d, mut rows) = running_own();
+        #[cfg(feature = "routing-namespace")]
+        if namespaced {
+            d.set_namespace(crate::namespace::Namespace::with_keys(
+                crate::keyexpr_prefix::OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
+                crate::table_hasher::TableHasher::from_seeds(1, 2),
+            ));
+        }
+        #[cfg(not(feature = "routing-namespace"))]
+        let _ = namespaced;
+        kept_frames(&mut d, &mut rows, &local, &peer_join(&[0x22; 4]));
+        let mut unit = Vec::new();
+        for (sn, keys) in [(0, &["myns/a", "myns/b"][..]), (1, &["myns/c"][..])] {
+            unit.extend(frame_at(sn, true));
+            for key in keys {
+                unit.extend(wz_codecs_test_support::TestWire::wire(
+                    &crate::push_build::build_push_literal(key, b"v").expect("a literal put"),
+                ));
+            }
+        }
+        let datagram = GroupDatagram {
+            bytes: unit.as_slice(),
+            src: PEER,
+            now_ms: 1,
+        };
+        let mut sink = crate::group_hold::Locked::default();
+        let mut table = TableRef::of(&mut d);
+        if kept {
+            let whole = GroupWalk {
+                resume: None,
+                may_stop: false,
+            };
+            let stopped = walk_group_kept(
+                &mut table,
+                &mut rows,
+                &local,
+                datagram,
+                whole,
+                &mut sink,
+                &(),
+            );
+            assert_eq!(stopped, None, "a walk that may not stop goes to the end");
+        } else {
+            let GroupDatagram { bytes, src, now_ms } = datagram;
+            let next = dispatch_multicast_inbound_held(
+                &mut table,
+                &local,
+                bytes,
+                src,
+                now_ms,
+                &mut sink,
+                &(),
+            );
+            assert!(matches!(next, MulticastRxNext::Done), "got {next:?}");
+        }
+        sink
+    }
+
+    /// A host that lets its lock go for each record is asked to take it where the walk next
+    /// reaches the members' table, at the next message of the datagram, and not for the next
+    /// record of a frame, which reads nothing of the table. A build that keeps each member's
+    /// declarations asks the member's row for every record, and so is asked to take it after each.
+    /// Turned red by a walk that reaches the table without a hold made since the record before
+    /// (`Held::of` made once for the datagram: one take), or by one that takes it after every
+    /// record of a member whose row is asked nothing (`read_lent_records`' `reaches`).
+    #[cfg(all(feature = "reassembly", feature = "codec-push", feature = "rx-push"))]
+    #[test]
+    fn a_datagrams_records_let_the_lock_go_until_the_walk_next_reaches_the_table() {
+        let expected = if cfg!(feature = "multicast-declarations") {
+            (4, [true, true, true].to_vec())
+        } else {
+            (2, [true, false, true].to_vec())
+        };
+        for kept in [false, true] {
+            let walked = locked_walk(kept, false);
+            assert_eq!((walked.takes, walked.handed), expected, "kept: {kept}");
+        }
+    }
+
+    /// The walk of a member whose records its namespace strips asks the member's row for each, so
+    /// the lock is held again after every record, the last too, as the row is let go of. Turned
+    /// red by a walk that asks the row of a record with the lock let go of by the one before
+    /// (`read_lent_records`' `reaches`).
+    #[cfg(all(
+        feature = "reassembly",
+        feature = "codec-push",
+        feature = "rx-push",
+        feature = "routing-namespace"
+    ))]
+    #[test]
+    fn a_namespaced_members_records_are_each_asked_of_its_row_under_the_lock() {
+        for kept in [false, true] {
+            let walked = locked_walk(kept, true);
+            assert_eq!(walked.handed, [true, true, true], "kept: {kept}");
+            assert_eq!((walked.takes, walked.held), (4, true), "kept: {kept}");
+        }
+    }
+
     /// On the walk of a datagram the transport keeps, a member's stale reliable `Frame` gives
     /// back the buffer of the member's partial message on that channel, and its `Close` lets the
     /// member go, told once, with the buffer of the partial message it had begun since. The
@@ -3539,9 +3691,6 @@ mod batch_walk_tests {
     #[test]
     #[cfg(feature = "reassembly")]
     fn a_members_stale_frame_and_its_close_end_its_partial_message_on_the_kept_walk() {
-        use crate::chain_staging::{BuildsOwnStorage, HeapStaging};
-        use crate::face_rejoin::MemberRejoin;
-
         /// A fragment of the member's reliable channel at `sn` that more follow, with no markers.
         fn first_fragment(sn: u8) -> Vec<u8> {
             alloc::vec![
@@ -3556,8 +3705,8 @@ mod batch_walk_tests {
 
         /// The departures the kept walk of `unit` told.
         fn lost(
-            d: &mut MulticastDispatcher<4>,
-            rows: &mut MemberRejoin<4, 4, 4096, HeapStaging<4, 4096>>,
+            d: &mut OwnTable,
+            rows: &mut OwnChains,
             local: &MulticastParams,
             unit: &[u8],
         ) -> usize {
@@ -3594,8 +3743,7 @@ mod batch_walk_tests {
             &MulticastTxConduits::new(sn::mask_from_res(member.seq_num_res)),
         ));
         let local = params(&[0x11; 4]);
-        let mut d = running::<4>();
-        let mut rows = MemberRejoin::<4, 4, 4096, HeapStaging<4, 4096>>::new(HeapStaging::new());
+        let (mut d, mut rows) = running_own();
         assert_eq!(lost(&mut d, &mut rows, &local, &silent_join), 0);
         let row = d
             .peer_index_by_src(PEER)
@@ -3603,30 +3751,31 @@ mod batch_walk_tests {
 
         lost(&mut d, &mut rows, &local, &first_fragment(0));
         assert!(
-            rows.holds(row, true),
+            holds_reliable(&mut d, row),
             "the first fragment claims the buffer"
         );
         lost(&mut d, &mut rows, &local, &frame_at(0, false));
         assert!(
-            rows.holds(row, true),
+            holds_reliable(&mut d, row),
             "CONTROL: a frame of the other channel leaves the partial message"
         );
         lost(&mut d, &mut rows, &local, &frame_at(0, true));
         assert!(
-            !rows.holds(row, true),
+            !holds_reliable(&mut d, row),
             "a stale frame gives back its channel's partial message"
         );
         assert!(d.peer_index_by_src(PEER).is_some(), "and keeps the member");
 
         lost(&mut d, &mut rows, &local, &first_fragment(1));
-        assert!(rows.holds(row, true), "a new partial message");
+        assert!(holds_reliable(&mut d, row), "a new partial message");
         assert_eq!(
             lost(&mut d, &mut rows, &local, &[wire_const::T_MID_CLOSE, 0x00]),
             1,
             "the Close lets the member go, told once"
         );
         assert!(d.peer_index_by_src(PEER).is_none(), "the member is gone");
-        assert!(!rows.holds(row, true), "and its buffer with it");
+        assert!(!holds_reliable(&mut d, row), "and its buffer with it");
+        assert_eq!(claims_left(&rows), 4, "which the next member may claim");
     }
 }
 
@@ -3691,8 +3840,8 @@ mod held_table_tests {
         let place = TablePlace::<4>::new();
         // SAFETY: nothing else reaches the place yet.
         let mut prepared = unsafe { place.prepare(MulticastConfig::new(5_000)) };
-        // SAFETY: nothing is handed out while the session is brought up.
-        let table = unsafe { prepared.exclusive() };
+        // SAFETY: nothing else reaches the place, and nothing is handed out.
+        let table = prepared.exclusive(unsafe { crate::group_hold::Hold::assume() });
         assert!(table.create().open());
         assert!(!table.notify_link_ready().release());
         place
@@ -3719,7 +3868,7 @@ mod held_table_tests {
             &join_then_keep_alive(),
             PEER,
             1_000,
-            &mut |event| {
+            &mut |event: IterationEvent<'_, '_>| {
                 if let IterationEvent::MulticastPeerArrived(arrived) = event {
                     // SAFETY: read while the walk hands the arrival out, the table held shared.
                     let table = unsafe { place.read() }.expect("built");
@@ -3780,7 +3929,7 @@ mod held_table_tests {
                 &join_then_keep_alive(),
                 PEER,
                 1_000,
-                &mut |event| {
+                &mut |event: IterationEvent<'_, '_>| {
                     if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
                         guard = None;
                         ask.send(()).expect("the reader listens");
@@ -4190,6 +4339,15 @@ mod gated_lent_tests {
         assert_eq!(lent_with(false), (2, 0), "CONTROL: both lent, none owned");
         assert_eq!(lent_with(true), (1, 0), "the refused one handed nowhere");
     }
+
+    /// The sink that asks the gate takes its host's lock where the walk asks for it. Turned red
+    /// by a `GatedSink` that does not pass the asking on.
+    #[test]
+    fn a_gated_sink_asks_its_host_to_hold_its_lock() {
+        let mut host = crate::group_hold::Locked::default();
+        crate::multicast_dispatch::GatedSink::new(None, &mut host).hold();
+        assert_eq!((host.held, host.takes), (true, 1));
+    }
 }
 
 /// A group's records stripped by the member's namespace where the walk lends them.
@@ -4244,9 +4402,10 @@ mod namespaced_lent_tests {
         assert!(d.create().open());
         assert!(!d.notify_link_ready().release());
         if namespaced {
-            d.set_namespace(
+            d.set_namespace(crate::namespace::Namespace::with_keys(
                 crate::keyexpr_prefix::OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
-            );
+                crate::table_hasher::TableHasher::from_seeds(1, 2),
+            ));
         }
         let member = params(&[0x22; 4]);
         let mut unit = encode_join(
@@ -4358,9 +4517,10 @@ mod declared_lent_tests {
         assert!(d.create().open());
         assert!(!d.notify_link_ready().release());
         if namespaced {
-            d.set_namespace(
+            d.set_namespace(crate::namespace::Namespace::with_keys(
                 crate::keyexpr_prefix::OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
-            );
+                crate::table_hasher::TableHasher::from_seeds(1, 2),
+            ));
         }
         let member = params(&[0x22; 4]);
         let mut unit = encode_join(

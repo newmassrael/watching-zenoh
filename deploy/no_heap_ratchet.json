@@ -243,12 +243,22 @@
       "locked": true,
       "debt": null
     },
+    "link-history-gate": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "link-peer": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
     },
     "link-redial": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "link-report": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -363,12 +373,22 @@
       "locked": true,
       "debt": null
     },
+    "peer-slots": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "placed-channels": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
     },
     "publication-options": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "publication-targets": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -424,6 +444,11 @@
       "debt": null
     },
     "querier-get": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "query-request-id": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -790,9 +815,19 @@
         "link-facts"
       ]
     },
+    "link-history-gate": {
+      "families": [
+        "link-history-gate"
+      ]
+    },
     "link-peer": {
       "families": [
         "link-peer"
+      ]
+    },
+    "link-report": {
+      "families": [
+        "link-report"
       ]
     },
     "link-set-reads": {
@@ -908,6 +943,11 @@
         "subscriber-receive-small"
       ]
     },
+    "peer-slots": {
+      "families": [
+        "peer-slots"
+      ]
+    },
     "placed-channels": {
       "families": [
         "placed-channels"
@@ -919,6 +959,11 @@
     "publication-options": {
       "families": [
         "publication-options"
+      ]
+    },
+    "publication-targets": {
+      "families": [
+        "publication-targets"
       ]
     },
     "publish-retry": {
@@ -947,6 +992,11 @@
       "families": [
         "behaviours-get",
         "behaviours-reply"
+      ]
+    },
+    "query-request-id": {
+      "families": [
+        "query-request-id"
       ]
     },
     "queryable": {

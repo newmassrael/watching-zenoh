@@ -48,6 +48,7 @@ use core::fmt;
 use core::marker::PhantomData;
 use core::ptr;
 
+use crate::bounded::Storage;
 use crate::policy_binding::{Driven, LimitKind};
 
 /// The quota of a bound: the most the running code admits, or no bound at all.
@@ -859,22 +860,32 @@ impl<L: LimitSpec<Value = Quota>, const HELD: usize> Limited<L, HELD> {
     /// Whether the table this bound limits admits a holder that would leave `count` in it. Asked
     /// before any state changes, with the count the request would leave (`occupied + 1`, or a
     /// size), so a quota lowered under what is held keeps what is in and refuses what is new.
-    ///
-    /// Where the build's domain is one value and that value is the capacity the storage was sized
-    /// by, the storage is the bound: it refuses the same request this would. Nothing is read or
-    /// compared then, decided in a `const` block when the build is compiled, so an image that
-    /// fixes the bound carries no comparison of its own.
+    /// A table that keeps its rows by a storage policy asks [`Self::admits_in`].
     pub const fn admits(&self, count: usize) -> bool {
-        if const { L::DOMAIN.is_singleton() && storage_is_the_bound::<L>() } {
+        self.get().admits(count)
+    }
+
+    /// [`Self::admits`], asked by a table that then puts the holder in storage of the policy
+    /// `P` and hands back that storage's own refusal.
+    ///
+    /// Where the build's domain is one value, that value is the capacity the storage was sized by
+    /// and `P` enforces a capacity, the storage is the bound: it refuses the same request this
+    /// would. Nothing is read or compared then, decided in a `const` block when the build is
+    /// compiled, so an image that fixes the bound carries no comparison of its own. A policy that
+    /// grows refuses nothing by itself, whatever the build sized by the limit, so the bound is
+    /// compared there.
+    pub const fn admits_in<P: Storage>(&self, count: usize) -> bool {
+        if const { P::ENFORCES_CAPACITY && L::DOMAIN.is_singleton() && storage_is_the_bound::<L>() }
+        {
             true
         } else {
-            self.get().admits(count)
+            self.admits(count)
         }
     }
 }
 
 /// Whether the build's value of `L` is the capacity its storage was sized by, so that storage
-/// refuses past the value by itself.
+/// that enforces its capacity refuses past the value by itself.
 const fn storage_is_the_bound<L: LimitSpec<Value = Quota>>() -> bool {
     match (L::CAPACITY, L::DEFAULT.most()) {
         (Some(capacity), Some(most)) => capacity == most,
@@ -1995,6 +2006,37 @@ mod tests {
         LimitDomain::parameter(1, 16, None).keeping(LimitValue::Integer(17), false);
     }
 
+    /// A bound of a row's own bytes the build fixes at that room is left to the rows of a policy
+    /// that refuses past it, and compared in a table whose rows grow, which would keep any length.
+    /// Turned red by an `admits_in` that reads the build alone and not the policy. A caller that
+    /// names no storage is compared too: the bound cannot tell what would refuse in its place.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_bound_the_build_fixes_is_compared_where_the_rows_grow() {
+        use crate::bounded::{Heap, Static};
+
+        struct Fixed8;
+        impl LimitSpec for Fixed8 {
+            type Value = Quota;
+            const LIMIT: &'static str = "TEST_FIXED";
+            const DRIVEN: Option<Driven> = Some(Driven::Remote);
+            const READ_FROM_SNAPSHOT: bool = true;
+            const CAPACITY: Option<usize> = Some(8);
+            const DOMAIN: LimitDomain =
+                LimitDomain::bound(Self::CAPACITY).keeping(LimitValue::Integer(8), true);
+            const DEFAULT: Quota = Quota::at_most(8);
+        }
+
+        let fixed = Limited::<Fixed8, { Fixed8::HELD }>::build_default();
+        assert_eq!(core::mem::size_of_val(&fixed), 0, "held in no byte");
+        assert!(fixed.admits_in::<Heap>(8));
+        assert!(!fixed.admits_in::<Heap>(9));
+        assert!(!fixed.admits(9), "no storage is named to refuse it");
+        assert!(fixed.admits_in::<Static>(9), "left to the row's own room");
+        let open = Limited::<Sized8, 1>::select(Quota::at_most(2)).expect("inside");
+        assert!(!open.admits_in::<Static>(3), "a stated bound is compared");
+    }
+
     #[test]
     fn a_quota_is_held_in_one_word_and_a_selection_outside_the_domain_is_refused() {
         assert_eq!(core::mem::size_of::<Quota>(), core::mem::size_of::<usize>());
@@ -2223,7 +2265,13 @@ mod tests {
     fn an_unset_rule_keeps_every_value_on_a_target_with_an_operating_system() {
         assert!(!limit_defaults_only(Some("full")));
         assert!(limit_defaults_only(Some("defaults")));
-        assert_eq!(limit_defaults_only(None), cfg!(target_os = "none"));
+        // Nothing after a build whose engine lends at the open and that has no door for a limit
+        // states one, on any target.
+        let doorless = cfg!(feature = "limits-lent-at-open") && !cfg!(feature = "limit-selection");
+        assert_eq!(
+            limit_defaults_only(None),
+            cfg!(target_os = "none") || doorless
+        );
     }
 
     /// A value the open selects at or under the build's is lent as selected, `0` included: a

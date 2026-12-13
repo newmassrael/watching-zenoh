@@ -235,7 +235,7 @@ fn run(cx: &Context) -> Report {
         Ok(corpus) => corpus,
         Err(e) => return fail(e.to_string()),
     };
-    let md = match corpus.cargo_metadata("crates", &["--format-version=1", "--no-deps"]) {
+    let md = match corpus.cargo_metadata("", &["--format-version=1", "--no-deps"]) {
         Ok(md) => md,
         Err(e) => return fail(e.to_string()),
     };
@@ -253,7 +253,7 @@ fn run(cx: &Context) -> Report {
         Ok(tables) => tables,
         Err(e) => return fail(e),
     };
-    let manifest = cx.root().join("crates").join("Cargo.toml");
+    let manifest = cx.root().join("Cargo.toml");
     census(&tables, &manifest.display().to_string())
 }
 

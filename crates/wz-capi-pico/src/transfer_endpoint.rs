@@ -542,27 +542,34 @@ unsafe impl SizedOut for zext_transfer_endpoint_event_t {
 }
 
 impl zext_transfer_endpoint_event_t {
-    /// The numbers of a transfer offered, with the bits of those a message said.
-    fn offered(offer: &Offer) -> Self {
-        let mut event = Self {
-            id: offer.id,
-            ..Self::default()
-        };
-        let said = [
-            (offer.sender, ZEXT_TRANSFER_HAS_SENDER, &mut event.sender),
-            (offer.target, ZEXT_TRANSFER_HAS_TARGET, &mut event.target),
-            (offer.total, ZEXT_TRANSFER_HAS_TOTAL, &mut event.total),
-            (offer.key, ZEXT_TRANSFER_HAS_KEY, &mut event.key),
-        ];
-        let mut has = 0;
-        for (value, bit, field) in said {
+    /// Say the numbers of `offer`, with the bits of those a message said.
+    fn say(&mut self, offer: &Offer) {
+        self.id = offer.id;
+        for (value, bit, field) in [
+            (offer.sender, ZEXT_TRANSFER_HAS_SENDER, &mut self.sender),
+            (offer.target, ZEXT_TRANSFER_HAS_TARGET, &mut self.target),
+            (offer.total, ZEXT_TRANSFER_HAS_TOTAL, &mut self.total),
+            (offer.key, ZEXT_TRANSFER_HAS_KEY, &mut self.key),
+        ] {
             if let Some(value) = value {
                 *field = value;
-                has |= bit;
+                self.has |= bit;
             }
         }
-        event.has = has;
-        event
+    }
+
+    /// Say that `offer` holds `place`, and whether the program is asked of it.
+    fn say_held(
+        &mut self,
+        kind: zext_transfer_event_kind_t,
+        place: usize,
+        offer: &Offer,
+        asks: bool,
+    ) {
+        self.kind = kind;
+        self.place = u32::try_from(place).unwrap_or(u32::MAX);
+        self.asks = u8::from(asks);
+        self.say(offer);
     }
 }
 
@@ -1552,7 +1559,9 @@ pub unsafe extern "C" fn zext_transfer_endpoint_next_event(
             Ok(out) => out,
             Err(code) => return code,
         };
-        out.put(&zext_transfer_endpoint_event_t::default());
+        // One event, written field by field: each way an event is told says only its own.
+        let mut told = zext_transfer_endpoint_event_t::default();
+        out.put(&told);
         let Some(state) = behind::<State>(word(this_)) else {
             return Z_ERR_NULL;
         };
@@ -1560,23 +1569,15 @@ pub unsafe extern "C" fn zext_transfer_endpoint_next_event(
         let Some(event) = state.endpoint.next_event() else {
             return ZEXT_ERR_NOT_FOUND;
         };
-        let told = match event {
-            Event::Offered { place, offer, asks } => zext_transfer_endpoint_event_t {
-                kind: ZEXT_TRANSFER_EVENT_OFFERED,
-                place: u32::try_from(place).unwrap_or(u32::MAX),
-                asks: u8::from(asks),
-                ..zext_transfer_endpoint_event_t::offered(&offer)
-            },
+        match event {
+            Event::Offered { place, offer, asks } => {
+                told.say_held(ZEXT_TRANSFER_EVENT_OFFERED, place, &offer, asks);
+            }
             Event::Received { place, offer, asks } => {
                 let whole = state.endpoint.whole(place).unwrap_or(&[]);
-                zext_transfer_endpoint_event_t {
-                    kind: ZEXT_TRANSFER_EVENT_RECEIVED,
-                    place: u32::try_from(place).unwrap_or(u32::MAX),
-                    asks: u8::from(asks),
-                    whole: whole.as_ptr(),
-                    whole_len: whole.len(),
-                    ..zext_transfer_endpoint_event_t::offered(&offer)
-                }
+                told.say_held(ZEXT_TRANSFER_EVENT_RECEIVED, place, &offer, asks);
+                told.whole = whole.as_ptr();
+                told.whole_len = whole.len();
             }
             Event::Failed {
                 offer,
@@ -1584,14 +1585,13 @@ pub unsafe extern "C" fn zext_transfer_endpoint_next_event(
                 reason,
                 bytes,
             } => {
-                let offered = zext_transfer_endpoint_event_t::offered(&offer);
-                zext_transfer_endpoint_event_t {
-                    kind: ZEXT_TRANSFER_EVENT_FAILED,
-                    failure: failure_of(why),
-                    reason: reason.unwrap_or(0),
-                    has: offered.has | reason.map_or(0, |_| ZEXT_TRANSFER_HAS_REASON),
-                    bytes,
-                    ..offered
+                told.kind = ZEXT_TRANSFER_EVENT_FAILED;
+                told.say(&offer);
+                told.failure = failure_of(why);
+                told.bytes = bytes;
+                if let Some(reason) = reason {
+                    told.reason = reason;
+                    told.has |= ZEXT_TRANSFER_HAS_REASON;
                 }
             }
             Event::ReceiverEnded {
@@ -1600,22 +1600,22 @@ pub unsafe extern "C" fn zext_transfer_endpoint_next_event(
                 end,
                 result,
                 answer,
-            } => zext_transfer_endpoint_event_t {
-                kind: ZEXT_TRANSFER_EVENT_RECEIVER_ENDED,
-                message,
-                receiver,
-                end: end_of(end),
-                answer: answer.map_or(ZEXT_TRANSFER_ANSWER_NONE, answer_of),
-                result: result.unwrap_or(0),
-                has: result.map_or(0, |_| ZEXT_TRANSFER_HAS_RESULT),
-                ..zext_transfer_endpoint_event_t::default()
-            },
-            Event::Over { message } => zext_transfer_endpoint_event_t {
-                kind: ZEXT_TRANSFER_EVENT_OVER,
-                message,
-                ..zext_transfer_endpoint_event_t::default()
-            },
-        };
+            } => {
+                told.kind = ZEXT_TRANSFER_EVENT_RECEIVER_ENDED;
+                told.message = message;
+                told.receiver = receiver;
+                told.end = end_of(end);
+                told.answer = answer.map_or(ZEXT_TRANSFER_ANSWER_NONE, answer_of);
+                if let Some(result) = result {
+                    told.result = result;
+                    told.has |= ZEXT_TRANSFER_HAS_RESULT;
+                }
+            }
+            Event::Over { message } => {
+                told.kind = ZEXT_TRANSFER_EVENT_OVER;
+                told.message = message;
+            }
+        }
         out.put(&told);
         Z_OK
     })

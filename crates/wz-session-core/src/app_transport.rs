@@ -39,12 +39,12 @@ use alloc::sync::Arc;
 use core::task::Waker;
 
 pub use crate::app_link_table::DriveRefused;
-#[cfg(target_has_atomic = "ptr")]
-use crate::app_link_table::LentQueues;
 use crate::app_link_table::{
     AppLinkKind, AppLinkTable, DatagramFacts, DatagramMeta, Due, Effects, InboundRefusal, Lender,
     LinkHandle, LinkInterest, ProgramEvent, ProgramOpen, ProgramSend,
 };
+#[cfg(target_has_atomic = "ptr")]
+use crate::app_link_table::{KeptQueues, LentQueues};
 use crate::limit_binding::Quota;
 #[cfg(target_has_atomic = "ptr")]
 use crate::limits::SessionLimits;
@@ -458,16 +458,20 @@ pub struct SessionTransport {
 }
 
 /// A session's lend of rows to its transport's table ([`SessionTransport::lend_rows`]), given
-/// back when it drops ([`AppLinkTable::withdraw`]): held by what holds the session's links, so the
-/// rows go back with them and before the storage they lie in.
+/// back when it drops, and with it `K`, what the storage the rows lie in stands by. The storage
+/// cannot go back before the rows do, whatever order the session's parts go in: an open that is
+/// refused lets go of its arena before the links it was handed. A lease forgotten keeps both.
 #[cfg(target_has_atomic = "ptr")]
-pub struct RowsLease {
+pub struct RowsLease<K> {
     transport: Arc<AppTransport>,
     lender: Lender,
+    /// Held for its drop alone, which a field's is after the drop of what holds it: after the rows
+    /// are withdrawn.
+    _hold: K,
 }
 
 #[cfg(target_has_atomic = "ptr")]
-impl Drop for RowsLease {
+impl<K> Drop for RowsLease<K> {
     fn drop(&mut self) {
         let lender = self.lender;
         self.transport.with(|table| table.withdraw(lender));
@@ -491,12 +495,14 @@ impl SessionTransport {
         self.transport.with(|table| table.count_rows(links, ports));
     }
 
-    /// Lend the transport's table `queues`, storage of the session's, as the rows of its links
-    /// ([`AppLinkTable::lend_rows`]): every link the session opens from now on, and every one the
+    /// Lend the transport's table `queues`, storage of the session's, as the rows of its links:
+    /// every link the session opens from now on, and every one the
     /// program accepts on its listeners, takes one of them and none past them. Storage of no row,
     /// or rows held to a bound narrower than the session's, is lent nothing, and the session's
-    /// links take rows of the heap. The lease gives the rows back when it drops.
-    pub fn lend_rows(&mut self, queues: LentQueues) -> Option<RowsLease> {
+    /// links take rows of the heap. The lease gives the rows back when it drops, and what they were
+    /// kept by after them.
+    pub fn lend_rows<K>(&mut self, lent: KeptQueues<K>) -> Option<RowsLease<K>> {
+        let KeptQueues { queues, hold } = lent;
         debug_assert_eq!(
             queues.queue(),
             self.queue,
@@ -512,6 +518,7 @@ impl SessionTransport {
         Some(RowsLease {
             transport: Arc::clone(&self.transport),
             lender,
+            _hold: hold,
         })
     }
 
@@ -622,7 +629,10 @@ mod tests {
             queue,
             rows: None,
         };
-        let lease = session.lend_rows(queues).expect("one row lent");
+        // SAFETY: the test holds the storage past the lease.
+        let lease = session
+            .lend_rows(unsafe { queues.kept_by(()) })
+            .expect("one row lent");
         assert!(session.rows.is_some());
         let link = session
             .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
@@ -656,6 +666,55 @@ mod tests {
         );
     }
 
+    /// What a session's storage stands by goes after its rows left the table, and only then: the
+    /// storage itself is the hold here, given back as the lease drops. CONTROL: the lease standing,
+    /// the hold is not dropped and the table holds the row. Turned red by a lease that drops its
+    /// hold before it withdraws the rows, or one that keeps no hold.
+    #[test]
+    fn a_lease_gives_the_storage_back_after_its_rows() {
+        /// The storage of a lend, which notes the rows the table reaches as it goes.
+        struct Noting {
+            _storage: TestSpan,
+            transport: Arc<AppTransport>,
+            rows_left: Arc<Mutex<Option<usize>>>,
+        }
+
+        impl Drop for Noting {
+            fn drop(&mut self) {
+                let rows = self.transport.with(|table| table.lent_rows());
+                *self.rows_left.lock().unwrap() = Some(rows);
+            }
+        }
+
+        let queue = Quota::at_most(64);
+        let (storage, queues) = TestSpan::lend(1, 0, queue);
+        let (_calls, transport) = transport();
+        let transport = Arc::new(transport);
+        let mut session = SessionTransport {
+            transport: Arc::clone(&transport),
+            queue,
+            rows: None,
+        };
+        let rows_left = Arc::new(Mutex::new(None));
+        let hold = Noting {
+            _storage: storage,
+            transport: Arc::clone(&transport),
+            rows_left: Arc::clone(&rows_left),
+        };
+        // SAFETY: the hold owns the storage.
+        let lease = session
+            .lend_rows(unsafe { queues.kept_by(hold) })
+            .expect("one row lent");
+        assert_eq!(transport.with(|table| table.lent_rows()), 1, "CONTROL");
+        assert_eq!(*rows_left.lock().unwrap(), None, "CONTROL: the hold stands");
+        drop(lease);
+        assert_eq!(
+            *rows_left.lock().unwrap(),
+            Some(0),
+            "the rows left the table before the storage went back"
+        );
+    }
+
     /// Two sessions over one transport each open in the rows of their own storage, and the one
     /// that closes first takes its rows back alone: its link refuses what the program hands in
     /// and no link of the table, the other session's or a session's on the heap, writes into the
@@ -676,6 +735,9 @@ mod tests {
             rows: None,
         };
         let (mut first, mut second, heap) = (session(), session(), session());
+        // SAFETY: the test holds each storage past its lease.
+        let (first_queues, second_queues) =
+            unsafe { (first_queues.kept_by(()), second_queues.kept_by(())) };
         let first_lease = first.lend_rows(first_queues).expect("lent");
         let second_lease = second.lend_rows(second_queues).expect("lent");
         assert_ne!(
@@ -740,7 +802,8 @@ mod tests {
         };
         // SAFETY: no row: nothing is reached through the pointer.
         let none = unsafe { LentQueues::over(core::ptr::NonNull::dangling(), 0, 0, queue) };
-        assert!(session.lend_rows(none).is_none());
+        // SAFETY: no row lies in it.
+        assert!(session.lend_rows(unsafe { none.kept_by(()) }).is_none());
         assert_eq!(session.rows, None);
         assert!(session
             .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")

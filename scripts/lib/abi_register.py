@@ -21,6 +21,9 @@ every file that states a number is generated from the register.
                                  catalogs and the tokens (section Check), of the checkout, or of
                                  the index (S ':', the pre-commit hook) or a commit (S '<rev>:');
                                  reads no compiler
+    abi_register.py --added A..B the findings of --check on the commit B that the commit A, what B
+                                 grew from, has not: what the change between them brings, judged
+                                 before it is submitted (scripts/lib/land_preflight.py)
     abi_register.py --landed S   refuse a commit (S '<rev>:') that holds a pending record: main
                                  never does, because the landing filed them (pre-push gate 1b)
     abi_register.py --shown [S]  print, as JSON by family, what each revision says to a reader
@@ -133,6 +136,59 @@ summary or baseline_reason says. Rows the merge base holds are the record of wha
 not judged again (check 6); every pending record, and every revision and correction row the tree
 adds, is.
 
+## Public words
+
+What a revision says is the contract of the ABI as a program's author reads it, so it names public
+things and what they do: the names the family's shipped headers hold, the features a build turns on
+and the keys of a configuration. A name inside this repository says nothing to that reader, and is
+no word of it (internal_words): a path of the repository, a file of its sources or of another
+project's, a module, an item, a type or a value of the sources (a::b, `AbCd`), an option of a
+program, a commit, a round or an item of the debt register, and a name of wz's (wz_*, WZ_*, wz-*)
+that is not public. What is public is read from the family's shipped headers and no list kept here
+(public_names): each name their code holds, comments apart, each file of them, and the functions the
+register has rows of, which those headers declared. A name before a '*' is the prefix of one, as one
+that ends in '_' is. An option of a program that is not wz's (FOREIGN_PROGRAMS), written after its
+name, and a member of a public type (zext_x_t::member) are public.
+
+The comments of a header the family ships are read by the same author and hold no such name either
+(header_word_findings). There the headers of a library a release ships beside the family's are public
+too, and the examples its package ships (Family.beside), which a comment may send the author to.
+
+The libraries a release ships beside them that no register numbers (Family.unnumbered: the dissection
+and the replay) have an author of their own, and their headers say no name inside this repository
+either: a path, a file, a module or an item, a round, a commit, a debt item, or a name of wz's that no
+shipped header holds (unnumbered_word_findings). They describe zenoh's messages and cite its sources,
+so a type (`KeepAlive`), a citation of a file of zenoh's public repository with the text it cites, a
+value of hexadecimal digits in quotes or cut short (a1b2c3d4...) and an address are no finding there
+(NOT_A_NAME).
+
+A comment that tells a program to call what is not there costs its author the search for it, so each
+name of an API a comment of any of those headers says is one a program can use (undeclared_findings):
+one a header shipped with it declares, one of the pico ABI's headers (a comment of the zenoh-c ABI's may
+say what the pico ABI calls the same thing), or one of zenoh-pico's or zenoh-c's own. Those two's
+headers are not in this repository, so their names are read from what exports them: the baselines of
+the family and the sources of its library. A name with a part left open (zext_X_options_default,
+z_fifo_channel_*_new, ze_<item>_drop), or that a line breaks after a '_', is held to be the shape of one
+that is there.
+
+## Thread names
+
+The names the library gives its threads are public too: a debugger and the host's process tools show
+them to whoever runs a program, and the library that ships holds each role's as bytes. So a role is
+held where the sources declare it (`ThreadRole::new("<role>")`, role_findings) to the two rules the
+package holds the library's bytes to, shipped_names.INTERNAL_PATTERNS and
+shipped_names.CORE_NAME_RULES: a role either rule finds is no name of the library's, and its package
+would be refused after the landing. A role named by no literal is a finding, as no check can read
+it.
+
+So a role is the one way a thread of a library is named, whichever engine starts it: a thread of
+std's is built by its role (`ThreadRole::builder`), the workers of a tokio runtime take their names
+from theirs (`.thread_name_fn(|| ROLE.next_name())`), and a source that builds one itself or hands a
+name to the system is a finding (PAST_A_ROLE). Every crate's sources are read, so a crate a library
+comes to link is judged before it does. What names a thread past a role and may, as a program, a
+test's module or zenoh's own names, is listed with why (NAMED_PAST_A_ROLE); a test item of any
+source is in no library and is not judged.
+
 ## How a landing numbers the pending records (assign)
 
 All the records of one family on one tree make one revision of that family, its last + 1. A
@@ -149,7 +205,10 @@ A landing runs `file` on the candidate: for each family that has a pending recor
 the baselines with `capi_abi_baseline_gate.py --write` from the headers as filed (the breaks'
 reasons are the baseline's reason). Then it deletes the records. The baselines need the pinned
 compiler, which bx places the action by; when the gate refuses, every file the filing wrote is put
-back as it was and the item is returned. A tree with
+back as it was and the item is returned. A record whose words check 6a or 6b refuses is refused
+before anything is written (filing_findings): once filed they are a frozen row, which only a
+correction record answers. What those checks already find of the rows on main is not the records'
+and refuses no filing, so the correction that answers it lands. A tree with
 no pending record writes nothing.
 
 It writes no source. A note of a header or a source that says since which revision a declaration
@@ -201,17 +260,31 @@ For each family:
 6a. what each revision says to a reader, with the tree's pending corrections filed, names its
    approvers by role: a filed revision that does not is corrected, so no reader is told a name
    (section Approvers).
+6b. what each revision says to a reader, the reasons the baselines record for it and what each
+   pending record will say of it, with the tree's pending corrections filed, hold no internal name
+   (section Public words): told_word_findings. Why a correction was made is not judged: no reader
+   is told it, and it may have to name the word it takes away.
+6c. each thread the sources of a library start is named by a role, and each role is a name a shipped
+   library may hold (section Thread names): role_findings.
+6d. each comment of a header the family ships holds public names alone (section Public words):
+   header_word_findings. A header no package ships (UNSHIPPED) is not read. A header of a library
+   beside them that no register numbers says no name inside this repository:
+   unnumbered_word_findings.
+6e. each function, type or macro of an API (zext_*, z_*, zp_*, ze_*, zc_*) a comment of those headers
+   names is there for a program to use (section Public words): undeclared_findings. A wz_* name is
+   6d's, by the same headers.
 
    The merge base's corrections are the first rows of the register's, as its revisions are;
    What a revision says reaches no package: a manual carries no revision history (owner,
    2026-12-09), and capi_manual.py --export hands it to the manual's maker as data, keyed by the
-   hash of what each revision says. So the words are not judged as a shipped text is.
+   hash of what each revision says. So the words are held to 6a and 6b, and not to every rule of a
+   shipped text.
 
 7. (--landed) main holds no pending record: a filing deletes the ones it numbers.
 
 The words of the core's design in a header a family ships (wz_capi_c.h and wz_capi_c_revision.h for
 capi-c) are capi_manual.py --check's to judge, with every other header a package or a bundle ships;
-this program does not read them again.
+this program reads those headers for internal names alone (6d).
 
 The index, a commit and the merge base are read with git by --check and --landed alone; the
 selftest reads its fixtures, and runs git only on the repository its landing arms make.
@@ -219,6 +292,7 @@ selftest reads its fixtures, and runs git only on the repository its landing arm
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 import shutil
@@ -233,6 +307,8 @@ from typing import Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from wz_config import read_decl_toml  # noqa: E402
 import capi_c_wz_door_header  # noqa: E402  the reader of wz_capi_c.h's declared functions
+import shipped_names  # noqa: E402  the names no shipped library may hold
+from upstream_citation_anchor_gate import UPSTREAM_ROOTS  # noqa: E402  the directories of zenoh's sources
 
 ROOT = Path(__file__).resolve().parents[2]
 PENDING = Path("docs/abi/pending")
@@ -261,6 +337,90 @@ APPROVER_RE = re.compile("(?:" + "|".join(re.escape(role) for role in sorted(APP
 APPROVAL_OPENING = {"meaning": "A change of meaning", "break": "A break"}
 # The kind that numbers nothing: it corrects the words of a filed revision (section Corrections).
 CORRECTION = "correction"
+# What a text a reader is told never says, each with what it is (section Public words). A name of
+# wz's is judged apart, against the shipped headers (WZ_NAME).
+INTERNAL_WORDS = (
+    (re.compile(r"(?<![\w.~/-])(?:scripts|crates|docs|deploy|configs|examples|sources|tools|vendor|\.github|\.githooks)"
+                r"/[\w.*-][\w./*-]*"), "a path of the repository"),
+    (re.compile(r"(?<![\w./-])[\w./-]*\w\.(?:py|sh|rs|c|ld|scxml|toml)(?!\w)"), "a file of the sources"),
+    (re.compile(r"(?<![\w:])\w+(?:::\w+)+"), "a module or an item of the sources"),
+    (re.compile(r"`[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+`"), "a type or a value of the sources"),
+    (re.compile(r"(?<![\w-])--[a-z][a-z0-9-]*"), "an option of a program"),
+    (re.compile(r"(?<![\w-])(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![\w-])"), "a commit"),
+    (re.compile(r"(?<![\w-])(?:R[0-9]{3,5}(?:[a-z][0-9]*)?|[Rr]ound [0-9]{3,5}[a-z]?)(?![\w-])"), "a round"),
+    (re.compile(r"(?<![\w-])debt-[a-z][\w-]*|\b[Oo]pen[- ]debt\b|\bdebt item\b"), "an item of the debt register"),
+)
+#: What the header of a library no register numbers (Family.unnumbered) never says: the names inside
+#: this repository. The types and options of those headers are zenoh's and a program's that ships.
+UNNUMBERED_WORDS = tuple(row for row in INTERNAL_WORDS
+                         if row[1] not in ("a type or a value of the sources", "an option of a program"))
+#: What those headers hold that has the shape of an internal name and is none: a citation of zenoh's
+#: public sources and the text it cites, a value of hexadecimal digits in quotes or cut short by dots,
+#: and an address.
+ZENOH_ROOTS = tuple(root for root in UPSTREAM_ROOTS if root != "examples")
+NOT_A_NAME = re.compile(rf"`(?:{'|'.join(ZENOH_ROOTS)})/[\w/.-]+(?::[0-9]+)?`|@[\s*]+`[^`]*`"
+                        r"|\"[0-9a-f]{7,}\"|\b[0-9a-f]{7,}\.\.\.|(?<![\w:])(?=[0-9a-f:]*[0-9])[0-9a-f]{1,4}(?:::?[0-9a-f]{1,4})+(?![\w:])")
+#: The programs that are not wz's whose options a text may say, right after the program's name: a
+#: program's author runs them.
+FOREIGN_PROGRAMS = ("protoc",)
+#: The word before a place of a text, over the stars that open the lines of a comment.
+WORD_BEFORE = re.compile(r"([\w.+-]+)[\s*]+\Z")
+#: The headers of a family's directory no package ships: wz's test hooks, whose capability no release
+#: has (TEST_DOORS of wz_config.py).
+UNSHIPPED = ("zext_testing.h",)
+#: A name of wz's, the header it is the name of when '.h' follows, and whether a '*' follows it.
+WZ_NAME = re.compile(r"(?<![\w.-])(?P<name>(?:wz|WZ)(?:_\w*|-[\w-]+))(?P<header>\.h\b)?(?P<rest>\*)?")
+#: A name in the code of a header, and the comments that are not its code.
+C_NAME = re.compile(r"[A-Za-z_]\w*")
+C_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+#: A name of the pico ABI's, zenoh-pico's or zenoh-c's in a comment, a part of it left open or not (z_*_new,
+#: ze_<item>_drop, zext_X_options_default), and the end of a header's file name after one.
+API_NAME = re.compile(r"(?<![\w.*/>-])(?:zext|zp|ze|zc|z)_(?:\w|\*|<\w+>|\{\w+(?:,\w+)*\})+(?:(\.h)\b)?(?!\w|\.[a-z])")
+#: The open parts of such a name, each with what it stands for: one capital between its words, an item
+#: in brackets or a star any words, a list in braces one of its words.
+OPEN_PART = re.compile(r"(?<=_)[A-Z](?=_|\Z)|<\w+>|\*|\{([\w,]+)\}")
+#: The macros over every type of handle zenoh-pico's and zenoh-c's headers define, which no function of
+#: either library and no baseline is.
+HANDLE_MACROS = frozenset(f"z_{word}" for word in (
+    "call", "clone", "closure", "drop", "internal_check", "internal_null", "loan", "loan_mut", "move", "recv",
+    "take", "take_from_loaned", "try_recv"))
+#: What names a function or a type of zenoh-pico's or zenoh-c's in the sources of the library that
+#: exports it, and the comments and the strings that do not.
+DEFINES_API = ("fn z", "define_opaque!(z")
+RUST_SAID = re.compile(r"//[^\n]*|\"(?:[^\"\\\n]|\\.)*\"")
+RUST_API_NAME = re.compile(r"\bz[pec]?_\w+")
+#: Where a role of the library's threads is made (`ThreadRole` of crates/wz-host-sync), and the name it
+#: is made with when a literal says it; a line that is a comment makes none.
+ROLE_WORD = "ThreadRole::new("
+ROLE_RE = re.compile(r"^(?![ \t]*//)[^\n]*?\bThreadRole::new\((?:\s*\"([^\"\\\n]+)\"\s*,?\s*\))?", re.M)
+#: The sources a library of this tree is built from, and what says one of them may name a thread.
+THREAD_SOURCE_RE = re.compile(r"crates/[^/]+/src/.*\.rs\Z")
+THREAD_WORDS = (ROLE_WORD, "thread::Builder", "thread::{", "ThreadBuilder", "thread_name", "pthread_setname_np",
+                "PR_SET_NAME", "SetThreadDescription")
+#: The ways a thread is named past its role, each with the way its role names it.
+PAST_A_ROLE = (
+    (re.compile(r"^(?![ \t]*//)[^\n]*?(\bthread::Builder\b|\bthread::\{[^{}]*\bBuilder\b|\bThreadBuilder\b)", re.M),
+     "builds a thread of std's itself: build it by its role (ThreadRole::builder)"),
+    (re.compile(r"^(?![ \t]*//)[^\n]*?(\.thread_name\()", re.M),
+     "names every worker of a runtime alike: name them by their role, .thread_name_fn(|| ROLE.next_name())"),
+    (re.compile(r"^(?![ \t]*//)[^\n]*?(\.thread_name_fn\()(?!\s*(?:move\s+)?\|\|\s*[\w.:()]+\.next_name\(\)\s*\))", re.M),
+     "names a runtime's workers by its own words: name them by their role, || ROLE.next_name()"),
+    (re.compile(r"^(?![ \t]*//)[^\n]*?\b(pthread_setname_np|PR_SET_NAME|SetThreadDescription)\b", re.M),
+     "names a thread through the system itself: start it by its role (spawn_as)"),
+)
+#: The sources that name a thread past a role, each file or directory with why it may. A role of
+#: theirs is read all the same.
+NAMED_PAST_A_ROLE = {
+    "crates/wz-host-sync/src/": "where a role names its threads, and the model checker's of the tests",
+    "crates/wz-ap-demo/src/": "a program, whose threads are of no library a program links",
+    "crates/wz-integration-tests/src/": "tests: no package holds them",
+    "crates/wz-platform/src/image_stand_in.rs": "the kernel a kernel-less image's tests link, not the library",
+    "crates/wz-router-core/src/router_forward/test_engine.rs": "a module the crate compiles in its tests alone",
+    "crates/wz-router-core/src/router_forward/table_sharing_tests.rs":
+        "a module the crate compiles in its tests alone",
+    "crates/wz-zenoh-runtime/src/": "zenoh's own names of its runtimes' threads (<role>-<n>), which its users read",
+    "crates/wz-zenoh-shm/src/watchdog/periodic_task.rs": "zenoh's own names of its watchdog's threads",
+}
 REVISION_KEYS = ("revision", "major", "records", "summary")
 REVISION_REQUIRED = ("revision", "major", "summary")
 CAPABILITY_KEYS = ("id", "name", "since", "retired")
@@ -343,8 +503,19 @@ class Family:
     row_re: re.Pattern
     render: Callable[[dict], dict[Path, str]]
     token_dirs: tuple[Path, ...]
+    # The directory of the headers the family's library ships, which its public names are read from.
+    headers: Path
+    # The directory whose sources (THREAD_SOURCE_RE) its library is built from, which the names of its
+    # threads are read from, or none.
+    thread_sources: tuple[Path, ...]
+    # What a package ships beside those headers that one of their comments may name: each a directory
+    # and the suffix of its files.
+    beside: tuple[tuple[Path, str], ...]
     # The directory capi_abi_baseline_gate.py --write writes at filing, or None.
     baselines: Path | None
+    # The directories of the headers of the libraries a release ships beside the family's that no
+    # register numbers.
+    unnumbered: tuple[Path, ...] = ()
 
     @property
     def numbered(self) -> bool:
@@ -405,6 +576,131 @@ def approval_line_findings(text: str) -> list[str]:
             head = (rest.split(": ", 1)[0].splitlines() or [""])[0]
             out.append(approver_finding(head) or f"approved by {head!r}, not followed by ': '")
     return out
+
+
+def public_names(headers: dict[str, str], register: dict) -> frozenset[str]:
+    """The public names of a family: each name of the code of its shipped 'headers' (path -> text)
+    and each header's file name, and the names of the register's rows, a function the headers
+    declared before it was retired among them."""
+    names = {row["name"] for row in register["rows"]}
+    for path, text in headers.items():
+        names.add(Path(path).name)
+        names.update(C_NAME.findall(C_COMMENT.sub(" ", text)))
+    return frozenset(names)
+
+
+def declared_names(family: Family, documents: dict[str, str], everywhere: frozenset[str]) -> frozenset[str]:
+    """Every name a comment of a header shipped with 'family''s library may tell a program to use
+    (section Public words): what those headers declare and 'everywhere', the names of the headers of
+    every family; and zenoh-pico's or zenoh-c's own, whose header is not in this repository, as the
+    baselines of the family and the sources of its library hold them, which export each."""
+    names = set(public_names({path: text for path, text in documents.items() if path.endswith(".h")}, {"rows": []}))
+    names |= {name for name in everywhere if name.startswith("zext_")} | HANDLE_MACROS
+    for path, text in documents.items():
+        if family.baselines and Path(path).is_relative_to(family.baselines) and path.endswith(".json"):
+            held = json.loads(text)
+            names.update(name for kind in ("functions", "types", "macros") for name in held.get(kind, {}))
+        elif path.endswith(".rs") and any(Path(path).is_relative_to(directory) for directory in family.token_dirs):
+            names.update(RUST_API_NAME.findall(RUST_SAID.sub(" ", text)))
+    return frozenset(names)
+
+
+def _names_one(said: str, names: frozenset[str]) -> bool:
+    """Whether the name 'said' of a comment is one of 'names', or the shape of one where it leaves a
+    part open or ends in the '_' a line of the comment broke it at."""
+    if said in names:
+        return True
+    if not OPEN_PART.search(said) and not said.endswith("_"):
+        return False
+    shape, at = "", 0
+    for part in OPEN_PART.finditer(said):
+        shape += said[at:part.start()] + (f"(?:{part.group(1).replace(',', '|')})" if part.group(1) else r"\w+")
+        at = part.end()
+    pattern = re.compile(shape + said[at:] + (r"\w+" if said.endswith("_") else ""))
+    return any(pattern.fullmatch(name) for name in names)
+
+
+def undeclared_findings(family: Family, documents: dict[str, str], everywhere: frozenset[str]) -> list[str]:
+    """Each name of an API (API_NAME) a comment of a header shipped with 'family''s library says that
+    nothing shipped with it declares (check 6e), once a header; 'documents' are the texts of
+    documents_fs, by path, and 'everywhere' the names every family's headers declare."""
+    names = declared_names(family, documents, everywhere)
+    shipped = {path: text for path, text in documents.items() if path.endswith(".h") and Path(path).name not in UNSHIPPED
+               and any(Path(path).is_relative_to(directory) for directory in (family.headers, *family.unnumbered))}
+    return [f"{path}: a comment names {said}, which no header shipped with it declares: name what a program can use"
+            for path, text in sorted(shipped.items())
+            for said in dict.fromkeys(m.group(0) for m in API_NAME.finditer("\n".join(C_COMMENT.findall(text))))
+            if not _names_one(said, names)]
+
+
+def role_findings(sources: dict[str, str]) -> list[str]:
+    """Each thread 'sources' (path -> text) name as no library may (section Thread names). What a test
+    item says is in no library, so a file with a finding is read again without its test items."""
+    out = []
+    for path, text in sorted(sources.items()):
+        found = _thread_findings(path, text)
+        if found:
+            import lane_graph  # the reader of a Rust text's test items; no other check needs it
+            kept = lane_graph.without_test_items(text)
+            found = found if kept is None else _thread_findings(path, kept)
+        out += found
+    return out
+
+
+def _past_a_role(text: str) -> list[tuple[str, str]]:
+    """Each way 'text' names a thread past its role, once, as it is written there and what is wrong
+    with it."""
+    return list(dict.fromkeys((m.group(1), why) for pattern, why in PAST_A_ROLE for m in pattern.finditer(text)))
+
+
+def _thread_findings(path: str, text: str) -> list[str]:
+    """role_findings of the one text 'text'."""
+    out = []
+    for said in ROLE_RE.finditer(text):
+        role = said.group(1)
+        if role is None:
+            out.append(f"{path}: a role of the library's threads is named by no literal, so no check reads "
+                       "the name a debugger shows of them")
+            continue
+        words = [m.group() for pattern in shipped_names.INTERNAL_PATTERNS for m in re.finditer(pattern, role)]
+        if words or shipped_names.core_names(role):
+            out.append(f"{path}: the threads of the role {role!r} show a name no shipped library may hold "
+                       "(shipped_names.py): name the role in the extension's namespace, zext-<what it does>")
+    if not any(path == place or place.endswith("/") and path.startswith(place) for place in NAMED_PAST_A_ROLE):
+        out += [f"{path}: '{word}' {why}; or list the file, with why no library holds it, in NAMED_PAST_A_ROLE "
+                "of abi_register.py" for word, why in _past_a_role(text)]
+    return out
+
+
+def _public_word(text: str, word: re.Match, public: frozenset[str]) -> bool:
+    """Whether 'word', a match of INTERNAL_WORDS in 'text', names what is public: a name of 'public',
+    a member of one, or an option of one of FOREIGN_PROGRAMS."""
+    if word.group(0).split("::")[0] in public:
+        return True
+    before = WORD_BEFORE.search(text, 0, word.start()) if word.group(0).startswith("--") else None
+    return before is not None and before.group(1) in FOREIGN_PROGRAMS
+
+
+def internal_words(text: str, public: frozenset[str],
+                   words: tuple[tuple[re.Pattern, str], ...] = INTERNAL_WORDS) -> list[str]:
+    """Each internal name of 'text' (section Public words) as '<name>, <what it is>', once each, in
+    the order 'text' first says them; 'public' is public_names of its family and 'words' what is
+    judged beside the names of wz's."""
+    found: dict[str, int] = {}
+    taken: list[range] = []
+    for pattern, what in words:
+        for m in pattern.finditer(text):
+            if any(m.start() in span for span in taken) or _public_word(text, m, public):
+                continue
+            taken.append(range(m.start(), m.end()))
+            found.setdefault(f"{m.group(0)!r}, {what}", m.start())
+    for m in WZ_NAME.finditer(text):
+        name = m.group("name") + (m.group("header") or "")
+        prefix = m.group("rest") or name.endswith("_")
+        known = any(have.startswith(name) for have in public) if prefix else name in public
+        if not known and not any(m.start() in span for span in taken):
+            found.setdefault(f"{m.group(0)!r}, a name no shipped header holds", m.start())
+    return sorted(found, key=lambda word: found[word])
 
 
 def read_register(text: str, family: Family | None = None, where: str | None = None) -> dict:
@@ -813,8 +1109,8 @@ def render_c_header(register: dict) -> str:
         " * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial",
         " * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael",
         " *",
-        " * wz_capi_c_revision.h -- the revision of this library's wz-own function set,",
-        " * whose meaning wz_capi_c.h states.",
+        " * wz_capi_c_revision.h -- the revision of the function set this",
+        " * library has beside zenoh-c's, whose meaning wz_capi_c.h states.",
         " *",
         " * GENERATED from the register of the ABI; do not edit. The landing of",
         " * each change numbers it.",
@@ -844,6 +1140,9 @@ def render_c_revision_rs(register: dict) -> str:
 
 PICO_REGISTER = Path("docs/abi/capi-pico/register.toml")
 C_REGISTER = Path("docs/abi/capi-c/register.toml")
+# Every crate: which of them a library links is its features' to say, and a crate left out of a list
+# here would be a name no check reads.
+CRATES = (Path("crates"),)
 PICO = Family(
     name="capi-pico", register=PICO_REGISTER, rows="capability", head=PICO_HEAD, catalog=CATALOG,
     read_catalog=catalog_pico, catalog_noun="pico capability", row_re=NAME_RE,
@@ -851,6 +1150,9 @@ PICO = Family(
                              REVISION_RS: render_revision_rs(register),
                              CAPABILITIES_RS: render_capabilities_rs(register)},
     token_dirs=(Path("crates/wz-capi-core/include"), Path("crates/wz-capi-pico/src")),
+    headers=Path("crates/wz-capi-core/include"),
+    thread_sources=CRATES,
+    beside=((Path("crates/wz-capi-pico/examples/c"), ".c"), (Path("crates/wz-capi-pico/examples/c"), ".h")),
     baselines=BASELINES)
 CAPI_C = Family(
     name="capi-c", register=C_REGISTER, rows="symbol", head=C_HEAD, catalog=C_HEADER,
@@ -858,7 +1160,11 @@ CAPI_C = Family(
     render=lambda register: {C_REVISION_H: render_c_header(register),
                              C_REVISION_RS: render_c_revision_rs(register)},
     token_dirs=(Path("crates/wz-capi-c/include"), Path("crates/wz-capi-c/src")),
-    baselines=None)
+    headers=Path("crates/wz-capi-c/include"),
+    thread_sources=CRATES,
+    beside=((Path("crates/wz-capi-dissect/include"), ".h"),),
+    baselines=None,
+    unnumbered=(Path("crates/wz-capi-dissect/include"), Path("crates/wz-capi-replay/include")))
 FAMILIES = (PICO, CAPI_C)
 BY_NAME = {family.name: family for family in FAMILIES}
 
@@ -959,6 +1265,55 @@ def notes_fs(root: Path, family: Family | None = None) -> list[str]:
     return found
 
 
+def documents_fs(root: Path, family: Family | None = None) -> list[str]:
+    """The files checks 6b to 6d read beside the register: the shipped headers of 'family', what its
+    package ships beside them, its baselines, the sources that may name a thread and those of its
+    library that define what a program calls."""
+    family = family or PICO
+    found = [path for directory, suffix in _documents(family)
+             for path in (root / directory).rglob(f"*{suffix}") if path.is_file()]
+    found += [path for directory in family.thread_sources for path in (root / directory).glob("*/src/**/*.rs")
+              if path.is_file() and any(word in path.read_text(encoding="utf-8", errors="replace")
+                                        for word in THREAD_WORDS)]
+    found += [path for directory in family.token_dirs for path in (root / directory).rglob("*.rs")
+              if path.is_file() and any(word in path.read_text(encoding="utf-8", errors="replace")
+                                        for word in DEFINES_API)]
+    return sorted({path.relative_to(root).as_posix() for path in found})
+
+
+def _documents(family: Family) -> list[tuple[Path, str]]:
+    kinds = [(family.headers, ".h"), *family.beside, *((directory, ".h") for directory in family.unnumbered)]
+    return list(dict.fromkeys(kinds)) + ([(family.baselines, ".json")] if family.baselines else [])
+
+
+def shipped_headers(documents: dict[str, str], family: Family) -> dict[str, str]:
+    """The headers the library of 'family' ships, of 'documents' (documents_fs, by path)."""
+    return {path: text for path, text in documents.items() if path.endswith(".h")
+            and Path(path).is_relative_to(family.headers) and Path(path).name not in UNSHIPPED}
+
+
+def header_word_findings(register: dict, family: Family, documents: dict[str, str]) -> list[str]:
+    """Each internal name (section Public words) in the comments of a header 'family' ships (check
+    6d), once a header; 'documents' are the texts of documents_fs, by path."""
+    headers = shipped_headers(documents, family)
+    beside = {path: text for path, text in documents.items()
+              if any(Path(path).is_relative_to(directory) and path.endswith(suffix)
+                     for directory, suffix in family.beside)}
+    public = public_names({**headers, **beside}, register)
+    return [f"{path}: a comment tells a reader {word}: say it in public names" for path, text in sorted(headers.items())
+            for word in internal_words("\n".join(C_COMMENT.findall(text)), public)]
+
+
+def unnumbered_word_findings(register: dict, family: Family, documents: dict[str, str]) -> list[str]:
+    """Each name inside this repository in the comments of a header of Family.unnumbered (check 6d),
+    once a header; 'documents' are the texts of documents_fs, by path."""
+    headers = {path: text for path, text in documents.items() if path.endswith(".h")}
+    public = public_names(headers, register)
+    return [f"{path}: a comment tells a reader {word}: say it in public names" for path, text in sorted(headers.items())
+            if any(Path(path).is_relative_to(directory) for directory in family.unnumbered)
+            for word in internal_words(NOT_A_NAME.sub(" ", "\n".join(C_COMMENT.findall(text))), public, UNNUMBERED_WORDS)]
+
+
 def growth_findings(base: dict, now: dict, family: Family | None = None) -> list[str]:
     """How the register 'now' grew from the merge base's 'base' other than by appending."""
     family = family or PICO
@@ -1051,16 +1406,21 @@ def corrected_register(root: Path, family: Family | None = None) -> dict:
 
 
 def check(read, names: list[str], notes: dict[str, list[str]], bases: dict[str, str | None],
-          families: tuple[Family, ...] = FAMILIES) -> list[str]:
+          documents: dict[str, list[str]], families: tuple[Family, ...] = FAMILIES) -> list[str]:
     """The findings of a tree (section Check), read with 'read', whose pending records are 'names';
-    'notes' are the files of each family that may hold a note of a revision (notes_fs) and 'bases'
-    the merge base's register of each family, by its name."""
+    'notes' are the files of each family that may hold a note of a revision (notes_fs), 'bases'
+    the merge base's register of each family and 'documents' its shipped headers, baselines and
+    sources of threads (documents_fs), each by the family's name."""
     try:
         trees = _trees(read, families)
         records = pending_records(read, names, trees)
     except Refusal as err:
         return [str(err)]
     findings = []
+    held_by = {family.name: {path: read(Path(path)) or "" for path in documents.get(family.name, [])}
+               for family in families}
+    everywhere = public_names({path: text for held in held_by.values() for path, text in held.items()
+                               if path.endswith(".h")}, {"rows": []})
     for family in families:
         text, register, catalog = (trees[family.name][key] for key in ("text", "register", "catalog"))
         mine = [record for record in records if record["family"] == family.name]
@@ -1097,6 +1457,14 @@ def check(read, names: list[str], notes: dict[str, list[str]], bases: dict[str, 
             except Refusal as err:
                 findings.append(str(err))
         findings += told_findings(register, mine, family)
+        held = held_by[family.name]
+        findings += told_word_findings(register, mine, family, held)
+        findings += header_word_findings(register, family, held)
+        findings += unnumbered_word_findings(register, family, held)
+        findings += undeclared_findings(family, held, everywhere)
+        # Two families' libraries share an engine, whose role is one finding.
+        findings += [finding for finding in role_findings(
+            {path: text for path, text in held.items() if path.endswith(".rs")}) if finding not in findings]
     return findings
 
 
@@ -1107,6 +1475,53 @@ def told_findings(register: dict, records: list[dict], family: Family) -> list[s
     return [f"{family.register}: revision {row['revision']} tells a reader {why}: a correction names "
             "its approver by role"
             for row in told["revisions"] for why in approval_line_findings(shown_summary(told, row["revision"]))]
+
+
+def told_word_findings(register: dict, records: list[dict], family: Family, documents: dict[str, str]) -> list[str]:
+    """Each internal name (section Public words) in what a revision of 'family' says to a reader,
+    'register' with the corrections among 'records' filed, in the reasons its baselines record for
+    it, the corrections' own in their place, and in what each of 'records' will say (check 6b);
+    'documents' are the texts of documents_fs, by path."""
+    headers = shipped_headers(documents, family)
+    if not headers:
+        return [f"{family.headers}: no shipped header to read the public names of {family.name} from"]
+    public = public_names(headers, register)
+    out = []
+    for record in records:
+        said = "\n".join(text for text in (record["summary"], approval(record), record["baseline_reason"]) if text)
+        out += [f"{(PENDING / record['name']).as_posix()}.toml: tells a reader {word}: say it in public names"
+                for word in internal_words(said, public)]
+    fixes = [record for record in records if record["change"] == CORRECTION]
+    told = assign(register, fixes, family)
+    # A pending correction's own words are judged above, in the file that says them.
+    pending = {record["corrects"] for record in fixes if record["summary"] is not None}
+    for row in told["revisions"]:
+        if row["revision"] not in pending:
+            out += [f"{family.register}: revision {row['revision']} tells a reader {word}: a correction says "
+                    "it in public names" for word in internal_words(shown_summary(told, row["revision"]), public)]
+    restated = {record["corrects"] for record in fixes if record["baseline_reason"] is not None}
+    recorded: dict[tuple[int, str], int] = {}
+    for path, text in sorted(documents.items()):
+        if not path.endswith(".json"):
+            continue
+        for change in json.loads(text).get("changes", []):
+            if change.get("revision") not in restated:
+                for word in internal_words(change.get("reason") or "", public):
+                    at = (change.get("revision"), word)
+                    recorded[at] = recorded.get(at, 0) + 1
+    out += [f"{family.baselines}: the reason {count} baseline(s) record for revision {revision} tells a reader "
+            f"{word}: a correction states another (baseline_reason)"
+            for (revision, word), count in sorted(recorded.items(), key=str)]
+    return out
+
+
+def filing_findings(register: dict, records: list[dict], family: Family, documents: dict[str, str]) -> list[str]:
+    """What filing 'records' would bring of checks 6a and 6b, that the filed rows of 'register' do not
+    say already: the words a filing refuses, since the row they make is never written again."""
+    def found(filed: list[dict]) -> list[str]:
+        return told_findings(register, filed, family) + told_word_findings(register, filed, family, documents)
+    before = found([])
+    return [finding for finding in found(records) if finding not in before]
 
 
 def shown_revisions(register: dict) -> list[dict]:
@@ -1167,6 +1582,11 @@ def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILI
     records = pending_records(read, pending_fs(root), trees)
     if not records:
         return []
+    added = [finding for family in families if (mine := [r for r in records if r["family"] == family.name])
+             for finding in filing_findings(trees[family.name]["register"], mine, family,
+                                            {path: read(Path(path)) or "" for path in documents_fs(root, family)})]
+    if added:
+        raise Refusal("; ".join(added))
     writes: dict[Path, str] = {}
     filed_rows: list[tuple[str, dict]] = []
     baselines: list[tuple[Path, str | None]] = []
@@ -1261,37 +1681,71 @@ def merge_base_register(family: Family, head: str = "HEAD") -> tuple[str | None,
     return shown.stdout, f"the register grew from the merge base {base[:10]}"
 
 
-def read_git(spec: str):
+def read_git(spec: str, root: Path = ROOT):
     """The reader of the index (spec ':') or of a commit ('<rev>:'), by `git show`."""
     def read_blob(path: Path) -> str | None:
-        done = subprocess.run(["git", "show", f"{spec}{path.as_posix()}"], cwd=ROOT,
+        done = subprocess.run(["git", "show", f"{spec}{path.as_posix()}"], cwd=root,
                               capture_output=True, text=True, encoding="utf-8")
         return done.stdout if done.returncode == 0 else None
     return read_blob
 
 
-def pending_git(spec: str) -> list[str]:
+def pending_git(spec: str, root: Path = ROOT) -> list[str]:
     if spec == ":":
         command = ["git", "ls-files", "--", PENDING.as_posix()]
     else:
         command = ["git", "ls-tree", "-r", "--name-only", spec[:-1], "--", PENDING.as_posix()]
-    done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+    done = subprocess.run(command, cwd=root, capture_output=True, text=True)
     if done.returncode != 0:
         raise Refusal(f"{' '.join(command)} exited {done.returncode}")
     paths = [Path(line) for line in done.stdout.splitlines() if line]
     return sorted(path.stem for path in paths if path.parent == PENDING and path.suffix == ".toml")
 
 
-def notes_git(spec: str, family: Family | None = None) -> list[str]:
+def _holding_git(spec: str, words: tuple[str, ...], directories: tuple[Path, ...], root: Path) -> list[str]:
+    """The files of 'directories' that hold one of 'words' in the index (spec ':') or a commit."""
     index, rev = (["--cached"], []) if spec == ":" else ([], [spec[:-1]])
-    words = [arg for word in NOTE_WORDS for arg in ("-e", word)]
-    done = subprocess.run(["git", "grep", "-l", *index, "-F", *words, *rev, "--",
-                           *(d.as_posix() for d in (family or PICO).token_dirs)],
-                          cwd=ROOT, capture_output=True, text=True)
+    done = subprocess.run(["git", "grep", "-l", *index, "-F", *(arg for word in words for arg in ("-e", word)),
+                           *rev, "--", *(directory.as_posix() for directory in directories)],
+                          cwd=root, capture_output=True, text=True)
     if done.returncode not in (0, 1):
-        raise Refusal(f"git grep for {' and '.join(NOTE_WORDS)} exited {done.returncode}")
-    found = [line.split(":", 1)[1] if spec != ":" else line for line in done.stdout.splitlines() if line]
-    return sorted(path for path in found if Path(path).suffix in TOKEN_SUFFIXES)
+        raise Refusal(f"git grep for {' and '.join(words)} exited {done.returncode}")
+    return [line.split(":", 1)[1] if spec != ":" else line for line in done.stdout.splitlines() if line]
+
+
+def notes_git(spec: str, family: Family | None = None, root: Path = ROOT) -> list[str]:
+    return sorted(path for path in _holding_git(spec, NOTE_WORDS, (family or PICO).token_dirs, root)
+                  if Path(path).suffix in TOKEN_SUFFIXES)
+
+
+def documents_git(spec: str, family: Family | None = None, root: Path = ROOT) -> list[str]:
+    """documents_fs of the index (spec ':') or of a commit ('<rev>:') of the repository at 'root'."""
+    family = family or PICO
+    kinds = _documents(family)
+    listing = ["ls-files"] if spec == ":" else ["ls-tree", "-r", "--name-only", spec[:-1]]
+    command = ["git", *listing, "--", *(directory.as_posix() for directory, _ in kinds)]
+    done = subprocess.run(command, cwd=root, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise Refusal(f"{' '.join(command)} exited {done.returncode}")
+    shipped = [path for path in done.stdout.splitlines()
+               if any(Path(path).is_relative_to(directory) and path.endswith(suffix) for directory, suffix in kinds)]
+    named = [path for path in _holding_git(spec, THREAD_WORDS, family.thread_sources, root) if THREAD_SOURCE_RE.match(path)]
+    defining = [path for path in _holding_git(spec, DEFINES_API, family.token_dirs, root) if path.endswith(".rs")]
+    return sorted({*shipped, *named, *defining})
+
+
+def added_findings(root: Path, base: str, head: str, families: tuple[Family, ...] = FAMILIES) -> list[str]:
+    """The findings of the commit 'head' of the repository at 'root' that the commit 'base' it grew
+    from has not (--added): a finding of both is the base's, and refuses no change that stands on it."""
+    def found(rev: str, bases: dict[str, str | None]) -> list[str]:
+        spec = f"{rev}:"
+        return check(read_git(spec, root), pending_git(spec, root),
+                     {family.name: notes_git(spec, family, root) for family in families}, bases,
+                     {family.name: documents_git(spec, family, root) for family in families}, families)
+    at_base = read_git(f"{base}:", root)
+    before = found(base, {})
+    return [finding for finding in found(head, {family.name: at_base(family.register) for family in families})
+            if finding not in before]
 
 
 def landed_findings(names: list[str]) -> list[str]:
@@ -1303,6 +1757,9 @@ def landed_findings(names: list[str]) -> list[str]:
 # ---------------------------------------------------------------------------------------------
 # Selftest
 
+#: The header of the pico ABI a comment of the generated one sends a program to.
+PRESENT_H = Path("crates/wz-capi-core/include/zext/version.h")
+PRESENT_FIXTURE = {PRESENT_H: "int zext_capability_present(int capability);\n"}
 CATALOG_FIXTURE = "".join(
     f'[[capability]]\nid = "{name}"\nabis = {json.dumps(abis)}\n\n'
     for name, abis in (("alpha", ["core", "pico"]), ("beta", ["pico"]), ("core-only", ["core"]),
@@ -1562,11 +2019,12 @@ def selftest() -> int:
             put(PICO_REGISTER, text)
             put(CATALOG, CATALOG_FIXTURE.replace('id = "delta"\nabis = ["pico"]', 'id = "delta"\nabis = []')
                 .replace('id = "epsilon"\nabis = ["pico", "c"]', 'id = "epsilon"\nabis = ["c"]'))
-            for path, content in generated(base).items():
+            for path, content in {**generated(base), **PRESENT_FIXTURE}.items():
                 put(path, content)
 
         def findings() -> list[str]:
-            return check(read_fs(root), pending_fs(root), {PICO.name: notes_fs(root)}, {}, (PICO,))
+            return check(read_fs(root), pending_fs(root), {PICO.name: notes_fs(root)}, {},
+                         {PICO.name: documents_fs(root)}, (PICO,))
 
         clean()
         arm("check: a tree as generate writes it passes", findings() == [], findings())
@@ -1661,6 +2119,7 @@ def selftest() -> int:
         len(found) == 1 and "docs/abi/pending/lane.toml" in found[0], found)
     filing_arms(arm, base, text)
     correction_arms(arm, base, text)
+    word_arms(arm, base)
     restate_process_arms(arm)
     landing_arms(arm, base, text)
     capi_c_arms(arm, base, text)
@@ -1681,7 +2140,7 @@ def filing_arms(arm, base: dict, text: str) -> None:
             for path in sorted(root.rglob("*"), reverse=True):
                 path.unlink() if path.is_file() else path.rmdir()
             files = {PICO_REGISTER: text, CATALOG: catalog_text, baseline: "{}\n",
-                     door: "/// Since revision " + token_of("lane") + ".\n", **generated(base)}
+                     door: "/// Since revision " + token_of("lane") + ".\n", **generated(base), **PRESENT_FIXTURE}
             files.update({PENDING / f"{name}.toml": record for name, record in pending})
             for path, content in files.items():
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
@@ -1713,7 +2172,8 @@ def filing_arms(arm, base: dict, text: str) -> None:
         arm("file: the baselines are written once, with the breaks' reasons and approvals",
             reasons == [approved] and (root / baseline).read_text(encoding="utf-8") == '{"revision": 3}\n',
             reasons)
-        found = check(read_fs(root), pending_fs(root), {PICO.name: notes_fs(root)}, {PICO.name: text}, (PICO,))
+        found = check(read_fs(root), pending_fs(root), {PICO.name: notes_fs(root)}, {PICO.name: text},
+                      {PICO.name: documents_fs(root)}, (PICO,))
         arm("file: the filed tree passes the check and grew from the one before", found == [], found)
         arm("file: a tree with no pending record files nothing",
             file_tree(root, writer, (PICO,)) == [] and reasons == [approved])
@@ -1747,6 +2207,29 @@ def filing_arms(arm, base: dict, text: str) -> None:
         except Refusal:
             refused = True
         arm("file: a refused filing leaves every file as it was", refused and tree() == held)
+
+        def filing() -> str:
+            try:
+                file_tree(root, writer, (PICO,))
+            except Refusal as err:
+                return str(err)
+            return ""
+
+        crate = record_text(adds=["delta"]).replace("What it does.", "What wz-x does.")
+        lay(("lane", crate))
+        held, written = tree(), len(reasons)
+        why = filing()
+        arm("file: a record whose words are no public names is refused before anything is written",
+            "lane.toml: tells a reader 'wz-x'" in why and tree() == held and len(reasons) == written, why)
+        red = dict(base, revisions=[dict(base["revisions"][0], summary="What wz-y does.\n"), *base["revisions"][1:]])
+        lay(("lane", record_text(adds=["delta"])))
+        (root / PICO_REGISTER).write_text(render_register(red), encoding="utf-8")
+        why = filing()
+        arm("file: what a filed row of main already says refuses no other record", why == "" and pending_fs(root) == [],
+            why)
+        lay(("lane", record_text(adds=["delta"]).replace("What it does.", "Its threads read zext-pool-00 and on.")))
+        why = filing()
+        arm("file: a record that names a thread in the extension's namespace is filed", why == "", why)
 
 
 def correction_arms(arm, base: dict, text: str) -> None:
@@ -1902,7 +2385,7 @@ def correction_arms(arm, base: dict, text: str) -> None:
                 catalog: str = catalog_text) -> None:
             for path in sorted(root.rglob("*"), reverse=True):
                 path.unlink() if path.is_file() else path.rmdir()
-            files = {PICO_REGISTER: register_text, CATALOG: catalog, **generated(base)}
+            files = {PICO_REGISTER: register_text, CATALOG: catalog, **generated(base), **PRESENT_FIXTURE}
             files.update({PENDING / f"{name}.toml": body for name, body in pending})
             if token:
                 files[Path("crates/wz-capi-pico/src/door.rs")] = "/// Since revision " + token_of("fix") + ".\n"
@@ -1911,7 +2394,8 @@ def correction_arms(arm, base: dict, text: str) -> None:
                 (root / path).write_text(content, encoding="utf-8")
 
         def findings() -> list[str]:
-            return check(read_fs(root), pending_fs(root), {PICO.name: notes_fs(root)}, {}, (PICO,))
+            return check(read_fs(root), pending_fs(root), {PICO.name: notes_fs(root)}, {},
+                         {PICO.name: documents_fs(root)}, (PICO,))
 
         lay(named_text)
         found = findings()
@@ -1970,6 +2454,216 @@ def correction_arms(arm, base: dict, text: str) -> None:
             refused_restate and after == before)
 
 
+def word_arms(arm, base: dict) -> None:
+    """Section Public words: what is public is read from the shipped headers, and what a revision, a
+    baseline and a pending record say is held to it."""
+    c_base = fixture_c_register()
+    header = C_HEADER.as_posix()
+    mentions = C_HEADER_FIXTURE.replace("wz_capi_c_old(void) is", "wz_capi_c_mentioned(void) is")
+    public = public_names({header: mentions}, c_base)
+    arm("words: a name of a header's code, its file and a retired function's row are public, a name its "
+        "comments alone say is not",
+        {"wz_capi_c_layout", "wz_capi_c.h", "wz_capi_c_old"} <= public and "wz_capi_c_mentioned" not in public, public)
+    said = "wz_capi_c_layout and `wz_capi_c_lay*` (wz_capi_c.h), WZ_CAPI_C_H; the keys connect/endpoints and " \
+           "zext/key-ids of a JSON5 document, host-peer-ext, 2026-12-13, 0xFF01, 1048576, zext/session.h, R0, " \
+           "each wz_capi_c_ name, `wz_capi_c_layout::has` and what protoc\n * --include_imports -o writes"
+    arm("words: the public names, a document's keys and numbers are no finding",
+        internal_words(said, public) == [], internal_words(said, public))
+    for name, text, words in (
+            ("an environment variable of the build", "the list WZ_KEY_LIST names", ["WZ_KEY_LIST"]),
+            ("a script and its option", "placed by wz_tool.py --key-ids", ["wz_tool.py", "--key-ids"]),
+            ("a path of the repository", "see docs/design/x.md and crates/wz-x", ["docs/design/x.md", "crates/wz-x"]),
+            ("a file of another project's sources", "as src/net/a.c:10 and lib.rs do", ["src/net/a.c", "lib.rs"]),
+            ("a crate", "the functions of wz-capi-c", ["wz-capi-c"]),
+            ("a module", "the sender (`crate::sender`)", ["crate::sender"]),
+            ("a type of the sources", "refused (`UnknownLimit`)", ["`UnknownLimit`"]),
+            ("a round", "since Round 4506 and R311y748", ["Round 4506", "R311y748"]),
+            ("a commit", "6605fe6922 states it", ["6605fe6922"]),
+            ("an item of the debt register", "headed by a size (debt-not-frozen)", ["debt-not-frozen"]),
+            ("a prefix no header holds", "wz_capi_c_gone_* go", ["wz_capi_c_gone_*"]),
+            ("a prefix with no star no header holds", "the wz_capi_c_gone_ names", ["wz_capi_c_gone_"]),
+            ("an option after no foreign program's name", "a node's --wz-mode, protoc or --help", ["--wz-mode", "--help"]),
+            ("a member of a type that is not public", "`zext_gone_t::has`", ["zext_gone_t::has"]),
+            ("a name a header's comment alone says", "wz_capi_c_mentioned", ["wz_capi_c_mentioned"])):
+        found = internal_words(text, public)
+        arm(f"words: {name} is found, once and as it is said",
+            [word.split("', ")[0].lstrip("'") for word in found] == words, found)
+
+    declares = '    static POOL: os::ThreadRole = os::ThreadRole::new("{}");\n'
+    for role in ("zext-pool", "a-role-longer-than-fits", "pool"):
+        found = role_findings({"a.rs": declares.format(role)})
+        arm(f"roles: {role!r} is a name a shipped library may hold", found == [], found)
+    for what, text, role in (
+            ("of the engine's machines' form", declares.format("wz-pool"), "wz-pool"),
+            ("that names the core beside another word", declares.format("pool-wz"), "pool-wz"),
+            ("that names the repository", declares.format("watching-zenoh"), "watching-zenoh"),
+            ("on the line under its static", 'pub(crate) static B: ThreadRole =\n    ThreadRole::new("wz-tick");\n',
+             "wz-tick"),
+            ("on the line under its call", 'static B: ThreadRole = ThreadRole::new(\n    "wz-tick",\n);\n', "wz-tick"),
+            ("of no static", 'let role = ThreadRole::new("wz-let");\n', "wz-let")):
+        found = role_findings({"a.rs": text})
+        arm(f"roles: a role {what} is a finding that names its file and itself",
+            len(found) == 1 and found[0].startswith(f"a.rs: the threads of the role {role!r} "), found)
+    found = role_findings({"a.rs": '// static A: ThreadRole = ThreadRole::new("wz-gone");\n'
+                                   '    /// `ThreadRole::new("wz-told")` in a comment.\n'})
+    arm("roles: one a comment alone makes is none", found == [], found)
+    found = role_findings({"a.rs": "static A: ThreadRole = ThreadRole::new(NAME);\n"})
+    arm("roles: one named by no literal is a finding, not a pass", len(found) == 1 and "no literal" in found[0], found)
+    for what, text, word in (
+            ("builds a thread of std's", "    let t = std::thread::Builder::new().name(n);\n", "thread::Builder"),
+            ("takes std's builder in", "use std::thread::{self, Builder};\n", "thread::{self, Builder"),
+            ("builds a thread of a priority", "let t = ThreadBuilder::default();\n", "ThreadBuilder"),
+            ("names a runtime's workers alike", '    .thread_name("zext-x")\n', ".thread_name("),
+            ("names a runtime's workers itself", '    .thread_name_fn(move || format!("zext-x-{n}"))\n',
+             ".thread_name_fn("),
+            ("names a thread through the system", "unsafe { libc::prctl(libc::PR_SET_NAME, n) };\n", "PR_SET_NAME")):
+        found = role_findings({"crates/a/src/a.rs": text})
+        arm(f"threads: a source that {what} is a finding that names the file and the call",
+            len(found) == 1 and found[0].startswith(f"crates/a/src/a.rs: '{word}' "), found)
+        tests = f"fn a() {{}}\n#[cfg(test)]\nmod tests {{\n{text}}}\n"
+        commented = "".join(f"// {line}\n" for line in text.splitlines())
+        arm(f"threads: one that {what} in its test items or in a comment is none",
+            [role_findings({"crates/a/src/a.rs": quiet}) for quiet in (tests, commented)] == [[], []])
+        listed = next(iter(NAMED_PAST_A_ROLE)) + "a.rs"
+        arm(f"threads: one that {what} in a place listed with why is none", role_findings({listed: text}) == [])
+    for text in ("let t = POOL.builder().spawn(f);\n", "    .thread_name_fn(|| POOL.next_name())\n",
+                 "    .thread_name_fn(move || kind.thread_role().next_name())\n", "let t = std::thread::spawn(f);\n"):
+        found = role_findings({"crates/a/src/a.rs": text})
+        arm(f"threads: {text.strip()!r} names no thread past its role", found == [], found)
+    found = role_findings({next(iter(NAMED_PAST_A_ROLE)) + "a.rs": declares.format("wz-pool")})
+    arm("threads: a place listed with why has its roles read", len(found) == 1 and "'wz-pool'" in found[0], found)
+    sources = {path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8", errors="replace")
+               for place in NAMED_PAST_A_ROLE
+               for path in ([ROOT / place] if not place.endswith("/") else sorted((ROOT / place).rglob("*.rs")))
+               if path.is_file()}
+    idle = [place for place in NAMED_PAST_A_ROLE
+            if not any(path.startswith(place) and _past_a_role(text) for path, text in sources.items())]
+    arm("threads: each place listed with why names a thread past a role", idle == [], idle)
+    engine = "crates/wz-capi-coop/src/pool.rs"
+    twin = dataclasses.replace(CAPI_C, name="capi-d", register=Path("docs/abi/capi-d/register.toml"))
+    tree = {CAPI_C.register: render_register(c_base, CAPI_C), twin.register: render_register(c_base, twin),
+            C_HEADER: C_HEADER_FIXTURE, **generated(c_base, CAPI_C)}
+    checked = []
+    for role in ("wz-pool", "zext-pool"):
+        files = {**tree, Path(engine): declares.format(role)}
+        checked.append(check(files.get, [], {}, {}, {family.name: [C_HEADER.as_posix(), engine]
+                                                     for family in (CAPI_C, twin)}, (CAPI_C, twin)))
+    arm("check: a role of an engine two families share is one finding, and one a library may ship is none",
+        len(checked[0]) == 1 and checked[0][0].startswith(engine) and checked[1] == [], checked)
+
+    lib, own = "crates/wz-capi-dissect/include/wz_dissect.h", "crates/wz-capi-core/include/zext_testing.h"
+    told = "/* See wz_x.py,\n * wz_x.py and wz_dissect_wrap of wz_dissect.h. */ // --wz-mode\nint wz_capi_c_word;\n"
+    texts = {header: C_HEADER_FIXTURE + told}
+    for beside, words in (({}, ["wz_x.py", "wz_dissect_wrap", "wz_dissect.h", "--wz-mode"]),
+                          ({lib: "/* wz_x.py */ int wz_dissect_wrap(void);\n"}, ["wz_x.py", "--wz-mode"])):
+        found = header_word_findings(c_base, CAPI_C, {**texts, **beside})
+        arm(f"headers: a comment's internal names are findings of its header, once each, with "
+            f"{'the library beside it' if beside else 'no library beside it'} read",
+            [f.split("tells a reader '")[1].split("', ")[0] for f in found] ==
+            [w for w in words if w != "--wz-mode"] + ["--wz-mode"]
+            and all(f.startswith(f"{header}: a comment ") for f in found), found)
+    found = header_word_findings(c_base, CAPI_C, {header: mentions.replace(
+        "#endif", 'char wz_capi_c_path[] = "scripts/lib/wz_x.py";\n#endif')})
+    arm("headers: the code of a header is not judged, its comments are", found == [
+        f"{header}: a comment tells a reader 'wz_capi_c_mentioned', a name no shipped header holds: "
+        "say it in public names"], found)
+    found = header_word_findings(base, PICO, {own: "/* See wz_x.py. */\nint zext_hold(void);\n",
+                                              REVISION_H.as_posix(): "/* As zext_hold and periodic.c do. */\n",
+                                              "crates/wz-capi-pico/examples/c/periodic.c": "int main(void);\n"})
+    arm("headers: one no package ships is not read, and an example the package ships may be named", found == [], found)
+
+    api, spi = "crates/wz-capi-core/include/zext/api.h", "crates/wz-capi-core/include/zext_spi.h"
+    arms = (BASELINES / "arm--target.json").as_posix()
+    door, c_door = "crates/wz-capi-pico/src/door.rs", "crates/wz-capi-c/src/door.rs"
+    known = {api: "int zext_hold(void);\nint zext_hold_options_default(void);\n", spi: "int zext_seam(void);\n",
+             arms: '{"functions": {"z_ring_channel_sample_new": ""}, "types": {"z_owned_sample_t": ""}}\n',
+             door: 'fn ze_empty() {} // z_told\nconst SAID: &str = "z_quoted";\n'}
+    told = public_names({api: known[api]}, {"rows": []})
+    for said in ("zext_hold", "zext_hold(", "zext_seam", "zext_spi.h", "z_owned_sample_t", "ze_empty", "z_loan(x)",
+                 "zext_X_options_default", "z_owned_K_t", "z_ring_channel_*_new", "z_ring_*", "zext_<door>_options_default",
+                 "z_{owned,loaned}_sample_t", "zext_hold_options_\n * default", "a program's ts_z_x, z_random.c and z_"):
+        found = undeclared_findings(PICO, {**known, api: known[api] + f"/* See {said}. */\n"}, told)
+        arm(f"names: {said!r} is there for a program to use, or no name", found == [], found)
+    for said in ("zext_gone", "zext_gone.h", "z_told", "z_quoted", "ze_gone", "zp_gone", "zc_gone", "zext_X_gone",
+                 "z_gone_*", "z_{loaned,moved}_sample_t", "zext_hold_gone_"):
+        found = undeclared_findings(PICO, {**known, api: known[api] + f"/* See {said}. */\n"}, told)
+        arm(f"names: {said!r}, which nothing declares, is a finding that names the header and it",
+            len(found) == 1 and found[0].startswith(f"{api}: a comment names {said}, "), found)
+    c_known = {c_door: "fn zc_open() {}\n", header: C_HEADER_FIXTURE + "/* zc_open, then zext_hold; not z_owned_sample_t. */\n"}
+    found = undeclared_findings(CAPI_C, c_known, told)
+    arm("names: the zenoh-c ABI's header may name the pico ABI's and its own, and no name of zenoh-pico's alone",
+        len(found) == 1 and "names z_owned_sample_t, " in found[0], found)
+
+    other = "crates/wz-capi-replay/include/wz_replay.h"
+    quiet = ("`KeepAlive` and --select; (`io/zenoh-transport/src/common/seq_num.rs` @\n"
+             " * `const RES: u64 = u64::MAX;`, the same file @ `sn::mask()`), `zenoh/src/lib.rs:12`,\n"
+             " * {\"zid\":\"a1b2c3d4\",\"of\":\"cbf383be...\"}, a1b2c3d4..., fe80::1, wz_replay.h, WZ_REPLAY_* and wz_capi_c_word")
+    texts = {header: C_HEADER_FIXTURE + "int wz_capi_c_word;\n"}
+    found = unnumbered_word_findings(c_base, CAPI_C, {**texts, other: f"/* {quiet} */\n#define WZ_REPLAY_OK 0\n"})
+    arm("headers: one no register numbers may name zenoh's messages, cite its sources and show a value or an address",
+        found == [], found)
+    for what, word in (("a path of the repository", "scripts/lib/wz_x.py"), ("a file of its tests", "tests/wz_x.c"),
+                       ("a file of its gates", "wz_x.py"), ("an item", "InboundFrame::kind_code"),
+                       ("a crate", "wz-capture"), ("a function no header declares", "wz_replay_gone"),
+                       ("a round", "Round 4506"), ("a commit", "6605fe6922"), ("a debt item", "debt-not-frozen")):
+        found = unnumbered_word_findings(c_base, CAPI_C, {**texts, other: f"/* As {word}\n * says. */\n"})
+        arm(f"headers: one no register numbers that names {what} is a finding of that header",
+            len(found) == 1 and found[0].startswith(f"{other}: a comment tells a reader '{word}', "), found)
+    arm("headers: check reads those of the libraries no register numbers, beside the family that names them",
+        {Path(path) for path in documents_fs(ROOT, CAPI_C)} >=
+        {path.relative_to(ROOT) for directory in CAPI_C.unnumbered for path in (ROOT / directory).rglob("*.h")} != set())
+
+    headers = {header: C_HEADER_FIXTURE}
+    named = dict(c_base, revisions=[dict(c_base["revisions"][0], summary="A sender (`crate::sender`).\n"),
+                                    c_base["revisions"][1]])
+    trees = {CAPI_C.name: {"family": CAPI_C, "register": named, "catalog": catalog_capi_c(C_HEADER_FIXTURE)}}
+
+    def c_record(change: str, words: str, **keys: object) -> dict:
+        body = record_text(change, family="capi-c", **keys).replace("What it does.", words)
+        return read_record(body, "lane", trees)
+
+    found = told_word_findings(named, [], CAPI_C, headers)
+    arm("words: a filed revision that names a module is a finding that names the revision",
+        len(found) == 1 and "revision 1 tells a reader 'crate::sender'" in found[0], found)
+    approved = {"reason": "why", "approved_by": "the owner"}
+    fix = c_record(CORRECTION, "A sender.", corrects=1, reason="It named crate::sender.", approved_by="the owner")
+    said = [told_word_findings(c_base, [c_record("addition", f"Its threads read {name} and on.", adds=[])], CAPI_C,
+                               dict(headers, **{engine: declares.format("wz-pool")}))
+            for name in ("wz-pool-00", "zext-pool-00")]
+    arm("words: a thread named by the core is an internal name, though a source declares its role",
+        len(said[0]) == 1 and "'wz-pool-00'" in said[0][0] and said[1] == [], said)
+    found = told_word_findings(named, [fix], CAPI_C, headers)
+    arm("words: a pending correction in public names clears it, and why it was made is not judged", found == [], found)
+    crate = c_record(CORRECTION, "A sender of wz-x.", corrects=1, **approved)
+    found = told_word_findings(named, [crate], CAPI_C, headers)
+    arm("words: a correction that names a crate is a finding of its own file, once",
+        len(found) == 1 and found[0].startswith("docs/abi/pending/lane.toml: tells a reader 'wz-x'"), found)
+    meaning = c_record("meaning", "Public.", reason="wz_x.py says so.", approved_by="the owner")
+    found = told_word_findings(c_base, [meaning], CAPI_C, headers)
+    arm("words: a pending record is judged before it is filed, its reason too",
+        len(found) == 1 and "lane.toml: tells a reader 'wz_x.py'" in found[0], found)
+    found = told_word_findings(c_base, [], CAPI_C, {})
+    arm("words: a family with no shipped header is a finding, not a pass",
+        len(found) == 1 and "no shipped header" in found[0], found)
+
+    baselines = {(BASELINES / f"{arm_name}--target.json").as_posix(): json.dumps({"changes": [
+        {"revision": 1, "reason": "why (docs/design/x.md)"}, {"revision": 2, "reason": "in public names"},
+        {"revision": 2}]}) for arm_name in ("one", "two")}
+    documents = {REVISION_H.as_posix(): render_header(base), **baselines}
+    found = told_word_findings(base, [], PICO, documents)
+    arm("words: a reason the baselines record is judged, and counted once for all of them",
+        len(found) == 1 and "the reason 2 baseline(s) record for revision 1 tells a reader 'docs/design/x.md'"
+        in found[0], found)
+    pico_trees = {PICO.name: {"family": PICO, "register": base, "catalog": catalog_pico(CATALOG_FIXTURE)}}
+
+    def restating(reason: str) -> list[str]:
+        record = read_record(record_text(CORRECTION, corrects=1, baseline_reason=reason, **approved), "fix", pico_trees)
+        return told_word_findings(base, [record], PICO, documents)
+
+    arm("words: a correction's baseline reason in public names clears it, and one that names a file is a finding",
+        restating("in public names") == [] and len(restating("as lib.rs")) == 1, restating("as lib.rs"))
+
+
 def restate_process_arms(arm) -> None:
     """The baseline gate's --restate called as the filing calls it: a process of its own, running
     the gate of this tree's scripts on a copy of them, so the call is held to the options of the
@@ -2025,7 +2719,7 @@ def landing_arms(arm, base: dict, text: str) -> None:
             (repo / path).write_text(content, encoding="utf-8")
 
         steps = [git("init", "-q"), git("checkout", "-q", "-b", "trunk")]
-        for path, content in {PICO_REGISTER: text, CATALOG: catalog_text, **generated(base)}.items():
+        for path, content in {PICO_REGISTER: text, CATALOG: catalog_text, **generated(base), **PRESENT_FIXTURE}.items():
             put(path, content)
         steps += [git("add", "-A"), git("commit", "-q", "-m", "trunk")]
         for lane, (cap, was, now) in lanes.items():
@@ -2034,6 +2728,41 @@ def landing_arms(arm, base: dict, text: str) -> None:
             put(PENDING / f"{lane}.toml", record_text(adds=[cap]))
             steps += [git("add", "-A"), git("commit", "-q", "-m", lane)]
         arm("landing: the fixture repository is made", steps == [0] * len(steps), steps)
+        put(REVISION_H.parent / "unkept.h", "#define ZEXT_UNKEPT 1\n")
+        listed = [documents_git(spec, PICO, repo) for spec in (":", "trunk:")]
+        arm("landing: the headers of the index and of a commit are the ones git holds there, the checkout's "
+            "every one", listed == [[REVISION_H.as_posix(), PRESENT_H.as_posix()]] * 2 and len(documents_fs(repo)) == 3, listed)
+        (repo / REVISION_H.parent / "unkept.h").unlink()
+
+        # An item on a trunk whose own register already says a name that is not public.
+        red = dict(base, revisions=[dict(base["revisions"][0], summary="What wz-y does.\n"), *base["revisions"][1:]])
+        steps = [git("checkout", "-q", "-b", "red", "trunk")]
+        put(PICO_REGISTER, render_register(red))
+        steps += [git("commit", "-q", "-a", "-m", "red")]
+        for item, words in (("red-item", "What it does."), ("worded", "What wz-x does.")):
+            steps += [git("checkout", "-q", "-b", item, "red")]
+            put(CATALOG, catalog_text.replace(lanes["lane-a"][1], lanes["lane-a"][2]))
+            put(PENDING / f"{item}.toml", record_text(adds=["delta"]).replace("What it does.", words))
+            steps += [git("add", "-A"), git("commit", "-q", "-m", item)]
+        steps += [git("checkout", "-q", "-b", "unrecorded", "red")]
+        put(CATALOG, catalog_text.replace(lanes["lane-a"][1], lanes["lane-a"][2]))
+        steps += [git("commit", "-q", "-a", "-m", "unrecorded")]
+        role = Path("crates/wz-capi-coop/src/pool.rs")
+        steps += [git("checkout", "-q", "-b", "roled", "red")]
+        put(role, 'static POOL: os::ThreadRole = os::ThreadRole::new("wz-pool");\n')
+        steps += [git("add", "-A"), git("commit", "-q", "-m", "roled")]
+        added = {item: added_findings(repo, "red", item, (PICO,))
+                 for item in ("red-item", "worded", "unrecorded", "roled")}
+        arm("added: an item that names a thread by the core is refused before it lands, by its source and the role",
+            len(added["roled"]) == 1 and added["roled"][0].startswith(f"{role.as_posix()}: ")
+            and "'wz-pool'" in added["roled"][0], added["roled"])
+        arm("added: a finding the base has is not the item's, and its own words and its unrecorded capability are",
+            steps == [0] * len(steps) and added["red-item"] == []
+            and len(added["worded"]) == 1 and "worded.toml: tells a reader 'wz-x'" in added["worded"][0]
+            and len(added["unrecorded"]) == 1 and added["unrecorded"][0].startswith("delta: "), (steps, added))
+        whole = check(read_git("red:", repo), pending_git("red:", repo), {PICO.name: notes_git("red:", PICO, repo)}, {},
+                      {PICO.name: documents_git("red:", PICO, repo)}, (PICO,))
+        arm("added: CONTROL: the base's own finding is one", len(whole) == 1 and "'wz-y'" in whole[0], whole)
 
         def land(order: list[str]) -> tuple[list[int], list[str], list[tuple[str, int, int]]]:
             codes = [git("checkout", "-q", "-B", "landed-" + "-".join(order), "trunk")]
@@ -2045,7 +2774,8 @@ def landing_arms(arm, base: dict, text: str) -> None:
                 codes += [git("add", "-A"), git("commit", "-q", "-m", f"filed {lane}")]
                 register = read_register((repo / PICO_REGISTER).read_text(encoding="utf-8"))
                 filed.append((lane, row and row["revision"], register["rows"][-1]["id"]))
-                findings += check(read_fs(repo), pending_fs(repo), {PICO.name: notes_fs(repo)}, {PICO.name: text}, (PICO,))
+                findings += check(read_fs(repo), pending_fs(repo), {PICO.name: notes_fs(repo)}, {PICO.name: text},
+                                  {PICO.name: documents_fs(repo)}, (PICO,))
             return codes, findings, filed
 
         for order in (["lane-a", "lane-b"], ["lane-b", "lane-a"]):
@@ -2058,7 +2788,7 @@ def landing_arms(arm, base: dict, text: str) -> None:
 
 C_HEADER_FIXTURE = (
     "#ifndef WZ_CAPI_C_H\n#define WZ_CAPI_C_H\n"
-    "/* wz_capi_c_mentioned(void) is prose, not a declaration. */\n"
+    "/* wz_capi_c_old(void) is prose, not a declaration. */\n"
     "int32_t wz_capi_c_abi_version(void);\n"
     "size_t wz_capi_c_layout(size_t *out, size_t cap);\n"
     "#endif\n"
@@ -2212,7 +2942,7 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
             pico_adds = any("family" not in record for _, record in pending)
             files = {PICO_REGISTER: pico_text, CATALOG: with_delta if pico_adds else without_delta,
                      C_REGISTER: render_register(c_register, CAPI_C), C_HEADER: header,
-                     BASELINES / "arm--target.json": "{}\n", **generated(pico_base),
+                     BASELINES / "arm--target.json": "{}\n", **generated(pico_base), **PRESENT_FIXTURE,
                      **generated(c_register, CAPI_C)}
             files.update({PENDING / f"{name}.toml": record for name, record in pending})
             for path, content in files.items():
@@ -2220,7 +2950,8 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
 
         def findings() -> list[str]:
             return check(read_fs(root), pending_fs(root), {f.name: notes_fs(root, f) for f in FAMILIES},
-                         {PICO.name: pico_text, CAPI_C.name: text})
+                         {PICO.name: pico_text, CAPI_C.name: text},
+                         {f.name: documents_fs(root, f) for f in FAMILIES})
 
         with_new = C_HEADER_FIXTURE.replace("#endif", "int wz_capi_c_new(void);\n#endif")
         lay()
@@ -2232,8 +2963,8 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
         arm("capi-c: check: a function the header declares and no row holds is refused",
             any(f.startswith("wz_capi_c_new: a function wz_capi_c.h declares that no row") for f in findings()),
             findings())
-        lay(header=C_HEADER_FIXTURE.replace("#endif", "/* Each door of the library (R2300). */\n#endif"))
-        arm("capi-c: check: the header's words are capi_manual.py's, not judged here",
+        lay(header=C_HEADER_FIXTURE.replace("#endif", "/* Each door of the library (rule E2). */\n#endif"))
+        arm("capi-c: check: the words of the core's design in a header are capi_manual.py's, not judged here",
             findings() == [], findings())
         lay(header=C_HEADER_FIXTURE.replace("size_t wz_capi_c_layout(size_t *out, size_t cap);\n", ""))
         arm("capi-c: check: a function the header lost is refused",
@@ -2241,6 +2972,11 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
         lay(("lane", c_record(adds=["wz_capi_c_new"])), header=with_new)
         arm("capi-c: check: a pending record adds it, and the generated files may stay as committed",
             findings() == [], findings())
+        put(PENDING / "lane.toml", c_record(adds=["wz_capi_c_new"]).replace("What it does.", "Placed by wz_x.py."))
+        arm("capi-c: check: a pending record whose words name a script is refused",
+            [f.split(", a file")[0] for f in findings()] == ["docs/abi/pending/lane.toml: tells a reader 'wz_x.py'"],
+            findings())
+        put(PENDING / "lane.toml", c_record(adds=["wz_capi_c_new"]))
         arm("capi-c: records: the baseline gate's reading is the pico family's records alone",
             records_fs(root) == [] and [r["name"] for r in records_fs(root, CAPI_C.name)] == ["lane"])
         arm("capi-c: stated: a tree as committed states the register", stated_register(root, CAPI_C.name) == base)
@@ -2281,7 +3017,8 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
             [resolve(token_of(name), record_numbers(root)[family])
              for family, name in ((CAPI_C.name, "c-lane"), (PICO.name, "pico-lane"))] == ["4", "3"])
         found = check(read_fs(root), pending_fs(root), {f.name: notes_fs(root, f) for f in FAMILIES},
-                      {PICO.name: pico_text, CAPI_C.name: render_register(c_three, CAPI_C)})
+                      {PICO.name: pico_text, CAPI_C.name: render_register(c_three, CAPI_C)},
+                      {f.name: documents_fs(root, f) for f in FAMILIES})
         arm("capi-c: file: the filed tree passes the check and grew from the one before", found == [], found)
 
         lay(("c-lane", c_record(adds=["wz_capi_c_new"])), header=with_new)
@@ -2294,7 +3031,8 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
             file_tree(root, broken, (PICO, CAPI_C, Family(
                 name="capi-x", register=Path("docs/abi/capi-x/register.toml"), rows="symbol", head="",
                 catalog=C_HEADER, read_catalog=catalog_capi_c, catalog_noun="function", row_re=C_DOOR_RE,
-                render=lambda register: {}, token_dirs=(), baselines=None)))
+                render=lambda register: {}, token_dirs=(), headers=C_HEADER.parent, thread_sources=(), beside=(),
+                baselines=None)))
             gone = False
         except Refusal:
             gone = True
@@ -2342,9 +3080,11 @@ def main(argv: list[str]) -> int:
             if spec is None:
                 read, names = read_fs(ROOT), pending_fs(ROOT)
                 notes = {family.name: notes_fs(ROOT, family) for family in FAMILIES}
+                documents = {family.name: documents_fs(ROOT, family) for family in FAMILIES}
             else:
                 read, names = read_git(spec), pending_git(spec)
                 notes = {family.name: notes_git(spec, family) for family in FAMILIES}
+                documents = {family.name: documents_git(spec, family) for family in FAMILIES}
         except Refusal as err:
             print(f"abi_register: FAIL {err}", file=sys.stderr)
             return 1
@@ -2352,7 +3092,7 @@ def main(argv: list[str]) -> int:
         for family in FAMILIES:
             bases[family.name], compared = merge_base_register(family, "HEAD" if spec in (None, ":") else spec[:-1])
             print(f"abi_register: {family.name}: {compared}")
-        findings = check(read, names, notes, bases)
+        findings = check(read, names, notes, bases, documents)
         for finding in findings:
             print(f"abi_register: FAIL {finding}", file=sys.stderr)
         if findings:
@@ -2365,6 +3105,21 @@ def main(argv: list[str]) -> int:
             print(f"abi_register: PASS {family.name} revision {last['revision']}, major {last['major']}, "
                   f"{len(register['rows'])} {family.rows} row(s), "
                   f"{sum(r['family'] == family.name for r in records)} pending record(s)")
+        return 0
+    if len(argv) == 2 and argv[0] == "--added":
+        base, dots, head = argv[1].partition("..")
+        if not base or not dots or not head or head.startswith("."):
+            print("abi_register: --added takes '<base>..<commit>'", file=sys.stderr)
+            return 2
+        try:
+            findings = added_findings(ROOT, base, head)
+        except Refusal as err:
+            findings = [str(err)]
+        for finding in findings:
+            print(f"abi_register: FAIL {finding}", file=sys.stderr)
+        if findings:
+            return 1
+        print(f"abi_register: PASS {head[:12]} adds no finding to {base[:12]}'s")
         return 0
     if argv[:1] == ["--shown"] and len(argv) <= 2 and (len(argv) == 1 or argv[1].endswith(":")):
         read = read_fs(ROOT) if len(argv) == 1 else read_git(argv[1])

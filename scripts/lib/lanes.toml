@@ -103,6 +103,8 @@ class = "E"
 tier = "presubmit"
 cadence = "change"
 reason = "its hosted job (codegen-verify) provisions what it runs against on the machine, which the key does not hold"
+# It writes the transport chart's TLA+ modules again and compares them with the committed ones.
+decl = ["docs/formal/transport/**"]
 
 [[lane]]
 id = "Bc"
@@ -124,9 +126,10 @@ reason = "its hosted job (formal-models) builds the pinned sce-codegen and insta
 # The judge reads the manifests and every module and configuration beside them; the trace checker
 # reads the recorded runs there and the TLA+ tools through formal_tools.py.
 decl = ["docs/formal/**", "scripts/lib/api_trace_check.py", "scripts/lib/formal_tools.py"]
-# TLC searches with as many workers as the unit is granted cores, and the judge sizes its heap to
-# the unit's memory (`formal models --memory auto`); the memory is the floor of
-# `[commands.formal-models]` in bx.toml. Given one core, the shard holding docs/formal/conn-events
+# TLC searches with as many workers as the unit is granted cores. The judge sizes its heap to the
+# memory it is told (`formal models --memory`), which each unit says for itself
+# (formal_units.py, THE MEMORY OF A UNIT); `mem_gb` here is what the trace checker and a unit
+# nothing has measured are given. Given one core, the shard holding docs/formal/conn-events
 # searched its 3.3 and 5.2 million states for 71 minutes. Its parts are the units the pinned judge
 # plans, one run each (formal_units.py).
 resources = { parallelism = 8, mem_gb = 8 }
@@ -156,7 +159,7 @@ tier = "postsubmit"
 cadence = "change"
 # It picks the world's test modules and draws its seeds from the table, which no command names.
 decl = ["docs/deterministic-tests/system-layer.tsv"]
-packages = ["crates:wz-capi-coop"]
+packages = [".:wz-capi-coop"]
 
 [[lane]]
 id = "C1mc"
@@ -172,7 +175,7 @@ class = "D"
 tier = "postsubmit"
 cadence = "change"
 # verdict_leg_mutation.py tests the members of crates/ each recipe names, in crates/.
-packages = ["crates:*"]
+packages = [".:*"]
 
 [[lane]]
 id = "Cmut"
@@ -182,7 +185,7 @@ tier = "postsubmit"
 cadence = "change"
 reason = "it runs the machine's cargo-mutants (the pin of bx.toml), which the key does not hold"
 # cargo-mutants mutates and tests the members of crates/ that deploy/mutation_ratchet.json scopes.
-packages = ["crates:*"]
+packages = [".:*"]
 
 [[lane]]
 id = "C0i"
@@ -541,7 +544,7 @@ tier = "presubmit"
 cadence = "change"
 reason = "it runs zephyr, which the machine provides and the key does not hold"
 # It clippies every member of crates/, one plan line each, and the python it runs reads the graph.
-packages = ["crates:*"]
+packages = [".:*"]
 
 [[lane]]
 id = "C1bn"
@@ -552,7 +555,7 @@ cadence = "change"
 reason = "it arms an oracle the machine provides (a WZ_*_REQUIRE), which the key does not hold"
 # feature_gate_diagnostic.py builds probe crates that depend on members of crates/ by path, offline
 # from the workspace lock.
-packages = ["crates:*"]
+packages = [".:*"]
 
 [[lane]]
 id = "C1bnl"
@@ -583,7 +586,7 @@ fn = "layer_c1so_cdylib_soname"
 class = "D"
 tier = "presubmit"
 # cdylib_soname_gate.py builds every cdylib member of crates/ that cargo metadata lists.
-packages = ["crates:*"]
+packages = [".:*"]
 
 [[lane]]
 id = "C1st"
@@ -595,7 +598,7 @@ cadence_reason = "its job, nightly.yml capi-c-arms, reached GitHub's 360 min job
 reason = "it traces with the machine's strace and bwrap, which the key does not hold"
 # wz_package.py builds the artifacts capi-pico, capi-c, ap-demo and declared-node, whose packages
 # (deploy/wz-config.toml) are these; the other builders it reaches build nothing in its runs.
-packages = ["crates:wz-ap-demo", "crates:wz-capi-c", "crates:wz-capi-pico-lib", "deploy/host-slot-node:host-slot-node"]
+packages = [".:wz-ap-demo", ".:wz-capi-c", ".:wz-capi-pico-lib", "deploy/host-slot-node:host-slot-node"]
 
 [[lane]]
 id = "C1sp"
@@ -607,7 +610,7 @@ cadence_reason = "its job, nightly.yml capi-c-arms, reached GitHub's 360 min job
 reason = "its hosted job (capi-c-arms) provisions what it runs against on the machine, which the key does not hold"
 # wz_package.py builds the artifacts each platform plan names, capi-pico, capi-c, ap-demo and
 # declared-node, whose packages (deploy/wz-config.toml) are these.
-packages = ["crates:wz-ap-demo", "crates:wz-capi-c", "crates:wz-capi-pico-lib", "deploy/host-slot-node:host-slot-node"]
+packages = [".:wz-ap-demo", ".:wz-capi-c", ".:wz-capi-pico-lib", "deploy/host-slot-node:host-slot-node"]
 
 [[lane]]
 id = "C1bt"
@@ -664,7 +667,7 @@ tier = "presubmit"
 cadence = "change"
 reason = "it runs zephyr, which the machine provides and the key does not hold"
 # It documents every member of crates/ that cargo metadata lists.
-packages = ["crates:*"]
+packages = [".:*"]
 
 [[lane]]
 id = "C1bzr"
@@ -676,7 +679,7 @@ class = "D"
 tier = "presubmit"
 cadence = "change"
 # reduced_docs_gate.py documents members of crates/ under the feature sets doc_feature_sets.py reads.
-packages = ["crates:*"]
+packages = [".:*"]
 
 [[lane]]
 id = "C1w"
@@ -700,7 +703,7 @@ tier = "presubmit"
 cadence = "change"
 reason = "it runs shellcheck, which the machine provides and the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = ["crates:wz-capi-pico"]
+packages = [".:wz-capi-pico"]
 
 [[lane]]
 id = "C1pc"
@@ -710,7 +713,7 @@ tier = "presubmit"
 cadence = "change"
 reason = "it runs shellcheck, which the machine provides and the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = ["crates:wz-capi-pico"]
+packages = [".:wz-capi-pico"]
 
 [[lane]]
 id = "C1pw"
@@ -723,7 +726,7 @@ tier = "postsubmit"
 cadence = "change"
 reason = "it resolves the profiles with kconfiglib, which provision-kconfiglib.sh installs on the machine and the key does not hold"
 # The library crate, whose graph holds the ABI crate, and what its build reads besides.
-packages = ["crates:wz-capi-pico-lib"]
+packages = [".:wz-capi-pico-lib"]
 decl = ["configs/profiles/host-peer-ext-admin.conf", "configs/profiles/host-peer-ext-admin-st.conf", "crates/.cargo/capi-nostd.toml"]
 
 [[lane]]
@@ -735,7 +738,7 @@ class = "E"
 tier = "postsubmit"
 cadence = "change"
 reason = "it resolves the profiles with kconfiglib, which provision-kconfiglib.sh installs on the machine and the key does not hold"
-packages = ["crates:wz-capi-pico-lib"]
+packages = [".:wz-capi-pico-lib"]
 decl = ["configs/profiles/host-peer-ext-admin.conf", "configs/profiles/host-peer-ext-admin-st.conf", "crates/.cargo/capi-nostd.toml"]
 
 [[lane]]
@@ -843,7 +846,7 @@ class = "D"
 tier = "postsubmit"
 cadence = "change"
 # reduced_points_gate.py clippies members of crates/ under their reduced feature sets.
-packages = ["crates:*"]
+packages = [".:*"]
 
 [[lane]]
 id = "C1ef"
@@ -858,7 +861,7 @@ tier = "postsubmit"
 cadence = "nightly"
 cadence_reason = "3,402 builds of 71 members before forms fold, 19 to 57 CPU-hours by the measured 20 to 60 s of a check; the fleet judges it by parts, no hosted job holds it"
 # each_feature.py checks the members of crates/ that declare a feature, one feature at a time.
-packages = ["crates:*"]
+packages = [".:*"]
 
 [[lane]]
 id = "C1cs"
@@ -869,7 +872,7 @@ cadence = "change"
 # capability_cost_gate.py builds the C library of each case, the artifact crate of wz-capi-pico
 # and wz-capi-c itself (`artifact_package`). The size ledger's leg compiles the allocator of its
 # heap area from the tree the ledger names by a value (size_ledger_gate.py, reading_lane_findings).
-packages = ["crates:wz-capi-c", "crates:wz-capi-pico-lib"]
+packages = [".:wz-capi-c", ".:wz-capi-pico-lib"]
 decl = ["vendor/picolibc-malloc/**"]
 
 [[lane]]
@@ -880,7 +883,7 @@ tier = "postsubmit"
 cadence = "change"
 # size_ledger_gate.py --landing builds the API twin, the artifact crate of wz-capi-pico, as C1cs's
 # first leg does, and the allocator of its heap area from the tree the ledger names by a value.
-packages = ["crates:wz-capi-pico-lib"]
+packages = [".:wz-capi-pico-lib"]
 decl = ["vendor/picolibc-malloc/**"]
 
 [[lane]]
@@ -902,7 +905,7 @@ tier = "postsubmit"
 cadence = "change"
 reason = "its git-source leg snapshots this checkout and its vendor/sce submodule with the machine's git program, which the key does not hold"
 # The fixture is a workspace of its own, which no package of crates/ names.
-packages = ["crates:wz-capi-pico-lib"]
+packages = [".:wz-capi-pico-lib"]
 decl = ["examples/pinned-library/**", "configs/profiles/host-peer-ext-admin.conf", "crates/.cargo/capi-nostd.toml"]
 
 [[lane]]
@@ -916,7 +919,7 @@ reason = "it runs the upstream suite of the pinned zenoh checkout the machine pr
 # its reader cannot follow: what they build of this tree is the drop-in family it patches in
 # (FAMILY there), with the wz crates the family depends on. The expectation tables are named here
 # too, so the key holds them however the gate's path to them is spelt.
-packages = ["crates:zenoh", "crates:zenoh-buffers", "crates:zenoh-codec", "crates:zenoh-collections", "crates:zenoh-config", "crates:zenoh-core", "crates:zenoh-keyexpr", "crates:zenoh-macros", "crates:zenoh-protocol", "crates:zenoh-result", "crates:zenoh-runtime", "crates:zenoh-shm", "crates:zenoh-sync", "crates:zenoh-task", "crates:zenoh-util"]
+packages = [".:zenoh", ".:zenoh-buffers", ".:zenoh-codec", ".:zenoh-collections", ".:zenoh-config", ".:zenoh-core", ".:zenoh-keyexpr", ".:zenoh-macros", ".:zenoh-protocol", ".:zenoh-result", ".:zenoh-runtime", ".:zenoh-shm", ".:zenoh-sync", ".:zenoh-task", ".:zenoh-util"]
 decl = ["docs/z8-expected.tsv", "docs/z8-examples-expected.tsv"]
 
 [[lane]]
@@ -928,7 +931,7 @@ cadence = "change"
 reason = "it runs the upstream suite of the pinned zenoh checkout the machine provides, which the key does not hold"
 # Layer Z8's family and its argv lists (above), each crate built on the cooperative engine, and the
 # table of that engine's rows, named here for the same reason.
-packages = ["crates:zenoh", "crates:zenoh-buffers", "crates:zenoh-codec", "crates:zenoh-collections", "crates:zenoh-config", "crates:zenoh-core", "crates:zenoh-keyexpr", "crates:zenoh-macros", "crates:zenoh-protocol", "crates:zenoh-result", "crates:zenoh-runtime", "crates:zenoh-shm", "crates:zenoh-sync", "crates:zenoh-task", "crates:zenoh-util"]
+packages = [".:zenoh", ".:zenoh-buffers", ".:zenoh-codec", ".:zenoh-collections", ".:zenoh-config", ".:zenoh-core", ".:zenoh-keyexpr", ".:zenoh-macros", ".:zenoh-protocol", ".:zenoh-result", ".:zenoh-runtime", ".:zenoh-shm", ".:zenoh-sync", ".:zenoh-task", ".:zenoh-util"]
 decl = ["docs/z8-expected-coop.tsv"]
 
 [[lane]]
@@ -943,7 +946,7 @@ reason = "it plays zenoh-pico's programs beside the router, the Mbed TLS, the C 
 # release profile's library without std, by the profile and the configuration named here. It
 # builds zenoh-pico and Mbed TLS from their submodules by cmake, which no cargo closure holds, so
 # their pointers are declared: a pin that moves moves the key.
-packages = ["crates:wz-capi-pico-lib"]
+packages = [".:wz-capi-pico-lib"]
 decl = ["configs/profiles/host-peer-ext-admin.conf", "crates/.cargo/capi-nostd.toml", "vendor/zenoh-pico", "vendor/mbedtls", "vendor/tf-psa-crypto"]
 
 [[lane]]
@@ -954,7 +957,7 @@ tier = "presubmit"
 cadence = "change"
 reason = "it runs shellcheck, which the machine provides and the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = ["crates:wz-capi-pico", "crates:wz-integration-tests"]
+packages = [".:wz-capi-pico", ".:wz-integration-tests"]
 
 [[lane]]
 id = "C1p32"
@@ -965,7 +968,7 @@ cadence = "nightly"
 cadence_reason = "its job, ci.yml pico-i686, reached its 90 min timeout in the CI nights 48318019751 and 48433023537, past the 60 min a change run's job may take"
 reason = "it builds 32-bit programs with the machine's C compiler mode (gcc-multilib), which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = ["crates:wz-abi-stamp", "crates:wz-app-frame", "crates:wz-app-schema", "crates:wz-capi-coop", "crates:wz-capi-core", "crates:wz-capi-pico", "crates:wz-capi-port", "crates:wz-codecs", "crates:wz-ext-pubsub", "crates:wz-host-net", "crates:wz-node-time", "crates:wz-platform", "crates:wz-routing-graph", "crates:wz-runtime-coop", "crates:wz-runtime-core", "crates:wz-runtime-posix", "crates:wz-runtime-tokio", "crates:wz-session-core", "crates:wz-session-mcu", "crates:wz-storage", "crates:wz-workload"]
+packages = [".:wz-abi-stamp", ".:wz-app-frame", ".:wz-app-schema", ".:wz-capi-coop", ".:wz-capi-core", ".:wz-capi-pico", ".:wz-capi-port", ".:wz-codecs", ".:wz-ext-pubsub", ".:wz-host-net", ".:wz-node-time", ".:wz-platform", ".:wz-routing-graph", ".:wz-runtime-coop", ".:wz-runtime-core", ".:wz-runtime-posix", ".:wz-runtime-tokio", ".:wz-session-core", ".:wz-session-mcu", ".:wz-storage", ".:wz-workload"]
 
 [[lane]]
 id = "C1nh"
@@ -974,7 +977,7 @@ class = "D"
 tier = "presubmit"
 cadence = "change"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = ["crates:wz-capi-pico", "crates:wz-capi-pico-lib", "crates:zenoh-pico-sys"]
+packages = [".:wz-capi-pico", ".:wz-capi-pico-lib", ".:zenoh-pico-sys"]
 
 [[lane]]
 id = "C1cn"
@@ -982,7 +985,7 @@ fn = "layer_c1cn_nondefault_features"
 class = "D"
 tier = "postsubmit"
 cadence = "change"
-packages = ["crates:*"]
+packages = [".:*"]
 
 [[lane]]
 id = "C1i"
@@ -1035,7 +1038,7 @@ tier = "presubmit"
 cadence = "change"
 reason = "it runs zephyr, which the machine provides and the key does not hold"
 # Its members are the no_std ones of crates/ that the nostd_workspace_members gate reads from the graph.
-packages = ["crates:*"]
+packages = [".:*"]
 
 [[lane]]
 id = "C1s"
@@ -1199,7 +1202,7 @@ cadence = "nightly"
 cadence_reason = "its job, nightly.yml capi-c-arms, reached GitHub's 360 min job limit in the night 48298372495, past the 60 min a change run's job may take"
 reason = "it runs the C ABI tests under the machine's valgrind, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = ["crates:wz-ap-demo", "crates:wz-capi-c", "crates:wz-capi-core", "crates:wz-capi-pico-lib", "crates:wz-integration-tests"]
+packages = [".:wz-ap-demo", ".:wz-capi-c", ".:wz-capi-core", ".:wz-capi-pico-lib", ".:wz-integration-tests"]
 
 [[lane]]
 id = "C1ce"
@@ -1210,7 +1213,7 @@ cadence = "nightly"
 cadence_reason = "its job, nightly.yml capi-c-arms, reached GitHub's 360 min job limit in the night 48298372495, past the 60 min a change run's job may take"
 reason = "its hosted job (capi-c-arms) provisions what it runs against on the machine, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = ["crates:wz-ap-demo", "crates:wz-capi-c", "crates:wz-integration-tests"]
+packages = [".:wz-ap-demo", ".:wz-capi-c", ".:wz-integration-tests"]
 
 [[lane]]
 id = "C1cd"
@@ -1221,7 +1224,7 @@ cadence = "nightly"
 cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = ["crates:wz-ap-demo", "crates:wz-capi-c", "crates:wz-integration-tests"]
+packages = [".:wz-ap-demo", ".:wz-capi-c", ".:wz-integration-tests"]
 
 [[lane]]
 id = "C1cq"
@@ -1232,7 +1235,7 @@ cadence = "nightly"
 cadence_reason = "its job, nightly.yml capi-c-arms, reached GitHub's 360 min job limit in the night 48298372495, past the 60 min a change run's job may take"
 reason = "its hosted job (capi-c-arms) provisions what it runs against on the machine, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = ["crates:wz-capi-c"]
+packages = [".:wz-capi-c"]
 
 [[lane]]
 id = "C1by"
@@ -1251,7 +1254,7 @@ cadence = "nightly"
 cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = ["crates:wz-capi-pico-ext", "crates:wz-capi-pico-lib", "crates:wz-integration-tests", "crates:zenoh-pico-sys"]
+packages = [".:wz-capi-pico-ext", ".:wz-capi-pico-lib", ".:wz-integration-tests", ".:zenoh-pico-sys"]
 
 [[lane]]
 id = "Ewire"
@@ -1279,7 +1282,7 @@ tier = "postsubmit"
 cadence = "change"
 reason = "it builds in a bwrap sandbox with the machine's C toolchain and libclang, which the key does not hold"
 # offline_build.py builds the bundles of deploy/offline-build.json, whose packages are these.
-packages = ["crates:wz-ap-demo", "crates:wz-capi-c", "crates:wz-capi-dissect", "crates:wz-capi-replay"]
+packages = [".:wz-ap-demo", ".:wz-capi-c", ".:wz-capi-dissect", ".:wz-capi-replay"]
 
 [[lane]]
 id = "Ewirez"
@@ -1298,7 +1301,7 @@ tier = "postsubmit"
 cadence = "change"
 reason = "its hosted job (e2e-demo-pico) provisions what it runs against on the machine, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = ["crates:wz-ap-demo", "crates:wz-capi-pico-lib", "crates:wz-e2e-silent-peer", "crates:wz-integration-tests"]
+packages = [".:wz-ap-demo", ".:wz-capi-pico-lib", ".:wz-e2e-silent-peer", ".:wz-integration-tests"]
 
 [[lane]]
 id = "E2"
@@ -1341,7 +1344,7 @@ tier = "presubmit"
 cadence = "change"
 reason = "its hosted job (e2e-demo) provisions what it runs against on the machine, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = ["crates:wz-ap-demo", "crates:wz-capi-pico-lib", "crates:wz-integration-tests"]
+packages = [".:wz-ap-demo", ".:wz-capi-pico-lib", ".:wz-integration-tests"]
 
 [[lane]]
 id = "E5u"
@@ -1672,7 +1675,7 @@ tier = "postsubmit"
 cadence = "change"
 reason = "it runs rustup's pinned nightly, which the machine provides and the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = ["crates:wz-capi-pico-lib", "crates:zenoh-pico-sys"]
+packages = [".:wz-capi-pico-lib", ".:zenoh-pico-sys"]
 
 [[lane]]
 id = "Vtsan"
@@ -1682,7 +1685,7 @@ tier = "postsubmit"
 cadence = "change"
 reason = "it runs rustup's pinned nightly and the machine's C toolchain, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = ["crates:wz-capi-pico-lib", "crates:zenoh-pico-sys"]
+packages = [".:wz-capi-pico-lib", ".:zenoh-pico-sys"]
 
 [[lane]]
 id = "Vasan"
@@ -1691,8 +1694,10 @@ class = "E"
 tier = "postsubmit"
 cadence = "change"
 reason = "it runs rustup's pinned nightly and the machine's C toolchain, which the key does not hold"
-# The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = ["crates:wz-capi-pico-lib", "crates:zenoh-pico-sys"]
+# What its legs `programs` and `upstream` build: the C library with its programs, its package and
+# zenoh-pico itself. Each of its parts of one unit reads its own crate instead
+# (runci_plan.VERIFY_PARTED).
+packages = [".:wz-capi-pico", ".:wz-capi-pico-lib", ".:zenoh-pico-sys"]
 
 [[lane]]
 id = "Vmiri"
@@ -1702,7 +1707,7 @@ tier = "postsubmit"
 cadence = "change"
 reason = "it runs rustup's pinned nightly, which the machine provides and the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = ["crates:wz-capi-pico-lib", "crates:zenoh-pico-sys"]
+packages = [".:wz-capi-pico-lib", ".:zenoh-pico-sys"]
 
 [[lane]]
 id = "G"
@@ -1794,7 +1799,7 @@ cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 # platform_surface_matrix.py and rust_api_surface.py build members of crates/, wz_package.py the
 # declared-node artifact of deploy/host-slot-node.
-packages = ["crates:*", "deploy/host-slot-node:host-slot-node"]
+packages = [".:*", "deploy/host-slot-node:host-slot-node"]
 
 [[lane]]
 id = "E5z"
@@ -1813,7 +1818,7 @@ tier = "postsubmit"
 cadence = "nightly"
 cadence_reason = "its job, nightly.yml capi-c-arms, reached GitHub's 360 min job limit in the night 48298372495, past the 60 min a change run's job may take"
 # The library it measures is the wz-capi-c-release fixture, which no cargo call of the lane names.
-packages = ["crates:wz-capi-c"]
+packages = [".:wz-capi-c"]
 reason = "it compares throughput measured in wall-clock time on the host's cores"
 nondet = ["wall-clock", "cores", "scheduler"]
 sample = { runs = 5, passes = 5 }
@@ -1828,4 +1833,16 @@ reason = "it is a stress sample of the pico C ABI under the host's scheduler, ti
 nondet = ["scheduler", "wall-clock", "cores"]
 sample = { runs = 5, passes = 5 }
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = ["crates:wz-capi-pico", "crates:wz-capi-pico-lib", "crates:wz-integration-tests"]
+packages = [".:wz-capi-pico", ".:wz-capi-pico-lib", ".:wz-integration-tests"]
+
+[[lane]]
+id = "Msr"
+fn = "layer_msr_measurements"
+class = "S"
+tier = "postsubmit"
+cadence = "change"
+reason = "each leg prints figures measured in wall-clock time on the host's cores"
+nondet = ["wall-clock", "cores", "scheduler"]
+# One run: a leg asserts only the population behind its figures, which one run judges, and the
+# figures of more runs at one tree are read side by side from their logs, not voted on.
+sample = { runs = 1, passes = 1 }

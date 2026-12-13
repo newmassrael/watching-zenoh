@@ -371,7 +371,7 @@ one place more, and for each group asked its own count of member Finals, kept by
 The tables answer by place alone (`owe_leg`, `answer_leg`, `unsent_leg`, `lose_face_legs`,
 `forget_face_legs`); a snapshot is asked under `snapshot_interest_of(handle)` (the snapshots' bit, the
 generation's low bits, the slot, bit split const-asserted from `PENDING_GET_ROWS`) and read back by
-`snapshot_get`, a stale answer dropped and counted (`count_stale_answer`). The Interest counter
+`snapshot_get`, a stale answer dropped. The Interest counter
 hands out no id from `SNAPSHOT_INTERESTS` up. The coop engine still sets `GetLegs = OwedLegs<0, 0>`
 and keeps the relation chained by face (`get_legs::Legs`); the switch below moves it onto the column
 and deletes the relation in the same commit, on the region form R1 lays out.
@@ -1531,7 +1531,7 @@ The table's row, item by item:
 | `step_group_row`, `read_groups` | no such body on this base: the group's turn went with G4 (`group_turn` is the group's arms of `row_turn`) | done |
 | `poll_groups` | the work form's alone (`#[cfg(all(feature = "group", wz_round))]`) | D6.5b's |
 | `GroupHold` | the group's part of the one hand (`DirectSink`): its notes, and with `threads` the session's lock the step is made under | kept: the hand S2 walks a group's records into |
-| `AwaitedGroup`, `read_awaited` | the reads in a group's receive, a datagram a step, until the read owes the session a turn | kept: each step it makes is the walk below |
+| `AwaitedGroup`, `read_awaited` | the reads in a group's receive, a datagram a step, until the read owes the session a turn | gone: the run is the step's own (`StepReads::run`, `crates/wz-session-core/src/group_step.rs`), each read of it the walk below |
 | the look | one body over the row's kind since G4 (`row_turn`, `group_look`) | done |
 | the walk | a group's step reads its datagrams in a loop of its own, `wz_session_core::group_step::GroupStep::step`, handed the hand through `HandSink` | **S2** |
 
@@ -1577,7 +1577,9 @@ same order.
    `DirectSink` itself: it walks the reads into itself (`FaceRead::walk`, `ReadInput::Resume`) and
    is handed the settle's departures through `HandSink`, the one place that adapter stays, since
    what the settle tells is an event and not a record. `GroupPump::leave` hands `Unread`, which
-   walks nothing: a leave's step ends at `begin`.
+   walks nothing: a leave's step ends at `begin`. Since the group's turn became one body the walk
+   and the waits between two of its reads are `StepReads::run`, which reads for a `RunReader`, and
+   a leave is `GroupStep::stop`, which begins no step.
 
 **Acceptance.**
 
@@ -1614,8 +1616,9 @@ first row listed stay, each for its reason:
   hand's body, not an adapter onto it;
 - `GroupHold`: a group's step holds the session's lock across its records, as now; no plan moves
   it to a take of the lock a record;
-- `AwaitedGroup` and `read_awaited`: the reads in a group's receive, a datagram a step, are each
-  a step of the walk, and keep the one receive a datagram of a group that is the read's one input;
+- `AwaitedGroup` and `read_awaited`: gone since. The reads in a group's receive are a run of one
+  step's reads (`StepReads::run`), which keeps the one receive a datagram of a group that is the
+  read's one input;
 - `walk_lent`: the group's reads walk through it (the default walk and `Unread`'s pass-over), so
   S1h deletes only the uses no group reads through.
 
@@ -1772,7 +1775,7 @@ open when it is not built, withdrawn when it was closed without being built.
 | L1 (5.8, the hub with one holder) | done | `e4d6e2b26c` | no `wz_capi_coop::lodging`, `lend_lodging`, `LodgingPlaces`, `HubWatch`, `with_lodgings` | nothing |
 | P2 (`u456-advanced-group-kinds.md` U4-12) | partly | the lodge: `e4d6e2b26c` (L1), `c8000d1242` (U4-4) | advanced is on the rows (U4-1 to U4-11, u456 4.1). Of 5.8's three lodge holders the hub's is gone (L1), the advanced subscriber's part is counted by its place alone (U4-4), and the cancellation token's count stays, as 5.8 says. The row's wait is over: AS5 and AS6 landed and AS7 was taken back (`2fff97539a`) for the steps U4 then built | the host's bound: `wz-capi-port/src/engine.rs` @ `pub trait EngineHolder:` over `SessionApi` bounds the advanced and the group host of `wz-ext-pubsub`. `d3-one-call-path.md` keeps `SessionApi` as the doors' contract, so the forwarding impl is D3-8's, not a step of U1's |
 | S1 (S1a to S1h) | done | S1a `a72bc0eb78`, S1b `7665989d86`, S1c `2a3314ef27`, S1d `1051427537`, S1h `1705d10579`, `a7074761a3`; S1e to S1g in 5.7 | 5.13; `open_links` and `ArenaPart::DirectFaces` stand as the names of what replaced the bodies | nothing; `replay` and `facts` of the engine's face record become columns with D3-8 (5.13) |
-| S2 | done | `536d908d9a` | 5.11: no `step_group_row`, `poll_groups`, `read_groups`; `GroupHold`, `AwaitedGroup` and `read_awaited` stay, each for its reason there (`crates/wz-capi-coop/src/engine/direct.rs` @ `struct GroupHold<`, `struct AwaitedGroup<`) | nothing |
+| S2 | done | `536d908d9a` | 5.11: no `step_group_row`, `poll_groups`, `read_groups`; `GroupHold` stays, for its reason there (`crates/wz-capi-coop/src/engine/direct.rs` @ `struct GroupHold<`); `AwaitedGroup` and `read_awaited` are the step's own run since (`crates/wz-session-core/src/group_step.rs` @ `pub trait RunReader {`) | nothing |
 | S3 | partly | S3a `bebde90bb7`; S3c `978bddff5c`, `7ff4fe7f7c`; the port traits' bodies `25dc1e1020`; the lock folded into the engine (S3b) `1aeedd37ca`; 5.15's (3a) `74c8caf662`, (3b) `ea37e0f9cd`, `edda12d00a`, (3c) `14dbc86155`; (2) the engine's type named `Session` | one sink trait (`wz-session-core/src/driver_loop.rs` @ `pub trait EventSink {`, `fn reads_on(&self) -> bool {` provided); the close ends its gets by an owner's cancel walk and takes its tokens by its one row walk; no `Core` or `CoreLock`: the lock is the engine's and confines the session's state (`EngineState`, 5.15), and the engine is `wz_capi_coop::Session` (3.5) | the port traits' impls for the engine (`SessionApi`, `SessionDrive`), each method a forward to the engine's inherent one: D3-8's (D3-8b to D3-8g1), and `SessionDrive` after T7 (D3-8g2) |
 | S3t | withdrawn | | not built and not to be: `wz-runtime-tokio/src/face_pump.rs` @ `pub struct FacePump<R = FaceRouter> {` stands until the tokio engine goes (`tokio-engine-exit.md` T6, T7) | |
 | T1 | open | | `LocalTokenRegistry`, the observer's `local_tokens` and `held_tokens` stand (`wz-session-core/src/slot_observer.rs` @ `fn held_tokens(&self) -> &dyn crate::declare::local_token::HeldTokens;`) | waits on `tokio-engine-exit.md` T6 and T7, which delete their last writers; then the observer's two go (5.13) |

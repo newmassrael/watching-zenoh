@@ -13,10 +13,10 @@
 #
 # For that form only: a library with `std` (the tokio engine's) unwinds a panic through these
 # tables, and the ABI crate's build script refuses this file (`wz-capi-pico/build.rs`). The script's path
-# is from `crates/`, the directory cargo runs the compiler and so the linker in for a member of
-# this workspace. The form is linked by GNU ld, named here (`-fuse-ld=bfd`, after any linker a
+# is from the repository's root, the directory cargo runs the compiler and so the linker in for a
+# member of this workspace. The form is linked by GNU ld, named here (`-fuse-ld=bfd`, after any linker a
 # caller's own configuration names, so it is the one the C compiler takes), the linker its sizes
 # are measured with; lld honours the script as well (18.1.3, and 23.1.5 of the toolchain) and mold
 # refuses it. What it costs and why nothing needs the tables at run time: docs/c-abi-size-diet.md T7.
 [target.'cfg(target_os = "linux")']
-rustflags = ["-C", "link-arg=-fuse-ld=bfd", "-C", "link-arg=-Wl,-T,wz-capi-pico/link/discard-unwind-tables.ld"]
+rustflags = ["-C", "link-arg=-fuse-ld=bfd", "-C", "link-arg=-Wl,-T,crates/wz-capi-pico/link/discard-unwind-tables.ld"]

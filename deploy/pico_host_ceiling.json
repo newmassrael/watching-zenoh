@@ -228,7 +228,7 @@
       },
       "landing": {
         "commit": "4670bc5540",
-        "why": "serialize-quota entered the catalogue on in the release profiles (host-peer-ext-admin among them): the build compiles one capability more, +9,212 B of text; read by Platform run 48194602401 at bdb818ed19"
+        "why": "serialize-quota entered the catalogue on in the release profiles (host-peer-ext-admin among them): the build compiles one capability more, and its text read +9,212 B over the reading at 04501dcc43; the same two commits linked on a Linux host (scripts/size-verdict.sh, ship) read +8,708, of which serialize-quota is 584 and the growth of the capabilities both had 8,124; read by Platform run 48194602401 at bdb818ed19"
       },
       "owes": [
         "WR-1",
@@ -250,7 +250,7 @@
       },
       "landing": {
         "commit": "4670bc5540",
-        "why": "serialize-quota entered the catalogue on in the release profiles (host-peer-ext-admin among them): the build compiles one capability more, +6,448 B of text; read by Platform run 48194602401 at bdb818ed19"
+        "why": "serialize-quota entered the catalogue on in the release profiles (host-peer-ext-admin among them): the build compiles one capability more, and its text read +6,448 B over the reading at 04501dcc43; how much of that is serialize-quota's was not measured at this width; read by Platform run 48194602401 at bdb818ed19"
       },
       "owes": [
         "WR-1",
@@ -1783,6 +1783,11 @@
       "budget": null,
       "ratio_at_most": null
     },
+    "pico-api-windows-x64-with-publication-fallback": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
     "pico-api-windows-x64-with-publication-targets": {
       "target": "budget",
       "budget": null,
@@ -1914,6 +1919,11 @@
       "budget": null,
       "ratio_at_most": null
     },
+    "pico-api-windows-x86-with-publication-fallback": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
     "pico-api-windows-x86-with-publication-targets": {
       "target": "budget",
       "budget": null,
@@ -2035,6 +2045,10 @@
         "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x64; cmake version 4.5.1; generator Visual Studio 18 2026 x64; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)"
       }
     },
+    "pico-api-windows-x64-with-face-send-places": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
     "pico-api-windows-x64-with-handshake-regions": {
       "target": "ratchet",
       "ratio_at_most": 1.7911,
@@ -2120,6 +2134,14 @@
         "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x64; cmake version 4.5.1; generator Visual Studio 18 2026 x64; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)"
       }
     },
+    "pico-api-windows-x64-with-prepared-group-puts": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-push-runs": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
     "pico-api-windows-x64-with-query-replies-with-final": {
       "target": "ratchet",
       "ratio_at_most": 1.7876,
@@ -2141,6 +2163,10 @@
         "pico_pin": "6a881c21dad1",
         "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x64; cmake version 4.5.1; generator Visual Studio 18 2026 x64; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)"
       }
+    },
+    "pico-api-windows-x64-with-rx-key-plans": {
+      "target": "ratchet",
+      "ratio_at_most": null
     },
     "pico-api-windows-x64-with-scout-group-socket": {
       "target": "ratchet",
@@ -2200,6 +2226,10 @@
         "pico_pin": "6a881c21dad1",
         "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x64; cmake version 4.5.1; generator Visual Studio 18 2026 x64; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)"
       }
+    },
+    "pico-api-windows-x64-with-window-joins": {
+      "target": "ratchet",
+      "ratio_at_most": null
     },
     "pico-api-windows-x86-with-accept-cookie": {
       "target": "ratchet",
@@ -2299,6 +2329,10 @@
         "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x86; cmake version 4.5.1; generator Visual Studio 18 2026 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)"
       }
     },
+    "pico-api-windows-x86-with-face-send-places": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
     "pico-api-windows-x86-with-handshake-regions": {
       "target": "ratchet",
       "ratio_at_most": 2.1824,
@@ -2384,6 +2418,14 @@
         "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x86; cmake version 4.5.1; generator Visual Studio 18 2026 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)"
       }
     },
+    "pico-api-windows-x86-with-prepared-group-puts": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-push-runs": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
     "pico-api-windows-x86-with-query-replies-with-final": {
       "target": "ratchet",
       "ratio_at_most": 2.1772,
@@ -2405,6 +2447,10 @@
         "pico_pin": "6a881c21dad1",
         "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x86; cmake version 4.5.1; generator Visual Studio 18 2026 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)"
       }
+    },
+    "pico-api-windows-x86-with-rx-key-plans": {
+      "target": "ratchet",
+      "ratio_at_most": null
     },
     "pico-api-windows-x86-with-scout-group-socket": {
       "target": "ratchet",
@@ -2464,6 +2510,10 @@
         "pico_pin": "6a881c21dad1",
         "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x86; cmake version 4.5.1; generator Visual Studio 18 2026 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)"
       }
+    },
+    "pico-api-windows-x86-with-window-joins": {
+      "target": "ratchet",
+      "ratio_at_most": null
     }
   }
 }

@@ -1,0 +1,11 @@
+# What each capability the release DLL gained cost when it came in: a row table
+# (scripts/lib/row_table.py), "<capability>[, <capability>...]" = "flash <bytes>, ram <bytes>: <why>",
+# sorted by key, the capabilities of a key in order. The change that turns a capability on in
+# configs/profiles/host-peer-ext-admin.conf adds its row, with the value `bash scripts/size-verdict.sh`
+# reads and prints for it, and the verdict of that change is red without it. A capability turned on
+# before this table has no row; a row leaves with its capability (scripts/lib/size_verdict.py,
+# "A capability turned on").
+
+"face-send-places, push-runs, rx-key-plans" = "flash 13840, ram 0: the release carries every capability, and with push-runs alone a run of eight 8 B messages is received in 417 instructions a message where it took 2,506"
+"prepared-group-puts" = "flash 1300, ram 0: a put of 8 B to one group takes 2,946 instructions where it took 3,585 (18% fewer, callgrind, this profile on Linux); it is still 1.15 times zenoh-pico's 2,563, where it was 1.40"
+"window-joins" = "flash 1444, ram 0: a put of the program's batch window joins the frame its link holds open with nothing asked of the link"

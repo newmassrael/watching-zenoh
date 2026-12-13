@@ -6,7 +6,8 @@
 describe what was built.
 
     wz_package.py --platform ID --artifact ID... --out DIR [--cargo-profile release|debug]
-                  [--profile ID] [--capability ID...] [--node ID | --node-file PATH]
+                  [--profile ID | --profile-file PATH] [--capability ID...]
+                  [--node ID | --node-file PATH]
                   [--first-link DIR | --run-text LIST --run-text-record FILE]
     wz_package.py --verify DIR
     wz_package.py --sdk-bundle-check ID
@@ -70,6 +71,17 @@ bytes and holds the node file to it with no tree consulted: a node is identified
 it was built from, so a file built from another declaration is a finding. The artifact row states the
 operating systems its port exists for (`os`), and a platform outside them is refused by name.
 
+## A profile as an input
+
+A library is built by its ABI's original configuration, or by a profile: one registered in this tree
+(`--profile ID`, `configs/profiles/ID.conf`) or one kept outside it (`--profile-file PATH`), whose
+repository ships the library. Both are read by `profile_input.py`, as every tool that builds one
+reads them, which refuses a file that takes a registered profile's name and a pico library no
+deployer may receive, and says how a run on another machine is given the file. The package of a
+profile file carries the file (`profile/<id>.conf`, the manifest's `inputs`), so the manifest names
+the digest of what it was built from and `--verify` resolves the recorded profile from those bytes
+with no other repository consulted; a registered profile's content is the commit's.
+
 ## A C library laid out by its own programs' run
 
 The release form lays the C library's code out by wz's committed list, a trace of zenoh-pico's preset
@@ -92,8 +104,10 @@ defconfig, or the profile), in the library of each ABI it reaches and no other, 
 `CONFIG_<symbol>=y` merged last would; an executable is built as before. The features of each
 library record it, as they record every build. It is how a package carries a door its defconfig
 leaves off for a judge that holds runs to that door (Layer C1st), while the package a deployer
-receives and the size ledgers stay the defconfig's. A capability the declaration does not have, or
-one that reaches none of the libraries named, is refused.
+receives and the size ledgers stay the defconfig's. A capability the declaration does not have, one
+that reaches none of the libraries named, or one the build already has on is refused: the library
+would be the one built without the word, and its size would be read as the capability's.
+`--print-cargo-argv` prints the features each build of a comparison resolves to before any is made.
 
 ## Under an artifact root
 
@@ -105,7 +119,7 @@ bytecode of the modules it imports goes under the root, and `--out`, `--first-li
 
 ## What it does not do
 
-A registered profile builds the libraries only: it resolves to an ABI's features, which an
+A profile builds the libraries only: it resolves to an ABI's features, which an
 executable has no mapping for. A native build (the platform's triple is the compiler's host) is built without
 `--target`, so it shares the workspace's own build directory; a cross build passes it.
 
@@ -127,6 +141,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -143,6 +158,7 @@ import capi_headers  # noqa: E402  (wz's own headers as every package ships them
 import capi_library_build  # noqa: E402  (how a C library's build names its target)
 import elf_facts  # noqa: E402
 import pico_windows_package  # noqa: E402  (zenoh-pico's headers and a build's config.h, one render for both packages)
+import profile_input  # noqa: E402  (the one reading of a profile, registered or kept outside this tree)
 import run_text  # noqa: E402  (the list a C library's code is laid out by, and its checks)
 import shipped_names  # noqa: E402  (the check of what a shipped C library holds)
 import unwind_debug_frame  # noqa: E402  (the frame descriptions a release-form C library's debug file keeps)
@@ -153,7 +169,7 @@ from artifact_root import artifact_dir, root_set  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MANIFEST_NAME = "wz-target-manifest.json"
-# The profile of the crates workspace a package's release build is made with (crates/Cargo.toml: fat
+# The profile of the crates workspace a package's release build is made with (Cargo.toml: fat
 # LTO, one codegen unit), and not `release`, that workspace's thin-LTO build of daily work. A node
 # is a package of a workspace of its own, whose `release` is already its shipping build.
 SHIP_PROFILE = "ship"
@@ -183,13 +199,14 @@ INCLUDE_DIR = "include"
 CONFIG_H = f"{INCLUDE_DIR}/zenoh-pico/config.h"
 REQUIRED_HEADERS = (f"{INCLUDE_DIR}/zenoh-pico.h", CONFIG_H, f"{INCLUDE_DIR}/zext.h")
 BUNDLED_KEYS = ["soname", "path", "sha256", "size", "elf"]
-# An input the package carries beside what was built from it: a node declaration, under `node/`, so
-# the package says what it was made from in bytes a reader can hold the built file to with no tree.
+# An input the package carries beside what was built from it: a node declaration, under `node/`, and
+# a profile kept outside this tree, under `profile/`, so the package says what it was made from in
+# bytes a reader can hold the built file to with no tree.
 INPUT_KEYS = ["kind", "id", "path", "sha256", "size"]
+NODE_INPUT, PROFILE_INPUT = "node-declaration", "profile"
 # `features` is the feature list each ABI's library is built with under the profile, on that ABI's
 # engine; an ABI whose build the profile refuses has no entry.
 PROFILE_KEYS = ["id", "base", "capabilities", "features", "limits"]
-PROFILES_DIR = ROOT / "configs" / "profiles"
 BUILT_FROM_KEYS = ["commit", "tree_clean"]
 PLATFORM_KEYS = ["id", "triple", "os", "libc", "network_stack", "support", "strongest_green_lane"]
 TOOLCHAIN_KEYS = ["rustc", "cc", "sdk"]
@@ -205,8 +222,9 @@ ELF_KEYS = ["class", "machine", "linking", "interpreter", "soname", "runpath", "
 FLOOR_KEYS = ["glibc", "android_api_note", "symbol_version_tags"]
 
 
-class Refusal(Exception):
-    """The entry will not describe this build."""
+# The entry will not describe this build: one class with the profile's, so a profile no build is made
+# from is refused where every other refusal is said.
+Refusal = profile_input.Refusal
 
 
 # ---------------------------------------------------------------------------
@@ -222,8 +240,23 @@ def declaration_path(node_id: str) -> str:
 
 def input_entry(view: dict) -> dict:
     """The manifest's entry for the declaration a node was built from, from the bytes the build read."""
-    return {"kind": "node-declaration", "id": view["id"], "path": declaration_path(view["id"]),
+    return {"kind": NODE_INPUT, "id": view["id"], "path": declaration_path(view["id"]),
             "sha256": view["declaration_sha256"], "size": len(view["source"])}
+
+
+def profile_path(profile_id: str) -> str:
+    """Where a profile kept outside this tree lies in the package: under `profile`, by its name."""
+    return f"profile/{profile_id}.conf"
+
+
+def profile_entry(profile: profile_input.Profile) -> dict:
+    """The manifest's entry for the profile file a library was built by, from the bytes the build read."""
+    return {"kind": PROFILE_INPUT, "id": profile.id, "path": profile_path(profile.id),
+            "sha256": profile.sha256, "size": len(profile.source)}
+
+
+#: Where each kind of input lies in the package, from its id.
+INPUT_PATHS = {NODE_INPUT: declaration_path, PROFILE_INPUT: profile_path}
 
 
 def bundled_path(soname: str) -> str:
@@ -568,28 +601,21 @@ def lane_plan(decl: dict, platform_id: str) -> tuple[list[str], list[str]]:
 
 
 # ---------------------------------------------------------------------------
-# A registered profile as an input (docs/target-build-contract.md T13)
+# A profile as an input (docs/target-build-contract.md T13)
 # ---------------------------------------------------------------------------
 
 
-def resolve_profile(decl: dict, profile_id: str) -> dict:
-    """What a registered profile (`configs/profiles/<id>.conf`) asks of a build: its base original,
+def resolve_profile(decl: dict, profile: profile_input.Profile) -> dict:
+    """What a profile asks of a build: its base original,
     the capabilities that are on once the original's defaults and the profile are merged, and the
     limits it sets off their defaults. Resolved strictly by the pinned Kconfig interpreter (C9)."""
-    if not wz_config.PLATFORM_ID_RE.match(profile_id):
-        raise Refusal(f"`{profile_id}` is not the name of a registered profile")
-    path = PROFILES_DIR / f"{profile_id}.conf"
-    if not path.is_file():
-        known = sorted(p.stem for p in PROFILES_DIR.glob("*.conf"))
-        raise Refusal(f"no registered profile `{profile_id}` (known: {', '.join(known)}); the entry takes a "
-                      "name, not a path, so a profile is a versioned contract and not a file anyone wrote")
     if wz_config.kconfiglib_module() is None:
         raise Refusal("a profile is resolved by the pinned Kconfig interpreter, which is not installed: "
                       "run scripts/provision-kconfiglib.sh")
     try:
-        kconf = wz_config.resolve([path])
+        kconf = wz_config.resolve([profile.path])
     except wz_config.PresetError as err:
-        raise Refusal(f"profile {profile_id} does not resolve: {err}") from err
+        raise Refusal(f"profile {profile.id} does not resolve: {err}") from err
     limits = {}
     for line in wz_config.resolved_limit_env(decl, kconf):
         key, _, value = line.partition("=")
@@ -604,8 +630,8 @@ def resolve_profile(decl: dict, profile_id: str) -> dict:
         except wz_config.PresetError:
             continue
     return {
-        "id": profile_id,
-        "base": wz_config.preset_header(path.read_text(encoding="utf-8")).get("base"),
+        "id": profile.id,
+        "base": wz_config.preset_header(profile.source.decode("utf-8")).get("base"),
         "capabilities": sorted(wz_config.resolved_caps(decl, kconf)),
         "features": features,
         "limits": dict(sorted(limits.items())),
@@ -625,6 +651,24 @@ def profile_cargo_args(row: dict, view: dict) -> list[str]:
     return wz_config.cargo_args_of(named).split()
 
 
+def profile_given(decl: dict, rows: list[dict], named: tuple[str, str] | None
+                  ) -> tuple[profile_input.Profile | None, dict | None]:
+    """The profile the option and value `named` give (`profile_input.given`) and what it resolves to,
+    applied to each of `rows` or refused: a row it builds no library of (`profile_cargo_args`), and a
+    pico library of a profile file that may not ship (`profile_input.refuse_unshippable`). None twice
+    for a build by no profile."""
+    if named is None:
+        return None, None
+    profile = profile_input.given(*named)
+    view = resolve_profile(decl, profile)
+    for row in rows:
+        profile_cargo_args(row, view)
+        if row["abi"] == "pico":
+            profile_input.refuse_unshippable(profile, view["features"]["pico"],
+                                             wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
+    return profile, view
+
+
 def check_capabilities(decl: dict, rows: list[dict], capabilities: list[str]) -> None:
     """Refuse a capability to turn on that the declaration does not have, or that reaches none of
     the libraries named: a package asked for a door it would not carry is not built."""
@@ -638,20 +682,25 @@ def check_capabilities(decl: dict, rows: list[dict], capabilities: list[str]) ->
                           f"named is built through one of them")
 
 
-def artifact_build(decl: dict, row: dict, profile_id: str | None,
+def artifact_build(decl: dict, row: dict, profile: profile_input.Profile | None,
                    capabilities: list[str] | None = None) -> tuple[list[str], dict[str, str]] | None:
-    """The cargo arguments and the environment a library artifact is built with: the registered
+    """The cargo arguments and the environment a library artifact is built with: the
     profile's, or with none its ABI's original defconfig, both from the one resolver
     (`wz_config.build_of`), so a package ships the limits and policies of the build it names and
     not the host defaults of its build constants. `None` for an artifact that is not an ABI's
     library, which is built as its package states."""
     if row["kind"] != "shared-library" or row.get("abi") not in wz_config.ABIS:
         return None
-    presets = [PROFILES_DIR / f"{profile_id}.conf"] if profile_id is not None else []
+    presets = [profile.path] if profile is not None else []
     # Turned on in the library of each ABI the capability reaches and no other: a door of one ABI
     # that selects a shared capability would otherwise change the other library's build too.
     mine = [cid for cid in capabilities or [] if row["abi"] in decl["caps"][cid]["abis"]]
     try:
+        already = sorted(set(mine) & wz_config.resolved_caps(decl, wz_config.configuration_of(row["abi"], presets)))
+        if already:
+            raise Refusal(f"capability `{already[0]}` is already on in the build of {row['id']}"
+                          + (f" under the profile {profile.id}" if profile is not None else "")
+                          + ": turning it on changes nothing, so the library would not say what it adds")
         args, env = wz_config.build_of(decl, row["abi"], presets, mine)
     except wz_config.PresetError as err:
         raise Refusal(f"the build of {row['id']} does not resolve: {err}") from err
@@ -670,10 +719,7 @@ def library_config_h(decl: dict, platform_id: str, features: list[str], env: dic
     of a build's header (`pico_windows_package.arm_header`, over `wz_config.pico_config_header`), so every
     package of one build ships one header and a program compiled against it allocates what the library
     writes."""
-    try:
-        return pico_windows_package.arm_header(decl, features, env, platform_id)
-    except pico_windows_package.Refusal as err:
-        raise Refusal(str(err)) from None
+    return pico_windows_package.arm_header(decl, features, env, platform_id)
 
 
 def build_limits(decl: dict, row: dict, profile: dict | None) -> dict[str, str]:
@@ -927,7 +973,6 @@ def verify_dir(out: pathlib.Path, decl: dict, resolver=None) -> list[str]:
     replaced after packaging, a manifest edited by hand and a declaration that moved are each a
     finding, and a file the manifest does not mention is one too.
     """
-    resolver = resolver or resolve_profile
     path = out / MANIFEST_NAME
     if not path.is_file():
         return [f"{path} is missing"]
@@ -973,17 +1018,21 @@ def verify_dir(out: pathlib.Path, decl: dict, resolver=None) -> list[str]:
     # is consulted: a node is identified by the digest of what it was built from), so a node file is
     # held to the declaration beside it and a declaration nothing was built from is a finding.
     declarations: dict[str, dict] = {}
+    # The profile files the package carries, by name, which the recorded profile is resolved from.
+    carried: dict[str, profile_input.Profile] = {}
     paths = [item["path"] for item in manifest["inputs"]]
     if paths != sorted(set(paths)):
         findings.append(f"inputs is {paths}, not one entry per path in path order")
     with tempfile.TemporaryDirectory(prefix="wz-verify-node-") as work:
         for item in manifest["inputs"]:
             who = f"input {item['id']!r}"
-            if item["kind"] != "node-declaration":
+            if item["kind"] not in INPUT_PATHS:
                 findings.append(f"{who}: kind {item['kind']!r} is not an input this entry carries")
                 continue
-            if "/" in item["id"] or not safe_relpath(item["path"]) or item["path"] != declaration_path(item["id"]):
-                findings.append(f"{who}: path {item['path']!r} is not node/ and the id, inside the directory")
+            place = INPUT_PATHS[item["kind"]](item["id"])
+            if "/" in item["id"] or not safe_relpath(item["path"]) or item["path"] != place:
+                findings.append(f"{who}: path {item['path']!r} is not {place.split('/')[0]}/ and the id, inside "
+                                "the directory")
                 continue
             listed.add(item["path"])
             file = out / item["path"]
@@ -996,6 +1045,15 @@ def verify_dir(out: pathlib.Path, decl: dict, resolver=None) -> list[str]:
                 if item[key] != value:
                     findings.append(f"{who}: {key} is {item[key]!r} in the manifest and {value!r} read from "
                                     f"{item['path']} now")
+            if item["kind"] == PROFILE_INPUT:
+                if item["id"] != (manifest["profile"] or {}).get("id"):
+                    findings.append(f"{who}: the package carries it and its manifest names no such profile")
+                    continue
+                try:
+                    carried[item["id"]] = profile_input.kept_outside(file)
+                except Refusal as err:
+                    findings.append(f"{who}: {err}")
+                continue
             try:
                 view = wz_node.resolve_file(file, decl, pathlib.Path(work))
             except (ValueError, OSError) as err:
@@ -1005,7 +1063,7 @@ def verify_dir(out: pathlib.Path, decl: dict, resolver=None) -> list[str]:
     built_from = {sha for art in manifest["artifacts"] for role in art.get("provides", [])
                   if isinstance(role, dict) for sha in role.get("declaration_sha256", [])}
     for item in manifest["inputs"]:
-        if item.get("sha256") not in built_from:
+        if item.get("kind") != PROFILE_INPUT and item.get("sha256") not in built_from:
             findings.append(f"input {item.get('id')!r}: the package carries it and nothing in it was built from it")
     for art in manifest["artifacts"]:
         who = f"artifact {art['id']!r}"
@@ -1068,9 +1126,11 @@ def verify_dir(out: pathlib.Path, decl: dict, resolver=None) -> list[str]:
     findings += assumed_loaders(manifest, row)[0]
     profile = manifest["profile"]
     if profile is not None:
-        # A profile is a registered contract, so it is resolved again from its file: a manifest that
-        # names a profile the tree no longer resolves the same way, or artifacts that no longer
-        # hold what the profile turns on and off, are findings.
+        # A profile is a contract, so it is resolved again from its file, the one the package carries
+        # or the one registered here: a manifest that names a profile the tree no longer resolves the
+        # same way, or artifacts that no longer hold what the profile turns on and off, are findings.
+        resolver = resolver or (
+            lambda d, i: resolve_profile(d, carried[i] if i in carried else profile_input.registered(i)))
         try:
             want = resolver(decl, profile["id"])
         except Refusal as err:
@@ -1584,8 +1644,8 @@ def laid_out_refusal(same: int, check: int) -> str:
 
 def build_cwd(row: dict) -> pathlib.Path:
     """The directory the build of the artifact `row` runs in: its own package's for one built from a
-    node declaration (a workspace of its own), else the crates workspace's."""
-    return (ROOT / row["manifest"]).parent if row.get("input") == "node" else ROOT / "crates"
+    node declaration (a workspace of its own), else wz's workspace's, whose manifest is the root's."""
+    return (ROOT / row["manifest"]).parent if row.get("input") == "node" else ROOT
 
 
 def workspace_target_dir(cwd: pathlib.Path, env: Mapping[str, str] | None = None) -> pathlib.Path:
@@ -1666,8 +1726,8 @@ def cargo_argv(platform: dict, cross: bool, row: dict, cargo_profile: str,
     own_profile = row.get("cargo_profile")
     if own_profile is not None:
         argv += ["--profile", own_profile, "--config", str(ROOT / row["cargo_config"])]
-        # The release form's configurations by their files of the tree: cargo runs the linker in
-        # `crates/`, where the linker scripts they name by a relative path are.
+        # The release form's configurations by their files of the tree: cargo runs the linker in the
+        # workspace's root, from which they name their linker scripts by a relative path.
         for name in library_form(platform, own_list):
             argv += ["--config", str(ROOT / "crates" / ".cargo" / f"{name}.toml")]
         # The ship rule's configuration (`build_normalization.ship_remap`), which names the target's
@@ -1715,7 +1775,7 @@ NO_BUILD_MODES = frozenset({"--sdk-bundle-check",
 
 
 def planned_commands(decl: dict, platform_id: str, artifact_ids: list[str], cargo_profile: str,
-                     profile_id: str | None, node_id: str | None, node_file: pathlib.Path | None,
+                     profile_named: tuple[str, str] | None, node_id: str | None, node_file: pathlib.Path | None,
                      capabilities: list[str], layout: Layout = Layout()) -> list[dict]:
     """The cargo commands `package` makes for these arguments, each as {cwd, env, argv} (`cwd`
     from the repository root, `env` what it adds to the caller's), after the refusals it makes
@@ -1724,7 +1784,7 @@ def planned_commands(decl: dict, platform_id: str, artifact_ids: list[str], carg
     the build writes. A node given as a file is refused: its constants are generated into the
     build's own directory, which is gone when the build is, and so is a link by a list of its own,
     whose copy of the list is a file the build writes; a first link (`Layout.first`) is printed."""
-    decided = [platform_id, *artifact_ids, cargo_profile, profile_id, node_id, *capabilities]
+    decided = [platform_id, *artifact_ids, cargo_profile, *(profile_named or ()), node_id, *capabilities]
     if UNKNOWN_WORD in decided or node_file is not None:
         raise Refusal("the builds of this run depend on a word not given (a computed value, or a node "
                       "declaration given as a file)")
@@ -1736,14 +1796,11 @@ def planned_commands(decl: dict, platform_id: str, artifact_ids: list[str], carg
         raise Refusal(refused)
     check_capabilities(decl, rows, capabilities)
     node = node_input(decl, rows, node_id)
-    if profile_id is not None:
-        view = resolve_profile(decl, profile_id)
-        for row in rows:
-            profile_cargo_args(row, view)
+    profile, _ = profile_given(decl, rows, profile_named)
     cross = platform["triple"] != rustc_identity()[1]
     out = []
     for row in rows:
-        build = artifact_build(decl, row, profile_id, capabilities)
+        build = artifact_build(decl, row, profile, capabilities)
         argv, env, cwd = cargo_invocation(platform, cross, row, cargo_profile, build[0] if build else None,
                                           build[1] if build else None,
                                           node if row.get("input") == "node" else None,
@@ -1963,18 +2020,19 @@ def node_input(decl: dict, rows: list[dict], node_id: str | None, node_file: pat
 
 
 def package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib.Path, cargo_profile: str,
-            profile_id: str | None = None, node_id: str | None = None,
+            profile_named: tuple[str, str] | None = None, node_id: str | None = None,
             node_file: pathlib.Path | None = None, capabilities: list[str] | None = None,
             layout: Layout = Layout()) -> int:
     """Build, describe and verify; a declaration given as a file is generated into a directory of
-    the build's own, which is gone when the build is. `layout` lays the C library's code out."""
+    the build's own, which is gone when the build is. `profile_named` is the option that names the
+    profile and its value (`profile_input.given`). `layout` lays the C library's code out."""
     with tempfile.TemporaryDirectory(prefix="wz-package-node-") as work:
-        return _package(decl, platform_id, artifact_ids, out, cargo_profile, profile_id, node_id, node_file,
+        return _package(decl, platform_id, artifact_ids, out, cargo_profile, profile_named, node_id, node_file,
                         pathlib.Path(work), capabilities or [], layout)
 
 
 def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib.Path, cargo_profile: str,
-             profile_id: str | None, node_id: str | None, node_file: pathlib.Path | None,
+             profile_named: tuple[str, str] | None, node_id: str | None, node_file: pathlib.Path | None,
              work: pathlib.Path, capabilities: list[str], layout: Layout = Layout()) -> int:
     platform, rows = preflight(decl, platform_id, artifact_ids)
     refused = layout_refusal(layout, platform, rows, out) or checkout_write_refusal(
@@ -1989,14 +2047,9 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
     check_capabilities(decl, rows, capabilities)
     node = node_input(decl, rows, node_id, node_file, work)
     declarations = {node["declaration_sha256"]: node} if node else {}
-    view = None
-    if profile_id is not None:
-        # Resolved and applied-or-refused before anything is built or created.
-        view = resolve_profile(decl, profile_id)
-        for row in rows:
-            profile_cargo_args(row, view)
-    # Every library's build, resolved before anything is built or created.
-    builds = {row["id"]: artifact_build(decl, row, profile_id, capabilities) for row in rows}
+    # The profile and every library's build, resolved before anything is built or created.
+    profile, view = profile_given(decl, rows, profile_named)
+    builds = {row["id"]: artifact_build(decl, row, profile, capabilities) for row in rows}
     rustc, host = rustc_identity()
     cross = platform["triple"] != host
     check_toolchain_env(platform, cross)
@@ -2017,7 +2070,7 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
             build = builds[row["id"]]
             # A C library's release build is made by the ship rule and its file held to the check
             # of what it may hold (docs/design/capi-library-shipping.md section 3).
-            ship = (build_normalization.ship_remap(ROOT / "crates" / "Cargo.toml", build_package(row),
+            ship = (build_normalization.ship_remap(ROOT / "Cargo.toml", build_package(row),
                                                    platform["triple"],
                                                    target_dir=build_target_dir(row, platform))
                     if row.get("cargo_profile") is not None and cargo_profile == "release" else None)
@@ -2090,6 +2143,10 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
             (out / "node").mkdir(exist_ok=True)
             (out / declaration_path(node["id"])).write_bytes(node["source"])
             inputs.append(input_entry(node))
+        if profile is not None and not profile.registered:
+            (out / "profile").mkdir(exist_ok=True)
+            (out / profile_path(profile.id)).write_bytes(profile.source)
+            inputs.append(profile_entry(profile))
         shipped_headers = header_entries({p.relative_to(out).as_posix(): p.read_bytes()
                                           for p in (out / INCLUDE_DIR).rglob("*") if p.is_file()})
         manifest = assemble(decl, platform, git_state(), toolchain, entries, view, bundled, inputs, shipped_headers)
@@ -2431,6 +2488,47 @@ def record_measured(decl: dict, directory: pathlib.Path, root: pathlib.Path = FI
     write_fixtures(decl, root)
     print(f"  wz-package: recorded measured/{name}.json")
     return 0
+
+
+def profile_door_findings(decl: dict, row: dict, path: pathlib.Path, scratch: pathlib.Path) -> list[str]:
+    """Where the profile file `path` is not one build of the pico library `row` through every tool that
+    makes it from one: this entry, the Windows packager (`--build`) and the DLL of the size verdict
+    (`ship_image.py build`), each asked as its command line asks it, by the cargo arguments, the limits
+    and policies, and the digest of the file it records. Nothing is built: the third is given the link its
+    packager would make, named in `scratch`."""
+    import ship_image
+
+    named = (profile_input.FILE, str(path))
+    digest = {"name": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+    windows = pico_windows_package.resolve_build(decl, *named)
+    profile, _ = profile_given(decl, [row], named)
+    table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
+    asked: list[dict] = []
+
+    def dll_check(profiles: list[str], _arches: list[str]) -> int:
+        asked.append(packager.resolve_build(decl, profile_input.REGISTERED, profiles[0]))
+        packager.library_features(asked[-1]["features"], table)
+        library.first_link_args(scratch / "ship.map")
+        packager.linked_findings(types.SimpleNamespace(dll=scratch / "ship.dll"))
+        return 0
+
+    library = types.SimpleNamespace(first_link_args=lambda _map: ())
+    packager = types.SimpleNamespace(dll_check=dll_check, resolve_build=pico_windows_package.resolve_build,
+                                     library_features=pico_windows_package.library_features)
+    linked = ship_image.link(packager, library, named, None, scratch)
+
+    def build_of(plan: dict) -> tuple[list[str], dict[str, str]]:
+        return wz_config.cargo_args_of(plan["features"]).split(), plan["env"]
+
+    said = {"pico_windows_package.py": (build_of(windows), windows["profile_file"]),
+            "wz_package.py": (artifact_build(decl, row, profile),
+                              {"name": f"{profile.id}.conf", "sha256": profile_entry(profile)["sha256"]}),
+            "ship_image.py": (build_of(asked[0]), linked[3])}
+    out = [f"{tool} builds {path.name} as {build}, recorded as {file}" for tool, (build, file) in said.items()
+           if (build, file) != (build_of(windows), digest)]
+    if linked[1] != pico_windows_package.library_features(windows["features"], table):
+        out.append(f"ship_image.py links {path.name} with {linked[1]}, not the features of its library")
+    return out
 
 
 def _selftest() -> int:
@@ -2867,6 +2965,9 @@ def _selftest_cases() -> int:
            and "CARGO_PROFILE_RELEASE_DEBUG" in added)
     refuses("--print-cargo-argv of a run whose platform the lane computes", "a word not given",
             lambda: planned_commands(decl, UNKNOWN_WORD, ["capi-pico"], "release", None, None, None, []))
+    refuses("--print-cargo-argv of a profile file the lane computes", "a word not given",
+            lambda: planned_commands(decl, host, ["capi-pico"], "release", ("--profile-file", UNKNOWN_WORD),
+                                     None, None, []))
     refuses("--print-cargo-argv of a node given as a file", "a word not given",
             lambda: planned_commands(decl, host, ["declared-node"], "release", None, None,
                                      pathlib.Path("x.toml"), []))
@@ -2991,29 +3092,93 @@ def _selftest_cases() -> int:
 
         expect("a profile the tree no longer has is a finding",
                any("profile 'p-query'" in f for f in verify_dir(pdir, decl, gone)))
+
+        # A profile file travels with what was built by it, and is held to the manifest by its bytes.
+        outside = pathlib.Path(work) / "p-query.conf"
+        outside.write_bytes(wz_config.PACKAGE_PICO_PROFILE.read_bytes())
+        kept = profile_input.kept_outside(outside)
+
+        def carrying(entry: dict, blob: bytes, **changed) -> list[str]:
+            shutil.rmtree(pdir / "profile", ignore_errors=True)
+            (pdir / "profile").mkdir()
+            (pdir / "profile" / entry["path"].rsplit("/", 1)[-1]).write_bytes(blob)
+            (pdir / MANIFEST_NAME).write_text(render({**pmanifest, "inputs": [entry], **changed}), encoding="utf-8")
+            return verify_dir(pdir, decl, same)
+
+        entry = profile_entry(kept)
+        expect("the entry of a profile file says its name, its place and the digest of its bytes",
+               entry == {"kind": "profile", "id": "p-query", "path": "profile/p-query.conf",
+                         "sha256": hashlib.sha256(kept.source).hexdigest(), "size": len(kept.source)})
+        expect("a package that carries the profile file it was built by verifies", carrying(entry, kept.source) == [])
+        edited = carrying(entry, kept.source + b"# edited\n")
+        expect("a carried profile that is not the one the manifest digests is a finding",
+               any("input 'p-query': sha256 is" in f for f in edited))
+        expect("a carried profile of another place is a finding",
+               any("is not profile/ and the id" in f
+                   for f in carrying({**entry, "path": "node/p-query.conf"}, kept.source)))
+        release = wz_config.PACKAGE_PICO_PROFILE.stem
+        expect("a carried profile the manifest does not name is a finding",
+               any("names no such profile" in f for f in carrying(
+                   {**entry, "id": release, "path": profile_path(release)}, kept.source)))
+        expect("a carried profile under a registered name is a finding",
+               any("is the name of a registered profile" in f for f in carrying(
+                   {**entry, "id": release, "path": profile_path(release)}, kept.source,
+                   profile={**view, "id": release})))
+        if wz_config.kconfiglib_module() is not None:
+            asked = resolve_profile(decl, kept)
+            built = artifact_entry(decl, platform, pico, "lib/libwz_capi_pico.so", pico_blob,
+                                   asked["features"]["pico"])
+            (pdir / CONFIG_H).write_bytes(library_config_h(
+                decl, platform["id"], built["features"], build_limits(decl, pico, asked)).encode())
+            for rel in profile_headers:
+                profile_headers[rel] = (pdir / rel).read_bytes()
+            carrying(entry, kept.source, profile=asked, artifacts=[built], headers=header_entries(profile_headers))
+            expect("the recorded profile of a profile file is resolved from the bytes the package carries",
+                   verify_dir(pdir, decl) == [])
+            (pdir / MANIFEST_NAME).write_text(render({**json.loads((pdir / MANIFEST_NAME).read_text()), "inputs": []}))
+            expect("a manifest that names a profile neither carried nor registered is a finding",
+                   any("no registered profile `p-query`" in f for f in verify_dir(pdir, decl)))
+            profile, resolved = profile_given(decl, [pico], ("--profile-file", str(outside)))
+            expect("a library is planned by the profile file's own features and limits",
+                   profile == kept and resolved == asked
+                   and artifact_build(decl, pico, profile) == artifact_build(
+                       decl, pico, profile_input.registered(release)))
+            apart = profile_door_findings(decl, pico, outside, pathlib.Path(work) / "ship")
+            expect(f"one profile file is one build through each tool that makes the library from it: {apart}",
+                   apart == [])
+            outside.write_bytes(kept.source + f"CONFIG_{decl['caps'][wz_config.TEST_DOORS]['kconfig']}=y\n".encode())
+            refuses("a profile file that puts wz's test doors in a pico library", "test doors",
+                    lambda: profile_given(decl, [pico], ("--profile-file", str(outside))))
+        (pdir / MANIFEST_NAME).write_text(render(pmanifest), encoding="utf-8")
+        shutil.rmtree(pdir / "profile")
         data = json.loads((pdir / MANIFEST_NAME).read_text())
         data["profile"]["extra"] = 1
         (pdir / MANIFEST_NAME).write_text(json.dumps(data))
         expect("a profile with an extra key is a shape finding",
                any("profile has the keys" in f for f in verify_dir(pdir, decl, same)))
     if wz_config.kconfiglib_module() is not None:
-        real = resolve_profile(decl, "host-client-tcp-query")
+        real_profile = profile_input.registered("host-client-tcp-query")
+        real = resolve_profile(decl, real_profile)
         expect("a registered profile resolves strictly to its capabilities",
                "query" in real["capabilities"] and "peer" not in real["capabilities"]
                and real["base"] == "zenoh-c" and real["id"] == "host-client-tcp-query")
-        raweth = resolve_profile(decl, "host-peer-raweth")
+        raweth_profile = profile_input.registered("host-peer-raweth")
+        raweth = resolve_profile(decl, raweth_profile)
         expect("a registered profile records the pico ABI's engine among its features",
                wz_config.BASE_ENGINE_FEATURE in raweth["features"]["pico"]
                and "raweth-transport" in raweth["features"]["pico"]
                and wz_config.BASE_ENGINE_FEATURE in real["features"]["pico"])
-        for registered in (real, raweth):
+        for named_profile, registered in ((real_profile, real), (raweth_profile, raweth)):
             for lib_row in (pico, c_row):
-                build = artifact_build(decl, lib_row, registered["id"])
+                build = artifact_build(decl, lib_row, named_profile)
                 expect(f"the record of {registered['id']} is the build of {lib_row['id']} it names",
                        build is not None and build[0] == profile_cargo_args(lib_row, registered))
-        refuses("a profile named by a path", "not the name of a registered profile",
-                lambda: resolve_profile(decl, "../configs/profiles/host-client-tcp-query"))
-        refuses("a profile nobody registered", "no registered profile", lambda: resolve_profile(decl, "nope"))
+        refuses("a registered profile named by a path", "not the name of a profile",
+                lambda: profile_given(decl, [pico], ("--profile", "../configs/profiles/host-client-tcp-query")))
+        refuses("a profile nobody registered", "no registered profile",
+                lambda: profile_given(decl, [pico], ("--profile", "nope")))
+        refuses("a profile over an executable", "an executable has no such mapping",
+                lambda: profile_given(decl, [demo], ("--profile", "host-client-tcp-query")))
         expect("a resolved profile builds the libraries it can",
                profile_cargo_args(next(a for a in decl["artifacts"] if a["id"] == "capi-c"), real)[0]
                == "--no-default-features")
@@ -3029,6 +3194,10 @@ def _selftest_cases() -> int:
                "device-requires" in built_features(pico_doors) - built_features(pico_plain)
                and built_features(c_doors) - built_features(c_plain) == {"config-verdict"}
                and built_features(pico_plain) <= built_features(pico_doors))
+        refuses("a capability the ABI's own build has on", "is already on in the build",
+                lambda: artifact_build(decl, pico, None, ["device-requires", "query"]))
+        refuses("a capability the profile turned on", "under the profile host-peer-raweth",
+                lambda: artifact_build(decl, pico, raweth_profile, ["raweth-transport"]))
         expect("an executable is built as its package states whatever is turned on",
                artifact_build(decl, demo, None, doors) is None)
     else:
@@ -3237,9 +3406,9 @@ def _selftest_cases() -> int:
     node_release = cargo_argv(platform, False, node_row, "release", None, {"features": ["declared"]})
     expect("a node's release build is its own workspace's release",
            "--release" in node_release and "--profile" not in node_release)
-    expect("the shipping profile is one crates/Cargo.toml defines",
+    expect("the shipping profile is one Cargo.toml defines",
            re.search(rf"^\[profile\.{re.escape(SHIP_PROFILE)}\]$",
-                     (ROOT / "crates" / "Cargo.toml").read_text(encoding="utf-8"), re.M) is not None)
+                     (ROOT / "Cargo.toml").read_text(encoding="utf-8"), re.M) is not None)
     expect("a release build is given its line tables by the variable of the profile it is built with",
            ship_debug_env(SHIP_PROFILE) == {"CARGO_PROFILE_SHIP_DEBUG": SHIP_DEBUG}
            and ship_debug_env("capi-nostd") == {"CARGO_PROFILE_CAPI_NOSTD_DEBUG": "line-tables-only"})
@@ -3417,7 +3586,7 @@ def _selftest_artifact_root(decl: dict, expect, refuses) -> None:
                 expect(f"under an artifact root the build of {who} names its target directory there",
                        target_dirs(rooted) == [str(mirror / FORM_TARGET if formed else mirror)])
                 expect(f"without an artifact root the build of {who} names its own form's directory alone",
-                       target_dirs(plain) == ([str(ROOT / "crates" / "target" / FORM_TARGET)] if formed else []))
+                       target_dirs(plain) == ([str(ROOT / "target" / FORM_TARGET)] if formed else []))
                 expect(f"the artifact root moves nothing of the build of {who} but its target directory",
                        without_target_dir(rooted) == without_target_dir(plain))
                 expect(f"the build of {who} is held to its lock, so a stale lock fails it and is not written",
@@ -3933,7 +4102,8 @@ def by_words(argv: list[str]) -> int:
             print(f"  wz-package: {argv[1]} verifies"
                   + (f", {len(unmeasured)} assumption(s) not measured" if unmeasured else ""))
         return 1 if findings else 0
-    platform_id = out = profile_id = node_id = None
+    platform_id = out = node_id = None
+    profile_named: tuple[str, str] | None = None
     node_file: pathlib.Path | None = None
     artifact_ids: list[str] = []
     capabilities: list[str] = []
@@ -3945,14 +4115,18 @@ def by_words(argv: list[str]) -> int:
     for arg in it:
         if arg == "--platform":
             platform_id = next(it, None)
+        elif arg in profile_input.OPTIONS:
+            if profile_named is not None:
+                print("wz-package: REFUSED -- a build is of one profile: "
+                      f"{' '.join(profile_named)} and {arg} are both given", file=sys.stderr)
+                return 2
+            profile_named = (arg, next(it, ""))
         elif arg == "--artifact":
             artifact_ids.append(next(it, ""))
         elif arg == "--out":
             out = next(it, None)
         elif arg == "--cargo-profile":
             cargo_profile = next(it, "")
-        elif arg == "--profile":
-            profile_id = next(it, None)
         elif arg == "--capability":
             capabilities.append(next(it, ""))
         elif arg == "--node":
@@ -3974,7 +4148,7 @@ def by_words(argv: list[str]) -> int:
     layout = Layout(first_link, run_text_list, run_text_record)
     if printing:
         try:
-            commands = planned_commands(decl, platform_id, artifact_ids, cargo_profile, profile_id, node_id,
+            commands = planned_commands(decl, platform_id, artifact_ids, cargo_profile, profile_named, node_id,
                                         node_file, capabilities, layout)
         except Refusal as err:
             print(f"wz-package: REFUSED -- {err}", file=sys.stderr)
@@ -3983,7 +4157,7 @@ def by_words(argv: list[str]) -> int:
             print(json.dumps(command, separators=(",", ":")))
         return 0
     try:
-        return package(decl, platform_id, artifact_ids, pathlib.Path(out), cargo_profile, profile_id, node_id,
+        return package(decl, platform_id, artifact_ids, pathlib.Path(out), cargo_profile, profile_named, node_id,
                        node_file, capabilities, layout)
     except Refusal as err:
         print(f"wz-package: REFUSED -- {err}", file=sys.stderr)

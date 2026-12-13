@@ -1452,19 +1452,23 @@ impl Engine {
                     let engine = state.shared.as_engine();
                     let shared = port_glue::put_buffer(publication, || engine.has_shm_peer());
                     if let Some(handle) = shared {
-                        return engine
-                            .publish_shm_on_wire_all(publication.key, &wire, handle, &options)
-                            .map(|_delivered| ())
-                            .map_err(|refusal| port_glue::publish_error(refusal, publication));
+                        let answer = engine.publish_shm_on_wire_all(
+                            publication.key,
+                            &wire,
+                            handle,
+                            &options,
+                        );
+                        return port_glue::publish_answer(answer, publication);
                     }
                 }
                 let payload = publication.payload.to_bytes();
-                state
-                    .shared
-                    .as_engine()
-                    .publish_on_wire_all(publication.key, &wire, &payload, &options)
-                    .map(|_delivered| ())
-                    .map_err(|refusal| port_glue::publish_error(refusal, publication))
+                let answer = state.shared.as_engine().publish_on_wire_all(
+                    publication.key,
+                    &wire,
+                    &payload,
+                    &options,
+                );
+                port_glue::publish_answer(answer, publication)
             }
         }
     }
@@ -2563,11 +2567,13 @@ impl Engine {
         self.coop().cancel_gets_of(owner)
     }
 
-    fn declare_querier(&self, _querier: QuerierDeclaration<'_>) -> ZResult<Id> {
-        self.coop().declare_querier()
+    fn declare_querier(&self, querier: QuerierDeclaration<'_>) -> ZResult<Id> {
+        self.coop().declare_querier(querier)
     }
 
-    fn undeclare_querier(&self, _id: Id) {}
+    fn undeclare_querier(&self, id: Id) {
+        self.coop().undeclare_querier(id)
+    }
 
     fn declare_matching_listener(
         &self,
@@ -3117,11 +3123,10 @@ mod tokio_engine {
         // The scout's snapshot, resolved from its configuration as an open resolves one.
         let policy = config.resolve_policies()?.policy;
         let stream = ScoutStream::start(plan, policy, asked, move |hello| {
-            let whatami = match hello.whatami.map(|role| role.to_api()) {
-                Some(1) => WhatAmI::Router,
-                Some(2) => WhatAmI::Peer,
-                Some(4) => WhatAmI::Client,
-                _ => return,
+            let whatami = match hello.whatami {
+                EngineWhatAmI::Router => WhatAmI::Router,
+                EngineWhatAmI::Peer => WhatAmI::Peer,
+                EngineWhatAmI::Client => WhatAmI::Client,
             };
             let Ok(zid) = ZenohIdProto::try_from(hello.zid.as_slice()) else {
                 return;
@@ -8722,6 +8727,22 @@ mod tests {
         let no_push = port_glue::publish_error(FanoutError::NoPush, &publication).to_string();
         assert!(no_push.contains("demo/stated"), "{no_push}");
         assert!(no_push.contains("without the Push"), "{no_push}");
+    }
+
+    /// A publication a lost group's link could not carry answers its caller as sent, as
+    /// upstream's put is told nothing of a link that failed under its transports, while any other
+    /// refusal is still the error. Turned red by `port_glue::publish_answer` passing
+    /// `FanoutError::LinkLost` on as an error.
+    #[test]
+    fn a_publication_on_a_lost_group_answers_its_caller_as_sent() {
+        use wz_capi_port::FanoutError;
+        let publication = stated_publication(SampleKind::Put);
+        assert!(port_glue::publish_answer(Err(FanoutError::LinkLost), &publication).is_ok());
+        assert!(port_glue::publish_answer(Ok(0), &publication).is_ok());
+        assert!(
+            port_glue::publish_answer(Err(FanoutError::ExceedsCapacity), &publication).is_err(),
+            "CONTROL: a refusal is still told"
+        );
     }
 
     #[test]

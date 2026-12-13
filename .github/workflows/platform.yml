@@ -274,7 +274,7 @@ jobs:
           # would make every diagnostic run pay the cold build again.
           cache-on-failure: true
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Set up Python (the platform-surface matrix gate is python)
@@ -528,7 +528,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
           cache-on-failure: true
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: router interop on this host, observed (one verdict line per question)
@@ -732,7 +732,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       # scripts/pico-c-program.sh reads cargo's build report and renders the header of the
@@ -823,7 +823,7 @@ jobs:
                 if [ "$crate" = wz-capi-pico ] && [ "$integrated" = PASS ]; then
                   integrated=FAIL
                   _runci_guarded_test "capi-probe wz-capi-pico it with object-pool" \
-                    cargo test -p wz-capi-pico --features object-pool --test it -- --nocapture \
+                    cargo test -p wz-capi-pico --features object-pool --test wz_capi_pico_it -- --nocapture \
                     && integrated=PASS
                 fi
               fi
@@ -1101,7 +1101,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Set up Python (the pico C programs' header is rendered in python)
@@ -1226,7 +1226,7 @@ jobs:
           verdict=FAIL
           if _runci_guarded_test "capi-coop teardown over tcp on $RUNNER_OS" \
             cargo test -p wz-capi-pico --no-default-features \
-            --features os-host,link-tcp,peer,multi-thread,object-pool --test it files::coop_tcp_teardown::; then
+            --features os-host,link-tcp,peer,multi-thread,object-pool --test wz_capi_pico_it files::coop_tcp_teardown::; then
             verdict=PASS
           fi
           echo "capi-coop on ${RUNNER_OS}: the teardown over tcp: $verdict"
@@ -1439,7 +1439,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       # The vendored pico library's bindings are generated through libclang. The Linux

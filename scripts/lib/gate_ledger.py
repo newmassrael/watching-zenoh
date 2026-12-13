@@ -353,13 +353,17 @@ RUNCI = "scripts/run-ci.sh"
 #: The test records (`scripts/lib/test_sets.py`): `<layer>.txt` and the pending files a run wrote.
 TEST_SETS = "deploy/test-sets"
 #: A row of a record (`row_table.py`): `"<label> :: <name>" = ""`, its label `test_legs.escape`d.
-_RECORD_ROW = re.compile(r'^"([^"]*?) :: [^"]*" = "')
+_RECORD_ROW = re.compile(r'^"([^"]*?) :: ([^"]*)" = "')
 #: A guarded leg where a command starts (a line, after `;`, `&`, `|`, `(` or `!`, after a
 #: keyword, or as a ledger leg's command after `--`), and its label as written.
 _LEG_LABEL = re.compile(
     r"""(?:^[ \t]*|[;&|(!][ \t]*|(?:^|[ \t])(?:then|do|else|if|--)[ \t]+)"""
     r"""_runci_guarded_test[ \t]+("[^"\n]*"|'[^'\n]*'|[^\s;&|()<>"'`]+)""", re.M)
 
+
+
+#: A guarded call whose label is on the line after its continuation.
+_LABEL_ON_NEXT_LINE = re.compile(r"_runci_guarded_test[ \t]*\\\n[ \t]*")
 
 
 def layer_legs(text: str) -> dict[str, set[str]]:
@@ -377,7 +381,9 @@ def layer_legs(text: str) -> dict[str, set[str]]:
     for m in runci_plan.DISPATCH.finditer(text):
         labels = out.setdefault(m.group(1), set())
         for name in lane_digest.function_closure(funcs, {m.group(2)}):
-            for leg in _LEG_LABEL.finditer(funcs[name]):
+            # A label on the line after the call's own continuation is the call's; the lines
+            # before it stay apart, as a call a wrapper is handed starts its own line.
+            for leg in _LEG_LABEL.finditer(_LABEL_ON_NEXT_LINE.sub("_runci_guarded_test ", funcs[name])):
                 label = leg.group(1)
                 if label[0] in "\"'":
                     label = label[1:-1]
@@ -392,38 +398,64 @@ def guarded_layers(text: str) -> set[str]:
     return {layer for layer, labels in layer_legs(text).items() if labels}
 
 
-def leg_labels(text: str) -> dict[str, set[str]]:
-    """The labels of the guarded legs each layer reaches (`layer_legs`), as a record writes them. A
-    label with an expansion is left out: its name is known only when it runs, and
-    `test_legs.py --verdict` holds it then."""
-    return {layer: {test_legs.escape(label) for label in labels if not any(c in label for c in "$`\\")}
-            for layer, labels in layer_legs(text).items()}
+#: A shell expansion in a leg's label as written: its value is known only when the leg runs.
+_EXPANSION = re.compile(r"\$\{[^}]*\}|\$\([^)]*\)|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?!$-]")
 
 
-def unrecorded_at(root: Path, rev: str) -> dict[str, list[str]]:
-    """The labels of each layer's guarded legs that no row of its record or of a pending file
-    holds at `rev`, by layer; a layer that has them all is left out. A record is written only from
-    what a verification run printed, so a leg with no row was never run there: its lane is not
-    verified, whatever receipt its digest holds."""
-    text = git(root, "show", f"{rev}:{RUNCI}", check=False)
-    if not text:
-        return {}
-    labels = leg_labels(text)
+def label_pattern(label: str) -> re.Pattern[str]:
+    """The labels a record writes (`test_legs.escape`) that a leg's label as written can be: the
+    label itself, or with each expansion any non-empty text."""
+    out, at = "", 0
+    for m in _EXPANSION.finditer(label):
+        out += re.escape(_escaped(label[at:m.start()])) + "(.+)"
+        at = m.end()
+    return re.compile(out + re.escape(_escaped(label[at:])) + r"\Z", re.S)
+
+
+def _escaped(piece: str) -> str:
+    # `test_legs.escape` a character at a time: it strips the blanks at the ends of what it is
+    # given, which in a piece of a label are the label's own.
+    return "".join(" " if ch == " " else test_legs.escape(ch) for ch in piece)
+
+
+def recorded_at(root: Path, rev: str) -> dict[str, set[tuple[str, str]]]:
+    """The rows (label, name) each layer's record and pending files hold at `rev`, as written
+    (`test_legs.escape`d), by layer."""
     found = git(root, "grep", "--full-name", "-I", "-e", '^"', rev, "--",
                 f"{TEST_SETS}/*.txt", check=False)
     # Compiled here and not at import: a module that imports this one for its store reads no
     # test record, and no lane may read them (`lane_digest.py --check`).
     sets = re.escape(TEST_SETS)
     record_path = re.compile(rf"^{sets}/([A-Za-z0-9]+)\.txt$|^{sets}/pending/([A-Za-z0-9]+)\.[0-9a-f]+\.txt$")
-    recorded: dict[str, set[str]] = {}
+    out: dict[str, set[tuple[str, str]]] = {}
     for line in found.splitlines():
         path, _, row = line.removeprefix(f"{rev}:").partition(":")
         where = record_path.match(path)
         got = _RECORD_ROW.match(row)
         if where and got:
-            recorded.setdefault(where.group(1) or where.group(2), set()).add(got.group(1))
-    return {layer: sorted(want - recorded.get(layer, set()))
-            for layer, want in sorted(labels.items()) if want - recorded.get(layer, set())}
+            out.setdefault(where.group(1) or where.group(2), set()).add((got.group(1), got.group(2)))
+    return out
+
+
+def unrecorded_at(root: Path, rev: str) -> dict[str, list[str]]:
+    """The labels of each layer's guarded legs, as written, that no row of its record or of a
+    pending file holds at `rev` (a label with an expansion is held by a row of any value of it,
+    `label_pattern`), by layer; a layer that has them all is left out. A record is written only
+    from what a verification run printed, so a leg with no row was never run there: its lane is
+    not verified, whatever receipt its digest holds."""
+    text = git(root, "show", f"{rev}:{RUNCI}", check=False)
+    if not text:
+        return {}
+    labels = layer_legs(text)
+    recorded = {layer: {label for label, _ in rows} for layer, rows in recorded_at(root, rev).items()}
+    out: dict[str, list[str]] = {}
+    for layer, written in sorted(labels.items()):
+        have = recorded.get(layer, set())
+        missing = sorted(label for label in written
+                         if not any(label_pattern(label).match(held) for held in have))
+        if missing:
+            out[layer] = missing
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1677,17 +1709,24 @@ def selftest() -> int:
         # whose every label a record or a pending file holds is still run for it.
         sh("checkout", "-q", "-b", "records", base)
         put(RUNCI, "layer_b() {\n    _runci_leg one -- _runci_guarded_test 'B one' cargo test -p x\n"
-                   "    _runci_guarded_test \"B $part\" cargo test -p y\n    _b_more\n}\n"
+                   "    _runci_guarded_test \"B $part\" cargo test -p y\n    _b_more\n"
+                   "    _runci_guarded_test \\\n        B3 cargo test -p w\n}\n"
                    "_b_more() {\n    if true; then _runci_guarded_test B2 cargo test -p z; fi\n}\n"
                    "run_layer B layer_b || overall=1\n")
-        put(f"{TEST_SETS}/B.txt", '"B2 :: z|lib|t" = ""\n')
+        put(f"{TEST_SETS}/B.txt", '"B2 :: z|lib|t" = ""\n"B3 :: w|lib|t" = ""\n')
         put(f"{TEST_SETS}/C1.txt", '"B one :: x|lib|t" = ""\n')
+        expect("a label with an expansion is held by a row of any value of it, and no other label is",
+               [bool(label_pattern(w).match(h)) for w, h in (("B $part", "B x"), ("B $part", "B "), ("B $part", "Bx"),
+                                                              ("C ${a[i]} on ${b%-x}", "C 1 on 2"), ("L ($leg)", "L (k)"),
+                                                              ("t.$1", "t.m"), ("B one", "B one"), ("B one", "B onex"),
+                                                              ('a"b', "a%22b"))]
+               == [True, False, False, True, True, True, True, False, True])
         bare = commit("B's legs, one of them recorded")
         plan = make_plan(root, lanes, "changed", base, bare)
         row = next(r for r in plan.rows if r.id == "B")
         expect("a lane with a leg no record holds runs, its base and its pass notwithstanding",
-               unrecorded_at(root, bare) == {"B": ["B one"]} and row.state == "run"
-               and row.unrecorded == ["B one"] and "B one" in describe(row)
+               unrecorded_at(root, bare) == {"B": ["B $part", "B one"]} and row.state == "run"
+               and row.unrecorded == ["B $part", "B one"] and "B one" in describe(row)
                and states(plan)["A"] == "unchanged",
                str((unrecorded_at(root, bare), states(plan), describe(row))))
         # Red when a pass of a layer with a guarded leg stands with no block of its tests: the run
@@ -1720,7 +1759,7 @@ def selftest() -> int:
                and states(make_plan(root, lanes, "changed", base, bare))["B"] == "run")
         expect("a layer reaches a guarded leg through the functions it names, an expanded label too",
                guarded_layers(sh("show", f"{bare}:{RUNCI}")) == {"B"}
-               and layer_legs(sh("show", f"{bare}:{RUNCI}"))["B"] == {"B one", "B $part", "B2"},
+               and layer_legs(sh("show", f"{bare}:{RUNCI}"))["B"] == {"B one", "B $part", "B2", "B3"},
                str(layer_legs(sh("show", f"{bare}:{RUNCI}"))))
         # Red when a pass of a guarded layer is read by what its writer judged and not by the code
         # that reads it: a run whose kept log shows the layer's closed block is a pass whatever its
@@ -1749,7 +1788,7 @@ def selftest() -> int:
         last = line_verdict(root, "B", bare) or {}
         expect("what a line last said of a lane is judged as every receipt is",
                last.get("verdict") == "pass" and last.get("digest") != "e3" * 32, str(last))
-        put(f"{TEST_SETS}/pending/B.0123456789ab.txt", '"B one :: x|lib|t" = ""\n')
+        put(f"{TEST_SETS}/pending/B.0123456789ab.txt", '"B one :: x|lib|t" = ""\n"B x :: y|lib|t" = ""\n')
         filed = commit("B's other leg pended")
         got = states(make_plan(root, lanes, "changed", base, filed))
         expect("a lane whose every leg a record or a pending file holds is planned by its digest",

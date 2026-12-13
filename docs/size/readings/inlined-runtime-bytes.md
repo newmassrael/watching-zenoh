@@ -150,7 +150,7 @@ microseconds; POSIX, Zephyr and Windows convert once in their wait (`session_dri
 rounded up), and so do the engine's sleep (`sleep_us`) and the program's driven wait. Its red test
 is `faces::tests::a_reads_sleep_ends_at_the_faces_time_to_the_microsecond`: a backoff 3,500 us
 away slept `3` ms before. R1b's first part is on the branch too: the engine's own bounds
-(`Timing::idle_wait`, `Dues`, `wait_until`, `group_receive_us`, `wake_beside`, `left_us`)
+(`Timing::idle_wait`, `Dues`, `wait_until`, `group_receive_most_us`, `wake_beside`, `left_us`)
 and the direct read's (`read_direct`, the kept set, the driven wait) carry microseconds. A
 program's step bound converts once where the step enters (`step_bound_us`); what goes back to
 the program (`StepReport::next_due_ms`, the driven wait) converts once on the way out. The three

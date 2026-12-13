@@ -6,6 +6,7 @@ read from the table of legs: the mode `forms` of `nondefault_legs.py`.
     nondefault_legs.py forms --range <base>..<tip>    what the commits since the merge base changed
     nondefault_legs.py forms <file>...                every line of the files, as HEAD holds them, and
                                                       no use elsewhere: what changed is not known
+    leg_forms.py --selftest                           the reading, over a fixture repository
 
 Each line that is no comment is one command; run them all. The order is by how many conditions a
 form is the first to answer, so a run cut short has read the most it could.
@@ -455,8 +456,19 @@ class Package(NamedTuple):
     links: str | None
     script: bool
     build_deps: bool
-    #: the names of its normal dependencies, whose statements cargo hands its build script
-    needs: frozenset[str]
+    model: lane_graph.FeatureModel | None
+
+    def needs(self, features: frozenset[str]) -> frozenset[str]:
+        """The packages of the normal dependencies a build with these features turns on, whose
+        statements cargo hands its build script: an optional one is none where only another package
+        of the build asks for it, and an item of it with a `?` turns nothing on."""
+        if self.model is None:
+            return frozenset()
+        named = {item[4:] for items in self.model.features.values() for item in items if item.startswith("dep:")}
+        implied = {d.name for d in self.model.deps if d.optional} - named
+        on = lane_graph._enabled(self.model, {f for f in features if f in self.model.features or f in implied},
+                                 False, False)
+        return frozenset(d.package for d in self.model.deps if d.kind == "normal" and (on is None or d.name in on))
 
 
 class Reader:
@@ -478,8 +490,7 @@ class Reader:
                 top = f"{self.ws.root}/Cargo.toml" if self.ws.root else "Cargo.toml"
                 model = lane_graph.feature_model(self.tree.text(f"{d}/Cargo.toml") or "", self.tree.text(top) or "")
                 made = Package(d, (doc.get("package") or {}).get("links"), f"{d}/build.rs" in self.tree.entries,
-                               bool(doc.get("build-dependencies")),
-                               frozenset(x.package for x in model.deps if x.kind == "normal") if model else frozenset())
+                               bool(doc.get("build-dependencies")), model)
             self._packages[key] = made
         return self._packages[key]
 
@@ -499,8 +510,9 @@ class Reader:
         if features is None:
             raise Unread("its features are not read")
         stated: dict[str, str] = {}
+        needs = p.needs(features)
         for dep in sorted(self.ws.edges[key]):
-            q = self.package(dep) if dep in self.sets(form) and self.ws.packages[dep].name in p.needs else None
+            q = self.package(dep) if dep in self.sets(form) and self.ws.packages[dep].name in needs else None
             if q is None or not q.links or not q.script:
                 continue
             try:
@@ -784,8 +796,9 @@ def selftest() -> None:
     report = asked({group: gone}, removed)
     assert taken(report)[0] == ("engine", ()) and ("engine", ("group", "team")) in taken(report), report.lines()
     assert report.names == {"read_to_bound"} and not report.open and not report.unread, report.lines()
-    assert ("bx -- cargo clippy --manifest-path w/Cargo.toml -p engine --features group,team --all-targets "
-            "-- -D warnings") in report.lines(), report.lines()
+    # Its words, since a command written out is read as one of this workspace's (prose_feature_gate).
+    assert ["bx", "--", "cargo", "clippy", "--manifest-path", "w/Cargo.toml", "-p", "engine", "--features", "group,team",
+            "--all-targets", "--", "-D", "warnings"] in [x.split() for x in report.lines()], report.lines()
     # With no leg of the two together the use is said, not passed over.
     few = row_table.legs_text(["engine|hook|group|group::|", "engine|hook|team|reader::|"])
     report = forms(MemoryTree({**FIXTURE, group: gone}), before, removed, few)
@@ -825,7 +838,9 @@ def selftest() -> None:
     whole = forms(before, None, {reader: Change(frozenset(), frozenset(range(1, 30)))}, legs)
     assert ("engine", ("group", "team")) in taken(whole), whole.lines()
     locked = Form("w", "", "engine", ("@env:ENGINE_LOCKS=off", "team"))
-    assert locked.command().startswith("bx -- env ENGINE_LOCKS=off cargo clippy ") and "--features team " in locked.command()
+    words = locked.command().split()
+    assert words[:6] == ["bx", "--", "env", "ENGINE_LOCKS=off", "cargo", "clippy"] \
+        and words[words.index("--features") + 1] == "team", words
     assert " --no-default-features --features lone " in Form("w", "", "engine", ("-default", "lone")).command()
     with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as work:
         spaces = lane_graph.workspaces(before)
@@ -835,6 +850,27 @@ def selftest() -> None:
                 for tokens in ((), ("team",), ("@env:ENGINE_LOCKS=off", "team"))}
     assert said == {(): frozenset(), ("team",): frozenset({"owners"}),
                     ("@env:ENGINE_LOCKS=off", "team"): frozenset()}, said
+    # An optional dependency another package of the build asks for states nothing to this one's
+    # script, though a `?` item of this one's names it.
+    with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as work:
+        weak = MemoryTree({**FIXTURE,
+                           "w/engine/Cargo.toml": (FIXTURE["w/engine/Cargo.toml"]
+                                                   .replace('core = { path = "../core" }',
+                                                            'core = { path = "../core", optional = true }\n'
+                                                            'app = { path = "../app" }')
+                                                   .replace('team = ["core/waits"]',
+                                                            'team = ["core?/waits"]\nown = ["dep:core"]')),
+                           "w/app/Cargo.toml": FIXTURE["w/app/Cargo.toml"].replace(
+                               'engine = { path = "../engine" }', 'core = { path = "../core", features = ["waits"] }'),
+                           "w/Cargo.lock": (FIXTURE["w/Cargo.lock"]
+                                            .replace(' "core",\n', ' "app",\n "core",\n')
+                                            .replace(' "engine",\n', ' "core",\n'))})
+        space = lane_graph.workspaces(weak)["w"]
+        key = space.find("engine")[0]
+        reading = Reader(weak, space, Scripts(weak, Sources(weak), Path(work), frozenset({"unix"}), "host"))
+        said = {tokens: reading.script(Form("w", key, "engine", tokens), key)[0] for tokens in (("team",), ("own", "team"))}
+        assert space.find("core")[0] in reading.sets(Form("w", key, "engine", ("team",)))
+    assert said == {("team",): frozenset(), ("own", "team"): frozenset({"owners"})}, said
     # The pair no leg builds is said of the whole file.
     assert any("NO FORM" in x and "lone" in x and "spare" in x for x in whole.lines()), whole.lines()
 
@@ -883,3 +919,13 @@ def selftest() -> None:
     assert truth(("all", (("id", "t"), ("id", "u"))), lambda n, v: atoms(n)) is None
     assert truth(("not", (("id", "u"),)), lambda n, v: atoms(n)) is None
 
+
+if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
+    if sys.argv[1:] != ["--selftest"]:
+        print("usage: leg_forms.py --selftest; `nondefault_legs.py forms` asks for a change's forms", file=sys.stderr)
+        sys.exit(2)
+    selftest()
+    print("leg-forms selftest: OK")

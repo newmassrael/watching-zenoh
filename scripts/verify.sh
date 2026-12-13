@@ -47,7 +47,7 @@
 #
 # Products under $WZ_ARTIFACTS/target/verify/<lane>/ (scripts/lib/artifact-root.sh): each unit's log,
 # and for coverage the merged profile, the export and what the gate writes from it. The builds go to
-# $WZ_ARTIFACTS/crates/target/verify/<lane>/, one target directory a lane, because each lane's flags
+# $WZ_ARTIFACTS/target/verify/<lane>/, one target directory a lane, because each lane's flags
 # change every crate's build.
 #
 # Exit codes: 0 pass; 1 a unit failed, a sanitizer reported, a unit or a test target it names ran no
@@ -60,7 +60,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$repo_root/scripts/lib/artifact-root.sh"
 wz_artifact_root_init "$repo_root" || exit 2
 out_home="$(realpath -m "${WZ_VERIFY_HOME:-$WZ_ARTIFACTS/target/verify}")"
-build_home="$(realpath -m "$WZ_ARTIFACTS/crates/target/verify")"
+build_home="$(realpath -m "$WZ_ARTIFACTS/target/verify")"
 plan_py="$repo_root/scripts/lib/verify_plan.py"
 channel=""
 host=""
@@ -395,8 +395,15 @@ upstream() {
     echo "verify.sh: $lane -- zenoh-pico's tests passed against the library under $sanitizer; log $log"
 }
 
+# The symbolizer the sanitizer's runtime names a report's functions with. Without one the report is
+# addresses alone, which nothing reads once the run's binaries are gone, so the lane refuses to run.
+symbolizer() {
+    type -P llvm-symbolizer ||
+        { echo "verify.sh: no llvm-symbolizer on PATH (a sanitizer's report would name no function)" >&2; exit 2; }
+}
+
 sanitized() {
-    local lane="$1" part="$2" sanitizer
+    local lane="$1" part="$2" sanitizer symbolizer
     shift 2
     case "$lane" in
         tsan) sanitizer=thread ;;
@@ -409,6 +416,7 @@ sanitized() {
         programs | upstream) (($# == 0)) || usage ;;
         *) usage ;;
     esac
+    symbolizer="$(symbolizer)"
     toolchain rust-src
     # The units are resolved before the sanitizer's flags are set: they are the build's, not the
     # resolution's.
@@ -416,8 +424,8 @@ sanitized() {
         read_units "$lane" provision "${named[@]}"
     fi
     local -x RUSTFLAGS="-Zsanitizer=$sanitizer -Cforce-frame-pointers=yes"
-    local -x TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1"
-    local -x ASAN_OPTIONS="detect_leaks=0:halt_on_error=1:detect_stack_use_after_return=1"
+    local -x TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1:external_symbolizer_path=$symbolizer"
+    local -x ASAN_OPTIONS="detect_leaks=0:halt_on_error=1:detect_stack_use_after_return=1:external_symbolizer_path=$symbolizer"
     if [[ "$part" == programs ]]; then
         programs "$lane" "$sanitizer"
         return

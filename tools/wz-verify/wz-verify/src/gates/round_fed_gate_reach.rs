@@ -42,9 +42,9 @@ use wz_corpus::ast::{Tree, C, K};
 use wz_corpus::py::{is_alnum, strip, strip_chars};
 use wz_corpus::pyparse::parse;
 use wz_corpus::pyre::{self, escape, Re};
-use wz_corpus::Corpus;
+use wz_corpus::{Corpus, SourceFile};
 
-use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+use crate::gate::{prog, Context, Found, Gate, Moved, Origin, Reads, Report};
 use crate::text::py_str_list;
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
@@ -132,9 +132,12 @@ fn const_str(tree: &Tree, id: usize) -> Option<&str> {
     }
 }
 
+/// Each module by its file name, as Python reads it; none for a text that does not parse.
+pub type Modules = BTreeMap<String, Option<Tree>>;
+
 /// Modules a round's own changes feed: the seeds, plus whatever imports them.
 pub fn round_fed(
-    sources: &BTreeMap<String, String>,
+    sources: &Modules,
     corpus_dirs: &BTreeSet<String>,
     corpus_files: &BTreeSet<String>,
 ) -> BTreeSet<String> {
@@ -145,8 +148,8 @@ pub fn round_fed(
         .filter_map(|name| name.strip_suffix(".py").map(|stem| (stem, name.as_str())))
         .collect();
 
-    for (name, src) in sources {
-        let Ok(tree) = parse(src) else {
+    for (name, tree) in sources {
+        let Some(tree) = tree else {
             seeds.insert(name.clone());
             imports.insert(name, BTreeSet::new());
             continue;
@@ -357,14 +360,19 @@ fn py_names(tree: &Tree, id: usize, population: &BTreeSet<String>) -> BTreeSet<S
 /// Which population modules this module runs: a string naming one that reaches the arguments
 /// of a `subprocess` call, written there or bound to a name first.
 pub fn module_invocations(src: &str, population: &BTreeSet<String>) -> BTreeSet<String> {
-    let Ok(tree) = parse(src) else {
-        return BTreeSet::new();
-    };
+    parse(src).map_or_else(
+        |_| BTreeSet::new(),
+        |tree| tree_invocations(&tree, population),
+    )
+}
+
+/// [`module_invocations`] of a module already read.
+fn tree_invocations(tree: &Tree, population: &BTreeSet<String>) -> BTreeSet<String> {
     let mut bindings: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for id in tree.walk(tree.root) {
         match tree.kind(id) {
             K::Assign { targets, value } => {
-                let found = py_names(&tree, *value, population);
+                let found = py_names(tree, *value, population);
                 if !found.is_empty() {
                     for target in targets {
                         if let Some(name) = tree.name_id(*target) {
@@ -381,7 +389,7 @@ pub fn module_invocations(src: &str, population: &BTreeSet<String>) -> BTreeSet<
                 value: Some(value),
                 ..
             } => {
-                let found = py_names(&tree, *value, population);
+                let found = py_names(tree, *value, population);
                 if !found.is_empty() {
                     if let Some(name) = tree.name_id(*target) {
                         bindings.entry(name.to_string()).or_default().extend(found);
@@ -415,7 +423,7 @@ pub fn module_invocations(src: &str, population: &BTreeSet<String>) -> BTreeSet<
             _ => None,
         });
         for arg in args.iter().copied().chain(values) {
-            out.extend(py_names(&tree, arg, population));
+            out.extend(py_names(tree, arg, population));
             for sub in tree.walk(arg) {
                 if let Some(bound) = tree.name_id(sub).and_then(|name| bindings.get(name)) {
                     out.extend(bound.iter().cloned());
@@ -429,7 +437,7 @@ pub fn module_invocations(src: &str, population: &BTreeSet<String>) -> BTreeSet<
 /// Every population gate the subject runs, and those it reaches only through another.
 pub fn reachable_from(
     text: &str,
-    sources: &BTreeMap<String, String>,
+    sources: &Modules,
     population: &BTreeSet<String>,
 ) -> (BTreeSet<String>, BTreeSet<String>) {
     let direct = invocations(text);
@@ -440,10 +448,10 @@ pub fn reachable_from(
         if !seen.insert(name.clone()) {
             continue;
         }
-        let Some(src) = sources.get(&name) else {
+        let Some(Some(tree)) = sources.get(&name) else {
             continue;
         };
-        for dep in module_invocations(src, population) {
+        for dep in tree_invocations(tree, population) {
             reachable.insert(dep.clone());
             if !seen.contains(&dep) {
                 frontier.push(dep);
@@ -531,24 +539,39 @@ fn report(
     }
 }
 
-/// `{filename: source}` of every Python gate directly under `scripts/lib`.
-fn modules(corpus: &Corpus) -> BTreeMap<String, String> {
-    let prefix = format!("{LIB_REL}/");
-    corpus
+/// The file name of a Python module directly under `scripts/lib`, a gate of the population.
+fn module_name(path: &str) -> Option<&str> {
+    path.strip_prefix(LIB_REL)?
+        .strip_prefix('/')
+        .filter(|name| !name.contains('/') && name.ends_with(".py"))
+}
+
+/// Every Python gate directly under `scripts/lib`.
+fn modules(corpus: &Corpus) -> Modules {
+    let files: Vec<&SourceFile> = corpus
         .files()
         .iter()
-        .filter_map(|file| {
-            let name = file.path().strip_prefix(&prefix)?;
-            if name.contains('/') || !name.ends_with(".py") {
-                return None;
-            }
-            let text = file.text().ok()?;
-            Some((name.to_string(), text.to_string()))
+        .filter(|file| module_name(file.path()).is_some())
+        .collect();
+    corpus
+        .par_map(&files, |file| {
+            let name = module_name(file.path())?;
+            Some((name.to_string(), parse(file.text().ok()?).ok()))
         })
+        .into_iter()
+        .flatten()
         .collect()
 }
 
-fn run(corpus: &Corpus) -> Report {
+/// The gates a round's changes feed, and those a lane runs.
+struct Reach {
+    population: BTreeSet<String>,
+    invoked: BTreeSet<String>,
+    indirect: BTreeSet<String>,
+}
+
+/// The reach of the lanes over the gates of `corpus`; the error says what was not there to read.
+fn reach(corpus: &Corpus) -> Result<Reach, String> {
     let sources = modules(corpus);
     let corpus_files: BTreeSet<String> = corpus.entries().keys().cloned().collect();
     let corpus_dirs: BTreeSet<String> = corpus_files
@@ -556,28 +579,22 @@ fn run(corpus: &Corpus) -> Report {
         .filter_map(|p| p.split_once('/').map(|(top, _)| top.to_string()))
         .collect();
     if corpus_dirs.is_empty() {
-        return Report::refused(
-            "round-fed-gate-reach: FAIL -- `git ls-files` named no tracked directory, so seed \
+        return Err("`git ls-files` named no tracked directory, so seed \
              rule 2b graded nothing and the population below is narrower than the rule by an \
-             amount nobody measured.",
-        );
+             amount nobody measured."
+            .to_string());
     }
     if corpus_files.is_empty() {
-        return Report::refused(
-            "round-fed-gate-reach: FAIL -- `git ls-files` named no tracked file, so seed rule 1 \
+        return Err("`git ls-files` named no tracked file, so seed rule 1 \
              graded nothing and the population below is narrower than the rule by an amount \
-             nobody measured.",
-        );
+             nobody measured."
+            .to_string());
     }
     let population = round_fed(&sources, &corpus_dirs, &corpus_files);
     let mut subject = match corpus.text(SUBJECT_REL) {
         Ok(Some(text)) => text.to_string(),
-        Ok(None) => {
-            return Report::refused(format!(
-                "round-fed-gate-reach: FAIL -- {SUBJECT_REL} is not there to read"
-            ))
-        }
-        Err(e) => return Report::refused(format!("round-fed-gate-reach: FAIL -- {e}")),
+        Ok(None) => return Err(format!("{SUBJECT_REL} is not there to read")),
+        Err(e) => return Err(e.to_string()),
     };
     let closure = library_closure(&subject, |rel| {
         corpus.text(rel).ok().flatten().map(str::to_string)
@@ -585,6 +602,22 @@ fn run(corpus: &Corpus) -> Report {
     subject.push('\n');
     subject.push_str(&closure);
     let (invoked, indirect) = reachable_from(&subject, &sources, &population);
+    Ok(Reach {
+        population,
+        invoked,
+        indirect,
+    })
+}
+
+fn run(corpus: &Corpus) -> Report {
+    let Reach {
+        population,
+        invoked,
+        indirect,
+    } = match reach(corpus) {
+        Ok(reach) => reach,
+        Err(why) => return Report::refused(format!("round-fed-gate-reach: FAIL -- {why}")),
+    };
     let (findings, size) = findings_from(&population, &invoked, DEFERRED);
     let mut out = Report::default();
     report(&mut out, &population, &invoked, DEFERRED, &indirect);
@@ -606,10 +639,10 @@ fn set(items: &[&str]) -> BTreeSet<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
 
-fn sources_of(items: &[(&str, &str)]) -> BTreeMap<String, String> {
+fn sources_of(items: &[(&str, &str)]) -> Modules {
     items
         .iter()
-        .map(|(name, src)| (name.to_string(), src.to_string()))
+        .map(|(name, src)| (name.to_string(), parse(src).ok()))
         .collect()
 }
 
@@ -742,7 +775,7 @@ fn closure_arms() -> Vec<Arm> {
         ),
         (
             "a path the tree does not track is NOT a seed, however file-shaped",
-            vec![("a.py", "P = \"crates/target/debug/build.log\"\nopen(P)\n")],
+            vec![("a.py", "P = \"target/debug/build.log\"\nopen(P)\n")],
             &[],
         ),
     ];
@@ -1178,6 +1211,50 @@ impl Gate for RoundFedGateReach {
 
     fn selftest(&self, _cx: &Context) -> Report {
         selftest()
+    }
+
+    /// Asked only where the change adds a module: one that was there is in a lane or in
+    /// `DEFERRED` already. The screen is whether `scripts/run-ci.sh` itself runs the module;
+    /// which modules a round feeds, and what the lanes reach, is the whole verdict's.
+    fn change(&self, tree: &Corpus, moved: &Moved) -> Option<Result<Vec<Found>, String>> {
+        let added: Vec<&String> = moved
+            .added
+            .iter()
+            .filter(|path| module_name(path).is_some())
+            .collect();
+        if added.is_empty() {
+            return None;
+        }
+        Some(match tree.text(SUBJECT_REL) {
+            Err(e) => Err(e.to_string()),
+            Ok(lanes) => {
+                let run = lanes.map(invocations).unwrap_or_default();
+                Ok(added
+                    .into_iter()
+                    .filter(|path| {
+                        tree.file(path).is_some()
+                            && !module_name(path).is_some_and(|name| run.contains(name))
+                    })
+                    .map(|path| Found {
+                        key: path.clone(),
+                        text: format!("`{path}` is new and no lane of {SUBJECT_REL} names it"),
+                    })
+                    .collect())
+            }
+        })
+    }
+
+    fn change_whole(&self, tree: &Corpus, _moved: &Moved) -> Option<Result<Vec<Found>, String>> {
+        Some(reach(tree).map(|reach| {
+            let (findings, _) = findings_from(&reach.population, &reach.invoked, DEFERRED);
+            findings
+                .into_iter()
+                .map(|text| Found {
+                    key: text.clone(),
+                    text,
+                })
+                .collect()
+        }))
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {

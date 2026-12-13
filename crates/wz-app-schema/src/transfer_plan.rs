@@ -276,6 +276,32 @@ impl OfferResult {
     }
 }
 
+/// What a receiver's word on an offer, or on the end of a transfer, comes to, whatever the protocol
+/// calls its result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Answered {
+    /// It takes the transfer, or has its message.
+    Accepted,
+    /// It is to be asked again.
+    Busy,
+    /// It does not, for one cause or another.
+    Refused,
+}
+
+impl Answered {
+    /// Every one.
+    pub const ALL: [Self; 3] = [Self::Accepted, Self::Busy, Self::Refused];
+
+    /// The word a machine reads for it.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::Busy => "busy",
+            Self::Refused => "refused",
+        }
+    }
+}
+
 /// The value each [`OfferResult`] has in a protocol, by its place in [`OfferResult::ALL`].
 pub type Results = [Option<u64>; OfferResult::ALL.len()];
 
@@ -323,13 +349,72 @@ pub struct IdCount {
     pub width: u8,
 }
 
-/// Where the number that plays each role stands, by [`Role`].
-pub type Roles = [Option<Cell>; Role::ALL.len()];
+impl IdCount {
+    /// The number the counting bits of `id` hold.
+    pub const fn count(self, id: u64) -> u64 {
+        (id >> self.lsb) & (u64::MAX >> (64 - self.width))
+    }
 
-/// The cell of `roles` that plays `role`.
-#[inline]
-pub const fn role_cell(roles: &Roles, role: Role) -> Option<Cell> {
-    roles[role as usize]
+    /// The number the other bits of `id` hold, read as one run: the sender's own.
+    pub const fn own(self, id: u64) -> u64 {
+        let below = id & !(u64::MAX << self.lsb);
+        let above = match id.checked_shr(self.lsb as u32 + self.width as u32) {
+            Some(above) => above,
+            None => 0,
+        };
+        (above << self.lsb) | below
+    }
+}
+
+/// Where the number that plays each role stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Roles {
+    /// The roles that have a place, a bit for each. A message is read and written by walking these,
+    /// so it costs the places its class has and not every role there is.
+    placed: u32,
+    /// The place of each role; nowhere for one without.
+    cells: [Cell; Role::ALL.len()],
+}
+
+const _: () = assert!(Role::ALL.len() <= u32::BITS as usize);
+
+impl Roles {
+    /// No role has a place.
+    pub const NONE: Self = Self {
+        placed: 0,
+        cells: [Cell {
+            field: 0,
+            lsb: 0,
+            width: 0,
+        }; Role::ALL.len()],
+    };
+
+    /// Where the number that plays `role` stands.
+    #[inline]
+    pub const fn cell(&self, role: Role) -> Option<Cell> {
+        match self.placed & (1 << role as u32) {
+            0 => None,
+            _ => Some(self.cells[role as usize]),
+        }
+    }
+
+    /// Let the number that plays `role` stand at `cell`.
+    pub const fn place(&mut self, role: Role, cell: Cell) {
+        self.placed |= 1 << role as u32;
+        self.cells[role as usize] = cell;
+    }
+
+    /// The roles that have a place, and it.
+    #[inline]
+    pub fn placed(&self) -> impl Iterator<Item = (Role, Cell)> + '_ {
+        let mut left = self.placed;
+        core::iter::from_fn(move || {
+            let at = left.trailing_zeros() as usize;
+            let next = (*Role::ALL.get(at)?, *self.cells.get(at)?);
+            left &= left.wrapping_sub(1);
+            Some(next)
+        })
+    }
 }
 
 /// One class of message: the channel that carries it, what tells it from the others there, and
@@ -388,6 +473,23 @@ impl<'t> TransferPlan<'t> {
         OfferResult::ALL.into_iter().find(is)
     }
 
+    /// What a message of `class` that states `result` comes to; `None` for one that answers neither
+    /// an offer nor an end. A result the protocol does not name takes nothing, and an end is
+    /// answered as done where its answer states none.
+    #[inline]
+    pub fn answered(&self, class: Class, result: Option<u64>) -> Option<Answered> {
+        let named = result.and_then(|value| self.result_of(value));
+        match (class, named) {
+            (Class::EndAnswer, None) if result.is_none() => Some(Answered::Accepted),
+            (Class::Answer | Class::EndAnswer, Some(OfferResult::Accepted)) => {
+                Some(Answered::Accepted)
+            }
+            (Class::Answer, Some(OfferResult::Busy)) => Some(Answered::Busy),
+            (Class::Answer | Class::EndAnswer, _) => Some(Answered::Refused),
+            _ => None,
+        }
+    }
+
     /// The row of `class`.
     #[inline]
     pub fn class(&self, class: Class) -> Option<&ClassPlan<'t>> {
@@ -398,6 +500,46 @@ impl<'t> TransferPlan<'t> {
     /// it are told apart by each of their messages.
     pub fn tells_apart(&self, role: Role) -> bool {
         let mut rows = self.classes.iter().flatten().peekable();
-        rows.peek().is_some() && rows.all(|row| role_cell(row.roles, role).is_some())
+        rows.peek().is_some() && rows.all(|row| row.roles.cell(role).is_some())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cell, Role, Roles};
+
+    const fn at(field: u8) -> Cell {
+        Cell {
+            field,
+            lsb: 0,
+            width: 8,
+        }
+    }
+
+    #[test]
+    fn only_the_roles_that_have_a_place_are_walked() {
+        assert_eq!(Roles::NONE.placed().next(), None);
+        let mut roles = Roles::NONE;
+        // The first role and the last, placed out of their order.
+        for (role, field) in [(Role::Version, 1), (Role::Id, 2), (Role::Last, 3)] {
+            roles.place(role, at(field));
+        }
+        assert!(roles.placed().eq([
+            (Role::Id, at(2)),
+            (Role::Last, at(3)),
+            (Role::Version, at(1)),
+        ]));
+        assert_eq!(roles.cell(Role::Last), Some(at(3)));
+        assert_eq!(roles.cell(Role::Total), None);
+    }
+
+    #[test]
+    fn every_role_can_have_a_place() {
+        let mut roles = Roles::NONE;
+        for (role, field) in Role::ALL.into_iter().zip(0..) {
+            roles.place(role, at(field));
+        }
+        let placed = roles.placed().map(|(role, cell)| (role, cell.field));
+        assert!(placed.eq(Role::ALL.into_iter().zip(0..)));
     }
 }

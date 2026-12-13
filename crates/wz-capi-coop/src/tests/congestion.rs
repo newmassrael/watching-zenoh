@@ -1085,6 +1085,71 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
     });
 }
 
+/// A droppable publish that finds the send place of the session's one face held by a hold of the
+/// session's own (a read's look or step, an operation), not a publish's, waits for the place,
+/// however long the hold, where behind a publish's send it is dropped at once
+/// (`a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once`). The place is
+/// held by the test's own thread, unmarked as a publish's, and the publish is made inside that
+/// hold, barred from a wait on a face (`NoFaceWait`): the wait it makes is refused there, a
+/// panic, which is the witness that it waited rather than dropped. CONTROL: with the place free
+/// the publish is sent. Turned red by a droppable leg answered as behind a send whoever holds the
+/// place (`Session::behind_held_place` not reading the row's mark). Run in the simulated world
+/// under each seed of its list.
+#[cfg(all(
+    feature = "threads",
+    feature = "std",
+    debug_assertions,
+    not(any(feature = "listen", feature = "group")),
+    not(wz_one_lock)
+))]
+#[test]
+fn a_droppable_publish_waits_out_the_sessions_own_hold_of_the_one_faces_place() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    use wz_capi_port::WireKey;
+    use wz_runtime_coop::sync::FacePlace;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    use super::sim::{each_seed, Sim, SimEngine};
+    use super::CatchAll;
+    use crate::form::SessionLock;
+    use crate::EngineHold;
+
+    let publish = |engine: &EngineHold<SimEngine>| {
+        engine.publish_on_wire_all(
+            "demo/held",
+            &WireKey::literal(),
+            b"v",
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Drop),
+        )
+    };
+    // A face's lend that never waits cannot be refused a wait: the witness is a wait refused.
+    if !FacePlace::<SessionLock, u32>::WAITS {
+        return;
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        assert!(
+            publish(&engine).is_ok(),
+            "CONTROL: with the place free the publish is sent"
+        );
+        let held = engine.holding_the_dial_send_place_as_its_read(|| {
+            catch_unwind(AssertUnwindSafe(|| publish(&engine)))
+        });
+        let answered = held.expect("the dial role's place holds the link");
+        assert!(
+            answered.is_err(),
+            "the publish waited for the place the session's own hold has, not dropped: {answered:?}"
+        );
+    });
+}
+
 // A blocking publish holds its link waiting for room the world withholds (`Sim::withhold_room`),
 // and the droppable publish each test is about is made inside that wait, on the test's thread
 // (`Sim::beside_withheld_room`): the one interleaving the tests are about is the script's, and the
@@ -2282,6 +2347,84 @@ mod stalled_link {
         });
     }
 
+    /// A get on one face whose link has room goes out by the one pass its decision hands it to: it
+    /// enters no wait for room, and no walk of what the faces are owed is made around its
+    /// decision, as none is owed anything, and its faces are walked once. The same get on a link
+    /// with no room at that pass enters that wait once and answers its caller, and reaches its
+    /// peer, as the first did.
+    /// CONTROL: the second get waited, and was given room inside its wait. Turned red by a get
+    /// with room sent through the wait (`Session::own_after_take` calling `Session::until_room`
+    /// before its first pass), by a walk of the faces owed nothing (`Session::tell_faces_owed`),
+    /// by a second walk of the faces for one past the only one (`FaceWires::next_face_on`),
+    /// and by passes after the first that answer or write the request otherwise than it does.
+    #[cfg(all(feature = "query", wz_send_lock))]
+    #[test]
+    fn a_get_with_room_goes_out_in_one_pass_and_one_without_answers_the_same() {
+        use super::super::get::{ask, remote_get};
+        use std::sync::atomic::Ordering::Relaxed;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let asker = opened_on_a_stalling_link(&sim, 0xcb);
+            let counts = || {
+                (
+                    asker.takes.room_waits.load(Relaxed),
+                    asker.takes.owed_walks.load(Relaxed),
+                    asker.takes.get_face_walks.load(Relaxed),
+                )
+            };
+            let blocking = remote_get().with_congestion_control(CongestionControl::Block);
+            let before = counts();
+            let with_room = ask(&asker, "demo/stall/q", &blocking, None).0;
+            let after = counts();
+            assert_eq!(
+                (after.0 - before.0, after.1 - before.1, after.2 - before.2),
+                (0, 0, 1),
+                "the get with room waits for none, walks no owed face and walks its faces once \
+                 (seed {seed:#x})"
+            );
+            sim.rest(&asker);
+            assert_eq!(
+                peer.seen(|seen| seen.queries),
+                1,
+                "the get with room reaches its peer once (seed {seed:#x})"
+            );
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &asker, seed);
+            let waited = Rc::new(std::cell::Cell::new(false));
+            {
+                let waited = Rc::clone(&waited);
+                sim.beside_withheld_room(move || {
+                    waited.set(true);
+                    super::super::sim::room_again(STAND_IN_AT);
+                });
+            }
+            let before = counts();
+            let without_room = ask(&asker, "demo/stall/q", &blocking, None).0;
+            assert!(
+                waited.get(),
+                "CONTROL: the second get waited for room (seed {seed:#x})"
+            );
+            assert_eq!(
+                counts().0 - before.0,
+                1,
+                "it entered the wait once (seed {seed:#x})"
+            );
+            assert_eq!(
+                without_room, with_room,
+                "both gets answer their caller the same (seed {seed:#x})"
+            );
+            assert_eq!(with_room, Ok(1), "each on its one face (seed {seed:#x})");
+            assert!(rested_with_room(&sim, &asker), "the session is kept");
+            assert_eq!(
+                peer.seen(|seen| seen.queries),
+                2,
+                "the get that waited reaches its peer once (seed {seed:#x})"
+            );
+        });
+    }
+
     /// A get made while its link owes its peer a declaration it had no room for is written after
     /// it, once: inside the get's wait for room the link is given room again, and the peer reads
     /// the declaration and one query. CONTROL: blocking publishes filled the link's queue before
@@ -2322,6 +2465,46 @@ mod stalled_link {
                 (after.0 - before.0, after.1 - before.1),
                 (1, 1),
                 "the peer reads the declaration and the query once each (seed {seed:#x})"
+            );
+        });
+    }
+
+    /// A get sent while no face is owed a declaration walks no face for what it is owed, before it
+    /// or after it. CONTROL: the peer reads the query, and one sent while its link owes the peer a
+    /// declaration it had no room for walks the faces. Turned red by a send that walks the faces
+    /// where none is owed anything (`Session::tell_faces_owed`).
+    #[cfg(all(feature = "query", not(wz_plans), not(wz_told_at_once)))]
+    #[test]
+    fn a_get_sent_while_no_face_is_owed_walks_no_face() {
+        use super::super::get::{ask, remote_get};
+        use std::sync::atomic::Ordering::SeqCst;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let asker = opened_on_a_stalling_link(&sim, 0xc5);
+            let walks = || asker.takes.owed_walks.load(SeqCst);
+            let before = walks();
+            assert_eq!(ask(&asker, "demo/q", &remote_get(), None).0, Ok(1));
+            assert_eq!(
+                walks() - before,
+                0,
+                "no face is owed anything (seed {seed:#x})"
+            );
+            sim.rest(&asker);
+            assert_eq!(
+                peer.seen(|seen| seen.queries),
+                1,
+                "CONTROL: the query is read"
+            );
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &asker, seed);
+            subscribe(&asker, "demo/stall/s").expect("the subscriber is declared");
+            let before = walks();
+            let _ = ask(&asker, "demo/q", &remote_get(), None);
+            assert!(
+                walks() > before,
+                "CONTROL: a declaration is owed (seed {seed:#x})"
             );
         });
     }

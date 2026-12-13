@@ -17,7 +17,7 @@
 //! open succeeds and the listener ends holding each stable session.
 //!
 //! ```text
-//! cargo test -p wz-capi-pico --features object-pool --test it files::coop_accept_backlog::
+//! cargo test -p wz-capi-pico --features object-pool --test wz_capi_pico_it files::coop_accept_backlog::
 //! ```
 #![cfg(feature = "link-tcp")]
 #![cfg(all(feature = "os-host", feature = "peer", feature = "multi-thread"))]

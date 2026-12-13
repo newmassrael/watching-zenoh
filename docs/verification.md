@@ -39,7 +39,9 @@ name never passes by running nothing.
 Every lane builds with the nightly `crates/wz-fuzz/rust-toolchain.toml` pins, the one nightly of
 the tree: branch coverage, the sanitizers, `-Zbuild-std` and the interpreter exist only there.
 Moving it is a commit of its own, for the fuzz targets and these lanes together.
-`scripts/verify.sh` installs it and the components a lane needs.
+`scripts/verify.sh` installs it and the components a lane needs. The sanitizer lanes also need
+`llvm-symbolizer` on PATH (the package `llvm`), which names the functions of a report's stacks, and
+refuse to run without it.
 
 ## Layer Vcov: line, branch and function coverage
 
@@ -117,6 +119,12 @@ The leg `programs` then runs each C program again under the C compiler's Undefin
 built without a sanitizer, so the run sees none of the lane's flags: a program's signed overflow, a
 misaligned, null or out-of-bounds access through a pointer the library handed it, or a shift past
 its width, ends the run with its report.
+
+The gate judges it in parts, each with a verdict and a key of its own: every unit by
+`<unit>.<crate>`, and the legs `programs` and `upstream` (`python3 scripts/lib/verify_plan.py
+--parts asan`). A unit's key holds what a test build of its crate reads, so a change runs the parts
+it moved and a red part hides no other's green. `bash scripts/postsubmit.sh --only Vasan` judges
+them on the fleet at the newest tip of main, and `--only Vasan:kit-pico.wz-session-core` one.
 
 Proves: no out-of-bounds access, use after free, double free or use after return on the paths the
 runs took, in Rust code, in std where wz handed it memory, and in the C programs; the same on every

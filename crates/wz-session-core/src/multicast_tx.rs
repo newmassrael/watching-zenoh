@@ -587,31 +587,11 @@ pub fn multicast_tx_group_retraction<R>(
 /// retracted, which the group's writer has an arm for.
 #[cfg(all(feature = "alloc", feature = "codec-push", feature = "codec-declare"))]
 fn has_plane_of(what: crate::declare_form::GroupDeclaration) -> bool {
-    #[cfg(any(
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "liveliness-token"
-    ))]
     use crate::declare_form::GroupDeclaration;
-    #[cfg(feature = "declare-subscriber")]
-    if what == GroupDeclaration::Subscriber {
-        return true;
-    }
-    #[cfg(feature = "declare-queryable")]
-    if matches!(what, GroupDeclaration::Queryable { .. }) {
-        return true;
-    }
-    #[cfg(feature = "liveliness-token")]
-    if what == GroupDeclaration::Token {
-        return true;
-    }
-    #[cfg(not(any(
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "liveliness-token"
-    )))]
-    let _ = what;
-    false
+    (cfg!(feature = "declare-subscriber") && what == GroupDeclaration::Subscriber)
+        || (cfg!(feature = "declare-queryable")
+            && matches!(what, GroupDeclaration::Queryable { .. }))
+        || (cfg!(feature = "liveliness-token") && what == GroupDeclaration::Token)
 }
 
 /// A Put or a Del a group session publishes, written from its parts

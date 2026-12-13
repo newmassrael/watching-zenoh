@@ -6,10 +6,14 @@
 // once against zenoh-pico and once against libwz_capi_pico, so the two counts are of the libraries.
 //
 //   op_probe -o OP -m peer (-e ENDPOINT | -l ENDPOINT) [-n COUNT] [-t SECONDS] [-w SECONDS] [-s SIZE]
-//            [-k KEY] [-d SECONDS] [-a START|-] [-g MS] [-r SECONDS]
+//            [-k KEY] [-d SECONDS] [-a START|-] [-g MS] [-r SECONDS] [-b PUTS]
 //
 // OP is one of
 //   put          a publisher's put of SIZE bytes (the publisher declared once, before the count);
+//   put-batched  the same put in the session's batch window, which -b PUTS (required, and refused with any
+//                other OP) sizes: zp_batch_start before the first put of every PUTS and zp_batch_stop after
+//                the last of them or of the count, so a put's figure is one that joins the frame the window
+//                holds open, with its share of the window's start and of the stop that sends it;
 //   get          a get and the wait for its final notification (the replies are counted);
 //   declare-sub  a subscriber declared and undeclared;
 //   declare-pub  a publisher declared and undeclared;
@@ -32,7 +36,9 @@
 // undeclared after, waits for its matching status (bench_api.h, bench_wait_matching) up to -r SECONDS, so
 // no declaration of the peer lands in the count and no put goes to a session that knows no subscriber. On a
 // multicast group, whose members the default build's write filter never learns, it waits for a member's
-// JOIN heard instead.
+// JOIN heard instead, and so does a get there: a get goes to every member of the group, known for a queryable or
+// not. A group's queryable says it heard a member of it, the querier, as count_sub does (bench_api.h,
+// bench_await_member): the queryable takes no query of a member whose JOIN it did not hear.
 //
 // declare-recv measures what a session does with a declaration it is told, the side of a declaration the others
 // do not reach: its peer (count_sub -N 0 -D COUNT) declares COUNT subscribers on KEY at START, each undeclared at
@@ -41,15 +47,20 @@
 // listener's call, which comes once the session has read the last declaration and so every one before it on the
 // link, and then sleeps to the end of SECONDS as the paced operations do, so that two runs of different counts
 // take the same time. done= is COUNT once the call came (0 and failed=COUNT when it did not), and read_ms= how
-// long after START it came. It needs -a.
+// long after START it came. It needs -a. On a multicast group the peer spreads the declarations over SECONDS and
+// ends them with a put on KEY/done (count_sub.c): the program is ready once it declared a subscriber on that key
+// beside the publisher and heard a member, the peer, and the call it waits for is the subscriber's. A group promises
+// no delivery, so that call says the peer is done and not that every declaration came, which the one who counts
+// them says (pico-compare.sh, THE DECLARATIONS).
 //
-// The count is spread over -t SECONDS (10): operation i starts at i * SECONDS / COUNT, and after the last
-// the program sleeps to the end of SECONDS, so two runs of different counts take the same time and what a
-// session does by the clock (its lease, its keep-alives) is the same in both. The waits sleep: a spin
-// would be counted as instructions. Two runs under callgrind then differ by the operations alone. An
-// operation that starts a slot or more late is counted in late=; the operations after it catch up, so a
-// late one moves when the session's clock work falls between the operations and not how much of it the
-// run does. What does move it is a count that ends a slot or more past SECONDS: overrun_us= says by how
+// The count is spread over -t SECONDS (10): operation i starts at i * SECONDS / COUNT (for put-batched every
+// put of a window at its first put's start, the puts of a window following one another as a program that
+// batches makes them), and after the last the program sleeps to the end of SECONDS, so two runs of different
+// counts take the same time and what a session does by the clock (its lease, its keep-alives) is the same in
+// both. The waits sleep: a spin would be counted as instructions. Two runs under callgrind then differ by
+// the operations alone. An operation that starts a slot or more late (a put of put-batched past its window's
+// slots) is counted in late=; the operations after it catch up, so a late one moves when the session's clock
+// work falls between the operations and not how much of it the run does. What does move it is a count that ends a slot or more past SECONDS: overrun_us= says by how
 // much, 0 for a count that ended within that, which kept the time of both runs equal. A COUNT of 0 does
 // no operation and keeps the same time: the idle run.
 //
@@ -108,6 +119,7 @@ static size_t size = 8;
 static z_owned_session_t session;
 static z_view_keyexpr_t key;
 static z_owned_publisher_t publisher;
+static z_owned_subscriber_t last_sub;
 static z_owned_querier_t querier;
 static z_owned_bytes_t payload;
 static uint8_t *reply_data;
@@ -118,6 +130,7 @@ static pthread_cond_t final_seen = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t match_seen;
 static int final_done;
 static int matched;
+static int ended;
 static _Atomic unsigned long replies;
 static _Atomic unsigned long answered;
 static _Atomic unsigned long refused;
@@ -146,7 +159,7 @@ static const char *const PHASE_TEXT[] = {
     "keeping the session past the span",
     "answering queries",
     "waiting for its end line on standard input",
-    "waiting for the last declaration of the peer's burst",
+    "waiting for the end of the peer's declarations",
 };
 static volatile sig_atomic_t phase = PHASE_OPENING;
 static _Atomic unsigned long begun;
@@ -239,6 +252,16 @@ static void on_matching(const z_matching_status_t *status, void *context) {
     pthread_mutex_unlock(&lock);
 }
 
+// The put that ends a group peer's declarations (declare-recv).
+static void on_last_put(z_loaned_sample_t *sample, void *context) {
+    (void)sample;
+    (void)context;
+    pthread_mutex_lock(&lock);
+    ended = 1;
+    pthread_cond_signal(&match_seen);
+    pthread_mutex_unlock(&lock);
+}
+
 // Each operation answers the library's code: 0 when it was done, the code of its refusal otherwise.
 static int op_none(void) { return 0; }
 
@@ -246,6 +269,27 @@ static int op_put(void) {
     z_owned_bytes_t p;
     z_bytes_clone(&p, z_loan(payload));
     return z_publisher_put(z_loan(publisher), z_move(p), NULL);
+}
+
+// put-batched's operation i (see the header). Its code is the first refusal of the window's start, the put
+// and the window's stop.
+static int put_in_window(unsigned long i, unsigned long count, unsigned long window) {
+#if Z_FEATURE_BATCHING == 1
+    int rc = 0;
+    if (i % window == 0) rc = zp_batch_start(z_loan(session));
+    const int put = op_put();
+    if (rc == 0) rc = put;
+    if (i % window == window - 1 || i + 1 == count) {
+        const int stop = zp_batch_stop(z_loan(session));
+        if (rc == 0) rc = stop;
+    }
+    return rc;
+#else
+    (void)i;
+    (void)count;
+    (void)window;
+    return -1;
+#endif
 }
 
 static int op_get(void) {
@@ -307,6 +351,7 @@ static const struct {
 } OPS[] = {
     {"none", op_none},
     {"put", op_put},
+    {"put-batched", op_put},
     {"get", op_get},
     {"declare-sub", op_declare_sub},
     {"declare-pub", op_declare_pub},
@@ -317,7 +362,7 @@ static const struct {
 static int usage(void) {
     fprintf(stderr,
             "usage: op_probe -o OP -m peer (-e ENDPOINT | -l ENDPOINT) [-n COUNT] [-t SECONDS] [-w SECONDS] "
-            "[-s SIZE] [-k KEY] [-d SECONDS] [-a START|-] [-g MS] [-r SECONDS]\n");
+            "[-s SIZE] [-k KEY] [-d SECONDS] [-a START|-] [-g MS] [-r SECONDS] [-b PUTS]\n");
     return 2;
 }
 
@@ -395,9 +440,17 @@ static int await_subscriber(int puts, unsigned bound_s) {
     return -1;
 }
 
+// A member of the group heard, the process at the other end: 0, or -1 with the reason printed when none was in
+// bound_s.
+static int await_member(unsigned bound_s) {
+    if (bench_wait_members(z_loan(session), bound_s, 1)) return 0;
+    printf("op_probe: no member of the group was heard in %u s\n", bound_s);
+    return -1;
+}
+
 // The queryable: answers for -d SECONDS from its declaration, and with -a counts the window around START.
 static int serve(unsigned listen_s, uint64_t start_ns, int start_on_input, unsigned seconds, unsigned margin_ms,
-                 uint64_t begin_ns) {
+                 int on_group, uint64_t begin_ns) {
     reply_data = (uint8_t *)malloc(size);
     if (reply_data == NULL) {
         printf("op_probe: no memory for a reply of %zu bytes\n", size);
@@ -418,7 +471,9 @@ static int serve(unsigned listen_s, uint64_t start_ns, int start_on_input, unsig
         printf("op_probe: the queryable declared %llu ms after the start of the program\n",
                (unsigned long long)ms_since(begin_ns));
         phase = PHASE_AWAITING_START;
-        start_ns = bench_await_start("op_probe", begin_ns);
+        bench_say_ready("op_probe", begin_ns);
+        if (on_group) bench_await_member("op_probe", z_loan(session), begin_ns);
+        start_ns = bench_read_start("op_probe", NULL);
         if (start_ns == 0) return 1;
     }
     phase = PHASE_SERVING;
@@ -461,9 +516,10 @@ static int serve(unsigned listen_s, uint64_t start_ns, int start_on_input, unsig
 }
 
 // declare-recv (see the header): ready once the publisher on KEY/done and its matching listener are declared and
-// nothing matches it, then the wait from START for the declaration that ends the peer's burst.
+// nothing matches it, on a group with the subscriber beside it declared and the peer heard too, then the wait from
+// START for what ends the peer's declarations.
 static int receive(unsigned long count, uint64_t start_ns, int start_on_input, unsigned seconds, unsigned margin_ms,
-                   uint64_t begin_ns) {
+                   unsigned ready_s, int on_group, uint64_t begin_ns) {
     char last[256];
     z_view_keyexpr_t last_key;
     if (snprintf(last, sizeof last, "%s/done", keyexpr) >= (int)sizeof last ||
@@ -495,10 +551,21 @@ static int receive(unsigned long count, uint64_t start_ns, int start_on_input, u
     pthread_mutex_lock(&lock);
     const int early = matched || status.matching;
     pthread_mutex_unlock(&lock);
-    if (early) {
+    // On a group the status ends nothing, and a library may count every member as one to write to.
+    if (early && !on_group) {
         printf("op_probe: a subscriber on %s matched before the start, so the burst it ends is not the one counted\n",
                last);
         return 1;
+    }
+    if (on_group) {
+        z_owned_closure_sample_t ending;
+        z_closure(&ending, on_last_put, NULL, NULL);
+        rc = z_declare_subscriber(z_loan(session), &last_sub, z_loan(last_key), z_move(ending), NULL);
+        if (rc < 0) {
+            printf("op_probe: unable to declare the subscriber on %s (%d)\n", last, (int)rc);
+            return 1;
+        }
+        if (await_member(ready_s) < 0) return 1;
     }
     if (start_on_input) {
         phase = PHASE_AWAITING_START;
@@ -515,10 +582,12 @@ static int receive(unsigned long count, uint64_t start_ns, int start_on_input, u
     phase = PHASE_RECEIVING;
     const uint64_t end_ns = start_ns + (uint64_t)seconds * 1000000000ULL;
     const struct timespec deadline = {(time_t)(end_ns / 1000000000ULL), (long)(end_ns % 1000000000ULL)};
+    // Read apart from the matching status, which the program's own subscriber on the key may answer.
+    const int *const end = on_group ? &ended : &matched;
     pthread_mutex_lock(&lock);
     int waited = 0;
-    while (!matched && waited != ETIMEDOUT) waited = pthread_cond_timedwait(&match_seen, &lock, &deadline);
-    const int seen = matched;
+    while (!*end && waited != ETIMEDOUT) waited = pthread_cond_timedwait(&match_seen, &lock, &deadline);
+    const int seen = *end;
     pthread_mutex_unlock(&lock);
     const uint64_t seen_ns = bench_now_ns();
     bench_sleep_until_ns(end_ns);
@@ -527,6 +596,7 @@ static int receive(unsigned long count, uint64_t start_ns, int start_on_input, u
            seen ? 0UL : count, seen ? (unsigned long long)((seen_ns - start_ns) / 1000000ULL) : 0ULL);
     fflush(stdout);
     bench_sleep_until_ns(end_ns + (uint64_t)margin_ms * 1000000ULL);
+    if (on_group) z_drop(z_move(last_sub));
     z_drop(z_move(publisher));
     z_drop(z_move(session));
     return 0;
@@ -543,8 +613,9 @@ int main(int argc, char **argv) {
     uint64_t start_ns = 0;
     int start_on_input = 0;
     unsigned margin_ms = 0;
+    unsigned long window = 0;
     int opt;
-    while ((opt = getopt(argc, argv, "o:m:e:l:n:t:w:s:k:d:a:g:r:")) != -1) {
+    while ((opt = getopt(argc, argv, "o:m:e:l:n:t:w:s:k:d:a:g:r:b:")) != -1) {
         switch (opt) {
             case 'o':
                 op = optarg;
@@ -590,6 +661,9 @@ int main(int argc, char **argv) {
             case 'r':
                 ready_s = (unsigned)strtoul(optarg, NULL, 10);
                 break;
+            case 'b':
+                window = strtoul(optarg, NULL, 10);
+                break;
             default:
                 return usage();
         }
@@ -603,6 +677,14 @@ int main(int argc, char **argv) {
     const int receives = strcmp(op, "declare-recv") == 0;
     if (run == NULL && !serves && !receives) return usage();
     if (receives && start_ns == 0 && !start_on_input) return usage();
+    const int batched = strcmp(op, "put-batched") == 0;
+    if (batched != (window != 0)) return usage();
+#if Z_FEATURE_BATCHING != 1
+    if (batched) {
+        printf("op_probe: this library is built without Z_FEATURE_BATCHING, so put-batched has no window\n");
+        return 1;
+    }
+#endif
     if (z_view_keyexpr_from_str(&key, keyexpr) < 0) {
         printf("op_probe: %s is not a key expression\n", keyexpr);
         return 1;
@@ -636,10 +718,11 @@ int main(int argc, char **argv) {
         }
         opened_ns = bench_now_ns();
     }
-    if (serves) return serve(listen_s, start_ns, start_on_input, seconds, margin_ms, begin_ns);
+    const int on_group = bench_endpoint_is_group(connect_to) || bench_endpoint_is_group(listen_on);
+    if (serves) return serve(listen_s, start_ns, start_on_input, seconds, margin_ms, on_group, begin_ns);
     if (receives) {
         phase = PHASE_DECLARING;
-        return receive(count, start_ns, start_on_input, seconds, margin_ms, begin_ns);
+        return receive(count, start_ns, start_on_input, seconds, margin_ms, ready_s, on_group, begin_ns);
     }
     // Without an instant the peer's declarations get -w SECONDS; with one, the time until START.
     if (!opens && start_ns == 0 && !start_on_input) sleep(settle);
@@ -660,7 +743,10 @@ int main(int argc, char **argv) {
         memset(value, 1, size);
         z_bytes_from_buf(&payload, value, size, free_with_context, NULL);
     }
-    if (run == op_get) {
+    if (run == op_get && on_group) {
+        phase = PHASE_AWAITING_QUERYABLE;
+        if (await_member(ready_s) < 0) return 1;
+    } else if (run == op_get) {
         phase = PHASE_AWAITING_QUERYABLE;
         if (await_queryable(ready_s) < 0) return 1;
         z_drop(z_move(querier));
@@ -696,16 +782,19 @@ int main(int argc, char **argv) {
     int first_error = 0;
     const uint64_t span = (uint64_t)seconds * 1000000000ULL;
     const uint64_t slot = count > 0 ? span / count : span;
+    // A window's later puts start after its earlier ones and not at a slot of their own, so one is late only
+    // past the window's slots.
+    const uint64_t late_after = batched ? slot * window : slot;
     for (unsigned long i = 0; i < count; i++) {
-        const uint64_t target = t0 + span * i / count;
+        const uint64_t target = t0 + span * (batched ? i - i % window : i) / count;
         const uint64_t now = bench_now_ns();
         if (now < target) {
             bench_sleep_until_ns(target);
-        } else if (now - target >= slot) {
+        } else if (now - target >= late_after) {
             late++;
         }
         atomic_store_explicit(&begun, i + 1, memory_order_relaxed);
-        const int rc = run();
+        const int rc = batched ? put_in_window(i, count, window) : run();
         if (rc == 0) {
             done++;
         } else {

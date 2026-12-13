@@ -108,7 +108,7 @@ type Packages = Vec<(String, Vec<(String, Vec<String>)>)>;
 fn workspace_features(corpus: &Corpus) -> Result<Packages, String> {
     let args = ["--no-deps", "--format-version", "1"];
     let run = corpus
-        .cargo_metadata("crates", &args)
+        .cargo_metadata("", &args)
         .map_err(|e| format!("cargo metadata cannot list the packages ({e})"))?;
     if run.code != Some(0) {
         let status = run

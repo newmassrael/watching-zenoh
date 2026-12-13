@@ -1367,7 +1367,22 @@ pub trait BoxedLinkDriver {
     }
 
     fn open_blocking(&self);
+
+    /// Close the link beside the other links of its session, as the session's machine lets go of it:
+    /// what it holds is written, waiting no
+    /// longer than its close's wait for a stream that takes nothing, its stream ends behind it, and
+    /// its peer's end is not waited for. The thread that closes it reads the session's other links, so
+    /// each of them goes unread for as long as this takes, and the peer may be the one whose silence
+    /// ended the link.
     fn close_blocking(&self);
+
+    /// [`Self::close_blocking`] where no other link is read by the thread that ends this one: the
+    /// link waits, within its linger, for the peer to have every byte and to end its
+    /// own stream. The provided form is a link whose close waits for no peer. A driver that WRAPS
+    /// another must forward this.
+    fn close_lingering(&self) {
+        self.close_blocking();
+    }
 
     /// The largest single frame this link can carry, in bytes — the wz
     /// analogue of zenoh-pico's per-link `zl->_mtu` (set by the link's
@@ -1431,7 +1446,8 @@ pub trait BoxedLinkDriver {
     /// and TLS links size their MTU when they are made
     /// (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @
     /// `let mss = socket.mss().unwrap_or(mtu as u32) / 2;`). A driver that
-    /// wraps another forwards it.
+    /// wraps another forwards it. Asked by a build that carries such a rule
+    /// alone (`tcp-mss-batch`).
     fn tcp_connection(&self) -> Option<crate::session_init_params::TcpConnection> {
         None
     }
@@ -2429,10 +2445,12 @@ impl LinkSubject {
 
     /// Whether this subject is governed by a rule narrowed to `protocols`.
     ///
-    /// FAIL-CLOSED: an indeterminate protocol MATCHES, so a rule still applies to
-    /// a link that cannot identify itself. All three §5.16 interceptors are
-    /// RESTRICTIVE when they apply — a deny, a rate limit, a size cap — so
-    /// "apply when unsure" is the conservative direction for every one of them.
+    /// An indeterminate protocol MATCHES, so a rule still applies to a link that
+    /// cannot identify itself. That is the conservative direction for a rule that
+    /// RESTRICTS when it applies — a deny, a rate limit, a size cap — and the open
+    /// one for a rule that grants, so an access rule asks
+    /// [`protocol_listed`](Self::protocol_listed) and answers the unknown by its
+    /// own permission.
     ///
     /// This is a DELIBERATE divergence, and it fixes an upstream inconsistency
     /// rather than inventing a policy: zenoh's two subject axes disagree with
@@ -2442,15 +2460,12 @@ impl LinkSubject {
     /// `transport.get_auth_ids()` fails, installing NOTHING (permissive)
     /// — `downsampling.rs:90-116`. wz applies one policy to both.
     pub fn matches_protocols(&self, protocols: &[InterceptorLink]) -> bool {
-        match self.protocol() {
-            Some(p) => protocols.contains(&p),
-            None => true,
-        }
+        self.protocol().is_none_or(|p| protocols.contains(&p))
     }
 
     /// Whether this subject is governed by a rule narrowed to `interfaces`.
     ///
-    /// Fail-closed on an indeterminate set, exactly as
+    /// An indeterminate set matches, exactly as in
     /// [`matches_protocols`](Self::matches_protocols); a RESOLVED-but-empty set
     /// is a definite negative and does not match.
     ///
@@ -2478,14 +2493,36 @@ impl LinkSubject {
     /// `opt_matches_interfaces`. That is what
     /// makes both axes OPT-IN, as zenoh's `Option<NEVec<_>>` config fields are.
     pub fn opt_matches_protocols(subject: Option<&Self>, protocols: &[InterceptorLink]) -> bool {
-        protocols.is_empty() || subject.is_none_or(|s| s.matches_protocols(protocols))
+        Self::protocol_listed(subject, protocols).unwrap_or(true)
+    }
+
+    /// Whether `protocols` lists the protocol `subject` is known to speak; `None`
+    /// where it is not known, which the caller answers. An empty list narrows
+    /// nothing and lists every link.
+    pub fn protocol_listed(subject: Option<&Self>, protocols: &[InterceptorLink]) -> Option<bool> {
+        if protocols.is_empty() {
+            return Some(true);
+        }
+        Some(protocols.contains(&subject?.protocol()?))
+    }
+
+    /// [`protocol_listed`](Self::protocol_listed) of the NICs `subject` sits on:
+    /// whether `interfaces` lists any of them, `None` where the set is
+    /// indeterminate.
+    #[cfg(feature = "alloc")]
+    pub fn interface_listed(subject: Option<&Self>, interfaces: &[String]) -> Option<bool> {
+        if interfaces.is_empty() {
+            return Some(true);
+        }
+        let names = subject?.interfaces.as_ref()?;
+        Some(names.iter().any(|n| interfaces.iter().any(|i| i == n)))
     }
 
     /// [`matches_interfaces`](Self::matches_interfaces) over an OPTIONAL subject.
     /// See [`opt_matches_protocols`](Self::opt_matches_protocols).
     #[cfg(feature = "alloc")]
     pub fn opt_matches_interfaces(subject: Option<&Self>, interfaces: &[String]) -> bool {
-        interfaces.is_empty() || subject.is_none_or(|s| s.matches_interfaces(interfaces))
+        Self::interface_listed(subject, interfaces).unwrap_or(true)
     }
 }
 

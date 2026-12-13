@@ -19,7 +19,7 @@
 /* The ABI major and the revision of this header, whose meaning
  * zext/version.h states (THE VERSION). */
 #define ZEXT_ABI_MAJOR 1
-#define ZEXT_ABI_REVISION 81
+#define ZEXT_ABI_REVISION 89
 
 /* The retired capability ids, each with the revision that retired it:
  *   15  advanced-miss-self-retract, revision 52
@@ -171,5 +171,14 @@
 #define ZEXT_CAP_RX_KEY_PLANS ((zext_capability_t)144)
 #define ZEXT_CAP_CLOSE_TELLS_PEERS ((zext_capability_t)145)
 #define ZEXT_CAP_INITIAL_FINAL_EVERY_PEER_LINK ((zext_capability_t)146)
+#define ZEXT_CAP_PREPARED_GROUP_PUTS ((zext_capability_t)147)
+#define ZEXT_CAP_THREAD_NAMES ((zext_capability_t)148)
+#define ZEXT_CAP_PUBLICATION_FALLBACK ((zext_capability_t)149)
+#define ZEXT_CAP_UNHELD_TOKEN_RETRACTION ((zext_capability_t)150)
+#define ZEXT_CAP_GROUP_RX_BURST ((zext_capability_t)151)
+#define ZEXT_CAP_GROUP_TX_COALESCE ((zext_capability_t)152)
+#define ZEXT_CAP_COMMIT_ROWS ((zext_capability_t)153)
+#define ZEXT_CAP_PUSH_RUNS ((zext_capability_t)154)
+#define ZEXT_CAP_WINDOW_JOINS ((zext_capability_t)155)
 
 #endif /* INCLUDE_ZEXT_REVISION_H */

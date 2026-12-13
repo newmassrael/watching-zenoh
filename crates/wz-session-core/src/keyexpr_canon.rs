@@ -726,6 +726,8 @@ pub struct KeyexprRefusal {
     pub fault: KeyexprFault,
 }
 
+crate::nested_pieces!(KeyexprRefusal);
+
 impl crate::text_out::Pieces for KeyexprRefusal {
     fn put_to(&self, out: &mut dyn crate::text_out::PieceOut) {
         crate::put_pieces!(

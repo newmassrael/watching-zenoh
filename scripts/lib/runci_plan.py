@@ -221,6 +221,15 @@ lays and the lister reads (`formal_units.py parts`). A part's key holds the file
 and the unit's own line of the product, so a change to one model runs that model's units again,
 and a receipt of a unit no change moved is taken at any commit.
 
+Layer Vasan is parted by its builds (`VERIFY_PARTED`): a part is one unit of
+`scripts/lib/verify_plan.py` (`<unit>.<crate>`, one crate's tests in one feature set) or one of
+the two legs that run programs against the C library (`programs`, `upstream`). Run whole it is
+one verdict, which one red unit keeps from every other and any change of any of their sources
+takes again. A unit's key holds what a test build of its crate reads, and a leg's
+what the lane's declared packages read; each also holds every manifest and what the lane itself
+reads outside the packages. `scripts/postsubmit.sh --only Vasan:<part>` judges the parts named
+at the newest tip of main.
+
 ## A lane a schedule runs
 
 A lane is wired when a step of a hosted workflow runs it, and the hosted workflows are
@@ -428,7 +437,9 @@ JOB_ARMED_COMMANDS: dict[str, list[str]] = {"C1cc": ["valgrind"], "C1p32": ["cc"
 #         `cmake` (zenoh-pico-sys), each a failure of `scripts/pico-c-program.sh`, and play
 #         zenoh-pico's tests (`scripts/lib/pico_upstream_programs.py`), its C++ program compiled
 #         with `c++`, each scenario in a namespace sandbox `bwrap` makes; without it a scenario
-#         whose programs fix a port or a group is NOT-MEASURED and the part fails
+#         whose programs fix a port or a group is NOT-MEASURED and the part fails. Both name the
+#         functions of a report with llvm-symbolizer: "verify.sh: no llvm-symbolizer on PATH (a
+#         sanitizer's report would name no function)"
 # A program is `needs` (bx runs it), never a package name: the package's NAME differs between
 # releases and machines, and the program is what the lane calls.
 LANE_COMMANDS: dict[str, list[str]] = {
@@ -445,8 +456,8 @@ LANE_COMMANDS: dict[str, list[str]] = {
     "E": ["clang"],
     "C1ob": ["ar", "as", "bwrap", "c++", "cc", "ld"],
     "Vcov": ["rustup"],
-    "Vtsan": ["bwrap", "c++", "cc", "cmake", "rustup"],
-    "Vasan": ["bwrap", "c++", "cc", "cmake", "rustup"],
+    "Vtsan": ["bwrap", "c++", "cc", "cmake", "llvm-symbolizer", "rustup"],
+    "Vasan": ["bwrap", "c++", "cc", "cmake", "llvm-symbolizer", "rustup"],
     "Vmiri": ["rustup"],
     # C1bnl: the legs whose build holds librocksdb-sys link the workspace's shared RocksDB engine,
     # which `scripts/lib/rocksdb_engine.py` builds once per machine with cmake and a C++ compiler,
@@ -514,6 +525,7 @@ PARTED_LANES: dict[str, tuple[str, list[str]]] = {
     "FM": ("WZ_FM_PART", ["python3", "scripts/lib/formal_units.py", "parts"]),
     "C1bnl": ("WZ_C1BNL_PART", ["python3", "scripts/lib/nondefault_legs.py", "parts",
                                 "--table", "scripts/lib/nondefault_test_legs.toml"]),
+    "Vasan": ("WZ_VASAN_PART", ["python3", "scripts/lib/verify_plan.py", "--parts", "asan"]),
 }
 #: What a lister may not run: a plan runs confined, on a tree it cannot write (bx docs/rfc/0066), so a
 #: lister reads its parts and builds nothing, and `scripts/wz-verify.sh` builds its gate on every call.
@@ -538,10 +550,11 @@ LEG_PARTED = ("C0", "C1ay", "C1mc")
 #: The parted lanes whose part reads less of the tree than the lane run whole: a part of one is a
 #: crate and a feature (`<crate>.<feature>`), and its digest reads the crate's closure and, of the
 #: crate's own sources, those `doc_part_sources.py` selects for the feature (`lane_digest._narrow`).
-INPUT_PARTED = ("C1bzr", "C1bz", "C1ef", "C1bnl", "FM")
+INPUT_PARTED = ("C1bzr", "C1bz", "C1ef", "C1bnl", "FM", "Vasan")
 #: What parts a crate from its feature in a part of `INPUT_PARTED` of neither `LEG_TABLE_PARTED` nor
-#: `PRODUCT_PARTED`: a unit carries it (`UNIT_NAME`),
-#: a crate's name never holds it and a feature's name holds it only after the crate's.
+#: `PRODUCT_PARTED`, and a verification unit from its crate in a part of `VERIFY_PARTED`: a unit
+#: carries it (`UNIT_NAME`), neither a crate's name nor a verification unit's ever holds it, and a
+#: feature's name holds it only after the crate's.
 FEATURE_PART_SEP = "."
 #: The lanes of `INPUT_PARTED` whose part is a member alone (`<crate>`): it documents the crate in
 #: every set it declares, so its digest reads the crate's closure and every source of the crate.
@@ -554,6 +567,10 @@ LEG_TABLE_PARTED = ("C1bnl",)
 #: by the action that makes it: the plan lays the product (`plan_uses`) and the lister reads it, and
 #: a part's key reads what the product says its unit reads (`lane_digest._unit_narrow`).
 PRODUCT_PARTED: dict[str, str] = {"FM": "formal-units"}
+#: The lanes of `INPUT_PARTED` whose parts are the units of `verify_plan.py` (`<unit>.<crate>`) and
+#: the lane's legs of programs: a unit's key reads a test build of its crate, a leg's the packages
+#: the lane's entry declares (`lane_digest._verify_narrow`).
+VERIFY_PARTED = ("Vasan",)
 #: What a leg-parted lane's function reads its part's legs from, after its part key.
 PART_LEGS_SUFFIX = "_LEGS"
 #: The suffix of a lane's part key that names the key of its narrowing (`tests_key`).
@@ -933,15 +950,16 @@ def read_workflows() -> list[dict]:
     return [yaml.safe_load(path.read_text(encoding="utf-8")) for path in HOSTED_WORKFLOWS]
 
 
-def read_parts(lane: str, argv: list[str]) -> list[str]:
-    """The names of the parts `argv` lists for `lane`, in its order (see the docstring for what
-    is refused)."""
+def _part_lines(lane: str, argv: list[str]) -> list[list[str]]:
+    """The words of each line `argv` lists a part of `lane` on, the part's name first (see the
+    docstring for what is refused)."""
     shown = " ".join(argv)
     done = subprocess.run(argv, capture_output=True, text=True, check=False)
     if done.returncode != 0:
         said = (done.stderr or done.stdout).strip()
         raise ValueError(f"lane {lane}: `{shown}` failed (rc={done.returncode}): {said}")
-    names = [line.split()[0] for line in done.stdout.splitlines() if line.strip()]
+    lines = [line.split() for line in done.stdout.splitlines() if line.strip()]
+    names = [words[0] for words in lines]
     if not names:
         raise ValueError(f"lane {lane}: `{shown}` lists no part, and a lane with none is not planned")
     twice = sorted({n for n in names if names.count(n) > 1})
@@ -950,7 +968,36 @@ def read_parts(lane: str, argv: list[str]) -> list[str]:
     bad = [n for n in names if not PART_NAME.match(n)]
     if bad:
         raise ValueError(f"lane {lane}: `{shown}` names part(s) a unit cannot carry: {', '.join(bad)}")
-    return names
+    return lines
+
+
+def read_parts(lane: str, argv: list[str]) -> list[str]:
+    """The names of the parts `argv` lists for `lane`, in its order."""
+    return [words[0] for words in _part_lines(lane, argv)]
+
+
+def read_sized_parts(lane: str, argv: list[str]) -> tuple[list[str], dict[str, int]]:
+    """The parts of a lane of `PRODUCT_PARTED` in its lister's order, and the GB of each that the
+    second word of its line names (`formal_units.py parts`). ValueError for a second word that is
+    no whole GB."""
+    lines = _part_lines(lane, argv)
+    mem: dict[str, int] = {}
+    for words in lines:
+        if len(words) > 1:
+            if not re.fullmatch("[1-9][0-9]*", words[1]):
+                raise ValueError(f"lane {lane}: `{' '.join(argv)}` gives part {words[0]} the memory "
+                                 f"{words[1]!r}, which is no whole GB")
+            mem[words[0]] = int(words[1])
+    return [words[0] for words in lines], mem
+
+
+def part_resources(declared: tuple[int, int] | None, mem_gb: int | None) -> tuple[int, int] | None:
+    """What a part is granted of its lane's declared (parallelism, mem_gb): its own `mem_gb` where
+    its product says one. A part of a lane that declares none is given none: bx grants that lane's
+    units by what it learned, and a memory alone would leave their cores to it."""
+    if declared is None or mem_gb is None:
+        return declared
+    return declared[0], mem_gb
 
 
 def leg_statements(body: str) -> list[tuple[int, int, str, list[str]]]:
@@ -1173,6 +1220,7 @@ def plan(
     doors: list,
     modules_by_lane: dict[str, list[str]] | None = None,
     resources_by_lane: dict[str, tuple[int, int]] | None = None,
+    mem_by_part: dict[str, dict[str, int]] | None = None,
     image: dict | None = None,
 ) -> list[dict]:
     """The units. Raises on a lane the workflow does not run: its unit would have nothing to
@@ -1185,7 +1233,9 @@ def plan(
     does not list again. `doors` are the network doors of the tree `text` is read from
     (`tree_doors`, `doors_from`): no default, since a checkout's would plan another tree's lanes.
     `resources_by_lane` is what the tree's declaration gives each lane's units (`lane_resources`);
-    none when it is not given. `image` is the tree's `[image]` (`tree_image`), which the unit of a
+    none when it is not given. `mem_by_part` is the GB of the parts of each lane of `parts` whose
+    product says them, which take the place of the lane's (`part_resources`); a lane this function
+    lists itself is read with them. `image` is the tree's `[image]` (`tree_image`), which the unit of a
     lane whose hosted job runs in the build image names; a plan with such a lane and no `image`
     is refused."""
     commands = lane_commands() if commands is None else commands
@@ -1224,9 +1274,11 @@ def plan(
         resources = (resources_by_lane or {}).get(i)
         named = image if hosted[i].image else None
         if i in parted:
-            listed = (parts or {}).get(i)
-            listed = read_parts(i, parted[i][1]) if listed is None else listed
-            units += [unit(i, asks[i], part, resources, named) for part in listed]
+            listed, mem = (parts or {}).get(i), (mem_by_part or {}).get(i, {})
+            if listed is None:
+                argv = parted[i][1]
+                listed, mem = read_sized_parts(i, argv) if i in PRODUCT_PARTED else (read_parts(i, argv), {})
+            units += [unit(i, asks[i], part, part_resources(resources, mem.get(part)), named) for part in listed]
         else:
             units.append(unit(i, asks[i], None, resources, named))
     unnamed = [u["name"] for u in units
@@ -1663,6 +1715,13 @@ def selftest() -> int:
     assert set(LEG_TABLE_PARTED) <= set(INPUT_PARTED) and not set(LEG_TABLE_PARTED) & set(CRATE_PARTED), \
         LEG_TABLE_PARTED
     cases += 1
+    # Red if a lane parted by its builds is not parted by what it reads (a red unit would be judged
+    # again with every other one's change), or is parted another way too (`_narrow` reads one).
+    assert PARTED_LANES["Vasan"] == ("WZ_VASAN_PART", ["python3", "scripts/lib/verify_plan.py", "--parts", "asan"]), \
+        PARTED_LANES["Vasan"]
+    assert set(VERIFY_PARTED) <= set(INPUT_PARTED), VERIFY_PARTED
+    assert not set(VERIFY_PARTED) & {*CRATE_PARTED, *LEG_TABLE_PARTED, *PRODUCT_PARTED}, VERIFY_PARTED
+    cases += 1
     # Red if a lister runs a build: the confined plan cannot write, and one such lister refuses
     # the plan of every lane.
     building = {lane: argv for lane, (_, argv) in PARTED_LANES.items() if any(b in argv for b in LISTER_BUILDS)}
@@ -1940,6 +1999,26 @@ def _selftest_resources_and_product(table: str, hosted: dict[str, Hosted]) -> in
     # Red if a part of a sized lane is not given the lane's resources, or another lane is.
     assert [(u["name"], u.get("parallelism"), u.get("mem_gb")) for u in units] == [
         ("A:api-trace", 8, 4), ("A:root.M.m-cfg", 8, 4), ("C1", None, None)], units
+    cases += 1
+    # Red if a part whose product says its memory is given the lane's, the part beside it is given
+    # that part's, or a part of a lane that declares no resources is given a memory alone.
+    for declared, want in [(lane_resources(decl), [(8, 4), (8, 2), (None, None)]), ({}, [(None, None)] * 3)]:
+        sized_units = plan(parted_table, None, hosted, {}, {}, parted_a, {"A": ["api-trace", "root.M.m-cfg"]},
+                           tools_by_lane={}, modules_by_lane={}, doors=(), resources_by_lane=declared,
+                           mem_by_part={"A": {"root.M.m-cfg": 2}})
+        assert [(u.get("parallelism"), u.get("mem_gb")) for u in sized_units] == want, sized_units
+        cases += 1
+    # Red if the memory a lister names is dropped or read as a name, a part that names none is given
+    # one, or a second word that is no whole GB is taken.
+    assert read_sized_parts("FM", ["printf", "api-trace\nroot.M.m-cfg\t2\n"]) == (
+        ["api-trace", "root.M.m-cfg"], {"root.M.m-cfg": 2})
+    assert read_parts("FM", ["printf", "api-trace\nroot.M.m-cfg\t2\n"]) == ["api-trace", "root.M.m-cfg"]
+    for word in ("0", "2.5", "x", "-1"):
+        try:
+            read_sized_parts("FM", ["printf", "%s", f"p {word}"])
+            raise AssertionError(f"a memory of {word!r} was read")
+        except ValueError as err:
+            assert "is no whole GB" in str(err), err
     cases += 1
     # Red if Layer FM is not listed by its product's units under the key its function reads, or is
     # not parted by what its parts read (each unit's key would read every model).

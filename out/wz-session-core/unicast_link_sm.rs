@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 4695da81dbbb6015af59f4d14b1bcac0b1ce422764cecb008c816645061851ba
+// source-hash: d00a5c8e108b2322ba41571693a06bfe6e0dcefa4a229fd694c2d04c89dd66c3
 // source: unicast_link.scxml
 
 
@@ -3215,6 +3215,10 @@ compile_error!("feature `multicast-declarations` requires `session-multicast`, w
 compile_error!("feature `multicast-ingress-gate` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "multicast-ingress-gate", not(feature = "session-multicast")))]
 compile_error!("feature `multicast-ingress-gate` requires `session-multicast`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "original-zenoh", not(feature = "tcp-mss-batch")))]
+compile_error!("feature `original-zenoh` requires `tcp-mss-batch`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "original-zenoh-c", not(feature = "tcp-mss-batch")))]
+compile_error!("feature `original-zenoh-c` requires `tcp-mss-batch`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "paced-window", not(feature = "alloc")))]
 compile_error!("feature `paced-window` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "paced-window", not(feature = "session-unicast")))]
@@ -3223,6 +3227,8 @@ compile_error!("feature `paced-window` requires `session-unicast`, which this bu
 compile_error!("feature `paced-window` requires `transport-batching`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "peer-row-pools", not(feature = "storage-profile")))]
 compile_error!("feature `peer-row-pools` requires `storage-profile`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "publish-fallback", not(feature = "publish-statements")))]
+compile_error!("feature `publish-fallback` requires `publish-statements`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "publish-targets", not(feature = "publish-statements")))]
 compile_error!("feature `publish-targets` requires `publish-statements`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "pubsub-attachment", not(feature = "attachment-bytes")))]

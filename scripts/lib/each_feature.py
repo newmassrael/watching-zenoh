@@ -76,10 +76,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lane_graph  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
-CRATES = REPO / "crates"
+# The workspace's directory: its manifest is the repository root's.
+WORKSPACE = REPO
 
 
-def workspace_manifests(crates: Path = CRATES) -> list[Path]:
+def workspace_manifests(crates: Path = WORKSPACE) -> list[Path]:
     """The manifests of the workspace's members, in the order `[workspace] members` names them."""
     doc = lane_graph.read_toml((crates / "Cargo.toml").read_text(encoding="utf-8"))
     workspace = doc.get("workspace") or {}
@@ -220,7 +221,7 @@ def sources_read(directory: Path, table: dict[str, tuple[str, ...]]) -> frozense
     return frozenset(read)
 
 
-def members(crates: Path = CRATES) -> dict[str, Member]:
+def members(crates: Path = WORKSPACE) -> dict[str, Member]:
     """Each member that declares a feature, by package name, with its model."""
     workspace_text = (crates / "Cargo.toml").read_text(encoding="utf-8")
     out: dict[str, Member] = {}

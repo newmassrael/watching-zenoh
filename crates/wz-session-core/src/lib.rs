@@ -287,6 +287,11 @@ pub mod byte_cells;
 // session's arena, bytes a program lent. Unconditional, as `byte_cells` is: it allocates nothing.
 pub mod chunks;
 
+// A block reserved whole whose rows past a table's guaranteed count are committed as the table first
+// adds a slot there. Documented from inside.
+#[cfg(feature = "commit-rows")]
+pub mod late_commit;
+
 // `try_update` on portable-atomic's words, for the modules that take one where the core has none
 // (`counter` on a core without compare-and-swap); the 64-bit word of `atomic64` has its own.
 // Documented in its own `//!`.
@@ -2398,10 +2403,8 @@ pub mod owed_replies;
 #[cfg(feature = "alloc")]
 pub mod observer;
 
-// The most memory a session's tables can hold, computed from the limits it runs under: the rows a
-// C ABI reports through its door and adds its own to. Over the observer's tables, so gated as the
-// observer is. Documented from inside.
-#[cfg(feature = "alloc")]
+// The rows a report of a session's memory is made of, and their sum: an engine hands its rows out
+// in them, and a C ABI adds its own. Documented from inside.
 pub mod session_memory;
 
 // Fixed-memory step S9a — the observer of the fixed-memory profile: what the
@@ -3202,15 +3205,23 @@ pub mod session_slot_pool_mcu {
 #[cfg(feature = "session-multicast")]
 pub mod multicast_dispatch;
 
+// The proof a reach of a group's member table asks for: that the lock the table is read and
+// changed under is held.
+#[cfg(feature = "session-multicast")]
+pub mod group_hold;
+
 // The rows of a multicast group's member table: fixed, and grown past them on a heap build whose
 // host lets the table grow. Crate-private; the dispatcher's own storage.
 #[cfg(feature = "session-multicast")]
 mod multicast_peer_rows;
 
-// Whether a table whose rows a remote peer adds (a group's members, their fragments' buffers, a
-// face's peers) grows past its fixed rows: types alone, so ungated, and an image that names no
-// growth links nothing of it.
+// Whether a table whose rows a remote peer adds (a group's members, a face's peers) grows past its
+// fixed rows: types alone, so ungated, and an image that names no growth links nothing of it.
 pub mod table_growth;
+
+// What a row of a group's member table holds past the table's own columns: its member's gates and
+// its member's chains. Types alone, so ungated, as the buffers a row may hold are.
+pub mod member_row;
 
 // The hasher of a session's tables whose keys a remote chooses, seeded from the session's entropy
 // source and not the process's. Only an allocator holds a hashed table.

@@ -7,6 +7,7 @@
 #   bash scripts/postsubmit.sh             judge the tip of origin/main, unless it has a record
 #   bash scripts/postsubmit.sh --plan      print what a run would judge at the tip; run nothing
 #   bash scripts/postsubmit.sh --again     judge the tip again although it has a record
+#   bash scripts/postsubmit.sh --only <ids>  judge these units of the newest tip and no other
 #   --tip <ref>                            judge this commit instead of origin/main's tip
 #   --depth <n>                            landings walked back for a red lane's last pass (40)
 #
@@ -21,6 +22,11 @@
 # `bx --checks ci` call, and each lane's receipt goes to the clone's store, with the call's log kept
 # beside it (`scripts/lib/postsubmit.py`, whose docstring says what each step decides). A tip is
 # judged once: its record says so to the next run, from any worktree of the clone.
+#
+# `--only <id>[,<id>...]` judges the units named, every part of a parted lane by the lane's id, at
+# the tip of origin/main it fetched, and no commit but that: it keeps their receipts, which a run
+# of the whole tip then inherits, and writes neither the tip's record nor what the sheriff keeps
+# of one. The parts of one lane are verdicts of their own, so a red part leaves the others theirs.
 #
 # A lane that fails at the tip is confirmed once at the same digest, as bx's landing queue
 # confirms a failure (`bx --checks --unit --confirm`, bx RFC 0083, 4.6): a pass then makes it
@@ -40,7 +46,10 @@
 # that move that unit. A row goes when the unit passes at a tip that carries a commit saying
 # `Repays: <unit>`, and no other way. At a tip where the API twin's lane (Layer C1tw) passed,
 # the same commit carries the size ledger's job ceilings lowered to its reading
-# (docs/design/twin-reading-per-landing.md). Any other clone judges and writes no row.
+# (docs/design/twin-reading-per-landing.md). The same clone pends the names the tip's layers ran,
+# from the logs its receipts keep (`test_sets.py --pend-kept`), in a landing of their own, so a
+# layer's test record fills from the tier's runs with no one to remember it (`keep_tests`). Any
+# other clone judges and writes no row.
 #
 # ## Where it runs
 #
@@ -74,15 +83,21 @@ tip_ref="origin/main"
 plan_only=0
 again=0
 depth=40
+units_only=""
 
 usage() {
-    sed -n '5,11p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '5,12p' "$0" | sed 's/^# \{0,1\}//'
 }
 while [[ $# -gt 0 ]]; do
     case "$1" in
     --tip)
         [[ $# -ge 2 && -n "$2" ]] || { echo "postsubmit: --tip needs a ref" >&2; exit 2; }
         tip_ref="$2"
+        shift 2
+        ;;
+    --only)
+        [[ $# -ge 2 && -n "$2" ]] || { echo "postsubmit: --only needs the ids of units" >&2; exit 2; }
+        units_only="$2"
         shift 2
         ;;
     --plan)
@@ -110,10 +125,21 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+if [[ -n "$units_only" && "$tip_ref" != origin/main ]]; then
+    echo "postsubmit: --only judges the newest tip of main; it takes no --tip" >&2
+    exit 2
+fi
+# What plan and close are given beside the tip.
+asked=()
+[[ -z "$units_only" ]] || asked=(--only "$units_only")
+
 # Into FETCH_HEAD alone: a remote-tracking ref is every worktree's, and two fetches that move it race.
 if [[ "$tip_ref" == origin/* ]]; then
     if git fetch -q --refmap= origin "${tip_ref#origin/}" 2>/dev/null; then
         tip_ref="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
+    elif [[ -n "$units_only" ]]; then
+        echo "postsubmit: could not fetch $tip_ref, so which tip is the newest is not known; nothing is judged" >&2
+        exit 2
     else
         echo "postsubmit: could not fetch $tip_ref; it is judged as it is here" >&2
     fi
@@ -125,7 +151,7 @@ fi
 
 if [[ $plan_only -eq 1 ]]; then
     plan_rc=0
-    python3 -I "$tool" plan --head "$tip" || plan_rc=$?
+    python3 -I "$tool" plan --head "$tip" "${asked[@]}" || plan_rc=$?
     case "$plan_rc" in
     0)
         echo "postsubmit: nothing to run at ${tip:0:12}; every lane has a verdict at its digest (above)"
@@ -153,7 +179,7 @@ if [[ -n "$(git status --porcelain)" ]]; then
     exit 2
 fi
 
-if [[ $again -eq 0 ]]; then
+if [[ $again -eq 0 && -z "$units_only" ]]; then
     show_rc=0
     python3 -I "$tool" show --head "$tip" || show_rc=$?
     case "$show_rc" in
@@ -227,7 +253,7 @@ run_units() {
 
 checkout "$tip"
 plan_rc=0
-python3 -I "$tool" plan --head "$tip" --ids-out "$work/ids" || plan_rc=$?
+python3 -I "$tool" plan --head "$tip" "${asked[@]}" --ids-out "$work/ids" || plan_rc=$?
 case "$plan_rc" in
 0) ;;
 1)
@@ -344,16 +370,49 @@ keep_rows() {
     bash scripts/land.sh --commit "$(git rev-parse HEAD)"
 }
 
+# keep_tests: the names the tip's layers ran, read from the logs the receipts of runs at the tip
+# keep (`test_sets.py --pend-kept`), pended, committed on the tip and landed, where the queue's
+# test-sets action files them into the records, in the sheriff's clone. A landing of its own: a
+# record the landing refuses (a test gone with no removed row) holds no red row back.
+keep_tests() {
+    local pending="deploy/test-sets/pending" pend_rc=0
+    [[ "$(git config --bool wz.postsubmit-sheriff 2>/dev/null)" == true ]] || return 0
+    python3 -I scripts/lib/test_sets.py --pend-kept "$tip" --pending "$pending" || pend_rc=$?
+    if [[ $pend_rc -ne 0 ]]; then
+        echo "postsubmit: the tests run at ${tip:0:12} disagree with their records or were not kept" \
+            "(exit $pend_rc, above)" >&2
+    fi
+    [[ -n "$(git status --porcelain -- "$pending")" ]] || return "$pend_rc"
+    git add -- "$pending"
+    if ! printf '%s\n' "chore(postsubmit): Pend the tests the tier ran at ${tip:0:12}" "" \
+        "- names and timings the tip's lanes printed, read from the kept logs" \
+        | git commit -q -F - -- "$pending"; then
+        echo "postsubmit: the commit of the pending test records was refused" >&2
+        git reset -q -- "$pending"
+        git clean -fdq -- "$pending"
+        return 1
+    fi
+    bash scripts/land.sh --commit "$(git rev-parse HEAD)"
+}
+
+# keep_judged: what the sheriff's clone keeps of a judged tip; nothing of a run over some units,
+# which judges no tip.
+keep_judged() {
+    [[ -z "$units_only" ]] || return 0
+    keep_rows || echo "postsubmit: the red rows of ${tip:0:12} did not land (above)" >&2
+    keep_tests || echo "postsubmit: the test records of ${tip:0:12} did not land (above)" >&2
+}
+
 close_rc=0
-python3 -I "$tool" close --head "$tip" --red-out "$work/red" || close_rc=$?
+python3 -I "$tool" close --head "$tip" "${asked[@]}" --red-out "$work/red" || close_rc=$?
 case "$close_rc" in
 0)
-    keep_rows || echo "postsubmit: the red rows of ${tip:0:12} did not land (above)" >&2
-    echo "postsubmit: every lane passed at ${tip:0:12}"
+    keep_judged
+    echo "postsubmit: every lane passed at ${tip:0:12}${units_only:+, of $units_only}"
     exit 0
     ;;
 3)
-    keep_rows || echo "postsubmit: the red rows of ${tip:0:12} did not land (above)" >&2
+    keep_judged
     echo "postsubmit: no lane is red at ${tip:0:12}, and a lane is flaky (above)" >&2
     exit 3
     ;;
@@ -371,7 +430,7 @@ if [[ -s "$work/red" ]]; then
         find_culprit "$lane" || echo "postsubmit: no culprit named for $lane (above)" >&2
     done
     checkout "$tip"
-    keep_rows || echo "postsubmit: the red rows of ${tip:0:12} did not land (above)" >&2
+    keep_judged
 fi
 echo "postsubmit: a lane is red or unmeasured at ${tip:0:12} (above)" >&2
 exit 1

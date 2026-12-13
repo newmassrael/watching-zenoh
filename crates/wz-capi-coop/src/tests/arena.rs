@@ -945,15 +945,14 @@ fn a_pipelined_build_lays_out_no_row_of_its_links_buffers() {
     );
 }
 
-/// The buffers of a session's links a report of its memory reads (`link_buffers`) are the plan's
+/// The buffers of a session's links a reader with no plan reads (`link_buffers`) are the plan's
 /// rows, count and bytes, for a client and, in a build that listens, a listener: one reckoning
 /// for both. In a build whose links share pools the receive buffers are the pool's, under
 /// `RX_POOL_BUFFERS`; otherwise one for each link. Turned red by a plan that lays its link rows
-/// out by another reckoning than the one a report reads, or a report that counts a buffer for
-/// each link of a pooled build.
+/// out by another reckoning than theirs, or by a buffer counted for each link of a pooled build.
 #[cfg(wz_links_lent)]
 #[test]
-fn the_link_buffers_a_report_reads_are_the_plans_rows() {
+fn the_link_buffers_read_without_a_plan_are_the_plans_rows() {
     use crate::arena::{link_buffers, links_of, PlanShape, LINKS_SHARE_POOLS};
 
     let mut configs = vec![client_config()];
@@ -1042,10 +1041,11 @@ const PORT_PARTS: [&str; 4] = [
     "udp port queue",
 ];
 
-/// A session that joins groups is lent a receive buffer for each group it may join, of the largest
-/// batch a group it names sends, under the build's multicast batch, after the links' tables: the
+/// A session that joins groups is lent a receive buffer for each group it may join, of a burst
+/// (`GROUP_RX_SLOTS`) of the largest batch a group it names sends, after the links' tables: the
 /// stack claims one when a group is joined. Turned red by a buffer for each group asked past the
-/// groups the plan counts (`GROUP_FACES`), or one shorter than the largest group's batch.
+/// groups the plan counts (`GROUP_FACES`), or one shorter than a burst of the largest group's
+/// batch.
 #[cfg(all(feature = "group", not(wz_on_use)))]
 #[test]
 fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
@@ -1059,10 +1059,13 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
         &SessionLimits::defaults(),
     )
     .expect("lays an arena out");
-    let bytes = 2_048_usize.min(caps::PICO_MULTICAST_BATCH_BYTES);
+    let bytes = 2_048 * crate::arena::GROUP_RX_SLOTS;
     let buffers = row(&plan, "link group receive buffers");
     assert_eq!(buffers.count, asked);
-    assert_eq!(buffers.entry_bytes, bytes, "the largest group's batch");
+    assert_eq!(
+        buffers.entry_bytes, bytes,
+        "a burst of the largest group's batch"
+    );
     assert_eq!(
         row(&plan, "link group receive record").count,
         usize::from(asked != 0)
@@ -1269,10 +1272,37 @@ pub(super) fn group_join(batch_size: u16) -> wz_capi_port::group::GroupJoin {
     }
 }
 
+/// A group whose Join states a batch past the zenoh-pico interface's bound
+/// (`PICO_MULTICAST_BATCH_BYTES`), as zenoh's 8192 is past its default, has receive slots of
+/// that batch: each member of the group may send that much. Turned red by a buffer held to the
+/// bound, which drops every datagram between the two.
+#[cfg(feature = "group")]
+#[test]
+fn a_groups_buffer_holds_the_batch_its_join_states_past_the_pico_interfaces_bound() {
+    let stated = caps::PICO_MULTICAST_BATCH_BYTES + 1;
+    let batch = u16::try_from(stated).expect("the bound is under a Join's widest batch");
+    let plan = ArenaPlan::of(
+        &CoopConfig {
+            groups: vec![group_join(batch)],
+            ..client_config()
+        },
+        &SessionLimits::defaults(),
+    )
+    .expect("lays an arena out");
+    let bytes = stated * crate::arena::GROUP_RX_SLOTS;
+    #[cfg(not(wz_on_use))]
+    assert_eq!(row(&plan, "link group receive buffers").entry_bytes, bytes);
+    #[cfg(wz_on_use)]
+    assert_eq!(
+        plan.transport().groups_sized(),
+        wz_runtime_coop::group_transport::HeapGroups::sized(bytes)
+    );
+}
+
 /// Where the tables take their memory on use, a session that joins groups lays out no buffer for
-/// them and sizes each group's own to the largest group's batch under the build's multicast batch,
-/// the length the arena would lend; one that names no group sizes none. Turned red by a plan that
-/// still lays the groups' buffers out on use, or a source sized to another length.
+/// them and sizes each group's own to a burst of the largest group's batch, the length the arena
+/// would lend; one that names no group sizes none. Turned red by a plan that still lays the groups'
+/// buffers out on use, or a source sized to another length.
 #[cfg(all(feature = "group", wz_on_use))]
 #[test]
 fn an_on_use_session_sizes_its_groups_buffers_and_lays_out_none() {
@@ -1291,7 +1321,7 @@ fn an_on_use_session_sizes_its_groups_buffers_and_lays_out_none() {
             .all(|row| !row.part().starts_with("link group receive")),
         "an on-use plan lays out no buffer of a group: {plan:?}"
     );
-    let bytes = 2_048_usize.min(caps::PICO_MULTICAST_BATCH_BYTES);
+    let bytes = 2_048 * crate::arena::GROUP_RX_SLOTS;
     assert_eq!(plan.transport().groups_sized(), HeapGroups::sized(bytes));
 
     let none = ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("a plan");
@@ -3145,6 +3175,9 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     plan.lay_port_rows(64);
     #[cfg(wz_face_spans)]
     plan.lay_face_rows(64);
+    // Links over a program's transport, which keep their queues in a table of the arena.
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    plan.lay_program_queues(true);
     plan.settled()
         .expect("the build's limits lay the admission's and the faces' places out");
     assert_eq!(plan.rows().count(), crate::arena::ARENA_ROWS);
@@ -4363,21 +4396,85 @@ fn a_listeners_shape_is_the_shape_of_its_config() {
 #[test]
 fn a_group_members_shape_is_the_shape_of_its_config() {
     use crate::arena::PlanShape;
+    use wz_capi_port::group::GroupDeclarations;
 
-    let config = CoopConfig {
-        endpoints: Vec::new(),
-        groups: vec![group_join(2_048)],
-        max_faces: 0,
-        ..client_config()
+    for told in [GroupDeclarations::Entities, GroupDeclarations::Mapped] {
+        let config = CoopConfig {
+            endpoints: Vec::new(),
+            groups: vec![wz_capi_port::group::GroupJoin {
+                declarations: told,
+                ..group_join(2_048)
+            }],
+            max_faces: 0,
+            ..client_config()
+        };
+        // The member dials and listens on nothing, so its links are datagrams alone.
+        assert_eq!(
+            PlanShape::joining(config.batch_size, 2_048, told, &SessionPolicy::defaults())
+                .datagrams_only(),
+            PlanShape {
+                accept_pending: 0,
+                ..PlanShape::of(&config)
+            },
+            "{told:?}"
+        );
+    }
+}
+
+/// A session reserves rows for the keyexprs of a group's members only where it keeps them: two
+/// groups told its entities alone, zenoh-pico's default, take one peer's aliases each, and each
+/// told its keyexprs, or told as zenoh tells one, takes every member's. Turned red by a pool laid
+/// out by the build's capability whatever the session tells its groups.
+#[cfg(feature = "multicast-declarations")]
+#[test]
+fn a_session_reserves_its_groups_members_aliases_only_where_it_keeps_them() {
+    use crate::arena::PlanShape;
+    use wz_capi_port::group::{GroupDeclarations, GroupJoin};
+
+    let keeping = |told: &[GroupDeclarations]| {
+        PlanShape::of(&CoopConfig {
+            groups: told
+                .iter()
+                .map(|declarations| GroupJoin {
+                    declarations: *declarations,
+                    ..group_join(2_048)
+                })
+                .collect(),
+            // No face beside the groups', whose aliases would fill the pool to the session's bound.
+            max_faces: 0,
+            ..client_config()
+        })
     };
-    // The member dials and listens on nothing, so its links are datagrams alone.
-    assert_eq!(
-        PlanShape::joining(config.batch_size, 2_048, &SessionPolicy::defaults()).datagrams_only(),
-        PlanShape {
-            accept_pending: 0,
-            ..PlanShape::of(&config)
-        }
-    );
+    let off = keeping(&[GroupDeclarations::Entities]);
+    assert_eq!((off.groups, off.member_keyexprs), (1, 0));
+    for told in [
+        GroupDeclarations::Mapped,
+        GroupDeclarations::Subscribers,
+        GroupDeclarations::None,
+    ] {
+        assert_eq!(keeping(&[told]).member_keyexprs, 1, "{told:?}");
+        assert_eq!(
+            keeping(&[GroupDeclarations::Entities, told]).member_keyexprs,
+            1,
+            "{told:?} beside one told the entities alone"
+        );
+    }
+
+    // Where the pool is laid out at the open, its bytes are the difference.
+    #[cfg(all(wz_face_spans, not(wz_on_use)))]
+    {
+        let pool = |shape: PlanShape| {
+            let plan = ArenaPlan::planned(shape, &SessionLimits::defaults())
+                .expect("the build lays its group's member out");
+            let pool = plan.rows().find(|row| row.part() == "peer alias pool");
+            pool.map(|row| row.entry_bytes)
+        };
+        let (held, kept) = (pool(off), pool(keeping(&[GroupDeclarations::Mapped])));
+        assert!(
+            held < kept,
+            "one peer's aliases take {held:?} bytes and every member's {kept:?}"
+        );
+    }
 }
 
 /// A group whose members' keyexprs are each their own counts every member's aliases at its face's
