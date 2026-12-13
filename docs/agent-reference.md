@@ -67,7 +67,8 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   for main in the layer `docs/deterministic-tests/system-layer.tsv` says (1g, owner 2026-12-10:
   the table is held to the code before a landing, not after it), the pico ABI crate's
   `pinning-lock` naming every feature of the crate (1h), each script a ported gate keeps
-  as its row of `tools/wz-verify/retired-scripts.tsv` holds it (1i) and the SSOT (2)
+  as its row of `tools/wz-verify/retired-scripts.tsv` holds it (1i), no capability macro
+  a landing's profiles state otherwise than the ABI baselines record it (1j) and the SSOT (2)
   (owner, 2026-12-05: local verification and a landing each
   within five minutes, every other check on hosted CI on each push to main; the
   opt-in extended sweep that ran the rest locally was deleted). The owner's

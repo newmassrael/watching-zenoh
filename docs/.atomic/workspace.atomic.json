@@ -9669,6 +9669,68 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5789": {
+      "decision_summary": "Refuse an item that moves a public macro with no record, or a manifest without its feature model.",
+      "changes_bullets": [
+        "feat(landing): Ask for the feature models before an item is submitted.",
+        "fix(abi): Refuse a macro a profile turns on with no record."
+      ],
+      "verification_bullets": [
+        "selftests; run on the tree as it stands: passes; on a commit turning one capability off with no record: refused, by that capability's name"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a changed function or type without a record is still judged after the landing"
+      ]
+    },
+    "Round 5790": {
+      "decision_summary": "Wait for a peer's last bytes only as the session ends: closing one link holds no reader of another.",
+      "changes_bullets": [
+        "refactor(session-core): Read each link intent once as it is carried.",
+        "refactor(coop): Restart a close's wait only where one is left owing.",
+        "refactor(coop): Inline the close's turn wherever it has one caller.",
+        "fix(coop): Spend a close's looks in wrapping arithmetic.",
+        "refactor(coop): Keep the close's turn in its loop where one closes.",
+        "test(coop): Wait out the lease of the link that is replaced.",
+        "test(coop): Break the path of the link that is replaced.",
+        "test(coop): Bring the link that is kept up second.",
+        "test(coop): Count the waits of a delivery, not their bounds.",
+        "fix(coop): End one link among others with no wait on its peer.",
+        "test(capi-c): Begin the dialers' puts once each holds its link.",
+        "fix(session-core): Build a watcher row's size only where it is read."
+      ],
+      "verification_bullets": [
+        "the red test first, red on the old engine; capi-c 2 and 2, runtime-coop 293, session-core 103, coop 555 and 57; clippy in eight forms; 16 static gates; size -8, -16, -16 and no RAM"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a machine's close holds the reader up to one keep-alive where the peer takes nothing"
+      ]
+    },
+    "Round 5791": {
+      "decision_summary": "Make the hour lane's red legs build and say the rules as they are now.",
+      "changes_bullets": [
+        "test(capi-coop): Read every filter an unresolved subscriber opens.",
+        "test(capi-coop): Take both first pages before a get's memory is counted.",
+        "test(capi-coop): Open the admission test's session with its policy on.",
+        "test(capi-coop): Ask a router's held interests in every router build.",
+        "test(capi-coop): Name the Push in each leg whose tests put or hear one.",
+        "test(capi-coop): Read no actions of a stand-in's session that ended."
+      ],
+      "verification_bullets": [
+        "37 of 39 red legs by name in their own form; clippy in five forms; 18 gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "one leg waits for the close of a lend-only build"
+      ]
     }
   },
   "inventory_entries": {

@@ -224,14 +224,15 @@ fn a_session_without_the_dictionary_drops_a_put_by_a_shared_id() {
     });
 }
 
-/// Whether the listener counts a subscriber the client declares by the dictionary's id. A write
-/// filter on the key is open once a peer's subscriber matches it; a second subscriber declared
-/// as the literal after it, and the filter on its key, are the mark that the first has arrived.
-fn counts_a_subscriber_declared_by_id(
+/// Which of the listener's write filters a subscriber the client declares by the dictionary's id
+/// opens: the one on its key, and the one on a key no subscriber declares. A second subscriber
+/// declared as the literal after it, and the filter on its key, are the mark that the first has
+/// arrived.
+fn filters_a_subscriber_declared_by_id_opens(
     sim: &Sim,
     ids: Option<SharedKeyIds>,
     form: KeyWireForm,
-) -> bool {
+) -> (bool, bool) {
     let (listener, endpoint) = listener(sim, ids, form);
     let filter = |key: &str| {
         listener
@@ -246,9 +247,10 @@ fn counts_a_subscriber_declared_by_id(
             .expect("a session with ids left declares")
             .id
     };
-    let (by_id, mark) = (filter("lab/rig/alpha"), filter("lab/mark"));
+    let (by_id, other) = (filter("lab/rig/alpha"), filter("lab/rig/undeclared"));
+    let mark = filter("lab/mark");
     assert!(
-        listener.write_filter_active(by_id) && listener.write_filter_active(mark),
+        [by_id, other, mark].map(|id| listener.write_filter_active(id)) == [true; 3],
         "CONTROL: no peer has declared anything yet"
     );
     let client = dialler(sim, &listener, &endpoint);
@@ -257,30 +259,39 @@ fn counts_a_subscriber_declared_by_id(
     sim.turns_until("the literal declaration to count", || {
         !listener.write_filter_active(mark)
     });
-    !listener.write_filter_active(by_id)
+    (
+        !listener.write_filter_active(by_id),
+        !listener.write_filter_active(other),
+    )
 }
 
 #[test]
 fn a_subscriber_declared_by_a_shared_id_counts_where_the_dictionary_is_held() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        assert!(counts_a_subscriber_declared_by_id(
-            &sim,
-            Some(dictionary()),
-            KeyWireForm::Shared
-        ));
+        assert_eq!(
+            filters_a_subscriber_declared_by_id_opens(
+                &sim,
+                Some(dictionary()),
+                KeyWireForm::Shared
+            ),
+            (true, false),
+            "the id names its key, and no other"
+        );
     });
 }
 
+/// Where no dictionary is held the id names no key, and the subscriber is one the peer's rows miss
+/// (`RemoteDeclPeer::misses`): every write filter opens, the one on a key no subscriber declares
+/// too, so no put is lost to a declaration that does not resolve.
 #[test]
-fn a_subscriber_declared_by_a_shared_id_counts_nowhere_else() {
+fn a_subscriber_declared_by_a_shared_id_opens_every_filter_where_no_dictionary_is_held() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        assert!(!counts_a_subscriber_declared_by_id(
-            &sim,
-            None,
-            KeyWireForm::Declared
-        ));
+        assert_eq!(
+            filters_a_subscriber_declared_by_id_opens(&sim, None, KeyWireForm::Declared),
+            (true, true)
+        );
     });
 }
 
