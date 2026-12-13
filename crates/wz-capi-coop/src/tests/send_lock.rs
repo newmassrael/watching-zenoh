@@ -328,7 +328,7 @@ mod group {
 }
 
 /// A publisher's bare puts sent as the take of its plan prepared them, with the send lock alone held
-/// (`Session::put_prepared`), beside what else takes that lock on other threads.
+/// (`Session::put_on_faces`), beside what else takes that lock on other threads.
 #[cfg(all(feature = "push", feature = "listen"))]
 mod prepared {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -454,7 +454,7 @@ mod prepared {
     /// Bare puts whose payloads are chains of fragments, from two publishers on two threads, to a
     /// peer that reads nothing until the session's link is full and then reads again: each put
     /// finds room within its wait (`wait_before_close`) and every put reaches the peer. A prepared
-    /// put's first pass (`Session::send_prepared`) cuts its chain on the full link, which keeps it
+    /// put's first pass (`Session::put_by_passes`) cuts its chain on the full link, which keeps it
     /// for the name that pass sent under, and the take's passes after it go on with the chain under
     /// that name. The CONTROL is the link having been full before every put was made, and puts sent
     /// as prepared. Turned red by those passes naming a
@@ -735,7 +735,7 @@ mod request_room {
 /// A peer's Pushes of one publisher read by the listener's read task beside its program's calls in
 /// the send-lock form: handed as a run where the build names `push-runs` (`engine::push::repeats`),
 /// each read alone where it does not.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "push", feature = "listen"))]
 mod runs {
     use std::sync::atomic::Ordering;
     #[cfg(wz_push_runs)]

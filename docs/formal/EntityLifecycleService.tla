@@ -275,7 +275,8 @@ Spec == Init /\ [][Next]_vars
 
 LiveSpec == /\ Spec
             /\ \A t \in Threads : WF_vars(CallEnd(t)) /\ WF_vars(ReturnWait(t))
-            /\ \A r \in Rows : WF_vars(Drop(r))
-            /\ \A g \in Gets : WF_vars(GetEnd(g, "timeout"))
+            \* the gets picked out of the rows, as TLC refuses a property over an empty set
+            /\ \A r \in Rows : /\ WF_vars(Drop(r))
+                              /\ WF_vars(r \in Gets /\ GetEnd(r, "timeout"))
 
 =============================================================================
