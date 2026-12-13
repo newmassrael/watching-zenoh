@@ -941,14 +941,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.group.as_ref().and_then(|group| group.notes.sender())
     }
 
-    /// Route `record` where it is a Push a member sent on a group the engine's router holds
-    /// (`Session::routes_groups`), as the router routes what its multicast face brings in
-    /// (`FaceRouter::route_mcast_ingress`): to the subscribers of the session it hosts, to the
-    /// node's clients and on to the nodes it federates with, and to no group. Routed with the
-    /// session's lock let go of, as the router's tables are never taken under it. Whether the
-    /// record was the router's: a Push of such a group always is, one the owned projection refuses
-    /// dropped as the router would drop it; any other record, and every record of a link or of a
-    /// group the router does not hold, is handed by its kind.
+    /// Route `record` where it is a Push or a Request a member sent on a group the engine's router
+    /// holds (`Session::routes_groups`), as the router routes what its multicast face brings in
+    /// (`FaceRouter::route_mcast_ingress` and `route_mcast_ingress_request`): to the session it
+    /// hosts, to the node's clients and on to the nodes it federates with, and to no group. A
+    /// Request's replies are the router's to drop, as no face of it reaches the member that asked.
+    /// Routed with the session's lock let go of, as the router's tables are never taken under it.
+    /// Whether the record was the router's: such a record of such a group always is, one the owned
+    /// projection refuses dropped as the router would drop it; any other record, and every record
+    /// of a link or of a group the router does not hold, is handed by its kind.
     #[cfg(all(feature = "group", feature = "router"))]
     fn routes_group_record(&mut self, record: &InPlaceRecord<'_, '_>) -> bool {
         let Some(source) = self
@@ -959,21 +960,26 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         else {
             return false;
         };
-        if record.kind() != RecordKind::Push {
+        if !matches!(record.kind(), RecordKind::Push | RecordKind::Request) {
             return false;
         }
         let engine = self.engine;
         let Some(router) = engine.router() else {
             return false;
         };
-        let Some(wz_session_core::network_message::NetworkMessage::Push(push)) =
-            record.to_message()
-        else {
+        let Some(message) = record.to_message() else {
             return true;
         };
         #[cfg(feature = "threads")]
         let held = self.let_go();
-        router.route_mcast_ingress(record.priority(), record.reliable(), &push, source.as_ref());
+        match &message {
+            wz_session_core::network_message::NetworkMessage::Push(push) => router
+                .route_mcast_ingress(record.priority(), record.reliable(), push, source.as_ref()),
+            wz_session_core::network_message::NetworkMessage::Request(request) => {
+                router.route_mcast_ingress_request(record.reliable(), request, source.as_ref())
+            }
+            _ => {}
+        }
         #[cfg(feature = "threads")]
         self.hold_again(held);
         true
