@@ -6,12 +6,14 @@
 # the landing: the question `.githooks/pre-commit` Check 15 asks, held here so its selftest
 # drives it.
 #
-# Four gates of tools/wz-verify answer it, each narrowed to what the commit moves
+# Five gates of tools/wz-verify answer it, each narrowed to what the commit moves
 # (`wz-verify change`): a Python selftest that reaches the host with no row
 # (python_selftest_layer_gate), a table of rows kept where its layer owns no fact
-# (fact_owner_gate), a new gate no lane runs (round_fed_gate_reach), and a written-down
-# cargo command whose package or feature this workspace has not (prose_feature_gate). On one
-# day (2026-12-13) five landings broke the first; nothing asked it before the landing.
+# (fact_owner_gate), a new gate no lane runs (round_fed_gate_reach), a written-down
+# cargo command whose package or feature this workspace has not (prose_feature_gate), and a
+# call in a shell script of a function nothing sourced with it defines
+# (shell_call_defined_gate). On one day (2026-12-13) five landings broke the first; nothing
+# asked it before the landing.
 #
 # Sourced, not run, but for `--selftest`. The shebang is for shellcheck.
 
@@ -117,7 +119,7 @@ DRIVE
             "basis": {"at": "docs/design.md:1", "quote": "the places"}}],
  "repay": [], "paid": []}
 REGISTER
-    printf '[workspace]\nmembers = ["wz-capi-demo"]\n' >crates/Cargo.toml
+    printf '[workspace]\nmembers = ["crates/wz-capi-demo"]\n' >Cargo.toml
     printf '[package]\nname = "wz-capi-demo"\n' >crates/wz-capi-demo/Cargo.toml
     printf 'mod places;\npub struct Door {\n    open: bool,\n}\n' >crates/wz-capi-demo/src/lib.rs
     printf 'pub struct Places {\n    rows: Vec<Place>,\n}\n' >crates/wz-capi-demo/src/places.rs
@@ -153,7 +155,16 @@ REGISTER
     printf 'python3 scripts/lib/new_gate.py --check\n' >>scripts/run-ci.sh
     _wz_change_asked
     _wz_change_expect "CONTROL: the same gate in a lane passes" "$out" "0|"
+    printf 'lib_holds() { :; }\n' >scripts/lib/holds.sh
+    printf 'source scripts/lib/holds.sh\nlib_holds\n' >scripts/use.sh
     _wz_change_commit || return 1
+    # The file that loses the definition moves, and the one that calls it does not.
+    printf 'true\n' >scripts/lib/holds.sh
+    _wz_change_asked
+    _wz_change_expect "RED: a function deleted with a call of it left refuses the commit" "$out" "1|"
+    _wz_change_expect "the call and its function are named" "$out" \
+        "  - \`scripts/use.sh\`:2: calls the function \`lib_holds\`"
+    git checkout -q HEAD -- scripts || return 1
 
     git checkout -q -b side || return 1
     printf '%s' "$host" >scripts/lib/red.py

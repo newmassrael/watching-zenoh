@@ -7,7 +7,7 @@
 # slot profile, with no allocator, as the fixed-memory admin node is.
 #
 # Standalone workspace (the empty `[workspace]` table), so cargo does not pull it into
-# crates/Cargo.toml's member build.
+# the root Cargo.toml's member build.
 
 [workspace]
 

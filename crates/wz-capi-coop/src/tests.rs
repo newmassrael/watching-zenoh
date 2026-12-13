@@ -307,7 +307,7 @@ enum Command {
     /// in one batch window, so that one frame carries both, subscriber `.1` on that id of the
     /// RECEIVER's space with no suffix, stamped with the Interest, then the Interest's final. Sent
     /// only by the tests of a routed ping (`tests::routed_ping`), and compiled where they are.
-    #[cfg(all(feature = "threads", feature = "liveliness-get"))]
+    #[cfg(all(feature = "threads", feature = "push", feature = "liveliness-get"))]
     AnswerSubscriberByAlias(u64, u64, wz_session_core::wire_id::ExprId),
     /// Declare the key `.1` under id `.0` in the router's own space, as a peer that names its
     /// keys by alias does.
@@ -1649,7 +1649,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(all(feature = "threads", feature = "push"))]
             Command::AnswerPushes(id) => self.echo.set(Some(id)),
-            #[cfg(all(feature = "threads", feature = "liveliness-get"))]
+            #[cfg(all(feature = "threads", feature = "push", feature = "liveliness-get"))]
             Command::AnswerSubscriberByAlias(interest, id, key) => {
                 let mut subscriber =
                     wz_session_core::declare_build::build_declare_subscriber_nonlocal(
@@ -2153,6 +2153,45 @@ fn bare() -> wz_capi_port::FilteredWrite<'static> {
     wz_capi_port::FilteredWrite::Bare(wz_capi_port::BareWrite::of_plain(&params))
 }
 
+/// A batch under which the longest message a session rejoins (`PICO_FRAG_MAX_BYTES`) leaves in a
+/// chain of more frames than a link's ring holds records.
+#[cfg(all(
+    feature = "push",
+    any(
+        wz_atomic_tx,
+        all(
+            feature = "publish-targets",
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads"
+        )
+    )
+))]
+const SHORT_BATCH: usize =
+    wz_session_core::caps::PICO_FRAG_MAX_BYTES / (wz_session_core::tx_ring::RING_RECORDS + 3);
+
+/// A payload whose put leaves, under [`SHORT_BATCH`], in more frames than any link's ring holds,
+/// and which the session that hears it rejoins.
+#[cfg(all(
+    feature = "push",
+    any(
+        wz_atomic_tx,
+        all(
+            feature = "publish-targets",
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads"
+        )
+    )
+))]
+fn longer_than_a_ring() -> Vec<u8> {
+    (0..wz_session_core::caps::PICO_FRAG_MAX_BYTES - SHORT_BATCH)
+        .map(|at| u8::try_from(at % 251).expect("below 251"))
+        .collect()
+}
+
 /// A client's config that dials nothing and listens on nothing: what a test states the endpoints
 /// of itself.
 fn client_config() -> CoopConfig {
@@ -2203,6 +2242,7 @@ fn client_config() -> CoopConfig {
         usrpwd: None,
         lease_beside_read: None,
         pubkey: None,
+        region: None,
         handshake_offer: None,
         max_links: None,
         traffic_policy: None,
@@ -7270,6 +7310,10 @@ mod redial_wait;
 // and one whose tables take their memory on use holds a state of its own instead (`on_use`).
 #[cfg(not(wz_on_use))]
 mod region;
+// The rows of a session's tables committed as they are first used, over a memory that faults where
+// they were not.
+#[cfg(all(wz_rows_late, feature = "memory-rows", unix))]
+mod late_rows;
 mod replay;
 #[cfg(all(
     feature = "shared-key-ids",
@@ -7394,6 +7438,42 @@ fn the_send_lock_form_is_kept_by_exactly_the_threads_builds_whose_faces_share_on
     assert_eq!(cfg!(wz_send_lock), send_lock);
     assert!(!(send_lock && cfg!(wz_face_places)));
     assert_eq!(cfg!(wz_plans), threads_with_face_locks && !send_lock);
+}
+
+/// The Pushes of one publisher are handed as runs (`wz_push_runs`) by exactly the builds that name
+/// `push-runs` and whose read task steps a host's faces with the session's lock let go of, whether
+/// its faces share one send place (the send-lock form) or each keep one, but for a read team's and
+/// those whose faces join a second link. Turned red by a script that asks for each face's own send
+/// place, or that keeps the runs in a build without the switch.
+#[test]
+fn runs_are_handed_by_exactly_the_builds_that_name_them_and_step_faces_beside_the_session() {
+    let steps_beside = cfg!(any(wz_send_lock, wz_face_places));
+    assert_eq!(
+        cfg!(wz_push_runs),
+        cfg!(all(
+            feature = "push",
+            feature = "push-runs",
+            not(feature = "read-team"),
+            not(wz_face_joins)
+        )) && steps_beside
+    );
+}
+
+/// A put sent after its take joins the frame its link holds open in the program's batch window
+/// (`wz_window_joins`) in exactly the builds that name `window-joins` among those that send such a
+/// put with nothing of the session taken but its place (`wz_prepared_puts`): each face's own place's
+/// and the send-lock form. Turned red by a script that keeps the join in a build that does not name
+/// the switch, or leaves it out of one of the two forms.
+#[test]
+fn window_joins_are_made_in_exactly_the_prepared_builds_that_name_them() {
+    assert_eq!(
+        cfg!(wz_window_joins),
+        cfg!(feature = "window-joins") && cfg!(wz_prepared_puts)
+    );
+    assert_eq!(
+        cfg!(wz_prepared_puts),
+        cfg!(any(wz_face_places, wz_send_lock))
+    );
 }
 
 /// How many threads step the faces at once is asked of every build: a build whose read task makes

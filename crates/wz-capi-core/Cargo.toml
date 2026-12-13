@@ -272,6 +272,11 @@ transfer-endpoint = []
 # (`wz-capi-pico/session-memory`), so this feature only carries the capability's name, as
 # `e2e-sender`'s does.
 session-memory = []
+# The memory of a session's tables and of the process's pools committed past a guaranteed count as it
+# is first used. The model has nothing behind it: the tables are the cooperative engine's
+# (`wz-capi-coop/commit-rows`) and the pools the pico ABI's own (`wz-capi-pico/commit-rows`), so
+# this feature only carries the capability's name.
+commit-rows = []
 # The panic report formatted whole (`wz-capi-pico/panic-report-formatted`): the handler is the
 # pico ABI's own library runtime on a host, and this engine's library takes `std`'s, so this
 # feature only carries the capability's name.
@@ -573,6 +578,10 @@ interface-list-no-heap = []
 # each link through a writer of its own whatever is named, so the feature only carries the
 # capability's name.
 face-send-places = []
+# A put of the program's batch window appended to its link's open frame
+# (`wz-capi-pico/window-joins`): this engine's runtime writes each link through a writer of its own
+# whatever is named, so the feature only carries the capability's name.
+window-joins = []
 # A bare put to the groups kept for the puts after it (`wz-capi-pico/prepared-group-puts`): this
 # engine's runtime keeps its own send path, which reads no kept put of the cooperative engine's,
 # so the feature only carries the capability's name.
@@ -581,6 +590,10 @@ prepared-group-puts = []
 # path, which reads no plan of the cooperative engine's, so the feature only carries the
 # capability's name.
 rx-key-plans = []
+# The Pushes of one publisher handed as a run (`wz-capi-pico/push-runs`): this engine's runtime
+# keeps its own receive path, which keeps no Push, so the feature only carries the capability's
+# name.
+push-runs = []
 # Reads of one session from several threads at once (`wz-capi-pico/concurrent-reads`): this
 # engine's runtime reads its links on tasks of its own whatever is named, as zenoh does, so the
 # policy's domain holds zenoh's `on`, which a build of zenoh's preset states.
@@ -1088,7 +1101,7 @@ tokio = { version = "1", features = ["net", "io-util", "rt-multi-thread", "macro
 wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support", features = [
     "multicast",
 ] }
-# `node_auth`'s tests write the dictionary files a config names. Already in `crates/Cargo.lock`
+# `node_auth`'s tests write the dictionary files a config names. Already in `Cargo.lock`
 # through the C ABI crate's tests.
 tempfile = "3"
 # The in-memory groups the tests of a session in several groups run over (`test-groups`), the

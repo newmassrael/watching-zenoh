@@ -541,9 +541,15 @@ impl Plan {
         }
     }
 
-    /// The egress interface, when `#iface=` pinned one.
+    /// The egress interface: the one `#iface=` pinned, or the one the system's routing picks. A
+    /// Windows IPv4 socket that states no interface sends its group's datagrams out of the
+    /// loopback, which no other host hears, so there the routing's choice is stated, by the
+    /// unspecified address; every other host's sockets start on it.
     fn pin_egress(&self, raw: &Socket) -> io::Result<()> {
         match self {
+            Self::V4 { iface: None, .. } if cfg!(windows) => {
+                raw.set_multicast_if_v4(&std::net::Ipv4Addr::UNSPECIFIED)
+            }
             Self::V4 {
                 iface: Some(addr), ..
             } => raw.set_multicast_if_v4(addr),

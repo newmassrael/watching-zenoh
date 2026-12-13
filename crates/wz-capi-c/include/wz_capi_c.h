@@ -913,10 +913,11 @@ z_result_t wz_capi_c_session_max_message_bytes(const z_loaned_session_t *session
  * the Rust item, with ze_ spelt wz_capi_c_ (and ZE_ as WZ_CAPI_C_):
  *
  *   type T         ze_{owned,loaned,moved}_<t>_t, ze_<t>_loan,
- *                  ze_<t>_drop, ze_<t>_clone,
+ *                  ze_<t>_drop, a clone as z_<t>_clone is named,
  *                  ze_internal_<t>_null / _check
  *   method m of T  ze_<t>_<m>(object, ...); a constructor takes its
- *                  out-parameter first: join of Group -> ze_group_join
+ *                  out-parameter first: join of Group is
+ *                  wz_capi_c_group_join
  *   builder        ze_<t>_options_t + ze_<t>_options_default
  *   stream result  a ze_closure_<item> callback, as zenoh-c does
  *   enum E         ze_<e>_t with ZE_<E>_<VARIANT>
@@ -1569,7 +1570,13 @@ typedef struct wz_capi_c_entity_ext_t {
 } wz_capi_c_entity_ext_t;
 
 /* What a put, a delete or a publisher declaration states. `attempts` zero
- * states no retry; `all_or_none` non-zero states the all-or-none form. */
+ * states no retry; `all_or_none` non-zero states the all-or-none form: the
+ * publish begins once every link it may use has room for it, or for as much of
+ * it as the link's queue holds, and is dropped on all of them while one has
+ * not. Once begun it goes on to its end on every link, however long that takes.
+ * A link lost on the way is a lost link as any other, as one lost with a short
+ * publish still in its stack is: the code does not count it, and the node at
+ * its end may have received none of the publish. */
 typedef struct wz_capi_c_publish_ext_t {
   uint64_t link_mask;
   uint32_t attempts;

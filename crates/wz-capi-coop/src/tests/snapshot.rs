@@ -316,8 +316,8 @@ fn a_snapshot_past_its_table_is_refused_whole_and_sends_nothing() {
 /// A snapshot its DeclFinal ends is handed out by the read that read the DeclFinal: no read
 /// returns with the ended snapshot still to hand out, and its token comes back before its end. The
 /// CONTROL is the leg before the first read: open, with no end owed. Turned red by a declaration's
-/// dispatch whose hold's end of the snapshot is not handed out after it (`ended_gets` in
-/// `Session::dispatch_record`, `end_gets` after the hold): the end then waits for a later look
+/// dispatch whose hold's end of the snapshot is not handed out after it (`Session::end_held` in
+/// `direct`'s `declare`): the end then waits for a later look
 /// at the face, which a face that brings nothing more makes no sooner than its life or the
 /// snapshot's deadline is due.
 #[cfg(feature = "std")]

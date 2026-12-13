@@ -53,10 +53,11 @@ holds it to the dispatch table, `lane_digest.py` puts each entry into its lane's
                                           lane's verdict tolerates a failing run
     decl     = ["docs/.atomic/**"]        optional: globs of tracked files the lane reads that
                                           neither its packages nor its scripts name
-    packages = ["crates:*"]               optional: the cargo packages the lane builds when its
+    packages = [".:*"]                    optional: the cargo packages the lane builds when its
                                           commands do not say. "<name>" (a local package of any
                                           workspace), "<ws>:<name>", or "<ws>:*" (every member
-                                          of the workspace whose root directory is <ws>)
+                                          of the workspace whose root directory is <ws>,
+                                          "." the tree's root)
     legs     = "scripts/lib/x.toml"       optional: a tracked row table of legs
                                           (`row_table.legs`) whose legs are what the lane runs;
                                           the lane's function runs them through
@@ -99,6 +100,8 @@ know is read by the newest rules. The legs a tree from before the row tables nam
                                                  no sample, no cadence nor its reason, no
                                                  resources)
     leg_packages(text) -> list[str]              the package of every leg of a table of legs
+    unresolved(entry, tree, is_package) -> list[str]
+                                                 what the entry names that the tree does not hold
 
   python3 scripts/lib/lane_decl.py --selftest
 """
@@ -108,11 +111,11 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 
 # The floor interpreter's TOML reader is a sibling; the callers may run this isolated (`-I`).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from git_tree import glob_regex  # noqa: E402
+from git_tree import MemoryTree, glob_regex  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 import row_table  # noqa: E402
 
@@ -422,6 +425,25 @@ def leg_packages(text: str) -> list[str]:
     return out
 
 
+def unresolved(entry: LaneDecl, tree, is_package: Callable[[str], bool]) -> list[str]:
+    """What the entry names that the tree does not hold, a line each: a `decl` glob no path matches,
+    a `packages` spec or a leg's package `is_package` refuses (`lane_graph.resolve` finds none), a
+    `legs` that is no table of legs. The lane's key cannot hold what such a name stood for."""
+    out = [f"decl glob `{pattern}` matches no tracked path" for pattern in entry.decl if not tree.glob(pattern)]
+    out += [f"package `{spec}` is a local package of no workspace" for spec in entry.packages if not is_package(spec)]
+    if not entry.legs:
+        return out
+    text = tree.text(entry.legs)
+    if text is None:
+        return [*out, f"legs {entry.legs} is not a tracked file"]
+    try:
+        names = sorted(set(leg_packages(text)))
+    except ValueError as err:
+        return [*out, f"legs {entry.legs}: {err}"]
+    return out + [f"a row of {entry.legs} runs `{name}`, a local package of no workspace"
+                  for name in names if not is_package(name)]
+
+
 def selftest() -> int:
     cases = 0
 
@@ -524,6 +546,19 @@ def selftest() -> int:
     expect("an entry with a finding is left out", [e.id for e in parse(good.replace('class = "D"', 'class = "X"'))[0]] == ["E", "M"])
     legs = row_table.legs_text(["wz-b|lane|f|", "wz-a|hook|f1,f2|filt"])
     expect("a table's legs are read in key order", leg_packages(legs) == ["wz-a", "wz-b"], leg_packages(legs))
+    held = MemoryTree({"docs/a.md": "a\n", "legs.toml": legs}, {})
+    entry = entries[0]._replace(decl=("docs/**",), packages=(".:wz-a",), legs="legs.toml")
+    known = {".:wz-a", "wz-a", "wz-b"}.__contains__
+    expect("an entry whose names the tree holds has nothing unresolved", unresolved(entry, held, known) == [],
+           unresolved(entry, held, known))
+    # Red if a glob, a package, a leg table or a leg's package that names nothing is passed over.
+    for stale, knows, word in ((entry._replace(decl=("docs/**", "gone/**")), known, "decl glob `gone/**`"),
+                               (entry._replace(packages=(".:wz-a", "crates:wz-a")), known, "package `crates:wz-a`"),
+                               (entry._replace(legs="gone.toml"), known, "legs gone.toml is not"),
+                               (entry._replace(legs="docs/a.md"), known, "legs docs/a.md: "),
+                               (entry, {".:wz-a", "wz-a"}.__contains__, "runs `wz-b`")):
+        got = unresolved(stale, held, knows)
+        expect(f"what the tree does not hold is said: {word}", len(got) == 1 and word in got[0], got)
     for bad in ('# h\n\n"wz-a:*:0" = "wz-a|hook"\n', "no table\n"):
         try:
             leg_packages(bad)

@@ -67,8 +67,40 @@ fn full_for_untold(held: usize, untold: impl FnOnce() -> usize, max_faces: usize
     held > max_faces && held.saturating_sub(untold()) <= max_faces
 }
 
-/// A change of a face as its place told it, the row with the texts it names copied out.
-type Untaken = (FaceEventKind, FaceLinkRow, LinkTexts);
+/// A change of a face as its place told it, the row with the texts it names copied out, and what
+/// its link said beyond the row.
+type Untaken = (FaceEventKind, FaceLinkRow, LinkTexts, Said);
+
+/// What a link said beyond its row, where its place keeps it: none of a group's member and of a
+/// link that joined a face that stands.
+#[cfg(feature = "told-link-facts")]
+type Said = Option<wz_session_core::face::SnapshotFacts>;
+
+/// A build whose changes are told by their rows alone keeps nothing beyond them.
+#[cfg(not(feature = "told-link-facts"))]
+type Said = ();
+
+/// What the link of the face of `told`'s place said beyond its row.
+#[cfg(feature = "told-link-facts")]
+fn said_at(told: &super::registry::Told) -> Said {
+    told.said.clone()
+}
+
+/// See the one of a build that keeps it.
+#[cfg(not(feature = "told-link-facts"))]
+fn said_at(_told: &super::registry::Told) -> Said {}
+
+/// `row`, told as the change numbered `at`, with what its link said beyond it.
+fn numbered(at: u64, row: FaceLinkRow, texts: LinkTexts, said: Said) -> NumberedRow {
+    let told = NumberedRow::new(at, row, texts);
+    #[cfg(feature = "told-link-facts")]
+    if let Some(said) = said {
+        return told.saying(said);
+    }
+    #[cfg(not(feature = "told-link-facts"))]
+    let () = said;
+    told
+}
 
 /// What the program is told of the faces and their peers: each face's change in the order it came,
 /// and the facts of each link.
@@ -195,8 +227,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A change told by no row (an arrival whose row went with its facts before it was told,
         // a watch having come between) is told nothing: the next one is looked for.
         loop {
-            if let (at, Some((kind, row, texts))) = self.take_first_untold()? {
-                return Some((kind, NumberedRow { at, row, texts }));
+            if let (at, Some((kind, row, texts, said))) = self.take_first_untold()? {
+                return Some((kind, numbered(at, row, texts, said)));
             }
         }
     }
@@ -249,9 +281,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     #[cfg(feature = "group")]
                     groups,
                 };
+                let told = &place.told;
                 let change = change.map(|(kind, row)| {
                     let (row, texts) = LinkTexts::copied(&row, &texts);
-                    (kind, row, texts)
+                    (kind, row, texts, said_at(told))
                 });
                 // A face taken besides the dial (`listen`) alone departs and keeps its place.
                 #[cfg(feature = "listen")]
@@ -268,8 +301,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let change = match place.told.links.take_first()? {
                     UntoldChange::Came(went) => went
                         .or_else(|| place.told.joined.clone())
-                        .map(|(row, texts)| (FaceEventKind::LinkUp, row, texts)),
-                    UntoldChange::Went((row, texts)) => Some((FaceEventKind::LinkDown, row, texts)),
+                        .map(|(row, texts)| (FaceEventKind::LinkUp, row, texts, Said::default())),
+                    UntoldChange::Went((row, texts)) => {
+                        Some((FaceEventKind::LinkDown, row, texts, Said::default()))
+                    }
                 };
                 self.let_go_if_spent(at);
                 Some((stamp, change))
@@ -292,7 +327,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     };
                     let (row, texts) =
                         LinkTexts::copied(&self.member_row(group.row(), &facts), &texts);
-                    (kind, row, texts)
+                    (kind, row, texts, Said::default())
                 });
                 Some((stamp, change))
             }
@@ -891,7 +926,7 @@ mod snapshot_tests {
             (FaceEventKind::Down, one_link_face(4)),
         ] {
             FaceLinkRow::each_of_snapshot(&face, |row, texts| {
-                by_row.tell(kind, &NumberedRow { at: 0, row, texts });
+                by_row.tell(kind, &NumberedRow::new(0, row, texts));
             });
         }
         assert_eq!(
@@ -921,7 +956,7 @@ mod snapshot_tests {
             "a copy still holds the gathering"
         );
         FaceLinkRow::each_of_snapshot(&one_link_face(6), |row, texts| {
-            copy.tell(FaceEventKind::Up, &NumberedRow { at: 0, row, texts });
+            copy.tell(FaceEventKind::Up, &NumberedRow::new(0, row, texts));
         });
         drop(copy);
         assert_eq!(Arc::strong_count(&held), 1, "the last copy let it go");

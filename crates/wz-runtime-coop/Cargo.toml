@@ -279,6 +279,13 @@ dial-in-flight = []
 # addresses. A network without a resolver reads its addresses with the reader in either form.
 dial-address-reader = []
 
+# `listen-host-names`: an endpoint to listen on may name its host, which the network's resolver
+# answers with the addresses the port is bound on, the first that takes it, as zenoh's listener
+# binds one (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @ `for da in addrs {`). Without it a
+# listener's endpoint names an address, and one that names a host is refused. Off unless asked
+# for: a build that listens on addresses alone links no resolver for its listeners.
+listen-host-names = ["listen"]
+
 # Links over a serial line (`serial/` locators): the locator of one, read and written with the
 # session core's grammar, and the session core's serial framing the link reads and writes with.
 # That framing is the heap profile's (`wz-session-core/transport-link-serial` takes `alloc`), so
@@ -703,8 +710,9 @@ wz-host-sync = { path = "../wz-host-sync" }
 # MCU build still requires the deploy crate to provide the impl.
 critical-section = { version = "1", features = ["std"] }
 # The tests select every value of a policy, which `policy-selection` keeps in its domain for the
-# test build alone.
-wz-session-core = { path = "../wz-session-core", default-features = false, features = ["policy-selection"] }
+# test build alone; and the links are asked their TCP connection (`tcp-mss-batch`), as in a library
+# that stands in for zenoh-c.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["policy-selection", "tcp-mss-batch"] }
 
 [lints]
 workspace = true

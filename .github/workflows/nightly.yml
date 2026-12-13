@@ -419,13 +419,13 @@ jobs:
       - name: Cache Cargo registry + build artifacts
         # Its OWN key: this lane's build set differs from every other job's, so
         # nothing can read its entry and it reads nobody's. Its tree is the
-        # ordinary `crates/target`, so the build half is a real saving here
+        # ordinary `target`, so the build half is a real saving here
         # (unlike footprint's, which builds into per-lane target dirs).
         # Class `rust-verdict-legs`: a cold run takes 23 of its 30 minutes and
         # the entry is 121 MB, so it stays a private saver.
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: crates -> target
+          workspaces: . -> target
           key: verdict-legs
           save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
           # Saved on failure, as every saver here is (see the `ci` job's).
@@ -647,7 +647,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Reuse the RocksDB native engine across feature sets
@@ -864,7 +864,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Reuse the RocksDB native engine across feature sets
@@ -942,7 +942,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Prerequisites ready
@@ -1053,7 +1053,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Prerequisites ready
@@ -1097,7 +1097,7 @@ jobs:
   # measurement, and `timeout-minutes` is a ceiling until then. Each release profile is built in its
   # debug and its release form for a target no cache entry holds, compiled from nothing.
   pico-windows-release:
-    name: the release profiles' library for x64 and x86 Windows, compiled and linked on Linux (Layers C1pw, C1pd)
+    name: the release profiles' library for Windows, compiled and linked on Linux (Layers C1pw, C1pd)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-windows-release')) }}
     runs-on: ubuntu-22.04
@@ -1123,7 +1123,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Prerequisites ready
@@ -1219,7 +1219,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       # The `shm` file creates POSIX shared-memory segments, and on a hosted run the creation
@@ -1334,7 +1334,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Prerequisites ready
@@ -1413,7 +1413,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Prerequisites ready
@@ -1586,7 +1586,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Reuse the RocksDB native engine across feature sets
@@ -1738,6 +1738,15 @@ jobs:
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
+      - name: Install the Rust toolchain the pinned zenoh release declares
+        # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
+        # read from the release record, as the interop job reads it.
+        run: |
+          set -euo pipefail
+          channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
+          echo "zenoh's pinned release declares $channel"
+          rustup toolchain install "$channel" --profile minimal
+
       # ThreadSanitizer maps its shadow at fixed addresses, which the runner kernel's
       # high-entropy mmap randomisation can collide with; 28 bits is the value its runtime
       # documents as compatible.
@@ -1817,6 +1826,15 @@ jobs:
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Install the Rust toolchain the pinned zenoh release declares
+        # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
+        # read from the release record, as the interop job reads it.
+        run: |
+          set -euo pipefail
+          channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
+          echo "zenoh's pinned release declares $channel"
+          rustup toolchain install "$channel" --profile minimal
 
       - name: Prerequisites ready
         id: ready
@@ -2260,7 +2278,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Reuse the RocksDB native engine across feature sets
@@ -2341,7 +2359,7 @@ jobs:
 
       - name: Free runner disk space (headroom for the feature sets)
         # Every form is a distinct feature set, so a distinct set of checked dependencies in
-        # `crates/target`: the reason `reduced-docs` prunes.
+        # `target`: the reason `reduced-docs` prunes.
         run: |
           echo "=== free space BEFORE prune ==="
           df -h /
@@ -2404,7 +2422,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Reuse the RocksDB native engine across feature sets
@@ -2517,7 +2535,7 @@ jobs:
 
       - name: Free runner disk space (headroom for the reduced feature sets)
         # Every configuration is a distinct feature set, so a distinct set of checked
-        # dependencies in `crates/target`: the reason the `nondefault` job prunes.
+        # dependencies in `target`: the reason the `nondefault` job prunes.
         run: |
           echo "=== free space BEFORE prune ==="
           df -h /
@@ -2582,7 +2600,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       - name: Reuse the RocksDB native engine across feature sets
@@ -2609,7 +2627,7 @@ jobs:
         if: always()
         shell: bash
         run: |
-          dir=crates/target/c1bzr
+          dir=target/c1bzr
           if [[ ! -f "$dir/shard-${{ matrix.shard }}.json" && -f "$dir/shard-${{ matrix.shard }}.clock" ]]; then
             cat "$dir/shard-${{ matrix.shard }}.clock"
           fi
@@ -2621,7 +2639,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: c1bzr-shard-${{ matrix.shard }}
-          path: crates/target/c1bzr/shard-${{ matrix.shard }}.json
+          path: target/c1bzr/shard-${{ matrix.shard }}.json
           if-no-files-found: error
           retention-days: 7
 
@@ -3280,7 +3298,7 @@ jobs:
           # Saved on failure, as every saver here is (see the `ci` job's).
           cache-on-failure: true
           workspaces: |
-            crates -> target
+            . -> target
 
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
@@ -3653,7 +3671,7 @@ jobs:
         # spawns z_pub / z_put / z_sub and a libzenohpico peer against it; both
         # SKIP green when the build is absent, so this step is what makes them
         # run. Built from the vendored submodule; the Swatinem cache covers
-        # `crates -> target` only, so this is every run. Layer E has its own
+        # `. -> target` only, so this is every run. Layer E has its own
         # copy of the step in `e2e-demo-pico`.
         run: bash scripts/build-zenoh-pico-cli.sh
 
@@ -3843,7 +3861,7 @@ jobs:
       - name: Build zenoh-pico CLI binaries (Layer E dep)
         # Layer E spawns target/zenoh-pico-cli/z_put against the wz-ap-demo
         # binary's TCP --listen endpoint. Built from the vendored submodule;
-        # the Swatinem cache covers `crates -> target` only, so this is every run.
+        # the Swatinem cache covers `. -> target` only, so this is every run.
         run: bash scripts/build-zenoh-pico-cli.sh
 
       - name: Build wz-ap-demo binary (Layer E dep)
@@ -4035,7 +4053,7 @@ jobs:
           add-job-id-key: "false"
           save-if: "false"
           workspaces: |
-            crates -> target
+            . -> target
             vendor/sce -> target
 
       # R3009 — no libxml2 install on the native windows-msvc gate any more.

@@ -10,10 +10,9 @@ use wz_session_core::transfer_procedure::{
     Peer, PeerEvent, PeerState, Sending, SendingEvent, SendingState,
 };
 
-use super::receiving::Reply;
 use super::{End, Endpoint, Event, Node, Outcome, Owed, Receiver, SendRefused, Slots, Written};
 use crate::transfer_message::{
-    self, Answered, Class, IdCount, Message, OfferResult, PieceSize, Role, To,
+    self, Answered, Class, IdCount, Message, Numbers, OfferResult, PieceSize, Role, To,
 };
 
 /// A message being sent.
@@ -106,15 +105,6 @@ impl ReceiverSlot {
     }
 }
 
-/// A piece of a message being sent.
-struct Piece<'w> {
-    /// Its numbers.
-    given: [(Role, u64); 11],
-    chunk: &'w [u8],
-    /// The node it is put to, where it is one.
-    node: Option<Node>,
-}
-
 /// How the receivers of a message stand.
 #[derive(Default)]
 struct Standing {
@@ -138,7 +128,7 @@ impl<'w> Endpoint<'_, 'w> {
         to: &[Receiver],
     ) -> Result<u32, SendRefused> {
         let mut rows = self.plan.classes.iter().flatten();
-        let keyed = rows.any(|row| transfer_message::role_cell(row.roles, Role::Key).is_some());
+        let keyed = rows.any(|row| row.roles.cell(Role::Key).is_some());
         if key.is_some() != keyed {
             return Err(SendRefused::Key);
         }
@@ -160,7 +150,7 @@ impl<'w> Endpoint<'_, 'w> {
         }
         let free = self.receivers.iter().filter(|slot| slot.is_none()).count();
         // With no id, two transfers are told apart by what every message states of them.
-        let plan = self.plan;
+        let plan = &self.plan;
         let apart = |m: &MessageSlot<'_>| {
             (plan.tells_apart(Role::Target) && m.target != target)
                 || (plan.tells_apart(Role::Key) && m.key != key)
@@ -255,16 +245,17 @@ impl<'w> Endpoint<'_, 'w> {
         message.offset = last.saturating_mul(message.piece.get());
         let mut of_message = (0..self.receivers.len()).filter(|of| self.is_of(*of, at));
         let fits = of_message.all(|of| {
-            let said = |class| match (self.plan.class(class), self.said_of(of, class)) {
-                (Some(_), Some((given, _))) => transfer_message::fits(&self.plan, class, &given),
-                (Some(_), None) => false,
-                (None, _) => true,
+            let said = |class| {
+                let mut numbers = Numbers::NONE;
+                self.plan.class(class).is_none()
+                    || self.say(of, class, &mut numbers).is_some()
+                        && transfer_message::fits(&self.plan, class, &numbers)
             };
-            let piece = self.piece_of(at, Some(of));
-            let piece = piece.is_some_and(|piece| {
-                transfer_message::fits(&self.plan, Class::Piece, &piece.given)
-            });
-            said(Class::Offer) && said(Class::End) && piece
+            let mut numbers = Numbers::NONE;
+            said(Class::Offer)
+                && said(Class::End)
+                && self.say_piece(at, Some(of), &mut numbers).is_some()
+                && transfer_message::fits(&self.plan, Class::Piece, &numbers)
         });
         if let Some(message) = self.messages.held_mut(at) {
             message.offset = 0;
@@ -507,64 +498,65 @@ impl<'w> Endpoint<'_, 'w> {
         takes.find(|(of, _)| *of >= cursor).map(|(of, _)| of)
     }
 
-    /// The numbers of a message of `class` to the receiver at `of`, and its node.
-    fn said_of(&self, of: usize, class: Class) -> Option<([(Role, u64); 12], Node)> {
+    /// Let `numbers` say of `message` what every message about it says.
+    #[inline]
+    fn say_message(&self, message: &MessageSlot<'_>, numbers: &mut Numbers) {
+        numbers.set(Role::Id, message.id);
+        numbers.set(Role::Sender, self.options.me);
+        numbers.set(Role::Target, message.target);
+        numbers.set(Role::Key, message.key.unwrap_or(0));
+        numbers.set(Role::Version, self.plan.version.unwrap_or(0));
+        numbers.set(Role::Total, message.whole.len() as u64);
+    }
+
+    /// Let `numbers` say what a message of `class` to the receiver at `of` says, and answer its
+    /// node.
+    fn say(&self, of: usize, class: Class, numbers: &mut Numbers) -> Option<Node> {
         let receiver = self.receivers.held(of)?;
         let message = self.messages.held(receiver.message)?;
-        let total = message.whole.len() as u64;
         let moved = match class {
-            Class::End => total,
-            _ => message.offset as u64,
+            Class::End => message.whole.len(),
+            _ => message.offset,
         };
-        let given = [
-            (Role::Id, message.id),
-            (Role::Sender, self.options.me),
-            (Role::Receiver, receiver.number),
-            (Role::Target, message.target),
-            (Role::Key, message.key.unwrap_or(0)),
-            (Role::Version, self.plan.version.unwrap_or(0)),
-            (Role::Total, total),
-            (Role::PieceBytes, self.piece_bytes.get() as u64),
-            (Role::LeaseMs, self.options.lease_ms),
-            (Role::Moved, moved),
-            (Role::Initiator, self.options.me),
-            (Role::Reason, message.reason),
-        ];
-        Some((given, receiver.node))
+        self.say_message(message, numbers);
+        numbers.set(Role::Receiver, receiver.number);
+        numbers.set(Role::PieceBytes, self.piece_bytes.get() as u64);
+        numbers.set(Role::LeaseMs, self.options.lease_ms);
+        numbers.set(Role::Moved, moved as u64);
+        numbers.set(Role::Initiator, self.options.me);
+        numbers.set(Role::Reason, message.reason);
+        Some(receiver.node)
     }
 
     /// Write the message of `class` to the receiver at `of`.
     pub(super) fn write_said(&self, of: usize, class: Class, out: &mut [u8]) -> Option<Written> {
-        let (given, node) = self.said_of(of, class)?;
-        let len = transfer_message::write(&self.plan, class, &given, out)?;
+        let mut numbers = Numbers::NONE;
+        let node = self.say(of, class, &mut numbers)?;
+        let len = transfer_message::write(&self.plan, class, &numbers, out)?;
         Some((class, Some(node), len))
     }
 
-    /// The next piece of the message at `at`.
-    fn piece_of(&self, at: usize, to: Option<usize>) -> Option<Piece<'w>> {
+    /// Let `numbers` say what the next piece of the message at `at` says, and answer its chunk and
+    /// the node it is put to, where it is one.
+    // The numbers are the caller's: handed back by value, every piece paid for moving them twice.
+    fn say_piece(
+        &self,
+        at: usize,
+        to: Option<usize>,
+        numbers: &mut Numbers,
+    ) -> Option<(&'w [u8], Option<Node>)> {
         let message = self.messages.held(at)?;
         let receiver = to.and_then(|of| self.receivers.held(of));
         let rest = message.whole.get(message.offset..)?;
         let chunk = rest.get(..message.piece.get()).unwrap_or(rest);
-        let given = [
-            (Role::Id, message.id),
-            (Role::Sender, self.options.me),
-            // A piece for every receiver names none.
-            (Role::Receiver, receiver.map_or(0, |r| r.number)),
-            (Role::Target, message.target),
-            (Role::Key, message.key.unwrap_or(0)),
-            (Role::Version, self.plan.version.unwrap_or(0)),
-            (Role::Total, message.whole.len() as u64),
-            (Role::Index, (message.offset / message.piece) as u64),
-            (Role::Offset, message.offset as u64),
-            (Role::Last, u64::from(chunk.len() == rest.len())),
-            (Role::ChunkBytes, chunk.len() as u64),
-        ];
-        Some(Piece {
-            given,
-            chunk,
-            node: receiver.map(|r| r.node),
-        })
+        self.say_message(message, numbers);
+        // A piece for every receiver names none.
+        numbers.set(Role::Receiver, receiver.map_or(0, |r| r.number));
+        numbers.set(Role::Index, (message.offset / message.piece) as u64);
+        numbers.set(Role::Offset, message.offset as u64);
+        numbers.set(Role::Last, u64::from(chunk.len() == rest.len()));
+        numbers.set(Role::ChunkBytes, chunk.len() as u64);
+        Some((chunk, receiver.map(|r| r.node)))
     }
 
     /// Write the next piece of the message at `at`.
@@ -574,8 +566,9 @@ impl<'w> Endpoint<'_, 'w> {
         to: Option<usize>,
         out: &mut [u8],
     ) -> Option<Written> {
-        let Piece { given, chunk, node } = self.piece_of(at, to)?;
-        let header = transfer_message::write(&self.plan, Class::Piece, &given, out)?;
+        let mut numbers = Numbers::NONE;
+        let (chunk, node) = self.say_piece(at, to, &mut numbers)?;
+        let header = transfer_message::write(&self.plan, Class::Piece, &numbers, out)?;
         let end = header.checked_add(chunk.len())?;
         out.get_mut(header..end)?.copy_from_slice(chunk);
         Some((Class::Piece, node, end))
@@ -584,7 +577,7 @@ impl<'w> Endpoint<'_, 'w> {
     /// Whether a message of `class` names its receiver: one that does not is said to all of them.
     fn names_receiver(&self, class: Class) -> bool {
         let named = |row: &transfer_message::ClassPlan<'_>| {
-            row.to == To::Node || transfer_message::role_cell(row.roles, Role::Receiver).is_some()
+            row.to == To::Node || row.roles.cell(Role::Receiver).is_some()
         };
         self.plan.class(class).is_none_or(named)
     }
@@ -751,7 +744,7 @@ impl<'w> Endpoint<'_, 'w> {
     }
 
     /// The message `message` is of, which this node sends.
-    fn sent_as(&self, message: &Message<'_, '_>) -> Option<usize> {
+    fn sent_as(&self, message: &Message<'_>) -> Option<usize> {
         let id = message.role(Role::Id);
         let target = message.role(Role::Target);
         let key = message.role(Role::Key);
@@ -797,7 +790,7 @@ impl<'w> Endpoint<'_, 'w> {
     }
 
     /// A receiver answers an offer.
-    pub(super) fn answered(&mut self, message: &Message<'_, '_>, from: Option<Node>, now_ms: u64) {
+    pub(super) fn answered(&mut self, message: &Message<'_>, from: Option<Node>, now_ms: u64) {
         let result = message.role(Role::Result);
         let answer = result.and_then(|value| self.plan.result_of(value));
         let said = self.plan.answered(Class::Answer, result);
@@ -856,43 +849,48 @@ impl<'w> Endpoint<'_, 'w> {
 
     /// Tell a receiver that took a transfer which no longer awaits it that it is given up, unless
     /// the transfer is `live` and saying so would be heard by the ones that are in it.
-    fn turn_away(&mut self, message: &Message<'_, '_>, node: Option<Node>, live: bool) {
+    fn turn_away(&mut self, message: &Message<'_>, node: Option<Node>, live: bool) {
         if live && !self.names_receiver(Class::Abort) {
             return;
         }
-        self.reply(Reply {
-            class: Class::Abort,
-            id: message.role(Role::Id).unwrap_or(0),
-            target: message.role(Role::Target).unwrap_or(0),
-            key: message.role(Role::Key).unwrap_or(0),
-            sender: self.options.me,
-            receiver: message.role(Role::Receiver).unwrap_or(0),
-            node,
-            ..Reply::NONE
-        });
+        let receiver = message.role(Role::Receiver).unwrap_or(0);
+        self.say_as_sender(message, Class::Abort, receiver, node, 0);
+    }
+
+    /// Say `class` with `result` to `receiver`, at `node`, about the transfer `message` is of, as
+    /// the node that sends it.
+    // Out of line, as `say_to` is.
+    #[inline(never)]
+    fn say_as_sender(
+        &mut self,
+        message: &Message<'_>,
+        class: Class,
+        receiver: u64,
+        node: Option<Node>,
+        result: u64,
+    ) {
+        let mut numbers = Numbers::NONE;
+        for role in [Role::Id, Role::Target, Role::Key] {
+            numbers.set(role, message.numbers.or_zero(role));
+        }
+        numbers.set(Role::Sender, self.options.me);
+        numbers.set(Role::Receiver, receiver);
+        numbers.set(Role::Result, result);
+        self.reply(class, node, numbers);
     }
 
     /// A receiver gives up a transfer this node does not send to it, or sends it no more: there
     /// is nothing to give up, so it is answered as done.
-    pub(super) fn aborted_unknown(&mut self, message: &Message<'_, '_>, from: Option<Node>) {
+    pub(super) fn aborted_unknown(&mut self, message: &Message<'_>, from: Option<Node>) {
         let by = message
             .role(Role::Receiver)
             .or(message.role(Role::Initiator));
-        self.reply(Reply {
-            class: Class::AbortAnswer,
-            id: message.role(Role::Id).unwrap_or(0),
-            target: message.role(Role::Target).unwrap_or(0),
-            key: message.role(Role::Key).unwrap_or(0),
-            sender: self.options.me,
-            receiver: by.unwrap_or(0),
-            node: from,
-            result: self.plan.result(OfferResult::Accepted).unwrap_or(0),
-            ..Reply::NONE
-        });
+        let result = self.plan.result(OfferResult::Accepted).unwrap_or(0);
+        self.say_as_sender(message, Class::AbortAnswer, by.unwrap_or(0), from, result);
     }
 
     /// A receiver says whether it has the message.
-    pub(super) fn ended(&mut self, message: &Message<'_, '_>) {
+    pub(super) fn ended(&mut self, message: &Message<'_>) {
         let Some(at) = self.sent_as(message) else {
             return;
         };
@@ -916,11 +914,7 @@ impl<'w> Endpoint<'_, 'w> {
     }
 
     /// A receiver gives a transfer up. `false` when it is none this node sends.
-    pub(super) fn receiver_aborted(
-        &mut self,
-        message: &Message<'_, '_>,
-        from: Option<Node>,
-    ) -> bool {
+    pub(super) fn receiver_aborted(&mut self, message: &Message<'_>, from: Option<Node>) -> bool {
         let Some(at) = self.sent_as(message) else {
             return false;
         };
@@ -939,17 +933,8 @@ impl<'w> Endpoint<'_, 'w> {
             receiver.result = reason.or(receiver.result);
         }
         self.drive(of, PeerEvent::PeerAborted);
-        self.reply(Reply {
-            class: Class::AbortAnswer,
-            id: message.role(Role::Id).unwrap_or(0),
-            target: message.role(Role::Target).unwrap_or(0),
-            key: message.role(Role::Key).unwrap_or(0),
-            sender: self.options.me,
-            receiver: number,
-            node: Some(node),
-            result: self.plan.result(OfferResult::Accepted).unwrap_or(0),
-            ..Reply::NONE
-        });
+        let result = self.plan.result(OfferResult::Accepted).unwrap_or(0);
+        self.say_as_sender(message, Class::AbortAnswer, number, Some(node), result);
         self.review(at);
         true
     }

@@ -312,11 +312,6 @@ fn loan_of(locators: &StringArrayState) -> z_loaned_string_array_t {
     }
 }
 
-/// The value pico's callback reads for `whatami`: `0` for bits no role maps to.
-fn whatami_of(whatami: Option<wz_codecs::whatami::WhatAmI>) -> z_whatami_t {
-    whatami.map_or(0, |w| u32::from(w.to_api()))
-}
-
 /// Hand `on_hello` a Hello the window's table recorded as pico's callback reads it, its locators
 /// lent from the table's own bytes through a table of views on this frame, so a delivery copies
 /// none. The table keeps the Hello whole; a delivery lends at most `SCOUT_HELLO_LOCATORS` of its
@@ -341,7 +336,7 @@ fn lend_hello(hello: TableHello<'_>, on_hello: &mut dyn FnMut(&mut HelloState)) 
     let array = unsafe { StringArrayState::lent(views.get(..read.kept).unwrap_or_default()) };
     on_hello(&mut HelloState::lent(
         z_id_t::from_wire(read.zid),
-        whatami_of(read.whatami),
+        z_whatami_t::from(read.whatami.to_api()),
         &array,
     ));
 }
@@ -427,9 +422,8 @@ pub unsafe extern "C" fn z_hello_zid(hello: *const z_loaned_hello_t) -> z_id_t {
 
 /// The peer's role (pico `z_hello_whatami`).
 ///
-/// A Hello whose role bits decoded to nothing wz recognises reports 0, which
-/// `z_whatami_to_view_string` renders `"Other"` — the unknown stays DISTINCT
-/// from a role rather than defaulting to one.
+/// 0 for a null hello, which `z_whatami_to_view_string` renders `"Other"`. A Hello whose role
+/// bits name no role is never handed over: a scout takes none.
 ///
 /// # Safety
 /// See [`z_hello_zid`].

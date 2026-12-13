@@ -502,6 +502,16 @@ pub const fn reacts_to_gap(
     }
 }
 
+/// Whether the build lets a session hold a `reliable-gap-reconnect` that reacts to a gap: where
+/// its domain is `off` alone, no member of a group is let go of for one, and none of what keeps
+/// such a member's return apart is in the image.
+#[cfg(feature = "session-multicast")]
+pub(crate) const GAPS_ARE_REACTED_TO: bool = {
+    use crate::policy::ReliableGapReconnect as Mode;
+    let domain = <Mode as crate::policy_binding::PolicyValue>::DOMAIN;
+    !(domain.is_singleton() && domain.contains_index(Mode::Off as usize))
+};
+
 /// R311y215 (transport-qos) — the inbound Frame/Fragment SN gates: ONE
 /// [`RxSn`] per `Priority` conduit when `transport-qos` compiles (zenoh's
 /// per-(priority,reliability) `TransportPriorityRx`,

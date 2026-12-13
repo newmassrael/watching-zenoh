@@ -56,7 +56,7 @@ fn wz_held_listener_binary() -> PathBuf {
         Err(_) => {
             wz_codegen_build::ensure_fixture("wz-hold-a-listener");
             wz_integration_tests::common::artifact(format!(
-                "crates/target/fixtures/hold-a-listener/debug/examples/hold_a_listener{}",
+                "target/fixtures/hold-a-listener/debug/examples/hold_a_listener{}",
                 std::env::consts::EXE_SUFFIX
             ))
         }

@@ -8,7 +8,7 @@
 # image is driven through, so the two are measured on one controller, one driver and one stack.
 #
 # Standalone workspace (the empty `[workspace]` table) so cargo does not pull it into
-# crates/Cargo.toml's member build, where a thumb target is not the host.
+# the root Cargo.toml's member build, where a thumb target is not the host.
 
 [workspace]
 

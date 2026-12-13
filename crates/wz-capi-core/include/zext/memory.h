@@ -171,8 +171,13 @@ typedef struct zext_object_pool_counts_t {
 
 /* The report of one size class of the pools, written by
  * zext_object_pool_get_class: the bytes of its largest slot, its slots, those
- * in use, the most in use at once, the objects it refused and the bytes its
- * slots take. */
+ * in use, the most in use at once, the objects it refused, the bytes its
+ * slots take and how many of those are committed. A library with the
+ * commit-rows capability commits the slots of a pool past the ones its build
+ * guarantees (HELD_COMMITTED_SLOTS) as they are first taken, and
+ * refuses the object whose slot the system has no memory for; in every other
+ * library, and for counts a program reserved itself, committed_bytes is
+ * bytes. */
 typedef struct zext_object_pool_class_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   size_t slot_bytes;
@@ -181,6 +186,9 @@ typedef struct zext_object_pool_class_t {
   size_t high_water;
   size_t refused;
   size_t bytes;
+  /* Written only when struct_size holds it (THE SIZE). Since revision
+   * @abi-revision(commit-rows). */
+  size_t committed_bytes; /* of bytes, the ones committed */
 } zext_object_pool_class_t;
 
 /* The bytes the pools of counts take with the library's context at their
@@ -511,6 +519,9 @@ typedef struct zext_object_pool_kind_t {
   size_t high_water;
   size_t refused;
   size_t bytes;
+  /* Written only when struct_size holds it (THE SIZE). Since revision
+   * @abi-revision(commit-rows). */
+  size_t committed_bytes; /* of bytes, the ones committed */
 } zext_object_pool_kind_t;
 
 /* The pool of one kind (a ZEXT_OBJECT_POOL_KIND_*) alone, in out: the bytes
@@ -658,6 +669,13 @@ zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
  * process's machines. A library whose tables take their memory on use states
  * for each table, buffer and place the most it takes.
  *
+ * COMMITTED. total_bytes is what the session has reserved. A library with the
+ * commit-rows capability commits the rows of each table past the ones the open
+ * guarantees (OPEN_COMMITTED_ROWS) as they are first used, and committed_bytes
+ * counts what is committed now; it rises as the session uses more rows and
+ * never falls while the session is open. Every other library commits the whole
+ * at the open, and committed_bytes is total_bytes.
+ *
  * THE BOUNDS. bounded is false for a row past the address space, and then for
  * the report, whose total_bytes is 0.
  *
@@ -671,8 +689,8 @@ zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
  * on use, what a peer's declarations take. */
 
 /* The report of what a session holds, written by zext_session_get_memory:
- * the bytes of its rows, how many rows there are, and whether every row is
- * bounded and enforced. */
+ * the bytes of its rows, how many rows there are, whether every row is
+ * bounded and enforced, and how many of the bytes are committed. */
 typedef struct zext_session_memory_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   size_t total_bytes; /* the sum of the rows; 0 when bounded is false */
@@ -681,6 +699,9 @@ typedef struct zext_session_memory_t {
                          most */
   bool enforced;      /* true when the build refuses past every row as well */
   uint8_t reserved[6]; /* zero */
+  /* Written only when struct_size holds it (THE SIZE). Since revision
+   * @abi-revision(commit-rows). */
+  size_t committed_bytes; /* of total_bytes, the ones committed */
 } zext_session_memory_t;
 
 /* One row of that report, written by zext_session_get_memory_row: what holds

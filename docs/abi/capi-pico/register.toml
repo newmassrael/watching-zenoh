@@ -1377,6 +1377,71 @@ said a word of the library's own sources, which no file of a release may hold, a
 library whose capability says it names no thread.
 '''
 
+[[revision]]
+revision = 86
+major = 1
+records = ["commit-rows", "push-runs"]
+summary = '''
+A library with the commit-rows capability commits the rows of a session's
+tables and the slots of the pools of the objects a program holds past a
+guaranteed count as they are first used; the reports of both state the bytes
+committed apart from the bytes reserved (committed_bytes).
+
+The Pushes of one publisher on one link handed as a run (push-runs, off by default): a message that
+begins with the bytes of one of the last its link handed is handed to the same subscriber with no key
+read and none matched, the same samples in the same order as a build without it hands.
+'''
+
+[[revision]]
+revision = 87
+major = 1
+records = ["window-joins"]
+summary = '''
+A put of the program's batch window appended to the frame its peer's link holds open (the
+window-joins capability), with nothing asked of the link, under each face's own send place or
+under the session's send lock of a multi-threaded peer. What reaches the peer is the same either
+way. Off, as in the zenoh-pico preset, each put of the window is sent as any send is and the
+library links none of the join's bodies. No door and no layout changes; the host-peer-all and
+host-peer-raweth profiles turn it on.
+'''
+
+[[revision]]
+revision = 88
+major = 1
+records = ["face-send-places-in-release", "push-runs-in-release", "rx-key-plans-in-release"]
+summary = '''
+The extension profiles and both libraries of the release give each face a send place of its own
+(face-send-places): a put to one peer does not wait behind a send to another. No function, type or
+value a program uses changes. What a droppable put that finds a peer's send under way does stays
+the held-publish-drop policy's, which opens at every-face as before: it is dropped for every peer.
+
+The extension profiles and the release's multi-threaded library carry the runs of Pushes
+(push-runs): a subscriber is handed the same samples in the same order as before, for less time per
+message. The capability has no policy: there is no difference in what a session sends or answers for
+one to choose. The single-threaded library starts no read task and stays without it.
+
+The extension profiles and both libraries of the release carry the receive key plans (rx-key-plans):
+a message that names a key by the alias its peer declared reaches the same subscribers in the same
+order as before, and no subscriber's key is matched against it. The capability has no policy: there
+is no difference in what a session sends or answers for one to choose.
+'''
+
+[[revision]]
+revision = 89
+major = 1
+records = ["prepared-group-puts-in-release", "window-joins-in-release"]
+summary = '''
+The extension profiles and both libraries of the release keep a bare put sent to every group of the
+session for the bare puts after it (prepared-group-puts), which go to the same groups with the same
+message for less time each. The capability has no policy: there is no difference in what a session
+sends or answers for one to choose.
+
+The extension profiles and both libraries of the release carry window-joins: a put of the program's
+batch window is appended to the frame its peer's link holds open, with nothing asked of the link.
+What reaches the peer is the same with it and without, for less time each. The capability has no
+policy: there is no difference in what a session sends or answers for one to choose.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -2830,3 +2895,18 @@ since = 84
 id = 152
 name = "group-tx-coalesce"
 since = 84
+
+[[capability]]
+id = 153
+name = "commit-rows"
+since = 86
+
+[[capability]]
+id = 154
+name = "push-runs"
+since = 86
+
+[[capability]]
+id = 155
+name = "window-joins"
+since = 87

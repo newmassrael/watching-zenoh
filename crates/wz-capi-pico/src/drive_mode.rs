@@ -331,7 +331,7 @@ mod world_tests {
     };
     use crate::session::{engine_held, session_handle};
     use crate::session_step::{zext_session_step, zext_session_step_report_t};
-    use crate::sim_world::{Node, World};
+    use crate::sim_world::{Node, World, FRAME};
     use crate::{
         z_close, z_closure_sample, z_closure_sample_move, z_declare_subscriber,
         z_owned_closure_sample_t, z_owned_session_t, z_owned_subscriber_t, z_put,
@@ -720,6 +720,14 @@ mod world_tests {
     /// A sample past a frame, sent as a chain of fragments.
     static LARGE_PAYLOAD: [u8; 70_000] = [0xa5; 70_000];
 
+    /// As much of [`LARGE_PAYLOAD`] as a link that has nothing to send takes at once in any build,
+    /// and past a frame in each: the program takes the chain's first frame and the link's bound
+    /// the rest, with a quarter of the two left for the frames' heads.
+    fn chain_a_drained_link_takes() -> &'static [u8] {
+        let most = (wz_session_core::caps::APP_LINK_QUEUE_BYTES + FRAME) / 4 * 3;
+        &LARGE_PAYLOAD[..most.min(LARGE_PAYLOAD.len())]
+    }
+
     /// A world whose program takes at most `SEND_CAP` bytes a send and then would block until a
     /// later step reports the link writable: a listening session, an application-driven one with
     /// its link to it up, and a subscriber of `demo/a` on the listening one counting into
@@ -757,9 +765,7 @@ mod world_tests {
     ) -> (usize, usize) {
         // A put that waited for room would take its blocking wait, a second at the least.
         let at_once = std::time::Duration::from_millis(500);
-        // The frame the link keeps room for: the longest batch a stream prefixes, with its prefix.
-        let frame = usize::from(u16::MAX) + 2;
-        let held = (wz_session_core::caps::APP_LINK_QUEUE_BYTES - frame) / (payload.len() + 64);
+        let held = (wz_session_core::caps::APP_LINK_QUEUE_BYTES - FRAME) / (payload.len() + 64);
         let (mut taken, mut refused) = (0_usize, 0_usize);
         for at in 0..count {
             let began = std::time::Instant::now();
@@ -851,10 +857,12 @@ mod world_tests {
     /// the session (`tx-expiry-keeps-session` off).
     #[test]
     fn an_application_driven_chain_on_a_link_that_would_block_waits_for_nothing() {
+        let chain = chain_a_drained_link_takes();
+        assert!(chain.len() > FRAME, "CONTROL: a sample past a frame");
         for congestion in [Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP] {
             let heard = AtomicUsize::new(0);
             let (world, listening, driven, mut subscriber) = capped_world(&heard);
-            puts_with_no_step(&driven, &LARGE_PAYLOAD, congestion, 40);
+            puts_with_no_step(&driven, chain, congestion, 40);
             world.turns_to_rest();
             assert_eq!(
                 faces_up(&driven),
@@ -869,7 +877,7 @@ mod world_tests {
             for at in 1..=40 {
                 world.turns_to_rest();
                 assert_eq!(
-                    put_static(&driven, &LARGE_PAYLOAD, congestion),
+                    put_static(&driven, chain, congestion),
                     Z_OK,
                     "chain {at} under {congestion:?}, made with the link drained"
                 );
@@ -903,13 +911,10 @@ mod world_tests {
     fn a_chain_its_link_cannot_take_at_once_is_taken_once_put_again_after_steps() {
         /// The puts of the chain refused past which it never went on.
         const PUTS: usize = 16;
-        let least = wz_session_core::caps::PICO_UNICAST_BATCH_BYTES
-            .max(wz_session_core::caps::PICO_MULTICAST_BATCH_BYTES)
-            + 2;
         // One put places at most the link's bound, its transmit slots (each no wider than the
         // bound) and one send of the program; a chain twice that is cut on its first put whatever
         // the build's batch, where a host profile's batch of 65535 takes a chain of 70,000 whole.
-        let placed = least * (1 + wz_capi_coop::arena::LINK_TX_SLOTS) + SEND_CAP;
+        let placed = FRAME * (1 + wz_capi_coop::arena::LINK_TX_SLOTS) + SEND_CAP;
         let payload: &'static [u8] = if LARGE_PAYLOAD.len() > 2 * placed {
             &LARGE_PAYLOAD
         } else {
@@ -921,7 +926,7 @@ mod world_tests {
             let world = World::new();
             world.cap_sends(SEND_CAP);
             let listening = world.listening();
-            world.limit_next_open(&format!("APP_LINK_QUEUE_BYTES={least}"));
+            world.limit_next_open(&format!("APP_LINK_QUEUE_BYTES={FRAME}"));
             let driven = world.driven();
             world.turns_until("the driven session's link to come up", || {
                 faces_up(&driven) == 1

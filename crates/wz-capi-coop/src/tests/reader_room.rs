@@ -706,8 +706,8 @@ fn declare_silent(
 
 /// The causes the session tells of the departures of its faces, as a watcher of its rows reads
 /// them.
-#[cfg(all(wz_told_at_once, feature = "connectivity"))]
-fn departure_causes(
+#[cfg(all(feature = "connectivity", any(wz_told_at_once, feature = "listen")))]
+pub(super) fn departure_causes(
     engine: &EngineHold<IpEngine>,
 ) -> Arc<Mutex<Vec<wz_session_core::link::LinkCause>>> {
     use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};

@@ -1603,7 +1603,7 @@ fn reduced_arguments(package: &J, packages: &[J], corpus: &Corpus) -> Result<Vec
 /// own report.
 fn workspace_packages(corpus: &Corpus) -> Result<Vec<J>, Report> {
     let run = corpus
-        .cargo_metadata("crates", &["--no-deps", "--format-version", "1"])
+        .cargo_metadata("", &["--no-deps", "--format-version", "1"])
         .map_err(|e| Report::refused(format!("doc-feature-sets: cargo metadata failed: {e}")))?;
     if run.code != Some(0) {
         return Err(Report::refused(format!(

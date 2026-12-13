@@ -3450,9 +3450,11 @@ def policy_domain(pol: dict, env: dict[str, str], no_os: bool = False,
     (`own_defaults`), the originals whose ABI the build serves, is kept beside them where the
     environment states nothing of the policy and nothing of that value's allowance, and the build
     carries the policy's capability, as `Domain::keeping` keeps it. The
-    build's default (its `WZ_POLICY_<NAME>`, else upstream's) must be one of them; a domain
-    without it is refused here, as the generated module's constant refuses it in the build."""
-    default = env.get(pol["kconfig"], pol["default"])
+    build's default (its `WZ_POLICY_<NAME>`, else `unstated_build_default`: the own value of the one
+    original it serves for a policy only the build decides, so its domain is that value alone, else
+    upstream's) must be one of them; a domain without it is refused here, as the generated
+    module's constant refuses it in the build."""
+    default = env.get(pol["kconfig"], unstated_build_default(pol, env, carried, originals))
     defaults_only = policy_defaults_only(env, no_os, selects and pol.get("binding") != BUILD_BINDING)
     allowed: list[str] = []
     for value in policy_values(pol):
@@ -7285,8 +7287,9 @@ def original_rust(pols: list[dict]) -> list[str]:
     out += ["}", "", "impl Original {", "    /// The original as the declaration names it.",
             "    pub const fn id(self) -> &'static str {", "        match self {"]
     out += [f"            Self::{camel(original)} => {rust_word(original)}," for original in BASE_ABI]
-    out += ["        }", "    }", "}", "",
-            "/// Each policy whose value in an original's own build is not its declared default: the",
+    out += ["        }", "    }", "}", ""]
+    out += served_alone_rust(pols)
+    out += ["/// Each policy whose value in an original's own build is not its declared default: the",
             "/// policy, the original and that value."]
     rows = [[rust_word(pol["id"]), f"Original::{camel(original)}", rust_word(value)]
             for pol in pols for original, value in own_defaults(pol).items()]
@@ -7303,6 +7306,23 @@ def original_rust(pols: list[dict]) -> list[str]:
     return out
 
 
+def served_alone_rust(pols: list[dict]) -> list[str]:
+    """`SERVED_ALONE`, the original whose ABI the build serves alone (its `original_feature` the only
+    one on), at whose own value a policy only the build decides is built (`builds_at_own`),
+    followed by a blank line; nothing where no policy is so built."""
+    if not any(builds_at_own(pol) for pol in pols):
+        return []
+    out = ["/// The original whose ABI the build serves alone, its `original-*` feature the only one on: a",
+           "/// policy only the build decides is built at that original's own value there.",
+           "const SERVED_ALONE: Option<Original> = match ("]
+    out += [f"    cfg!(feature = {rust_word(original_feature(original))})," for original in BASE_ABI]
+    out.append(") {")
+    for original in BASE_ABI:
+        alone = ", ".join("true" if other == original else "false" for other in BASE_ABI)
+        out.append(f"    ({alone}) => Some(Original::{camel(original)}),")
+    return out + ["    _ => None,", "};", ""]
+
+
 def rust_const_rows(head: str, rows: list[list[str]]) -> list[str]:
     """`<head> &[<rows>];`, a slice of tuples, as rustfmt lays it out: on one line when it fits; else
     the slice alone on the next line when its rows fit rustfmt's array width; else one row a line
@@ -7314,6 +7334,27 @@ def rust_const_rows(head: str, rows: list[list[str]]) -> list[str]:
     if len(inner) <= RUST_ARRAY_WIDTH and len(f"    &[{inner}];") <= RUST_MAX_WIDTH:
         return [head, f"    &[{inner}];"]
     return [f"{head} &["] + rust_tuple_rows(rows) + ["];"]
+
+
+def builds_at_own(pol: dict) -> bool:
+    """Whether a build that serves one original's ABI alone builds `pol` at that original's own
+    value where it states nothing of it: a policy only the build decides (`binding = "build"`), which
+    a build runs at one value, that some original gives a value of its own (`own_defaults`)."""
+    return pol.get("binding") == BUILD_BINDING and bool(own_defaults(pol))
+
+
+def unstated_build_default(pol: dict, env: dict[str, str], carried: bool,
+                           originals: tuple[str, ...]) -> str:
+    """The default of `pol` in a build whose environment `env` states no value of it: the own value
+    of the original whose ABI the build serves alone (`originals` is that one), where `pol` is one
+    such a build is built at (`builds_at_own`), the build carries it and its environment states
+    nothing of that value's allowance, as the domain keeps it (`Domain::keeping`); else
+    upstream's, the declared default. The generated `unstated` reads it so in the build."""
+    if builds_at_own(pol) and carried and len(originals) == 1:
+        own = own_defaults(pol).get(originals[0])
+        if own is not None and policy_allows_symbol(pol, own) not in env:
+            return own
+    return pol["default"]
 
 
 def own_defaults(pol: dict) -> dict[str, str]:
@@ -7404,7 +7445,39 @@ def policy_of_original_rust(pol: dict) -> list[str]:
             "    }",
             ""]
     out += own_allowance_stated_rust(pol, own)
+    if builds_at_own(pol):
+        out += [""] + unstated_rust(pol, own)
     return out + ["}", ""]
+
+
+def unstated_rust(pol: dict, own: dict[str, str]) -> list[str]:
+    """`unstated` of a policy a build that serves one original alone is built at
+    (`builds_at_own`): the value the build runs where its environment states none, that original's
+    own where the build carries the policy and states nothing of the value's allowance, so its
+    domain is that value alone, else upstream's; as `unstated_build_default` reads it."""
+    upstream = "off" if pol["kind"] == "bool" else pol["default"]
+    out = ["    /// The value the build runs where its environment states no value of the policy: the own",
+           "    /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states",
+           "    /// nothing of that value's allowance, as a policy only the build decides is built at one",
+           "    /// value; else upstream's.",
+           "    const fn unstated() -> Self {",
+           "        let Some(original) = SERVED_ALONE else {",
+           f"            return Self::{camel(upstream)};",
+           "        };",
+           "        let own = match original {"]
+    out += [f"            Original::{camel(original)} => Self::{camel(value)},"
+            for original, value in own.items()]
+    if len(own) < len(BASE_ABI):
+        out.append(f"            _ => Self::{camel(upstream)},")
+    out.append("        };")
+    carrier = carrier_feature(pol)
+    if carrier is None:
+        out.append("        if Self::own_allowance_stated(original) {")
+    else:
+        out += [f"        let carried = cfg!(feature = {rust_word(carrier)});",
+                "        if !carried || Self::own_allowance_stated(original) {"]
+    return out + [f"            Self::{camel(upstream)}", "        } else {", "            own",
+                  "        }", "    }"]
 
 
 def own_allowance_stated_rust(pol: dict, own: dict[str, str]) -> list[str]:
@@ -7814,8 +7887,12 @@ def policy_value_rust(pol: dict) -> list[str]:
     out.append("    )")
     out += rust_domain_keeping(pol, index, carrier)
     out[-1] += ";"
-    out += ["    const DEFAULT: Self = match Self::stated() {",
-            f"        {stated_arm}",
+    out.append("    const DEFAULT: Self = match Self::stated() {")
+    if builds_at_own(pol):
+        # `stated` reads an unstated policy as upstream's: a build that serves one original alone
+        # is built at that original's own value instead (`unstated`).
+        out.append("        Some(_) if !Self::STATED => Self::unstated(),")
+    out += [f"        {stated_arm}",
             f"        None => Self::{camel(upstream)},",
             "    };"]
     out += [f"    const SCOPE: Scope = Scope::{camel(pol['scope'])};",
@@ -10053,6 +10130,8 @@ def cmd_check() -> int:
     elif KCONFIG_REQUIRED:
         findings.append("kconfiglib is absent, but WZ_KCONFIG_REQUIRE=1 says this job provisions it, "
                         "so the stand-in builds' environments cannot be judged")
+    else:
+        print("  wz-config: the stand-in builds and the comparison profile SKIP, kconfiglib is absent (scripts/provision-kconfiglib.sh)")
     if shutil.which("rustc") is None:
         findings.append("rustc is absent, so the platform triples cannot be checked against it")
     else:
@@ -10076,8 +10155,6 @@ def cmd_check() -> int:
     if stand_ins_judged:
         print(f"  wz-config: {len(stand_in_builds())} stand-in build(s) keep every policy's default in "
               f"the domain they carry")
-    else:
-        print("  wz-config: the stand-in builds and the comparison profile SKIP, kconfiglib is absent (scripts/provision-kconfiglib.sh)")
     return 0
 
 
@@ -12794,9 +12871,43 @@ Close early.
            and policy_domain(bmode, {"WZ_POLICY_WIRE_MODE": "off"}) == ["off"]
            and policy_domain(bmode, {"WZ_POLICY_WIRE_MODE_ALLOWS_OFF": "on"}) == ["os-default", "off"]
            and policy_domain(bmode, {POLICY_DOMAINS_ENV: "full"}) == ["os-default", "on", "off"]
-           and policy_domain(dict(bmode, **{ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off"}}), {},
-                             originals=("zenoh-pico",)) == ["os-default", "off"]
            and policy_domain(wmode, {}) == ["os-default", "on", "off"])
+    bown = dict(bmode, **{ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off"}})
+    expect("a policy only the build decides is built at the own value of the one original whose ABI "
+           "the build serves alone, its domain that value alone; a build of two originals, of none, "
+           "or one that states the policy or the value's allowance keeps upstream's default",
+           policy_domain(bown, {}, originals=("zenoh-pico",)) == ["off"]
+           and unstated_build_default(bown, {}, True, ("zenoh-pico",)) == "off"
+           and policy_domain(bown, {}, originals=("zenoh-pico", "zenoh-c")) == ["os-default", "off"]
+           and policy_domain(bown, {}, originals=("zenoh-c",)) == ["os-default"]
+           and policy_domain(bown, {}) == ["os-default"]
+           and policy_domain(bown, {"WZ_POLICY_WIRE_MODE": "os-default"},
+                             originals=("zenoh-pico",)) == ["os-default"]
+           and policy_domain(bown, {"WZ_POLICY_WIRE_MODE_ALLOWS_OFF": "on"},
+                             originals=("zenoh-pico",)) == ["os-default", "off"]
+           and policy_domain(bown, {"WZ_POLICY_WIRE_MODE_ALLOWS_OFF": "off"},
+                             originals=("zenoh-pico",)) == ["os-default"]
+           and policy_domain(bown, {POLICY_DOMAINS_ENV: "full"},
+                             originals=("zenoh-pico",)) == ["os-default", "on", "off"]
+           and unstated_build_default(bown, {}, False, ("zenoh-pico",)) == "os-default"
+           and unstated_build_default(dict(wmode, **{ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off"}}),
+                                      {}, True, ("zenoh-pico",)) == "os-default")
+    brust_own = emit_rust_policies(dict(pdecl, policies=[bown if p["id"] == "wire-mode" else p
+                                                         for p in pdecl["policies"]]))
+    expect("a policy only the build decides builds at the own value of the original the build "
+           "serves alone, read from the session core's original features; nothing else does",
+           "const SERVED_ALONE: Option<Original> = match (\n"
+           '    cfg!(feature = "original-zenoh-pico"),\n' in brust_own
+           and "    (true, false, false) => Some(Original::ZenohPico),\n" in brust_own
+           and "    const DEFAULT: Self = match Self::stated() {\n"
+               "        Some(_) if !Self::STATED => Self::unstated(),\n"
+               "        Some(value) => value,\n" in brust_own
+           and "        let own = match original {\n"
+               "            Original::ZenohPico => Self::Off,\n"
+               "            _ => Self::OsDefault,\n        };\n"
+               "        if Self::own_allowance_stated(original) {\n" in brust_own
+           and "SERVED_ALONE" not in emit_rust_policies(odecl)
+           and "Self::unstated()" not in emit_rust_policies(odecl))
     kbuild = "\n".join(policy_domain_kconfig(bmode) + policy_domain_kconfig(
         dict(weager, binding=BUILD_BINDING)))
     expect("a policy only the build decides allows only its chosen value unless one is set",

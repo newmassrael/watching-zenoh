@@ -287,6 +287,11 @@ pub mod byte_cells;
 // session's arena, bytes a program lent. Unconditional, as `byte_cells` is: it allocates nothing.
 pub mod chunks;
 
+// A block reserved whole whose rows past a table's guaranteed count are committed as the table first
+// adds a slot there. Documented from inside.
+#[cfg(feature = "commit-rows")]
+pub mod late_commit;
+
 // `try_update` on portable-atomic's words, for the modules that take one where the core has none
 // (`counter` on a core without compare-and-swap); the 64-bit word of `atomic64` has its own.
 // Documented in its own `//!`.
@@ -3210,10 +3215,13 @@ pub mod group_hold;
 #[cfg(feature = "session-multicast")]
 mod multicast_peer_rows;
 
-// Whether a table whose rows a remote peer adds (a group's members, their fragments' buffers, a
-// face's peers) grows past its fixed rows: types alone, so ungated, and an image that names no
-// growth links nothing of it.
+// Whether a table whose rows a remote peer adds (a group's members, a face's peers) grows past its
+// fixed rows: types alone, so ungated, and an image that names no growth links nothing of it.
 pub mod table_growth;
+
+// What a row of a group's member table holds past the table's own columns: its member's gates and
+// its member's chains. Types alone, so ungated, as the buffers a row may hold are.
+pub mod member_row;
 
 // The hasher of a session's tables whose keys a remote chooses, seeded from the session's entropy
 // source and not the process's. Only an allocator holds a hashed table.

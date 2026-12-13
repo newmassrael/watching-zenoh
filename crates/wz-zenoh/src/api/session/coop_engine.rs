@@ -56,7 +56,8 @@ use zenoh_result::ZResult;
 
 use super::{
     open_document, port_glue, query_glue, GetsOwner, LivelinessRequest, LivelinessSubscription,
-    Publication, PublisherDeclaration, QueryRequest, QueryableDeclaration, Subscription,
+    Publication, PublisherDeclaration, QuerierDeclaration, QueryRequest, QueryableDeclaration,
+    Subscription,
 };
 #[cfg(feature = "unstable")]
 use crate::api::info::FaceSink;
@@ -1090,19 +1091,47 @@ impl CoopSession {
         query_glue::ask(self.drive.engine_ref(), request)
     }
 
-    /// The id of a querier, which the engine holds nothing for: each get of it is asked as the
-    /// session's own is ([`Self::query`]), with the querier's destination, links and target, and
-    /// its undeclaration ends its gets by their owner ([`Self::cancel_gets_of`]).
-    ///
-    /// Upstream's declaration also asks its peers for their queryables on the key
+    /// Declare the querier `querier` says: the engine keeps a filter of the queryables on its key
+    /// and asks the peers behind its links for theirs as upstream's declaration does
     /// (`zenoh/src/api/session.rs` @
-    /// `options: InterestOptions::KEYEXPRS + InterestOptions::QUERYABLES,`), which only the
-    /// querier's matching reads. Here a matching
-    /// listener and a matching status read what the peers declared to the session themselves
-    /// ([`Self::matching_status`]), and each get is routed as the session's own is.
-    pub(super) fn declare_querier(&self) -> ZResult<Id> {
-        self.next_entity_id()
-            .ok_or_else(|| zerror!("the engine has no entity id left for a querier").into())
+    /// `options: InterestOptions::KEYEXPRS + InterestOptions::QUERYABLES,`), unless the querier asks
+    /// the session itself: a peer tells a node beyond it what it holds only where it was asked, and
+    /// the admin space of each lists the querier by its interest. Each get of it is asked as the
+    /// session's own is ([`Self::query`]), with the querier's destination, links and target, and no
+    /// filter holds one back. The id is released by [`Self::undeclare_querier`].
+    pub(super) fn declare_querier(&self, querier: QuerierDeclaration<'_>) -> ZResult<Id> {
+        let QuerierDeclaration {
+            key,
+            scope,
+            suffix,
+            destination,
+            links,
+            peer: _,
+        } = querier;
+        let wire = port_glue::wire_key_of(scope, suffix.clone());
+        let declared = SessionApi::declare_write_filter_on_link_set(
+            self.drive.engine_ref(),
+            wz_capi_port::FilterOrder {
+                plane: wz_capi_port::FilterPlane::Queryables {
+                    complete_required: false,
+                },
+                keyexpr: key,
+                wire: &wire,
+                ask: port_glue::interest_ask(scope, suffix.as_deref(), destination),
+                destination: port_glue::engine_locality(destination),
+                schema: None,
+            },
+            links,
+        )
+        .map_err(|refused| zerror!("the engine refused a querier: {refused}"))?;
+        // A filter's id is the 32 bits an `Id` holds.
+        Ok(declared.id)
+    }
+
+    /// Let go of the querier `id`: the engine retracts its interest. Its gets are ended by their
+    /// owner ([`Self::cancel_gets_of`]).
+    pub(super) fn undeclare_querier(&self, id: Id) {
+        SessionApi::undeclare_write_filter(self.drive.engine_ref(), id);
     }
 
     /// End every get `owner` asked that is still under way, without waiting for their callbacks.
@@ -1411,18 +1440,18 @@ pub(super) fn start_scout(
     }))
 }
 
-/// A Hello as this crate tells it, or `None` for one that names no role or an id of no length.
+/// A Hello as this crate tells it, or `None` for one whose id zenoh's own type does not hold.
 fn hello_of(
     hello: &wz_session_core::scouting_host::ScoutedHello,
 ) -> Option<zenoh_config::wrappers::Hello> {
+    use wz_session_core::WhatAmI as EngineWhatAmI;
     use zenoh_protocol::core::{Locator, ZenohIdProto};
     use zenoh_protocol::scouting::HelloProto;
 
-    let whatami = match hello.whatami.map(|role| role.to_api()) {
-        Some(1) => WhatAmI::Router,
-        Some(2) => WhatAmI::Peer,
-        Some(4) => WhatAmI::Client,
-        _ => return None,
+    let whatami = match hello.whatami {
+        EngineWhatAmI::Router => WhatAmI::Router,
+        EngineWhatAmI::Peer => WhatAmI::Peer,
+        EngineWhatAmI::Client => WhatAmI::Client,
     };
     let zid = ZenohIdProto::try_from(hello.zid.as_slice()).ok()?;
     let locators = hello
@@ -1568,6 +1597,7 @@ mod tests {
     use crate::api::config::Config;
     use wz_host_test_support::free_port;
 
+    mod access_rules;
     mod auth;
     mod compression;
     // These meet in the simulated world, over the program's transport, on its time and turned by
@@ -1579,6 +1609,7 @@ mod tests {
     ))]
     mod gossip;
     #[cfg(all(
+        feature = "unstable",
         feature = "internal",
         feature = "app-transport",
         feature = "program-driver",
@@ -1586,6 +1617,12 @@ mod tests {
     ))]
     mod handshake;
     mod interceptors;
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    mod lean_transport;
     #[cfg(all(
         feature = "unstable",
         feature = "app-transport",
@@ -1595,6 +1632,8 @@ mod tests {
     mod links;
     #[cfg(feature = "unstable")]
     mod links_host;
+    #[cfg(feature = "unstable")]
+    mod listen_names;
     #[cfg(all(
         feature = "unstable",
         feature = "app-transport",
@@ -1602,6 +1641,27 @@ mod tests {
         feature = "time-base"
     ))]
     mod multilink;
+    #[cfg(all(
+        feature = "unstable",
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    mod node_admin;
+    #[cfg(all(
+        feature = "unstable",
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    mod regions;
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    mod router_rules;
+    mod router_rules_host;
 
     /// The NICs the host names for its loopback address, as its stack answers a socket bound
     /// there: what a link over loopback keeps from its making.

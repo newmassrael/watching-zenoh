@@ -131,7 +131,7 @@ fn fail(message: String, code: u8) -> Report {
 /// The workspace members of `crates/`, sorted by name.
 fn workspace_packages(corpus: &Corpus) -> Result<Vec<J>, Stop> {
     let run = corpus
-        .cargo_metadata("crates", &["--no-deps", "--format-version", "1"])
+        .cargo_metadata("", &["--no-deps", "--format-version", "1"])
         .map_err(|e| fail(format!("allfeat-clippy: cargo metadata failed: {e}"), 1))?;
     if run.code != Some(0) {
         return Err(fail(

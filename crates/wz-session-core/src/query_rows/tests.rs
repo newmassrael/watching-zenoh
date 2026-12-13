@@ -386,15 +386,11 @@ fn a_place_owes_while_a_final_of_its_queries_is_owed() {
     assert!(!holds.owes_at(3), "the link took it");
 }
 
-/// A Final no row holds carries the QoS of the table's dialect: the query's in zenoh's, none of
-/// it in zenoh-pico's. Turned red by a `final_qos` that reads past the dialect.
+/// A Final no row holds names its query by its link, its place and its request id, and its link by
+/// the first two, whatever its QoS. Turned red by either comparison reading one part fewer.
 #[test]
-fn a_final_no_row_holds_carries_the_qos_of_the_tables_dialect() {
+fn a_final_no_row_holds_names_its_query_and_its_link() {
     let block = crate::declare_ext_qos::QOS_DECLARE;
-    let mut holds = holds(1);
-    assert_eq!(holds.final_qos(block), block, "zenoh's carries the query's");
-    holds.write_finals_in(WireDialect::Pico);
-    assert_eq!(holds.final_qos(block), QosLevel::DEFAULT, "pico's none");
     let unsent = UnsentFinal::of(1, 7, 3, block);
     assert_eq!((unsent.rid(), unsent.qos(), unsent.place()), (7, block, 3));
     assert!(unsent.is_of(1) && !unsent.is_of(2));

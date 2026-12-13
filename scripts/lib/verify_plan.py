@@ -46,6 +46,9 @@ can fill.
     --selftest           every reading and refusal driven through a fixture
     --units LANE         one line a unit, `<unit>|<crate>|<cargo arguments>|<test arguments>`, resolved
     --crates LANE        the crates the lane's units test, one a line (no resolution)
+    --parts LANE         the parts the gate judges the lane in, one a line (no resolution): each unit
+                         as `<unit>.<crate>` and, for a sanitizer's lane, its legs `programs` and
+                         `upstream`, whose names no unit has (`runci_plan.VERIFY_PARTED`)
     --library-features   the C library's capabilities without its engine, comma separated: the list
                          `scripts/pico-c-program.sh` takes beside `WZ_PICO_ENGINE=coop`
     --library-env        the limits and policies the C library's build is run with, one `NAME=value`
@@ -117,6 +120,10 @@ MEASURED = frozenset({"coverage", "tsan", "asan"})
 SAFETY = frozenset({"coverage", "asan"})
 SANITIZED = frozenset({"tsan", "asan"})
 MIRI = frozenset({"miri"})
+# Between a unit and its crate in a part's name, which neither holds; and the legs a sanitizer's lane
+# runs beside its units (`scripts/verify.sh`).
+PART_SEP = "."
+SANITIZER_LEGS = ("programs", "upstream")
 
 # zenoh-pico's own tests the sanitizer lanes run against the C library built as the release is, under
 # the lane's sanitizer (scripts/lib/pico_upstream_programs.py --sanitizer): its API tests, its client
@@ -278,6 +285,19 @@ def crates_of(lane: str, units: tuple[Unit, ...] = UNITS) -> list[str]:
     return out
 
 
+def parts_of(lane: str, units: tuple[Unit, ...] = UNITS) -> list[str]:
+    """The parts the lane is judged in (`--parts`), its units in their order first. Refused where two
+    would share a name: `scripts/verify.sh` runs a unit by its name and its crate, so one verdict
+    would stand for both."""
+    out = [f"{u.unit}{PART_SEP}{u.crate}" for u in units_of(lane, units)]
+    if lane in SANITIZED:
+        out += SANITIZER_LEGS
+    for part in out:
+        if out.count(part) > 1 or (part not in SANITIZER_LEGS and part.count(PART_SEP) != 1):
+            raise Refused(f"lane {lane}: part {part} does not name one unit")
+    return out
+
+
 def parse_profile_args(text: str) -> tuple[str, ...]:
     """The cargo arguments `wz_config.py --resolve-features` printed for the library."""
     tokens = tuple(text.split())
@@ -429,7 +449,7 @@ class Resolver:
     def declared(self) -> dict[str, set[str]]:
         if self._declared is None:
             meta = json.loads(self._run(["cargo", "metadata", "--format-version", "1", "--no-deps",
-                                         "--manifest-path", "crates/Cargo.toml"]))
+                                         "--manifest-path", "Cargo.toml"]))
             self._declared = {p["name"]: set(p.get("features", {})) for p in meta["packages"]}
         return self._declared
 
@@ -437,7 +457,7 @@ class Resolver:
         if key not in self._trees:
             fmt = ["-e", "normal", "--prefix", "none", "--format", "{p}|{f}", "--locked"]
             if key == "library":
-                cmd = ["cargo", "tree", "--manifest-path", "crates/Cargo.toml", "-p", LIBRARY_CRATE,
+                cmd = ["cargo", "tree", "--manifest-path", "Cargo.toml", "-p", LIBRARY_CRATE,
                        *self.profile(), *fmt]
             else:
                 manifest, args, target = KITS[key]
@@ -494,6 +514,24 @@ def selftest() -> int:
     else:
         raise AssertionError("an unknown lane was given units")
     cases += 1
+
+    # The parts a lane is judged in: every unit once and a sanitizer's legs, so no unit's verdict is
+    # another's. Written out: a unit added to the lane is a part added to the gate.
+    assert parts_of("asan") == [
+        "library.wz-capi-pico", "library.wz-capi-coop", "library.wz-runtime-coop", "library.wz-session-core",
+        "library-memory.wz-capi-pico", "coop-threads.wz-capi-pico", "kit-client.wz-session-mcu",
+        "kit-client.wz-runtime-coop", "kit-client.wz-session-core", "kit-pico.wz-runtime-coop",
+        "kit-pico.wz-session-core", "programs", "upstream"], parts_of("asan")
+    assert not set(SANITIZER_LEGS) & set(parts_of("coverage")), parts_of("coverage")
+    cases += 1
+    for twice in ((Unit("u", "c", "args"), Unit("u", "c", "args", ("--features", "x"))), (Unit("u.v", "c", "args"),)):
+        try:
+            parts_of("asan", twice)
+        except Refused as error:
+            assert "does not name one unit" in str(error), str(error)
+            cases += 1
+        else:
+            raise AssertionError(f"{twice} were given parts")
 
     # The profile's arguments: the shape wz_config prints, the engine, and the list without it.
     args = parse_profile_args("--no-default-features --features os-host,peer,query\n")
@@ -655,6 +693,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--selftest", action="store_true")
     mode.add_argument("--units", metavar="LANE")
     mode.add_argument("--crates", metavar="LANE")
+    mode.add_argument("--parts", metavar="LANE")
     mode.add_argument("--library-features", action="store_true")
     mode.add_argument("--library-env", action="store_true")
     mode.add_argument("--programs", action="store_true")
@@ -672,6 +711,8 @@ def main(argv: list[str] | None = None) -> int:
             print("\n".join(lines))
         elif args.crates is not None:
             print("\n".join(crates_of(args.crates)))
+        elif args.parts is not None:
+            print("\n".join(parts_of(args.parts)))
         elif args.library_features:
             print(library_features(Resolver().profile()))
         elif args.library_env:

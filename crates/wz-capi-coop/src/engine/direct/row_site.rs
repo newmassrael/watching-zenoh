@@ -143,6 +143,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
         // SAFETY: the caller's contract.
         unsafe { self.0.hold_send() }
     }
+
+    /// [`FaceSite::try_hold_send`], the send let go of before the hold `_key` names ends.
+    ///
+    /// # Safety
+    ///
+    /// As [`FaceSite::try_hold_send`].
+    #[cfg(feature = "group")]
+    #[inline(always)]
+    pub(super) unsafe fn try_hold_send_under<'h>(
+        &'h self,
+        _key: PlaceKey<'h>,
+    ) -> Lend<SiteSend<'h, DirectLock, DirectParts<L, C, Abi>>> {
+        // SAFETY: the caller's contract.
+        unsafe { self.0.try_hold_send() }
+    }
 }
 
 /// A view of the face's link reads its place and its end off the face's row: the session's record

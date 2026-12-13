@@ -19,7 +19,7 @@
 # (`PicoHeaderArm::MultiThreaded`), so the library has to carry what the header states; the
 # crate's default build carries far less of it. The row's policy values follow the header's in
 # the build's environment, so the row's own win; the build goes into a target directory of the
-# row's own (crates/target/link-policy/<row> under the artifact root), and the measurement
+# row's own (target/link-policy/<row> under the artifact root), and the measurement
 # files::pico_link_policy_effects::link_policy_effects_measurement runs against that library. Row
 # R0 measures the real zenoh-pico 1.10.2 beside it, as row P.
 #
@@ -176,7 +176,7 @@ for row in "${row_list[@]}"; do
     added="$(row_features "$row")"
     # Each feature of the ABI crate the row adds, through the library's dependency on it (`abi/`).
     [[ -z "$added" ]] || features="$features,abi/${added//,/,abi/}"
-    target="$WZ_ARTIFACTS/crates/target/link-policy/$row"
+    target="$WZ_ARTIFACTS/target/link-policy/$row"
     library="$target/$host/capi-nostd/libwz_capi_pico.so"
     say "row $row: building the pico C library (${policy[*]:-every policy as the reference header states it})"
     if ! (cd "$ROOT/crates" && env "${reference_policy[@]}" "${policy[@]}" cargo build -p wz-capi-pico-lib \

@@ -99,7 +99,7 @@ EXPECTED_LAYOUT = (16, 8, 0, 8, 12)
 
 # A product, so it is where the artifact root rule puts it; the header below is
 # source and stays relative to the checkout.
-CDYLIB = artifact("crates/target/release/libwz_capi_replay.so")
+CDYLIB = artifact("target/release/libwz_capi_replay.so")
 HEADER = pathlib.Path("crates/wz-capi-replay/include/wz_replay.h")
 
 

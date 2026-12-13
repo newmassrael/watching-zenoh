@@ -88,7 +88,7 @@ pub mod common {
         fn acquire() -> Option<Self> {
             use std::os::unix::io::AsRawFd;
 
-            let path = artifact("crates/target/.wz-port-reservation.lock");
+            let path = artifact("target/.wz-port-reservation.lock");
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
@@ -317,7 +317,7 @@ pub mod common {
     }
 
     /// A workspace binary a test spawns: the build a lane made at the path every lane build of it
-    /// writes (`crates/target/{debug,release}`), else the `<package>` test fixture
+    /// writes (`target/{debug,release}`), else the `<package>` test fixture
     /// (`scripts/lib/fixtures.toml`) with its default features, so a test run by itself has the
     /// binary it would otherwise ask someone to build. One that can be had neither way fails the
     /// test with the reason. A test whose binary needs features states them with
@@ -326,7 +326,7 @@ pub mod common {
     pub fn workspace_binary(package: &str) -> PathBuf {
         let name = format!("{package}{}", std::env::consts::EXE_SUFFIX);
         for profile in ["debug", "release"] {
-            let built = artifact(format!("crates/target/{profile}")).join(&name);
+            let built = artifact(format!("target/{profile}")).join(&name);
             if built.is_file() {
                 return built;
             }
@@ -358,7 +358,7 @@ pub mod common {
     pub const PACKAGE_FEATURES_VAR: &str = "WZ_FIXTURE_FEATURES";
 
     /// Locate the freshly-built `wz-ap-demo` binary. Cargo emits it at
-    /// `crates/target/<profile>/wz-ap-demo`; the test profile is
+    /// `target/<profile>/wz-ap-demo`; the test profile is
     /// usually debug, but release is checked as a fallback so a
     /// developer can run `cargo test --release` without surprises.
     ///
@@ -901,7 +901,7 @@ pub mod common {
     /// form's test fixture, with a panic that names how that form is built when it is not there.
     pub fn wz_capi_pico_cdylib_of(form: PicoLibraryForm) -> PathBuf {
         wz_codegen_build::ensure_fixture(form.fixture());
-        let target = artifact("crates").join(form.target_dir());
+        let target = artifact(form.target_dir());
         find_pico_cdylib(&target, || form.build_hint(&target))
     }
 
@@ -954,7 +954,7 @@ pub mod common {
             let builds: Vec<String> = Self::ALL
                 .into_iter()
                 .map(|form| {
-                    let target = artifact("crates").join(form.target_dir());
+                    let target = artifact(form.target_dir());
                     format!("`{}`: {}", form.word(), form.build_hint(&target))
                 })
                 .collect();
@@ -984,7 +984,7 @@ pub mod common {
             }
         }
 
-        /// The target directory, under `crates/`, this form lands in. A tree path: read it through
+        /// The target directory this form lands in. A tree path: read it through
         /// [`artifact`], which moves it under the artifact root.
         pub fn target_dir(self) -> &'static str {
             match self {
@@ -1203,7 +1203,7 @@ pub mod common {
             }
         }
 
-        /// The target directory, under `crates/`, wz's build of this arm lands in, a directory
+        /// The target directory wz's build of this arm lands in, a directory
         /// of its own because each build is `libwz_capi_pico.so`. A tree path, read through
         /// [`artifact`].
         pub fn wz_target_dir(self) -> &'static str {
@@ -1260,7 +1260,7 @@ pub mod common {
             }
             let fixture = self.wz_fixture();
             wz_codegen_build::ensure_fixture(fixture);
-            let target = artifact("crates").join(self.wz_target_dir());
+            let target = artifact(self.wz_target_dir());
             find_pico_cdylib(&target, || {
                 format!(
                     "this is wz's {self:?} build, which the test fixture `{fixture}` \
@@ -1571,7 +1571,7 @@ pub mod common {
     ///
     /// `-rpath` alone records `DT_RUNPATH` on a current toolchain, and the loader
     /// searches `LD_LIBRARY_PATH` BEFORE `DT_RUNPATH`. `cargo test` puts
-    /// `crates/target/debug` on its children's `LD_LIBRARY_PATH`, so a program
+    /// `target/debug` on its children's `LD_LIBRARY_PATH`, so a program
     /// linked against a library of the same name in another directory loaded the
     /// one in `target/debug` instead: measured, when the single-threaded pico
     /// drop-in (its own target directory, `libwz_capi_pico.so` like the default
@@ -8726,7 +8726,7 @@ mod tests {
                 .split("[[fixture]]")
                 .find(|entry| entry.contains(&name))
                 .unwrap_or_else(|| panic!("{arm:?}: no fixture declares {name:?}"));
-            let product = format!("\"crates/{}\"", arm.wz_target_dir());
+            let product = format!("\"{}\"", arm.wz_target_dir());
             assert!(
                 entry.contains(&product),
                 "{arm:?}: its fixture builds no {product}, where the arm reads its library"
@@ -10251,7 +10251,7 @@ mod tests {
     #[test]
     fn the_stale_message_names_a_fix_that_clears_it() {
         let path = std::path::Path::new("crates/wz-capi-pico/src/write_filter.rs");
-        let demo = std::path::Path::new("crates/target/debug/wz-ap-demo");
+        let demo = std::path::Path::new("target/debug/wz-ap-demo");
         let linked = stale_demo_message(
             path,
             demo,
@@ -10281,15 +10281,37 @@ mod tests {
         );
     }
 
+    /// An accept ends at its deadline with no dialler, and takes the dial that came before it.
+    /// Red when the wait is for a dial alone, which is the test that hangs on a child that died.
+    #[test]
+    fn an_accept_ends_at_its_deadline_and_takes_a_dial_before_it() {
+        use super::bounded::{accept_before, CHILD_RUN_BOUND};
+        use std::net::{TcpListener, TcpStream};
+        use std::time::Instant;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a listener binds");
+        assert!(accept_before(&listener, Instant::now()).is_none());
+        let client = TcpStream::connect(listener.local_addr().expect("its address"))
+            .expect("the client dials");
+        let served =
+            accept_before(&listener, Instant::now() + CHILD_RUN_BOUND).expect("the dial is taken");
+        assert_eq!(
+            served.peer_addr().expect("the dialler's address"),
+            client.local_addr().expect("the client's address")
+        );
+    }
+
     /// The counting relay serves every dial made to it with the same taps: a client that dials
     /// again is relayed, and what each connection carried is read off the one relay, batch by
     /// batch.
     #[test]
     fn the_counting_relay_serves_each_dial_and_reads_each_batch() {
+        use super::bounded::{accept_before, CHILD_RUN_BOUND};
         use super::common::{spawn_counting_relay, RelayFault};
         use super::wire_tap::Side;
         use std::io::{Read as _, Write as _};
         use std::net::{TcpListener, TcpStream};
+        use std::time::Instant;
 
         let upstream = TcpListener::bind("127.0.0.1:0").expect("a stand-in upstream binds");
         let port = upstream
@@ -10303,7 +10325,8 @@ mod tests {
         for batch in sent {
             let mut client =
                 TcpStream::connect(("127.0.0.1", relay.port())).expect("the client dials");
-            let (mut served, _) = upstream.accept().expect("the relay dials the upstream");
+            let mut served = accept_before(&upstream, Instant::now() + CHILD_RUN_BOUND)
+                .expect("the relay dials the upstream");
             let length = u16::try_from(batch.len()).unwrap().to_le_bytes();
             client.write_all(&length).unwrap();
             client.write_all(batch).unwrap();
@@ -10328,10 +10351,12 @@ mod tests {
     /// `batch_lengths`) or that reads the MID off the length prefix instead of the header.
     #[test]
     fn the_counting_relay_reads_the_session_batches_past_the_handshake() {
+        use super::bounded::{accept_before, CHILD_RUN_BOUND};
         use super::common::{spawn_counting_relay, RelayFault};
         use super::wire_tap::Side;
         use std::io::{Read as _, Write as _};
         use std::net::{TcpListener, TcpStream};
+        use std::time::Instant;
 
         let upstream = TcpListener::bind("127.0.0.1:0").expect("a stand-in upstream binds");
         let port = upstream
@@ -10340,7 +10365,8 @@ mod tests {
             .port();
         let relay = spawn_counting_relay(port, 0x06, RelayFault::None);
         let mut client = TcpStream::connect(("127.0.0.1", relay.port())).expect("the client dials");
-        let (mut served, _) = upstream.accept().expect("the relay dials the upstream");
+        let mut served = accept_before(&upstream, Instant::now() + CHILD_RUN_BOUND)
+            .expect("the relay dials the upstream");
         let relay_batch = |from: &mut TcpStream, to: &mut TcpStream, batch: &[u8]| {
             let length = u16::try_from(batch.len()).unwrap().to_le_bytes();
             from.write_all(&length).unwrap();
@@ -10409,6 +10435,8 @@ pub mod wire_tap {
     use std::net::{Shutdown, TcpListener, TcpStream};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
+
+    use crate::bounded::{accept_before, CHILD_RUN_BOUND};
 
     /// Which endpoint wrote a recorded segment.
     ///
@@ -10503,7 +10531,9 @@ pub mod wire_tap {
         let log: Recording = Arc::new(Mutex::new(Vec::new()));
         let log_thread = Arc::clone(&log);
         let carrier = std::thread::spawn(move || {
-            let Ok((client, _)) = listener.accept() else {
+            // A dialler that never comes leaves the recording empty, which its leg reads.
+            let dialled_by = Instant::now() + CHILD_RUN_BOUND;
+            let Some(client) = accept_before(&listener, dialled_by) else {
                 return;
             };
             let Ok(server) = TcpStream::connect(("127.0.0.1", upstream_port)) else {

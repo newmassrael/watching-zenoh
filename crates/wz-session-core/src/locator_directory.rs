@@ -42,6 +42,7 @@
 //! displaces the soft-state row that would expire first; a table of declared
 //! hints only refuses it, and counts the refusal.
 
+use crate::bounded::Static;
 use crate::credential_identity::CREDENTIAL_ZID_BYTES;
 use crate::limit_binding::Quota;
 use crate::limits::{MaxLocatorLenHeld, RuntimeLimits};
@@ -245,7 +246,7 @@ impl<const N: usize> LocatorDirectory<N> {
         let mut row = match self.position(&zid, locator) {
             Some(at) => self.rows.remove(at),
             None => {
-                if !self.locator_len.admits(locator.len()) {
+                if !self.locator_len.admits_in::<Static>(locator.len()) {
                     self.refused = self.refused.saturating_add(1);
                     return Err(DirectoryRefusal::LocatorTooLong);
                 }

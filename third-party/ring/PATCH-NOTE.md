@@ -2,7 +2,7 @@
 
 This directory is `ring` 0.17.14 from crates.io (Apache-2.0 AND ISC, see `LICENSE`,
 `LICENSE-BoringSSL` and `LICENSE-other-bits`), with one change, selected by `[patch.crates-io]` in
-`crates/Cargo.toml`.
+`Cargo.toml`.
 
 ## The change
 
