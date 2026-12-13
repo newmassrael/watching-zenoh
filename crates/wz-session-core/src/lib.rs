@@ -2628,13 +2628,15 @@ pub mod declaration_sync;
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod drive;
 
-// The walk of a group member's datagram and the read of each message's head (`multicast_rx`'s walk
-// of a kept datagram).
+// The walk of a datagram's transport messages and the read of each message's head: a link's
+// receive (`drive`) and a group member's (`multicast_rx`'s walk of a kept datagram).
 #[cfg(all(
     feature = "codec-frame",
     feature = "storage-profile",
-    wz_group_frames,
-    feature = "reassembly"
+    any(
+        feature = "session-unicast",
+        all(wz_group_frames, feature = "reassembly")
+    )
 ))]
 mod unit_walk;
 
