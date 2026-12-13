@@ -12418,7 +12418,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the link went between the decision and the write, and nothing was written.
     #[cfg(wz_plans)]
     #[inline(always)]
-    fn wrote_off_link(&self) {
+    pub(super) fn wrote_off_link(&self) {
         #[cfg(test)]
         self.takes.writes_off_link.fetch_add(1, Ordering::Relaxed);
     }

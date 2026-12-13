@@ -4541,7 +4541,8 @@ fn a_link_taken_while_a_send_holds_its_rows_place_is_placed_once_the_send_lets_g
 /// place: the get counts the staying face's leg alone as issued, is answered by it, and ends once,
 /// at that face's Final, with no Final owed by the gone face's place. The CONTROL is the staying
 /// face's reply. Turned red by a written-faces report that counts a leg its link never took
-/// (`GetSend::told` from the plan's write), or by a gone face's place left owed in the get's row,
+/// (`GetSend::told` from the request's write), by a write that waits for the held place before it
+/// goes to the free one's peer (`Session::own_after_take`), or by a gone face's place left owed in the get's row,
 /// which keeps the get standing until its deadline.
 #[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
@@ -4610,7 +4611,7 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
     );
 }
 
-/// A peer's get whose one face went between the decision and the plan's write asks nobody: the
+/// A peer's get whose one face went between the decision and the request's write asks nobody: the
 /// session passes over a face whose link ended before the write, as over one whose link ended
 /// under its send, so the get is answered as one that reached nobody and ends before it returns,
 /// and is not refused for a link the face no longer holds. The CONTROL is the same get on that
@@ -4669,7 +4670,7 @@ fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
     );
 }
 
-/// A get's leg the plan's write finds refused while its face keeps its link is taken back by the
+/// A get's leg the request's write finds refused while its face keeps its link is taken back by the
 /// write's report alone, by the face's place: no loss of the face clears that place, so only the
 /// report (`GetSend::told`, then `SessionTables::unsent_leg`) lets the get end at the other
 /// face's Final, long before its deadline; the get counts the other face's leg alone, ends once,

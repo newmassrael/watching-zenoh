@@ -3475,8 +3475,9 @@ pub(crate) struct Takes {
     /// operation decides (`Session::tell_faces_owed`).
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     pub(crate) owed_walks: core::sync::atomic::AtomicUsize,
-    /// The writers of a plan that waited for a face's send place another sender held
-    /// (`direct`'s `Session::write_leg`, waiting), counted as each began its wait.
+    /// The writers of a plan, and of a get's request after its take, that waited for a face's send
+    /// place another sender held (`direct`'s `Session::write_leg`, waiting, and
+    /// `Session::own_after_take`), counted as each began its wait.
     #[cfg(wz_plans)]
     pub(crate) plan_place_waits: core::sync::atomic::AtomicUsize,
     /// The writes an operation decided for a face, a plan's leg or the changes the face was owed,
@@ -17718,14 +17719,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.drops_whole.contains(&true)
     }
 
-    /// `step` on the link of `face`, the face at place `at`, lent with the session's lock let go of,
-    /// under the session's send lock the caller holds or under the face's own place where each has
-    /// one, as every send made after the take that decided it through no plan is
-    /// (`Self::legs_after_take`, `Self::own_after_take`): `None` where
+    /// `step` on the link of `face`, the face at place `at`, lent under the session's send lock the
+    /// caller holds with the session's lock let go of, as every send this form makes after the
+    /// take that decided it is (`Self::legs_after_take`, `Self::own_after_take`): `None` where
     /// the face's place holds no link by now, as a link that is down, or holds one it was given
     /// after the take that read `reached` (`DirectFace::reached_by`), which that take did not
     /// find up and whose peer the send was not decided for.
-    #[cfg(all(wz_send_legs, any(wz_send_lock, wz_request_after_take)))]
+    #[cfg(all(wz_send_legs, wz_send_lock))]
     #[inline(always)]
     fn lend_after_take<T>(
         &self,
@@ -17829,11 +17829,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The request `send` of a get written to each face of `to` once the take that decided it is
     /// let go of, where each face has a send place of its own: by passes (`Self::until_room`) within
-    /// a blocking message's wait, each face's place waited for and held alone, as a put's leg is
-    /// sent there (`Self::legs_unheld`). A face owed changes of the declarations is written them
-    /// first, as a plan's leg is, and one another send's wait stands ahead on is passed over
-    /// (`Self::passes_over`). Each face is told what came of it (`RequestLeg`), and one whose link
-    /// refused the request leaves the view as at a plan's write (`Self::leg_refused`).
+    /// a blocking message's wait, each face's place held alone, as a put's leg is sent there
+    /// (`Self::legs_unheld`). A pass goes to the faces whose place is free first and then waits for
+    /// each of the others', so one face another send holds delays no other. A face owed changes of
+    /// the declarations is written them first, as a plan's leg is, and one another send's wait
+    /// stands ahead on is passed over (`Self::passes_over`). Each face is told what came of it
+    /// (`RequestLeg`), and one whose link refused the request leaves the view as at a plan's write
+    /// (`Self::leg_refused`).
     #[cfg(all(wz_request_after_take, not(wz_send_lock)))]
     #[inline(never)]
     fn own_after_take(&self, send: &GetSend<'_>, to: &DroppedOn) {
@@ -17854,37 +17856,68 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 } else {
                     wz_session_core::face_send::FaceSend::Probe
                 };
-                let faces = again.map_or(to, Again::faces);
-                let mut from = 0;
-                while let Some(at) = faces.next_from(from) {
-                    from = at.saturating_add(1);
-                    let Some(face) = self.direct.get(at) else {
-                        LegAfterTake::<C, SinkOf<L>>::on_no_link(&leg, at);
-                        continue;
-                    };
-                    let step = |actions: &LinkHandle<C, SinkOf<L>>| {
-                        if self.passes_over(at, again, || actions.keeps_chain_for(sender))
-                            || (face.owes_told() && self.tell_owed_on(at, actions, None).owes)
-                        {
-                            return LegFate::NoRoom;
-                        }
-                        let kept = again.and_then(|_| actions.kept_chain_sent(sender));
-                        let fate = leg.send_on(at, actions, how, sender).fate;
-                        wait.answered(fate, kept, || actions.kept_chain_sent(sender));
-                        fate
-                    };
-                    match self.lend_after_take(face, at, to, step) {
-                        Some(LegFate::NoRoom) => {
-                            no_room.insert(at);
-                        }
-                        Some(LegFate::Took) => {}
-                        Some(LegFate::TookNothing) => {
-                            if send.excludes(at) {
-                                self.leg_refused(face, at);
+                let mut turn = *again.map_or(to, Again::faces);
+                let mut held = DroppedOn::none(to.as_of());
+                for waits in [false, true] {
+                    let mut from = 0;
+                    while let Some(at) = turn.next_from(from) {
+                        from = at.saturating_add(1);
+                        let Some(face) = self.direct.get(at) else {
+                            LegAfterTake::<C, SinkOf<L>>::on_no_link(&leg, at);
+                            continue;
+                        };
+                        // Read with the link lent, as a put reads it (`Self::face_leg`): a link the
+                        // place was given since the take is not the one the get was decided for.
+                        let step = OnThisThread(|actions: &LinkHandle<C, SinkOf<L>>| {
+                            if !face.reached_by(to, at) {
+                                return None;
+                            }
+                            if self.passes_over(at, again, || actions.keeps_chain_for(sender))
+                                || (face.owes_told() && self.tell_owed_on(at, actions, None).owes)
+                            {
+                                return Some(LegFate::NoRoom);
+                            }
+                            let kept = again.and_then(|_| actions.kept_chain_sent(sender));
+                            let fate = leg.send_on(at, actions, how, sender).fate;
+                            wait.answered(fate, kept, || actions.kept_chain_sent(sender));
+                            Some(fate)
+                        });
+                        let lent = if waits {
+                            #[cfg(test)]
+                            self.takes.plan_place_waits.fetch_add(1, Ordering::Relaxed);
+                            face.lend_actions(move |actions| OnThisThread(step.get()(actions)))
+                                .map_or(Lend::Empty, Lend::Lent)
+                        } else {
+                            face.try_lend_actions(move |actions| OnThisThread(step.get()(actions)))
+                        };
+                        let fate = match lent {
+                            Lend::Lent(fate) => fate.get(),
+                            Lend::Empty => None,
+                            Lend::Held => {
+                                held.insert(at);
+                                continue;
+                            }
+                        };
+                        match fate {
+                            Some(LegFate::NoRoom) => {
+                                no_room.insert(at);
+                            }
+                            Some(LegFate::Took) => {}
+                            Some(LegFate::TookNothing) => {
+                                if send.excludes(at) {
+                                    self.leg_refused(face, at);
+                                }
+                            }
+                            None => {
+                                self.wrote_off_link();
+                                LegAfterTake::<C, SinkOf<L>>::on_no_link(&leg, at);
                             }
                         }
-                        None => LegAfterTake::<C, SinkOf<L>>::on_no_link(&leg, at),
                     }
+                    if held.is_empty() {
+                        break;
+                    }
+                    turn = held;
                 }
             },
             |()| (),
