@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read a leg with no feature as its crate's default form, so the non-default test lane plays its legs again.
+'''
+changes = '''
+- fix(legs): Run a leg that names no feature, its crate's default form.
+'''
+verification = '''
+- row_table and nondefault_legs selftests; shellcheck; 16 static gates
+'''
+carry = '''
+- the lane has not judged a leg since 2026-12-12, so its first run may show reds it hid
+'''
