@@ -253,7 +253,7 @@ pub struct TransferProtocol {
     piece_size: Option<PieceSize>,
     order: PieceOrder,
     id_count: Option<IdCount>,
-    results: Named,
+    results: Results,
     reasons: Named,
     target_keys: Option<String>,
     version: Option<u64>,
@@ -296,7 +296,7 @@ impl TransferProtocol {
         piece_size: None,
         order: PieceOrder::Any,
         id_count: None,
-        results: Named::new(),
+        results: [None; OfferResult::ALL.len()],
         reasons: Named::new(),
         target_keys: None,
         version: None,
@@ -324,10 +324,9 @@ impl TransferProtocol {
         rows.check(&path.key("channels"))?;
         (self.piece_size, self.order) = read_pieces(&body, &rows)?;
         self.id_count = read_id(&body, &rows)?;
-        read_named(&body, "results", &mut self.results)?;
-        read_results(&self.results, &path.key("results"))?;
-        let accepted = OfferResult::Accepted.word();
-        if rows.row(Class::Answer).is_some() && value_called(&self.results, accepted).is_none() {
+        read_results(&body, &mut self.results)?;
+        let accepts = self.results[OfferResult::Accepted as usize].is_some();
+        if rows.row(Class::Answer).is_some() && !accepts {
             return Err(path.refuse(
                 "an offer is answered, so `results` names the value of `accepted`, the answer \
                  that takes it",
@@ -383,7 +382,7 @@ impl TransferProtocol {
         let written = channel.required("classes")?;
         for (word, class) in named_members(&at, written, Class::ALL.len(), "classes")? {
             let here = at.key(word);
-            let Some(is) = Class::ALL.into_iter().find(|c| c.word() == word) else {
+            let Some(is) = Class::of_word(word) else {
                 return Err(here.refuse_named("`", word, "` is not a class of message"));
             };
             of.classes.push(ClassRow {
@@ -454,14 +453,13 @@ impl TransferProtocol {
                 }
             }
         }
-        let results = OfferResult::ALL.map(|result| value_called(&self.results, result.word()));
         TransferPlan {
             classes,
             carried,
             piece_size: self.piece_size,
             order: self.order,
             id_count: self.id_count,
-            results,
+            results: self.results,
             reasons: AbortReason::ALL.map(|reason| value_called(&self.reasons, reason.word())),
             version: self.version,
             total_max: self.total_max,
@@ -496,8 +494,8 @@ impl TransferProtocol {
         Some((counted.count(id), (!whole).then(|| counted.own(id))))
     }
 
-    /// The results by name.
-    pub fn results(&self) -> &[(String, u64)] {
+    /// The value of each result the protocol names, by [`OfferResult`].
+    pub fn results(&self) -> &Results {
         &self.results
     }
 
@@ -535,6 +533,12 @@ pub fn name_of(named: &[(String, u64)], value: u64) -> Option<&str> {
         .iter()
         .find(|(_, v)| *v == value)
         .map(|(n, _)| n.as_str())
+}
+
+/// What the result of `value` is called.
+pub fn result_called(results: &Results, value: u64) -> Option<&'static str> {
+    let at = results.iter().position(|v| *v == Some(value))?;
+    OfferResult::ALL.get(at).map(|result| result.word())
 }
 
 /// The rows of every channel.
@@ -634,7 +638,7 @@ fn named_members<'v>(
 
 /// The role `word` is, one a message of `class` plays.
 fn read_role(word: &str, class: Class, at: &Pointer<'_>) -> Result<Role, Refused> {
-    match Role::ALL.into_iter().find(|role| role.word() == word) {
+    match Role::of_word(word) {
         None => Err(at.refuse_named("`", word, "` is not a role")),
         Some(role) if class.plays(role) => Ok(role),
         Some(_) => Err(refusal![
@@ -767,33 +771,52 @@ fn read_named(body: &Members<'_>, key: &str, named: &mut Named) -> Result<(), Re
     for (name, value) in named_members(&at, value, MAX_NAMED, key)? {
         let here = at.key(name);
         let word = read_word(&here, name)?;
-        let value = here.read_uint(value)?;
-        if let Some(other) = name_of(named, value) {
-            return Err(refusal![
-                here,
-                "the value ",
-                value,
-                " is already `",
-                other,
-                "`"
-            ]);
-        }
+        let value = read_value(&here, value, &|value| name_of(named, value))?;
         named.push((word, value));
     }
     Ok(())
 }
 
-/// Every word of `results` is one of [`OfferResult`]'s.
-fn read_results(results: &Named, at: &Pointer<'_>) -> Result<(), Refused> {
-    for (word, _) in results {
-        if OfferResult::of_word(word).is_none() {
-            return Err(at.key(word).refuse_named(
+/// The value `written` at `here`, which no earlier name has: `called` answers the one that has it.
+#[inline(never)]
+fn read_value<'n>(
+    here: &Pointer<'_>,
+    written: &Json5Value,
+    called: &dyn Fn(u64) -> Option<&'n str>,
+) -> Result<u64, Refused> {
+    let value = here.read_uint(written)?;
+    match called(value) {
+        None => Ok(value),
+        Some(other) => Err(refusal![
+            here,
+            "the value ",
+            value,
+            " is already `",
+            other,
+            "`"
+        ]),
+    }
+}
+
+/// The values of the words of `results`, each one of [`OfferResult`]'s.
+#[inline(never)]
+fn read_results(body: &Members<'_>, results: &mut Results) -> Result<(), Refused> {
+    let Some(value) = body.get("results") else {
+        return Ok(());
+    };
+    let at = body.key("results");
+    for (word, value) in named_members(&at, value, MAX_NAMED, "results")? {
+        let here = at.key(word);
+        let Some(result) = OfferResult::of_word(word) else {
+            return Err(here.refuse_named(
                 "`",
                 word,
                 "` is not a result of an answer: write \"accepted\", \"no_room\", \"busy\", \
                  \"unsupported\", \"invalid_size\", \"invalid_parameter\" or \"not_held\"",
             ));
-        }
+        };
+        let called = |value| result_called(results, value);
+        results[result as usize] = Some(read_value(&here, value, &called)?);
     }
     Ok(())
 }

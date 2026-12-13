@@ -10,7 +10,7 @@ use crate::e2e_profile::DocError;
 use crate::message_layout::Unread;
 use crate::transfer_message::{self, Cut, NoPlace, Numbers};
 use crate::transfer_protocol::{
-    name_of, read, value_called, write, AbortReason, Answered, Class, IdCount, Message, NoMessage,
+    name_of, read, result_called, write, AbortReason, Answered, Class, IdCount, Message, NoMessage,
     OfferResult, PieceOrder, PieceSize, Role, To, TransferProtocol, MAX_CHANNELS,
 };
 
@@ -95,8 +95,9 @@ fn a_protocol_is_read_whole() {
     assert_eq!(full.piece_size(), Some(PieceSize::First));
     assert_eq!(full.order(), PieceOrder::Strict);
     assert_eq!(full.id_count(), Some(IdCount { lsb: 0, width: 40 }));
-    assert_eq!(value_called(full.results(), "busy"), Some(30));
-    assert_eq!(name_of(full.results(), 40), Some("no_room"));
+    assert_eq!(full.results()[OfferResult::Busy as usize], Some(30));
+    assert_eq!(result_called(full.results(), 40), Some("no_room"));
+    assert_eq!(result_called(full.results(), 41), None);
     assert_eq!(name_of(full.reasons(), 3), None);
     assert_eq!(full.target_keys(), Some("keys-a"));
     assert_eq!(full.total_max(), 65536);

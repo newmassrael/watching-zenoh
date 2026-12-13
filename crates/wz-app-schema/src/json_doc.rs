@@ -306,9 +306,7 @@ impl<'a> Pointer<'a> {
     #[inline(never)]
     pub fn choose(&self, value: &Json5Value, words: &str, not: &str) -> Result<usize, Refused> {
         let given = self.read_string(value)?;
-        key_names(words)
-            .position(|word| word == given)
-            .ok_or_else(|| refusal![self, "`", given, "` is not ", not])
+        place_in(words, given).ok_or_else(|| refusal![self, "`", given, "` is not ", not])
     }
 
     /// The object this points at.
@@ -513,6 +511,12 @@ pub fn array<'a>(value: &'a Json5Value, path: &str) -> Result<&'a [Json5Value], 
 /// loader relocates, writing the table's page in every process.
 pub fn key_names(list: &str) -> impl Iterator<Item = &str> {
     list.split(',').map(|name| name.trim_start_matches(' '))
+}
+
+/// Where `name` stands in `list` ([`key_names`]).
+#[inline(never)]
+pub(crate) fn place_in(list: &str, name: &str) -> Option<usize> {
+    key_names(list).position(|one| one == name)
 }
 
 /// [`Pointer::check_keys`] at a pointer already written out.
