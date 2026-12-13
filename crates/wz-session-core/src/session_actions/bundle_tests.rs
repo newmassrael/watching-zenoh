@@ -4968,10 +4968,13 @@ mod expiry_without_a_run {
             .policy
             .select_tx_expiry_keeps_session(TxExpiryKeepsSession::On)
             .expect("the policy's domain holds on");
-        params
+        // A build that keeps its own count alone has the snapshot hold that one.
+        if let Err(refused) = params
             .limits
             .select_tx_expiry_close_after(Quota::at_most(2))
-            .expect("the limit's domain holds two");
+        {
+            assert!(refused.domain.is_singleton(), "{refused:?}");
+        }
         params.tx_queue = TxQueueConf::of_snapshot(&params.policy, &params.limits);
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(CountingLink::default());
         let actions =

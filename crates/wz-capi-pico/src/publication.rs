@@ -34,6 +34,8 @@ use core::cell::Cell;
 
 #[cfg(feature = "publication-options")]
 use wz_capi_port::FanoutError;
+#[cfg(feature = "publication-fallback")]
+use wz_session_core::peer_target::NodeFallback;
 #[cfg(feature = "publication-options")]
 use wz_session_core::peer_target::PeerTargetError;
 #[cfg(feature = "publication-targets")]
@@ -189,6 +191,16 @@ pub const ZEXT_QOS_RELIABILITY: u32 = 1 << 3;
 pub(crate) const QOS_KNOWN: u32 =
     ZEXT_QOS_CONGESTION_CONTROL | ZEXT_QOS_PRIORITY | ZEXT_QOS_EXPRESS | ZEXT_QOS_RELIABILITY;
 
+/// `fallback` of a write's options: a write to a node no established link reaches is sent to
+/// nobody, as zenoh-pico's is.
+#[cfg(feature = "publication-fallback")]
+pub const ZEXT_WRITE_FALLBACK_NONE: u8 = 0;
+/// `fallback` of a write's options: a write to a node no established link reaches is sent to the
+/// one group, of those the session joined, whose members include the node, the lowest the session
+/// placed; a link up to the node takes it instead, and no group does.
+#[cfg(feature = "publication-fallback")]
+pub const ZEXT_WRITE_FALLBACK_GROUP: u8 = 1;
+
 /// What became of one write, written into a struct the program sized (`crate::sized`) before the
 /// door returns. `reserved` is written zero; it keeps the struct free of padding on every target,
 /// so a member a later library adds lies past the bytes of this one.
@@ -296,6 +308,21 @@ pub struct zext_put_options_t {
     /// How many ids `targets` holds; zero with a null `targets`.
     #[cfg(feature = "publication-targets")]
     pub target_count: usize,
+    /// How a write to the one node `destination` names is sent where no established link reaches
+    /// that node: `ZEXT_WRITE_FALLBACK_NONE`, to nobody, or `ZEXT_WRITE_FALLBACK_GROUP`, to the
+    /// one group whose members include it. Past the set: a build without `publication-fallback`
+    /// refuses one by the sized-struct rule.
+    #[cfg(feature = "publication-fallback")]
+    pub fallback: u8,
+    /// Zero.
+    #[cfg(feature = "publication-fallback")]
+    pub reserved_fallback: [u8; 7],
+    /// Where what became of each send of the write is written, link by link; null for no report.
+    #[cfg(feature = "publication-fallback")]
+    pub link_report: *mut crate::link_report::zext_link_report_t,
+    /// Zero: with it `link_report` takes 8 bytes on every target; no byte on a 64-bit one.
+    #[cfg(feature = "publication-fallback")]
+    pub reserved_link_report: [u8; 8 - core::mem::size_of::<usize>()],
 }
 
 /// What a delete states beside its upstream options (`zext_delete`), as [`zext_put_options_t`]
@@ -324,6 +351,21 @@ pub struct zext_delete_options_t {
     /// How many ids `targets` holds; zero with a null `targets`.
     #[cfg(feature = "publication-targets")]
     pub target_count: usize,
+    /// How a write to the one node `destination` names is sent where no established link reaches
+    /// that node: `ZEXT_WRITE_FALLBACK_NONE`, to nobody, or `ZEXT_WRITE_FALLBACK_GROUP`, to the
+    /// one group whose members include it. Past the set: a build without `publication-fallback`
+    /// refuses one by the sized-struct rule.
+    #[cfg(feature = "publication-fallback")]
+    pub fallback: u8,
+    /// Zero.
+    #[cfg(feature = "publication-fallback")]
+    pub reserved_fallback: [u8; 7],
+    /// Where what became of each send of the write is written, link by link; null for no report.
+    #[cfg(feature = "publication-fallback")]
+    pub link_report: *mut crate::link_report::zext_link_report_t,
+    /// Zero: with it `link_report` takes 8 bytes on every target; no byte on a 64-bit one.
+    #[cfg(feature = "publication-fallback")]
+    pub reserved_link_report: [u8; 8 - core::mem::size_of::<usize>()],
 }
 
 /// What a publisher's put states beside its upstream options (`zext_publisher_put`). A
@@ -351,6 +393,21 @@ pub struct zext_publisher_put_options_t {
     /// How many ids `targets` holds; zero with a null `targets`.
     #[cfg(feature = "publication-targets")]
     pub target_count: usize,
+    /// How a write to the one node `destination` names is sent where no established link reaches
+    /// that node: `ZEXT_WRITE_FALLBACK_NONE`, to nobody, or `ZEXT_WRITE_FALLBACK_GROUP`, to the
+    /// one group whose members include it. Past the set: a build without `publication-fallback`
+    /// refuses one by the sized-struct rule.
+    #[cfg(feature = "publication-fallback")]
+    pub fallback: u8,
+    /// Zero.
+    #[cfg(feature = "publication-fallback")]
+    pub reserved_fallback: [u8; 7],
+    /// Where what became of each send of the write is written, link by link; null for no report.
+    #[cfg(feature = "publication-fallback")]
+    pub link_report: *mut crate::link_report::zext_link_report_t,
+    /// Zero: with it `link_report` takes 8 bytes on every target; no byte on a 64-bit one.
+    #[cfg(feature = "publication-fallback")]
+    pub reserved_link_report: [u8; 8 - core::mem::size_of::<usize>()],
 }
 
 /// What a publisher's delete states beside its upstream options (`zext_publisher_delete`), an
@@ -378,6 +435,21 @@ pub struct zext_publisher_delete_options_t {
     /// How many ids `targets` holds; zero with a null `targets`.
     #[cfg(feature = "publication-targets")]
     pub target_count: usize,
+    /// How a write to the one node `destination` names is sent where no established link reaches
+    /// that node: `ZEXT_WRITE_FALLBACK_NONE`, to nobody, or `ZEXT_WRITE_FALLBACK_GROUP`, to the
+    /// one group whose members include it. Past the set: a build without `publication-fallback`
+    /// refuses one by the sized-struct rule.
+    #[cfg(feature = "publication-fallback")]
+    pub fallback: u8,
+    /// Zero.
+    #[cfg(feature = "publication-fallback")]
+    pub reserved_fallback: [u8; 7],
+    /// Where what became of each send of the write is written, link by link; null for no report.
+    #[cfg(feature = "publication-fallback")]
+    pub link_report: *mut crate::link_report::zext_link_report_t,
+    /// Zero: with it `link_report` takes 8 bytes on every target; no byte on a 64-bit one.
+    #[cfg(feature = "publication-fallback")]
+    pub reserved_link_report: [u8; 8 - core::mem::size_of::<usize>()],
 }
 
 /// The QoS a write or a publisher's settings state, each member `None` where nothing is stated.
@@ -498,6 +570,9 @@ struct Stated {
     /// The nodes the write goes to, all of them or none.
     #[cfg(feature = "publication-targets")]
     targets: Option<Targets>,
+    /// Where a write to one node goes when no established link reaches that node.
+    #[cfg(feature = "publication-fallback")]
+    fallback: NodeFallback,
 }
 
 /// The set of nodes a write's options name, checked as a set (`TargetNodes::new`) as the options
@@ -579,6 +654,20 @@ pub(crate) fn reaches<E: wz_capi_port::SessionApi + ?Sized>(engine: &E, node: &[
     reached
 }
 
+/// Whether a member of a group `engine`'s session joined is the node `node` names: where a write
+/// to that node that falls back to its groups is sent once no established link reaches it.
+#[cfg(feature = "publication-fallback")]
+pub(crate) fn held_by_a_group<E: wz_capi_port::SessionApi + ?Sized>(
+    engine: &E,
+    node: &[u8],
+) -> bool {
+    let mut held = false;
+    wz_capi_port::each_group_member(engine, |member| {
+        held |= wz_session_core::peer_target::names_node(node, member.as_slice());
+    });
+    held
+}
+
 /// The members a write door's options hold, each struct's own laid out as the rule N1 table
 /// says: a member a verb has not reads as its zero.
 #[cfg(any(
@@ -598,6 +687,16 @@ pub(crate) struct WriteMembers {
     targets: *const z_id_t,
     #[cfg(feature = "publication-targets")]
     target_count: usize,
+    #[cfg(feature = "publication-fallback")]
+    fallback: u8,
+    #[cfg(feature = "publication-fallback")]
+    link_report: *mut crate::link_report::zext_link_report_t,
+}
+
+/// Whether the reserved bytes of the members a write's options hold past its set are zero.
+#[cfg(feature = "publication-fallback")]
+fn fallback_reserved_zero(fallback: &[u8; 7], link_report: &[u8]) -> bool {
+    fallback.iter().chain(link_report).all(|byte| *byte == 0)
 }
 
 /// The options struct of one write door.
@@ -635,6 +734,14 @@ impl Default for zext_put_options_t {
             targets: core::ptr::null(),
             #[cfg(feature = "publication-targets")]
             target_count: 0,
+            #[cfg(feature = "publication-fallback")]
+            fallback: ZEXT_WRITE_FALLBACK_NONE,
+            #[cfg(feature = "publication-fallback")]
+            reserved_fallback: [0; 7],
+            #[cfg(feature = "publication-fallback")]
+            link_report: core::ptr::null_mut(),
+            #[cfg(feature = "publication-fallback")]
+            reserved_link_report: [0; 8 - core::mem::size_of::<usize>()],
         }
     }
 }
@@ -671,14 +778,25 @@ impl WriteOptions for zext_put_options_t {
             targets: self.targets,
             #[cfg(feature = "publication-targets")]
             target_count: self.target_count,
+            #[cfg(feature = "publication-fallback")]
+            fallback: self.fallback,
+            #[cfg(feature = "publication-fallback")]
+            link_report: self.link_report,
         }
     }
 
     fn reserved_zero(&self) -> bool {
-        self.reserved_size
-            .iter()
-            .chain(&self.reserved_tail)
-            .all(|byte| *byte == 0)
+        #[cfg(feature = "publication-fallback")]
+        let past_targets =
+            fallback_reserved_zero(&self.reserved_fallback, &self.reserved_link_report);
+        #[cfg(not(feature = "publication-fallback"))]
+        let past_targets = true;
+        past_targets
+            && self
+                .reserved_size
+                .iter()
+                .chain(&self.reserved_tail)
+                .all(|byte| *byte == 0)
     }
 }
 
@@ -697,6 +815,14 @@ impl Default for zext_delete_options_t {
             targets: core::ptr::null(),
             #[cfg(feature = "publication-targets")]
             target_count: 0,
+            #[cfg(feature = "publication-fallback")]
+            fallback: ZEXT_WRITE_FALLBACK_NONE,
+            #[cfg(feature = "publication-fallback")]
+            reserved_fallback: [0; 7],
+            #[cfg(feature = "publication-fallback")]
+            link_report: core::ptr::null_mut(),
+            #[cfg(feature = "publication-fallback")]
+            reserved_link_report: [0; 8 - core::mem::size_of::<usize>()],
         }
     }
 }
@@ -724,11 +850,22 @@ impl WriteOptions for zext_delete_options_t {
             targets: self.targets,
             #[cfg(feature = "publication-targets")]
             target_count: self.target_count,
+            #[cfg(feature = "publication-fallback")]
+            fallback: self.fallback,
+            #[cfg(feature = "publication-fallback")]
+            link_report: self.link_report,
         }
     }
 
     fn reserved_zero(&self) -> bool {
-        true
+        #[cfg(feature = "publication-fallback")]
+        {
+            fallback_reserved_zero(&self.reserved_fallback, &self.reserved_link_report)
+        }
+        #[cfg(not(feature = "publication-fallback"))]
+        {
+            true
+        }
     }
 }
 
@@ -747,6 +884,14 @@ impl Default for zext_publisher_put_options_t {
             targets: core::ptr::null(),
             #[cfg(feature = "publication-targets")]
             target_count: 0,
+            #[cfg(feature = "publication-fallback")]
+            fallback: ZEXT_WRITE_FALLBACK_NONE,
+            #[cfg(feature = "publication-fallback")]
+            reserved_fallback: [0; 7],
+            #[cfg(feature = "publication-fallback")]
+            link_report: core::ptr::null_mut(),
+            #[cfg(feature = "publication-fallback")]
+            reserved_link_report: [0; 8 - core::mem::size_of::<usize>()],
         }
     }
 }
@@ -774,11 +919,22 @@ impl WriteOptions for zext_publisher_put_options_t {
             targets: self.targets,
             #[cfg(feature = "publication-targets")]
             target_count: self.target_count,
+            #[cfg(feature = "publication-fallback")]
+            fallback: self.fallback,
+            #[cfg(feature = "publication-fallback")]
+            link_report: self.link_report,
         }
     }
 
     fn reserved_zero(&self) -> bool {
-        true
+        #[cfg(feature = "publication-fallback")]
+        {
+            fallback_reserved_zero(&self.reserved_fallback, &self.reserved_link_report)
+        }
+        #[cfg(not(feature = "publication-fallback"))]
+        {
+            true
+        }
     }
 }
 
@@ -797,6 +953,14 @@ impl Default for zext_publisher_delete_options_t {
             targets: core::ptr::null(),
             #[cfg(feature = "publication-targets")]
             target_count: 0,
+            #[cfg(feature = "publication-fallback")]
+            fallback: ZEXT_WRITE_FALLBACK_NONE,
+            #[cfg(feature = "publication-fallback")]
+            reserved_fallback: [0; 7],
+            #[cfg(feature = "publication-fallback")]
+            link_report: core::ptr::null_mut(),
+            #[cfg(feature = "publication-fallback")]
+            reserved_link_report: [0; 8 - core::mem::size_of::<usize>()],
         }
     }
 }
@@ -824,11 +988,22 @@ impl WriteOptions for zext_publisher_delete_options_t {
             targets: self.targets,
             #[cfg(feature = "publication-targets")]
             target_count: self.target_count,
+            #[cfg(feature = "publication-fallback")]
+            fallback: self.fallback,
+            #[cfg(feature = "publication-fallback")]
+            link_report: self.link_report,
         }
     }
 
     fn reserved_zero(&self) -> bool {
-        true
+        #[cfg(feature = "publication-fallback")]
+        {
+            fallback_reserved_zero(&self.reserved_fallback, &self.reserved_link_report)
+        }
+        #[cfg(not(feature = "publication-fallback"))]
+        {
+            true
+        }
     }
 }
 
@@ -866,6 +1041,9 @@ pub(crate) struct WriteStatements {
     /// What became of the write, once the body knows it.
     #[cfg(feature = "publication-options")]
     outcome: Cell<Option<zext_send_outcome_t>>,
+    /// The program's report of the write's sends, link by link.
+    #[cfg(feature = "publication-fallback")]
+    link_report: Option<crate::link_report::ReportOut>,
     /// The code reading the options answered, in a build that keeps none of what a write
     /// states but its set of links or its retry, which the door hands apart.
     #[cfg(all(
@@ -890,6 +1068,8 @@ impl WriteStatements {
                 destination: None,
                 #[cfg(feature = "publication-targets")]
                 targets: None,
+                #[cfg(feature = "publication-fallback")]
+                fallback: NodeFallback::Nothing,
             }),
             #[cfg(feature = "publication-options")]
             attachment: None,
@@ -897,6 +1077,8 @@ impl WriteStatements {
             report: None,
             #[cfg(feature = "publication-options")]
             outcome: Cell::new(None),
+            #[cfg(feature = "publication-fallback")]
+            link_report: None,
             #[cfg(all(
                 any(feature = "publish-retry", feature = "switch-doors"),
                 not(feature = "publication-options")
@@ -994,6 +1176,21 @@ impl WriteStatements {
                 Ok(report) => (report, None),
                 Err(code) => (None, Some(code)),
             };
+            // Read after the send report, as its member lies after it: a report it refuses is
+            // refused as a short send report is, and one read is written back on every path.
+            #[cfg(feature = "publication-fallback")]
+            let (link_report, refused) = match (refused, members.link_report.is_null()) {
+                (Some(code), _) => (None, Some(code)),
+                (None, true) => (None, None),
+                // SAFETY: the caller's: a report of `struct_size` writable bytes whose entries are
+                // `capacity` writable entries.
+                (None, false) => {
+                    match unsafe { crate::link_report::ReportOut::of(members.link_report) } {
+                        Ok(read) => (Some(read), None),
+                        Err(code) => (None, Some(code)),
+                    }
+                }
+            };
             let stated = match refused {
                 _ if !whole => Err(ZEXT_ERR_UNSUPPORTED),
                 Some(code) => Err(code),
@@ -1021,11 +1218,21 @@ impl WriteStatements {
                     if destination.is_some() && targets.is_some() {
                         return Err(Z_EINVAL);
                     }
+                    // A fallback falls back from the one node a write is addressed to: another
+                    // value, or one with no node, states nothing this build sends.
+                    #[cfg(feature = "publication-fallback")]
+                    let fallback = match members.fallback {
+                        ZEXT_WRITE_FALLBACK_NONE => NodeFallback::Nothing,
+                        ZEXT_WRITE_FALLBACK_GROUP if destination.is_some() => NodeFallback::Groups,
+                        _ => return Err(ZEXT_ERR_UNSUPPORTED),
+                    };
                     Ok(Stated {
                         qos,
                         destination,
                         #[cfg(feature = "publication-targets")]
                         targets,
+                        #[cfg(feature = "publication-fallback")]
+                        fallback,
                     })
                 }),
             };
@@ -1034,6 +1241,8 @@ impl WriteStatements {
                 attachment,
                 report,
                 outcome: Cell::new(None),
+                #[cfg(feature = "publication-fallback")]
+                link_report,
             }
         };
         #[cfg(not(feature = "publication-options"))]
@@ -1128,6 +1337,10 @@ impl WriteStatements {
             if let Ok(stated) = &self.stated {
                 stated.qos.apply(opts);
                 opts.target_peer = stated.destination;
+                #[cfg(feature = "publication-fallback")]
+                {
+                    opts.node_fallback = stated.fallback;
+                }
                 #[cfg(feature = "publication-targets")]
                 {
                     opts.target_nodes = stated.targets.and_then(|targets| {
@@ -1138,6 +1351,13 @@ impl WriteStatements {
             }
             if let Some(attachment) = &self.attachment {
                 opts.set_attachment(attachment.as_slice());
+            }
+            #[cfg(feature = "publication-fallback")]
+            {
+                opts.link_report = self
+                    .link_report
+                    .as_ref()
+                    .map(|report| report as &dyn wz_session_core::link_report::LinkReport);
             }
         }
         #[cfg(not(feature = "publication-options"))]
@@ -1151,7 +1371,12 @@ impl WriteStatements {
     pub(crate) fn states_anything(&self) -> bool {
         #[cfg(feature = "publication-options")]
         {
+            #[cfg(feature = "publication-fallback")]
+            let reported = self.link_report.is_some();
+            #[cfg(not(feature = "publication-fallback"))]
+            let reported = false;
             self.attachment.is_some()
+                || reported
                 || self.stated.as_ref().is_ok_and(|stated| {
                     #[cfg(feature = "publication-targets")]
                     let targets = stated.targets.is_some();
@@ -1175,6 +1400,14 @@ impl WriteStatements {
             .ok()
             .and_then(|stated| stated.destination.as_ref())
             .map(SessionZid::as_slice)
+    }
+
+    /// Whether a write to one node no established link reaches goes to the group that holds it.
+    #[cfg(feature = "publication-fallback")]
+    pub(crate) fn falls_back(&self) -> bool {
+        self.stated
+            .as_ref()
+            .is_ok_and(|stated| stated.fallback == NodeFallback::Groups)
     }
 
     /// The write was addressed to a node no established link reached, and nothing was sent.
@@ -1217,6 +1450,10 @@ impl WriteStatements {
         feature = "switch-doors"
     ))]
     pub(crate) fn finish(&self, code: ZResult) -> ZResult {
+        #[cfg(feature = "publication-fallback")]
+        if let Some(link_report) = &self.link_report {
+            link_report.finish();
+        }
         #[cfg(feature = "publication-options")]
         if let Some(report) = &self.report {
             let outcome = self.outcome.get().unwrap_or(if code == Z_OK {
@@ -2361,9 +2598,20 @@ mod members {
         };
         #[cfg(not(feature = "publication-targets"))]
         let set = 0;
+        // Past the set, the fallback and its reserved bytes, then the report of each send and its
+        // reserved bytes, 8 bytes on every target.
+        #[cfg(feature = "publication-fallback")]
+        let fallback = {
+            let at = 32 + 3 * word + (8 - word) + set;
+            assert_eq!(offset_of!(zext_put_options_t, fallback), at);
+            assert_eq!(offset_of!(zext_put_options_t, link_report), at + 8);
+            16
+        };
+        #[cfg(not(feature = "publication-fallback"))]
+        let fallback = 0;
         assert_eq!(
             size_of::<zext_put_options_t>(),
-            32 + 3 * word + (8 - word) + set
+            32 + 3 * word + (8 - word) + set + fallback
         );
         #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
         {
@@ -2371,7 +2619,15 @@ mod members {
             assert_eq!(offset_of!(zext_delete_options_t, qos), at);
             assert_eq!(offset_of!(zext_delete_options_t, retry), at + 8);
             assert_eq!(offset_of!(zext_delete_options_t, destination), at + 16);
-            assert_eq!(size_of::<zext_delete_options_t>(), at + 16 + 3 * word + set);
+            assert_eq!(
+                size_of::<zext_delete_options_t>(),
+                at + 16 + 3 * word + set + fallback
+            );
+            #[cfg(feature = "publication-fallback")]
+            assert_eq!(
+                offset_of!(zext_delete_options_t, link_report),
+                at + 16 + 3 * word + set + 8
+            );
             #[cfg(feature = "publication-targets")]
             assert_eq!(
                 offset_of!(zext_delete_options_t, targets),
@@ -2460,6 +2716,96 @@ mod tests {
             Z_OK,
             "every member at a value its enum names"
         );
+    }
+
+    /// A write's fallback falls back from the one node it is addressed to: the groups' fallback
+    /// with a destination is read and laid on the write, and so is no fallback; the groups'
+    /// fallback with no destination, a value this library has no meaning for, or a reserved byte
+    /// past the set is `ZEXT_ERR_UNSUPPORTED`. A report of the sends is read, lent to the write
+    /// and its counts written back at `finish`; one the door cannot fill is the code its read
+    /// answered, the CONTROL its counts untouched. Turned red by a fallback taken with no node, an
+    /// unknown value read as none, a report not laid on the write, or counts not written back.
+    #[cfg(feature = "publication-fallback")]
+    #[test]
+    fn a_writes_fallback_is_read_only_with_its_node_and_its_report_is_lent_for_the_call() {
+        use crate::link_report::zext_link_report_t;
+        let node = z_id_t {
+            id: [0xc7, 0xd1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        };
+        let mut on = SessionPolicy::defaults();
+        let admits = on
+            .select_targeted_publication(TargetedPublication::On)
+            .is_ok();
+        let policy = Some(&on);
+        let falling = |fallback: u8, destination: *const z_id_t| zext_put_options_t {
+            destination,
+            fallback,
+            ..zext_put_options_t::default()
+        };
+        let read = |options: &zext_put_options_t| {
+            // SAFETY: a live struct of its size whose pointers are null or live.
+            let (_, stated) = unsafe { WriteStatements::of(core::ptr::from_ref(options)) };
+            stated
+        };
+        // A destination is admitted by the session's policy, which a build may hold off.
+        if admits {
+            assert_eq!(
+                answer(&falling(ZEXT_WRITE_FALLBACK_GROUP, &node), policy),
+                Z_OK
+            );
+        }
+        let groups = read(&falling(ZEXT_WRITE_FALLBACK_GROUP, &node));
+        assert!(groups.falls_back());
+        let mut opts = PublishOptions::default();
+        groups.apply(&mut opts);
+        assert_eq!(opts.node_fallback(), NodeFallback::Groups);
+        let none = read(&falling(ZEXT_WRITE_FALLBACK_NONE, &node));
+        assert!(!none.falls_back(), "CONTROL: a node and no fallback");
+        assert_eq!(
+            answer(
+                &falling(ZEXT_WRITE_FALLBACK_GROUP, core::ptr::null()),
+                policy
+            ),
+            ZEXT_ERR_UNSUPPORTED,
+            "a fallback with no node to fall back from"
+        );
+        assert_eq!(
+            answer(&falling(2, &node), policy),
+            ZEXT_ERR_UNSUPPORTED,
+            "a fallback this library has no meaning for"
+        );
+        let reserved = zext_put_options_t {
+            reserved_fallback: [0, 0, 1, 0, 0, 0, 0],
+            ..falling(ZEXT_WRITE_FALLBACK_NONE, &node)
+        };
+        assert_eq!(answer(&reserved, policy), ZEXT_ERR_UNSUPPORTED);
+
+        let mut report = zext_link_report_t {
+            struct_size: core::mem::size_of::<zext_link_report_t>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            entries: core::ptr::null_mut(),
+            capacity: 1,
+            count: 7,
+            past_capacity: 7,
+        };
+        let unfilled = zext_put_options_t {
+            link_report: &mut report,
+            ..zext_put_options_t::default()
+        };
+        assert_eq!(answer(&unfilled, policy), Z_EINVAL, "a report of no array");
+        assert_eq!((report.count, report.past_capacity), (7, 7));
+        report.capacity = 0;
+        let reporting = zext_put_options_t {
+            link_report: &mut report,
+            ..zext_put_options_t::default()
+        };
+        let stated = read(&reporting);
+        assert!(stated.states_anything(), "a report takes the options' way");
+        let mut opts = PublishOptions::default();
+        stated.apply(&mut opts);
+        assert!(opts.states_link_report());
+        assert_eq!(stated.finish(Z_OK), Z_OK);
+        assert_eq!((report.count, report.past_capacity), (0, 0));
     }
 
     /// Put options naming `count` ids at `at`, nothing else stated.

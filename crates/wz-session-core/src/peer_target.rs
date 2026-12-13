@@ -60,20 +60,77 @@
 //! that its links and its destination admit, the faces it goes to, whether the session's own
 //! subscribers are handed it, and whether a set is left short of a node, so that no face is sent
 //! it. The engine walks its own faces; this module says which of them a write takes.
+//!
+//! # A write to a node no face reaches
+//!
+//! A write addressed to one node may name the groups' fallback as a query does
+//! ([`NodeFallback::Groups`], admitted by `publish-fallback`): where no face it may use reaches the
+//! node when the take that sends it decides it, it is sent on one multicast group whose member
+//! table holds the node ([`fallback_leg`]). A group's datagram reaches every member, so the other
+//! members of that group receive the write too: a datagram cannot leave a member out, as zenoh-pico's
+//! multicast transport sends every message to the whole group
+//! (`vendor/zenoh-pico/src/transport/common/tx.c` @
+//! `_z_transport_tx_send_n_msg(&zn->_tp._transport._multicast._common, z_msg, reliability, cong_ctrl, NULL);`),
+//! while its unicast transport can address one peer (`vendor/zenoh-pico/src/transport/common/tx.c` @
+//! `// Send to a single peer, convert to peer list`).
+//!
+//! The node receives the write once:
+//! - a face that reaches the node is up: the write goes to that face and to no group, so the node
+//!   does not take it twice, once on its link and once on its group;
+//! - the node is a member of several groups: the write goes to one of them, the one at the lowest
+//!   place of the session's table, never to each, so the node does not take it once per group.
+//!
+//! The writes to one node keep their order:
+//! - a face that is up but has no room for the write is no reason to fall back: an earlier write
+//!   to the node may still wait in that face's queue, and a copy sent on a group would overtake it;
+//!   the write is dropped on the face as any write is, and reported so;
+//! - the writes that fall back take one group while the node's faces and the groups holding it stay
+//!   as they are, and a group's reliable channel delivers in the order of its sequence numbers, so
+//!   the node takes them in the order they were made. A face coming up or going, or the node
+//!   joining or leaving a group, moves the writes after it to another path, as a link that is
+//!   opened again starts a new order upstream.
 
 /// The longest node identity, in bytes. A session identity is 1 to 16 bytes on the wire.
 pub const MAX_PEER_ID_BYTES: usize = 16;
 
-/// How a query addressed to one node is asked when no link reaches that node. Read only with a
-/// node named.
+/// How a query or a write addressed to one node is sent when no link reaches that node. Read only
+/// with a node named.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NodeFallback {
-    /// Asked of nobody: the query ends with no reply, never widened.
+    /// Sent to nobody: the query ends with no reply and the write reaches no node, never widened.
     #[default]
     Nothing,
-    /// Asked of each multicast group whose member table holds the node, taking that member's
-    /// replies and Final alone.
+    /// A query is asked of each multicast group whose member table holds the node, taking that
+    /// member's replies and Final alone; a write is sent on one such group ([`fallback_leg`]).
     Groups,
+}
+
+/// Where a write addressed to one node that falls back to its groups ([`NodeFallback::Groups`]) is
+/// sent, as the take that decides it found the faces and the groups ([`fallback_leg`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FallbackLeg {
+    /// A face the write may use reaches the node: the write goes to that face and to no group.
+    Face,
+    /// No face reaches the node: the write goes to the group at this place of the session's table
+    /// and to no other group.
+    Group(usize),
+    /// No face reaches the node and no group the write may use holds it: the write goes nowhere.
+    Nowhere,
+}
+
+/// The leg of a write addressed to one node that falls back to its groups: `face_up` whether a face
+/// the write may use reaches the node, and `holders` the places of the groups the write may use
+/// whose member tables hold the node, in any order. A face wins over every group, and of the groups
+/// the lowest place, so the node takes the write once and two writes to it take one path while the
+/// faces and the groups stay as they are (the module doc).
+pub fn fallback_leg(face_up: bool, holders: impl IntoIterator<Item = usize>) -> FallbackLeg {
+    if face_up {
+        return FallbackLeg::Face;
+    }
+    holders
+        .into_iter()
+        .min()
+        .map_or(FallbackLeg::Nowhere, FallbackLeg::Group)
 }
 
 /// Why a target could not be used.
@@ -722,6 +779,23 @@ mod tests {
         assert!(!found.unreached());
         assert!(Target::Node(&[0xc9]).takes_links(&own));
         assert!(!Target::Node(&own).takes_own(&own));
+    }
+
+    /// A write that falls back goes to a face that reaches its node and to no group, whatever the
+    /// groups hold; with no such face, to the lowest place of the groups that hold the node and to
+    /// that one alone, whatever order they are named in; with neither, nowhere. Turned red by a
+    /// fallback that also takes a group beside an up face (a node taking the write twice), by one
+    /// that takes the first group named rather than the lowest (two writes to the node on two
+    /// groups as the order of a walk changes), or by one that widens a write no group holds.
+    #[test]
+    fn a_write_that_falls_back_takes_its_face_else_the_lowest_group_holding_its_node() {
+        assert_eq!(fallback_leg(true, [3, 1]), FallbackLeg::Face);
+        assert_eq!(fallback_leg(true, []), FallbackLeg::Face);
+        assert_eq!(fallback_leg(false, [5, 2, 7]), FallbackLeg::Group(2));
+        assert_eq!(fallback_leg(false, [7, 5, 2]), FallbackLeg::Group(2));
+        assert_eq!(fallback_leg(false, [4]), FallbackLeg::Group(4));
+        assert_eq!(fallback_leg(false, []), FallbackLeg::Nowhere);
+        assert_eq!(NodeFallback::default(), NodeFallback::Nothing);
     }
 
     #[test]

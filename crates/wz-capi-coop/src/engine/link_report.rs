@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A get's report of its sends, link by link (`link-report`), as the issue fills it. Each face the
-//! walk asks is noted as its leg is decided, by its link's slot and its peer's identity, read under
+//! A get's or a write's report of its sends, link by link (`link-report`). Each face the call is
+//! sent to is noted as its leg is decided, by its link's slot and its peer's identity, read under
 //! the decision's hold. Where the build writes its sends after that hold, from a plan or under the
-//! send lock, the write knows a face by its place alone, so each entry is kept by the face's place
-//! and settled once the write came to it (`GetSend::told`), from the columns the issue reads after
-//! the write. A group is noted once its leg was written or not, by its slot alone: no one node
-//! answers for a group.
+//! send lock, and for every write, whose legs are sent once the take that decided them let the
+//! session go, the write knows a face by its place alone, so each entry is kept by the face's place
+//! and settled once the write came to it: a get's from the columns the issue reads after the write
+//! (`GetSend::told`), a write's by its leg (`LinkLeg::settle`). A write's face is noted dropped as
+//! its leg is decided, so one whose leg was never handed its link, behind another holder of its
+//! place or past its wait, reads as a send that did not leave. A group is noted once its leg was
+//! written or not, by its slot alone: no one node answers for a group.
 
 pub(super) use wz_session_core::link_report::LinkOutcome;
 use wz_session_core::link_report::LinkReport;
@@ -16,43 +19,46 @@ use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_zid::SessionZid;
 
 /// The index of no entry: a place not noted, or noted past the report's room.
-#[cfg(feature = "threads")]
+#[cfg(any(feature = "threads", wz_write_reports))]
 const UNNOTED: u16 = u16::MAX;
 
-/// The caller's report of one get, and, where a write after the hold settles them, the entry each
-/// face's place was noted under.
+/// The caller's report of one get or one write, and, where a write after the hold settles them, the
+/// entry each face's place was noted under. Noted and settled through a shared borrow, as the
+/// report itself is (`LinkReport`): a write's legs and its groups' hold the one report at once.
 pub(super) struct ReportedLegs<'r> {
     report: &'r dyn LinkReport,
-    #[cfg(feature = "threads")]
-    entries: [u16; super::registry::LEG_FACES],
+    #[cfg(any(feature = "threads", wz_write_reports))]
+    entries: [core::cell::Cell<u16>; super::registry::LEG_FACES],
 }
 
 impl<'r> ReportedLegs<'r> {
     pub(super) fn new(report: &'r dyn LinkReport) -> Self {
         Self {
             report,
-            #[cfg(feature = "threads")]
-            entries: [UNNOTED; super::registry::LEG_FACES],
+            #[cfg(any(feature = "threads", wz_write_reports))]
+            entries: [const { core::cell::Cell::new(UNNOTED) }; super::registry::LEG_FACES],
         }
     }
 
     /// Note the leg decided for the face at place `at`, whose link is `link` and whose peer
     /// announced `node`, as `outcome`.
     pub(super) fn note_face(
-        &mut self,
+        &self,
         at: usize,
         link: FaceLink,
         node: Option<&SessionZid>,
         outcome: LinkOutcome,
     ) {
         let entry = self.report.note(slot_of(link), node, outcome);
-        #[cfg(feature = "threads")]
-        if let Some(kept) = self.entries.get_mut(at) {
-            *kept = entry
-                .and_then(|entry| u16::try_from(entry).ok())
-                .unwrap_or(UNNOTED);
+        #[cfg(any(feature = "threads", wz_write_reports))]
+        if let Some(kept) = self.entries.get(at) {
+            kept.set(
+                entry
+                    .and_then(|entry| u16::try_from(entry).ok())
+                    .unwrap_or(UNNOTED),
+            );
         }
-        #[cfg(not(feature = "threads"))]
+        #[cfg(not(any(feature = "threads", wz_write_reports)))]
         let _ = (at, entry);
     }
 
@@ -62,11 +68,16 @@ impl<'r> ReportedLegs<'r> {
         let _ = self.report.note(slot_of(link), None, outcome);
     }
 
-    /// The send of the face at place `at` came to `outcome` at the plan's write. A place never
-    /// noted, or noted past the report's room, settles nothing.
-    #[cfg(feature = "threads")]
+    /// The send of the face at place `at` came to `outcome` at the plan's write, or at the write
+    /// of a put's leg. A place never noted, or noted past the report's room, settles nothing.
+    #[cfg(any(feature = "threads", wz_write_reports))]
     pub(super) fn settle(&self, at: usize, outcome: LinkOutcome) {
-        if let Some(&entry) = self.entries.get(at).filter(|entry| **entry != UNNOTED) {
+        if let Some(entry) = self
+            .entries
+            .get(at)
+            .map(core::cell::Cell::get)
+            .filter(|entry| *entry != UNNOTED)
+        {
             self.report.settle(usize::from(entry), outcome);
         }
     }
@@ -82,6 +93,21 @@ fn slot_of(link: FaceLink) -> Option<LinkSlot> {
     {
         let _ = link;
         None
+    }
+}
+
+/// What one send of a write's leg on a face or a group came to: `took` where the link or the
+/// group took it; otherwise what the send answered the write, a link that was down passed over as
+/// no failure (`leg_outcome`), a refusal of its size the link's own refusal, and every other
+/// failure a send that did not leave for want of room or time.
+#[cfg(wz_write_reports)]
+pub(super) fn of_leg(took: bool, sent: &Result<usize, wz_capi_port::FanoutError>) -> LinkOutcome {
+    use wz_capi_port::FanoutError;
+    match (took, sent) {
+        (true, _) => LinkOutcome::Sent,
+        (false, Ok(_)) => LinkOutcome::NoRoute,
+        (false, Err(FanoutError::ExceedsCapacity)) => LinkOutcome::Refused,
+        (false, Err(_)) => LinkOutcome::Dropped,
     }
 }
 
@@ -153,7 +179,7 @@ mod tests {
     #[test]
     fn a_face_is_noted_by_its_slot_and_its_peer() {
         let two = Two::default();
-        let mut reported = ReportedLegs::new(&two);
+        let reported = ReportedLegs::new(&two);
         let node = SessionZid::from_array([0xc1]);
         #[cfg(feature = "link-sets")]
         let (link, slot) = (FaceLink::of(LinkSlot::new(1)), LinkSlot::new(1));
@@ -181,13 +207,13 @@ mod tests {
     /// were noted in, and a place noted past the report's room settles nothing. Turned red by an
     /// entry kept by the order of the notes rather than by the place, or by a place noted past the
     /// room settling the entry another note took.
-    #[cfg(feature = "threads")]
+    #[cfg(any(feature = "threads", wz_write_reports))]
     #[test]
     fn the_write_settles_the_entry_its_face_was_noted_under() {
         // A build that writes plans holds two places at least: the dial role's and another.
         let last = super::super::registry::LEG_FACES - 1;
         let two = Two::default();
-        let mut reported = ReportedLegs::new(&two);
+        let reported = ReportedLegs::new(&two);
         reported.note_face(last, FaceLink::UNNAMED, None, LinkOutcome::Sent);
         reported.note_face(0, FaceLink::UNNAMED, None, LinkOutcome::Sent);
         reported.settle(0, LinkOutcome::Refused);
@@ -197,7 +223,7 @@ mod tests {
             Some(LinkOutcome::Refused)
         );
         // The report is full: a place noted now is past its room.
-        let mut later = ReportedLegs::new(&two);
+        let later = ReportedLegs::new(&two);
         later.note_face(0, FaceLink::UNNAMED, None, LinkOutcome::Sent);
         assert_eq!(
             two.past(),
@@ -209,6 +235,35 @@ mod tests {
             two.entry(1).map(|entry| entry.2),
             Some(LinkOutcome::Refused),
             "a place noted past the room settles nothing"
+        );
+    }
+
+    /// A write's leg reads as what its link made of it: taken is sent whatever the write was
+    /// answered, a link down is no route, a refusal of its size is the link's refusal, and a drop
+    /// for want of room or time is a drop. Turned red by a leg the link took read by the write's
+    /// answer, or by a link down read as a drop.
+    #[cfg(wz_write_reports)]
+    #[test]
+    fn a_writes_leg_reads_as_what_its_link_made_of_it() {
+        use wz_capi_port::FanoutError;
+        assert_eq!(of_leg(true, &Ok(0)), LinkOutcome::Sent);
+        assert_eq!(
+            of_leg(true, &Err(FanoutError::HeldConduit)),
+            LinkOutcome::Sent,
+            "a link that took it"
+        );
+        assert_eq!(of_leg(false, &Ok(0)), LinkOutcome::NoRoute);
+        assert_eq!(
+            of_leg(false, &Err(FanoutError::HeldConduit)),
+            LinkOutcome::Dropped
+        );
+        assert_eq!(
+            of_leg(false, &Err(FanoutError::Expired)),
+            LinkOutcome::Dropped
+        );
+        assert_eq!(
+            of_leg(false, &Err(FanoutError::ExceedsCapacity)),
+            LinkOutcome::Refused
         );
     }
 }

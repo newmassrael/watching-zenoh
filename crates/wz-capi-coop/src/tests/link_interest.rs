@@ -364,6 +364,46 @@ fn a_listener_that_answers_no_interest_leaves_a_pico_clients_filter_unanswered()
     });
 }
 
+/// A listener whose links answer no Interest, and which holds a token, answers a client's tokens
+/// Interest on the token's key with nothing, as zenoh-pico's unicast session answers none
+/// (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`): no
+/// `DeclareFinal` names Interest 2. The CONTROL is the client's put after the Interest, which the
+/// listener hears. Turned red by a token answer that reaches a link that answers none.
+#[cfg(feature = "liveliness")]
+#[test]
+fn a_listener_that_answers_no_interest_leaves_a_clients_tokens_interest_unanswered() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_listener, client, heard) =
+            a_client_dials_the_listener(&sim, SessionPolicy::defaults(), |listener| {
+                listener
+                    .declare_entity_on_wire(
+                        FILTER_KEY,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::EntityOrder::token(),
+                    )
+                    .expect("the listener declares its token");
+            });
+        the_client_asks(
+            &sim,
+            &client,
+            FILTER_KEY,
+            FILTER_INTEREST,
+            InterestKinds::TOKENS,
+        );
+        client.push(FILTER_KEY, b"from-pico");
+        sim.turns_until("CONTROL: the client's put", || {
+            heard.load(Ordering::SeqCst) == 1
+        });
+        sim.turns_to_rest();
+        assert!(
+            !client.seen(|s| s.interest_finals.contains(&FILTER_INTEREST)),
+            "no DeclareFinal answers the tokens Interest"
+        );
+    });
+}
+
 /// What an Interest of the subscribers asks: those that stand now (`current`), those to come
 /// (`future`), answered by one declaration under its own key (`aggregate`).
 #[cfg(feature = "interest-answer")]

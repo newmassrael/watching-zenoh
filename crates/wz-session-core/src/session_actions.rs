@@ -238,7 +238,7 @@ use crate::metadata::{PushMetadata, QueryMetadata};
 
 // handshake encoders consumed by the wire-emit action bodies
 // (`encode_close` is the heap form the lend-only profile replaces with
-// `encode_close_into` over a lent slot, so it is named only where it is called.)
+// `write_close` over a lent slot, so it is named only where it is called.)
 #[cfg(all(feature = "codec-close", not(feature = "tx-lend-only")))]
 use crate::handshake_encode::encode_close;
 #[cfg(all(feature = "alloc", feature = "codec-init-body"))]
@@ -5334,10 +5334,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return Ok(true);
         }
         let mut body = Vec::with_capacity(worst_case_payload);
-        let encoded = {
-            let mut sink = crate::tx_buf::TxSink::new(&mut body);
-            encode_body.write_body(&mut sink)
-        };
+        let encoded = crate::tx_buf::over_vec(&mut body, |buf| {
+            encode_body.write_body(&mut crate::tx_buf::TxSink::new(buf))
+        });
         if let Err(refused) = encoded {
             // The body refused its message: the slot taken for it goes back, and the caller
             // answers the refusal as a send it made itself would.
@@ -5475,10 +5474,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let sends = &self.deferred_sends;
         if sends.defers_here() {
             let mut body = Vec::with_capacity(worst_case_payload);
-            {
-                let mut sink = crate::tx_buf::TxSink::new(&mut body);
-                encode_body.write_body(&mut sink)?;
-            }
+            crate::tx_buf::over_vec(&mut body, |buf| {
+                encode_body.write_body(&mut crate::tx_buf::TxSink::new(buf))
+            })?;
             sends.defer(send_deferral::DeferredSend {
                 conduit,
                 qos,
@@ -5643,7 +5641,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 role,
             } => {
                 #[cfg(wz_held_answer)]
-                let start = buf.len();
+                let start = crate::tx_buf::TxBuf::len(buf);
                 #[cfg(wz_ext_chains)]
                 R::with_mutex_mut(self.ext_chain_slot(role), |chain| {
                     crate::handshake_encode::encode_init_into(
@@ -5687,7 +5685,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 use crate::handshake_encode::encode_open_head_into;
                 #[cfg(wz_held_answer)]
-                let start = buf.len();
+                let start = crate::tx_buf::TxBuf::len(buf);
                 #[cfg(all(not(wz_ext_chains), feature = "handshake-regions"))]
                 let has_ext = bound.is_some();
                 #[cfg(all(not(wz_ext_chains), not(feature = "handshake-regions")))]
@@ -5761,7 +5759,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     if held.is_empty() {
                         return Err(sce_forge_runtime::codec::CodecError::BufferOverflow);
                     }
-                    buf.append(&held[..])
+                    crate::tx_buf::TxBuf::append(buf, &held[..])
                 })?;
             }
         }
@@ -5775,7 +5773,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(all(feature = "tx-lend-only", wz_held_answer))]
     fn hold_if_answer(&self, role: ExtChainRole, buf: &crate::tx_buf::EncodeBuf<'_>, start: usize) {
         if holds_answer(role) {
-            self.hold_handshake_answer(buf.as_slice().get(start..).unwrap_or_default());
+            self.hold_handshake_answer(
+                crate::tx_buf::TxBuf::as_slice(buf)
+                    .get(start..)
+                    .unwrap_or_default(),
+            );
         }
     }
 
@@ -5928,8 +5930,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             let mut wire = [0u8; 1 + wz_codecs::close::Close::MAX_ENCODED_BYTES];
             let mut buf = crate::tx_buf::SliceTxBuf::new(&mut wire);
-            if crate::handshake_encode::encode_close_into(
-                &mut buf,
+            if crate::handshake_encode::write_close(
+                &mut crate::tx_buf::TxSink::new(&mut buf),
                 reason,
                 self.close_scope_is_session(),
             )
@@ -17511,14 +17513,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(not(feature = "transport-stats"))]
         let class = crate::stats::NetworkStatsClass::unread();
         let mut buf = crate::tx_buf::SliceTxBuf::new(out);
-        // Stored through the buffer type every other send stores a reply through, so the store is
-        // one body in the image rather than a second for this buffer.
-        let stored: &mut dyn crate::tx_buf::TxBuf<Error = sce_forge_runtime::codec::CodecError> =
-            &mut buf;
-        if writer
-            .encode_tx(&mut crate::tx_buf::TxSink::over(stored))
-            .is_err()
-        {
+        // A build that lends a slot writes it through the encoders' one handle, so the reply's
+        // writer is the one every other sender calls, not a copy of it over the slot's own type.
+        #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
+        let written = writer.encode_tx(&mut crate::tx_buf::TxSink::new(&mut buf));
+        #[cfg(all(not(feature = "transport-tx-lend"), feature = "alloc"))]
+        let written = writer.encode_tx(&mut crate::tx_buf::TxSink::over(&mut buf));
+        if written.is_err() {
             return Ok(None);
         }
         Ok(Some(WrittenReply {

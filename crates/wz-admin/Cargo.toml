@@ -154,6 +154,12 @@ adminspace-write = [
 # without `query-selector-parameters` every queryable sees `None`, and the leg
 # answered every GET as if no parameter had been given.
 adminspace-metrics = ["adminspace-core", "wz-session-core/query-selector-parameters"]
+# adminspace-stats — the metrics leg renders the stats registry a host hands in
+# (`AdminAnswerCtx::stats`), upstream's body under its `stats` feature
+# (`zenoh/src/net/runtime/adminspace.rs` @ `.encode_metrics(`). Without it the leg serves
+# the build-info block alone, upstream's body without `stats`, and the registry's encoder is
+# not linked: every host that hands in a registry turns it on with the counting that fills one.
+adminspace-stats = ["adminspace-metrics"]
 # metrics-gzip — the metrics leg compressed as upstream's is: gzipped, its encoding ending in
 # `;content-encoding=gzip`, unless the query states `compression=false`
 # (`zenoh/src/net/runtime/adminspace.rs` @ `if query.parameters().get("compression") != Some("false") {`),

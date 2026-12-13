@@ -2847,7 +2847,8 @@ mod tests {
     /// A bound that counts what a session's open reserves (`open_count`: an entity table, the
     /// faces, the pending gets) has the build's value as its capacity where the build's tables are
     /// fixed or its engine lends from an arena, as a parameter lent at the open has: the domain
-    /// stops there, a value past it is refused by the capacity's name, and the snapshot a session
+    /// stops there, a value past it is refused by the capacity's name (by the build's value where
+    /// the build keeps that alone), and the snapshot a session
     /// opens at, the build's own (`SessionLimits::BUILD`), holds no value past any capacity. Turned
     /// red by such a bound sized only where the tables are fixed (`limit_capacity_rust` in
     /// `scripts/lib/wz_config.py`), which leaves an arena engine's opening past the rows its arena
@@ -2863,7 +2864,14 @@ mod tests {
             let refused = SessionLimits::defaults()
                 .select_max_local_tokens(Quota::at_most(tokens + 1))
                 .unwrap_err();
-            assert_eq!(refused.why, Outside::OverCapacity { capacity: tokens });
+            let why = if MaxLocalTokens::DOMAIN.is_singleton() {
+                Outside::Pinned {
+                    only: LimitValue::Integer(tokens),
+                }
+            } else {
+                Outside::OverCapacity { capacity: tokens }
+            };
+            assert_eq!(refused.why, why);
         }
         let opening = SessionLimits::BUILD;
         for entry in SESSION_LIMITS.iter() {

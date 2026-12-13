@@ -1558,10 +1558,6 @@ pub struct SubscriberRow<Key, Cb> {
     /// A liveliness subscriber's: whether it asked for the tokens alive when it was declared. A
     /// queryable's: whether it answers for a history cache, which the rows kept for caches count.
     history: bool,
-    /// Set by the responder's `Declare(DeclFinal)` that ends a liveliness subscriber's history. A
-    /// cell, so the mark is set through a shared row, which a row whose calls read it in place is
-    /// only ever reached by.
-    history_complete: Cell<bool>,
     /// What the ABI that declared the entity keeps of it ([`KeyLoan`]).
     loan: KeyLoan,
     /// The links its entity hears, answers and is told through ([`RowLinks::admits`]): every link
@@ -1626,7 +1622,6 @@ impl<Key, S, L, T, Q, M, Lt> SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>,
             id: self.id,
             key: &self.key,
             history: self.history,
-            history_complete: &self.history_complete,
             links: self.links,
             callback,
         })
@@ -1640,7 +1635,6 @@ pub struct LivelinessSubscriberRow<'a, Key, Cb> {
     id: EntityId,
     key: &'a EntityKey<Key>,
     history: bool,
-    history_complete: &'a Cell<bool>,
     links: RowLinks,
     callback: &'a Cb,
 }
@@ -1664,12 +1658,6 @@ impl<'a, Key, Cb> LivelinessSubscriberRow<'a, Key, Cb> {
     /// The links its Interest is asked on and its tokens are heard through.
     pub fn links(&self) -> RowLinks {
         self.links
-    }
-
-    /// Whether it asked for the tokens alive when it was declared and the responder has ended
-    /// that history.
-    pub fn history_complete(&self) -> bool {
-        self.history && self.history_complete.get()
     }
 
     /// Its callback.
@@ -4874,7 +4862,6 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
             origin: RowFact::new(origin),
             complete: RowFact::new(complete),
             history,
-            history_complete: Cell::new(false),
             loan: KeyLoan::zero(),
             links,
             #[cfg(feature = "declaration-aggregation")]
@@ -9690,8 +9677,6 @@ impl<T: crate::declare::liveliness_subscriber::LocalLivelinessSubscribers>
     fn row_of(&mut self, _interest_id: u64) -> Option<(Self::RowId, RowAccess<'_, Self::Sink>)> {
         None
     }
-
-    fn mark_history_complete(&mut self, _interest_id: u64) {}
 }
 
 /// The queryables are asked as a view of the one table of entities (`SessionTables::queryables`),
@@ -9874,12 +9859,6 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
     )> {
         LivelinessSubscribersMut::<F, P>(self.0.reborrow()).into_row_of(interest_id)
     }
-
-    fn mark_history_complete(&mut self, interest_id: u64) {
-        if let Some((_, row)) = liveliness_row_of::<F, P>(self.0.read(), interest_id) {
-            row.history_complete.set(true);
-        }
-    }
 }
 
 /// The liveliness subscribers as a view of the tables (`SessionTables::liveliness_subscribers`):
@@ -9928,12 +9907,6 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
         RowAccess<'_, F::LivelinessSubscriber>,
     )> {
         LivelinessSubscribersMut::<F, P>(self.0.subscribers_mut()).into_row_of(interest_id)
-    }
-
-    fn mark_history_complete(&mut self, interest_id: u64) {
-        if let Some((_, row)) = liveliness_row_of::<F, P>(self.0.subscribers(), interest_id) {
-            row.history_complete.set(true);
-        }
     }
 }
 

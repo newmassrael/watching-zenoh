@@ -1328,6 +1328,28 @@ a program uses changes. Off, as in the zenoh-pico preset, a thread keeps the nam
 that started it, as zenoh-pico's tasks are started with no name.
 '''
 
+[[revision]]
+revision = 83
+major = 1
+records = ["publication-fallback", "thread-names-zext", "unheld-token-retraction"]
+summary = '''
+A write to one node that no established link reaches sent to the one multicast group, of those the session joined, whose members include the node, and what became of each send of a write, link by link (the publication-fallback capability): zext_put_options_t, zext_delete_options_t, zext_publisher_put_options_t and zext_publisher_delete_options_t gain fallback, its reserved bytes and link_report past their targets, none from a program built before them, and ZEXT_WRITE_FALLBACK_NONE and ZEXT_WRITE_FALLBACK_GROUP name the fallback. A link up to the node takes the write instead, and no group, so the node takes each write once and in order. Off, as in the zenoh-pico preset, either member set is refused ZEXT_ERR_UNSUPPORTED.
+
+The threads the library starts (the thread-names capability) are named in the extension's namespace:
+the read task's threads read zext-read-00 and on, a team's owners zext-owner-00 and on, a stream's
+supervision zext-stream-00 and on, each role counting its threads from the process's first as it
+did. The names changed and nothing else of them, so a tool that tells a thread of the library by its
+whole name reads the new one. No function, type or value a program uses changes, and a library
+without the capability names no thread, as before.
+A change of meaning, approved by the owner's delegate, 2026-12-13: A thread's name is shown by a debugger and the host's process tools in another's process, so it says
+which library the thread is of: the names said a word of the library's own sources, which no file of
+a release may hold.
+
+A retraction of a token the session does not hold (the unheld-token-retraction capability): told to
+the liveliness subscribers as a delete under the key it carries, as zenoh's session tells it. Off,
+as in the zenoh-pico preset, such a retraction tells nothing, as zenoh-pico's session drops it.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -2104,6 +2126,24 @@ the baselines or a manual has; a revision is said in public names and by what it
 '''
 approved_by = "the owner's delegate, 2026-12-13"
 
+[[correction]]
+revision = 82
+records = ["correct-rev-82-thread-names"]
+summary = '''
+A bare put to the groups kept for the puts after it (prepared-group-puts, off by default): a bare put a take sent to every group of the session is sent after it with nothing of the session taken but the place it is sent under, to the same groups, named and stated as the take sent it, which a build without it sends by a take of the session.
+
+Each thread the library starts named by its role and how many of the role's threads were started
+before it (the thread-names capability): the read task's threads are one role, a team's owners
+another and a stream's supervision a third, and a role's threads end in their count, from 00. No
+function, type or value a program uses changes. Off, as in the zenoh-pico preset, a thread keeps
+the name of the thread that started it, as zenoh-pico's tasks are started with no name.
+'''
+reason = '''
+The names the revision gave the threads were a word of the library's own sources, which no file of a
+release may hold; the revision that renames them says the names in use.
+'''
+approved_by = "the owner's delegate, 2026-12-13"
+
 [[capability]]
 id = 1
 name = "link-udp"
@@ -2743,3 +2783,13 @@ since = 82
 id = 148
 name = "thread-names"
 since = 82
+
+[[capability]]
+id = 149
+name = "publication-fallback"
+since = 83
+
+[[capability]]
+id = 150
+name = "unheld-token-retraction"
+since = 83

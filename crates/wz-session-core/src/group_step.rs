@@ -142,12 +142,12 @@ pub trait GroupChains<const MAX_PEERS: usize, G: TableGrowth, W: WordCell> {
     /// Walk `read`'s datagram into `events` from where an earlier walk of it stopped, stopping
     /// before a record `events` takes no other where the read may stop: where it stopped, for the
     /// socket to keep the datagram.
-    fn walk<R: MulticastStatsRecorder + ?Sized>(
+    fn walk<E: EventSink + ?Sized, R: MulticastStatsRecorder + ?Sized>(
         &mut self,
         table: &mut TableRef<'_, MAX_PEERS, G, W>,
         params: &MulticastParams,
         read: GroupRead<'_, Self::Resume>,
-        events: &mut dyn EventSink,
+        events: &mut E,
         stats: &R,
     ) -> Option<Self::Resume>;
     /// At the group's due: let go of the members whose lease lapsed at `now_ms` and the chains
@@ -190,12 +190,12 @@ impl<const MAX_PEERS: usize, G: TableGrowth, W: WordCell> GroupChains<MAX_PEERS,
 {
     type Resume = core::convert::Infallible;
 
-    fn walk<R: MulticastStatsRecorder + ?Sized>(
+    fn walk<E: EventSink + ?Sized, R: MulticastStatsRecorder + ?Sized>(
         &mut self,
         table: &mut TableRef<'_, MAX_PEERS, G, W>,
         params: &MulticastParams,
         read: GroupRead<'_, Self::Resume>,
-        events: &mut dyn EventSink,
+        events: &mut E,
         stats: &R,
     ) -> Option<Self::Resume> {
         let GroupDatagram { bytes, src, now_ms } = read.datagram;
@@ -256,12 +256,12 @@ where
 {
     type Resume = crate::multicast_rx::GroupResume;
 
-    fn walk<R: MulticastStatsRecorder + ?Sized>(
+    fn walk<E: EventSink + ?Sized, R: MulticastStatsRecorder + ?Sized>(
         &mut self,
         table: &mut TableRef<'_, MAX_PEERS, G, W>,
         params: &MulticastParams,
         read: GroupRead<'_, Self::Resume>,
-        events: &mut dyn EventSink,
+        events: &mut E,
         stats: &R,
     ) -> Option<Self::Resume> {
         crate::multicast_rx::dispatch_multicast_inbound_kept(
@@ -315,12 +315,12 @@ where
 {
     type Resume = crate::multicast_rx::GroupResume;
 
-    fn walk<R: MulticastStatsRecorder + ?Sized>(
+    fn walk<E: EventSink + ?Sized, R: MulticastStatsRecorder + ?Sized>(
         &mut self,
         table: &mut TableRef<'_, MAX_PEERS, G, W>,
         params: &MulticastParams,
         read: GroupRead<'_, Self::Resume>,
-        events: &mut dyn EventSink,
+        events: &mut E,
         stats: &R,
     ) -> Option<Self::Resume> {
         crate::multicast_rx::walk_group_kept(
@@ -383,12 +383,12 @@ where
 {
     type Resume = RouterChains::Resume;
 
-    fn walk<R: MulticastStatsRecorder + ?Sized>(
+    fn walk<E: EventSink + ?Sized, R: MulticastStatsRecorder + ?Sized>(
         &mut self,
         table: &mut TableRef<'_, MAX_PEERS, G, W>,
         params: &MulticastParams,
         read: GroupRead<'_, Self::Resume>,
-        events: &mut dyn EventSink,
+        events: &mut E,
         stats: &R,
     ) -> Option<Self::Resume> {
         match self {
@@ -741,17 +741,18 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     /// One read of the step `begun` began: the next datagram the socket holds walked into
     /// `events`, from where an earlier walk of it stopped, or kept where the walk stops inside it
     /// before a record `events` takes no other.
-    pub fn read_one<L, H, Q, R, const MAX_PEERS: usize, G, W2>(
+    pub fn read_one<L, H, Q, R, E, const MAX_PEERS: usize, G, W2>(
         &mut self,
         begun: Begun<'_>,
         parts: &mut StepParts<'_, '_, L, H, Q, MAX_PEERS, G, W2>,
-        events: &mut dyn EventSink,
+        events: &mut E,
         stats: &R,
     ) -> ReadOne
     where
         L: GroupLink + ?Sized,
         Q: GroupChains<MAX_PEERS, G, W2, Resume = P>,
         R: MulticastStatsRecorder + ?Sized,
+        E: EventSink + ?Sized,
         G: TableGrowth,
         W2: WordCell,
     {
@@ -798,15 +799,16 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     /// bound: a lapse a member's admission brought earlier re-armed, and, at the due, the members'
     /// leases and the chains judged, whatever the step read, departures told `events`, and what
     /// is left held as the next due.
-    pub fn settle<L, H, Q, const MAX_PEERS: usize, G, W2>(
+    pub fn settle<L, H, Q, E, const MAX_PEERS: usize, G, W2>(
         &mut self,
         begun: Begun<'_>,
         read_to_bound: bool,
         parts: &mut StepParts<'_, '_, L, H, Q, MAX_PEERS, G, W2>,
-        events: &mut dyn EventSink,
+        events: &mut E,
     ) where
         L: ?Sized,
         Q: GroupChains<MAX_PEERS, G, W2, Resume = P>,
+        E: EventSink + ?Sized,
         G: TableGrowth,
         W2: WordCell,
     {
@@ -845,11 +847,11 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     /// while it takes another ([`Self::read_one`]), then ended ([`Self::settle`]): the order a
     /// read that walks the step's reads as a face's (`StepReads`) keeps too. `Some(outcome)`
     /// once the session ended.
-    pub fn step<L, H, Q, R, const MAX_PEERS: usize, G, W2>(
+    pub fn step<L, H, Q, R, E, const MAX_PEERS: usize, G, W2>(
         &mut self,
         input: StepInput<'_>,
         mut parts: StepParts<'_, '_, L, H, Q, MAX_PEERS, G, W2>,
-        events: &mut dyn EventSink,
+        events: &mut E,
         stats: &R,
     ) -> Option<MulticastOutcome>
     where
@@ -857,6 +859,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         H: GroupHost<L>,
         Q: GroupChains<MAX_PEERS, G, W2, Resume = P>,
         R: MulticastStatsRecorder + ?Sized,
+        E: EventSink + ?Sized,
         G: TableGrowth,
         W2: WordCell,
     {
@@ -976,7 +979,7 @@ where
     W2: WordCell,
 {
     /// End the step its reads were walked for ([`GroupStep::settle`]), departures told `events`.
-    pub fn settle(&mut self, events: &mut dyn EventSink) {
+    pub fn settle<E: EventSink + ?Sized>(&mut self, events: &mut E) {
         let read_to_bound = self.read == self.most.get();
         self.step
             .settle(self.begun, read_to_bound, &mut self.parts, events);
@@ -1228,12 +1231,12 @@ mod tests {
     {
         type Resume = u8;
 
-        fn walk<R: MulticastStatsRecorder + ?Sized>(
+        fn walk<E: EventSink + ?Sized, R: MulticastStatsRecorder + ?Sized>(
             &mut self,
             _table: &mut TableRef<'_, MAX_PEERS, G, W>,
             _params: &MulticastParams,
             _read: GroupRead<'_, u8>,
-            _events: &mut dyn EventSink,
+            _events: &mut E,
             _stats: &R,
         ) -> Option<u8> {
             None

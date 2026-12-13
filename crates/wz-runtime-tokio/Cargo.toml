@@ -273,6 +273,8 @@ adminspace-core = [
 adminspace-metrics = [
     "adminspace-core",
     "wz-admin/adminspace-metrics",
+    # The node's registry (`node_stats`) is handed to the leg whatever the build counts.
+    "wz-admin/adminspace-stats",
     "query-selector-parameters",
 ]
 # metrics-gzip — the metrics leg compressed as upstream's is, gzipped unless a GET states

@@ -503,9 +503,10 @@ mod config_disposition_tests {
 
     /// A key the reader honours that the engine of this library's sessions drops is answered
     /// declared unhonoured and left out of the enumeration: the tokio engine closes no link when
-    /// its peer's chain expires, and the cooperative one holds no session's own interests to the
-    /// timeout a document states and hosts no plugin, and weighs its links by the document's
-    /// weights where the library holds a node and nowhere else. The cooperative engine closes a
+    /// its peer's chain expires, and the cooperative one hosts no plugin, holds a current interest
+    /// to the timeout a document states where the library asks one, for a liveliness get or for a
+    /// node's clients, and weighs its links by the document's weights where the library holds a
+    /// node. The cooperative engine closes a
     /// `tls/` or `quic/` link at its peer's expiry, so there the key of it is honoured and
     /// enumerated. A key both act on whenever it is read is honoured and enumerated by either
     /// (the CONTROL). Turned red by the door answering the reader's word whatever the engine, or
@@ -529,8 +530,9 @@ mod config_disposition_tests {
             }
         };
         let weighs = tokio || cfg!(feature = "router-node");
+        let bounds = weighs || cfg!(feature = "liveliness-get");
         for (key, drops) in [
-            ("routing/interests/timeout", !tokio),
+            ("routing/interests/timeout", !bounds),
             ("routing/router/linkstate/transport_weights", !weighs),
             ("plugins", !tokio),
         ] {
