@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Hold the foreign witnesses by name instead of by a count.
+'''
+changes = '''
+- fix(gates): Hold the foreign witnesses of Layer A4 by name.
+'''
+verification = '''
+- the two new witnesses named against the declared count; crossimpl_links selftest; static gates
+'''
+carry = '''
+- the lane A4 is run on main after the landing; a witness added and lost before the list is written is not seen yet
+'''
