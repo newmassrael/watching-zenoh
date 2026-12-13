@@ -96,12 +96,13 @@ class Refused(Exception):
 
 class Profile:
     """One callgrind file: the exclusive Ir of each function (by name, every node of the name merged),
-    the Ir of each call arc (caller name to callee name, inclusive), how many times each function was
-    called (every caller's calls= summed), and the file's total."""
+    the Ir of each call arc (caller name to callee name, inclusive) and its calls, how many times each
+    function was called (every caller's calls= summed), and the file's total."""
 
     def __init__(self) -> None:
         self.exclusive: dict[str, int] = {}
         self.arcs: dict[str, dict[str, int]] = {}
+        self.arc_calls: dict[str, dict[str, int]] = {}
         self.calls: dict[str, int] = {}
         self.total = 0
         self.summary: int | None = None
@@ -172,7 +173,11 @@ def parse_callgrind(text: str, where: str) -> Profile:
                 callee = name
         elif key == "calls":
             if callee is not None:
-                prof.calls[callee] = prof.calls.get(callee, 0) + int(value.split()[0])
+                times = int(value.split()[0])
+                prof.calls[callee] = prof.calls.get(callee, 0) + times
+                if current is not None:
+                    of_caller = prof.arc_calls.setdefault(current, {})
+                    of_caller[callee] = of_caller.get(callee, 0) + times
             call_cost_next = True
     if prof.summary is not None and prof.summary != prof.total:
         raise Refused(f"{where}: its functions' own costs add up to {prof.total}, its summary says {prof.summary}")
@@ -281,6 +286,10 @@ def merged(profiles: list[Profile]) -> Profile:
             into = whole.arcs.setdefault(caller, {})
             for callee, cost in callees.items():
                 into[callee] = into.get(callee, 0) + cost
+        for caller, called in prof.arc_calls.items():
+            times = whole.arc_calls.setdefault(caller, {})
+            for callee, count in called.items():
+                times[callee] = times.get(callee, 0) + count
         for callee, count in prof.calls.items():
             whole.calls[callee] = whole.calls.get(callee, 0) + count
         whole.total += prof.total
@@ -661,6 +670,7 @@ def cmd_selftest() -> int:
     expect("a call's cost is its arc's, not the caller's own", prof.arcs["z_get"]["send_request"], 170)
     expect("an arc named by its number", prof.arcs["send_request"]["memcpy"], 20)
     expect("a function's calls: every caller's calls= summed", prof.calls.get("memcpy"), 3)
+    expect("an arc's calls are its caller's alone", prof.arc_calls["send_request"]["memcpy"], 2)
     refused("a summary its functions do not add up to",
             lambda: parse_callgrind(callgrind_text(10, 100, 50, 30, 20, 40, 60, 5).replace("summary: 315", "summary: 316"), "s"))
     refused("a function named by a number never defined", lambda: parse_callgrind(

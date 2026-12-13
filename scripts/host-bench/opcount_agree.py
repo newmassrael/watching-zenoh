@@ -44,6 +44,7 @@ import argparse
 import pathlib
 import sys
 import tempfile
+from typing import NamedTuple
 
 SETTINGS = ("tree", "ops", "transport", "separate_threads", "get_link", "arms", "base")
 SETTING_PREFIXES = ("counts ",)
@@ -59,14 +60,25 @@ class Refused(Exception):
     """An input this reader does not take; exit 2."""
 
 
-class Run:
-    """One run's record (key to value) and cells ((operation, role, arm, figure) to Ir per operation,
-    figure being per or net)."""
+class Waits(NamedTuple):
+    """What scripts/lib/opcount_waits.py read of a cell: its Ir per operation outside the waits, the waits of an
+    operation, and the Ir of one wait."""
 
-    def __init__(self, where: str, record: dict[str, str], cells: dict[tuple[str, str, str, str], float]) -> None:
+    held: float
+    waits: float
+    each: float
+
+
+class Run:
+    """One run's record (key to value), cells ((operation, role, arm, figure) to Ir per operation,
+    figure being per or net) and, of the arms whose waits were read, waits ((operation, role, arm))."""
+
+    def __init__(self, where: str, record: dict[str, str], cells: dict[tuple[str, str, str, str], float],
+                 waits: dict[tuple[str, str, str], Waits] | None = None) -> None:
         self.where = where
         self.record = record
         self.cells = cells
+        self.waits = waits or {}
 
 
 def read_record(text: str, where: str) -> dict[str, str]:
@@ -107,14 +119,37 @@ def read_cells(text: str, where: str) -> dict[tuple[str, str, str, str], float]:
     return cells
 
 
+def read_waits(text: str, where: str) -> dict[tuple[str, str, str], Waits]:
+    out: dict[tuple[str, str, str], Waits] = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        fields = line.split("\t")
+        if len(fields) != 6:
+            raise Refused(f"{where}:{number}: {len(fields)} fields, not 6: {line!r}")
+        op, arm, role, *figures = fields
+        if arm not in ARMS:
+            raise Refused(f"{where}:{number}: arm {arm!r} is not {', '.join(ARMS)}")
+        if (op, role, arm) in out:
+            raise Refused(f"{where}:{number}: {op} {role} {arm} twice")
+        try:
+            out[(op, role, arm)] = Waits(*(float(figure) for figure in figures))
+        except ValueError as err:
+            raise Refused(f"{where}:{number}: not a figure: {line!r}") from err
+    return out
+
+
 def read_run(directory: pathlib.Path) -> Run:
+    """A run, with no waits where it left no waits.tsv."""
     record_path = directory / "record.txt"
     cells_path = directory / "per-op.tsv"
+    waits_path = directory / "waits.tsv"
     for path in (record_path, cells_path):
         if not path.is_file():
             raise Refused(f"{path}: no such file")
     return Run(str(directory), read_record(record_path.read_text(encoding="utf-8"), str(record_path)),
-               read_cells(cells_path.read_text(encoding="utf-8"), str(cells_path)))
+               read_cells(cells_path.read_text(encoding="utf-8"), str(cells_path)),
+               read_waits(waits_path.read_text(encoding="utf-8"), str(waits_path)) if waits_path.is_file() else {})
 
 
 def keys_of(a: Run, b: Run, names: tuple[str, ...], prefixes: tuple[str, ...]) -> list[str]:
@@ -247,6 +282,14 @@ def cmd_selftest() -> int:
         refused("another tree", lambda: compare(a, run("e", run_text(tree="def"), cells_text()), REL, ABS))
         expect("a pair of counts has arm B", run("n", run_text(), "put\tB\top\t2540.0\t-\n").cells,
                {("put", "op", "B", "per"): 2540.0})
+        (root / "n" / "waits.tsv").write_text("put\tB\top\t2401.5\t0.001\t288.35\n", encoding="utf-8")
+        expect("the waits beside the cells", read_run(root / "n").waits,
+               {("put", "op", "B"): Waits(2401.5, 0.001, 288.35)})
+        expect("a run that left none has none", a.waits, {})
+        refused("waits of five fields", lambda: read_waits("put\tB\top\t2401.5\t0.001\n", "s"))
+        refused("waits that are no figure", lambda: read_waits("put\tB\top\tmany\t0.001\t288.35\n", "s"))
+        refused("the waits of a cell twice", lambda: read_waits("put\tB\top\t1\t0\t288\n" * 2, "s"))
+        refused("the waits of an arm no run has", lambda: read_waits("put\tX\top\t1\t0\t288\n", "s"))
         refused("another count", lambda: compare(a, run("f", run_text(counts="1000 6000"), cells_text()), REL, ABS))
         refused("no per-op.tsv", lambda: run("g", run_text(), None))
         refused("a row of four fields", lambda: run("h", run_text(), "put\tP\top\t2540.0\n"))

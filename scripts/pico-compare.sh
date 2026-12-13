@@ -55,7 +55,7 @@
 #                                             opprofile's counts on a machine shared with other work: the same runs,
 #                                             with a run whose count ended past its time tried again and never
 #                                             taken (THE COUNT ON ANY MACHINE, opprofile below); the run's record,
-#                                             per-op.tsv and report also left under
+#                                             per-op.tsv, waits.tsv and report also left under
 #                                             target/pico-compare/opcount-last/<host>/, which
 #                                             scripts/host-bench/opcount_agree.py reads two of
 #   scripts/pico-compare.sh opcount-pair <commit> [ops] [size]
@@ -2347,12 +2347,13 @@ subprofile_c() {
 # cost every other paced operation carries and which the summary takes off the op role ("net"; declare-recv runs no
 # loop, so its net is its line). The peer of every operation but get is count_sub of the same library, listening and
 # not counted. [ops] is a comma list (all of them), [size] the payload of a put and of a reply (8). The counts:
-# PICO_CMP_OPPROF_BASE and PICO_CMP_OPPROF_COUNT (2000 and 12000), PICO_CMP_OPPROF_GET_BASE and _GET_COUNT (200 and
-# 1200), PICO_CMP_OPPROF_OPEN_BASE and _OPEN_COUNT (20 and 120), PICO_CMP_OPPROF_DECL_BASE and _DECL_COUNT (16 and
-# 80). put-batched (op_probe.c), the put in the session's batch window of PICO_CMP_OPPROF_WINDOW (16) puts, is
-# measured only where [ops] names it (OPPROF_NAMED_OPS), its counts whole windows. Each run's span begins at one
-# instant every counted
+# PICO_CMP_OPPROF_BASE and PICO_CMP_OPPROF_COUNT (2000 and 12000), PICO_CMP_OPPROF_GET_BASE and _GET_COUNT (400 and
+# 1200; THE WAITS below), PICO_CMP_OPPROF_OPEN_BASE and _OPEN_COUNT (20 and 120), PICO_CMP_OPPROF_DECL_BASE and
+# _DECL_COUNT (16 and 80). put-batched (op_probe.c), the put in the session's batch window of PICO_CMP_OPPROF_WINDOW
+# (16) puts, is measured only where [ops] names it (OPPROF_NAMED_OPS), its counts whole windows. Each run's span
+# begins at one instant every counted
 # process is given (-a -, scripts/host-bench/bench_window.h) once each has said it is ready, an event and not a
+
 # time: the instant is written to their standard input then, so a slow start of a process under valgrind delays
 # the run and cannot make it miss its instant (opprofile_trial). The peer is ready once its entity is declared,
 # and the operation once its session knows the peer's entity, by the matching status of a querier or a publisher;
@@ -2424,6 +2425,16 @@ subprofile_c() {
 # thread started in; then each thread's top functions, and the stages of each thread and of all of them as one
 # where the operation has stages. Left as threads-<op>-<arm>.tsv and in report.txt.
 #
+# THE WAITS. A session's read task waits for its link at most Z_CONFIG_SOCKET_TIMEOUT (100 ms) at a time, so a run
+# holds some 260 waits that found nothing, and how many is the life of the process and the host's scheduling. For a
+# wz arm whose run is one file, scripts/lib/opcount_waits.py reads each cell's two files again with every wait taken
+# out: what an operation executes outside them, the waits of an operation and what one wait executes, left as
+# waits.tsv, which scripts/lib/opcount_ratchet.py judges. It moves no line above. The turn the read task makes after
+# a wait that found nothing stays in both figures, so the runs of a cell are paced to have as many of them: a get
+# every 100 ms raced the wait's own end, and 200 gets in 20 s waited 274 times in one run and 300 in another of the
+# same library. The smaller count of the get is 400 for that, a get every 50 ms, so that no wait of its span ends by
+# its time.
+#
 # THE COUNT ON ANY MACHINE (opcount). callgrind counts the instructions a program executed and not the time they
 # took: valgrind runs the program's threads one at a time and gives it a CPUID of its own, one of a few fixed tables
 # chosen by flags of the host (valgrind_cpuid in record.txt), so a neighbour on the machine moves no count by being
@@ -2440,8 +2451,8 @@ subprofile_c() {
 # what the tolerance of scripts/host-bench/opcount_agree.py is for, which reads two runs of one tree, on two
 # machines, against each other cell by cell. record.txt names the instrument a count depends on besides the tree:
 # the C library, valgrind, the CPUID class, the compilers and each counted binary's SHA-256. opcount leaves the
-# run's record.txt, per-op.tsv and report.txt under target/pico-compare/opcount-last/<host>/ as well, emptied at
-# its start, which `bx --command pico-opcount` brings back beside the other machines' runs.
+# run's record.txt, per-op.tsv, waits.tsv and report.txt under target/pico-compare/opcount-last/<host>/ as well,
+# emptied at its start, which `bx --command pico-opcount` brings back beside the other machines' runs.
 #
 # THE PAIR OF COUNTS (opcount-pair). A count says what a change cost only beside one read with the same instrument, and
 # the instrument moves: valgrind, the compilers, the C library, the probes, this script. So opcount-pair reads the
@@ -2649,7 +2660,7 @@ opprofile_declares() {
 # opprofile_counts <op>: the smaller and the larger count of <op>.
 opprofile_counts() {
     case "$1" in
-        get) echo "${PICO_CMP_OPPROF_GET_BASE:-200} ${PICO_CMP_OPPROF_GET_COUNT:-1200}" ;;
+        get) echo "${PICO_CMP_OPPROF_GET_BASE:-400} ${PICO_CMP_OPPROF_GET_COUNT:-1200}" ;;
         open) echo "${PICO_CMP_OPPROF_OPEN_BASE:-20} ${PICO_CMP_OPPROF_OPEN_COUNT:-120}" ;;
         declare-recv) echo "${PICO_CMP_OPPROF_DECL_BASE:-16} ${PICO_CMP_OPPROF_DECL_COUNT:-80}" ;;
         *) echo "${PICO_CMP_OPPROF_BASE:-2000} ${PICO_CMP_OPPROF_COUNT:-12000}" ;;
@@ -2834,9 +2845,22 @@ opprofile_role() {
         opprofile_threads "$op" "$variant" "$lo" "$hi" "$ops" "$base" "$count" "$run"
         return 0
     fi
+    opprofile_waits "$op" "$variant" op "$ops" "$lo.callgrind" "$hi.callgrind" "$run"
     echo "  op=$op arm=$variant role=op: top 20 functions by Ir per operation, self (inclusive=no):"
     opprofile_tables "$ops" "$lo" "$hi" "$lo.callgrind" "$hi.callgrind"
     return 0
+}
+
+# opprofile_waits <op> <variant> <role> <ops> <lo file> <hi file> <run>: the cell of a wz arm with its waits taken out
+# (THE WAITS above), appended to <run>/waits.tsv; nothing for zenoh-pico's, whose executor waits in functions of its
+# own. A read the reader refuses is said and changes no exit status: the line stands, and the ratchet, which judges
+# this figure, has none of the cell to judge.
+opprofile_waits() {
+    local op="$1" variant="$2" role="$3" ops="$4" lo="$5" hi="$6" run="$7"
+    [ "$variant" != P ] || return 0
+    python3 -I "$root/scripts/lib/opcount_waits.py" --lo "$lo" --hi "$hi" --ops "$ops" --op "$op" --arm "$variant" \
+        --role "$role" --tsv "$run/waits.tsv" 2>&1 \
+        || echo "  op=$op arm=$variant role=$role: its waits were not read, so it has no row in waits.tsv"
 }
 
 # opprofile_threads <op> <variant> <lo stem> <hi stem> <ops> <base> <count> <run>: the op role's line of one arm by
@@ -2926,6 +2950,7 @@ opprofile_peer() {
     net="$(awk -v a="$ir_0" -v b="$ir_hi" -v m="$((in_hi - in_0))" 'BEGIN { printf "%.1f", (b - a) / m }')"
     echo "  op=get arm=$variant role=peer: Ir in the window n=0 $ir_0, n=$base $ir_lo, n=$count $ir_hi; per query $per (over $((in_hi - in_lo))); net $net (n=$count past the idle run, over $((in_hi - in_0)))"
     printf '%s\t%s\t%s\t%s\t%s\n' get "$variant" peer "$per" "$net" >>"$run/per-op.tsv"
+    opprofile_waits get "$variant" peer "$((in_hi - in_lo))" "$cg_lo" "$cg_hi" "$run"
     opprofile_turns "$variant" "$cg_0" "$cg_lo" "$cg_hi" "$in_0" "$in_hi" "$base" "$count"
     echo "  op=get arm=$variant role=peer: top 20 functions by Ir per query, self (inclusive=no):"
     opprofile_tables "$((in_hi - in_lo))" "$lo.peer" "$hi.peer" "$cg_lo" "$cg_hi"
@@ -3143,6 +3168,7 @@ opprofile() {
     bench_keep_last opprofile "$run"
     mkdir -p "$run"
     : >"$run/per-op.tsv"
+    : >"$run/waits.tsv"
     last="$WZ_ARTIFACTS/target/pico-compare/opcount-last/$(hostname)"
     if opprofile_count_only; then
         rm -rf "$last"
@@ -3207,10 +3233,10 @@ opprofile() {
         opprofile_queryable_alone "$op" || opprofile_stages "$op" "$base" "$count" "$run"
     done
     opprofile_summary "$run/per-op.tsv" | tee -a "$run/report.txt"
-    echo "pico-compare: opprofile run $run (report.txt, record.txt, per-op.tsv, each run's files)"
+    echo "pico-compare: opprofile run $run (report.txt, record.txt, per-op.tsv, waits.tsv, each run's files)"
     if opprofile_count_only; then
-        cp "$run/record.txt" "$run/per-op.tsv" "$run/report.txt" "$last/"
-        echo "pico-compare: opcount: record.txt, per-op.tsv and report.txt also in $last"
+        cp "$run/record.txt" "$run/per-op.tsv" "$run/waits.tsv" "$run/report.txt" "$last/"
+        echo "pico-compare: opcount: record.txt, per-op.tsv, waits.tsv and report.txt also in $last"
     fi
     return "$status"
 }
@@ -4676,6 +4702,19 @@ selftest() {
         "$held" "42/"
     selftest_check "opprofile_calls: a function's calls are summed over a run's threads kept apart" \
         "$(PICO_CMP_SEPARATE_THREADS=1 opprofile_calls "$dir/threads" recv)" 3
+    for n in 10 14; do
+        printf '%s\n' 'events: Ir' "summary: $((100 * n + 30))" 'fn=(1) pump' "0 $((90 * n + 10))" \
+            'cfn=(2) wz_runtime_posix::net::poll_on' "calls=$((n / 2)) 0" "0 $((10 * n + 20))" 'fn=(2)' \
+            "0 $((10 * n + 20))" >"$dir/waits-$n.callgrind"
+    done
+    held="$(opprofile_waits get W op 2 "$dir/waits-10.callgrind" "$dir/waits-14.callgrind" "$dir")"
+    selftest_check "opprofile_waits: an operation outside its waits, its waits and one of them" \
+        "$(tr '\t' ' ' <"$dir/waits.tsv")" "get W op 180.0 1.000 22.86"
+    held="$(opprofile_waits get P op 2 "$dir/waits-10.callgrind" "$dir/waits-14.callgrind" "$dir")"
+    selftest_check "opprofile_waits: zenoh-pico's arm has none" "$held/$(wc -l <"$dir/waits.tsv")" "/1"
+    held="$(opprofile_waits get W op 2 "$dir/calls.callgrind" "$dir/waits-14.callgrind" "$dir" | tail -n 1)"
+    selftest_check "opprofile_waits: a run that does not read is said and leaves no row" \
+        "$held/$(wc -l <"$dir/waits.tsv")" "  op=get arm=W role=op: its waits were not read, so it has no row in waits.tsv/1"
     printf '%s\n' 'op_probe: ready' 'op_probe op=get done=3' '==7== I   refs:      12' >"$dir/said"
     selftest_check "bench_said reads a program's own last line past valgrind's" \
         "$(bench_said "$dir/said")" "op_probe op=get done=3"
