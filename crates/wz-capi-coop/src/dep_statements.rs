@@ -136,11 +136,12 @@ pub(crate) const STATEMENTS: [Statement; 49] = [
         cfg: None,
         asked_by: Asker::Feature(&["CARGO_FEATURE_ADMIN_SPACE"]),
     },
-    // No group of the engine is a face of its router.
+    // A node's router holds each group the session joins as a face (`src/engine/router_role.rs`,
+    // `CoopHost::GroupTx`).
     Statement {
         var: "DEP_WZ_ROUTER_CORE_ROUTER_MULTICAST_FACES",
         cfg: Some("wz_router_multicast_faces"),
-        asked_by: Asker::Nobody,
+        asked_by: ROUTES,
     },
     Statement {
         var: "DEP_WZ_ROUTER_CORE_SHARED_KEY_IDS",

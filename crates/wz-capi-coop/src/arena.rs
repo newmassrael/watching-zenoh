@@ -3665,9 +3665,18 @@ pub(crate) const MAX_FACE_SETS: usize =
 
 /// The words of a set of the places of a session's rooms, a bit for each face a session holds at
 /// most ([`MAX_FACE_SETS`]).
+#[cfg(any(
+    all(test, feature = "std"),
+    wz_face_sets,
+    wz_leaders,
+    not(wz_told_at_once),
+    feature = "group",
+    all(wz_one_lock, feature = "listen")
+))]
 pub(crate) const FACE_SLOT_WORDS: usize = MAX_FACE_SETS.div_ceil(u64::BITS as usize);
 
 /// The faces a droppable publish that found the session held was dropped on.
+#[cfg(wz_face_sets)]
 pub(crate) type DroppedOn = wz_session_core::handed::FaceSlots<FACE_SLOT_WORDS>;
 
 /// The publishes a session keeps for the faces they were not dropped on, of the storage of the

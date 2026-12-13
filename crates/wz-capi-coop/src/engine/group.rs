@@ -65,6 +65,7 @@ use wz_session_core::multicast_tx::{
 #[cfg(any(
     feature = "transport-shm",
     feature = "access-acl-multicast",
+    feature = "router",
     all(
         test,
         feature = "std",
@@ -2645,6 +2646,22 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         self.link.is_some_and(|link| link.is_open())
     }
 
+    /// Send `send`, what the session's router routes to the group (`CoopHost::group_push`),
+    /// through the group's stage in the form the group writes its declarations in, as the
+    /// session's own put is sent, by a holder of the row's send place, which ends its send as
+    /// every holder does (`Self::left`): whether the group took it. A group whose link is not
+    /// open takes nothing, and one with no room drops it as a congested put is dropped.
+    #[cfg(feature = "router")]
+    pub(super) fn relay(&self, send: &OwnedSend) -> bool {
+        let pushed = self.is_live()
+            && matches!(
+                with_send(send, self.stage.declare_form(), |message| self
+                    .push(&message)),
+                Some(PushOutcome::Pushed)
+            );
+        self.left();
+        pushed
+    }
     /// Send the group its JOIN now, through the row's send place its caller holds, as zenoh-pico's
     /// `zp_send_join` sends one: whether it left. One the socket had no room for is asked of the
     /// session's next step, in the join's cells (`RowCells::ask_join`).

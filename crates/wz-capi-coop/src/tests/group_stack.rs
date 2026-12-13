@@ -328,6 +328,46 @@ impl Turns {
         Ok(engine)
     }
 
+    /// A session of `config` over `links` under `policy`, holding `key_ids`, stepped by each turn
+    /// from here, its open taken only as far as its first dial is begun (`OpenUntil::DialBegun`):
+    /// the turns, not the open, complete a handshake, as no other session is stepped while an open
+    /// waits. What the tests of a node's group open (`tests/router_group.rs`).
+    #[cfg(all(
+        feature = "router",
+        feature = "app-transport",
+        feature = "multicast-beside-unicast"
+    ))]
+    pub(super) fn open_links_begun(
+        &self,
+        links: AppLinks,
+        config: CoopConfig,
+        policy: wz_session_core::policy::SessionPolicy,
+        key_ids: crate::OpenKeyIds,
+    ) -> Result<EngineHold<WorldMember>, OpenError> {
+        use crate::open_source::OpenSource;
+        let storage = crate::arena::OpenStorage {
+            memory: &crate::arena::AllocatorMemory,
+            plan: crate::arena::PlanFrom::config(),
+        };
+        let engine = (move || config)
+            .open_with(|input| {
+                WorldMember::assemble(
+                    links,
+                    self.sim.clock(),
+                    self.sim.entropy(),
+                    input,
+                    policy,
+                    key_ids,
+                    storage,
+                )
+            })
+            .and_then(|engine| {
+                WorldMember::open_assembled_until(engine, crate::OpenUntil::DialBegun)
+            })?;
+        self.members.borrow_mut().push(engine.clone());
+        Ok(engine)
+    }
+
     /// Open a session for `member` over a stack of `network`, stepped by each turn from here:
     /// what the tests of a group's traffic policy open (`tests/group_rules.rs`).
     #[cfg(feature = "interceptors")]

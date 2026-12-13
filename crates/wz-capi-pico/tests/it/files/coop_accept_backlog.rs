@@ -346,7 +346,7 @@ mod churn {
     /// cannot take yet, or that leaves its port held after a handshake ends.
     #[test]
     fn stable_and_churned_sessions_dialling_a_listener_of_one_handshake_all_open() {
-        let _program = crate::programs::admit();
+        let _program = crate::programs::admit_sessions(1 + STABLE + CHURNERS);
         let port = free_port();
         let endpoint = format!("tcp/127.0.0.1:{port}");
         let limits = Some("MAX_ACCEPT_PENDING=1,MAX_FACES=10");

@@ -56,6 +56,7 @@ const FILTER_KEY: &str = "demo/foreign/pub";
 
 /// The Interest of the client's write filter: the first id its session gives one, the open having
 /// spent none.
+#[cfg(feature = "push")]
 const FILTER_INTEREST: u64 = 2;
 
 /// The policies of a listener whose links answer their peers' Interests (the `interest-answer`
@@ -141,7 +142,7 @@ fn the_client_asks(
 /// that names its key by the sender's mapping resolved in the receiver's, an aggregated Interest
 /// answered with nothing, or a link that drops its peer's Interest under the policy on
 /// (`lent_interest`).
-#[cfg(feature = "interest-answer")]
+#[cfg(all(feature = "push", feature = "interest-answer"))]
 #[test]
 fn a_listener_answers_the_interest_of_a_pico_clients_write_filter() {
     let policy = answering();
@@ -333,6 +334,7 @@ fn a_coop_clients_queriers_match_a_coop_listeners_queryable_as_its_completeness_
 /// default. No `DeclareFinal` and no declaration name Interest 2. The CONTROL is the client's put
 /// after the Interest, which the listener hears, so the Interest was read and not lost on the way.
 /// Turned red by an answer that reaches a link that answers none.
+#[cfg(feature = "push")]
 #[test]
 fn a_listener_that_answers_no_interest_leaves_a_pico_clients_filter_unanswered() {
     each_seed(|seed| {

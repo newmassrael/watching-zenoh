@@ -153,10 +153,10 @@ pub fn scout_window<U: DatagramSocket<Net = ()> + Send + 'static, C: ClockSource
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::collections::VecDeque;
+    use alloc::vec::Vec;
+    use core::cell::RefCell;
     use core::net::{Ipv4Addr, Ipv6Addr};
-    use std::cell::RefCell;
-    use std::collections::VecDeque;
-    use std::vec::Vec;
     use wz_runtime_coop::udp_link::Received;
 
     /// A socket that hands out what the test queued, each copied into the buffer it is given.

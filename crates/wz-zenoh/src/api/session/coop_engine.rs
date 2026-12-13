@@ -2443,17 +2443,23 @@ mod tests {
         }
     }
 
-    /// A router told to join a multicast group is refused by what its router does not carry and
-    /// opens nothing. Turned red by a node opened with a group its router routes nothing into.
+    /// A router told to join a second multicast group is refused by name and opens nothing: its
+    /// router holds one group as a face. Turned red by a node opened with both groups.
     #[cfg(feature = "transport_udp")]
     #[test]
-    fn a_router_that_joins_a_multicast_group_is_refused_by_name() {
-        let group = format!(r#""udp/224.0.0.225:{}""#, free_port());
-        let Err(refused) = crate::open(router(&group, 0)).wait() else {
-            panic!("a router that joins a group opened");
+    fn a_router_that_joins_two_multicast_groups_is_refused_by_name() {
+        let groups = format!(
+            r#""udp/224.0.0.225:{}", "udp/224.0.0.226:{}""#,
+            free_port(),
+            free_port()
+        );
+        let Err(refused) = crate::open(router(&groups, 0)).wait() else {
+            panic!("a router that joins two groups opened");
         };
         assert!(
-            refused.to_string().contains("a multicast group"),
+            refused
+                .to_string()
+                .contains("more than one multicast group"),
             "{refused}"
         );
     }

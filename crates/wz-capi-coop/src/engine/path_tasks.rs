@@ -52,8 +52,10 @@ use reads::ReadHeld;
 // A path's dispatch task holds back its receive task's read, so it runs where that runs.
 #[cfg(feature = "link-dispatch")]
 mod dispatch;
+#[cfg(all(feature = "link-dispatch", feature = "push"))]
+pub(super) use dispatch::Came;
 #[cfg(feature = "link-dispatch")]
-pub(super) use dispatch::{Came, DispatchLanes};
+pub(super) use dispatch::DispatchLanes;
 #[cfg(feature = "link-dispatch")]
 use dispatch::{DispatchHeld, DISPATCH_TASK};
 

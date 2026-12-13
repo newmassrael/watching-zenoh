@@ -66,11 +66,66 @@ node's clock has a say in each sample. What a Push kept stands on, and what forg
 
 A frame whose records hit none of the four learns at most four of them and reads the rest through.
 
+### The delivery plan of a key a peer declared
+
+Where the build carries the receive key plans (`rx-key-plans`, off by default), past the four
+Pushes a reader keeps, a Push on a key its peer declared and names by its id alone is handed to the
+rows its key's delivery plan names, with no row matched: the session's tables are
+split into a control plane, which writes the rows, and a data plane, which reads what the rows
+compiled to for the key (RFC 3746, the ForCES framework: the RIB decides and the FIB it compiles
+forwards).
+
+| part | what it is | where |
+|---|---|---|
+| the plan | the rows of the one table of entities whose patterns meet the key, a bit for each place (`PlannedRows`), and the count of moves they were compiled under | the row of the peer's alias of the key (`id_map::AliasRow`, `KeyPlan`), found by the scan that finds the key |
+| the count of moves | moved by every row written (`SubscriberPlace::write_listener`) and every row undeclared (`SessionTables::undeclare_listener`); a key gate replaced moves nothing, as a plan holds nothing of the gate | the session's tables (`plan_epoch`) |
+| what a message read | the plan's rows and the count, a value the message carries across the pins of its walk (`Planned`) | the lend that resolved the key (`LocalSubscribers::read_plan`) |
+
+A declaration writes no plan: it moves the count, and a plan compiled under another count is
+compiled again as it is next read, so a move costs one compile for each key read after it, and a
+message where nothing moved compiles nothing. A walk let go between its pins compiles again at the
+pin after a move, from the row it stopped at. The key gate is asked of each message, once, at its
+first pin, and whether a row named hears the message (its locality and the links it is limited to)
+is read off the row as it is taken: one plan answers a message from any face. Once in `u32::MAX`
+moves the count comes to its last value, where no plan is current; before it reads a plan again,
+the holder of the faces walks every face's aliases once, forgetting each plan
+(`PeerTables::forget_plans`), and the count starts again at 1 (`SessionTables::turn_plans`), so
+no plan compiled before the turn is read under a count the turn hands out again.
+
+A plan lies where a message names a key by an alias, and nowhere else: its memory is spent on the
+keys that are named that way, and it comes and goes with its alias. A key two peers declare has a
+plan in each alias's row, each compiled on its own and again on its own after a move: two plans and
+two compiles where one key row shared by the aliases would hold one, the price of keeping no row
+for keys no alias names. The static policy, whose alias rows hold their keys' whole buffers inline,
+keeps no plan (`Storage::PlanPresence`), and its peers' messages walk the rows. A message that
+names its key by its text, the session's own put, a token and a query walk the rows, each row's
+pattern matched against the key, and compile no plan.
+
+A build without `rx-key-plans` keeps no plan under any policy (`bounded::KeyPlans` is `Absent`):
+the plan's field of an alias row, the count of moves and its turn take no byte, the reading and
+forgetting of plans compile to nothing, and every message walks the rows by the one body a build
+with plans walks a key no alias names by (`SessionTables::walk_rows`, `WalkRows::Matched`). The
+plans buy time per message at a cost in code, so no image that holds its size against zenoh-pico
+carries them, and the profiles that measure time turn them on.
+
 ## Size
 
 The caches are host forms': the MCU images must not grow, which each step's reading of the three
 images (`size_verdict`) says. P1 is the common code's and is weighed there; P2 and P3 are the
-form's whose faces each keep a place to send under, and R1 and R2 are gated by `wz_push_runs`.
+form's whose faces each keep a place to send under. The receive's plans are every form's but the
+static policy's, in a build that carries them: their code is beside the matcher's walk, which
+every message that names no plan still takes, and their memory is the plans' table above. The
+images held against zenoh-pico are built without them and pay neither.
+
+## What is left
+
+- The static policy walks the rows for every Push (`Storage::PlanPresence` is `Absent` there).
+  Once the MCU receive cell is measured against zenoh-pico, a loss there is answered by a plan
+  designed for the static policy, one that does not keep a second key buffer.
+- The per-link keeping of repeated Pushes (`engine/repeats.rs`) still stands beside the plans;
+  it goes as "What goes" says, in a change of its own.
+- The plans are read in place, one copy, under the session's hold; the two copies for readers
+  apart from the control plane are not built yet.
 
 ## What is not this document's
 

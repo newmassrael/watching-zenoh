@@ -2967,7 +2967,7 @@ mod tests {
     ))]
     #[test]
     fn composed_recovery_refills_gap_from_cache_over_loopback() {
-        use crate::advanced_cache::{AdvancedCache, CacheConfig, CachedSample};
+        use crate::advanced_cache::{AdvancedCache, CacheConfig, SampleBody};
         use wz_session_core::sample::TimestampHint;
 
         let (actions, _driver) = crate::test_fixtures::recording_actions();
@@ -2995,13 +2995,11 @@ mod tests {
         )
         .expect("advanced cache declares");
         for sn in 0u8..5 {
-            cache.cache_sample(CachedSample::new(
-                "demo/data",
-                vec![sn],
-                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
-                TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
-                crate::sample::SampleKind::Put,
-            ));
+            cache.store().retain(
+                SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
+                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
+            );
         }
 
         // The recovering subscriber; recovery GET pinned to SessionLocal (the
@@ -3080,7 +3078,7 @@ mod tests {
     ))]
     #[test]
     fn composed_recovery_replays_a_cached_delete_as_a_delete() {
-        use crate::advanced_cache::{AdvancedCache, CacheConfig, CachedSample};
+        use crate::advanced_cache::{AdvancedCache, CacheConfig, SampleBody};
         use crate::sample::SampleKind;
         use wz_session_core::sample::TimestampHint;
 
@@ -3110,17 +3108,20 @@ mod tests {
             } else {
                 SampleKind::Put
             };
-            cache.cache_sample(CachedSample::new(
-                "demo/data",
-                if kind == SampleKind::Del {
-                    Vec::new()
-                } else {
-                    vec![sn]
-                },
-                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
-                TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
-                kind,
-            ));
+            let payload = [sn];
+            cache.store().retain(
+                SampleBody::of(
+                    "demo/data",
+                    if kind == SampleKind::Del {
+                        &[]
+                    } else {
+                        &payload
+                    },
+                    kind,
+                ),
+                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
+            );
         }
 
         // Record (kind, payload) — a Del rebuilt as an empty Put would be
@@ -3206,7 +3207,7 @@ mod tests {
     ))]
     #[test]
     fn composed_periodic_tick_recovers_lost_last_sample() {
-        use crate::advanced_cache::{AdvancedCache, CacheConfig, CachedSample};
+        use crate::advanced_cache::{AdvancedCache, CacheConfig, SampleBody};
         use wz_session_core::sample::TimestampHint;
 
         let (actions, _driver) = crate::test_fixtures::recording_actions();
@@ -3228,13 +3229,11 @@ mod tests {
         )
         .expect("advanced cache declares");
         for sn in 0u8..3 {
-            cache.cache_sample(CachedSample::new(
-                "demo/data",
-                vec![sn],
-                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
-                TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
-                crate::sample::SampleKind::Put,
-            ));
+            cache.store().retain(
+                SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
+                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
+            );
         }
 
         let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
@@ -3314,7 +3313,7 @@ mod tests {
     ))]
     #[test]
     fn composed_heartbeat_recovers_lost_last_sample() {
-        use crate::advanced_cache::{AdvancedCache, CacheConfig, CachedSample};
+        use crate::advanced_cache::{AdvancedCache, CacheConfig, SampleBody};
         use wz_session_core::sample::TimestampHint;
         use wz_session_core::serde_codec::z_serialize;
 
@@ -3338,13 +3337,11 @@ mod tests {
         )
         .expect("advanced cache declares");
         for sn in 0u8..3 {
-            cache.cache_sample(CachedSample::new(
-                "demo/data",
-                vec![sn],
-                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
-                TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
-                crate::sample::SampleKind::Put,
-            ));
+            cache.store().retain(
+                SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
+                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
+            );
         }
 
         let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
@@ -3421,7 +3418,7 @@ mod tests {
     fn detect_unidentified_late_publisher_recovers_its_cache_globally() {
         use hashbrown::HashMap;
 
-        use crate::advanced_cache::{AdvancedCache, CacheConfig, CachedSample};
+        use crate::advanced_cache::{AdvancedCache, CacheConfig, SampleBody};
         use wz_session_core::sample::TimestampHint;
 
         let (actions, _driver) = crate::test_fixtures::recording_actions();
@@ -3455,13 +3452,11 @@ mod tests {
         assert!(delivered.lock().unwrap().is_empty());
 
         for i in 0u8..3 {
-            cache.cache_sample(CachedSample::new(
-                "demo/data",
-                vec![i],
+            cache.store().retain(
+                SampleBody::of("demo/data", &[i], crate::sample::SampleKind::Put),
                 None,
-                TimestampHint::new(100 + i as u64, &[0xEEu8]).unwrap(),
-                crate::sample::SampleKind::Put,
-            ));
+                &TimestampHint::new(100 + i as u64, &[0xEEu8]).unwrap(),
+            );
         }
 
         session
@@ -3497,7 +3492,7 @@ mod tests {
     ))]
     #[test]
     fn composed_history_recovers_cache_for_late_joiner() {
-        use crate::advanced_cache::{AdvancedCache, CacheConfig, CachedSample};
+        use crate::advanced_cache::{AdvancedCache, CacheConfig, SampleBody};
         use wz_session_core::sample::TimestampHint;
 
         let (actions, _driver) = crate::test_fixtures::recording_actions();
@@ -3519,13 +3514,11 @@ mod tests {
         )
         .expect("advanced cache declares");
         for sn in 0u8..3 {
-            cache.cache_sample(CachedSample::new(
-                "demo/data",
-                vec![sn],
-                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
-                TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
-                crate::sample::SampleKind::Put,
-            ));
+            cache.store().retain(
+                SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
+                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
+            );
         }
 
         let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
@@ -3672,7 +3665,7 @@ mod tests {
     ))]
     #[test]
     fn history_only_without_recovery_recovers_late_joiner_cache() {
-        use crate::advanced_cache::{AdvancedCache, CacheConfig, CachedSample};
+        use crate::advanced_cache::{AdvancedCache, CacheConfig, SampleBody};
         use wz_session_core::sample::TimestampHint;
 
         let (actions, _driver) = crate::test_fixtures::recording_actions();
@@ -3694,13 +3687,11 @@ mod tests {
         )
         .expect("advanced cache declares");
         for sn in 0u8..3 {
-            cache.cache_sample(CachedSample::new(
-                "demo/data",
-                vec![sn],
-                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
-                TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
-                crate::sample::SampleKind::Put,
-            ));
+            cache.store().retain(
+                SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
+                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
+            );
         }
 
         let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
@@ -3736,7 +3727,7 @@ mod tests {
     ))]
     #[test]
     fn history_max_samples_caps_to_newest_n() {
-        use crate::advanced_cache::{AdvancedCache, CacheConfig, CachedSample};
+        use crate::advanced_cache::{AdvancedCache, CacheConfig, SampleBody};
         use wz_session_core::sample::TimestampHint;
 
         let (actions, _driver) = crate::test_fixtures::recording_actions();
@@ -3760,13 +3751,11 @@ mod tests {
         )
         .expect("advanced cache declares");
         for sn in 0u8..5 {
-            cache.cache_sample(CachedSample::new(
-                "demo/data",
-                vec![sn],
-                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
-                TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
-                crate::sample::SampleKind::Put,
-            ));
+            cache.store().retain(
+                SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
+                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
+            );
         }
 
         let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
@@ -3801,7 +3790,7 @@ mod tests {
     ))]
     #[test]
     fn history_max_age_drops_samples_older_than_the_window() {
-        use crate::advanced_cache::{AdvancedCache, CacheConfig, CachedSample};
+        use crate::advanced_cache::{AdvancedCache, CacheConfig, SampleBody};
         use crate::timestamp_source::wall_clock_ntp64;
         use wz_session_core::sample::TimestampHint;
 
@@ -3829,13 +3818,11 @@ mod tests {
         // sn 0 is 2h old (outside a 1h window); sn 1,2 are ~now (inside).
         let times = [now.saturating_sub(two_hours), now, now];
         for (sn, &t) in times.iter().enumerate() {
-            cache.cache_sample(CachedSample::new(
-                "demo/data",
-                vec![sn as u8],
-                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
-                TimestampHint::new(t, &pub_zid).unwrap(),
-                crate::sample::SampleKind::Put,
-            ));
+            cache.store().retain(
+                SampleBody::of("demo/data", &[sn as u8], crate::sample::SampleKind::Put),
+                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                &TimestampHint::new(t, &pub_zid).unwrap(),
+            );
         }
 
         let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
@@ -3861,7 +3848,7 @@ mod tests {
     /// liveliness subscriber closure end-to-end (R311y101 review MED): a
     /// publisher that appears AFTER the subscriber joined has its cache
     /// recovered. The cache is EMPTY at subscriber-declare (so the startup
-    /// history GET delivers nothing), then filled via `cache_sample` (NOT
+    /// history GET delivers nothing), then filled via the store's `retain` (NOT
     /// publish — no live delivery, so the subscriber genuinely missed them).
     /// An inbound `DeclToken` on the publisher's `@adv` KE is injected through
     /// the liveliness registry (`dispatch_declare` + `drain_deferred_fires`,
@@ -3879,7 +3866,7 @@ mod tests {
     fn detect_late_publisher_recovers_a_post_join_publisher_cache() {
         use hashbrown::HashMap;
 
-        use crate::advanced_cache::{AdvancedCache, CacheConfig, CachedSample};
+        use crate::advanced_cache::{AdvancedCache, CacheConfig, SampleBody};
         use wz_session_core::sample::TimestampHint;
 
         // Replicas of the session-test liveliness injection helpers (session/
@@ -3934,16 +3921,14 @@ mod tests {
             "empty cache at declare -> the startup history GET recovers nothing"
         );
 
-        // The LATE publisher caches samples (cache_sample, not publish -> the
+        // The LATE publisher caches samples (the store's retain, not publish -> the
         // subscriber's live subscription never sees them).
         for sn in 0u8..3 {
-            cache.cache_sample(CachedSample::new(
-                "demo/data",
-                vec![sn],
-                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
-                TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
-                crate::sample::SampleKind::Put,
-            ));
+            cache.store().retain(
+                SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
+                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
+            );
         }
 
         // Inject the publisher's `@adv` liveliness token (a Put) -> the REAL
@@ -4027,7 +4012,7 @@ mod tests {
     fn detect_late_timestamped_publisher_recovers_a_post_join_publisher_cache() {
         use hashbrown::HashMap;
 
-        use crate::advanced_cache::{AdvancedCache, CacheConfig, CachedSample};
+        use crate::advanced_cache::{AdvancedCache, CacheConfig, SampleBody};
         use wz_session_core::sample::TimestampHint;
 
         let (actions, _driver) = crate::test_fixtures::recording_actions();
@@ -4076,13 +4061,11 @@ mod tests {
         // The LATE publisher caches samples with NO source_info — the shape
         // that makes them timestamped — ordered only by their own clock.
         for i in 0u8..3 {
-            cache.cache_sample(CachedSample::new(
-                "demo/data",
-                vec![i],
+            cache.store().retain(
+                SampleBody::of("demo/data", &[i], crate::sample::SampleKind::Put),
                 None,
-                TimestampHint::new(100 + i as u64, &pub_zid).unwrap(),
-                crate::sample::SampleKind::Put,
-            ));
+                &TimestampHint::new(100 + i as u64, &pub_zid).unwrap(),
+            );
         }
 
         session
@@ -4227,7 +4210,7 @@ mod tests {
     ))]
     #[test]
     fn a_synchronously_answered_history_get_leaves_no_registration_behind() {
-        use crate::advanced_cache::{AdvancedCache, CacheConfig, CachedSample};
+        use crate::advanced_cache::{AdvancedCache, CacheConfig, SampleBody};
         use wz_session_core::sample::TimestampHint;
 
         let (actions, _driver) = crate::test_fixtures::recording_actions();
@@ -4246,13 +4229,11 @@ mod tests {
             },
         )
         .expect("advanced cache declares");
-        cache.cache_sample(CachedSample::new(
-            "demo/data",
-            vec![0x11],
-            Some(SourceInfo::new(&pub_zid, 4, 0)),
-            TimestampHint::new(100, &pub_zid).unwrap(),
-            crate::sample::SampleKind::Put,
-        ));
+        cache.store().retain(
+            SampleBody::of("demo/data", &[0x11], crate::sample::SampleKind::Put),
+            Some(&SourceInfo::new(&pub_zid, 4, 0)),
+            &TimestampHint::new(100, &pub_zid).unwrap(),
+        );
 
         let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
         let d = Arc::clone(&delivered);
@@ -5206,7 +5187,7 @@ mod tests {
     ))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_buffered_advanced_subscriber_queues_its_recovered_history() {
-        use crate::advanced_cache::{AdvancedCache, CacheConfig, CachedSample};
+        use crate::advanced_cache::{AdvancedCache, CacheConfig, SampleBody};
         use wz_session_core::sample::TimestampHint;
 
         let (actions, _driver) = crate::test_fixtures::recording_actions();
@@ -5227,13 +5208,11 @@ mod tests {
         )
         .expect("advanced cache declares");
         for sn in 0u8..3 {
-            cache.cache_sample(CachedSample::new(
-                "demo/data",
-                vec![sn],
-                Some(SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
-                TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
-                crate::sample::SampleKind::Put,
-            ));
+            cache.store().retain(
+                SampleBody::of("demo/data", &[sn], crate::sample::SampleKind::Put),
+                Some(&SourceInfo::new(&pub_zid, pub_eid, sn as u32)),
+                &TimestampHint::new(100 + sn as u64, &pub_zid).unwrap(),
+            );
         }
 
         let (_sub, rx, _drain_stage) = AdvancedSubscriber::declare_with_options_buffered(
