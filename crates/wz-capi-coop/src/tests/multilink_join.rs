@@ -1070,18 +1070,17 @@ fn a_lost_joined_link_goes_only_once_its_faces_place_is_let_go_of() {
 
 /// A Push read over a face two links carry is handed with the session held, never over what one
 /// link's read kept of the peer's naming, which the peer may change over the other link. The
-/// CONTROL is the same subscriber over one link, whose Pushes are handed apart. Turned red by a
-/// read that hands Pushes apart while its face holds a joined link (`DirectSink::one_link`).
-#[cfg(wz_pushes_apart)]
+/// CONTROL is the same subscriber over one link, whose Pushes are handed apart, by what a read team
+/// kept of the naming or as a run. Turned red by a read that hands Pushes apart while its face
+/// holds a joined link (`DirectSink::one_link`).
+#[cfg(any(wz_pushes_apart, wz_push_runs))]
 #[test]
 fn a_face_two_links_carry_hands_no_push_apart() {
-    use std::sync::atomic::Ordering;
-
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
         let heard = hear(&listener, "lab/**");
-        let aparts = || listener.takes.pushes_apart.load(Ordering::SeqCst);
+        let aparts = || listener.takes.pushes_without_the_session();
         for text in [&b"one-a"[..], b"one-b", b"one-c"] {
             put_until_heard(&sim, &client, "lab/rig", &heard, text);
         }
@@ -1109,7 +1108,7 @@ fn a_face_two_links_carry_hands_no_push_apart() {
 /// naming again, and the ones after it apart. The CONTROL is that the Pushes before the join were
 /// handed apart, and that the second link joined and went. Turned red by a read that asks only
 /// whether a link stands joined now (`DirectSink::one_link`).
-#[cfg(wz_pushes_apart)]
+#[cfg(any(wz_pushes_apart, wz_push_runs))]
 #[test]
 fn what_was_kept_before_a_link_joined_is_forgotten_though_the_link_went() {
     use std::sync::atomic::Ordering;
@@ -1118,7 +1117,7 @@ fn what_was_kept_before_a_link_joined_is_forgotten_though_the_link_went() {
         let sim = Sim::new(seed);
         let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
         let heard = hear(&listener, "lab/**");
-        let aparts = || listener.takes.pushes_apart.load(Ordering::SeqCst);
+        let aparts = || listener.takes.pushes_without_the_session();
         let held = || listener.takes.pushes_handed.load(Ordering::SeqCst);
         for text in [&b"one-a"[..], b"one-b", b"one-c"] {
             put_until_heard(&sim, &client, "lab/rig", &heard, text);

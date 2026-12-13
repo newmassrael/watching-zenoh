@@ -2543,6 +2543,20 @@
 "wz-capi-coop:tests::publish_fallback:::8ee2be68 listen" = ""
 "wz-capi-coop:tests::publish_fallback:::8ee2be68 publish-fallback" = ""
 
+# The Pushes of one publisher handed as runs where a face may join a second link, which ends what a
+# run stands on as it joins.
+"wz-capi-coop:tests::push_runs:::18853f5c" = "wz-capi-coop|hook|tests::push_runs::|"
+"wz-capi-coop:tests::push_runs:::18853f5c listen" = ""
+"wz-capi-coop:tests::push_runs:::18853f5c transport-multilink" = ""
+
+# The Pushes of one publisher handed as runs where the reads are a team's (`read-team`), which
+# begin a run in a list of the rows, and where a session may name a namespace its records are asked
+# of (`routing-namespace`) and names none.
+"wz-capi-coop:tests::push_runs:::496f3f71" = "wz-capi-coop|hook|tests::push_runs::|"
+"wz-capi-coop:tests::push_runs:::496f3f71 listen" = ""
+"wz-capi-coop:tests::push_runs:::496f3f71 read-team" = ""
+"wz-capi-coop:tests::push_runs:::496f3f71 routing-namespace" = ""
+
 # The Pushes of one publisher handed as runs (`push-runs`) where the faces share the session's send
 # lock, the form the pico library with the capability and without `face-send-places` takes.
 "wz-capi-coop:tests::push_runs:::b063026c" = "wz-capi-coop|hook|tests::push_runs::|"
@@ -6969,6 +6983,17 @@
 # A lane of copied samples keeps the link's peer of each (`delivery_lane::copied::`).
 "wz-session-core:delivery_lane::copied:::59875b29" = "wz-session-core|hook|delivery_lane::copied::|"
 "wz-session-core:delivery_lane::copied:::59875b29 link-peer" = ""
+
+# The records of a frame a host hands itself by their bytes (`walk_lent_repeats`), those of a walk
+# a session's namespace is asked of (`routing-namespace`) among them.
+"wz-session-core:driver_loop::repeats_tests:::192f50a8" = "wz-session-core|hook|driver_loop::repeats_tests::|"
+"wz-session-core:driver_loop::repeats_tests:::192f50a8 codec-frame" = ""
+"wz-session-core:driver_loop::repeats_tests:::192f50a8 codec-push" = ""
+"wz-session-core:driver_loop::repeats_tests:::192f50a8 pubsub-put" = ""
+"wz-session-core:driver_loop::repeats_tests:::192f50a8 routing-namespace" = ""
+"wz-session-core:driver_loop::repeats_tests:::192f50a8 rx-push" = ""
+"wz-session-core:driver_loop::repeats_tests:::192f50a8 session-unicast" = ""
+"wz-session-core:driver_loop::repeats_tests:::192f50a8 storage-profile" = ""
 
 # ── a router's relayed Push, written once from the bytes it came as ──
 #

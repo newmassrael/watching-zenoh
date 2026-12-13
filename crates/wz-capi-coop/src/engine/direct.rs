@@ -1251,7 +1251,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// stands joined to it. What a read keeps of the peer's naming holds only while the peer names
     /// over one link, whose records that read alone reads; a peer of two links declares on either,
     /// so what was kept before the last link that joined is forgotten here, gone again or not.
-    #[cfg(all(wz_pushes_apart, wz_face_joins))]
+    #[cfg(all(wz_face_joins, any(wz_pushes_apart, wz_push_runs)))]
     fn one_link(&mut self) -> bool {
         let Some(row) = self.engine.direct.get(self.records.face.at()) else {
             return true;
@@ -1259,9 +1259,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         // The links standing first: none standing after one went is read past the join that one
         // counted, so the count read after it has moved.
         let one = row.joined_links.load(Ordering::Acquire) == 0;
-        self.records
-            .apart
-            .joined_at(row.joins.load(Ordering::Acquire));
+        let joins = row.joins.load(Ordering::Acquire);
+        #[cfg(wz_pushes_apart)]
+        self.records.apart.joined_at(joins);
+        #[cfg(wz_push_runs)]
+        self.records.repeats.joined_at(joins);
         one
     }
 
@@ -1310,11 +1312,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         // A link's Push is handed with nothing of the session held where what its earlier Pushes
         // kept reads it, so the reads of several links do not meet on the session's lock for it.
         #[cfg(wz_pushes_apart)]
-        if kind == RecordKind::Push
-            && self.reads_apart()
-            && self.engine.hand_push_apart(self.records.apart, record)
-        {
-            return AfterRecord::NOTHING;
+        if kind == RecordKind::Push && self.reads_apart() {
+            #[cfg(wz_push_runs)]
+            let repeats = self.asks_repeats().then_some(&mut *self.records.repeats);
+            if self.engine.hand_push_apart(
+                self.records.apart,
+                record,
+                #[cfg(wz_push_runs)]
+                repeats,
+            ) {
+                return AfterRecord::NOTHING;
+            }
         }
         // A closed session hands the record nothing. Only the arms that write through the hold take
         // it mutably, and a build may leave out all of them.
@@ -1333,10 +1341,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     .takes
                     .pushes_handed
                     .fetch_add(1, Ordering::Relaxed);
+                // Both asked before either is lent: each may forget what its one link kept.
                 #[cfg(wz_pushes_apart)]
-                let apart = self.reads_apart().then_some(&mut *self.records.apart);
+                let reads_apart = self.reads_apart();
                 #[cfg(wz_push_runs)]
-                let repeats = self.asks_repeats().then_some(&mut *self.records.repeats);
+                let asks_repeats = self.asks_repeats();
+                #[cfg(wz_pushes_apart)]
+                let apart = reads_apart.then_some(&mut *self.records.apart);
+                #[cfg(wz_push_runs)]
+                let repeats = asks_repeats.then_some(&mut *self.records.repeats);
                 self.engine.hand_lent_push_held(
                     held,
                     self.records.face,
@@ -1953,19 +1966,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.reads_repeats() {
             return 0;
         }
+        // No link stands joined to the face as the run begins, and one that joins moves this count.
+        #[cfg(wz_face_joins)]
+        if !self.one_link() {
+            return 0;
+        }
         let engine = self.engine;
         // As `Self::takes_another` asks of a link, its session's end apart, which the run asks.
         #[cfg(feature = "interest-answer")]
         let owes_answer = self.records.owed_answer.is_some();
         #[cfg(not(feature = "interest-answer"))]
         let owes_answer = false;
-        #[cfg(feature = "queryable")]
+        #[cfg(any(feature = "queryable", wz_face_joins))]
         let at = self.records.face.at();
         #[cfg(feature = "queryable")]
         let no_room = || engine.reads_stop_for_room(at);
         #[cfg(not(feature = "queryable"))]
         let no_room = || false;
-        let stops = || may_stop && (owes_answer || no_room());
+        #[cfg(wz_face_joins)]
+        let link_joined = {
+            let joins = self.records.repeats.joins();
+            move || {
+                engine
+                    .direct
+                    .get(at)
+                    .is_some_and(|row| row.joins.load(Ordering::Acquire) != joins)
+            }
+        };
+        #[cfg(not(wz_face_joins))]
+        let link_joined = || false;
+        let stops = || link_joined() || may_stop && (owes_answer || no_room());
         let read = engine.hand_repeats(
             self.records.repeats,
             &mut self.run,
@@ -1980,7 +2010,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         read
     }
 
-    fn asks_repeats(&self) -> bool {
+    fn asks_repeats(&mut self) -> bool {
+        #[cfg(wz_face_joins)]
+        if !self.one_link() {
+            return false;
+        }
         self.kept_left != 0 && self.reads_repeats()
     }
 
@@ -5055,7 +5089,7 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// How many links of other rows ever joined this row's face, counted up before
     /// `joined_links` is: a link's read forgets what it kept of the peer's naming once it finds
     /// the count moved, though the link that moved it went again (`DirectSink::one_link`).
-    #[cfg(all(wz_pushes_apart, wz_face_joins))]
+    #[cfg(all(wz_face_joins, any(wz_pushes_apart, wz_push_runs)))]
     joins: AtomicUsize,
     /// The row of the face whose kernel this row's link's actions hold once the link joined that
     /// face, null while they hold the row's own.
@@ -5737,7 +5771,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 addr_of_mut!((*at).kernel_holds).write(AtomicUsize::new(0));
                 addr_of_mut!((*at).joined_links).write(AtomicUsize::new(0));
-                #[cfg(wz_pushes_apart)]
+                #[cfg(any(wz_pushes_apart, wz_push_runs))]
                 addr_of_mut!((*at).joins).write(AtomicUsize::new(0));
                 addr_of_mut!((*at).kernel_of).write(AtomicPtr::new(core::ptr::null_mut()));
                 addr_of_mut!((*at).joined_taken).write(AtomicBool::new(false));
@@ -6919,7 +6953,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // The link's actions hold the face's kernel from here, and the kernel its
                     // handshake ran on goes.
                     face_row.kernel_holds.fetch_add(1, Ordering::AcqRel);
-                    #[cfg(wz_pushes_apart)]
+                    #[cfg(any(wz_pushes_apart, wz_push_runs))]
                     face_row.joins.fetch_add(1, Ordering::AcqRel);
                     face_row.joined_links.fetch_add(1, Ordering::AcqRel);
                     // SAFETY: the row's room holds the link's actions, reached under the
@@ -7025,6 +7059,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A face that goes on over joined links holds no link of its own.
         let own = face_actions.link_accepted() && !face_row.carried.load(Ordering::Acquire);
         joined.saturating_add(usize::from(own))
+    }
+}
+
+#[cfg(all(test, wz_push_runs, wz_face_joins))]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Session<L, C, Abi>
+{
+    /// Count a link joined to every face, as one that joined and went at once leaves it counted.
+    pub(crate) fn count_a_join(&self) {
+        for row in self.direct.walked() {
+            row.joins.fetch_add(1, Ordering::AcqRel);
+        }
     }
 }
 
