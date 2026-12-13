@@ -7556,6 +7556,87 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5666": {
+      "decision_summary": "Keep an offer that crossed its refusal in the row it belongs to, and tell a receiver that refused from one that received nothing.",
+      "changes_bullets": [
+        "feat(capture): Tell a message not received from a transfer refused.",
+        "fix(capture): Keep an offer that crossed its refusal in its transfer."
+      ],
+      "verification_bullets": [
+        "201 named tests in two crates, clippy in three forms, fifteen static gates; size-verdict 0 in the three images"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the C consumer's run of the new revision is the lane's"
+      ]
+    },
+    "Round 5667": {
+      "decision_summary": "Offer the linked reply of a test the hold's one door takes, so the session core's tests build with link-peer.",
+      "changes_bullets": [
+        "test(session-core): Offer the linked reply the hold's one door takes."
+      ],
+      "verification_bullets": [
+        "on the merge, the session core's tests compiled with link-peer"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5668": {
+      "decision_summary": "Declare the arrays the shell lanes fill, and let the lint follow the files a script names, so Layer 0 reads every tracked shell script without a finding.",
+      "changes_bullets": [
+        "build(ci): Clear the shell lint of Layer 0."
+      ],
+      "verification_bullets": [
+        "shellcheck -x over every tracked shell script and hook, no finding; fourteen static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the leg ledger's own test in run-ci.sh is the lane's"
+      ]
+    },
+    "Round 5669": {
+      "decision_summary": "Keep what a link wrote under the content of that link, so a package built twice reads its own map and never another feature list's.",
+      "changes_bullets": [
+        "fix(pico-package): Keep each link's map with the link that wrote it."
+      ],
+      "verification_bullets": [
+        "pico_windows_package --selftest with a real cargo cdylib built twice, interleaved and after the kept copy is gone"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the second build on Windows is read by the size rows' run"
+      ]
+    },
+    "Round 5670": {
+      "decision_summary": "Hold in tests that a pico peer over datagrams closes in silence by default and tells its peers where close-tells-peers is on, and say so in the parity table.",
+      "changes_bullets": [
+        "test(coop): Hold a pico close to silence unless its ABI tells.",
+        "refactor(coop): Let the wire dialect say what a close tells again.",
+        "docs(parity): Record a pico close's silence as a defect not followed.",
+        "fix(coop): Tell every link's peer of a pico session's close.",
+        "test(coop): Hold a pico session's close to a Close on every link.",
+        "test(coop): Read a pico token owner's declarations in wire order."
+      ],
+      "verification_bullets": [
+        "close_tells 3, token order 1; clippy in three forms; size-verdict 0 in the three images; no product line changed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
