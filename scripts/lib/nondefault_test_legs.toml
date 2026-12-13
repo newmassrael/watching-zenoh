@@ -2328,11 +2328,14 @@
 
 # A node's group as a face of its router (`tests::router_group::`): a node that listens for a
 # client and joins a group routes a put each way between them over the program's transport, and
-# one that joins a second group is refused by its row.
-"wz-capi-coop:tests::router_group:::0d61cf11" = "wz-capi-coop|hook|tests::router_group::|"
-"wz-capi-coop:tests::router_group:::0d61cf11 app-transport" = ""
-"wz-capi-coop:tests::router_group:::0d61cf11 group" = ""
-"wz-capi-coop:tests::router_group:::0d61cf11 router" = ""
+# one that joins a second group is refused by its row; a member's query reaches a client's
+# queryable through the node (`query`, `queryable`).
+"wz-capi-coop:tests::router_group:::04a97341" = "wz-capi-coop|hook|tests::router_group::|"
+"wz-capi-coop:tests::router_group:::04a97341 app-transport" = ""
+"wz-capi-coop:tests::router_group:::04a97341 group" = ""
+"wz-capi-coop:tests::router_group:::04a97341 query" = ""
+"wz-capi-coop:tests::router_group:::04a97341 queryable" = ""
+"wz-capi-coop:tests::router_group:::04a97341 router" = ""
 
 # The router role over each link of the host a node listens on (`tests::router_links::`): a node
 # holds the two clients that dial it and routes a put between them, over `tcp/`, a

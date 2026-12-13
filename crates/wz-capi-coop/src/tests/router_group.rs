@@ -361,6 +361,113 @@ fn a_node_routes_between_its_group_and_a_client() {
     drop(node);
 }
 
+/// Declare a queryable of `engine` on `key` that answers nothing: how many queries it was handed.
+#[cfg(all(feature = "query", feature = "queryable"))]
+fn asked(engine: &Engine, key: &str) -> Arc<std::sync::atomic::AtomicUsize> {
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let into = Arc::clone(&asked);
+    engine
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                // The row let go of unanswered ends the query with its Final.
+                wz_capi_port::QueryableSink::shared(
+                    move |_: &wz_session_core::query_sink::QueryRef<'_>,
+                          _: wz_capi_port::QueryRow,
+                          _: wz_capi_port::QblId| {
+                        into.fetch_add(1, Ordering::SeqCst);
+                    },
+                ),
+            ),
+        )
+        .expect("the queryable is declared");
+    asked
+}
+
+/// A member's query on the group reaches a client's queryable and the node's own through the node's
+/// router, which routes it as it routes what its multicast face brings in; the replies it draws
+/// are the router's to drop, as the querier is a member no face of the router reaches. The node's
+/// session hands no Request of its own, so its queryable is asked by the router alone. Turned red
+/// by a group's read that hands a member's Request to the session where the router routes it
+/// (`DirectSink::routes_group_record`).
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn a_members_query_reaches_a_client_through_the_node() {
+    use wz_capi_port::{GetAsk, GetOf, ReplyCallback};
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::reply_sink::ReplyRef;
+
+    let program = Arc::new(Program::default());
+    let node = Stepped::new(
+        open_on(&program, Side::Node, node_config(vec![join(GROUP, 0)]))
+            .expect("a node that joins one group opens"),
+    );
+    let member = Stepped::new(
+        open_on(
+            &program,
+            Side::Member,
+            member_config(Side::Member.id(), GROUP),
+        )
+        .expect("the member opens"),
+    );
+    let client = Stepped::new(
+        open_on(
+            &program,
+            Side::Client,
+            CoopConfig {
+                endpoints: vec![AT.to_owned()],
+                zid: config_zid(Side::Client.id()),
+                lease_ms: 60_000,
+                ..client_config()
+            },
+        )
+        .expect("the client opens"),
+    );
+    let stalled = Instant::now() + STALL;
+    while node.faces_up() < 1 {
+        assert!(Instant::now() < stalled, "STALL: the node holds no client");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let at_client = asked(&client, "demo/grp/**");
+    let at_node = asked(&node, "demo/grp/**");
+    let mut opts = QueryOptions::get();
+    opts.allowed_destination = Locality::Remote;
+    opts.timeout_ms = 1_000;
+    let stalled = Instant::now() + STALL;
+    while at_client.load(Ordering::SeqCst) == 0 || at_node.load(Ordering::SeqCst) == 0 {
+        assert!(
+            Instant::now() < stalled,
+            "STALL: the member's query reached the client {} times and the node {} times",
+            at_client.load(Ordering::SeqCst),
+            at_node.load(Ordering::SeqCst),
+        );
+        // A get asked before the member has heard the node's join asks nobody, and is asked again.
+        let _ = member.get(
+            GetAsk {
+                keyexpr: "demo/grp/ask",
+                wire: &WireKey::literal(),
+                of: GetOf::Query(&opts.ask()),
+            },
+            None,
+            ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        node.takes.record_hands[RecordKind::Request as usize].load(Ordering::SeqCst),
+        0,
+        "every Request the node read was its router's to route"
+    );
+    drop(client);
+    drop(member);
+    drop(node);
+}
+
 /// A node that joins a second group is refused by the second's row before any group is joined:
 /// its router holds one group as a face. The CONTROL is the same two groups taken by a peer, which
 /// holds its groups beside one another. Turned red by a node's open that admits the second group
