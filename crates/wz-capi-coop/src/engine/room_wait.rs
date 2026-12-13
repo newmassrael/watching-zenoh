@@ -77,6 +77,9 @@ type Owing = wz_runtime_coop::faces::OwingWaits;
 pub(super) struct SendWait {
     #[cfg(feature = "push")]
     droppable: bool,
+    /// Whether nothing but the loss of its links ends it ([`Self::to_the_end`]).
+    #[cfg(wz_promises)]
+    to_end: bool,
     /// The most fragments that left of a chain a face's link keeps for the send.
     sent: core::cell::Cell<usize>,
     /// Whether something of the message left on a face since the wait last read it.
@@ -95,10 +98,26 @@ impl SendWait {
         Self {
             #[cfg(feature = "push")]
             droppable,
+            #[cfg(wz_promises)]
+            to_end: false,
             sent: core::cell::Cell::new(0),
             left: core::cell::Cell::new(false),
             #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
             took: core::cell::Cell::new(false),
+        }
+    }
+
+    /// The wait of a put sent under promises for the rest of the chains its links began
+    /// (`Session::chains_to_their_end`): past its first fragment a chain cannot be taken back, and
+    /// one cut breaks the message behind it, so neither the message's deadline nor its congestion
+    /// control ends the wait. What ends it is the loss of the links it waits on, and links on none
+    /// of which anything of the message left for a whole lease are lost: in a session whose read
+    /// does not run beside the send, no one else is there to say so.
+    #[cfg(wz_promises)]
+    pub(super) fn to_the_end() -> Self {
+        Self {
+            to_end: true,
+            ..Self::of(false)
         }
     }
 
@@ -190,6 +209,15 @@ impl SendWait {
     /// of its wait is spent or any fragment of it left: a blocking message's whole wait bounded by
     /// the lease, its no-progress window as `conf` names it.
     fn deadline(&self, conf: &TxQueueConf, lease_ms: u64) -> PushDeadline {
+        #[cfg(wz_promises)]
+        if self.to_end {
+            let until_lost = TxQueueConf {
+                wait_before_close_us: u64::MAX,
+                no_progress_us: Some(lease_ms.saturating_mul(1_000)),
+                ..*conf
+            };
+            return PushDeadline::new(false, &until_lost);
+        }
         #[cfg(feature = "push")]
         if self.droppable {
             return PushDeadline::new(true, conf);
@@ -868,6 +896,26 @@ mod tests {
             spending.after_pass(at, &wait);
         }
         assert_eq!(spending.left_us(), 0);
+    }
+
+    /// The wait for the rest of a begun put's chains reads neither the queue's `wait_before_close`
+    /// nor its no-progress window: it lasts as long as something of the put leaves within each
+    /// lease, and ends a whole lease after the last of it did. Turned red by a wait that ends at
+    /// the put's own deadline, which would cut a chain its link began, or by one nothing ends.
+    #[cfg(wz_promises)]
+    #[test]
+    fn a_wait_to_the_end_ends_only_a_lease_after_the_last_fragment_left() {
+        let wait = SendWait::to_the_end();
+        let mut spending = Spending::new(wait.deadline(&queue(Some(500)), 60), 0);
+        for (sent, at) in [(1, 50_000), (2, 100_000), (3, 150_000)] {
+            wait.kept(Some(sent - 1), Some(sent));
+            spending.after_pass(at, &wait);
+            assert_eq!(spending.left_us(), 60_000, "whole again at {at}");
+        }
+        spending.after_pass(209_999, &wait);
+        assert_eq!(spending.left_us(), 1);
+        spending.after_pass(210_000, &wait);
+        assert_eq!(spending.left_us(), 0, "a lease with nothing leaving");
     }
 
     /// Without the window a blocking send waits its whole `wait_before_close`, never past the

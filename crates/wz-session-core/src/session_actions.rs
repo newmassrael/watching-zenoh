@@ -2708,6 +2708,25 @@ enum DispatchStage {
     /// congestion drop.
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
     ReservedChain,
+    /// A send made under promised room whose sender comes back for what its link had no room for
+    /// (`SessionLinkActions::set_chain_sender`), holding the room it states: no ask waits, a
+    /// chain's fragment past that room is kept in the conduit's place with the rest of the chain
+    /// until the sender is back, and neither the message's deadline nor another sender cuts it
+    /// ([`PushDeadline::to_the_end`]).
+    #[cfg(wz_chain_to_end)]
+    ToEnd(HeldRoom),
+}
+
+/// The room a [`DispatchStage::ToEnd`] send holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(wz_chain_to_end)]
+enum HeldRoom {
+    /// None: its sender is back for the rest of a chain, whose fragments ask for their room.
+    Spent,
+    /// The first frame's.
+    First,
+    /// Every frame's.
+    Whole,
 }
 
 /// How a send enters the chokepoint (`SessionLinkActions::dispatch_network_message_in`): its
@@ -3004,8 +3023,22 @@ pub enum WireRoom {
     Expired,
 }
 
-/// Room a link promised for every frame of a Push its sender writes from its parts
-/// ([`SessionLinkActions::promise_push`]): the permit, and how the Push leaves under it
+/// Room a link promised for the frames of one message ([`SessionLinkActions::promise_frames`]): of
+/// every frame where its ring takes them together, or, to a sender that comes back for the rest
+/// ([`SessionLinkActions::set_chain_sender`]), of the first frame of a longer chain. The message's
+/// first send takes the permit, so from then on nothing is held for the sender that is back with
+/// the rest of a chain. Dropped unsent, it gives the room back.
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+#[derive(Debug)]
+#[must_use = "the room is given back as it drops: send the message under it"]
+pub struct FramesRoom {
+    permit: Option<crate::link::RoomPermit>,
+    #[cfg(wz_chain_to_end)]
+    whole: bool,
+}
+
+/// Room a link promised for a Push its sender writes from its parts
+/// ([`SessionLinkActions::promise_push`]): the room of its frames, and how the Push leaves under it
 /// ([`SessionLinkActions::send_promised_push`]) as the link's egress gate left it. It holds
 /// nothing of the Push, whose parts its sender still has; dropped unsent, it gives the room back.
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
@@ -3017,7 +3050,7 @@ pub struct PushRoom {
     /// The QoS the gate left the Push.
     #[cfg(wz_egress_qos)]
     qos: Option<crate::sample::QosLevel>,
-    permit: crate::link::RoomPermit,
+    frames: FramesRoom,
 }
 
 /// What a link answers a Push it is asked room for before any of it is sent
@@ -3025,7 +3058,7 @@ pub struct PushRoom {
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 #[derive(Debug)]
 pub enum PushPromise {
-    /// Room for every frame of it, to be sent under.
+    /// Room for it ([`FramesRoom`]), to be sent under.
     Held(PushRoom),
     /// The link has too little room for it now, and holds none of it.
     NoRoom,
@@ -11073,6 +11106,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         );
         #[cfg(not(all(feature = "alloc", feature = "codec-push")))]
         let reserved = false;
+        // A sender that comes back for what its link had no room for: never its expiry here, and
+        // asking as a probe does once the room it was promised is spent.
+        #[cfg(wz_chain_to_end)]
+        let to_end = match stage {
+            DispatchStage::ToEnd(held) => Some(held),
+            _ => None,
+        };
+        #[cfg(wz_chain_to_end)]
+        let reserved = reserved || matches!(to_end, Some(HeldRoom::First | HeldRoom::Whole));
         // The sender holds the room of every frame, the chain's included.
         #[cfg(all(feature = "alloc", feature = "codec-push"))]
         let covered = stage == DispatchStage::ReservedChain;
@@ -11300,6 +11342,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // this first ask spends from it, and a fragment chain spends the rest.
         #[cfg(feature = "alloc")]
         let probing = stage == DispatchStage::Probe;
+        #[cfg(wz_chain_to_end)]
+        let probing = probing || to_end == Some(HeldRoom::Spent);
         let deadline = if covered {
             PushDeadline::covered(droppable, &self.params.tx_queue)
         } else {
@@ -11314,6 +11358,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             PushDeadline::spent(droppable, &self.params.tx_queue)
         } else {
             deadline
+        };
+        #[cfg(wz_chain_to_end)]
+        let deadline = match to_end {
+            Some(held) => {
+                PushDeadline::to_the_end(droppable, &self.params.tx_queue, held == HeldRoom::Whole)
+            }
+            None => deadline,
         };
         #[cfg(feature = "tx-kept-chain")]
         let deadline = deadline.of_sender(self.chain_sender());
@@ -11498,6 +11549,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             Pushed::NotTaken | Pushed::Written(Ok(PushOutcome::Congested | PushOutcome::Held)) => {
                 #[cfg(feature = "alloc")]
                 if probing {
+                    return Ok(Dispatched::NoRoom);
+                }
+                #[cfg(wz_chain_to_end)]
+                if to_end.is_some() {
                     return Ok(Dispatched::NoRoom);
                 }
                 #[cfg(feature = "transport-stats")]
@@ -12665,8 +12720,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             drop(room);
             return self.send_network_message_qos(msg, reliable, express, priority);
         }
-        // The handoff transaction is opened before the message is built and given back when it
-        // drops uncommitted, which is what a message that did not leave is owed.
         let push = match msg {
             crate::network_message::NetworkMessage::Push(push) => push,
             // Only a Push is sent under a reservation (checked above); any other message is sent
@@ -12676,11 +12729,30 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 return self.send_network_message_qos(other, reliable, express, priority);
             }
         };
+        let sent = self.send_push_owned_at(stage, &push, reliable, express, priority);
+        // Held to here, and not dropped where it was last read, so that the room stays promised
+        // until the frame and its flush are on the link.
+        drop(room);
+        sent.map(|_| ())
+    }
+
+    /// Send `push` at `stage`, under room its sender holds or the rest of a chain it is back for,
+    /// with its flush where it is `express`.
+    #[cfg(feature = "codec-push")]
+    #[cfg(feature = "alloc")]
+    fn send_push_owned_at(
+        &self,
+        stage: DispatchStage,
+        push: &crate::wire::PushOwned,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+    ) -> Result<Dispatched, SendWireError> {
+        // The handoff transaction is opened before the message is built and given back when it
+        // drops uncommitted, which is what a message that did not leave is owed.
         #[cfg(feature = "session-extshm")]
-        let transaction = self.open_shm_tx_push(&push, reliable, priority);
-        let sent = self
-            .dispatch_push_at(stage, priority, &push, reliable)
-            .map(|_| ());
+        let transaction = self.open_shm_tx_push(push, reliable, priority);
+        let sent = self.dispatch_push_at(stage, priority, push, reliable);
         #[cfg(feature = "transport-batching")]
         if sent.is_ok() && express {
             self.flush_express(priority);
@@ -12688,12 +12760,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(not(feature = "transport-batching"))]
         let _ = express;
         #[cfg(feature = "session-extshm")]
-        if let (Ok(()), Some(transaction)) = (&sent, transaction) {
+        if let (Ok(Dispatched::Sent), Some(transaction)) = (&sent, transaction) {
             transaction.commit();
         }
-        // Held to here, and not dropped where it was last read, so that the room stays promised
-        // until the frame and its flush are on the link.
-        drop(room);
         sent
     }
 
@@ -12764,10 +12833,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         Ok(crate::frame_encode::chain_frames(body_len, mtu))
     }
 
-    /// Ask the link, without waiting, to promise room for every frame of the Push `parts` hold on
-    /// `key`, sent as `send` says, before any of it is sent: the link's egress gate is asked of it
-    /// as `ask` says, and the room is asked for the Push as the gate leaves it, on the band it
-    /// names. The Push is then sent under that room ([`Self::send_promised_push`]) from the same
+    /// Ask the link, without waiting, to promise room for the Push `parts` hold on `key`
+    /// ([`Self::promise_frames`]), sent as `send` says, before any of it is sent: the link's egress
+    /// gate is asked of it as `ask` says, and the room is asked for the Push as the gate leaves it,
+    /// on the band it names. The Push is then sent under that room ([`Self::send_promised_push`]) from the same
     /// key and parts, so a sender that asks several links before it sends to any keeps a permit
     /// for each and no copy of the message.
     ///
@@ -12817,14 +12886,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let _ = form;
             Ok(1)
         };
-        let promised = frames
-            .and_then(|frames| self.try_reserve_wire_frames(send.reliable, send.priority, frames));
-        Some(promised.map(|permit| match permit {
-            Some(permit) => PushPromise::Held(PushRoom {
+        let promised =
+            frames.and_then(|frames| self.promise_frames(send.reliable, send.priority, frames));
+        Some(promised.map(|promised| match promised {
+            Some(frames) => PushPromise::Held(PushRoom {
                 send,
                 #[cfg(wz_egress_qos)]
                 qos: parts.meta.qos,
-                permit,
+                frames,
             }),
             None => PushPromise::NoRoom,
         }))
@@ -12832,17 +12901,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Send the Push `parts` hold on `key` under `room`, which the link promised for it
     /// ([`Self::promise_push`] of the same key and parts): as the link's egress gate left it when
-    /// the room was asked, the gate asked nothing again, and no frame of it asking for room
-    /// ([`Self::send_network_message_reserved_chain`]). The permit is held, as there, until the
-    /// last frame and its flush are on the link. `None`, with nothing sent and the room given
-    /// back, where the owned message is what goes out, as no link that promised the room answers.
+    /// the room was asked, the gate asked nothing again, and no frame the room covers asking for
+    /// any. The permit is held until those frames and their flush are on the link.
+    /// [`Probed::NoRoom`] leaves the rest of the Push its sender's, named by
+    /// [`Self::set_chain_sender`], to bring to its end with this same call once the link has room:
+    /// what the link keeps of it no deadline and no other sender cuts. `None`, with nothing sent,
+    /// where the owned message is what goes out, as no link that promised the room answers.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
     pub fn send_promised_push(
         &self,
         key: crate::named_key::NamedKey<'_>,
         parts: PushParts<'_>,
-        room: PushRoom,
-    ) -> Option<Result<(), SendWireError>> {
+        room: &mut PushRoom,
+    ) -> Option<Result<Probed, SendWireError>> {
         #[cfg(wz_egress_qos)]
         let mut overwritten = None;
         #[cfg(wz_egress_qos)]
@@ -12857,7 +12928,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         };
         let form = parts.form(key)?;
         let sent = self.send_push_at(
-            DispatchStage::ReservedChain,
+            self.promised_stage(&room.frames),
             key,
             parts.value,
             parts.meta.qos,
@@ -12866,8 +12937,86 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         );
         // Held to here, so that the room stays promised until the frames and their flush are on
         // the link.
-        drop(room.permit);
-        sent.map(|sent| sent.map(|_| ()))
+        drop(room.frames.permit.take());
+        sent.map(|sent| sent.map(Probed::of))
+    }
+
+    /// The stage a message is sent at under `room`: to its end, the room of its first send with it,
+    /// for a sender that comes back, and as [`Self::send_network_message_reserved_chain`] for one
+    /// that does not, which is promised no less than every frame.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    fn promised_stage(&self, room: &FramesRoom) -> DispatchStage {
+        #[cfg(wz_chain_to_end)]
+        if self.chain_sender() != 0 {
+            return DispatchStage::ToEnd(match (&room.permit, room.whole) {
+                (None, _) => HeldRoom::Spent,
+                (Some(_), false) => HeldRoom::First,
+                (Some(_), true) => HeldRoom::Whole,
+            });
+        }
+        #[cfg(not(wz_chain_to_end))]
+        let _ = room;
+        DispatchStage::ReservedChain
+    }
+
+    /// Ask the link a message of `reliable` and `priority` leaves on, without waiting, to promise
+    /// room for the `frames` frames it leaves in: for all of them, or, where its ring does not take
+    /// them together and the sender comes back for what found no room
+    /// ([`Self::set_chain_sender`]), for the first, which is what decides whether the link begins
+    /// the message at all. `Ok(None)`, with nothing held, for a link with too little room now, one
+    /// that owes its next room to what it keeps among them. The message is sent under the room by
+    /// [`Self::send_promised_message`].
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    pub fn promise_frames(
+        &self,
+        reliable: bool,
+        priority: Priority,
+        frames: usize,
+    ) -> Result<Option<FramesRoom>, SendWireError> {
+        let permit = self.try_reserve_wire_frames(reliable, priority, frames)?;
+        #[cfg(wz_chain_to_end)]
+        {
+            let whole = permit.is_some();
+            let permit = match permit {
+                None if frames > 1 && self.chain_sender() != 0 => {
+                    self.try_reserve_wire_frames(reliable, priority, 1)?
+                }
+                permit => permit,
+            };
+            if self
+                .tx
+                .conduits
+                .room_is_owed(self.conduit_priority(priority))
+            {
+                return Ok(None);
+            }
+            Ok(permit.map(|permit| FramesRoom {
+                permit: Some(permit),
+                whole,
+            }))
+        }
+        #[cfg(not(wz_chain_to_end))]
+        Ok(permit.map(|permit| FramesRoom {
+            permit: Some(permit),
+        }))
+    }
+
+    /// [`Self::send_promised_push`] for a Push its link is sent as the owned message `msg`, as the
+    /// link's egress gate left it ([`Self::egress_judged_for_room`]), under the room
+    /// [`Self::promise_frames`] promised it.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    pub fn send_promised_message(
+        &self,
+        msg: &crate::wire::PushOwned,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+        room: &mut FramesRoom,
+    ) -> Result<Probed, SendWireError> {
+        let stage = self.promised_stage(room);
+        let sent = self.send_push_owned_at(stage, msg, reliable, express, priority);
+        drop(room.permit.take());
+        sent.map(Probed::of)
     }
 
     /// [`Self::try_reserve_wire_room`] for `frames` frames at once, on the same link
