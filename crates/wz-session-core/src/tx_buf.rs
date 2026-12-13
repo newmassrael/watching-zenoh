@@ -517,27 +517,32 @@ where
         self.buf.len().saturating_sub(self.start)
     }
 
-    /// The u64 form's bytes: a u32 runs out of bits before either width's continuation cap, so
-    /// the two forms write the same VLE, and one body writes both.
+    /// The sink's one VLE write at this width ([`Self::write_vle_inner`]).
     fn write_vle_u32(&mut self, v: u32) -> Result<(), CodecError> {
-        self.write_vle_u64(u64::from(v))
+        self.write_vle_inner(u64::from(v), 32)
     }
 
-    /// The u64 form's bytes, as for the u32 form: a u16 runs out of bits before its cap too.
+    /// The sink's one VLE write at this width ([`Self::write_vle_inner`]).
     fn write_vle_u16(&mut self, v: u16) -> Result<(), CodecError> {
-        self.write_vle_u64(u64::from(v))
+        self.write_vle_inner(u64::from(v), 16)
     }
 
-    // Out of line, so the narrower forms are a call to this body and not a copy of the encoder at
-    // each width. The whole VLE in one append, or refused whole. Encoded by the codec crate's one
-    // out-of-line loop, and not by the trait's writer, whose encoder works the length out apart and
-    // walks it again, which cost a frame's sequence number some sixty instructions more. The loop
-    // is a call here, as there: each buffer type a sink is made over holds its own copy of this
-    // body.
-    #[inline(never)]
+    /// The sink's one VLE write at this width ([`Self::write_vle_inner`]).
     fn write_vle_u64(&mut self, v: u64) -> Result<(), CodecError> {
+        self.write_vle_inner(v, 64)
+    }
+
+    // The one VLE write of the sink, for every width and for the codec's write over a sink of no
+    // known type, which reaches this through the trait: a value of `max_bits` or fewer runs out of
+    // bits before the ninth byte at every width under 64, so the 64-bit encoding is every width's,
+    // and the width is not read. The whole VLE in one append, or refused whole. Encoded by the
+    // codec crate's one out-of-line loop, and not by the trait's provided writer, whose encoder
+    // works the length out apart and walks it again: a second encoder in the image. Out of line,
+    // so each width is a call here and each buffer type a sink is made over holds one copy.
+    #[inline(never)]
+    fn write_vle_inner(&mut self, value: u64, _max_bits: u32) -> Result<(), CodecError> {
         let mut out = [0u8; wz_codecs::vle::VLE_LEN];
-        let len = wz_codecs::vle::encode_zint_out(&mut out, v);
+        let len = wz_codecs::vle::encode_zint_out(&mut out, value);
         self.write_bytes(out.get(..len).unwrap_or(&out))
     }
 }

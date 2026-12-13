@@ -13,7 +13,6 @@
 //! of every arm it can write, and a store inlined there cost more at each place than the call.
 
 use sce_forge_runtime::codec::{CodecError, SceSink};
-use wz_codecs::vle::zint_len as vle_len;
 
 use crate::tx_buf::{TxBuf, TxSink};
 
@@ -135,20 +134,16 @@ impl<'w> Layout<'w> {
         }
     }
 
-    /// `value` as the codec runtime writes a VLE: seven bits at a time with the continuation
-    /// flag, and the ninth byte, when there is one, carrying its last eight bits whole. The loop
-    /// runs to the length the value has, so it is not unrolled to the widest one at each call.
+    /// `value` as the codec runtime writes a VLE, encoded by the codec crate's one encoder and
+    /// stored as one store ([`Self::bytes`]): a VLE that does not fit what is left of the window
+    /// writes nothing of it there, as any store, and is counted whole.
     ///
-    /// Out of line: a message writes several, and each inlined copy of the loop cost more than
-    /// the call.
+    /// Out of line: a message writes several, and each inlined copy cost more than the call.
     #[inline(never)]
     pub(crate) fn vle(&mut self, value: u64) {
-        let mut rest = value;
-        for _ in 1..vle_len(value) {
-            self.byte((rest as u8 & 0x7F) | 0x80);
-            rest = rest.wrapping_shr(7);
-        }
-        self.byte(rest as u8);
+        let mut out = [0u8; wz_codecs::vle::VLE_LEN];
+        let len = wz_codecs::vle::encode_zint_out(&mut out, value);
+        self.bytes(out.get(..len).unwrap_or(&out));
     }
 
     /// A store that found no room in the window, which gave up the `dropped` bytes it had left:
@@ -411,6 +406,7 @@ impl SceSink for Layout<'_> {
 mod tests {
     use super::*;
     use sce_forge_runtime::codec::SliceSink;
+    use wz_codecs::vle::zint_len as vle_len;
 
     /// What `lay` lays out, in each of the three places: the bytes of a window of the counted
     /// length, the bytes a sink is written in turn, and the count, which is both lengths.
