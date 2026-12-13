@@ -54,6 +54,14 @@ impl<T, S> HeldPlace<T, S> {
         make: impl FnOnce(NonNull<T>) -> Result<(), E>,
         write_beside: impl FnOnce(&T, NonNull<S>),
     ) -> Result<*mut Self, E> {
+        // Every field named, so a field added to the place and not written here does not compile.
+        let _every_field = |place: &Self| {
+            let Self {
+                held: _,
+                value: _,
+                beside: _,
+            } = place;
+        };
         let place = at.cast::<Self>().as_ptr();
         // SAFETY: the caller's contract: each field is written once through a pointer to it, not
         // null as `at` is valid, and the word that says the place holds its value only once the

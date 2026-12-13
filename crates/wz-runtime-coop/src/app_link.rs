@@ -2051,6 +2051,23 @@ impl<N: CountKind, P> AppLinks<N, P> {
         if let Some(bound) = &open_bound {
             waits.wake.count_on(bound);
         }
+        // Every field named, so a field added to the links and not written here does not compile.
+        let _every_field = |links: &Self| {
+            let Self {
+                transport: _,
+                waits: _,
+                dial: _,
+                datagram_rx: _,
+                open_bound: _,
+                lent: _,
+                making: _,
+                cells: _,
+                group_rx: _,
+                joined: _,
+                place: _,
+                rows: _,
+            } = links;
+        };
         let mut link_making = LinkMaking::DEFAULT;
         link_making.owner_waits = owner_waits;
         let at = at.as_ptr();

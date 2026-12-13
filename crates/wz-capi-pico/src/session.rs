@@ -803,6 +803,19 @@ impl PicoSessionHandle {
         #[cfg(feature = "session-memory")] memory: crate::session_memory::MemoryBasis,
         #[cfg(feature = "multi-thread")] drive_thread: Option<crate::drive_mode::DriveThread>,
     ) -> Result<(), crate::session_ext::ExtRefused> {
+        // Every field named, so a field added to the handle and not written here does not compile.
+        let _every_field = |handle: &Self| {
+            let Self {
+                drive: _,
+                ext: _,
+                #[cfg(feature = "session-memory")]
+                    memory: _,
+                #[cfg(feature = "multi-thread")]
+                    drive_thread: _,
+                #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
+                    start_task_at_start: _,
+            } = handle;
+        };
         let at = at.as_ptr();
         // SAFETY: the caller's: the state is made at its field's pointer, refused with nothing
         // written; then each other field is written once through a pointer to it.

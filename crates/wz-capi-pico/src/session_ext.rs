@@ -315,6 +315,61 @@ impl PicoSessionExt {
         let time_grammar = crate::advanced_block::reads_time_grammar(&policy);
         #[cfg(feature = "outbound-key-canon")]
         let key_gate = OutboundKeyGate::of_policy(&policy);
+        // Every field named, so a field added to the state and not written here does not compile.
+        let _every_field = |ext: &Self| {
+            let Self {
+                mode: _,
+                #[cfg(feature = "advanced")]
+                    clock: _,
+                time: _,
+                #[cfg(feature = "connectivity")]
+                    watch: _,
+                #[cfg(feature = "admin-space")]
+                    admin_space: _,
+                #[cfg(any(
+                    feature = "get-to-peer",
+                    feature = "publish-retry",
+                    feature = "publication-options",
+                    all(
+                        feature = "query",
+                        any(
+                            feature = "switch-doors",
+                            feature = "e2e-sender",
+                            feature = "e2e-receiver",
+                            feature = "e2e-supervision",
+                            feature = "instance-key",
+                            feature = "message-catalog",
+                            feature = "replay-cache",
+                            feature = "transfer-endpoint"
+                        )
+                    )
+                ))]
+                    policy: _,
+                #[cfg(all(
+                    feature = "query",
+                    any(
+                        feature = "e2e-sender",
+                        feature = "e2e-receiver",
+                        feature = "e2e-supervision",
+                        feature = "instance-key",
+                        feature = "message-catalog",
+                        feature = "replay-cache",
+                        feature = "transfer-endpoint"
+                    )
+                ))]
+                    limits: _,
+                #[cfg(feature = "entity-link-table")]
+                    entity_links: _,
+                #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
+                    e2e: _,
+                #[cfg(feature = "advanced")]
+                    sweeps_sources: _,
+                #[cfg(feature = "advanced")]
+                    time_grammar: _,
+                #[cfg(feature = "outbound-key-canon")]
+                    key_gate: _,
+            } = ext;
+        };
         let at = at.as_ptr();
         // SAFETY: the caller's: each field is written once through a pointer to it, after every
         // refusal, so a refused state leaves nothing written.
