@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Ship the metrics encoder only where its capability is on, and keep one body for a reply, a message's role and a declared quality of service.
+'''
+changes = '''
+- test(admin): Run the metrics leg with and without the stats encoder.
+- fix(admin): Pick the metrics body by the build's encoder, not a None.
+- refactor(capi-pico): Print a lent link report by its name alone.
+- refactor(session-core): Read ext_qos by one body for every message.
+- refactor(app-frame): Keep one body of the reply queue and role read.
+- fix(admin): Link the metrics registry encoder only where a host fills it.
+'''
+verification = '''
+- named tests 10+11+6+77+33+3; clippy in six crates; size-verdict 0/0/0, RAM 0; 16 static gates
+'''
+carry = '''
+- the bytes the shipped library loses are read from the attribution runs
+'''
