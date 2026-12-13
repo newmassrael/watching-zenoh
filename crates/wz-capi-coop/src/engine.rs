@@ -7877,14 +7877,6 @@ struct UpFacts {
     /// face of this engine holds one link, so it is the face's one row.
     #[cfg(feature = "connectivity")]
     row: Option<FaceLinkRow>,
-    /// What the link said beyond the row, as a snapshot of its face says it: the face's place
-    /// takes it as the record keeps these facts (`Self::said_into`).
-    #[cfg(feature = "told-link-facts")]
-    said: SnapshotFacts,
-    /// The names of the link's ends the row names, as they were read with it: the face's record
-    /// takes them as it keeps these facts (`FaceLinks::bring_up_with`), the one holder of them after.
-    #[cfg(feature = "connectivity")]
-    names: EndNames,
     /// The NICs the link's stack named for its own end as it came up, as its subject keeps them,
     /// copied here as the rest is: a program that holds the link's row past the session's lock
     /// reads them back by the place the row names (`Telling::said_link`), and the link is not lent
@@ -7936,13 +7928,41 @@ pub struct SaidLink<'a> {
     pub priorities: Option<(u8, u8)>,
 }
 
+/// Where a face keeps what its link said of itself as it came up beside the facts of its peer
+/// ([`UpFacts::of_actions`]), which writes each whole: nothing in a build whose faces keep no row.
+struct SaidApart<'a> {
+    /// The names of the link's ends its row names: the face's table of texts.
+    #[cfg(feature = "connectivity")]
+    names: &'a mut EndNames,
+    /// What the link said beyond the row, as a snapshot of its face says it. Kept for a link no
+    /// watcher is told of too: one that starts watching while it stands is told of its loss.
+    #[cfg(feature = "told-link-facts")]
+    said: &'a mut Option<SnapshotFacts>,
+    of: core::marker::PhantomData<&'a mut ()>,
+}
+
 impl UpFacts {
-    /// What `actions`, a link's whose handshake completed, say of its peer, through whichever
-    /// handle on them the caller holds; the link's generation is the caller's to add
-    /// (`Self::under`).
+    /// What `actions`, a link's whose handshake completed and whose queries are answered under
+    /// `generation`, say of its peer, through whichever handle on them the caller holds. What the
+    /// link said of itself beside them is written in `apart`, the face's, which keeps nothing of
+    /// an earlier link's.
+    #[inline(always)]
     fn of_actions<C: ClockSource + 'static, D: ?Sized + DynSink>(
         actions: &LinkActions<C, D>,
+        #[cfg(feature = "queryable")] generation: u64,
+        apart: SaidApart<'_>,
     ) -> Self {
+        let SaidApart {
+            #[cfg(feature = "connectivity")]
+            names,
+            #[cfg(feature = "told-link-facts")]
+            said,
+            of: _,
+        } = apart;
+        #[cfg(feature = "told-link-facts")]
+        {
+            *said = Some(SnapshotFacts::of_actions(actions));
+        }
         // With the face's row the peer's facts are read several times over (the row reads them
         // again): every one in one hold of the session's facts, which each read below shares.
         #[cfg(feature = "connectivity")]
@@ -7959,9 +7979,12 @@ impl UpFacts {
             ..Default::default()
         };
         #[cfg(feature = "connectivity")]
-        let mut names = EndNames::default();
+        let row = FaceLinkRow::first_of_actions(actions, &peer, names);
+        // A row that names no link wrote no name, and leaves those of the face's last link.
         #[cfg(feature = "connectivity")]
-        let row = FaceLinkRow::first_of_actions(actions, &peer, &mut names);
+        if row.as_ref().is_none_or(|row| row.links == 0) {
+            *names = EndNames::default();
+        }
         Self {
             peer: peer.zid,
             whatami: peer.whatami,
@@ -7972,15 +7995,11 @@ impl UpFacts {
             #[cfg(all(feature = "link-facts", feature = "listen"))]
             accepted: actions.link_accepted(),
             #[cfg(feature = "queryable")]
-            generation: 0,
+            generation,
             #[cfg(feature = "negotiated-axes")]
             axes: wz_session_core::handshake_axes::NegotiatedAxes::of(actions),
             #[cfg(feature = "connectivity")]
             row,
-            #[cfg(feature = "connectivity")]
-            names,
-            #[cfg(feature = "told-link-facts")]
-            said: SnapshotFacts::of_actions(actions),
             #[cfg(feature = "link-accessors")]
             interfaces: actions.with_link_subject(|subject| {
                 subject.and_then(|subject| subject.interfaces.clone())
@@ -7992,28 +8011,6 @@ impl UpFacts {
             #[cfg(feature = "link-accessors")]
             priorities: link_priorities(actions),
         }
-    }
-
-    /// These facts, of a link whose queries are answered under `generation`.
-    #[cfg(feature = "queryable")]
-    fn under(self, generation: u64) -> Self {
-        Self { generation, ..self }
-    }
-
-    /// These facts, the names of the link's ends they were read with handed into `names`, the
-    /// face's table of texts, which holds them from here on.
-    #[cfg(feature = "connectivity")]
-    fn names_into(mut self, names: &mut EndNames) -> Self {
-        *names = core::mem::take(&mut self.names);
-        self
-    }
-
-    /// These facts, what the link said beyond its row handed into `said`, the face's place, which
-    /// keeps it until the link's loss is told.
-    #[cfg(feature = "told-link-facts")]
-    fn said_into(mut self, said: &mut Option<SnapshotFacts>) -> Self {
-        *said = Some(core::mem::take(&mut self.said));
-        self
     }
 
     /// Which end opened the link: the establishment it ran says, where the session listens.
@@ -13388,8 +13385,14 @@ trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// the session's link to its node, and no other link to the node is kept beside it. A first
     /// turn the replay is given up on ends the link at once, and the read's next look at the face
     /// takes it as lost. The read reads `facts` off its own handle on the link's actions, so
-    /// nothing of the face's send place is lent.
-    fn bring_up_with(&mut self, at: usize, now_us: u64, facts: UpFacts);
+    /// nothing of the face's send place is lent; it is called once, where the face keeps what it
+    /// answers, with the face's table of texts to write the names of the link's ends in.
+    fn bring_up_with(
+        &mut self,
+        at: usize,
+        now_us: u64,
+        facts: impl FnOnce(SaidApart<'_>) -> UpFacts,
+    );
 
     /// Take the face at `at` out of the session, with its tables. The dial role's face is never
     /// taken out, and is the only face of a session that takes none besides it.
@@ -13686,7 +13689,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.lose_link(id);
     }
 
-    fn bring_up_with(&mut self, at: usize, now_us: u64, facts: UpFacts) {
+    fn bring_up_with(
+        &mut self,
+        at: usize,
+        now_us: u64,
+        facts: impl FnOnce(SaidApart<'_>) -> UpFacts,
+    ) {
         let Some(face) = self.faces.face(at) else {
             return;
         };
@@ -13697,14 +13705,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(on) = placed.room_wait() {
             self.engine.rooms.hold(at, on);
         }
+        #[cfg(feature = "connectivity")]
+        let watched = self.faces_watched();
+        let Some(place) = self.engine.transport.links.place_mut(&mut self.faces, at) else {
+            return;
+        };
+        let apart = SaidApart {
+            #[cfg(feature = "connectivity")]
+            names: &mut place.up.names,
+            #[cfg(feature = "told-link-facts")]
+            said: &mut place.told.said,
+            of: core::marker::PhantomData,
+        };
+        let facts = place
+            .face
+            .up
+            .facts
+            .bring_up(&mut self.engine.standing, || facts(apart));
         // A face whose row its watchers are told by: its arrival is held untold below, and told
         // with the row its facts keep.
         #[cfg(feature = "connectivity")]
-        let told = facts.row.is_some() && self.faces_watched();
+        let told = watched && facts.row.is_some();
         #[cfg(wz_initial_final)]
         let peer_hat = facts.peer_hat;
-        // What the gossip of the session is told of the face, read before the facts are kept:
-        // nothing for a session that does not gossip or a face its gossip does not take.
+        // What the gossip of the session is told of the face: nothing for a session that does not gossip or a face its gossip does not take.
         #[cfg(feature = "gossip")]
         let gossip_identity = self
             .engine
@@ -13715,20 +13739,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let peer = facts.peer;
         #[cfg(feature = "link-history-gate")]
         let gated_peer = facts.peer;
-        if let Some(place) = self.engine.transport.links.place_mut(&mut self.faces, at) {
-            // The names the row names are the face's from here on, kept with its place.
-            #[cfg(feature = "connectivity")]
-            let facts = facts.names_into(&mut place.up.names);
-            // Kept for a link no watcher is told of too: one that starts watching while it stands
-            // is told of its loss.
-            #[cfg(feature = "told-link-facts")]
-            let facts = facts.said_into(&mut place.told.said);
-            place
-                .face
-                .up
-                .facts
-                .bring_up(facts, &mut self.engine.standing);
-        }
+        #[cfg(not(any(
+            feature = "connectivity",
+            feature = "gossip",
+            feature = "link-sets",
+            feature = "link-history-gate",
+            wz_initial_final
+        )))]
+        let _ = facts;
         // Each gated publisher sends the new link nothing until its history has answered the
         // link's node or its wait has passed.
         #[cfg(feature = "link-history-gate")]
@@ -25629,7 +25647,7 @@ mod up_facts_tests {
     //! What a face's record keeps of its link as it came up, read without a lend of the link.
     use super::UpFacts;
     use wz_session_core::face::{
-        EndNames, FaceLinkRow, FaceSnapshot, LinkSnapshot, LinkTexts, SnapshotFacts,
+        FaceLinkRow, FaceSnapshot, LinkSnapshot, LinkTexts, SnapshotFacts,
     };
 
     /// The facts of a face whose peer is `zid`, its row naming `links` links.
@@ -25675,10 +25693,7 @@ mod up_facts_tests {
                 None,
                 false,
             ),
-            #[cfg(feature = "told-link-facts")]
-            said: SnapshotFacts::default(),
             row: Some(row),
-            names: EndNames::default(),
             #[cfg(feature = "link-accessors")]
             interfaces: None,
             #[cfg(feature = "link-accessors")]
@@ -25706,8 +25721,8 @@ mod up_facts_tests {
             "a face that holds no facts ends nothing"
         );
 
-        first.bring_up(facts(1, 1), &mut standing);
-        second.bring_up(facts(2, 1), &mut standing);
+        first.bring_up(&mut standing, || facts(1, 1));
+        second.bring_up(&mut standing, || facts(2, 1));
         assert_eq!(standing.count(), 2, "each face whose link came up stands");
 
         first.end(&mut standing);
@@ -25733,8 +25748,34 @@ mod up_facts_tests {
             0,
             "the loss of standing facts counts them out"
         );
-        second.bring_up(facts(2, 1), &mut standing);
+        second.bring_up(&mut standing, || facts(2, 1));
         assert_eq!(standing.count(), 1, "a link up again stands again");
+    }
+
+    /// A face whose link comes up a second time holds the second link's facts alone, standing, the
+    /// first's let go of before the second's are read and their end with them. CONTROL: the
+    /// first's facts hold a row, and were ended. Turned red by a `HeldFacts::bring_up` that
+    /// leaves the end of the first link marked, keeps its facts under the second's, or counts the
+    /// face twice.
+    #[test]
+    fn a_second_link_holds_nothing_of_the_first() {
+        use super::{FacesStanding, HeldFacts};
+        let mut standing = FacesStanding::NONE;
+        let mut held = HeldFacts::none();
+        let first = held.bring_up(&mut standing, || facts(1, 1));
+        assert!(first.row.is_some(), "CONTROL: the first link's row is held");
+        held.end(&mut standing);
+        assert_eq!(standing.count(), 0, "CONTROL: the first link's end is held");
+
+        let second = held.bring_up(&mut standing, || UpFacts {
+            row: None,
+            ..facts(2, 1)
+        });
+        assert!(second.row.is_none(), "nothing of the first link's is left");
+        assert!(held.standing().is_some(), "nor is its end");
+        assert_eq!(standing.count(), 1);
+        held.bring_up(&mut standing, || facts(3, 1));
+        assert_eq!(standing.count(), 1, "a face that stood is counted once");
     }
 
     /// A face whose row names its link stands with that row; the row of a face alone, which
@@ -25803,7 +25844,7 @@ mod up_facts_tests {
     fn facts_of_an_ended_session_no_longer_stand() {
         let mut standing = super::FacesStanding::NONE;
         let mut up = super::HeldFacts::none();
-        up.bring_up(facts(4, 1), &mut standing);
+        up.bring_up(&mut standing, || facts(4, 1));
         assert!(up.standing().is_some());
         up.end(&mut standing);
         assert!(up.standing().is_none(), "its session ended");

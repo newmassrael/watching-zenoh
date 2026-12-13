@@ -437,17 +437,16 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink, Abi: EngineCallbacks>
     FaceRecords<CoopActions<LinkActions<C, D>>, Abi>
 {
     /// What the link whose records these are says of its peer once its handshake completed
-    /// (`UpFacts`), read off the records' own handle on the link's actions.
-    fn up_facts(&self) -> UpFacts {
-        let facts = UpFacts::of_actions(&*self.actions);
-        #[cfg(feature = "queryable")]
-        {
-            facts.under(self.generation)
-        }
-        #[cfg(not(feature = "queryable"))]
-        {
-            facts
-        }
+    /// (`UpFacts`), read off the records' own handle on the link's actions, and what it says of
+    /// itself written in `apart`.
+    #[inline(always)]
+    fn up_facts(&self, apart: SaidApart<'_>) -> UpFacts {
+        UpFacts::of_actions(
+            &*self.actions,
+            #[cfg(feature = "queryable")]
+            self.generation,
+            apart,
+        )
     }
 }
 
@@ -6592,7 +6591,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     records.actions.open_stats_transport(registry)
                 });
             }
-            state.bring_up_with(at, now_us, records.up_facts());
+            state.bring_up_with(at, now_us, |apart| records.up_facts(apart));
             // The lease task of the link's path owes it a turn before its first tick ends.
             #[cfg(feature = "link-tasks")]
             self.engine.ring_path_leases(at);
