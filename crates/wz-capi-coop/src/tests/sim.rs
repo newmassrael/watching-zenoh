@@ -28,6 +28,9 @@
 //! of the streams to a peer (`Sim::withhold_room`), as a stream to a peer that reads nothing
 //! fills: a wait for that room spends its whole bound of the clock and finds none, and what a test
 //! runs beside a sender held waiting runs inside that sender's wait (`Sim::beside_withheld_room`).
+//! A test can also cut the next write to a peer (`Sim::cut_the_next_write`): it takes part of what
+//! it is offered, and the room is withheld after it, as a non-blocking send that writes part of a
+//! batch and then answers that it would block.
 //!
 //! The world rests by facts, not by passes that moved nothing: a session rests when it holds no
 //! input its next step takes at once, its links owe their stacks no write, and nothing waits for
@@ -412,6 +415,11 @@ struct NetState {
     /// The peers whose withheld room takes one write more once the clock reaches the time beside
     /// each (`Sim::room_for_one_write_at`), not reached yet.
     rooms_at: Vec<(u64, SocketAddr)>,
+    /// The peers whose streams take at most the bytes beside each in their next write, and nothing
+    /// after it (`Sim::cut_the_next_write`).
+    cuts: BTreeMap<SocketAddr, usize>,
+    /// Each write a cut ended, in order: the bytes it was offered and the bytes it took.
+    cut_writes: Vec<(usize, usize)>,
     /// The most bytes a stream end holds unread before the stream to it takes no more
     /// (`Sim::bound_streams`); `None` holds any.
     window: Option<usize>,
@@ -706,9 +714,10 @@ impl NetState {
     }
 
     /// Write `bytes` from the stream end `id` to the other end: how many the stream took, as
-    /// many as the other end's window holds (all of them where no window is set), or none while the
-    /// room of its peer is withheld. A stream either end has ended takes nothing more, as a
-    /// connection reset fails its writes.
+    /// many as the other end's window holds (all of them where no window is set), no more than a
+    /// cut of its peer allows (after which the peer's room is withheld), or none while the room of
+    /// its peer is withheld. A stream either end has ended takes nothing more, as a connection
+    /// reset fails its writes.
     fn write(&mut self, id: usize, bytes: &[u8]) -> Result<usize, StreamReset> {
         let (ended, other) = self
             .streams
@@ -721,10 +730,19 @@ impl NetState {
         if !self.has_room(WaitOn::Socket(id)) {
             return Ok(0);
         }
-        if let Some(peer) = self.streams.get(&id).map(|end| end.peer) {
+        let peer = self.streams.get(&id).map(|end| end.peer);
+        if let Some(peer) = peer {
             self.one_write.remove(&peer);
         }
-        let bytes = &bytes[..bytes.len().min(self.unread_room(other))];
+        let mut take = bytes.len().min(self.unread_room(other));
+        if let Some((peer, cut)) =
+            peer.and_then(|peer| self.cuts.remove(&peer).map(|cut| (peer, cut)))
+        {
+            take = take.min(cut);
+            self.withheld.insert(peer);
+            self.cut_writes.push((bytes.len(), take));
+        }
+        let bytes = &bytes[..take];
         let other = self.streams.get_mut(&other).ok_or(StreamReset)?;
         other.inbox.extend(bytes);
         #[cfg(all(
@@ -3454,6 +3472,23 @@ impl Sim {
     #[cfg(all(feature = "queryable", not(wz_one_lock)))]
     pub(super) fn beside_the_last_receive(&self, beside: impl FnOnce() + 'static) {
         WORLD.with(|world| *world.beside_receive.borrow_mut() = Some(Box::new(beside)));
+    }
+
+    /// The next write of a stream to `peer` takes at most `bytes` of what it is offered, and the
+    /// streams to `peer` take nothing after it until their room is given back
+    /// ([`Self::give_room`], [`room_again`]), as a host's send on a non-blocking socket writes
+    /// what its buffer has room for and then answers that it would block. A write offered no more
+    /// than `bytes` takes them all, and the room is withheld after it all the same.
+    #[cfg(feature = "push")]
+    pub(super) fn cut_the_next_write(&self, peer: SocketAddr, bytes: usize) {
+        self.net.state().cuts.insert(peer, bytes);
+    }
+
+    /// Each write a cut ended ([`Self::cut_the_next_write`]), in order: the bytes it was offered
+    /// and the bytes it took.
+    #[cfg(feature = "push")]
+    pub(super) fn cut_writes(&self) -> Vec<(usize, usize)> {
+        self.net.state().cut_writes.clone()
     }
 
     /// Give back the room [`Self::withhold_room`] withheld from the streams to `peer`.
