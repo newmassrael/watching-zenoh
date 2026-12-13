@@ -1167,6 +1167,12 @@
 "wz-capi-coop:host_group:::5b3688d1 group-host" = ""
 "wz-capi-coop:host_group:::5b3688d1 group-shared-port" = ""
 
+# The same module with a read team (`read-team`): a joined group's row goes to a thread of the
+# team, which turns it by its own pass, a form no other leg of the module compiles.
+"wz-capi-coop:host_group:::6f78c9de" = "wz-capi-coop|hook|host_group::|"
+"wz-capi-coop:host_group:::6f78c9de group-host" = ""
+"wz-capi-coop:host_group:::6f78c9de read-team" = ""
+
 # The groups joined on the host's own sockets (`host_group::`, compiled with `group-host`):
 # only a `udp/` endpoint that names a multicast group is joined, and the session's two link
 # policies reach its sockets. The group a real host joins is `#[ignore]`d and Layer M's.
