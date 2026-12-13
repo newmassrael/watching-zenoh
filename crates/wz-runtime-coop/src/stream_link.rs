@@ -78,7 +78,7 @@ use crate::erased_socket::{ErasedSocket, HoldsSocket, PlacedSockets, SocketFault
 use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
-use crate::session_drive::{CloseClock, CloseTurn, LinkProto, PostedRead};
+use crate::session_drive::{CloseClock, CloseTurn, LinkProto, OnUnit, PostedRead};
 use crate::udp_link::{ends_fit, SERVICE_WAIT_MS};
 #[cfg(feature = "handshake-sieve")]
 use wz_session_core::handshake_sieve::HandshakeSieve;
@@ -2510,7 +2510,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // the compiler inlines there is larger than this body and a call (measured on the twin and
     // the client, size ledger, about 700 B each).
     #[inline(never)]
-    fn receive(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+    fn receive(&self, mut f: OnUnit<'_>) -> bool {
         if self.lost.gone() {
             return false;
         }
@@ -2565,7 +2565,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     let body = start.wrapping_add(at);
                     let end = body.wrapping_add(len);
                     self.rx.asked.set(Asked::Nothing);
-                    f(bytes.get(body..end).unwrap_or_default());
+                    f.call(bytes.get(body..end).unwrap_or_default());
                     // A batch kept is lent again by the next receive; one let go is passed over
                     // there.
                     if self.rx.asked.get() != Asked::Keep {
@@ -3981,8 +3981,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.socket.room_wait()
     }
 
-    pub(crate) fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+    pub(crate) fn lend(&self, f: OnUnit<'_>) -> bool {
         self.receive(f)
+    }
+
+    /// [`Self::lend`] into a closure, as the tests read a link.
+    #[cfg(test)]
+    pub(crate) fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+        self.lend(OnUnit::new(&mut |unit: &[u8]| f(unit)))
     }
 
     pub(crate) fn lost(&self) -> Option<LostCause> {
