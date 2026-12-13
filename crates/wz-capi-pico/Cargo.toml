@@ -1835,12 +1835,13 @@ required-features = [
     "config-drive",
 ]
 
-# The integration tests as one executable (`scripts/lib/merge_tests.py`). libtest runs its tests,
-# each a program of its own, at once in one process, whose pools are sized for one program, so the
+# The integration tests as one executable (`scripts/lib/merge_tests.py`), named after the crate, so
+# a run of several packages that prints a test by its executable's name says whose test it is.
+# libtest runs its tests, each a program of its own, at once in one process, whose pools are sized for one program, so the
 # harness states the share of the programs it runs through the pools' door before its first test
 # (`tests/it/programs.rs`): the target requires the door, and a lane that builds it names it.
 [[test]]
-name = "it"
+name = "wz_capi_pico_it"
 path = "tests/it/main.rs"
 required-features = ["object-pool"]
 

@@ -5,7 +5,7 @@
 //!
 //! Every file of `files/` was a test file of `tests/` and so an executable of its own,
 //! linked against the whole dependency tree; they are modules of this one now, and the test of a
-//! file is `files::<name>::<test>` (`cargo test --test it files::<name>::` runs one file). The
+//! file is `files::<name>::<test>` (`cargo test --test wz_runtime_tokio_it files::<name>::` runs one file). The
 //! files that must be their own process (a global allocator, a test table in the manifest) stay
 //! in `tests/`. See `scripts/lib/merge_tests.py`.
 

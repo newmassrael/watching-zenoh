@@ -3057,7 +3057,7 @@
 
 # The merged test executable `it` with the pools' door and the extension list of the whole-crate
 # leg above (`wz-capi-pico:*:24b1f6a5`), so its files run in that form as well.
-"wz-capi-pico:--test-target=it:80ccec16" = "wz-capi-pico|hook|--test-target=it|"
+"wz-capi-pico:--test-target=it:80ccec16" = "wz-capi-pico|hook|--test-target=wz_capi_pico_it|"
 "wz-capi-pico:--test-target=it:80ccec16 accept-cookie" = ""
 "wz-capi-pico:--test-target=it:80ccec16 accept-pending-close" = ""
 "wz-capi-pico:--test-target=it:80ccec16 advanced" = ""
@@ -3114,9 +3114,9 @@
 # `Cargo.toml`), so a whole-crate leg leaves it out and tests the library in the form that
 # ships. These legs run it whole with the door, over the default list and over the list of the
 # row above; a leg that names a file of it names the door too.
-"wz-capi-pico:--test-target=it:a031b592" = "wz-capi-pico|hook|--test-target=it|"
+"wz-capi-pico:--test-target=it:a031b592" = "wz-capi-pico|hook|--test-target=wz_capi_pico_it|"
 "wz-capi-pico:--test-target=it:a031b592 object-pool" = ""
-"wz-capi-pico:--test-target=it:a33780ce" = "wz-capi-pico|hook|--test-target=it|"
+"wz-capi-pico:--test-target=it:a33780ce" = "wz-capi-pico|hook|--test-target=wz_capi_pico_it|"
 "wz-capi-pico:--test-target=it:a33780ce -default" = ""
 "wz-capi-pico:--test-target=it:a33780ce admin-space" = ""
 "wz-capi-pico:--test-target=it:a33780ce advanced" = ""

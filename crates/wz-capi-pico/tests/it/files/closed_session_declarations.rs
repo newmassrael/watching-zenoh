@@ -16,7 +16,7 @@
 //! ```text
 //! cargo test -p wz-capi-pico \
 //!     --features app-transport,time-base,session-step,config-drive,object-pool \
-//!     --test it files::closed_session_declarations::
+//!     --test wz_capi_pico_it files::closed_session_declarations::
 //! ```
 #![cfg(all(
     feature = "peer",
