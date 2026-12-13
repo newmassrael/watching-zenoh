@@ -185,6 +185,29 @@ pub enum Layout<'t> {
     },
 }
 
+/// The most bytes a message written by `layout` takes.
+pub fn written_max(layout: Layout<'_>) -> usize {
+    match layout {
+        Layout::Record { header_bytes, .. } => header_bytes,
+        Layout::Protobuf { fields } => fields
+            .iter()
+            .map(|field| {
+                varint_bytes(u64::from(field.number) << 3)
+                    + match field.wire {
+                        Wire::Varint => varint_bytes(u64::MAX),
+                        Wire::Fixed32 => 4,
+                        Wire::Fixed64 => 8,
+                    }
+            })
+            .sum(),
+    }
+}
+
+/// How many bytes `value` takes as a varint.
+fn varint_bytes(value: u64) -> usize {
+    (64 - (value | 1).leading_zeros() as usize).div_ceil(7)
+}
+
 #[cfg(test)]
 mod tests {
     use super::Order;

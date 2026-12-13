@@ -12,6 +12,58 @@ pub use wz_app_schema::transfer_plan::*;
 
 use crate::message_layout::{self, Cell, Layout, Unread, Values};
 
+/// The numbers of one message, each by the role it plays: those a message read states, and those
+/// one to be written is given. A protocol places each where its classes have a field for it, so the
+/// rest of a node's work is the same whatever the fields are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Numbers {
+    /// The roles there is a number for, a bit for each.
+    stated: u32,
+    /// The number of each role; 0 for one there is none for.
+    held: [u64; Role::ALL.len()],
+}
+
+const _: () = assert!(Role::ALL.len() <= u32::BITS as usize);
+
+impl Numbers {
+    /// No number.
+    pub const NONE: Self = Self {
+        stated: 0,
+        held: [0; Role::ALL.len()],
+    };
+
+    /// The numbers `given`.
+    pub fn of(given: &[(Role, u64)]) -> Self {
+        let mut numbers = Self::NONE;
+        for (role, value) in given {
+            numbers.set(*role, *value);
+        }
+        numbers
+    }
+
+    /// The number that plays `role`, when there is one.
+    #[inline]
+    pub const fn get(&self, role: Role) -> Option<u64> {
+        match self.stated & (1 << role as u32) {
+            0 => None,
+            _ => Some(self.held[role as usize]),
+        }
+    }
+
+    /// The number that plays `role`; 0 when there is none.
+    #[inline]
+    pub const fn or_zero(&self, role: Role) -> u64 {
+        self.held[role as usize]
+    }
+
+    /// Let `value` play `role`.
+    #[inline]
+    pub const fn set(&mut self, role: Role, value: u64) {
+        self.stated |= 1 << role as u32;
+        self.held[role as usize] = value;
+    }
+}
+
 /// Why a payload is no message of a channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoMessage {
@@ -36,33 +88,29 @@ impl NoMessage {
 
 /// One payload read as a message of a transfer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Message<'t, 'p> {
+pub struct Message<'p> {
     /// What it is.
     pub class: Class,
-    /// Where its numbers stand.
-    pub roles: &'t Roles,
     /// Its numbers.
-    pub values: Values,
+    pub numbers: Numbers,
     /// The chunk of a piece; empty for another class.
     pub chunk: &'p [u8],
 }
 
-impl Message<'_, '_> {
+impl Message<'_> {
     /// The number that plays `role`, when the protocol gives its class one.
-    // Out of line: an endpoint's handlers read a message's numbers at some fifty places, and each
-    // inlined copy carried the cell's bounds check and mask.
-    #[inline(never)]
-    pub fn role(&self, role: Role) -> Option<u64> {
-        Some(self.values.get(role_cell(self.roles, role)?))
+    #[inline]
+    pub const fn role(&self, role: Role) -> Option<u64> {
+        self.numbers.get(role)
     }
 }
 
 /// Read `payload` as a message of the channel at `channel` in `plan`'s protocol.
-pub fn read<'t, 'p>(
-    plan: &TransferPlan<'t>,
+pub fn read<'p>(
+    plan: &TransferPlan<'_>,
     channel: usize,
     payload: &'p [u8],
-) -> Result<Message<'t, 'p>, NoMessage> {
+) -> Result<Message<'p>, NoMessage> {
     let rows = Class::ALL.into_iter().filter_map(|class| {
         let row = plan.class(class)?;
         (usize::from(row.channel) == channel).then_some((class, row))
@@ -81,20 +129,24 @@ pub(crate) fn read_by<'t, 'p>(
     layout: Layout<'_>,
     mut rows: impl Iterator<Item = (Class, &'t [(Cell, u64)], &'t Roles)>,
     payload: &'p [u8],
-) -> Result<Message<'t, 'p>, NoMessage> {
+) -> Result<Message<'p>, NoMessage> {
     let (values, chunk) = message_layout::read(layout, payload).map_err(NoMessage::Unread)?;
     let (class, _, roles) = rows
         .find(|(_, when, _)| when.iter().all(|(cell, v)| values.get(*cell) == *v))
         .ok_or(NoMessage::NoClass)?;
-    let message = Message {
-        class,
-        roles,
-        values,
-        chunk,
-    };
-    match message.role(Role::ChunkBytes) {
+    let mut numbers = Numbers::NONE;
+    for (role, cell) in Role::ALL.into_iter().zip(roles) {
+        if let Some(cell) = cell {
+            numbers.set(role, values.get(*cell));
+        }
+    }
+    match numbers.get(Role::ChunkBytes) {
         Some(said) if said != chunk.len() as u64 => Err(NoMessage::LengthMismatch),
-        _ => Ok(message),
+        _ => Ok(Message {
+            class,
+            numbers,
+            chunk,
+        }),
     }
 }
 
@@ -105,7 +157,7 @@ pub(crate) fn read_by<'t, 'p>(
 pub fn write(
     plan: &TransferPlan<'_>,
     class: Class,
-    given: &[(Role, u64)],
+    given: &Numbers,
     out: &mut [u8],
 ) -> Option<usize> {
     let values = values_of(plan, class, given)?;
@@ -113,18 +165,19 @@ pub fn write(
 }
 
 /// Whether every number of `given` fits its place in a message of `class`, which the protocol has.
-pub fn fits(plan: &TransferPlan<'_>, class: Class, given: &[(Role, u64)]) -> bool {
+pub fn fits(plan: &TransferPlan<'_>, class: Class, given: &Numbers) -> bool {
     values_of(plan, class, given).is_some()
 }
 
 /// The fields of a message of `class` with the numbers `given`.
-fn values_of(plan: &TransferPlan<'_>, class: Class, given: &[(Role, u64)]) -> Option<Values> {
+fn values_of(plan: &TransferPlan<'_>, class: Class, given: &Numbers) -> Option<Values> {
     let row = plan.class(class)?;
     let mut values = Values::default();
     let held = row.when.iter().copied();
-    let roles = given
-        .iter()
-        .filter_map(|(role, value)| Some((role_cell(row.roles, *role)?, *value)));
+    let roles = Role::ALL
+        .into_iter()
+        .zip(row.roles)
+        .filter_map(|(role, cell)| Some(((*cell)?, given.get(role)?)));
     for (cell, value) in held.chain(roles) {
         if !values.set(cell, value) {
             return None;
@@ -179,7 +232,7 @@ impl Cut {
     }
 
     /// Where the piece `message` starts in its message, in bytes.
-    pub fn place(&self, message: &Message<'_, '_>) -> Result<u64, NoPlace> {
+    pub fn place(&self, message: &Message<'_>) -> Result<u64, NoPlace> {
         let length = message.chunk.len() as u64;
         if let Some(why) = self.total.and_then(|total| self.bad_total(total)) {
             return Err(why);

@@ -8,7 +8,7 @@ use core::num::NonZeroU64;
 
 use crate::e2e_profile::DocError;
 use crate::message_layout::Unread;
-use crate::transfer_message::{self, Cut, NoPlace};
+use crate::transfer_message::{self, Cut, NoPlace, Numbers};
 use crate::transfer_protocol::{
     name_of, read, role_cell, value_called, write, AbortReason, Answered, Class, IdCount, Message,
     NoMessage, OfferResult, PieceOrder, PieceSize, Role, To, TransferProtocol,
@@ -57,11 +57,11 @@ fn refused(text: &str) -> (String, String) {
     }
 }
 
-fn message<'t, 'p>(
-    protocol: &'t TransferProtocol,
+fn message<'p>(
+    protocol: &TransferProtocol,
     channel: &str,
     payload: &'p [u8],
-) -> Result<Message<'t, 'p>, NoMessage> {
+) -> Result<Message<'p>, NoMessage> {
     let at = protocol.channel(channel).expect(channel);
     read(protocol, &protocol.channels()[at], payload)
 }
@@ -190,8 +190,10 @@ fn a_message_written_is_read_back() {
         let bytes = written(&full, class, &given);
         let read_back = message(&full, channel, &bytes).expect("a message");
         assert_eq!(read_back.class, class);
+        let plan = full.plan();
+        let roles = plan.class(class).expect("a class").roles;
         for (role, value) in given {
-            let wanted = role_cell(read_back.roles, role).map(|_| value);
+            let wanted = role_cell(roles, role).map(|_| value);
             assert_eq!(read_back.role(role), wanted, "{class:?} {role:?}");
         }
     }
@@ -201,6 +203,31 @@ fn a_message_written_is_read_back() {
     assert_eq!(write(&full, Class::Piece, &wide, &mut out), None);
     assert_eq!(write(&full, Class::Piece, &[], &mut out[..13]), None);
     assert_eq!(write(&full, Class::Piece, &[], &mut out[..14]), Some(14));
+}
+
+/// The numbers of a message are those it was given, each by its role and no other: a role given
+/// none reads as none and as 0, and one given twice holds the last. Turned red by two roles that
+/// share a place, or a 0 given that reads as none.
+#[test]
+fn the_numbers_of_a_message_are_those_given() {
+    let mut numbers = Numbers::NONE;
+    assert!(Role::ALL.iter().all(|role| numbers.get(*role).is_none()));
+    for (at, role) in (0u64..).zip(Role::ALL) {
+        numbers.set(role, at);
+        assert_eq!(numbers.get(role), Some(at), "{role:?}");
+    }
+    for (at, role) in (0u64..).zip(Role::ALL) {
+        assert_eq!((numbers.get(role), numbers.or_zero(role)), (Some(at), at));
+    }
+    let given = Numbers::of(&[(Role::Last, 0), (Role::Id, 7), (Role::Id, 9)]);
+    assert_eq!(
+        (given.get(Role::Last), given.get(Role::Id)),
+        (Some(0), Some(9))
+    );
+    assert_eq!(
+        (given.get(Role::Total), given.or_zero(Role::Total)),
+        (None, 0)
+    );
 }
 
 /// One language for protocols unlike each other: the description is not one deployment's.
@@ -293,7 +320,8 @@ fn a_protocol_and_its_plan_read_and_write_alike() {
     for (class, row) in Class::ALL.iter().zip(plan.classes) {
         let Some(row) = row else { continue };
         let mut out = [0u8; 128];
-        let len = transfer_message::write(&plan, *class, &given, &mut out).expect("a message");
+        let len = transfer_message::write(&plan, *class, &Numbers::of(&given), &mut out)
+            .expect("a message");
         assert_eq!(written(&full, *class, &given), out[..len], "{class:?}");
         let channel = &full.channels()[usize::from(row.channel)];
         let by_plan = transfer_message::read(&plan, usize::from(row.channel), &out[..len]);

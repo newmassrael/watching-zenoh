@@ -147,24 +147,6 @@ pub fn write(layout: Layout<'_>, values: &Values, out: &mut [u8]) -> Option<usiz
     }
 }
 
-/// The most bytes [`write`](fn@write) writes by `layout`.
-pub fn written_max(layout: Layout<'_>) -> usize {
-    match layout {
-        Layout::Record { header_bytes, .. } => header_bytes,
-        Layout::Protobuf { fields } => fields
-            .iter()
-            .map(|field| {
-                varint_bytes(u64::from(field.number) << 3)
-                    + match field.wire {
-                        Wire::Varint => varint_bytes(u64::MAX),
-                        Wire::Fixed32 => 4,
-                        Wire::Fixed64 => 8,
-                    }
-            })
-            .sum(),
-    }
-}
-
 /// The fields `layout` holds to a value: the place of each, and the value.
 fn fixed(layout: Layout<'_>) -> impl Iterator<Item = (usize, u64)> + '_ {
     let (records, numbered): (&[RecordField], &[NumberedField]) = match layout {
@@ -246,9 +228,4 @@ fn put_varint(out: &mut [u8], at: &mut usize, mut value: u64) -> Option<()> {
         value >>= 7;
     }
     put_bytes(out, at, &[value as u8])
-}
-
-/// How many bytes `value` takes as a varint.
-fn varint_bytes(value: u64) -> usize {
-    (64 - (value | 1).leading_zeros() as usize).div_ceil(7)
 }
