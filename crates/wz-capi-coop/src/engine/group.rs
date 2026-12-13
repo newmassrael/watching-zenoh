@@ -2662,17 +2662,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         self.left();
         pushed
     }
-
-    /// The link the group runs over as the session's rules read it, where the session governs its
-    /// groups (`govern-multicast`), as the current join made it: `None` where it does not.
-    #[cfg(all(feature = "router", feature = "access-acl-multicast"))]
-    pub(super) fn link_subject(&self) -> Option<wz_session_core::link::LinkSubject> {
-        self.cells
-            .governed
-            .get()
-            .map(|peer| peer.link_subject().clone())
-    }
-
     /// Send the group its JOIN now, through the row's send place its caller holds, as zenoh-pico's
     /// `zp_send_join` sends one: whether it left. One the socket had no room for is asked of the
     /// session's next step, in the join's cells (`RowCells::ask_join`).

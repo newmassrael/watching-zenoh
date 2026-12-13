@@ -818,10 +818,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(role) = self.router.get() else {
             return;
         };
-        for (_, row) in self.direct.group_rows() {
-            if let Some(subject) = row.group_link_subject() {
-                role.router.set_mcast_group_link(subject);
-            }
+        // A node holds one group (`admit_node_groups`), so the router's one group link is its.
+        let subject = self.live().and_then(|held| {
+            self.direct.group_rows().find_map(|(at, _)| {
+                let row = super::group::group_row(at)?;
+                held.0
+                    .engine
+                    .groups
+                    .slot(row)?
+                    .governed()
+                    .map(|peer| peer.link_subject().clone())
+            })
+        });
+        if let Some(subject) = subject {
+            role.router.set_mcast_group_link(subject);
         }
     }
 

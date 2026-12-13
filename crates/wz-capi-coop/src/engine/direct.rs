@@ -5156,16 +5156,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             .lend(|held| held.lend(|parts| parts.tx.group().is_some_and(|group| group.relay(send))))
             .unwrap_or(false)
     }
-
-    /// The link of the group whose row this is as the session's rules read it
-    /// (`GroupTx::link_subject`): `None` where the session does not govern its groups, or while
-    /// the place holds no group's send part.
-    #[cfg(feature = "access-acl-multicast")]
-    pub(super) fn group_link_subject(&self) -> Option<wz_session_core::link::LinkSubject> {
-        self.site
-            .lend(|held| held.lend(|parts| parts.tx.group().and_then(|group| group.link_subject())))
-            .flatten()
-    }
 }
 
 // What the read of a face in the plan form writes it of the declarations it is owed tries the
