@@ -533,7 +533,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// What the reader owes a face's link stands first in its line (`Self::owed_first`): a send
     /// that waits takes the room only once those answers left, since the reader asks the link once
     /// a pass and a send that waits beside it would take each room the link makes.
-    #[cfg(all(wz_send_waits, not(wz_one_link)))]
+    #[cfg(all(
+        wz_send_waits,
+        not(wz_one_link),
+        any(feature = "push", not(wz_send_lock))
+    ))]
     #[inline(always)]
     pub(super) fn passes_over(
         &self,
@@ -572,8 +576,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.face_owes(at)
     }
 
-    /// A build that keeps no answer for its link's room sends each as it is made.
-    #[cfg(all(wz_behind_waiters, not(feature = "queryable")))]
+    /// A build that keeps no answer for its link's room sends each as it is made, and one whose
+    /// sends drop behind no wait reads none.
+    #[cfg(all(
+        wz_send_waits,
+        not(wz_one_link),
+        any(feature = "push", not(wz_send_lock)),
+        not(all(wz_behind_waiters, feature = "queryable"))
+    ))]
     fn owed_first(&self, _at: usize) -> bool {
         false
     }
