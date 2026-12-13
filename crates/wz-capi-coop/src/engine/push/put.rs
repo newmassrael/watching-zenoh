@@ -557,6 +557,23 @@ impl LinkLeg<'_> {
         actions.join_push_qos(key, parts, self.put.send)
     }
 
+    /// Whether the link of `actions`, at rest, took the put in one step, written from its
+    /// publisher's head and handed over in the same call
+    /// (`SessionLinkActions::send_push_at_rest`). `false`, with nothing sent, for every put that is
+    /// more than that, a put of shared memory among them.
+    #[cfg(wz_rest_puts)]
+    pub(in crate::engine) fn sends_at_rest<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &self,
+        actions: &LinkActions<C, D>,
+    ) -> bool {
+        #[cfg(feature = "transport-shm")]
+        if self.put.shm.is_some() {
+            return false;
+        }
+        let (key, parts) = self.push_on(actions);
+        actions.send_push_at_rest(key, parts, self.put.send)
+    }
+
     /// Offer the put to the link of `actions` without waiting for room of any kind
     /// (`SessionLinkActions::offer_push_qos`), a pass of a put that states an admission retry
     /// (`Session::retry_on_faces`): what the send means for the publish ([`leg_outcome`]) and
@@ -2976,6 +2993,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let at = tx.leg_place().unwrap_or(0);
                     if self.passes_over(at, again, || alone.actions.keeps_chain_for(sender)) {
                         no_room.insert(at);
+                        return Ok(0);
+                    }
+                    // A link at rest takes the leg whole, so with no chain for a sender to come
+                    // back to: only a first pass asks, as a later one may hold room promised it.
+                    #[cfg(wz_rest_puts)]
+                    if again.is_none() && leg.sends_at_rest(&alone.actions) {
+                        #[cfg(test)]
+                        {
+                            self.takes.planned.fetch_add(1, Ordering::Relaxed);
+                            self.takes.at_rest.fetch_add(1, Ordering::Relaxed);
+                        }
+                        #[cfg(wz_write_reports)]
+                        leg.settle_fate(at, LegFate::Took, &Ok(0));
+                        wait.answered(LegFate::Took, None, || None);
                         return Ok(0);
                     }
                     let kept = self.kept_before(again, || alone.actions.kept_chain_sent(sender));
