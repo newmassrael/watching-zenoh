@@ -3531,6 +3531,58 @@ mod tests {
         );
     }
 
+    /// A node reads its read permission at each get, on one session of one client: granted, a get of
+    /// the admin space is answered; withdrawn in the node's configuration it is not; granted again,
+    /// it is. Turned red by a permission read once for the node or once for a session.
+    #[test]
+    fn a_node_reads_its_read_permission_at_each_get_of_one_session() {
+        let port = free_port();
+        let admin = admin_peer(&format!("\"tcp/127.0.0.1:{port}\""), true, true);
+        let client = crate::open(peer("", &format!("\"tcp/127.0.0.1:{port}\"")))
+            .wait()
+            .expect("opens");
+        let space = format!("@/{}/peer/**", admin.zid());
+        assert!(!answers_once(&client, &space, 1).is_empty(), "granted");
+        for granted in [false, true] {
+            admin
+                .0
+                .config
+                .lock()
+                .insert_json5("adminspace/permissions/read", &granted.to_string())
+                .expect("a permission the document states");
+            assert_eq!(!answers(&client, &space).is_empty(), granted);
+        }
+    }
+
+    /// A node's read permission is not written through its admin space: where the document grants
+    /// the write permission and withholds the read one, a put of upstream's key of the read one
+    /// changes nothing, while a key under `plugins/` put after it is written. Turned red by a node
+    /// that applies the write, which would let a client that may write grant itself the read.
+    #[test]
+    fn the_read_permission_of_a_node_is_not_written_through_its_admin_space() {
+        let admin = admin_peer("\"tcp/127.0.0.1:0\"", false, true);
+        let config = format!("@/{}/peer/config", admin.zid());
+        let held = |key: &str| admin.0.config.lock().get_json(key).ok();
+        for (key, value) in [
+            ("adminspace/permissions/read", "true"),
+            ("plugins/after", "1"),
+        ] {
+            admin
+                .put(format!("{config}/{key}"), value)
+                .wait()
+                .expect("puts");
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while held("plugins/after").as_deref() != Some("1") {
+            assert!(Instant::now() < deadline, "the later write is applied");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            held("adminspace/permissions/read").as_deref(),
+            Some("false")
+        );
+    }
+
     /// A plugin started on a peer whose document enables the runtime admin space is put each write
     /// under `config/plugins/<name>` before it lands, with the path below the plugin and the
     /// document the write makes, and a write it refuses does not land; a plugin of another name is

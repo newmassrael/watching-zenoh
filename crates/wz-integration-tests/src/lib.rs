@@ -385,6 +385,18 @@ pub mod common {
         workspace_binary_with("wz-ap-demo", features)
     }
 
+    /// What a node of the zenoh API logs, on one line, when a client that may write its
+    /// configuration writes `value` at `key` below `root`, its `@/<zid>/<whatami>`, and `key` is
+    /// not one a running node lets be written: upstream's words
+    /// (`zenoh/src/net/runtime/adminspace.rs` @ `error!("Error inserting conf value {} : {} - {}"`
+    /// over `zenoh/src/api/config.rs` @ `fn ensure_config_key_is_dynamically_writable`).
+    pub fn config_write_refusal(root: &str, key: &str, value: &str) -> String {
+        format!(
+            "Error inserting conf value {root}/config/{key} : {value} - Error inserting conf value \
+             {key} : updating config is only supported for keys starting with `plugins/`"
+        )
+    }
+
     /// The flag a leg gives every `wz-ap-demo` it spawns to run it on the zenoh API over the
     /// cooperative engine (`crates/wz-ap-demo/src/coop_demo.rs`).
     pub const COOP_ENGINE: &str = "--coop-engine";
