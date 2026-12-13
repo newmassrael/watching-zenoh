@@ -7484,6 +7484,63 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5662": {
+      "decision_summary": "Hold five tests of the lanes to what they own: a model clock, whole keys, places of the right size, their own network.",
+      "changes_bullets": [
+        "test(multicast): Join a test's groups in the network made for them.",
+        "test(session-lwip): Hold the lwIP link's lend to its ring's contract.",
+        "test(session-core): Size a face table test's arena by its place.",
+        "test(session-core): Hold the write-filter test to whole keys per form.",
+        "test(lanes): Run C1co's supervisor doors on the model's clock."
+      ],
+      "verification_bullets": [
+        "the changed tests by name in five crates, clippy in four, fourteen static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5663": {
+      "decision_summary": "Let a group send that lost its link say so itself, so the put asks the link once before and once after.",
+      "changes_bullets": [
+        "refactor(group): Tell a group's lost link by the send that lost it.",
+        "test(ci): Point the put's legs at the modules that moved under push.",
+        "fix(runtime-posix): Log a group's refused send by call and code.",
+        "refactor(capi-coop): Read a lost link at the cost of the put before it.",
+        "refactor(runtime-posix): Inline a group send's refusal again.",
+        "refactor(capi-coop): Keep the lost-link reading off the put's path.",
+        "test(pico-upstream): Judge the perf pair on Windows as Linux does.",
+        "fix(capi-coop): Tell a put on a group whose link was lost.",
+        "fix(runtime-posix): Keep a group send's refusal as the link's failure."
+      ],
+      "verification_bullets": [
+        "287 named tests in four crates, clippy in five, fourteen static gates; size-verdict 0/-96/0, RAM 0; on the merge, the integration tests compile"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the network-namespace test of a lost carrier is run after the landing"
+      ]
+    },
+    "Round 5664": {
+      "decision_summary": "Do not read a whole AES table of the TLS library as a name of the core.",
+      "changes_bullets": [
+        "fix(shipped-names): Read no core name in AES's round tables."
+      ],
+      "verification_bullets": [
+        "the check's selftest (84), the static gates but two main breaks; the Windows size run judges the real DLL"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

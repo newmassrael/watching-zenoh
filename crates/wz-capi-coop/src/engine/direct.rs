@@ -14380,16 +14380,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn group_leg_held(&self, group: &GroupTxOf<L, C>, at: usize, put: GroupPut<'_>) -> GroupsSent {
         #[cfg(test)]
         self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
-        let sent = if self.closed.load(Ordering::Acquire) {
-            GroupsSent::NONE
-        } else {
-            let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
-            let live = group.is_live();
-            let sent = group.publish(put);
-            GroupsSent::row(sent, live && sent.is_ok())
-        };
-        group.left();
-        sent
+        if self.closed.load(Ordering::Acquire) {
+            group.left();
+            return GroupsSent::NONE;
+        }
+        let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+        group.publish(put)
     }
 
     /// `put` on each group's row `reached` names (the groups the take that decided the put read it
@@ -14500,8 +14496,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `put` on the group whose row `row` lies at place `at`, with the session's lock held
     /// (`core`): the row's send place lent by a try, as each face's link is
     /// (`super::send_through`), and the publish marked at the row's place. Nothing is sent to a
-    /// group whose session ended, nor to one `reached` leaves out (`Groups::groups_reached`), nor to
-    /// one a kept publish dropped on, or that joined after the drop, passes over (`skip`). What
+    /// group whose session ended (its send part answers whether its link was lost,
+    /// `group::GroupTx::publish`), nor to one `reached` leaves out (`Groups::groups_reached`), nor
+    /// to one a kept publish dropped on, or that joined after the drop, passes over (`skip`). What
     /// the send came to; the group took the put where its link was open and the send did not
     /// fail.
     #[cfg(all(
@@ -14525,7 +14522,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached: Option<super::filter_scope::GroupPlaces>,
         skip: Option<&DroppedOn>,
     ) -> GroupsSent {
-        if group_at(&core.faces, &core.engine.groups, at).is_none_or(|joined| joined.has_ended())
+        if group_at(&core.faces, &core.engine.groups, at).is_none()
             || reached.is_some_and(|reached| !reached.contains(at))
         {
             return GroupsSent::NONE;
@@ -14543,10 +14540,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let group = unsafe { parts.parts_mut() }.tx().group()?;
             #[cfg(test)]
             self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
-            let live = group.is_live();
-            let sent = group.publish(put);
-            group.left();
-            Some(GroupsSent::row(sent, live && sent.is_ok()))
+            Some(group.publish(put))
         });
         match lent {
             Lend::Lent(Some(sent)) => sent,

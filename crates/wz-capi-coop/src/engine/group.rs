@@ -129,6 +129,7 @@ use wz_session_core::session_actions::EgressVerdict;
 
 use super::registry::{FaceId, HeldFace};
 use super::replay::{AnswerProgress, Delta, MemberAsk, MemberReplies, OwedAnswer};
+use super::room_wait::GroupsSent;
 
 /// The fixed rows of each group's member table (`MAX_GROUP_MEMBERS`). Where what the peers add is
 /// held to the build's rows (`crate::PeerGrowth`) a member whose JOIN finds them all held is turned
@@ -2556,11 +2557,37 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// parts by the session core's publication writer, as a link's is, framed with the sequence
     /// number of its channel as it is pushed onto the group's stage, and written by this call.
     /// Where the read steps the group's session, a group whose link is not open (a join not yet
-    /// seated, a session that ended) is sent nothing.
-    pub(super) fn publish(&self, put: GroupPut<'_>) -> Result<usize, FanoutError> {
-        if !self.is_live() {
-            return Ok(0);
+    /// seated, a session that ended) is sent nothing. A group whose link was lost, before the put
+    /// or by its send, answers so (`FanoutError::LinkLost`), as zenoh-pico's put answers a send its
+    /// link failed (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `static z_result_t _z_transport_tx_flush_buffer(`); one not seated yet lost nothing. The
+    /// group took the put where its link was open, still is and the send did not fail. The send is
+    /// then ended as every holder of the row's place ends one (`Self::left`).
+    // Out of line: inlined in the walk of the faces, the put's bytes would be counted by a writer of
+    // their own.
+    #[inline(never)]
+    pub(super) fn publish(&self, put: GroupPut<'_>) -> GroupsSent {
+        let Some(link) = self.link else {
+            return GroupsSent::NONE;
+        };
+        let sent = if link.is_open() {
+            let sent = self.write_put(put);
+            GroupsSent::row(sent, sent.is_ok())
+        } else {
+            GroupsSent::NONE
+        };
+        self.left();
+        // Read once behind the send, which answers for the loss before it and by it alike.
+        if link.lost() {
+            GroupsSent::row(Err(FanoutError::LinkLost), false)
+        } else {
+            sent
         }
+    }
+
+    /// Write `put` on the group's open link ([`Self::publish`]).
+    #[inline]
+    fn write_put(&self, put: GroupPut<'_>) -> Result<usize, FanoutError> {
         // A put the egress rules of a governed group refuse is not written, and answers as one
         // that was, as a link's refused put does; one they give a QoS of its own leaves with it.
         #[cfg(feature = "access-acl-multicast")]
@@ -2702,6 +2729,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         self.left();
         pushed
     }
+
     /// Send the group its JOIN now, through the row's send place its caller holds, as zenoh-pico's
     /// `zp_send_join` sends one: whether it left. One the socket had no room for is asked of the
     /// session's next step, in the join's cells (`RowCells::ask_join`).
