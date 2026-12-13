@@ -2576,7 +2576,10 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     /// reaches with the session let go of (`queries`), the Request arriving at `finals`. `None`
     /// for a Request no queryable is handed, what it owes told to `finals`, and for a face the face
     /// table no longer holds; `OwedToProjection` for one the lent form does not represent.
+    // Out of line: the room the Request is read in is given back here, and not held by the frame
+    // the queryables are called under.
     #[cfg(feature = "queryable")]
+    #[inline(never)]
     pub(super) fn pin_request<'s, 'r: 's, 'f: 'r>(
         &'s mut self,
         face: HeldFace,

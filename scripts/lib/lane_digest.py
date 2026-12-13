@@ -510,6 +510,9 @@ class _ShellReader:
     def dollar(self, i: int) -> int:
         """The index after the expansion the `$` at i starts (i + 1 for a plain `$`)."""
         t = self.t
+        # The shell's process id, so a quote or a brace after it opens no expansion.
+        if t.startswith("$$", i):
+            return i + 2
         if t.startswith("$((", i):
             return self.matched(i + 3, 2, "a $((")
         if t.startswith("$(", i):
@@ -10340,6 +10343,9 @@ def selftest() -> int:
            sorted(shell.funcs) == ["f", "g", "h", "k"] and shell.funcs["g"] == "g() { echo one; }"
            and shell.funcs["f"] == 'f() {\n    cat <<EOF\n}\nEOF\n    echo "}" \'{\' ${x:-}}\n}', shell)
     expect("the code outside the functions keeps no comment and no dispatch line", shell.top.strip() == "f", shell.top)
+    # Red if the quote after `$$` opens a `$"` string, which runs on to the text's next quote.
+    expect("the process id opens no string", sorted(parse_shell('f() {\n    part="$d/.part.$$"\n}\ng() {\n    echo "x"\n}\n').funcs)
+           == ["f", "g"])
     for bad, says in (('f() {\n    cat <<EOF\n    no end\n}\n', "heredoc"), ('f() {\n    echo "open\n}\n', 'a " is not closed'),
                       ('f() {\n    :\n', "a { is not closed"), ('f() (\n    :\n)\n', "is not a { } group"),
                       ('f() {\n    if true; then :; done\n}\n', "done closes no do")):

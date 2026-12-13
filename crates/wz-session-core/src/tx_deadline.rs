@@ -155,6 +155,9 @@ pub struct PushDeadline {
     /// zero for one that does not.
     #[cfg(feature = "tx-kept-chain")]
     sender: u64,
+    /// Whether the message's chain goes to its end once begun ([`Self::to_the_end`]).
+    #[cfg(wz_chain_to_end)]
+    to_end: bool,
     /// Whether the sender spent the message's wait before it sent ([`Self::spent`]).
     #[cfg(feature = "alloc")]
     spent: bool,
@@ -179,6 +182,8 @@ impl PushDeadline {
                 credits_fragments: conf.fragment_credit,
                 #[cfg(feature = "tx-kept-chain")]
                 sender: 0,
+                #[cfg(wz_chain_to_end)]
+                to_end: false,
                 #[cfg(feature = "alloc")]
                 spent: false,
             }
@@ -197,6 +202,8 @@ impl PushDeadline {
                 credits_fragments: conf.fragment_credit,
                 #[cfg(feature = "tx-kept-chain")]
                 sender: 0,
+                #[cfg(wz_chain_to_end)]
+                to_end: false,
                 #[cfg(feature = "alloc")]
                 spent: false,
             }
@@ -229,6 +236,26 @@ impl PushDeadline {
         {
             0
         }
+    }
+
+    /// The deadline of a message sent under promised room whose sender comes back for it
+    /// (`Self::of_sender`): [`Self::probe`]'s, the room of every frame held where `covered`, and a
+    /// chain of it that finds no room is kept until its sender brought it to its end. No wait of
+    /// another sender cuts it, as the links beside it were sent the message on the promise that
+    /// this one takes it whole.
+    #[cfg(wz_chain_to_end)]
+    pub fn to_the_end(droppable: bool, conf: &TxQueueConf, covered: bool) -> Self {
+        Self {
+            covered,
+            to_end: true,
+            ..Self::probe(droppable, conf)
+        }
+    }
+
+    /// Whether a chain of the message goes to its end once begun ([`Self::to_the_end`]).
+    #[cfg(wz_chain_to_end)]
+    pub fn goes_to_end(&self) -> bool {
+        self.to_end
     }
 
     /// Whether a chain of the message whose fragment past its first finds no room is kept for its
