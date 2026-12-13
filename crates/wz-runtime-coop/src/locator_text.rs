@@ -11,7 +11,8 @@
 //! `#config` part no link here reads, as [`DialRefused::Unsupported`]: a config key sets how a
 //! link is made, and opening one without it would quietly drop what the writer asked for. A
 //! `?metadata` span is read on every scheme as upstream's endpoint carries one, each key a
-//! reader here knows read and every other key passed over (`metadata_part`). A build
+//! reader here knows read and every other key passed over (`metadata_part`), in a build that
+//! reads one (`endpoint-metadata`), and refused as a part no link reads in one that does not. A build
 //! with the QoS metadata of a link (`session-extqos`) reads an endpoint's `prio` and `rel`,
 //! which its link offers in its handshake, and one with the buffers of a stream socket
 //! (`stream-socket-buffers`) a `tcp/` or `tls/` endpoint's `#config` of `so_sndbuf` and
@@ -45,6 +46,7 @@ use wz_session_core::address_text::{read_socket_addr, read_socket_addr_v4};
 use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
 #[cfg(feature = "quic")]
 use wz_session_core::locator::{QuicCarriage, QuicStreams};
+#[cfg(feature = "endpoint-metadata")]
 use wz_session_core::locator_grammar::pairs;
 #[cfg(feature = "serial")]
 use wz_session_core::locator_grammar::{read_serial_locator, SerialAddress, SerialTextError};
@@ -448,11 +450,12 @@ fn reading(endpoint: &str) -> Reading<'_> {
 /// the IP reader, which refuses it, before any value of it is judged. A value a reader refuses is
 /// [`DialRefused::BadAddress`], the text naming no link.
 fn parts_view(view: EndpointView<'_>, link: NamedLink) -> Result<EndpointView<'_>, DialRefused> {
-    let metadata = !view.metadata.is_empty();
+    let metadata = cfg!(feature = "endpoint-metadata") && !view.metadata.is_empty();
     let config = !view.config.is_empty();
     if !(metadata || config) || (config && !reads_config(view.config, link)) {
         return Ok(view);
     }
+    #[cfg(feature = "endpoint-metadata")]
     if metadata {
         let reader = if matches!(link, NamedLink::Ip(LinkProto::Udp)) {
             MetadataReader::Udp
@@ -465,8 +468,9 @@ fn parts_view(view: EndpointView<'_>, link: NamedLink) -> Result<EndpointView<'_
     if config {
         buffers_part(view.config)?;
     }
+    // A metadata span no reader of this build takes is left beside a config part one does.
     Ok(EndpointView {
-        tail: false,
+        tail: !metadata && !view.metadata.is_empty(),
         ..view
     })
 }
@@ -491,6 +495,7 @@ fn reads_config(config: &str, link: NamedLink) -> bool {
 }
 
 /// How the link an endpoint names reads its `?metadata` span beside the keys every link here reads.
+#[cfg(feature = "endpoint-metadata")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum MetadataReader {
     /// A link that reads none of the span's keys itself: what it offers is the QoS band and
@@ -504,6 +509,7 @@ enum MetadataReader {
     Quic,
 }
 
+#[cfg(feature = "endpoint-metadata")]
 impl MetadataReader {
     /// The reader here that takes `key`: the link of this kind for the keys it reads itself, and
     /// the transport for the QoS band and class on every other.
@@ -518,6 +524,7 @@ impl MetadataReader {
 }
 
 /// Which reader takes a key of a `?metadata` span ([`MetadataReader::taker`]).
+#[cfg(feature = "endpoint-metadata")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum KeyTaker {
     /// The link, for how it carries its frames.
@@ -547,6 +554,7 @@ enum KeyTaker {
 /// span that states a band, or a class a link does not read itself, as
 /// [`DialRefused::Unsupported`]: its link would offer another band or class than the one the text
 /// asked for.
+#[cfg(feature = "endpoint-metadata")]
 fn metadata_part(metadata: &str, reader: MetadataReader) -> Result<(), DialRefused> {
     // One walk over the span's pairs reads its form, the band or class a build without the QoS
     // metadata refuses, and the first key no reader knows, so the span is cut once, by the
@@ -606,10 +614,12 @@ fn metadata_part(metadata: &str, reader: MetadataReader) -> Result<(), DialRefus
 
 /// Whether a key passed over has been told: the first one is, once for the process, as a dial
 /// reads its endpoint again at each attempt and a reader is called more than once for one text.
+#[cfg(feature = "endpoint-metadata")]
 static PASSED_OVER_TOLD: crate::atomic::AtomicBool = crate::atomic::AtomicBool::new(false);
 
 /// Tell the process's diagnostics that a `?metadata` key no link here reads was passed over, the
 /// first time one is: whether this call told it.
+#[cfg(feature = "endpoint-metadata")]
 fn tell_passed_over(key: &str) -> bool {
     if PASSED_OVER_TOLD.swap(true, core::sync::atomic::Ordering::Relaxed) {
         return false;
@@ -878,6 +888,7 @@ mod tests {
     /// key, characters of several bytes, and a band stated before a pair with no key. Turned red by
     /// a cut that drops a piece or makes one up, or a walk that refuses the band before it judged
     /// the form of every pair.
+    #[cfg(feature = "endpoint-metadata")]
     #[test]
     fn a_metadata_span_is_well_formed_by_its_pairs_cut_at_each_separator() {
         let by_char = |span: &str| {
@@ -2152,6 +2163,7 @@ mod tests {
     /// pairs names no endpoint, and a build without the QoS metadata of a link refuses a band or a
     /// class it cannot offer. Turned red by a reader that refuses the unknown key, keeps it in the
     /// address, or drops the config part or the band with it.
+    #[cfg(feature = "endpoint-metadata")]
     #[test]
     fn a_metadata_key_no_reader_knows_is_passed_over_on_every_scheme() {
         for (carried, text, without) in [
@@ -2243,10 +2255,35 @@ mod tests {
         }
     }
 
+    /// A build that reads no metadata span refuses an endpoint that states one, in every reader and
+    /// beside a config part this build does read, rather than opening a link that drops it. Turned
+    /// red by a reader that passes the span over, or that takes the config part and drops the span.
+    #[cfg(not(feature = "endpoint-metadata"))]
+    #[test]
+    fn a_build_without_endpoint_metadata_refuses_an_endpoint_that_states_it() {
+        for text in [
+            "tcp/127.0.0.1:7447?meta=x",
+            "udp/127.0.0.1:7447?rel=0",
+            "tcp/127.0.0.1:7447?meta=x#so_rcvbuf=4096",
+        ] {
+            std::assert_eq!(parse_locator(text), Err(DialRefused::Unsupported), "{text}");
+            std::assert_eq!(
+                read_dial_host(text).map(|_| ()),
+                Err(DialRefused::Unsupported),
+                "{text}"
+            );
+        }
+        std::assert_eq!(
+            parse_listen_locator("tcp/0.0.0.0:0?meta=x"),
+            Err(DialRefused::Unsupported)
+        );
+    }
+
     /// The keys a reader takes: the QoS band and class on every link, and how a QUIC link carries
     /// its frames on that link alone, so the same key beside another scheme is passed over. Turned
     /// red by a reader that tells a key some link reads as passed over, or takes a QUIC key on
     /// another link.
+    #[cfg(feature = "endpoint-metadata")]
     #[test]
     fn a_key_a_link_reads_itself_is_known_to_its_kind_alone() {
         for reader in [MetadataReader::Link, MetadataReader::Udp] {
@@ -2274,6 +2311,7 @@ mod tests {
     /// A key passed over is told once for the process: once any reading has told one, a later one
     /// is passed over untold, however many dials read their text again. Turned red by a reader
     /// that tells each key it passes over, which a redial would repeat at each attempt.
+    #[cfg(feature = "endpoint-metadata")]
     #[test]
     fn a_passed_over_key_is_told_once_for_the_process() {
         let _ = tell_passed_over("meta");
