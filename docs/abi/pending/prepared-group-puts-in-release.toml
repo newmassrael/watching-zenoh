@@ -1,0 +1,8 @@
+summary = '''
+The extension profiles and both libraries of the release keep a bare put sent to every group of the
+session for the bare puts after it (prepared-group-puts), which go to the same groups with the same
+message for less time each. The capability has no policy: there is no difference in what a session
+sends or answers for one to choose.
+'''
+change = "addition"
+turns_on = ["prepared-group-puts"]
