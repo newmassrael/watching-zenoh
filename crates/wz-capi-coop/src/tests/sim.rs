@@ -2597,13 +2597,19 @@ fn world_rests() -> bool {
 
 /// An open's input of `config` whose links read the statements `statements`: the source a
 /// session of a path's tasks opens from, in this world or on the host's links.
-#[cfg(feature = "link-tasks")]
+#[cfg(any(
+    feature = "link-tasks",
+    all(feature = "link-settings", feature = "push")
+))]
 pub(super) struct Stated {
     pub(super) config: CoopConfig,
     pub(super) statements: wz_session_core::link_settings::LinkStatements,
 }
 
-#[cfg(feature = "link-tasks")]
+#[cfg(any(
+    feature = "link-tasks",
+    all(feature = "link-settings", feature = "push")
+))]
 impl crate::open_source::OpenSource for Stated {
     fn open_with<R>(self, open: impl FnOnce(crate::open_source::OpenInput<'_>) -> R) -> R {
         let Self { config, statements } = self;
@@ -2791,6 +2797,31 @@ impl Sim {
         let policy = crate::engine::resolve_policy(&config);
         self.open_ip_keyed(host, config, policy, crate::OpenKeyIds::none())
             .expect("the session opens")
+    }
+
+    /// [`Self::open_ip`] of `config` whose links read the statements `statements`.
+    #[cfg(all(feature = "link-settings", feature = "push"))]
+    pub(super) fn open_ip_stating(
+        &self,
+        config: CoopConfig,
+        statements: wz_session_core::link_settings::LinkStatements,
+    ) -> EngineHold<IpEngine> {
+        let policy = crate::engine::resolve_policy(&config);
+        let engine = Session::open_made_in(
+            self.ip_links(SESSION_HOST),
+            self.clock(),
+            self.entropy_on(SESSION_HOST),
+            Stated { config, statements },
+            policy,
+            crate::OpenKeyIds::none(),
+            crate::arena::OpenStorage {
+                memory: &crate::arena::AllocatorMemory,
+                plan: crate::arena::PlanFrom::config(),
+            },
+        )
+        .expect("the session opens");
+        opened_on(&engine, SESSION_HOST);
+        engine
     }
 
     /// [`Self::open_ip`] under `policy`, the snapshot of the session's policies a test selected.

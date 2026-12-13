@@ -104,6 +104,10 @@ pub struct LinkSettings {
     /// nodes having dialled each other at once; `None` for the session's `crossing-links`. A
     /// link's alone.
     pub crossing: Option<CrossingLinks>,
+    /// How long a message that may not be dropped waits for room on the link or the group, in
+    /// milliseconds; `None` for the session's `wait_before_close`. On a link it ends no later
+    /// than the lease the link advertises, as the session's does at the session's.
+    pub send_ms: Option<u64>,
 }
 
 /// A member of a statement, as a refusal names it.
@@ -125,6 +129,8 @@ pub enum LinkMember {
     Crossing,
     /// [`LinkSettings::carrier`].
     Carrier,
+    /// [`LinkSettings::send_ms`].
+    Send,
 }
 
 /// What an endpoint's statement is judged against at the open: the layer outside it, a session's
@@ -166,7 +172,7 @@ pub enum LinkSettingsRefused {
     /// A zid that names no node: no byte, more than 16, or every byte zero.
     NoNode,
     /// A member stated as zero, which names no value: a lease, a keep-alive count, a beacon
-    /// interval, a handshake, a batch and a member cap are each at least 1.
+    /// interval, a handshake, a send's wait, a batch and a member cap are each at least 1.
     Zero(LinkMember),
     /// A member of a group's kind stated for a link, one of a link's kind for a group, or a
     /// carrier for a node.
@@ -210,6 +216,7 @@ impl LinkSettings {
                 self.max_members.map(|members| members as u64),
             ),
             (LinkMember::Handshake, self.handshake_ms),
+            (LinkMember::Send, self.send_ms),
         ]
         .into_iter()
         .find(|(_, value)| *value == Some(0));
@@ -296,6 +303,14 @@ impl LinkSettings {
         self.handshake_ms.unwrap_or(outer)
     }
 
+    /// How long, in microseconds, a message that may not be dropped waits for room on a link that
+    /// advertises the lease `lease_ms`, where the statement states a wait of the link's own: never
+    /// past that lease, by the end of which a link whose peer reads nothing is ended anyway.
+    pub fn send_wait_us(&self, lease_ms: u64) -> Option<u64> {
+        self.send_ms
+            .map(|send_ms| send_ms.min(lease_ms).saturating_mul(1_000))
+    }
+
     /// This statement read inside `outer`, the layer around it: each member this one states, and
     /// `outer`'s where this one leaves it to the layer around. A carrier is stated when it is not
     /// [`LinkCarrier::Config`].
@@ -314,6 +329,7 @@ impl LinkSettings {
             max_members: self.max_members.or(outer.max_members),
             handshake_ms: self.handshake_ms.or(outer.handshake_ms),
             crossing: self.crossing.or(outer.crossing),
+            send_ms: self.send_ms.or(outer.send_ms),
         }
     }
 
@@ -996,7 +1012,7 @@ mod tests {
     /// from the zero check, or by a check of `>= 1` read as `> 1`.
     #[test]
     fn a_member_stated_as_zero_is_refused() {
-        let cases: [(LinkMember, StatedAs); 6] = [
+        let cases: [(LinkMember, StatedAs); 7] = [
             (LinkMember::Batch, |n| LinkSettings {
                 batch_size: Some(u16::from(n)),
                 ..LinkSettings::default()
@@ -1019,6 +1035,10 @@ mod tests {
             }),
             (LinkMember::Handshake, |n| LinkSettings {
                 handshake_ms: Some(u64::from(n)),
+                ..LinkSettings::default()
+            }),
+            (LinkMember::Send, |n| LinkSettings {
+                send_ms: Some(u64::from(n)),
                 ..LinkSettings::default()
             }),
         ];
@@ -1192,6 +1212,22 @@ mod tests {
         assert_eq!(LinkSettings::default().handshake(10_000), 10_000);
     }
 
+    /// A send's wait is a link's and a group's, in microseconds where it is read, and on a link it
+    /// ends no later than the link's lease. Turned red by a kind check that names it of one kind,
+    /// a wait read as milliseconds, or one past the lease.
+    #[test]
+    fn a_sends_wait_is_either_kinds_and_ends_within_the_lease() {
+        let send = LinkSettings {
+            send_ms: Some(400),
+            ..LinkSettings::default()
+        };
+        assert_eq!(send.admit_under(link_under(SnResolution::Bits32)), Ok(()));
+        assert_eq!(send.admit_under(group_under(None)), Ok(()));
+        assert_eq!(send.send_wait_us(10_000), Some(400_000));
+        assert_eq!(send.send_wait_us(300), Some(300_000));
+        assert_eq!(LinkSettings::default().send_wait_us(10_000), None);
+    }
+
     /// A crossing is one the build's `crossing-links` domain holds, as the session's own is.
     /// Turned red by a judge that admits every value.
     #[test]
@@ -1228,6 +1264,7 @@ mod tests {
             max_members: Some(4),
             handshake_ms: Some(1_000),
             crossing: Some(CrossingLinks::TieByZid),
+            send_ms: Some(900),
         };
         assert_eq!(LinkSettings::default().within(outer), outer);
         assert_eq!(outer.within(LinkSettings::default()), outer);
@@ -1242,6 +1279,7 @@ mod tests {
             max_members: Some(2),
             handshake_ms: Some(400),
             crossing: Some(CrossingLinks::KeepEach),
+            send_ms: Some(200),
         };
         assert_eq!(
             inner.within(outer),

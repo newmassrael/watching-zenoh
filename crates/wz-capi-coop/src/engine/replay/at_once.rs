@@ -133,6 +133,10 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
         let now_us = core.now_us();
         let config = &core.engine.config;
         let due_us = *due_us.get_or_insert_with(|| {
+            #[cfg(feature = "link-settings")]
+            if let Some(wait_us) = wire.actions.stated_send_wait_us() {
+                return now_us.saturating_add(wait_us);
+            }
             now_us.saturating_add(blocking_wait_us(
                 config.tx_queue.wait_before_close_us,
                 config.lease_ms,

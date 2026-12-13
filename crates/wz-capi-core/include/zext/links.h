@@ -379,7 +379,17 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * session's crossing-links policy. Two such links are judged against each
  * other only where each is judged by its node, its own statement or the
  * session's, so both ends of a pair state alike. A program built before them
- * hands a struct that ends at reserved_group. */
+ * hands a struct that ends at reserved_group.
+ *
+ * Since revision @abi-revision(link-deadlines), send_ms is how long a message
+ * that may not be dropped (a blocking put, a declaration, a query, a reply)
+ * waits for room on the link or the group, in place of the session's wait for
+ * room, and on a link at most the lease it advertises; 0 for the session's. A
+ * message sent on several links waits on each for that link's: one whose wait
+ * is spent is settled as the session settles an expired wait, and the message
+ * goes on waiting on the rest. A put to a set of nodes, all of them or none,
+ * ends at the first. A program built before it hands a struct that ends at
+ * reserved_link. */
 typedef struct zext_link_settings_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -401,6 +411,7 @@ typedef struct zext_link_settings_t {
   zext_link_crossing_t crossing; /* ZEXT_LINK_CROSSING_SESSION: the session's;
                                     a link's alone */
   uint8_t reserved_link[7]; /* zero */
+  uint64_t send_ms;         /* 0: the session's */
 } zext_link_settings_t;
 
 /* Fill in the default statement, no further than its struct_size: the
@@ -449,8 +460,8 @@ zext_config_set_link_settings(z_loaned_config_t *config, const char *locator,
  * statement, its width and batch no wider than the endpoint's. A link taken
  * on a listener answers the node its InitSyn names by it, over its listener's
  * statement: the node's width and batch bound what its InitAck answers, and
- * its lease_ms, keep_alive, initial_sn and crossing are read in place of the
- * listener's; the taken link's handshake keeps its listener's handshake_ms,
+ * its lease_ms, keep_alive, initial_sn, crossing and send_ms are read in
+ * place of the listener's; the taken link's handshake keeps its listener's handshake_ms,
  * the node being named after it began. A node's statement names no carrier,
  * the stack being chosen before the node is known, and no join_interval_ms or
  * max_members.

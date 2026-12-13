@@ -113,6 +113,9 @@ pub struct zext_link_settings_t {
     pub crossing: zext_link_crossing_t,
     /// Zero.
     pub reserved_link: [u8; 7],
+    /// How long a message that may not be dropped waits for room on the link or the group, in
+    /// milliseconds; 0 for the session's.
+    pub send_ms: u64,
 }
 
 // The tests' statements start from it; the door writes its defaults row by row.
@@ -137,6 +140,7 @@ impl zext_link_settings_t {
         handshake_ms: 0,
         crossing: ZEXT_LINK_CROSSING_SESSION,
         reserved_link: [0; 7],
+        send_ms: 0,
     };
 }
 
@@ -157,7 +161,8 @@ const _: () = {
     assert!(core::mem::offset_of!(zext_link_settings_t, handshake_ms) == 56);
     assert!(core::mem::offset_of!(zext_link_settings_t, crossing) == 64);
     assert!(core::mem::offset_of!(zext_link_settings_t, reserved_link) == 65);
-    assert!(size_of::<zext_link_settings_t>() == 72);
+    assert!(core::mem::offset_of!(zext_link_settings_t, send_ms) == 72);
+    assert!(size_of::<zext_link_settings_t>() == 80);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
@@ -237,6 +242,7 @@ fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
         max_members,
         handshake_ms: (raw.handshake_ms != 0).then_some(raw.handshake_ms),
         crossing: crossing_of(raw.crossing)?,
+        send_ms: (raw.send_ms != 0).then_some(raw.send_ms),
     })
 }
 
@@ -285,7 +291,7 @@ pub unsafe extern "C" fn zext_link_settings_default(settings: *mut zext_link_set
 /// `Z_EINVAL` for a locator that is empty or not UTF-8, a width, carrier or crossing code no
 /// constant names, an `initial_sn_stated` other than 0 or 1, a reserved byte set, and an origin
 /// past the ring of the width the same statement states; a batch, lease, keep-alive, beacon
-/// interval, member cap or handshake bound of 0 is the session's; `ZEXT_ERR_POLICY_OFF` for a
+/// interval, member cap, handshake bound or wait for room of 0 is the session's; `ZEXT_ERR_POLICY_OFF` for a
 /// width the build's `sn-resolution` domain leaves out, and a crossing its `crossing-links`
 /// domain leaves out; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room
 /// for a new endpoint. A refused call leaves the config as it was, the earlier statement included.
@@ -1495,6 +1501,41 @@ mod tests {
             }),
             ZEXT_ERR_POLICY_OFF
         );
+    }
+
+    /// The wait for room is read as stated, 0 as the session's, and a program built before it hands
+    /// a struct that ends at the crossing, which states none. Turned red by a member read off
+    /// another's bytes, a 0 read as a wait, or a byte read past the program's size.
+    #[test]
+    fn the_wait_for_room_is_read_and_zero_is_the_sessions() {
+        let mut cfg = config(false);
+        for (raw, read) in [
+            (
+                zext_link_settings_t {
+                    send_ms: 150,
+                    ..zext_link_settings_t::DEFAULT
+                },
+                Some(150),
+            ),
+            (zext_link_settings_t::DEFAULT, None),
+            (
+                zext_link_settings_t {
+                    struct_size: core::mem::offset_of!(zext_link_settings_t, send_ms),
+                    send_ms: 9,
+                    ..zext_link_settings_t::DEFAULT
+                },
+                None,
+            ),
+        ] {
+            assert_eq!(state(&mut cfg, DIAL, &raw), Z_OK);
+            assert_eq!(
+                held(&cfg, DIAL),
+                Some(LinkSettings {
+                    send_ms: read,
+                    ..LinkSettings::default()
+                })
+            );
+        }
     }
 
     /// The cooperative engine opens what a statement states, so the open hands it the statements

@@ -4976,14 +4976,41 @@ impl Line {
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
 #[derive(Clone, Copy)]
 pub(crate) struct Again {
-    #[cfg(wz_send_legs)]
+    #[cfg(any(wz_send_legs, feature = "link-settings"))]
     faces: DroppedOn,
+    /// Whether the pass is made for `faces` alone (`Self::outside_the_lines`), any other face a
+    /// plan has a leg on left to the next.
+    #[cfg(all(feature = "link-settings", wz_plans))]
+    alone: bool,
     #[cfg(wz_behind_waiters)]
     line: Line,
 }
 
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
 impl Again {
+    /// What a pass made for the faces `faces` alone is handed, standing in no line, as a send
+    /// whose wait is spent stands in none.
+    #[cfg(feature = "link-settings")]
+    const fn outside_the_lines(faces: DroppedOn) -> Self {
+        Self {
+            faces,
+            #[cfg(wz_plans)]
+            alone: true,
+            #[cfg(wz_behind_waiters)]
+            line: Line {
+                lined: false,
+                ..Line::NEW
+            },
+        }
+    }
+
+    /// Whether a pass made for some faces alone leaves the leg on the face at place `at` to the
+    /// next.
+    #[cfg(all(feature = "link-settings", wz_plans))]
+    fn leaves(&self, at: usize) -> bool {
+        self.alone && !self.faces.contains(at)
+    }
+
     /// The faces the pass before found no room on.
     #[cfg(all(
         wz_send_legs,
@@ -5032,6 +5059,8 @@ impl<W: LinkWaits> WaitingOnSet<'_, W> {
     pub(crate) fn stand(&mut self, no_room: &DroppedOn) -> bool {
         let again = self.again.get_or_insert(Again {
             faces: *no_room,
+            #[cfg(all(feature = "link-settings", wz_plans))]
+            alone: false,
             line: Line::NEW,
         });
         again.faces = *no_room;
@@ -5073,10 +5102,12 @@ impl WaitingOnSet {
     /// A pass found no room on `no_room`: passed over on none of them.
     pub(crate) fn stand(&mut self, no_room: &DroppedOn) -> bool {
         self.again = Some(Again {
-            #[cfg(wz_send_legs)]
+            #[cfg(any(wz_send_legs, feature = "link-settings"))]
             faces: *no_room,
+            #[cfg(all(feature = "link-settings", wz_plans))]
+            alone: false,
         });
-        #[cfg(not(wz_send_legs))]
+        #[cfg(not(any(wz_send_legs, feature = "link-settings")))]
         let _ = no_room;
         false
     }

@@ -1520,6 +1520,13 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 lease_ms: stated.lease(params.lease_ms),
                 join_interval_ms: stated.join_interval_ms.unwrap_or(params.join_interval_ms),
                 max_sessions: stated.max_members.or(params.max_sessions),
+                tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                    // A group's link is ended by no lease of its own, which bounds no wait.
+                    wait_before_close_us: stated
+                        .send_wait_us(u64::MAX)
+                        .unwrap_or(params.tx_queue.wait_before_close_us),
+                    ..params.tx_queue
+                },
                 ..params
             },
             None => params,

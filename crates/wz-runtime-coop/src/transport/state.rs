@@ -1204,11 +1204,21 @@ impl<T: TransportFaces> TransportState<T> {
             None => timeouts,
         };
         #[cfg(feature = "link-settings")]
+        let send_wait_us =
+            stated.and_then(|stated| stated.send_wait_us(stated.lease(params.lease_ms)));
+        #[cfg(feature = "link-settings")]
         let params = match stated {
             Some(stated) => SessionInitParams {
                 seq_num_res: stated.width(params.seq_num_res),
                 batch_size: stated.batch(params.batch_size),
                 lease_ms: stated.lease(params.lease_ms),
+                // What a wait made inside the link's own send reads; one made apart from the
+                // link reads the actions' (`SessionLinkActions::stated_send_wait_us`).
+                tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                    wait_before_close_us: send_wait_us
+                        .unwrap_or(params.tx_queue.wait_before_close_us),
+                    ..params.tx_queue
+                },
                 keep_alive: wz_session_core::session_init_params::KeepAliveConf {
                     per_lease: stated.keep_alive.unwrap_or(params.keep_alive.per_lease),
                     ..params.keep_alive
@@ -1241,6 +1251,10 @@ impl<T: TransportFaces> TransportState<T> {
             if let Some(crossing) = stated.crossing {
                 actions.state_crossing(crossing);
             }
+        }
+        #[cfg(feature = "link-settings")]
+        if let Some(wait_us) = send_wait_us {
+            actions.state_send_wait(wait_us);
         }
         if let Some(node) = node {
             actions.expect_peer_zid(node);
