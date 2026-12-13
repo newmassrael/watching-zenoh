@@ -10639,9 +10639,9 @@ layer_c1ak_cargo_test_transport_stats() {
     # surfacing on hosted CI inside Layer C1o (which compiles this binary only as
     # a side effect of filtering `keyexpr_match`) rather than in a stats lane.
     _runci_leg stats -- _runci_guarded_test "C1ak stats" cargo test -p wz-session-core --no-default-features --lib stats --quiet
-    # R311y810 — adminspace-metrics AND transport-stats together: the combination
+    # R311y810 — the metrics leg AND transport-stats together: the combination
     # a deployment actually runs, which no lane composed before.
-    _runci_leg adminspace -- _runci_guarded_test "C1ak adminspace" cargo test -p wz-admin --features adminspace-metrics,wz-session-core/transport-stats --lib adminspace --quiet
+    _runci_leg adminspace -- _runci_guarded_test "C1ak adminspace" cargo test -p wz-admin --features adminspace-stats,wz-session-core/transport-stats --lib adminspace --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-stats -- \
         _c1ak_cargo clippy -p wz-runtime-tokio --all-targets --features transport-stats --quiet -- -D warnings
     _runci_leg clippy-session-core-alltargets.transport-stats -- \
@@ -10993,7 +10993,7 @@ layer_c1am_cargo_test_adminspace() {
     # Server-layer split, step 7: the admin space is the wz-admin crate's, so its every leg is
     # linted there, with every admin feature on (the MCU write surface among them).
     _runci_leg clippy-admin-alltargets.adminspace-config-hotreload.adminspace-introspection-handlers..adminspace-write.session-unicast -- \
-        _c1am_cargo clippy -p wz-admin --all-targets --features adminspace-config-hotreload,adminspace-introspection-handlers,adminspace-metrics,adminspace-plugins-handlers,adminspace-router-linkstate,adminspace-write,session-unicast --quiet -- -D warnings
+        _c1am_cargo clippy -p wz-admin --all-targets --features adminspace-config-hotreload,adminspace-introspection-handlers,adminspace-metrics,adminspace-plugins-handlers,adminspace-router-linkstate,adminspace-stats,adminspace-write,session-unicast --quiet -- -D warnings
     _runci_leg clippy-runtime-tokio-alltargets.adminspace-core.query-get -- \
         _c1am_cargo clippy -p wz-runtime-tokio --all-targets --features adminspace-core,query-get --quiet -- -D warnings
     _runci_leg clippy-runtime-tokio-alltargets.adminspace-metrics.query-get -- \

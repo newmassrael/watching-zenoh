@@ -40,6 +40,12 @@
 "lwip-sys:tcp_smoke:::7c44ebf4" = "lwip-sys|hook|tcp_smoke::|"
 "lwip-sys:tcp_smoke:::7c44ebf4 tcp" = ""
 
+# The metrics leg of a build whose host counts nothing: the legs below render the registry
+# (`adminspace-stats`), and this one links no encoder of it.
+"wz-admin:*:76dbd8ec" = "wz-admin|hook||"
+"wz-admin:*:76dbd8ec adminspace-core" = ""
+"wz-admin:*:76dbd8ec adminspace-metrics" = ""
+
 # The admin space is the wz-admin crate's (server-layer split, steps 6 and 7), and its
 # tests went with it; the core's wide leg ran them before under these same feature names.
 # No filter, so a test added there later is claimed without touching the row.
@@ -50,6 +56,7 @@
 "wz-admin:*:cbabfdf7 adminspace-metrics" = ""
 "wz-admin:*:cbabfdf7 adminspace-plugins-handlers" = ""
 "wz-admin:*:cbabfdf7 adminspace-router-linkstate" = ""
+"wz-admin:*:cbabfdf7 adminspace-stats" = ""
 "wz-admin:*:cbabfdf7 adminspace-write" = ""
 "wz-admin:*:cbabfdf7 session-unicast" = ""
 "wz-admin:*:d473a624" = "wz-admin|hook||"
@@ -59,6 +66,7 @@
 "wz-admin:*:d473a624 adminspace-metrics" = ""
 "wz-admin:*:d473a624 adminspace-plugins-handlers" = ""
 "wz-admin:*:d473a624 adminspace-router-linkstate" = ""
+"wz-admin:*:d473a624 adminspace-stats" = ""
 "wz-admin:*:d473a624 adminspace-write" = ""
 "wz-admin:*:d473a624 metrics-gzip" = ""
 "wz-admin:*:d473a624 session-unicast" = ""
