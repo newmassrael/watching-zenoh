@@ -149,7 +149,7 @@ import unwind_debug_frame  # noqa: E402  (the frame descriptions a release-form 
 import wz_config  # noqa: E402
 import wz_node  # noqa: E402
 from artifact_root import ENV as ARTIFACT_ROOT_ENV  # noqa: E402  (the one rule of where products are)
-from artifact_root import artifact_dir  # noqa: E402
+from artifact_root import artifact_dir, root_set  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MANIFEST_NAME = "wz-target-manifest.json"
@@ -1092,13 +1092,11 @@ def verify_dir(out: pathlib.Path, decl: dict, resolver=None) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def command_output(argv: list[str], cwd: pathlib.Path | None = None,
-                   env: Mapping[str, str] | None = None) -> str | None:
+def command_output(argv: list[str], cwd: pathlib.Path | None = None) -> str | None:
     """What `argv` printed, or None when it could not run or failed. Not named for the module
     `run_text`, which its name would hide."""
     try:
-        run = subprocess.run(argv, capture_output=True, text=True, check=False, cwd=cwd,
-                             env=None if env is None else dict(env))
+        run = subprocess.run(argv, capture_output=True, text=True, check=False, cwd=cwd)
     except OSError:
         return None
     return run.stdout if run.returncode == 0 else None
@@ -1380,10 +1378,10 @@ def check_toolchain_env(platform: dict, cross: bool) -> None:
 
 def git_state() -> dict:
     # `git status` refreshes the checkout's index as a side effect; git's own switch turns that
-    # optional write off (scripts/lib/artifact-root.sh), and nothing read here needs it.
-    quiet = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
-    commit = (command_output(["git", "rev-parse", "HEAD"], ROOT, quiet) or "").strip()
-    dirty = command_output(["git", "status", "--porcelain", "--untracked-files=no"], ROOT, quiet)
+    # optional write off (scripts/lib/artifact-root.sh), and nothing read here needs it. The
+    # switch is git's option and not its variable, so the run reads no name of the environment.
+    commit = (command_output(["git", "rev-parse", "HEAD"], ROOT) or "").strip()
+    dirty = command_output(["git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=no"], ROOT)
     return {"commit": commit or None, "tree_clean": dirty is not None and dirty.strip() == ""}
 
 
@@ -1596,9 +1594,9 @@ def workspace_target_dir(cwd: pathlib.Path, env: Mapping[str, str] | None = None
     else the workspace's `target`, at its product location (`artifact_root`): under
     `WZ_ARTIFACT_ROOT` a directory of the checkout is its mirror under the root, so the build writes
     nothing into the checkout, which a consumer may mount read-only."""
-    env = os.environ if env is None else env
-    named = env.get("CARGO_TARGET_DIR") or env.get("CARGO_BUILD_TARGET_DIR")
-    return artifact_dir(cwd / named if named else cwd / "target", dict(env), ROOT)
+    named = ((os.environ if env is None else env).get("CARGO_TARGET_DIR")
+             or (os.environ if env is None else env).get("CARGO_BUILD_TARGET_DIR"))
+    return artifact_dir(cwd / named if named else cwd / "target", None if env is None else dict(env), ROOT)
 
 
 def library_target_dir(row: dict, platform: dict, env: Mapping[str, str] | None = None) -> pathlib.Path | None:
@@ -1615,9 +1613,8 @@ def build_target_dir(row: dict, platform: dict, env: Mapping[str, str] | None = 
     library's release form its own (`library_target_dir`); under an artifact root any other build
     the workspace's at its place under the root, which cargo, not knowing the root, would put in the
     checkout; else none, the build being cargo's own."""
-    env = os.environ if env is None else env
     formed = library_target_dir(row, platform, env)
-    if formed is not None or not env.get(ARTIFACT_ROOT_ENV):
+    if formed is not None or not root_set(env):
         return formed
     return workspace_target_dir(build_cwd(row), env)
 
@@ -1626,11 +1623,11 @@ def checkout_write_refusal(named: dict[str, pathlib.Path | None], env: Mapping[s
     """Why the paths a caller `named` (by the option that names each) cannot be written, or an empty
     text: under an artifact root nothing is written into the checkout, so a path inside it is refused
     by its option, as the cargo shim refuses a target directory there (scripts/lib/artifact-root-bin)."""
-    env = os.environ if env is None else env
-    if not env.get(ARTIFACT_ROOT_ENV):
+    if not root_set(env):
         return ""
+    given = None if env is None else dict(env)
     inside = [f"{option} {path}" for option, path in named.items()
-              if path is not None and artifact_dir(path, dict(env), ROOT) != pathlib.Path(
+              if path is not None and artifact_dir(path, given, ROOT) != pathlib.Path(
                   os.path.normpath(os.path.abspath(path)))]
     if not inside:
         return ""
