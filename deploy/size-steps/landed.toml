@@ -1,8 +1,8 @@
 # The size steps that landed, each named by the Change-Id of the change that carries it: written
 # whole by `size_register_gate.py --file-landed` alone, the landing's derive `size-file` of
 # bx.toml, from the pending records an item commits under deploy/size-steps/pending/ (the gate's
-# module doc, "Landing"). Never edited by hand. A row that also names a commit was filed before the
-# derive, from the commit that landed it.
+# module doc, "Landing"). Never edited by hand. A row that also names a commit was filed late, after
+# that commit of main landed its change.
 
 [[landed]]
 step = "get-G1"
