@@ -9,7 +9,7 @@
 
 use std::sync::atomic::Ordering;
 
-#[cfg(all(wz_prepared_puts, wz_face_places))]
+#[cfg(wz_prepared_puts)]
 use wz_capi_port::BatchStep;
 #[cfg(wz_prepared_puts)]
 use wz_capi_port::SubscriberSink;
@@ -1069,7 +1069,7 @@ fn a_lifted_filters_bare_puts_are_prepared_with_no_subscriber_declared() {
 }
 
 /// How many puts were appended to the frame a link held open in the program's batch window.
-#[cfg(all(wz_prepared_puts, wz_face_places))]
+#[cfg(wz_prepared_puts)]
 fn joined(engine: &IpEngine) -> usize {
     engine.takes.joined.load(Ordering::SeqCst)
 }
@@ -1081,8 +1081,9 @@ fn joined(engine: &IpEngine) -> usize {
 /// CONTROL: the puts before the window and after it join none. Turned red by a put that asks the
 /// link as any send does while a frame is open (`LinkLeg::joins`), by one that joins a frame
 /// outside a window, by a build whose counters keep a put from joining, or by a joined put the
-/// counters miss (`SessionLinkActions::count_joined_push`).
-#[cfg(all(wz_prepared_puts, wz_face_places))]
+/// counters miss (`SessionLinkActions::count_joined_push`), in each form that sends a prepared
+/// put, each face's own place's and the session's send lock's.
+#[cfg(wz_prepared_puts)]
 #[test]
 fn a_prepared_put_joins_the_frame_a_window_holds_open() {
     each_seed(|seed| {

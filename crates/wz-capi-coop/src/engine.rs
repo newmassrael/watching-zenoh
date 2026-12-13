@@ -3141,7 +3141,7 @@ pub(crate) struct Takes {
     pub(crate) planned: core::sync::atomic::AtomicUsize,
     /// Of those, the sends appended to the frame a link held open in the program's batch window
     /// (`LinkLeg::joins`).
-    #[cfg(wz_face_places)]
+    #[cfg(any(wz_face_places, wz_send_lock))]
     pub(crate) joined: core::sync::atomic::AtomicUsize,
     /// The plain puts of a write filter's own way written from its plan, with nothing asked again.
     pub(crate) plans: core::sync::atomic::AtomicUsize,
