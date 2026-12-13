@@ -435,11 +435,15 @@ enum Round {
     SerializeQuota,
     AcceptPast,
     ListenAgain,
+    LinkReport,
+    QueryRequestId,
+    PeerSlots,
+    LinkHistoryGate,
 }
 
 impl Round {
     /// Every round, in the order they are counted.
-    const ALL: [Round; 97] = [
+    const ALL: [Round; 101] = [
         Round::Idle,
         Round::PublisherDeclare,
         Round::PutSmall,
@@ -537,6 +541,10 @@ impl Round {
         Round::SerializeQuota,
         Round::AcceptPast,
         Round::ListenAgain,
+        Round::LinkReport,
+        Round::QueryRequestId,
+        Round::PeerSlots,
+        Round::LinkHistoryGate,
     ];
 
     /// The stage whose pair the round calls through.
@@ -566,6 +574,8 @@ impl Round {
             | Round::TransferEndpoint
             | Round::AdminSpace
             | Round::GetOptions
+            | Round::LinkReport
+            | Round::QueryRequestId
             | Round::MatchingLinks
             | Round::LinkSetReads
             | Round::TokenState
@@ -605,6 +615,8 @@ impl Round {
             Round::LogRecord => Stage::LogSink,
             Round::AcceptPast => Stage::AcceptPast,
             Round::ListenAgain => Stage::ListenBehind,
+            Round::PeerSlots => Stage::PeerSlots,
+            Round::LinkHistoryGate => Stage::LinkHistory,
             _ => Stage::Pipe,
         }
     }
@@ -658,6 +670,25 @@ impl Round {
             )),
             Round::AdminSpace => cfg!(all(feature = "admin-space", feature = "query")),
             Round::GetOptions => cfg!(feature = "get-options"),
+            Round::LinkReport => cfg!(feature = "link-report"),
+            Round::QueryRequestId => cfg!(all(
+                feature = "query-request-id",
+                feature = "query",
+                feature = "queryable"
+            )),
+            Round::PeerSlots => cfg!(all(
+                feature = "peer-slots",
+                feature = "config-policy",
+                feature = "lease-expiry-close",
+                feature = "time-base",
+                feature = "link-facts"
+            )),
+            Round::LinkHistoryGate => cfg!(all(
+                feature = "link-history-gate",
+                feature = "lease-expiry-close",
+                feature = "time-base",
+                feature = "link-facts"
+            )),
             Round::MatchingLinks => cfg!(feature = "matching-links"),
             Round::LinkSetReads => cfg!(feature = "link-set-reads"),
             Round::TokenState => cfg!(feature = "token-state"),
@@ -774,7 +805,7 @@ enum Part {
 }
 
 /// The operation families the gate holds, each named as `deploy/no_heap_ratchet.json` names it.
-const FAMILIES: [(&str, Round, Part); 105] = [
+const FAMILIES: [(&str, Round, Part); 109] = [
     ("idle", Round::Idle, Part::All),
     ("publisher-declare", Round::PublisherDeclare, Part::All),
     ("put-small", Round::PutSmall, Part::Calling),
@@ -868,6 +899,10 @@ const FAMILIES: [(&str, Round, Part); 105] = [
     ("transfer-endpoint", Round::TransferEndpoint, Part::All),
     ("admin-space", Round::AdminSpace, Part::All),
     ("get-options", Round::GetOptions, Part::All),
+    // A get whose sends are reported into the program's array, and one whose queryable reads the
+    // id of the request each query came in.
+    ("link-report", Round::LinkReport, Part::All),
+    ("query-request-id", Round::QueryRequestId, Part::All),
     ("matching-links", Round::MatchingLinks, Part::All),
     ("link-set-reads", Round::LinkSetReads, Part::All),
     ("token-state", Round::TokenState, Part::All),
@@ -973,6 +1008,11 @@ const FAMILIES: [(&str, Round, Part); 105] = [
     // The listen locator the program refused at the open, listened on again behind it under the
     // `listen-in-background` policy once the program's time passes the wait, and refused again.
     ("listen-in-background", Round::ListenAgain, Part::All),
+    // A link dialled again whose node the table of peers gives its slot, and a put to that slot.
+    ("peer-slots", Round::PeerSlots, Part::All),
+    // A link dialled again that carries an advanced publisher's puts once the history of its node
+    // was answered, and hands them to the advanced subscriber once that history ended.
+    ("link-history-gate", Round::LinkHistoryGate, Part::All),
 ];
 
 /// The allocations and bytes of `part` of what a window saw.
@@ -3509,6 +3549,18 @@ impl Doors {
                 #[cfg(feature = "get-options")]
                 self.get_told_its_end();
             }
+            Round::LinkReport => {
+                #[cfg(feature = "link-report")]
+                self.get_reported();
+            }
+            Round::QueryRequestId => {
+                #[cfg(all(
+                    feature = "query-request-id",
+                    feature = "query",
+                    feature = "queryable"
+                ))]
+                self.get_answered_by_its_id();
+            }
             Round::MatchingLinks => {
                 #[cfg(feature = "matching-links")]
                 self.matching_links();
@@ -3990,6 +4042,117 @@ impl Doors {
             GETS_ENDED.load(Ordering::SeqCst),
             ended + 1,
             "the get's end is told once"
+        );
+    }
+
+    /// Ask the listener's queryable with a report of the get's sends, and wait for its end: the
+    /// one link the dialler holds took the send.
+    #[cfg(feature = "link-report")]
+    unsafe fn get_reported(&self) {
+        use wz_capi_pico::get_end::{zext_get, zext_get_options_t};
+        use wz_capi_pico::link_report::{zext_link_outcome_t, zext_link_report_t};
+        let counts = &self.pair.counts;
+        let replies = counts.replies.load(Ordering::SeqCst);
+        let over = counts.gets_over.load(Ordering::SeqCst);
+        let ke = view(pipe_pair::ASK_KEY);
+        let mut closure = reply_closure(counts);
+        let mut options: wz_capi_pico::z_get_options_t = std::mem::zeroed();
+        wz_capi_pico::z_get_options_default(&mut options);
+        options.timeout_ms = pipe_pair::GET_TIMEOUT_MS;
+        let mut entries: [zext_link_outcome_t; 2] = std::mem::zeroed();
+        let mut report: zext_link_report_t = std::mem::zeroed();
+        report.struct_size = std::mem::size_of::<zext_link_report_t>();
+        report.entries = entries.as_mut_ptr();
+        report.capacity = entries.len();
+        let ext = zext_get_options_t {
+            report: &mut report,
+            ..Default::default()
+        };
+        assert_eq!(
+            zext_get(
+                z_session_loan(self.pair.dialler()),
+                z_view_keyexpr_loan(&ke),
+                std::ptr::null(),
+                wz_capi_pico::z_closure_reply_move(&mut closure),
+                &mut options,
+                &ext,
+            ),
+            Z_OK,
+            "a reported get is taken"
+        );
+        assert_eq!(
+            (report.count, report.past_capacity, entries[0].outcome),
+            (1, 0, wz_capi_pico::publication::ZEXT_SEND_SENT),
+            "the get's one send is reported"
+        );
+        assert!(
+            wait_for(WAIT_BOUND, || counts.gets_over.load(Ordering::SeqCst)
+                > over),
+            "a reported get did not end within {WAIT_BOUND:?}"
+        );
+        assert!(counts.replies.load(Ordering::SeqCst) > replies);
+    }
+
+    /// Declare on the listener a queryable that reads the id of the request each query came in,
+    /// ask it from the dialler, wait for the get's end, and undeclare it.
+    #[cfg(all(feature = "query-request-id", feature = "query", feature = "queryable"))]
+    unsafe fn get_answered_by_its_id(&self) {
+        let counts = &self.pair.counts;
+        let read = REQUEST_IDS_READ.load(Ordering::SeqCst);
+        let mut closure: wz_capi_pico::z_owned_closure_query_t = std::mem::zeroed();
+        assert_eq!(
+            wz_capi_pico::z_closure_query(
+                &mut closure,
+                Some(on_query_id),
+                None,
+                std::ptr::null_mut()
+            ),
+            Z_OK
+        );
+        let mut queryable: wz_capi_pico::z_owned_queryable_t = std::mem::zeroed();
+        assert_eq!(
+            pipe_pair::declare_queryable(
+                self.pair.listener(),
+                REQUEST_ID_KEY,
+                &mut closure,
+                &mut queryable
+            ),
+            Z_OK,
+            "a queryable is declared"
+        );
+        let replies = counts.replies.load(Ordering::SeqCst);
+        let over = counts.gets_over.load(Ordering::SeqCst);
+        let ke = view(REQUEST_ID_KEY);
+        let mut closure = reply_closure(counts);
+        let mut options: wz_capi_pico::z_get_options_t = std::mem::zeroed();
+        wz_capi_pico::z_get_options_default(&mut options);
+        options.timeout_ms = pipe_pair::GET_TIMEOUT_MS;
+        assert_eq!(
+            wz_capi_pico::z_get(
+                z_session_loan(self.pair.dialler()),
+                z_view_keyexpr_loan(&ke),
+                std::ptr::null(),
+                wz_capi_pico::z_closure_reply_move(&mut closure),
+                &mut options,
+            ),
+            Z_OK,
+            "a get is taken"
+        );
+        assert!(
+            wait_for(WAIT_BOUND, || counts.gets_over.load(Ordering::SeqCst)
+                > over),
+            "a get did not end within {WAIT_BOUND:?}"
+        );
+        assert!(counts.replies.load(Ordering::SeqCst) > replies);
+        assert_eq!(
+            REQUEST_IDS_READ.load(Ordering::SeqCst),
+            read + 1,
+            "the query tells the id of its request once"
+        );
+        assert_eq!(
+            wz_capi_pico::z_undeclare_queryable(wz_capi_pico::z_queryable_move(&mut queryable)),
+            Z_OK,
+            "the queryable is undeclared"
         );
     }
 
@@ -4752,6 +4915,27 @@ extern "C" {
     fn zext_callbacks_get_refused() -> usize;
 }
 
+/// The key the queryable that reads its queries' request ids answers on. Synthetic.
+#[cfg(all(feature = "query-request-id", feature = "query", feature = "queryable"))]
+const REQUEST_ID_KEY: &CStr = c"noheap/request/id";
+
+/// The queries that told the id of their request, over the run.
+#[cfg(all(feature = "query-request-id", feature = "query", feature = "queryable"))]
+static REQUEST_IDS_READ: AtomicUsize = AtomicUsize::new(0);
+
+/// Answer a query as the pair's queryable does, once its request's id is read.
+#[cfg(all(feature = "query-request-id", feature = "query", feature = "queryable"))]
+unsafe extern "C" fn on_query_id(
+    query: *const wz_capi_pico::z_loaned_query_t,
+    context: *mut std::ffi::c_void,
+) {
+    let mut id = 0u32;
+    if wz_capi_pico::request_id::zext_query_get_request_id(query, &mut id) == Z_OK {
+        REQUEST_IDS_READ.fetch_add(1, Ordering::SeqCst);
+    }
+    pipe_pair::on_query(query, context);
+}
+
 /// The ends of gets the door told, over the run.
 #[cfg(feature = "get-options")]
 static GETS_ENDED: AtomicUsize = AtomicUsize::new(0);
@@ -4838,11 +5022,17 @@ enum Stage {
     /// The listening session alone over the program's pipe on a time base the program supplies,
     /// its listen refused, under the `listen-in-background` policy.
     ListenBehind,
+    /// The lease expiry stage's pair, the dialler's config holding a table of peers that gives
+    /// the listener a slot.
+    PeerSlots,
+    /// The lease expiry stage's pair, with an advanced publisher and an advanced subscriber that
+    /// gate each new link on the history of its node.
+    LinkHistory,
 }
 
 impl Stage {
     /// Every stage, in the order its pair is opened.
-    const ALL: [Stage; 26] = [
+    const ALL: [Stage; 28] = [
         Stage::Pipe,
         Stage::Group,
         Stage::SharedKeyIds,
@@ -4869,6 +5059,8 @@ impl Stage {
         Stage::Scout,
         Stage::AcceptPast,
         Stage::ListenBehind,
+        Stage::PeerSlots,
+        Stage::LinkHistory,
     ];
 
     /// The stage's pair, open; `None` in a build without the stage's capability, whose rounds are
@@ -5171,6 +5363,50 @@ impl Stage {
                     None
                 }
             }
+            Stage::PeerSlots => {
+                #[cfg(all(
+                    feature = "peer-slots",
+                    feature = "config-policy",
+                    feature = "lease-expiry-close",
+                    feature = "time-base",
+                    feature = "link-facts"
+                ))]
+                {
+                    Some(Open::LeaseExpiry(TimeBasePair::open_with(
+                        with_the_listeners_slot,
+                    )))
+                }
+                #[cfg(not(all(
+                    feature = "peer-slots",
+                    feature = "config-policy",
+                    feature = "lease-expiry-close",
+                    feature = "time-base",
+                    feature = "link-facts"
+                )))]
+                {
+                    None
+                }
+            }
+            Stage::LinkHistory => {
+                #[cfg(all(
+                    feature = "link-history-gate",
+                    feature = "lease-expiry-close",
+                    feature = "time-base",
+                    feature = "link-facts"
+                ))]
+                {
+                    Some(Open::LinkHistory(Box::new(LinkHistory::open())))
+                }
+                #[cfg(not(all(
+                    feature = "link-history-gate",
+                    feature = "lease-expiry-close",
+                    feature = "time-base",
+                    feature = "link-facts"
+                )))]
+                {
+                    None
+                }
+            }
             Stage::BehavedLeaseExpiry => {
                 #[cfg(all(
                     feature = "lease-expiry-close",
@@ -5244,6 +5480,14 @@ enum Open {
         feature = "link-facts"
     ))]
     LeaseExpiry(TimeBasePair),
+    /// Boxed, as the bench is.
+    #[cfg(all(
+        feature = "link-history-gate",
+        feature = "lease-expiry-close",
+        feature = "time-base",
+        feature = "link-facts"
+    ))]
+    LinkHistory(Box<LinkHistory>),
     #[cfg(feature = "config-e2e")]
     E2eDocument(Pair),
     /// Boxed, as the bench is.
@@ -5329,6 +5573,13 @@ impl Open {
                 feature = "link-facts"
             ))]
             Open::LeaseExpiry(pair) => pair.run(round),
+            #[cfg(all(
+                feature = "link-history-gate",
+                feature = "lease-expiry-close",
+                feature = "time-base",
+                feature = "link-facts"
+            ))]
+            Open::LinkHistory(gated) => gated.round(),
             #[cfg(feature = "config-e2e")]
             Open::E2eDocument(pair) => pair_put_and_hear(pair),
             #[cfg(feature = "config-policy")]
@@ -5429,6 +5680,13 @@ impl Open {
                 feature = "link-facts"
             ))]
             Open::LeaseExpiry(pair) => pair.close(),
+            #[cfg(all(
+                feature = "link-history-gate",
+                feature = "lease-expiry-close",
+                feature = "time-base",
+                feature = "link-facts"
+            ))]
+            Open::LinkHistory(gated) => gated.close(),
             #[cfg(feature = "config-e2e")]
             Open::E2eDocument(pair) => pair.close(),
             #[cfg(feature = "config-policy")]
@@ -6489,6 +6747,18 @@ impl TimeBasePair {
                 uncounted(|| self.expire());
                 self.redial();
             }
+            #[cfg(all(
+                feature = "peer-slots",
+                feature = "config-policy",
+                feature = "lease-expiry-close",
+                feature = "time-base",
+                feature = "link-facts"
+            ))]
+            Round::PeerSlots => {
+                uncounted(|| self.expire());
+                self.redial();
+                self.put_to_the_listeners_slot();
+            }
             other => unreachable!("{other:?} runs on its own stage's pair"),
         }
     }
@@ -6544,6 +6814,43 @@ impl TimeBasePair {
         self.pair.converge();
     }
 
+    /// Put to the slot the dialler's table gives the listener's node, and wait for the listener to
+    /// hear it: a link whose node the table was not read for takes no put to that slot.
+    #[cfg(all(
+        feature = "peer-slots",
+        feature = "config-policy",
+        feature = "lease-expiry-close",
+        feature = "time-base",
+        feature = "link-facts"
+    ))]
+    unsafe fn put_to_the_listeners_slot(&self) {
+        let counts = &self.pair.counts;
+        let heard = counts.heard.load(Ordering::SeqCst);
+        let ke = view(DATA_KEY);
+        let mut bytes = payload();
+        let ext = wz_capi_pico::publication::zext_put_options_t {
+            links: wz_capi_pico::link_sets::zext_link_set_t {
+                slots: 1 << LISTENERS_SLOT,
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            wz_capi_pico::publication::zext_put(
+                z_session_loan(self.pair.dialler()),
+                z_view_keyexpr_loan(&ke),
+                z_bytes_move(&mut bytes),
+                &delivered_put_options(),
+                &ext,
+            ),
+            Z_OK,
+            "a put to the listener's slot is taken"
+        );
+        assert!(
+            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
+            "a put to the listener's slot did not cross within {WAIT_BOUND:?}"
+        );
+    }
+
     /// The links up: those the dialler dialled, and those the listener accepted.
     unsafe fn links_up(&self) -> (usize, usize) {
         use wz_capi_pico::link_facts::{zext_session_get_links, zext_session_links_t};
@@ -6563,6 +6870,190 @@ impl TimeBasePair {
             read(self.pair.dialler()).dialled,
             read(self.pair.listener()).accepted,
         )
+    }
+}
+
+/// The listening session's id, as its config states it. Synthetic.
+#[cfg(all(
+    feature = "peer-slots",
+    feature = "config-policy",
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+const LISTENERS_ID: &CStr = c"11111111-1111-1111-1111-111111111111";
+
+/// The slot the dialler's table gives the listener's node, past the slots of the pair's own links.
+#[cfg(all(
+    feature = "peer-slots",
+    feature = "config-policy",
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+const LISTENERS_SLOT: u8 = 9;
+
+/// The table of peers, which names the node of `LISTENERS_ID`. A config borrows its rows for as
+/// long as a session opened from it stands.
+#[cfg(all(
+    feature = "peer-slots",
+    feature = "config-policy",
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+static PEER_SLOTS: [wz_capi_pico::peer_slots::zext_peer_slot_row_t; 1] =
+    [wz_capi_pico::peer_slots::zext_peer_slot_row_t {
+        zid: [0x11; 16],
+        zid_len: 16,
+        slot: LISTENERS_SLOT,
+        reserved: [0; 6],
+    }];
+
+/// What the sessions of `Stage::PeerSlots` are opened with: the pair's time base, the listener an
+/// id of its own, and the dialler the table that names it.
+#[cfg(all(
+    feature = "peer-slots",
+    feature = "config-policy",
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+unsafe fn with_the_listeners_slot(config: &mut wz_capi_pico::z_owned_config_t) {
+    on_the_pairs_time_base(config);
+    let listens = !wz_capi_pico::zp_config_get(
+        wz_capi_pico::z_config_loan(config),
+        wz_capi_pico::Z_CONFIG_LISTEN_KEY,
+    )
+    .is_null();
+    if listens {
+        assert_eq!(
+            wz_capi_pico::zp_config_insert(
+                wz_capi_pico::z_config_loan_mut(config),
+                wz_capi_pico::Z_CONFIG_SESSION_ZID_KEY,
+                LISTENERS_ID.as_ptr()
+            ),
+            Z_OK,
+            "the listener states its id"
+        );
+        return;
+    }
+    state_policy(config, c"entity-link-restriction", c"on");
+    assert_eq!(
+        wz_capi_pico::peer_slots::zext_config_set_peer_slots(
+            wz_capi_pico::z_config_loan_mut(config),
+            PEER_SLOTS.as_ptr(),
+            PEER_SLOTS.len()
+        ),
+        Z_OK,
+        "the dialler's config holds the table of peers"
+    );
+}
+
+/// The lease expiry stage's pair, an advanced publisher of the dialler and an advanced subscriber
+/// of the listener, each gating a link that comes up after its declaration on the history of the
+/// node at the far end, and what the subscriber heard.
+#[cfg(all(
+    feature = "link-history-gate",
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+struct LinkHistory {
+    pair: TimeBasePair,
+    advanced: Advanced,
+    heard: std::sync::Arc<pipe_pair::Counts>,
+}
+
+#[cfg(all(
+    feature = "link-history-gate",
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+impl LinkHistory {
+    /// The milliseconds a link waits at most for its node's history, past every round: the
+    /// program's time, which a round moves by its redial alone.
+    const WAIT_MS: u32 = 60_000;
+
+    #[cfg(feature = "link-tcp")]
+    unsafe fn open() -> Self {
+        use wz_capi_pico::advanced::{
+            ze_advanced_publisher_options_default, ze_advanced_publisher_options_t,
+            ze_advanced_subscriber_options_default, ze_advanced_subscriber_options_t,
+        };
+        use wz_capi_pico::history_storage::{
+            zext_advanced_publisher_options_t, zext_advanced_subscriber_options_t,
+            zext_declare_advanced_publisher, zext_declare_advanced_subscriber,
+        };
+        let pair = TimeBasePair::open();
+        let heard = std::sync::Arc::new(pipe_pair::Counts::default());
+        let ke = view(ADVANCED_KEY);
+        let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
+        ze_advanced_publisher_options_default(&mut options);
+        options.publisher_options.congestion_control = CONGESTION_BLOCK;
+        options.cache.is_enabled = true;
+        options.cache.max_samples = 4;
+        let ext = zext_advanced_publisher_options_t {
+            link_history_ms: Self::WAIT_MS,
+            ..zext_advanced_publisher_options_t::DEFAULT
+        };
+        let mut publisher = std::mem::zeroed();
+        assert_eq!(
+            zext_declare_advanced_publisher(
+                z_session_loan(pair.pair.dialler()),
+                &mut publisher,
+                z_view_keyexpr_loan(&ke),
+                &options,
+                &ext,
+            ),
+            Z_OK,
+            "the gated advanced publisher is declared"
+        );
+        let mut options: ze_advanced_subscriber_options_t = std::mem::zeroed();
+        ze_advanced_subscriber_options_default(&mut options);
+        options.history.is_enabled = true;
+        let ext = zext_advanced_subscriber_options_t {
+            link_history: 1,
+            ..zext_advanced_subscriber_options_t::DEFAULT
+        };
+        let mut closure = pipe_pair::sample_closure(&heard);
+        let mut subscriber = std::mem::zeroed();
+        assert_eq!(
+            zext_declare_advanced_subscriber(
+                z_session_loan(pair.pair.listener()),
+                &mut subscriber,
+                z_view_keyexpr_loan(&ke),
+                wz_capi_pico::z_closure_sample_move(&mut closure),
+                &mut options,
+                &ext,
+            ),
+            Z_OK,
+            "the gated advanced subscriber is declared"
+        );
+        let advanced = Advanced {
+            publisher,
+            subscriber,
+        };
+        advanced.converge(&heard);
+        Self {
+            pair,
+            advanced,
+            heard,
+        }
+    }
+
+    /// The link expires, which is not counted, and is dialled again: the new link's history is
+    /// asked and answered, and the advanced publisher's puts cross it.
+    unsafe fn round(&self) {
+        uncounted(|| self.pair.expire());
+        self.pair.redial();
+        self.advanced.converge(&self.heard);
+    }
+
+    unsafe fn close(self) -> (bool, bool) {
+        self.advanced.drop_both();
+        self.pair.close()
     }
 }
 

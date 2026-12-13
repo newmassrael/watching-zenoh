@@ -871,7 +871,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             Some(true) => None,
             Some(false) => {
                 if let Some((rid, qos)) = wz_session_core::query::request_final(record) {
-                    let qos = engine.plane.with_holds(|holds| holds.final_qos(qos));
+                    let qos = engine.wire_dialect.final_qos(qos);
                     let to = wz_session_core::query_plane::UnsentFinal::of(
                         self.records.generation,
                         rid,
@@ -1618,20 +1618,22 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let mut room = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
         let mut hand = held.0.hand();
         let mut arriving = super::queries::Arriving::of(&self.engine.plane, &self.records);
-        let pinned = hand.pin_request(face, record, &mut room, &mut arriving);
-        match pinned {
+        let mut pinned = hand.pin_request(face, record, &mut room, &mut arriving);
+        match &mut pinned {
             // SAFETY: what the query borrows outlives the walk, which holds it no longer than this
-            // call: the frame is lent by the pump the read holds through it, `room` stays in this
-            // frame, and the face's peer and its buffer are neither written nor let go of while it
-            // runs (`queries`).
+            // call: the frame is lent by the pump the read holds through it, `room` and `pinned`
+            // stay in this frame, untouched, and the face's peer and its buffer are neither
+            // written nor let go of while it runs (`queries`).
             Ok(Some(query)) => {
-                let mut query = unsafe { super::past_the_lock(query, record) };
-                self.engine.hand_query(held, &self.records, &mut query);
+                let query = unsafe { super::past_the_lock(query, record) };
+                self.engine.hand_query(held, &self.records, query);
             }
             Ok(None) => self.engine.answer_refused(&self.records, &arriving),
             Err(wz_session_core::driver_loop::OwedToProjection) => {
-                self.engine
-                    .hand_projected_query(held, &self.records, record);
+                if wz_session_core::driver_loop::OwedToProjection::BUILT {
+                    self.engine
+                        .hand_projected_query(held, &self.records, record);
+                }
             }
         }
         // Whichever way the Request went, what its dispatch still owes ends with it, so no later
@@ -16671,8 +16673,7 @@ mod keep_final_tests {
             wz_session_core::sample::QosLevel::DEFAULT,
             &left,
         );
-        let qos =
-            plane.with_holds(|holds| holds.final_qos(wz_session_core::sample::QosLevel::DEFAULT));
+        let qos = wz_session_core::sample::QosLevel::DEFAULT;
         assert_eq!(left.get(), Some(UnsentFinal::of(5, 7, 3, qos)));
         assert!(
             !plane.with_holds(|holds| holds.has_unsent()),
@@ -16700,8 +16701,7 @@ mod keep_final_tests {
             &left,
         );
         assert_eq!(left.get(), None, "nothing is left for the place");
-        let qos =
-            plane.with_holds(|holds| holds.final_qos(wz_session_core::sample::QosLevel::DEFAULT));
+        let qos = wz_session_core::sample::QosLevel::DEFAULT;
         assert_eq!(
             plane.with_holds(|holds| holds.owed_at(3)),
             Some(UnsentFinal::of(5, 7, 3, qos)),

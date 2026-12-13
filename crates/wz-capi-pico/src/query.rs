@@ -825,8 +825,8 @@ impl QueryMarshal {
     /// runs. A marshal that has neither, built outside a dispatch, has no route to answer, and a
     /// row the engine runs no call of on this thread (a loaned query answered from another
     /// thread) is refused the same way.
-    fn reply(&self, keyexpr: &str, reply: PendingReply) -> ZResult {
-        let answer = answer_of(keyexpr, &reply, self.qos);
+    fn reply(&self, keyexpr: &str, reply: &PendingReply) -> ZResult {
+        let answer = answer_of(keyexpr, reply, self.qos);
         // A session gone answers nothing, and the reply is told `Z_OK` as before it was kept.
         let mut staged = Ok(());
         let mut write = |out: &mut dyn ReplyOut| staged = answer.write_to(out);
@@ -1987,10 +1987,53 @@ pub unsafe extern "C" fn z_query_reply_err(
     )
 }
 
+/// The reply of `kind` a door was moved: its payload and what its options moved in, each consumed
+/// whatever this answers (pico's "z_move consumes on all paths"), read with the options' stamps
+/// and express bit through the door's row of [`SendFacts`] ([`SendParts::of`]). Refused for a Put or
+/// an Err with no payload, and for one moved out of a callback's sample with no room for its copy.
+/// Out of line: the options' parts lie in this frame, given back before the reply is sent.
+///
+/// # Safety
+/// As [`send_reply`]'s, of `payload`, `options` and `facts`.
+#[inline(never)]
+unsafe fn take_reply(
+    kind: ReplyKind,
+    payload: *mut z_moved_bytes_t,
+    options: *const c_void,
+    facts: &'static SendFacts,
+) -> Result<PendingReply, ZResult> {
+    let payload = crate::pubsub::take_moved_bytes(payload);
+    let mut parts = SendParts::of(options, facts);
+    // A Del's attachment is let go with the parts: its body carries none.
+    let attachment = if kind == ReplyKind::Put {
+        parts.take_attachment()
+    } else {
+        Ok(None)
+    };
+    // A payload or an attachment moved out of a callback's sample is copied; with no room for
+    // the copy the reply is refused, every moved argument consumed all the same.
+    let payload = match payload {
+        Ok(Some(payload)) => payload,
+        Ok(None) if kind == ReplyKind::Del => crate::bytes::ByteBuf::new(),
+        Ok(None) => return Err(Z_ERR_NULL),
+        Err(no_room) => return Err(no_room.code()),
+    };
+    let attachment = attachment.map_err(|no_room| no_room.code())?;
+    Ok(PendingReply {
+        kind,
+        payload,
+        attachment,
+        meta: ReplyMetaOwned {
+            encoding: parts.take_encoding(),
+            timestamp: parts.timestamp.take(),
+            source_info: parts.source_info.take(),
+            express: parts.is_express,
+        },
+    })
+}
+
 /// The one body of the three reply doors, zenoh-pico's `_z_send_reply` and `_z_send_reply_err`,
-/// over the reply's `kind`: what the door was moved is consumed first, on every path (pico's
-/// "z_move consumes on all paths"), the payload and what the options moved in, read with their
-/// stamps and express bit through the door's row of [`SendFacts`] ([`SendParts::of`]); then the
+/// over the reply's `kind`: what the door was moved is consumed first ([`take_reply`]); then the
 /// query the reply answers, refused on a closed session, the key a sample names judged in canon
 /// form and against the query's, and the reply handed to the query's responder. An Err names no
 /// key (`keyexpr` is not read) and goes out under the query's own. A Del carries no attachment,
@@ -2012,31 +2055,9 @@ unsafe fn send_reply(
     facts: &'static SendFacts,
 ) -> ZResult {
     guarded(|| {
-        let payload = crate::pubsub::take_moved_bytes(payload);
-        let mut parts = SendParts::of(options, facts);
-        let meta = ReplyMetaOwned {
-            encoding: parts.take_encoding(),
-            timestamp: parts.timestamp.take(),
-            source_info: parts.source_info.take(),
-            express: parts.is_express,
-        };
-        // A Del's attachment is let go with the parts: its body carries none.
-        let attachment = if kind == ReplyKind::Put {
-            parts.take_attachment()
-        } else {
-            Ok(None)
-        };
-        // A payload or an attachment moved out of a callback's sample is copied; with no room for
-        // the copy the reply is refused, every moved argument consumed all the same.
-        let payload = match payload {
-            Ok(Some(payload)) => payload,
-            Ok(None) if kind == ReplyKind::Del => crate::bytes::ByteBuf::new(),
-            Ok(None) => return Z_ERR_NULL,
-            Err(no_room) => return no_room.code(),
-        };
-        let attachment = match attachment {
-            Ok(attachment) => attachment,
-            Err(no_room) => return no_room.code(),
+        let reply = match take_reply(kind, payload, options, facts) {
+            Ok(reply) => reply,
+            Err(code) => return code,
         };
         let Some(marshal) = query_marshal(query) else {
             return Z_EINVAL;
@@ -2046,15 +2067,9 @@ unsafe fn send_reply(
         if marshal.session_closed() {
             return Z_ERR_SESSION_CLOSED;
         }
-        let reply = PendingReply {
-            kind,
-            payload,
-            attachment,
-            meta,
-        };
         let query_key = marshal.key_text();
         if kind == ReplyKind::Err {
-            return marshal.reply(query_key, reply);
+            return marshal.reply(query_key, &reply);
         }
         // A reply's key not in canon form is refused as every door refuses one, before it is
         // judged against the query.
@@ -2064,7 +2079,7 @@ unsafe fn send_reply(
         };
         // Whether the key is one the query accepts is the session's responder's to say, in the
         // dialect the pico ABI opens its sessions in ([`reply_code`]).
-        marshal.reply(key.as_str(), reply)
+        marshal.reply(key.as_str(), &reply)
     })
 }
 
@@ -2896,6 +2911,114 @@ mod tests {
                 ("err", String::new()),
             ]
         );
+    }
+
+    /// What a reply door was moved is consumed whatever it answers: refused for a null query, a
+    /// null key, a key not in canon form, a key outside the query or no payload, a Put has spent its
+    /// payload, its attachment and its encoding, a Del its attachment and an Err its encoding,
+    /// each a value that frees once. The CONTROL is each door's reply answered, which spends the
+    /// same. Turned red by a refusal read before what the door was moved is taken (`send_reply`),
+    /// as a split of the two may leave it.
+    #[test]
+    fn a_refused_reply_consumes_everything_it_was_moved() {
+        use crate::encoding::{z_internal_encoding_check, z_owned_encoding_t};
+        let bytes = |text: &core::ffi::CStr| {
+            let mut owned = crate::abi::z_owned_bytes_t::null_value();
+            // SAFETY: `owned` is a live, writable struct and the text NUL-terminated.
+            assert_eq!(
+                unsafe { crate::bytes::z_bytes_copy_from_str(&mut owned, text.as_ptr()) },
+                Z_OK
+            );
+            owned
+        };
+        let encoding = || {
+            let mut owned = z_owned_encoding_t::null_value();
+            // SAFETY: `owned` is a live, writable struct and the text NUL-terminated.
+            assert_eq!(
+                unsafe { crate::encoding::z_encoding_from_str(&mut owned, c"text/x;s".as_ptr()) },
+                Z_OK
+            );
+            owned
+        };
+        let view = FakeQuery {
+            keyexpr: "demo/q".to_owned(),
+            payload: Vec::new(),
+            attachment: Vec::new(),
+        };
+        // SAFETY: the marshal is dropped before `view`.
+        let mut marshal = unsafe { QueryMarshal::new(&view.record()) };
+        marshal.bind();
+        let mut tap = FormTap::default();
+        answer_with(&mut marshal, &mut tap, |marshal| unsafe {
+            let query = marshal as *const QueryMarshal as *const z_loaned_query_t;
+            let mut keys: [crate::abi::z_view_keyexpr_t; 3] = core::mem::zeroed();
+            for (key, text) in keys.iter_mut().zip([c"demo/q", c"demo//q", c"other/k"]) {
+                crate::keyexpr::z_view_keyexpr_from_str_unchecked(key, text.as_ptr());
+            }
+            let [own, crooked, other] = &keys;
+            let [own, crooked, other] =
+                [own, crooked, other].map(|key| crate::keyexpr::z_view_keyexpr_loan(key));
+            let null = core::ptr::null();
+            // A query, a key, whether a payload is moved, and what the door answers.
+            for (query, key, paid, want) in [
+                (query, own, true, Z_OK),
+                (null, own, true, Z_EINVAL),
+                (query, core::ptr::null(), true, Z_ERR_NULL),
+                (query, crooked, true, Z_EINVAL),
+                (query, own, false, Z_ERR_NULL),
+            ] {
+                let (mut payload, mut attachment, mut coding) =
+                    (bytes(c"p"), bytes(c"a"), encoding());
+                let mut put: z_query_reply_options_t = core::mem::zeroed();
+                z_query_reply_options_default(&mut put);
+                put.attachment = crate::bytes::z_bytes_move(&mut attachment);
+                put.encoding = crate::encoding::z_encoding_move(&mut coding);
+                let moved = if paid {
+                    crate::bytes::z_bytes_move(&mut payload)
+                } else {
+                    core::ptr::null_mut()
+                };
+                assert_eq!(z_query_reply(query, key, moved, &put), want);
+                assert_eq!(crate::bytes::z_internal_bytes_check(&payload), !paid);
+                assert!(!crate::bytes::z_internal_bytes_check(&attachment), "{want}");
+                assert!(!z_internal_encoding_check(&coding), "{want}");
+                crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut payload));
+            }
+            for (query, key, want) in [
+                (query, own, Z_OK),
+                (null, own, Z_EINVAL),
+                (query, core::ptr::null(), Z_ERR_NULL),
+                (query, crooked, Z_EINVAL),
+                (query, other, Z_ERR_KEYEXPR_NOT_MATCH),
+            ] {
+                let mut attachment = bytes(c"a");
+                let mut del: z_query_reply_del_options_t = core::mem::zeroed();
+                z_query_reply_del_options_default(&mut del);
+                del.attachment = crate::bytes::z_bytes_move(&mut attachment);
+                assert_eq!(z_query_reply_del(query, key, &del), want);
+                assert!(!crate::bytes::z_internal_bytes_check(&attachment), "{want}");
+            }
+            for (query, paid, want) in [
+                (query, true, Z_OK),
+                (null, true, Z_EINVAL),
+                (query, false, Z_ERR_NULL),
+            ] {
+                let (mut payload, mut coding) = (bytes(c"e"), encoding());
+                let mut err: z_query_reply_err_options_t = core::mem::zeroed();
+                z_query_reply_err_options_default(&mut err);
+                err.encoding = crate::encoding::z_encoding_move(&mut coding).cast();
+                let moved = if paid {
+                    crate::bytes::z_bytes_move(&mut payload)
+                } else {
+                    core::ptr::null_mut()
+                };
+                assert_eq!(z_query_reply_err(query, moved, &err), want);
+                assert_eq!(crate::bytes::z_internal_bytes_check(&payload), !paid);
+                assert!(!z_internal_encoding_check(&coding), "{want}");
+                crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut payload));
+            }
+        });
+        assert_eq!(tap.seen.len(), 3, "the three replies answered");
     }
 
     /// A [`ReplyOut`] that records the kind and the attachment of each staged sample.
@@ -4584,6 +4707,10 @@ mod kept_query_tests {
             assert_eq!(
                 refused, Z_ERR_SESSION_CLOSED,
                 "a closed session refuses the reply"
+            );
+            assert!(
+                !z_internal_bytes_check(&late),
+                "the refused reply's payload is consumed"
             );
             let dropping = allocations(|| z_query_drop(z_query_move(&mut copy)));
             assert_eq!(
