@@ -2194,6 +2194,7 @@ fn client_config() -> CoopConfig {
         reply_keys: Default::default(),
         wire_dialect: Default::default(),
         liveliness_to_self: None,
+        interest_timeout: None,
         namespace: None,
         gossip: None,
         node: None,
