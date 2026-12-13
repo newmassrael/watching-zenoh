@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Keep each heap cache sample as one boxed record with the chunk cache's header, so both caches answer from the same fields.
+'''
+changes = '''
+- docs(u456): Mark the heap cache's one record form done.
+- refactor(ext-pubsub): Keep each heap cache sample as one boxed record.
+'''
+verification = '''
+- new test: heap and chunk caches give the same answers to four queries; ext-pubsub 10 in two forms, tokio 12, coop 3; clippy four forms; size-verdict 0/-16
+'''
+carry = '''
+- wz-capi-c publication cache keeps its own CachedSample; out of scope
+'''
