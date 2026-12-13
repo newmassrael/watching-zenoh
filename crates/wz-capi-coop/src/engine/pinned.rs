@@ -187,7 +187,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn pin_and_hand(
         &self,
         held: LiveCore<'_, L, C, Abi>,
-        walk: Walk<'_, '_>,
+        walk: Walk,
         past_close: bool,
     ) -> usize {
         self.pin_and_call(
