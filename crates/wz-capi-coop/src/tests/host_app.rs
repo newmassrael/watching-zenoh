@@ -451,3 +451,121 @@ mod beside_a_group {
         drop(publisher);
     }
 }
+
+/// A put kept for a session's groups (`prepared-group-puts`) on a session that joins a group beside
+/// its links: kept while no link is up, and no put of a peer's once one is.
+#[cfg(all(
+    feature = "group",
+    feature = "multicast-beside-unicast",
+    feature = "prepared-group-puts",
+    wz_prepared_puts
+))]
+mod puts_beside_a_group {
+    use wz_capi_port::{FilterPlane, FilteredPut};
+
+    use super::*;
+    use crate::tests::bare;
+    use crate::tests::group_stack::{member_config, GROUP};
+
+    const KEY: &str = "demo/app/beside";
+
+    /// A publisher that joins a group and listens for peers sends its bare puts after the first as
+    /// the first one's take prepared them while no peer is up, and each put after a peer came up
+    /// is taken by a take and heard by that peer. CONTROL: the first plain put is sent. Turned red
+    /// by a build that keeps no put where a group lies beside links under one send lock
+    /// (`build.rs`, `wz_prepared_group_puts`), by a kept put sent to the groups alone with a peer
+    /// up, or by one kept by a take that found a peer up (`Session::put_on_faces`).
+    #[test]
+    fn a_put_is_kept_for_the_groups_while_no_peer_is_up_and_every_put_after_reaches_the_peer() {
+        let bridge = Arc::new(Bridge::default());
+        let (publisher, _listening) = open_on(
+            &bridge,
+            Side::Listener,
+            CoopConfig {
+                listen: vec![AT.to_owned()],
+                lease_ms: 60_000,
+                ..member_config(0xa1, GROUP)
+            },
+        );
+        let filter = publisher
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY,
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        assert_eq!(
+            publisher.put_plain_filtered(filter, b"control", &params),
+            FilteredPut::Sent(Ok(0)),
+            "CONTROL: the first plain put is sent"
+        );
+        publisher.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
+        let prepared = || publisher.takes.prepared.load(Ordering::SeqCst);
+        let put = || publisher.publish_filtered(filter, b"v", bare());
+        let ready = prepared();
+        for _ in 0..4 {
+            assert_eq!(put(), FilteredPut::Sent(Ok(0)));
+        }
+        assert_eq!(
+            prepared() - ready,
+            3,
+            "with no peer up, each bare put after the first is sent as kept"
+        );
+
+        let (reader, _dialling) = open_on(
+            &bridge,
+            Side::Dialler,
+            CoopConfig {
+                endpoints: vec![AT.to_owned()],
+                zid: config_zid(0xc1),
+                lease_ms: 60_000,
+                ..client_config()
+            },
+        );
+        let heard = Arc::new(AtomicUsize::new(0));
+        let count = heard.clone();
+        reader
+            .declare_entity_on_wire(
+                KEY,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    }),
+                ),
+            )
+            .expect("the reader declares the subscriber");
+        // The reader's subscriber reaches the publisher before the puts counted below.
+        let stalled = Instant::now() + STALL;
+        while heard.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < stalled, "STALL: no put reached the peer");
+            assert!(matches!(put(), FilteredPut::Sent(Ok(_))));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        let (ready, before) = (prepared(), heard.load(Ordering::SeqCst));
+        for _ in 0..4 {
+            assert!(matches!(put(), FilteredPut::Sent(Ok(_))));
+        }
+        assert_eq!(prepared(), ready, "no put is sent as kept for the groups");
+        let stalled = Instant::now() + STALL;
+        while heard.load(Ordering::SeqCst) < before + 4 {
+            assert!(
+                Instant::now() < stalled,
+                "STALL: a put after the peer came up did not reach it"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(reader);
+        drop(publisher);
+    }
+}
