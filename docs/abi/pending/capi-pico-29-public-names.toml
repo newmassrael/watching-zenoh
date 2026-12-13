@@ -1,0 +1,31 @@
+summary = '''
+`zext_config_apply_file`: a pico config is handed the zenoh JSON5 document in a file, read by the
+reader of `zext_config_apply_document` with its members and its refusals, in a library built with
+`config-document` for a host; the file is at most `ZEXT_CONFIG_FILE_MOST_BYTES`, and the door's
+pointer type is `zext_pfn_config_apply_file_t`.
+
+`zext_config_apply_document` reads the members of the document other than `zext`: `mode`, the
+endpoints and timeouts of `connect` and `listen`, `scouting` and `timestamping` are written to
+the zenoh-pico keys that spell them when the door is called, each locator of `connect/endpoints` a
+value of `Z_CONFIG_CONNECT_KEY` in place of those it held, dialled in the order the list names
+them. A member zenoh has and a pico session has no counterpart of is stepped over. A name zenoh's
+config does not have, a value of a form it does not take (`null` for an object such as `connect` or
+`scouting` among them, which a build with `gossip` took before as stating nothing), a member stated
+twice, `mode` `router`, more than one locator of `listen/endpoints`, an `id` or a `namespace` other
+than `null` and a scouting interface other than `auto` answer `ZEXT_ERR_CONFIG_INVALID_VALUE`, values the keys have no room for
+`ZEXT_ERR_CONFIG_FAILED_INSERT`, and the config is left as it was.
+A change of meaning, approved by the owner's delegate: Until now the door read the zext member alone
+and stepped over every other member without a word, so a program whose document states its mode,
+endpoints or scouting opened a session on values the document did not state; that program's document
+is now applied, or refused where it names a member zenoh's config does not have. zenoh 1.10.2 reads
+the same document so: it refuses a name its config does not have and applies the rest, and it takes
+no null for an object, so scouting: null is refused there too.
+'''
+change = "correction"
+family = "capi-pico"
+corrects = 29
+reason = '''
+The words named a file, a module or a program of a source tree, which no reader of the register,
+the baselines or a manual has; a revision is said in public names and by what it changed.
+'''
+approved_by = "the owner's delegate, 2026-12-13"

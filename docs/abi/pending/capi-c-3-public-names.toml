@@ -1,0 +1,12 @@
+summary = '''
+It moved to 3 for the group membership doors of zenoh-ext (`wz_capi_c_group_*`,
+`wz_capi_c_member_*`).
+'''
+change = "correction"
+family = "capi-c"
+corrects = 3
+reason = '''
+The words named a file, a module or a program of a source tree, which no reader of the register,
+the baselines or a manual has; a revision is said in public names and by what it changed.
+'''
+approved_by = "the owner's delegate, 2026-12-13"
