@@ -67,6 +67,10 @@ pub struct zext_session_memory_t {
     /// True when, besides, the build refuses past every row's count and entry size.
     pub enforced: bool,
     pub reserved: [u8; 6],
+    /// The bytes of `total_bytes` the session has committed: all of them but the rows of its tables
+    /// past the count its open guaranteed that it has not reached yet (`commit-rows`). 0 when
+    /// `bounded` is false.
+    pub committed_bytes: usize,
 }
 
 /// One part of what a session holds, as `zext_session_get_memory_row` reports it, into a struct the
@@ -167,6 +171,7 @@ impl Default for zext_session_memory_t {
             bounded: false,
             enforced: false,
             reserved: [0; 6],
+            committed_bytes: 0,
         }
     }
 }
@@ -183,7 +188,8 @@ const _: () = {
     assert!(offset_of!(zext_session_memory_t, bounded) == 3 * W);
     assert!(offset_of!(zext_session_memory_t, enforced) == 3 * W + 1);
     assert!(offset_of!(zext_session_memory_t, reserved) == 3 * W + 2);
-    assert!(size_of::<zext_session_memory_t>() == 3 * W + 8);
+    assert!(offset_of!(zext_session_memory_t, committed_bytes) == 3 * W + 8);
+    assert!(size_of::<zext_session_memory_t>() == 4 * W + 8);
     assert!(offset_of!(zext_session_memory_row_t, struct_size) == 0);
     assert!(offset_of!(zext_session_memory_row_t, part) == W);
     assert!(offset_of!(zext_session_memory_row_t, basis) == 2 * W);
@@ -198,7 +204,7 @@ const _: () = {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 unsafe impl SizedOut for zext_session_memory_t {
-    const BASE: usize = core::mem::size_of::<Self>();
+    const BASE: usize = core::mem::offset_of!(Self, committed_bytes);
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
@@ -222,8 +228,9 @@ fn row_of(row: &MemoryRow) -> zext_session_memory_row_t {
     }
 }
 
-/// Write the most memory `session` holds into `*out`: the sum of its rows, how many there are, and
-/// whether the build refuses past every one. A closed session reports what it held while open.
+/// Write the most memory `session` holds into `*out`: the sum of its rows, how many there are,
+/// whether the build refuses past every one, and how many of the bytes are committed now. A closed
+/// session reports what it held while open.
 ///
 /// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`, a null session or one with no handle;
 /// `Z_EINVAL` for a `struct_size` short of the struct, nothing written then.
@@ -246,6 +253,7 @@ pub unsafe extern "C" fn zext_session_get_memory(
         };
         let mut total = MemoryTotal::NONE;
         each_row(handle, &mut |row| total.add(&row));
+        let waiting = handle.drive.engine_ref().waiting_bytes();
         out.put(&zext_session_memory_t {
             struct_size: 0,
             total_bytes: total.bytes.unwrap_or(0),
@@ -253,6 +261,7 @@ pub unsafe extern "C" fn zext_session_get_memory(
             bounded: total.bytes.is_some(),
             enforced: total.bytes.is_some() && total.enforced,
             reserved: [0; 6],
+            committed_bytes: total.bytes.map_or(0, |bytes| bytes.saturating_sub(waiting)),
         });
         Z_OK
     })

@@ -121,6 +121,8 @@ fn the_total_is_the_sum_of_the_rows() {
             }
             eprintln!("session memory {role}: total {}", summary.total_bytes);
             assert_eq!(summary.total_bytes, sum);
+            // The build guarantees every row, so nothing of the session waits to be committed.
+            assert_eq!(summary.committed_bytes, summary.total_bytes);
             assert!(summary.bounded);
             assert_eq!(summary.enforced, rows.iter().all(|row| row.door.enforced));
         }
@@ -337,10 +339,12 @@ fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
         let (_, rows) = report(z_session_loan(&*dialer));
 
         for part in ["link transmit slots", "link receive buffers"] {
-            assert_eq!(
-                row(&rows, part).door.entry_bytes,
-                LOWERED_BATCH_BYTES,
-                "{part}"
+            // Where the open places its buffers it lays each at the arena's alignment.
+            let entry = row(&rows, part).door.entry_bytes;
+            let laid = LOWERED_BATCH_BYTES.next_multiple_of(wz_session_core::bounded::ARENA_ALIGN);
+            assert!(
+                [LOWERED_BATCH_BYTES, laid].contains(&entry),
+                "{part}: {entry}"
             );
             // The listener, opened with no document, still counts them at the build's size.
             assert_eq!(
@@ -356,6 +360,54 @@ fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
         };
         assert_eq!(gets(&rows), gets(&at_build), "the document states no table");
 
+        world.close(dialer);
+        world.close(listener);
+    }
+}
+
+/// A session opened with a document that guarantees one row of each table reports what it reserved
+/// and, apart, the less it committed; the listener opened with no document commits all it reserves.
+/// Turned red by a limit the open does not read, or by a report that states the reserved bytes as committed.
+#[cfg(all(
+    feature = "config-document",
+    feature = "commit-rows",
+    not(feature = "tables-on-use")
+))]
+#[test]
+fn a_document_that_guarantees_one_row_leaves_the_rest_to_commit() {
+    let _program = crate::programs::admit();
+    use std::ffi::CString;
+    use wz_capi_pico::config_policy::zext_config_apply_document;
+    use wz_capi_pico::{z_config_loan_mut, zp_config_insert};
+
+    let world = World::new();
+    let streams = Streams::new();
+    unsafe {
+        let listener = open_role(&world, &streams, Z_CONFIG_LISTEN_KEY);
+        let document = CString::new("{ zext: { limits: { OPEN_COMMITTED_ROWS: 1 } } }").unwrap();
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                Z_CONFIG_CONNECT_KEY,
+                Streams::LOCATOR.as_ptr()
+            ),
+            Z_OK
+        );
+        assert_eq!(
+            zext_config_apply_document(z_config_loan_mut(&mut cfg), document.as_ptr()),
+            Z_OK
+        );
+        streams.carry(&mut cfg);
+        let dialer = world.open(&mut cfg).expect("the dialler opens");
+        let (whole, _) = report(z_session_loan(&*listener));
+        let (kept, _) = report(z_session_loan(&*dialer));
+        assert_eq!(whole.committed_bytes, whole.total_bytes);
+        assert!(
+            kept.committed_bytes > 0 && kept.committed_bytes < kept.total_bytes,
+            "{kept:?}"
+        );
         world.close(dialer);
         world.close(listener);
     }
