@@ -333,10 +333,8 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    # Run as text in the tree measured (`python3 -c`), it is no file of that tree's and bx bounds it.
-    if "__file__" in globals():
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        import tool_memory
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import tool_memory
 
-        tool_memory.hold(__file__)
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

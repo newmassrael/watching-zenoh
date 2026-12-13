@@ -215,7 +215,12 @@ build_receipt() {
     case "$c" in
         ship*)
             floor="$SHIP_FLOOR_MB" want="$SHIP_WANT_MB"
-            program=("$(cat "$ROOT/scripts/lib/ship_image.py")" build --profile "$SHIP_PROFILE")
+            # As a module of the tree measured, which may be older than the file: its `__main__`
+            # holds a tool of this tree to this tree's budget, and here bx bounds the run.
+            program=('import sys, types
+tool = types.ModuleType("ship_image")
+exec(compile(sys.argv.pop(1), "ship_image.py", "exec"), tool.__dict__)
+sys.exit(tool.main(sys.argv[1:]))' "$(cat "$ROOT/scripts/lib/ship_image.py")" build --profile "$SHIP_PROFILE")
             [ "$c" = ship ] || program+=(--only "$ship_common")
             ;;
         *) program=("$(image_program "${IMAGE[$c]}")") ;;
