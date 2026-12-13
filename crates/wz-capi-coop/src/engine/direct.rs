@@ -732,6 +732,10 @@ struct GroupHold<'a, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engi
     /// datagram: what the router is told a Push it routes came from.
     #[cfg(feature = "router")]
     source: Option<wz_session_core::multicast_peer_lost::MulticastPeerId>,
+    /// Whether the step moved what the router is told of the group's members: one came or went,
+    /// or one declared something (`Session::tell_group_members`, once the step is made).
+    #[cfg(feature = "router")]
+    moved: bool,
 }
 
 impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -780,6 +784,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 routes: engine.routes_groups(),
                 #[cfg(feature = "router")]
                 source: None,
+                #[cfg(feature = "router")]
+                moved: false,
             }),
             #[cfg(feature = "threads")]
             held: Some(engine.lock()),
@@ -983,6 +989,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "threads")]
         self.hold_again(held);
         true
+    }
+
+    /// Whether the step this sink handed out moved what the router is told of the group's members.
+    #[cfg(all(feature = "group", feature = "router"))]
+    fn group_moved(&self) -> bool {
+        self.group.as_ref().is_some_and(|group| group.moved)
     }
 
     /// Whether this is a group's sink whose step holds the session's lock: what the tests count
@@ -1682,8 +1694,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             group.notes.note(&event);
         }
         #[cfg(all(feature = "group", feature = "router"))]
-        if let (Some(group), IterationEvent::MulticastSource(member)) = (&mut self.group, &event) {
-            group.source = Some(*member);
+        if let Some(group) = &mut self.group {
+            match &event {
+                IterationEvent::MulticastSource(member) => group.source = Some(*member),
+                IterationEvent::MulticastPeerArrived(_) | IterationEvent::MulticastPeerLost(_) => {
+                    group.moved |= group.routes
+                }
+                _ => {}
+            }
         }
         // One no plane reads is handed nothing and calls nothing: the lock stays held across it,
         // so the member named ahead of each datagram's records costs no let-go and no take again.
@@ -1723,6 +1741,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         if let Some(group) = &self.group {
             group.notes.note(&IterationEvent::InPlace(record));
+        }
+        #[cfg(all(feature = "group", feature = "router"))]
+        if let Some(group) = self
+            .group
+            .as_mut()
+            .filter(|_| record.kind() == RecordKind::Declare)
+        {
+            group.moved |= group.routes;
         }
         #[cfg(all(feature = "group", feature = "router"))]
         if self.routes_group_record(&record) {
@@ -10155,6 +10181,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         hand.let_go();
         hand.end_records();
+        // Told with the session's lock let go of, as the router's tables are never taken under it.
+        #[cfg(feature = "router")]
+        if hand.group_moved() {
+            self.tell_group_members();
+        }
         ended
     }
 

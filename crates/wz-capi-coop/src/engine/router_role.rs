@@ -835,6 +835,54 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Tell the engine's router what the members of its group are, as the tokio engine's group
+    /// tells its router after each change of them (`FaceRouter::set_mcast_group_members`,
+    /// `FaceRouter::set_mcast_group_subs`): the zids of the members that are routers, among which
+    /// it elects the group's gateway, and the keys the members' subscribers declared, which it
+    /// advertises to its clients and the nodes it federates with. Read under the session's lock
+    /// and told with it let go of, as the router's tables are never taken under it.
+    #[cfg(feature = "group")]
+    pub(super) fn tell_group_members(&self) {
+        let Some(role) = self
+            .router
+            .get()
+            .filter(|role| role.routes_groups.load(Ordering::Acquire))
+        else {
+            return;
+        };
+        let mut routers = Vec::new();
+        let mut subs = alloc::collections::BTreeSet::new();
+        {
+            let Some(held) = self.live() else {
+                return;
+            };
+            let faces = &held.0.faces;
+            for (at, _) in self.direct.group_rows() {
+                routers.extend(
+                    faces
+                        .peers_of(at)
+                        .filter(|(_, facts)| facts.whatami == wz_session_core::WhatAmI::Router)
+                        .map(|(_, facts)| facts.zid.as_slice().to_vec()),
+                );
+                if let Some(place) = faces.get(at) {
+                    subs.extend(
+                        place
+                            .row
+                            .peer
+                            .remote_subscribers()
+                            .iter_declared()
+                            .map(|(_, key)| key.to_owned()),
+                    );
+                }
+            }
+        }
+        routers.sort_unstable();
+        routers.dedup();
+        let subs: Vec<String> = subs.into_iter().collect();
+        role.router.set_mcast_group_members(&routers);
+        role.router.set_mcast_group_subs(&subs);
+    }
+
     /// How many routers the router has counted at most among its group's members
     /// (`FaceRouter::mcast_member_peak`); `None` while no router is made.
     #[cfg(all(test, feature = "group"))]
