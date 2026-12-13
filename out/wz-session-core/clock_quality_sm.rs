@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 07bded4c984cbf0af975ceb374d7ebd4f433aa8b88aec9d9435674b97229ae0e
+// source-hash: 3741b67d564813a82434dc5bf976630b210e955974d8f933b2ec0f9b7a4eb023
 // source: clock_quality.scxml
 
 
@@ -1258,6 +1258,8 @@ compile_error!("feature `egress-qos-overwrite` requires `pubsub-qos`, which this
 compile_error!("feature `egress-qos-overwrite` requires `reply-egress-gate`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "egress-qos-overwrite", not(feature = "storage-profile")))]
 compile_error!("feature `egress-qos-overwrite` requires `storage-profile`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "entity-link-rules", not(feature = "link-sets")))]
+compile_error!("feature `entity-link-rules` requires `link-sets`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "ext-pubsub-group-membership", not(feature = "alloc")))]
 compile_error!("feature `ext-pubsub-group-membership` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "ext-pubsub-group-membership", not(feature = "wire-bincode")))]

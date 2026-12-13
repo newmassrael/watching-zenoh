@@ -1003,6 +1003,35 @@ def leg_parts(body: str) -> dict[str, list[str]]:
     return parts
 
 
+#: The lines a leg ledger prints when it closes red (`_runci_legs_close`, scripts/run-ci.sh): one
+#: a failed leg, then their count. A log of a run in which a parted lane ran whole (a hosted job)
+#: names which of its parts failed through them (`failed_legs`, `leg_parts`).
+LEGS_FAILED = "runci legs failed"
+LEGS_CLOSED = "runci legs closed"
+
+
+def failed_legs(log: str, lane: str) -> list[str] | None:
+    """The legs a run's log says the ledger of `lane` failed, in the order printed, read from its
+    last close; None when the log does not hold them whole: no count, a count other than the legs
+    printed before it, or legs printed after the last count. A line may carry a prefix (a hosted
+    log's time stamp)."""
+    row = re.compile(re.escape(LEGS_FAILED) + r": (\S+) (\S+)\s*$")
+    count = re.compile(re.escape(LEGS_CLOSED) + r": (\S+) (\d+)\s*$")
+    got: list[str] = []
+    whole: list[str] | None = None
+    for line in log.splitlines():
+        m = row.search(line)
+        if m is not None:
+            if m.group(1) == lane:
+                got.append(m.group(2))
+            continue
+        m = count.search(line)
+        if m is not None and m.group(1) == lane:
+            whole = got if int(m.group(2)) == len(got) else None
+            got = []
+    return None if got else whole
+
+
 def part_legs(body: str, part: str) -> str:
     """The legs of `part` of the lane whose body is `body`, space-separated, as the lane's ledger
     reads them from its environment (the part key with `PART_LEGS_SUFFIX`). ValueError when the
@@ -1747,6 +1776,20 @@ def selftest() -> int:
     # `c.selftest` and `d`, which lean on nothing, so the three are one part named by the first.
     assert leg_parts(ledger) == {"a.selftest": ["a.selftest", "a"], "b": ["b"],
                                  "c.selftest": ["c.selftest", "d", "c"]}, leg_parts(ledger)
+    cases += 1
+    # Red if a log that lost a failed leg's line, or its count, is read as a whole set, if another
+    # lane's legs are taken, or if a time stamp before a line hides it.
+    log = ("2026-12-13T00:00:00Z runci legs failed: C0 a\nrunci legs failed: C9 z\n"
+           "runci legs failed: C0 b\nrunci legs closed: C9 1\nx runci legs closed: C0 2\n")
+    assert failed_legs(log, "C0") == ["a", "b"] and failed_legs(log, "C9") == ["z"], failed_legs(log, "C0")
+    assert failed_legs(log.replace("runci legs failed: C0 b\n", ""), "C0") is None
+    assert failed_legs(log.replace("x runci legs closed: C0 2\n", ""), "C0") is None
+    assert failed_legs(log + "runci legs failed: C0 c\n", "C0") is None
+    assert failed_legs("runci legs closed: C0 0\n", "C0") == [] and failed_legs("", "C0") is None
+    # Red if the ledger stops printing the lines this reads, in the form read here.
+    said = (Path(__file__).resolve().parents[2] / RUNCI).read_text(encoding="utf-8")
+    assert f'echo "{LEGS_FAILED}: ${{_rl_lane}} ${{_rl_leg}}"' in said \
+        and f'echo "{LEGS_CLOSED}: ${{_rl_lane}} ${{_rl_failed}}"' in said, "run-ci.sh prints no leg lines"
     cases += 1
     # Red if a slice keeps another part's leg, drops a continuation line of its own, or drops a
     # line that is not a leg (the open and the close run in every part).

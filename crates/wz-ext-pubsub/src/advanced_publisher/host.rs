@@ -14,8 +14,8 @@
 use alloc::sync::Arc;
 
 use wz_capi_port::{
-    EngineHolder, EntityOrder, EntityRow, PortCallbacks, QueryRow, QueryableSink, SessionApi, Tick,
-    Ticker, WireKey,
+    EngineHolder, EntityOrder, EntityRow, FilterId, PortCallbacks, QueryRow, QueryableSink,
+    SessionApi, Tick, Ticker, WireKey,
 };
 use wz_session_core::locality::Locality;
 use wz_session_core::query_sink::QueryRef;
@@ -46,15 +46,23 @@ where
     H::Target: SessionApi<Callbacks = PortCallbacks>,
 {
     /// Declare on `engine` what `plan` asks for beside the plain publisher that took the entity
-    /// id `eid`, in the reference library's order: the cache's queryable, the token, then the
-    /// block the samples are stamped and kept by and the beacon's job. A declaration the engine
-    /// refuses is named by `refused`, handed the entity (`"cache queryable"`,
-    /// `"liveliness token"`), the host's own words for it, and what stood is retracted. An
-    /// engine that runs no periodic job sends no beacon, and the publisher stands.
+    /// id `eid` and whose puts go through the write filter `filter`, `None` for a plain publisher
+    /// that writes to no link. In the reference library's order: the cache's queryable, the
+    /// token, then the block the samples are stamped and kept by and the beacon's job. A
+    /// declaration the engine refuses is named by `refused`, handed the entity
+    /// (`"cache queryable"`, `"liveliness token"`), the host's own words for it, and what stood
+    /// is retracted. An engine that runs no periodic job sends no beacon, and the publisher
+    /// stands.
+    ///
+    /// A gate of each new link the plan asks for (`link-history-gate`) is stated on `filter` once
+    /// the cache's queryable stands, and an engine's refusal of it is
+    /// [`AdvancedPublisherError::LinkGate`]. A publisher that writes to no link has no link to
+    /// gate, and states none.
     pub fn declare(
         engine: &H,
         plan: PublisherPlan,
         eid: u32,
+        filter: Option<FilterId>,
         refused: impl Fn(&'static str) -> AdvancedPublisherError,
     ) -> Result<(PublisherBlock, Self), AdvancedPublisherError> {
         let cache = plan.cache().map(CacheStore::new);
@@ -73,6 +81,18 @@ where
                     .map_err(|_| refused("cache queryable"))?,
             );
         }
+        // The plan admitted a gate only beside a cache, whose queryable stands by now. The engine
+        // lets the gate go with the filter or the queryable, so nothing here retracts it.
+        #[cfg(feature = "link-history-gate")]
+        if let (Some(wait_ms), Some(filter), Some(cache)) =
+            (plan.link_history(), filter, entities.queryable)
+        {
+            engine
+                .gate_write_filter_links(filter, cache, wait_ms)
+                .map_err(AdvancedPublisherError::LinkGate)?;
+        }
+        #[cfg(not(feature = "link-history-gate"))]
+        let _ = filter;
         if plan.detection() {
             entities.token = Some(
                 engine
