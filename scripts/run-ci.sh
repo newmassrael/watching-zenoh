@@ -19237,7 +19237,8 @@ layer_c2_cargo_clippy() {
     # linted here, as the workspace is. An image takes the stand-ins the no-allocator census
     # builds a Zephyr staticlib with, constants no item depends on, as Layer C1bf's Zephyr set
     # does; the fuzz package takes every door it forwards, the largest host form of the library,
-    # of which the release profile is a subset.
+    # of which the release profile is a subset. Its library's tests run beside its lint: they hold
+    # the table its targets judge each door's answer by, which a fuzz run reads and does not check.
     _c2_zephyr_images() {
         local standins image
         local -a zephyr_values refused_images=()
@@ -19280,6 +19281,8 @@ layer_c2_cargo_clippy() {
     _runci_leg fuzz-pico-ext-clippy -- cargo clippy --locked --quiet \
         --manifest-path crates/wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-targets --all-features \
         -- -D warnings
+    _runci_leg fuzz-pico-ext-lib -- _runci_guarded_test "C2 wz-fuzz-pico-ext lib" \
+        cargo test --locked --manifest-path wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-features --lib --quiet
     # The mcu-qemu deploy arm that sat here is Layer C2m (R3416): it SKIPped
     # wherever C2 ran, since no job running C2 installs `arm-none-eabi-gcc`, so
     # the deploy crate was linted by nothing while this lane passed.
