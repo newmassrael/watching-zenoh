@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Forget what a key was called by once a second link has come and gone.
+'''
+changes = '''
+- fix(capi-coop): Forget a peer's kept naming once a link joined its face.
+- test(capi-coop): Compile a test's hold of a place where its test is.
+'''
+verification = '''
+- the new test was red before; multilink tests 16; clippy in three forms; static gates
+'''
+carry = '''
+- size not read: the code is built only with read-team, which no judged image has
+'''
