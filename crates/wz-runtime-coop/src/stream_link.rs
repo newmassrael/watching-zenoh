@@ -9305,6 +9305,80 @@ mod tests {
             );
         }
 
+        /// A link its session's machine lets go of, as it does once its lease of the peer ran out,
+        /// is closed without a wait for the peer's end: the step is made on the thread that reads
+        /// the session's other links, and a peer that fell silent never ends its stream. What the
+        /// peer had sent by then is read, and the stream's sending half is ended. The CONTROL is
+        /// the same link ended by its holder (`SessionLinkActions::end_link`), which waits for that
+        /// end for the whole linger. Turned red by a machine's close that lingers
+        /// (`SessionLinkActions::carry_link_intents`, `StreamFlow::close_turn_of`), or that lets go
+        /// of the link with what the peer sent unread.
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_link_its_machine_lets_go_of_waits_for_no_end_of_its_peer() {
+            use crate::session_drive::SessionDatagramLink;
+            use crate::session_runtime::SessionEntropy;
+            use wz_session_core::drive::{new_session_engine, step_session};
+            use wz_session_core::session_fsm_unicast::SessionFsmUnicastEvent as E;
+
+            struct Sevens;
+            impl wz_session_core::entropy::EntropySource for Sevens {
+                fn try_fill_bytes(
+                    &mut self,
+                    buf: &mut [u8],
+                ) -> Result<(), wz_session_core::entropy::EntropyUnavailable> {
+                    buf.fill(7);
+                    Ok(())
+                }
+            }
+
+            let held_open = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (control, control_held) = established(trying_link(), &held_open);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let control_link = unsafe { control_held.pump().reference() };
+            let waits = pipe(&control_link).waits.get();
+            control.end_link(wz_session_core::close_reason::CloseReason::Generic);
+            assert_eq!(
+                u64::from(pipe(&control_link).waits.get() - waits),
+                close_linger_us(&control) / crate::stream_link::SERVICE_WAIT_US,
+                "CONTROL: a link its holder ends waits for the peer for the whole linger"
+            );
+
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = established(trying_link(), &runtime);
+            // SAFETY: as above.
+            let link = unsafe { held.pump().reference() };
+            let mut engine = new_session_engine::<CoopRuntime<Stopped, Heap, Shared>, _>(
+                &actions,
+                SessionEntropy::try_new(Sevens).expect("the heap has room"),
+            );
+            engine.initialize().unwrap_or_else(|never| match never {});
+            step_session(&mut engine, E::OutboundStart);
+            assert_eq!(link.lost(), None, "CONTROL: the link stands");
+            pipe(&link)
+                .pieces
+                .borrow_mut()
+                .push_back(std::vec![7u8; 40]);
+            let waits = pipe(&link).waits.get();
+            step_session(&mut engine, E::LinkLost);
+            assert!(engine.is_in_final_state(), "the machine let go of its link");
+            assert_eq!(
+                pipe(&link).waits.get(),
+                waits,
+                "no wait for the peer's input"
+            );
+            assert!(pipe(&link).shut.get(), "the sending half ended");
+            assert!(
+                pipe(&link).pieces.borrow().is_empty(),
+                "what the peer had sent was read"
+            );
+            assert_eq!(
+                link.lost(),
+                Some(wz_session_core::link::LostCause::PeerClosed),
+                "a close that waits for no end gives up on none"
+            );
+        }
+
         /// A close over a stream whose stack resets nothing over unread input
         /// (`StreamSocket::CLOSE_WITH_UNREAD_RESETS`) lets go of the link once its peer has
         /// every byte: what the peer still sends is left unread, and neither the close's turn nor
