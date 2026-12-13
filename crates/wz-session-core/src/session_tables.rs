@@ -5422,7 +5422,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // A retired declaration of the key is the peers' still, under its id: held again, it is
         // told nothing.
         if let Some((handle, KeyexprStage::Retired)) = found {
-            if let Some(row) = self.keyexprs_mut().get_mut(handle) {
+            if let Some(row) = self.keyexpr_mut(handle) {
                 row.stage = KeyexprStage::OnWire;
                 row.head.count().first_hold(handle);
                 return Ok(KeyexprDeclared {
@@ -5548,14 +5548,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if stage != KeyexprStage::Local {
             return None;
         }
-        self.keyexprs_mut().get_mut(handle)?.stage = KeyexprStage::OnWire;
+        self.keyexpr_mut(handle)?.stage = KeyexprStage::OnWire;
         Some(handle)
     }
 
     /// Hold the declaration in row `handle` `Local` again, as it was before
     /// [`Self::tell_keyexpr`] moved it, when no peer could be told it.
     pub fn untell_keyexpr(&mut self, handle: KeyexprHandle) {
-        if let Some(row) = self.keyexprs_mut().get_mut(handle) {
+        if let Some(row) = self.keyexpr_mut(handle) {
             if row.stage == KeyexprStage::OnWire {
                 row.stage = KeyexprStage::Local;
             }
@@ -8319,6 +8319,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The key expression declaration `handle` names, read in one call ([`SlotMap::get_in`]).
     pub fn keyexpr(&self, handle: KeyexprHandle) -> Option<&KeyexprRow<P::Key, P::KeyLen>> {
         self.keyexprs.get_in(self.keyexprs_lend(), handle)
+    }
+
+    /// The key expression declaration `handle` names, to change, in one call
+    /// ([`SlotMap::get_mut_in`]).
+    fn keyexpr_mut(&mut self, handle: KeyexprHandle) -> Option<&mut KeyexprRow<P::Key, P::KeyLen>> {
+        let lend = self.keyexprs_lend();
+        self.keyexprs.get_mut_in(lend, handle)
     }
 
     /// The key expression declarations, to change.

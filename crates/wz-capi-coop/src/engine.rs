@@ -14174,6 +14174,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_session_core::limit_binding::Quota::at_most(link_rows),
             )
             .ok_or_else(|| heap_refused(link_rows.saturating_mul(LinkBook::row_bytes())))?
+            .judging(policy.link_admission())
         };
         #[cfg(feature = "link-admission")]
         let admission = held.place(admission)?;
