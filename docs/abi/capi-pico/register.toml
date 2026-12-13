@@ -1291,6 +1291,29 @@ summary = '''
 The receive key plans (rx-key-plans, off by default): a Push that names a key its peer declared reaches the subscribers the plan in the alias's row names, compiled again only after a subscriber came or went, which reaches the same subscribers in the same order as a build without it.
 '''
 
+[[revision]]
+revision = 80
+major = 1
+records = ["publisher-link-history"]
+summary = '''
+Each new link gated on the cache at an advanced publisher (the link-history-gate capability):
+zext_advanced_publisher_options_t gains link_history_ms, after which each link that comes up after
+the declaration takes none of the publisher's puts until the publisher's cache queryable has
+answered a query that came over that link, or that many milliseconds have passed since it came up.
+The options' base ends where link_history_ms begins, so a program built before it gates no link.
+Off, as in the zenoh-pico preset, link_history_ms set is ZEXT_ERR_UNSUPPORTED.
+'''
+
+[[revision]]
+revision = 81
+major = 1
+records = ["close-tells-peers", "initial-final-every-peer-link"]
+summary = '''
+The close-tells-peers capability: a session's close tells the peer of each of its links with a Close before it lets the link go, as zenoh's close does, in a build with close-tells-peers (off by default, where the close writes nothing on its links, as zenoh-pico's does).
+
+The initial-final-every-peer-link capability: every link a peer session meets a peer on, its first transport too, is told the end of the session's initial declarations, as zenoh's peer tells every new face, in a build with initial-final-every-peer-link (off by default, where the first transport is told none, as zenoh-pico pushes nothing to it).
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -1893,6 +1916,177 @@ Revision 73 was filed from one record, and the baselines it wrote also hold the 
 capabilities the arms above turned on, which had landed without a record of their own; its
 words named only the first change, so a reader of those libraries was not told the doors they
 gained.
+'''
+approved_by = "the owner's delegate, 2026-12-13"
+
+[[correction]]
+revision = 12
+records = ["capi-pico-12-public-names"]
+summary = '''
+It moved to 12 with the extension's final form, the one re-baseline before the first release (the
+owner, 2026-12-03). Every door, handle and struct of the `zext/` headers follows the conventions the
+opening comment of `zext.h` states: functions alone under a capability's guard, a sized struct
+opened by `size_t struct_size` with no hidden padding, flags as `bool`, typed constants per family,
+`get_`/`set_` names, a closure for every callback with its context last, one options struct per
+write and get in place of the `_with_retry` and `_on_links` doors, a pointer type for every door and
+the four generic macros for every handle. These are breaks, not additions: no release was recorded
+before them, so the frozen baselines were rewritten once, and a program built against 11 is rebuilt
+against 12. The extension interface's minor is 6 (the time base at 5, the session facts' outbound
+key gate at 6).
+'''
+reason = '''
+The words named a file, a module or a program of a source tree, which no reader of the register,
+the baselines or a manual has; a revision is said in public names and by what it changed.
+'''
+approved_by = "the owner's delegate, 2026-12-13"
+
+[[correction]]
+revision = 27
+records = ["capi-pico-27-public-names"]
+summary = '''
+On a session the application drives (ZEXT_DRIVE_APPLICATION) in a build with app-transport, a put
+or a delete with Z_CONGESTION_CONTROL_DROP that its link has no room for now is refused with
+Z_ERR_TRANSPORT_TX_FAILED, as one with Z_CONGESTION_CONTROL_BLOCK is. Before, it was dropped and
+answered Z_OK. A BLOCK one is refused at once on any thread of such a session: before, it waited
+for room up to its blocking wait, which on the drive thread only that thread's own step could make,
+and was refused after it. A build without app-transport runs such a session over the system's
+sockets, whose room the system makes, and keeps both as they were. zext/session.h, THE DRIVE OF A
+SESSION, states it.
+A change of meaning, approved by the owner's delegate: Preset parity: zenoh-pico answers no OK for
+an unsent message. A DROP message whose transmit lock is held is dropped and the error returned,
+which the put answers as a failed send, and a stream that does not take the whole frame fails the
+send too. zenoh-pico never answers Z_OK for a message that its link did not take. No signature,
+value or layout changes.
+'''
+reason = '''
+The words named a file, a module or a program of a source tree, which no reader of the register,
+the baselines or a manual has; a revision is said in public names and by what it changed.
+'''
+approved_by = "the owner's delegate, 2026-12-13"
+
+[[correction]]
+revision = 29
+records = ["capi-pico-29-public-names"]
+summary = '''
+`zext_config_apply_file`: a pico config is handed the zenoh JSON5 document in a file, read by the
+reader of `zext_config_apply_document` with its members and its refusals, in a library built with
+`config-document` for a host; the file is at most `ZEXT_CONFIG_FILE_MOST_BYTES`, and the door's
+pointer type is `zext_pfn_config_apply_file_t`.
+
+`zext_config_apply_document` reads the members of the document other than `zext`: `mode`, the
+endpoints and timeouts of `connect` and `listen`, `scouting` and `timestamping` are written to
+the zenoh-pico keys that spell them when the door is called, each locator of `connect/endpoints` a
+value of `Z_CONFIG_CONNECT_KEY` in place of those it held, dialled in the order the list names
+them. A member zenoh has and a pico session has no counterpart of is stepped over. A name zenoh's
+config does not have, a value of a form it does not take (`null` for an object such as `connect` or
+`scouting` among them, which a build with `gossip` took before as stating nothing), a member stated
+twice, `mode` `router`, more than one locator of `listen/endpoints`, an `id` or a `namespace` other
+than `null` and a scouting interface other than `auto` answer `ZEXT_ERR_CONFIG_INVALID_VALUE`, values the keys have no room for
+`ZEXT_ERR_CONFIG_FAILED_INSERT`, and the config is left as it was.
+A change of meaning, approved by the owner's delegate: Until now the door read the zext member alone
+and stepped over every other member without a word, so a program whose document states its mode,
+endpoints or scouting opened a session on values the document did not state; that program's document
+is now applied, or refused where it names a member zenoh's config does not have. zenoh 1.10.2 reads
+the same document so: it refuses a name its config does not have and applies the rest, and it takes
+no null for an object, so scouting: null is refused there too.
+'''
+reason = '''
+The words named a file, a module or a program of a source tree, which no reader of the register,
+the baselines or a manual has; a revision is said in public names and by what it changed.
+'''
+approved_by = "the owner's delegate, 2026-12-13"
+
+[[correction]]
+revision = 37
+records = ["capi-pico-37-public-names"]
+summary = '''
+The coop engine's links each encode their frames into a transmit ring of their own, claimed as the
+link opens and given back as it goes, and write them from there in the order they were lent: no link
+borrows a slot of a pool its session's links share. So the limit `TX_POOL_SLOTS` sizes nothing and
+is gone from the build's limits: a config or a session document that states it is refused as stating
+a limit the build does not have, and a refusal of an arena no longer names it.
+`zext_session_get_memory` counts the link transmit queues as a ring for each link the session may
+hold, its basis `LINK_TX_SLOTS` in a build that accepts links too (it was `TX_POOL_SLOTS`, the slots
+of the pool), and lists no row of link places or link reserve slots. No signature, type or layout
+changes.
+A change of meaning, approved by the owner, 2026-12-07: each link encodes into a transmit ring of its own, so the shared pool's TX_POOL_SLOTS limit is gone and the memory rows count a ring per link
+'''
+reason = '''
+The words named a file, a module or a program of a source tree, which no reader of the register,
+the baselines or a manual has; a revision is said in public names and by what it changed.
+'''
+approved_by = "the owner's delegate, 2026-12-13"
+
+[[correction]]
+revision = 38
+records = ["capi-pico-38-public-names"]
+summary = '''
+The host program arms of the pico C ABI library (`host-peer-all` and `host-peer-all-st`, on
+each of their eight targets) state the capacities of zenoh-pico's own make build, which runs
+zenoh-pico's programs on them, where they kept the MCU defaults: their config.h states
+Z_FRAG_MAX_SIZE 300000 where it stated 4096, and Z_BATCH_UNICAST_SIZE 65535 where it stated
+2048. A session of those arms rejoins a message of up to 300,000 bytes and advertises and reads
+batches of up to 65,535 bytes. No signature, type or layout changes; the other arms keep theirs.
+A break, approved by the owner's delegate, 2026-12-08: the host program capacities of host-peer-all
+and host-peer-all-st are deliberate: Z_FRAG_MAX_SIZE 300000, Z_BATCH_UNICAST_SIZE 65535
+
+The program's transport table zext_transport_t ends with a member uint32_t reserved, zero, after
+datagram_facts: it holds the four bytes a 64-bit target left as padding at the table's end, so
+every byte of the table is a member (64 bytes on a 64-bit target, as before, and 36 on a 32-bit
+one, where it was 32). zext_transport_new refuses a table whose reserved is not 0 with
+ZEXT_ERR_UNSUPPORTED, as it refuses a set byte past this library's table. The struct
+zext_datagram_meta_t is declared outside the app-transport guard, as every other type of
+zext/transport.h is: a program sees the type on every arm, and the doors that take it stay
+behind the guard.
+'''
+reason = '''
+The words named a file, a module or a program of a source tree, which no reader of the register,
+the baselines or a manual has; a revision is said in public names and by what it changed.
+'''
+approved_by = "the owner's delegate, 2026-12-13"
+
+[[correction]]
+revision = 5
+records = ["capi-pico-5-public-names"]
+summary = '''
+It moved to 5 when the structs a door reads from or writes into the program's memory took their own
+size: `struct_size` is now the first field of `zext_object_pool_counts_t`,
+`zext_object_pool_class_t`, `zext_session_memory_t`, `zext_session_memory_row_t`,
+`zext_replay_publisher_counts_t`, `zext_replay_subscriber_counts_t`, `zext_e2e_verdict_t` (and so of
+the verdict a `zext_replay_sample_t` carries), `zext_instance_key_t`, `zext_message_entry_t`,
+`zext_event_t` and `zext_segment_result_t`, so a program built against 4 hands structs whose first
+field the library reads as their size. The reading a program's resource source writes
+(`zext_resource_reading_t`) took one too, which the library sets before it calls the source. From 5
+on a field is added at the end, read or written only in a struct whose `struct_size` holds it, so
+adding one does not move the revision.
+'''
+reason = '''
+The words named a file, a module or a program of a source tree, which no reader of the register,
+the baselines or a manual has; a revision is said in public names and by what it changed.
+'''
+approved_by = "the owner's delegate, 2026-12-13"
+
+[[correction]]
+revision = 7
+records = ["capi-pico-7-public-names"]
+reason = '''
+The baselines' reason named an item of the repository's own record, which no reader of them has; the
+change is said in public names.
+'''
+approved_by = "the owner's delegate, 2026-12-13"
+
+[[correction]]
+revision = 76
+records = ["capi-pico-76-public-names"]
+summary = '''
+The capability static-key-ids (ZEXT_CAP_STATIC_KEY_IDS): a library built with a table of key ids,
+the key expressions and their ids every node of the deployment is built with, sends a key the table
+lists whole by its id with nothing declared, and reads a received id of the table with no
+allocation. No function, type or value of the ABI changes; a library built without it is as before.
+'''
+reason = '''
+The words named a file, a module or a program of a source tree, which no reader of the register,
+the baselines or a manual has; a revision is said in public names and by what it changed.
 '''
 approved_by = "the owner's delegate, 2026-12-13"
 
@@ -2515,3 +2709,13 @@ since = 78
 id = 144
 name = "rx-key-plans"
 since = 79
+
+[[capability]]
+id = 145
+name = "close-tells-peers"
+since = 81
+
+[[capability]]
+id = 146
+name = "initial-final-every-peer-link"
+since = 81

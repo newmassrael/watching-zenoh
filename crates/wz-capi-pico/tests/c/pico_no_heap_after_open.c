@@ -47,6 +47,11 @@
  * within that count, as its own family; a library without the capability prints that family as
  * not-built.
  *
+ * What ends a role is an event, never the time a run took: each of the dialler's sessions puts a
+ * count of times and closes, and the listener leaves once it was handed what it counts and the
+ * last of those sessions left it. In the single-threaded arm a step waits for input as long as the
+ * library's read does, so how long a count of puts takes is the host's.
+ *
  * In the single-threaded arm the program steps its session itself; in the multi-threaded arm the
  * library's own read task runs it, started before the count, so an allocation of that task's
  * thread in a round is counted as the caller's is. Each arm reads families of its own.
@@ -71,8 +76,8 @@
  * which llvm-symbolizer --relative-address reads against the DLL and its PDB; on Linux glibc's
  * backtrace_symbols_fd prints each frame after the record's line. The gate reads no site line.
  *
- * Exit status 0 means every check of the role held. Each role gives up after a bound of its own,
- * so a run never hangs its caller.
+ * Exit status 0 means every check of the role held. A listener that is handed no put for STALL_MS
+ * gives up, and the dialler makes a count of puts, so a run never hangs its caller.
  */
 
 #define _GNU_SOURCE
@@ -252,10 +257,9 @@ int posix_memalign(void **out, size_t alignment, size_t size) {
  * filter. */
 #define PUTS 100
 #define RECEIVED 50
-/* How long a role may run, how long the listener goes on stepping once no put came, and how long
- * the dialler steps after its last put before it closes. */
-#define ROLE_BOUND_MS 60000ul
-#define LISTEN_QUIET_MS 3000ul
+/* How long the listener waits for the next put of a dialler that brings none before it fails, and
+ * how long the dialler steps after a session's last put before it closes. */
+#define STALL_MS 60000ul
 #define DIAL_TAIL_MS 500ul
 /* In the multi-threaded arm, the pause of the program's loop, in which the library's task runs:
  * a put every PUT_GAP_MS leaves the listener's subscriber time to reach the dialler. */
@@ -694,6 +698,33 @@ static void ZEXT_CALL on_log(void *context, const zext_log_record_t *record) {
 }
 #endif
 
+/* Whether the listener was handed no put for STALL_MS, read from the puts it was handed so far
+ * (received) and those of the turn before (*seen), the last new one at *since. */
+static int stalled(shared_int *received, long *seen, z_clock_t *since) {
+    long now = SHARED_GET(&received[0]) + SHARED_GET(&received[1]) + SHARED_GET(&received[2]);
+    if (now != *seen) {
+        *seen = now;
+        *since = z_clock_now();
+    }
+    return z_clock_elapsed_ms(since) >= STALL_MS;
+}
+
+static void on_node(const z_id_t *id, void *arg) {
+    (void)id;
+    ++*(int *)arg;
+}
+
+/* Whether a session of the dialler is linked to the listener, a client's or a peer's. Asked only
+ * outside a count. */
+static int linked(const z_owned_session_t *s) {
+    int nodes = 0;
+    z_owned_closure_zid_t each;
+    z_closure_zid(&each, on_node, NULL, &nodes);
+    z_result_t asked = z_info_peers_zid(z_session_loan(s), z_closure_zid_move(&each));
+    CHECK(asked == Z_OK, "z_info_peers_zid (rc %d)", (int)asked);
+    return nodes > 0;
+}
+
 static void run_listener(const char *locator) {
     static shared_int received[3];
     z_owned_config_t config;
@@ -714,10 +745,11 @@ static void run_listener(const char *locator) {
     z_result_t declared = z_declare_subscriber(z_session_loan(&s), &sub, z_view_keyexpr_loan(&put_ke),
                                                z_closure_sample_move(&on_sample), NULL);
 
-    z_clock_t started = z_clock_now();
+    z_clock_t since = z_clock_now();
+    long seen = 0;
     int alive = 1;
     while (alive && (SHARED_GET(&received[0]) < RECEIVED || SHARED_GET(&received[1]) < RECEIVED) &&
-           z_clock_elapsed_ms(&started) < ROLE_BOUND_MS) {
+           !stalled(received, &seen, &since)) {
         alive = turn(&s, PAUSE_MS);
     }
     int of_client = (int)SHARED_GET(&received[0]);
@@ -737,7 +769,7 @@ static void run_listener(const char *locator) {
     z_result_t level_set = zext_log_set_level(ZEXT_LOG_LEVEL_TRACE);
     start_counting();
     while (alive && (SHARED_GET(&received[2]) < RECEIVED || SHARED_GET(&log_link_ends) < 1) &&
-           z_clock_elapsed_ms(&started) < ROLE_BOUND_MS) {
+           !stalled(received, &seen, &since)) {
         alive = turn(&s, PAUSE_MS);
     }
     int of_log = (int)SHARED_GET(&received[2]);
@@ -752,20 +784,12 @@ static void run_listener(const char *locator) {
     report_not_built(FAMILY_LOG_LISTEN);
 #endif
 
-    /* The dialler's last puts and its close come after the count; the session is stepped until
-     * nothing has come for a while, so that it closes after the dialler. */
-    z_clock_t quiet_since = z_clock_now();
-    long last = SHARED_GET(&received[0]) + SHARED_GET(&received[1]) + SHARED_GET(&received[2]);
-    while (alive && z_clock_elapsed_ms(&started) < ROLE_BOUND_MS) {
-        long now = SHARED_GET(&received[0]) + SHARED_GET(&received[1]) + SHARED_GET(&received[2]);
-        if (now != last) {
-            last = now;
-            quiet_since = z_clock_now();
-        } else if (z_clock_elapsed_ms(&quiet_since) >= LISTEN_QUIET_MS) {
-            break;
-        }
+    /* The rest of the puts of the dialler's last session and its close come after the count. That
+     * session put by now, so once none is linked it left, and this one closes after it. */
+    while (alive && linked(&s) && !stalled(received, &seen, &since)) {
         alive = turn(&s, PAUSE_MS);
     }
+    CHECK(!linked(&s), "the dialler's last session did not leave the listener");
     if (declared == Z_OK) z_subscriber_drop(z_subscriber_move(&sub));
 #if defined(NO_HEAP_LOG)
     CHECK(zext_log_set_callback(NULL) == Z_OK, "zext_log_set_callback(NULL)");
@@ -804,7 +828,7 @@ static int dial_and_put(const char *locator, const char *mode, const char *paylo
     int refused = 0;
     z_clock_t started = z_clock_now();
     int alive = 1;
-    while (alive && puts + refused < PUTS && z_clock_elapsed_ms(&started) < ROLE_BOUND_MS) {
+    while (alive && puts + refused < PUTS) {
         z_owned_bytes_t bytes;
         z_bytes_copy_from_str(&bytes, payload);
         if (z_put(z_session_loan(&s), z_view_keyexpr_loan(&put_ke), z_bytes_move(&bytes), NULL) == Z_OK) {
@@ -814,7 +838,9 @@ static int dial_and_put(const char *locator, const char *mode, const char *paylo
         }
         alive = turn(&s, PUT_GAP_MS);
     }
+    unsigned long took = z_clock_elapsed_ms(&started);
     if (family != NULL) report(family, puts);
+    printf("pico-no-heap-after-open %s: the %s made %d put(s) in %lu ms\n", role, mode, puts, took);
     CHECK(alive, "the %s's session ended under the program's loop", mode);
     CHECK(refused == 0, "%d put(s) of the %s were refused", refused, mode);
     CHECK(puts == PUTS, "%d put(s) of the %s's %d were made", puts, mode, PUTS);

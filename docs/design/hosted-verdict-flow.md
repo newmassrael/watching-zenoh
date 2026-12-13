@@ -70,7 +70,7 @@ not drop the way it drops a schedule. The schedule stays as the net.
 ### 2.3 The shipped library compiles before it lands, as a presubmit lane
 
 Lane C1pw (`pico_windows_package.py --type-check-release`: each release profile's library, its
-debug and its release build, `cargo check` for x64 Windows) is the one check that compiles the
+debug and its release build, `cargo check` for x64 and x86 Windows) is the one check that compiles the
 release profiles, and it is postsubmit, nightly, because it was never measured
 (`scripts/lib/lanes.toml`). A landing that breaks only the release profile therefore reaches
 `main` (bea2eb31a3, paid by 84c336916d). The check belongs in the presubmit tier

@@ -2006,6 +2006,134 @@ mod lent_tests {
         assert_eq!(space.counts().used, 0, "every key given back");
     }
 
+    /// A peer's alias table whose rows lie in the session's pools binds, unbinds, counts a refusal
+    /// and forgets every id in one call each: a held id is rebound in its own row whatever the
+    /// quota, a NEW id past the quota or past the pool's rows is refused and counted, an unbind
+    /// hands back the id's own value and gives its row back to the pool, and a reset gives back
+    /// every row and keeps the count. Turned red by a one-call bind that takes a second row for a
+    /// held id, an unbind that hands back another id's value or keeps its row, or a refusal left
+    /// uncounted.
+    #[cfg(feature = "peer-row-pools")]
+    #[test]
+    fn a_lent_table_binds_and_unbinds_in_one_call() {
+        use crate::id_map::{key_text_as, AliasRow, IdRead, PeerAliases, PeerIds};
+
+        let space = keys(1024);
+        pools(4, space);
+        let keys = crate::key_arena::LentKeys::from(space);
+        let slot = PeerSlot::Aliases;
+        let row = |text: &str| AliasRow::new(key_text_as::<Lent>(&keys, text).expect("room"));
+        let text_of = |row: Option<crate::id_map::PeerAliasRow<Lent>>| {
+            row.map(|row| std::string::String::from(row.key().as_str()))
+        };
+        let mut table = PeerAliases::<Lent>::default();
+        let within_two = |count: usize| count <= 2;
+        // SAFETY: here and below, the table's rows lie in the space the keys name for the
+        // aliases' slot.
+        assert!(unsafe {
+            PeerIds::bind_lent(&mut table, &keys, slot, 3, row("demo/3"), within_two)
+        }
+        .is_ok_and(|held| held.is_none()));
+        // SAFETY: as above.
+        assert!(unsafe {
+            PeerIds::bind_lent(&mut table, &keys, slot, 5, row("demo/5"), within_two)
+        }
+        .is_ok());
+        // SAFETY: as above.
+        let past =
+            unsafe { PeerIds::bind_lent(&mut table, &keys, slot, 7, row("demo/7"), within_two) };
+        assert!(past.is_err(), "a NEW id past the quota");
+        drop(past);
+        // SAFETY: as above.
+        let held =
+            unsafe { PeerIds::bind_lent(&mut table, &keys, slot, 3, row("demo/3b"), within_two) };
+        assert_eq!(
+            text_of(held.ok().flatten()),
+            Some("demo/3".into()),
+            "a held id is rebound whatever the quota"
+        );
+        // SAFETY: as above.
+        unsafe { PeerIds::count_refused_lent(&mut table, &keys, slot) };
+        // SAFETY: as above.
+        let read = unsafe { PeerIds::lend_ref(&table, &keys, slot) };
+        assert_eq!((read.count(), read.refusals()), (2, 2), "(held, refused)");
+        // SAFETY: as above.
+        let five = unsafe { PeerIds::unbind_lent(&mut table, &keys, slot, 5) };
+        assert_eq!(text_of(five), Some("demo/5".into()), "the id's own value");
+        // SAFETY: as above.
+        assert!(unsafe { PeerIds::unbind_lent(&mut table, &keys, slot, 5) }.is_none());
+        // SAFETY: as above.
+        assert!(unsafe { PeerIds::unbind_lent(&mut table, &keys, slot, 4) }.is_none());
+        // SAFETY: as above.
+        let three = unsafe { PeerIds::find_lent(&table, &keys, slot, 3) };
+        assert_eq!(
+            three.map(|row| row.key().as_str()),
+            Some("demo/3b"),
+            "the other row kept"
+        );
+        // Three NEW ids fill the pool's four rows only if the unbind gave its row back.
+        let any = |_: usize| true;
+        for id in [10, 11, 12] {
+            // SAFETY: as above.
+            let bound =
+                unsafe { PeerIds::bind_lent(&mut table, &keys, slot, id, row("demo/n"), any) };
+            assert!(bound.is_ok(), "id {id}: a row of the pool");
+        }
+        // SAFETY: as above.
+        let full = unsafe { PeerIds::bind_lent(&mut table, &keys, slot, 13, row("demo/n"), any) };
+        assert!(full.is_err(), "the pool has no row left");
+        drop(full);
+        // SAFETY: as above.
+        unsafe { PeerIds::reset_lent(&mut table, &keys, slot) };
+        // SAFETY: as above.
+        let read = unsafe { PeerIds::lend_ref(&table, &keys, slot) };
+        assert_eq!((read.count(), read.refusals()), (0, 3), "(held, refused)");
+        assert_eq!(space.counts().used, 0, "every key given back");
+    }
+
+    /// The repeats of a peer whose rows lie in the session's pools are recorded and forgotten in
+    /// one call each: a repeat recorded again is rebound in its row, a forgotten one hands back the
+    /// id it stood for and its row, and one never recorded stands for nothing. Turned red by a
+    /// record that the read does not find, or a forget that keeps the row the pool lends again.
+    #[cfg(all(feature = "alloc", feature = "peer-row-pools"))]
+    #[test]
+    fn lent_repeats_are_recorded_and_forgotten_in_one_call() {
+        use crate::id_map::DeclaredAliases;
+
+        let space = keys(256);
+        pools(2, space);
+        let keys = crate::key_arena::LentKeys::from(space);
+        let slot = PeerSlot::SubRepeats;
+        let mut aliases = DeclaredAliases::<Lent>::default();
+        // SAFETY: here and below, the repeats' rows lie in the space the keys name for the
+        // repeats' slot.
+        unsafe {
+            aliases.insert_lent(&keys, slot, 3, 1);
+            aliases.insert_lent(&keys, slot, 3, 2);
+            aliases.insert_lent(&keys, slot, 4, 1);
+        }
+        // SAFETY: as above.
+        let told = |aliases: &DeclaredAliases<Lent>, id| {
+            unsafe { aliases.lend_ref(&keys, slot) }.told_as(id)
+        };
+        assert_eq!((told(&aliases, 3), told(&aliases, 4)), (Some(2), Some(1)));
+        // SAFETY: as above.
+        assert_eq!(unsafe { aliases.remove_lent(&keys, slot, 3) }, Some(2));
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { aliases.remove_lent(&keys, slot, 5) },
+            None,
+            "never recorded"
+        );
+        assert_eq!(told(&aliases, 3), None, "forgotten");
+        // A third repeat finds a row of the pool's two only if the forget gave its row back.
+        // SAFETY: as above.
+        unsafe { aliases.insert_lent(&keys, slot, 6, 1) };
+        assert_eq!((told(&aliases, 6), told(&aliases, 4)), (Some(1), Some(1)));
+        // SAFETY: as above.
+        unsafe { aliases.release(&keys, slot) };
+    }
+
     fn lent(rows: PeerRows) -> PeerTables<Lent> {
         let keys = keys(1024);
         pools(16, keys);

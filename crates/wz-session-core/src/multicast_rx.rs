@@ -1717,7 +1717,12 @@ where
                         _ => read.step(msg).unwrap_or(msg.len()),
                     }
                 }
-                Head::Refused => msg.len(),
+                // A group member has no session to end its batch by: the reason and the decode's
+                // error are told to no one.
+                Head::Refused(_why, _error) => msg.len(),
+                // Only a link's receive reads a unit as a lean batch.
+                #[cfg(all(feature = "transport-lowlatency", feature = "session-unicast"))]
+                Head::Lean => msg.len(),
             };
             ((), used, false)
         });

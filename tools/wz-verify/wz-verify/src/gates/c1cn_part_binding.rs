@@ -142,13 +142,18 @@ fn always(node: &Y) -> bool {
     text_at(Some(node), "if").contains("always()")
 }
 
-/// Whether a census job names more than one shard (difference 4).
+/// What a census job's `WZ_CENSUS_SHARDS` is when its count is its own rows, which the plan job
+/// reads from the commit (`test_sets.py`, "The census's jobs").
+const JOB_TOTAL: &str = "${{ strategy.job-total }}";
+
+/// Whether a census job names more than one shard (difference 4). A count that is the job's own
+/// rows is sharded whatever it comes to: its shards hand their units to the join.
 fn sharded(job: &Y) -> bool {
     let count = job
         .get("env")
         .and_then(|env| env.get("WZ_CENSUS_SHARDS"))
         .map_or("1".to_string(), Y::py_str);
-    count.trim().parse::<i64>().is_ok_and(|n| n > 1)
+    count.trim() == JOB_TOTAL || count.trim().parse::<i64>().is_ok_and(|n| n > 1)
 }
 
 /// The steps of a job that use `action` on the directory `dir`, a trailing slash aside.
@@ -826,6 +831,30 @@ mod tests {
         assert_eq!(
             report.stderr,
             "FileNotFoundError: [Errno 2] No such file or directory: '/r/.github/workflows/ci.yml'\n"
+        );
+    }
+
+    /// Turned red by reading a census whose count is its own rows as unsharded: its join would be
+    /// refused as the join of a census that judges itself, and a census with no join passed.
+    #[test]
+    fn c1cn_part_binding_reads_a_count_of_its_own_rows_as_sharded() {
+        let ci = "jobs:\n  census:\n    env:\n      WZ_C1CN_PART: census\n      WZ_CENSUS_SHARD: ${{ matrix.shard }}\n      WZ_CENSUS_SHARDS: 2\n      WZ_CENSUS_OUT: units\n    steps:\n      - run: bash scripts/run-ci.sh --layer C1cn\n      - uses: actions/upload-artifact@v4\n        if: always()\n        with:\n          name: units-${{ matrix.shard }}\n          path: units/\n  builds:\n    env: {WZ_C1CN_PART: builds}\n    steps:\n      - run: bash scripts/run-ci.sh --layer C1cn\n  join:\n    needs: [census]\n    if: ${{ always() }}\n    env:\n      WZ_C1CN_PART: join\n      WZ_CENSUS_JOIN_DIR: got\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          pattern: units-*\n          path: got\n      - run: bash scripts/run-ci.sh --layer C1cn\n".replace("WZ_CENSUS_SHARDS: 2", "WZ_CENSUS_SHARDS: ${{ strategy.job-total }}");
+        let hosted = |text: &str| {
+            Corpus::in_memory(vec![
+                (".github/workflows/ci.yml", text),
+                (".github/workflows/nightly.yml", "jobs: {}\n"),
+                (".github/workflows/mutation.yml", "jobs: {}\n"),
+            ])
+        };
+        let report = run(&hosted(&ci), Path::new("/r"));
+        assert_eq!(report.code, 0, "{}", report.stderr);
+        let unjoined = ci.replace("WZ_C1CN_PART: join", "WZ_C1CN_PART: census");
+        let report = run(&hosted(&unjoined), Path::new("/r"));
+        assert_eq!(report.code, 1, "{}", report.stdout);
+        assert!(
+            report.stderr.contains("joined by 0 job(s)"),
+            "{}",
+            report.stderr
         );
     }
 
