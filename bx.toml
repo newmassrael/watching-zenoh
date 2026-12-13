@@ -541,9 +541,11 @@ install = "Bx-Fetch 'https://github.com/eclipse-zenoh/zenoh/releases/download/1.
 needed_by = ["pico_upstream_windows_run.py"]
 
 # What the caller's environment gives a run (bx RFC 0002, 6.7): a declared command takes no arguments, so
-# the width and the programs of pico-upstream-windows come this way (pico_upstream_windows_run.py).
+# the width and the programs of pico-upstream-windows come this way (pico_upstream_windows_run.py), and
+# so does the commit a Windows run builds from: bx sends that machine the files and no `.git`, so the
+# caller states it, `WZ_BUILD_SOURCE="$(python3 scripts/lib/pico_windows_package.py --source)"`.
 [env]
-pass = ["WZ_PICO_ARCH", "WZ_PICO_PROGRAMS"]
+pass = ["WZ_BUILD_SOURCE", "WZ_PICO_ARCH", "WZ_PICO_PROGRAMS"]
 
 # ZENOH-PICO'S PROGRAMS ON THE RELEASE DLL, ON WINDOWS: what the Platform workflow's `package-windows` and
 # `pico-upstream-windows` jobs make on a hosted runner (the package of host-peer-ext-admin without `std`,

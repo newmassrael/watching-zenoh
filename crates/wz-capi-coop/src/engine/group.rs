@@ -38,9 +38,9 @@ use wz_runtime_coop::session_drive::{DynSink, LinkWait, LinkWaits, WaitOn};
 use wz_runtime_coop::transport::{GroupPlan, GroupRecord};
 use wz_runtime_coop::ClockSource;
 use wz_runtime_coop::CoopRuntime;
-#[cfg(not(wz_on_use))]
-use wz_session_core::bounded::{Arena, LendRefused, Lent};
 use wz_session_core::bounded::{BoundedVec, KeyBacking};
+#[cfg(not(wz_on_use))]
+use wz_session_core::bounded::{Lent, Placer, UnmadeTable};
 use wz_session_core::caps;
 use wz_session_core::declare_ext_qos::DeclareForm;
 use wz_session_core::driver_loop::IterationEvent;
@@ -129,6 +129,7 @@ use wz_session_core::session_actions::EgressVerdict;
 
 use super::registry::{FaceId, HeldFace};
 use super::replay::{AnswerProgress, Delta, MemberAsk, MemberReplies, OwedAnswer};
+use super::room_wait::GroupsSent;
 
 /// The fixed rows of each group's member table (`MAX_GROUP_MEMBERS`). Where what the peers add is
 /// held to the build's rows (`crate::PeerGrowth`) a member whose JOIN finds them all held is turned
@@ -372,6 +373,26 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
 /// first push takes its rows. A row never moves while the table stands.
 #[cfg(not(wz_on_use))]
 type GroupSlots<K, C, G, Abi> = BoundedVec<GroupSlot<K, C, G, Abi>, { usize::MAX }, Lent>;
+
+/// The rows of the session's table of groups as the open's lend lent them, none made: each is made
+/// where it lies once the keys its member table hashes under are drawn (`GroupTable::over`).
+#[cfg(not(wz_on_use))]
+pub(super) struct LentGroupRows<
+    K: ?Sized + DynSink,
+    C: ClockSource,
+    G: SplitGroup,
+    Abi: EngineCallbacks,
+>(UnmadeTable<GroupSlot<K, C, G, Abi>, { usize::MAX }>);
+
+/// No rows: what the open's hold keeps once the table is made over the rows it held.
+#[cfg(not(wz_on_use))]
+impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks> Default
+    for LentGroupRows<K, C, G, Abi>
+{
+    fn default() -> Self {
+        Self(UnmadeTable::default())
+    }
+}
 #[cfg(wz_on_use)]
 type GroupSlots<K, C, G, Abi> = BoundedVec<GroupSlot<K, C, G, Abi>, { usize::MAX }, OnUse>;
 
@@ -464,16 +485,23 @@ impl<
         Abi: EngineCallbacks,
     > GroupTable<K, C, G, Abi>
 {
-    /// The table of `rows` groups' rows, lent by `arena`, each made where it lies.
+    /// The rows of `rows` groups, placed by `lend` in the open's one pass over the plan's rows,
+    /// none made: a table short of the arena is the pass's, which hands a table of no row here and
+    /// refuses the open once.
     #[cfg(not(wz_on_use))]
-    pub(super) fn lent_in(
-        arena: &mut Arena,
+    pub(super) fn lent_rows(lend: &mut Placer<'_>, rows: usize) -> LentGroupRows<K, C, G, Abi> {
+        LentGroupRows(lend.unmade(rows))
+    }
+
+    /// The table over the rows `lent` holds, `rows` of them made where each lies.
+    #[cfg(not(wz_on_use))]
+    pub(super) fn over(
+        lent: LentGroupRows<K, C, G, Abi>,
         rows: usize,
         chains: &super::ChainSource,
         member_keys: MemberKeys,
-    ) -> Result<Self, LendRefused> {
-        let table = arena.lend(rows)?;
-        Ok(Self::filled(table, rows, chains, member_keys))
+    ) -> Self {
+        Self::filled(lent.0.table(), rows, chains, member_keys)
     }
 
     /// The table of `rows` groups' rows, taken of the allocator now, each made where it lies.
@@ -2529,11 +2557,37 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// parts by the session core's publication writer, as a link's is, framed with the sequence
     /// number of its channel as it is pushed onto the group's stage, and written by this call.
     /// Where the read steps the group's session, a group whose link is not open (a join not yet
-    /// seated, a session that ended) is sent nothing.
-    pub(super) fn publish(&self, put: GroupPut<'_>) -> Result<usize, FanoutError> {
-        if !self.is_live() {
-            return Ok(0);
+    /// seated, a session that ended) is sent nothing. A group whose link was lost, before the put
+    /// or by its send, answers so (`FanoutError::LinkLost`), as zenoh-pico's put answers a send its
+    /// link failed (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `static z_result_t _z_transport_tx_flush_buffer(`); one not seated yet lost nothing. The
+    /// group took the put where its link was open, still is and the send did not fail. The send is
+    /// then ended as every holder of the row's place ends one (`Self::left`).
+    // Out of line: inlined in the walk of the faces, the put's bytes would be counted by a writer of
+    // their own.
+    #[inline(never)]
+    pub(super) fn publish(&self, put: GroupPut<'_>) -> GroupsSent {
+        let Some(link) = self.link else {
+            return GroupsSent::NONE;
+        };
+        let sent = if link.is_open() {
+            let sent = self.write_put(put);
+            GroupsSent::row(sent, sent.is_ok())
+        } else {
+            GroupsSent::NONE
+        };
+        self.left();
+        // Read once behind the send, which answers for the loss before it and by it alike.
+        if link.lost() {
+            GroupsSent::row(Err(FanoutError::LinkLost), false)
+        } else {
+            sent
         }
+    }
+
+    /// Write `put` on the group's open link ([`Self::publish`]).
+    #[inline]
+    fn write_put(&self, put: GroupPut<'_>) -> Result<usize, FanoutError> {
         // A put the egress rules of a governed group refuse is not written, and answers as one
         // that was, as a link's refused put does; one they give a QoS of its own leaves with it.
         #[cfg(feature = "access-acl-multicast")]
@@ -2675,6 +2729,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         self.left();
         pushed
     }
+
     /// Send the group its JOIN now, through the row's send place its caller holds, as zenoh-pico's
     /// `zp_send_join` sends one: whether it left. One the socket had no room for is asked of the
     /// session's next step, in the join's cells (`RowCells::ask_join`).
@@ -6779,7 +6834,7 @@ mod place_tests {
         >;
         #[cfg(not(wz_on_use))]
         let mut table = {
-            use wz_session_core::bounded::ARENA_ALIGN;
+            use wz_session_core::bounded::{Arena, ARENA_ALIGN};
 
             #[derive(Clone, Copy)]
             #[repr(C, align(16))]
@@ -6816,8 +6871,10 @@ mod place_tests {
             #[cfg(feature = "grow-with-peers")]
             let chains = wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
                 .expect("the allocator has the chain table's count");
-            Table::lent_in(&mut arena, 2, &chains, member_keys())
-                .expect("the arena holds both rows")
+            let mut lend = Placer::over(&mut arena);
+            let rows = Table::lent_rows(&mut lend, 2);
+            lend.whole().expect("the arena holds both rows");
+            Table::over(rows, 2, &chains, member_keys())
         };
         #[cfg(wz_on_use)]
         let chains = wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
@@ -6874,6 +6931,39 @@ mod place_tests {
             group_place(2).and_then(|at| table.key_at(at)).is_none(),
             "no key at a place past the config's groups"
         );
+    }
+
+    /// A table of groups over rows the open's lend refused makes no row: the lend hands a table of
+    /// no row and answers its refusal once, at its end. Turned red by a lend that hands rows past
+    /// what the arena holds (`GroupTable::lent_rows`), or a table that makes a row past the rows
+    /// lent (`GroupTable::filled`).
+    #[cfg(not(wz_on_use))]
+    #[test]
+    fn a_table_of_groups_over_rows_the_lend_refused_makes_none() {
+        type Table = GroupTable<
+            dyn wz_session_core::link::BoxedLinkDriver,
+            Frozen,
+            wz_runtime_coop::group_transport::NoGroup,
+            wz_capi_port::PortCallbacks,
+        >;
+        let mut arena = wz_session_core::bounded::Arena::empty();
+        let mut lend = Placer::over(&mut arena);
+        let rows = Table::lent_rows(&mut lend, 2);
+        #[cfg(not(feature = "grow-with-peers"))]
+        let cells = lend.byte_cells(16, 1);
+        assert!(
+            lend.whole().is_err(),
+            "an arena of no bytes holds no group's row"
+        );
+        #[cfg(not(feature = "grow-with-peers"))]
+        let chains = wz_runtime_coop::reassembly_rx::LentChainTable::over(cells, 1);
+        #[cfg(feature = "grow-with-peers")]
+        let chains = wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
+            .expect("the allocator has the chain table's count");
+        let table = Table::over(rows, 2, &chains, member_keys());
+        assert!(table.slot(0).is_none(), "no row made over rows not lent");
+        assert!(table.key(0).is_none(), "no key of a row not made");
+        assert_eq!(table.joins().count(), 0);
     }
 
     /// A group's row keeps a join in place until another replaces it: a join whose transmit state

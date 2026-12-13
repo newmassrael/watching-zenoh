@@ -198,7 +198,7 @@ impl<L: GroupPort, P: GroupTxPace> PlaceWire for GroupLinkDriver<L, P> {
         match self.port.send_now(datagram) {
             Some(GroupSend::Sent) => PlaceOffer::Sent,
             Some(GroupSend::Full) => PlaceOffer::Full,
-            Some(GroupSend::Failed) => PlaceOffer::Failed,
+            Some(GroupSend::Failed | GroupSend::Lost) => PlaceOffer::Failed,
             None => PlaceOffer::Closed,
         }
     }
@@ -321,6 +321,7 @@ mod tests {
         for (answer, offered) in [
             (GroupSend::Full, PlaceOffer::Full),
             (GroupSend::Failed, PlaceOffer::Failed),
+            (GroupSend::Lost, PlaceOffer::Failed),
         ] {
             wire.answer = Some(answer);
             let got = driver

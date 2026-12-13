@@ -7357,6 +7357,175 @@
       "carry_forward_bullets": [
         "the table's tests get a lane in the next item, and the Windows fuzz run is read on the Windows host"
       ]
+    },
+    "Round 5655": {
+      "decision_summary": "Open a session in frames that end before the next begins, so an open's deepest stack is less, and name each role's threads behind a switch.",
+      "changes_bullets": [
+        "build(config): Write the generated files over the merged main.",
+        "fix(host-sync): Name role threads over the records main keeps now.",
+        "test(capi-coop): Ask the heard payloads by contains.",
+        "test(capi-coop): Put again where a read task held the group.",
+        "refactor(coop): Let go of endpoint texts with no walk over them.",
+        "refactor(coop): Settle an open's ports and groups in frames of their own.",
+        "refactor(capi-pico): Answer a handshake's loss from one match.",
+        "build(config): Write the generated fixtures anew.",
+        "refactor(capi-pico): Close a refused session in the place step's frame.",
+        "refactor(capi-pico): Name every field a place-made value writes.",
+        "refactor(capi-pico): Read the open's limits where the request holds them.",
+        "refactor(capi-pico): Make all of a session's links in their stage."
+      ],
+      "verification_bullets": [
+        "named sets of five crates on the merge, clippy in ten forms, fourteen static gates; size-verdict -268/-265/-188, RAM 0; on the merge, every target of wz-capi-coop with listen, of wz-runtime-coop and of wz-capi-c checked"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the frames of the open are read again with capability_cost_gate --frames"
+      ]
+    },
+    "Round 5656": {
+      "decision_summary": "Keep the group put's frame beside its prefix so the kept record is rebuilt where its key moved, one body for both.",
+      "changes_bullets": [
+        "feat(capi-coop): Keep a put for the groups behind prepared-group-puts.",
+        "feat(capi-coop): Send a group's kept put under the send lock alone."
+      ],
+      "verification_bullets": [
+        "one named test in each of five forms, clippy in four, fourteen static gates; size-verdict 0 in the three images, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5657": {
+      "decision_summary": "Read a whole JOIN or OAM past on an open link as the upstreams do, and ask which handshake step a message answers once.",
+      "changes_bullets": [
+        "docs(wz-capi-coop): Say how long a link with no wait is waited on.",
+        "refactor(wz-session-core): Judge the awaited message once.",
+        "refactor(wz-session-core): Ask a control read's chain once.",
+        "fix(wz-session-core): Read past a JOIN or OAM on an open link.",
+        "test(wz-session-core): Read past a JOIN or OAM on an open link."
+      ],
+      "verification_bullets": [
+        "named sets of the session core in two forms, the refused-control tests, 93 tests of the tokio engine's set, clippy in eight forms, fourteen static gates; size-verdict -320/-448/-464, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a build without codec-join still closes on a JOIN, which it has no reader of"
+      ]
+    },
+    "Round 5658": {
+      "decision_summary": "Name the form C1cn checks of the zenoh package in a declaration the form gate reads.",
+      "changes_bullets": [
+        "build(ci): Name the form C1cn builds the family's zenoh in."
+      ],
+      "verification_bullets": [
+        "the configuration tool's selftest, fifteen static gates; on the merge, form_coverage_gate --check"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5659": {
+      "decision_summary": "Say the source of a Windows build to the machine that has no repository, through one door.",
+      "changes_bullets": [
+        "fix(release): Build a Windows package of a tree sent with no git."
+      ],
+      "verification_bullets": [
+        "the packager's selftest with a directory of no repository, the runner's 31 cases, the program table's 285, the static gates but one main breaks; the real Windows run follows"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the 34 size rows of the Windows record are filled by the next run on pc3-win"
+      ]
+    },
+    "Round 5660": {
+      "decision_summary": "Declare a row from the order it was asked with, in place, with one body that counts and one that takes back.",
+      "changes_bullets": [
+        "refactor(capi-coop): Read a declaration's order where its caller has it.",
+        "refactor(session-core): Count every kind's rows against its bound alike.",
+        "test(capi-coop): Take back a subscriber its aggregate leaves without id."
+      ],
+      "verification_bullets": [
+        "40 named tests in two crates, clippy in four forms, fourteen static gates; size-verdict -124/-748/-1200, RAM 0; on the merge, every target of wz-capi-coop with listen and of wz-capi-pico checked"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5661": {
+      "decision_summary": "Answer an advanced put and declaration that fail with the code of what refused them, and run the pico harness's contract tests in a lane.",
+      "changes_bullets": [
+        "refactor(capi-pico): Keep refusal codes off the path that succeeds.",
+        "docs(census): Place the advanced refusals' test file.",
+        "build(ci): Run the pico fuzz package's library tests in C2.",
+        "fix(fuzz): Hold the advanced put and declarations to their answers.",
+        "fix(capi-pico): Answer an advanced call as its plain door does."
+      ],
+      "verification_bullets": [
+        "52 named tests and the 3 contract tests, clippy in five forms, sixteen static gates; size-verdict 0/0/+216, RAM 0: the causes the fix tells apart, two attempts to lower it kept in the notes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5662": {
+      "decision_summary": "Hold five tests of the lanes to what they own: a model clock, whole keys, places of the right size, their own network.",
+      "changes_bullets": [
+        "test(multicast): Join a test's groups in the network made for them.",
+        "test(session-lwip): Hold the lwIP link's lend to its ring's contract.",
+        "test(session-core): Size a face table test's arena by its place.",
+        "test(session-core): Hold the write-filter test to whole keys per form.",
+        "test(lanes): Run C1co's supervisor doors on the model's clock."
+      ],
+      "verification_bullets": [
+        "the changed tests by name in five crates, clippy in four, fourteen static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5663": {
+      "decision_summary": "Let a group send that lost its link say so itself, so the put asks the link once before and once after.",
+      "changes_bullets": [
+        "refactor(group): Tell a group's lost link by the send that lost it.",
+        "test(ci): Point the put's legs at the modules that moved under push.",
+        "fix(runtime-posix): Log a group's refused send by call and code.",
+        "refactor(capi-coop): Read a lost link at the cost of the put before it.",
+        "refactor(runtime-posix): Inline a group send's refusal again.",
+        "refactor(capi-coop): Keep the lost-link reading off the put's path.",
+        "test(pico-upstream): Judge the perf pair on Windows as Linux does.",
+        "fix(capi-coop): Tell a put on a group whose link was lost.",
+        "fix(runtime-posix): Keep a group send's refusal as the link's failure."
+      ],
+      "verification_bullets": [
+        "287 named tests in four crates, clippy in five, fourteen static gates; size-verdict 0/-96/0, RAM 0; on the merge, the integration tests compile"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the network-namespace test of a lost carrier is run after the landing"
+      ]
     }
   },
   "inventory_entries": {

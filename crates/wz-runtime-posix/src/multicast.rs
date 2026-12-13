@@ -1842,14 +1842,13 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
         match socket.send_to(self.group, datagram) {
             Ok(()) => GroupSend::Sent,
             Err(e) if S::found_no_room(&e) => GroupSend::Full,
+            Err(e) if self.refused(&e) => GroupSend::Lost,
             Err(e) => {
-                if !self.refused(&e) {
-                    wz_session_core::diag_warn!(
-                        "group {}: its socket failed a send: {}",
-                        AddrText(self.group),
-                        CallText(e)
-                    );
-                }
+                wz_session_core::diag_warn!(
+                    "group {}: its socket failed a send: {}",
+                    AddrText(self.group),
+                    CallText(e)
+                );
                 GroupSend::Failed
             }
         }
@@ -3288,7 +3287,7 @@ mod tests {
         );
         assert_eq!(emits.try_send_to_group(b"next"), GroupSend::Sent);
         emits.group = SocketAddr::from((Ipv4Addr::BROADCAST, to.port()));
-        assert_eq!(emits.try_send_to_group(b"refused"), GroupSend::Failed);
+        assert_eq!(emits.try_send_to_group(b"refused"), GroupSend::Lost);
         assert!(
             !emits.carrier_up(),
             "a data emit refused for good ends the link"
