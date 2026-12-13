@@ -325,7 +325,7 @@ fn main() {
     // its face's link holds open, with nothing asked of the link, where `window-joins` is named:
     // under each face's own place, or under the session's send lock, which a send holds as it
     // writes the window's frame either way.
-    if (face_places || send_lock) && set("CARGO_FEATURE_WINDOW_JOINS") {
+    if pushes && (face_places || send_lock) && set("CARGO_FEATURE_WINDOW_JOINS") {
         println!("cargo:rustc-cfg=wz_window_joins");
     }
     // A publish to all of its faces or none promises each face's room under the hold every send on
