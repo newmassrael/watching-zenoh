@@ -499,6 +499,18 @@ enum Command {
     HoldCache(&'static [u8]),
 }
 
+impl Command {
+    /// Whether the stand-in stops once it did the command, its end let go of.
+    fn ends_the_stand_in(&self) -> bool {
+        match self {
+            Self::Close => true,
+            #[cfg(all(feature = "push", feature = "listen"))]
+            Self::DeclaredPutThenClose(..) => true,
+            _ => false,
+        }
+    }
+}
+
 /// The name [`Seen::declaration_order`] gives the declaration `body`: its kind, as zenoh names it,
 /// and `other` for a kind no test of the order reads.
 #[cfg(all(
@@ -524,6 +536,10 @@ fn declaration_kind(body: &wz_codecs::declare::DeclareViewVariant<'_>) -> &'stat
 #[derive(Default)]
 struct Seen {
     declares: usize,
+    /// Whether the router's session read a Close of its peer, rather than the end of its link
+    /// alone.
+    #[cfg(feature = "push")]
+    read_a_close: bool,
     /// The id of each subscriber the router was declared, in the order the declarations arrived.
     subscribers: Vec<u64>,
     /// The id of each queryable the router was declared, in the order the declarations arrived.
@@ -1127,6 +1143,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         let (echoed, echo_sink) = (echo.clone(), actions.clone());
         let mut dispatch = dispatch_to(observer, actions.clone());
         let counted = seen.clone();
+        #[cfg(feature = "push")]
+        let closing = actions.clone();
         let task = spawn_owned_session(
             &local,
             link,
@@ -1139,6 +1157,14 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 max_iters: None,
             },
             move |event| {
+                // Read here and not once the session ended: its actions go with its task.
+                #[cfg(feature = "push")]
+                if matches!(event, IterationEvent::Poll(_))
+                    && closing.handshake_loss()
+                        == wz_session_core::transport_refusal::HandshakeLoss::ClosedByPeer
+                {
+                    counted.lock().unwrap().read_a_close = true;
+                }
                 // The records the router's session reads where their frame lies, counted by kind.
                 if let IterationEvent::InPlace(record) = event {
                     let mut seen = counted.lock().unwrap();
@@ -1463,8 +1489,18 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         self.local.run_until_idle();
     }
 
-    /// Do what `command` says: whether the stand-in goes on, which a close ends.
+    /// Whether the session has ended: its task, the one its local set runs, is over, and the
+    /// actions `Self::actions` names went with it.
+    fn ended(&self) -> bool {
+        self.local.live_local_task_count() == 0
+    }
+
+    /// Do what `command` says: whether the stand-in goes on, which a close ends. One given after
+    /// the session ended says nothing, with nobody left to hear it.
     fn apply(&self, command: Command) -> bool {
+        if self.ended() {
+            return !command.ends_the_stand_in();
+        }
         match command {
             Command::DeclareSubscriber(id, key) => {
                 let _ = self.actions.send_declare_subscriber(

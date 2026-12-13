@@ -4149,19 +4149,14 @@ impl StandIn {
     /// of its stream alone.
     #[cfg(feature = "push")]
     pub(super) fn read_a_close(&self) -> bool {
-        use wz_session_core::transport_refusal::HandshakeLoss;
-        matches!(
-            &*self.inner.link.borrow(),
-            StandInLink::Running(running)
-                if running.session.actions.handshake_loss() == HandshakeLoss::ClosedByPeer
-        )
+        self.seen(|seen| seen.read_a_close)
     }
 
     /// Whether the stand-in's session has ended: over a datagram link, by the session's Close alone,
     /// as the stand-in's own lease is counted on the clock the test moves.
     pub(super) fn ended(&self) -> bool {
         match &*self.inner.link.borrow() {
-            StandInLink::Running(running) => running.ended(),
+            StandInLink::Running(running) => running.session.ended(),
             #[cfg(any(
                 feature = "queryable",
                 all(feature = "declaration-refusal-excludes", feature = "query"),
@@ -4320,11 +4315,6 @@ impl RunningStandIn {
         }
     }
 
-    /// Whether the session has ended: its task, the one its local set runs, is over.
-    fn ended(&self) -> bool {
-        self.session.local.live_local_task_count() == 0
-    }
-
     /// Whether the session's next pass has nothing to take but what the network brings: its link
     /// holds no input, and nothing was asked of it from outside its loop.
     fn idle(&self) -> bool {
@@ -4422,7 +4412,7 @@ impl StandInInner {
             return true;
         }
         match &*self.link.borrow() {
-            StandInLink::Running(running) if running.ended() => true,
+            StandInLink::Running(running) if running.session.ended() => true,
             StandInLink::Running(running) => {
                 running.idle() && !self.net.state().waiting_at(self.at)
             }
@@ -4919,6 +4909,38 @@ fn a_stand_in_carries_out_the_commands_of_the_host_stand_in() {
 
         router.send(Command::Close);
         sim.steps_until_closed(&engine, "the session to end with its link");
+        let _after = sim.stand_in(CatchAll::None);
+    });
+}
+
+/// A command given to a stand-in whose session ended says nothing: the push after the session's
+/// Close moves nothing on the network, and a close lets the stand-in's end go all the same, so a
+/// stand-in made after it binds its address. The stand-in keeps that it read the Close once its
+/// session, which read it, is gone. CONTROL: the push moves the network while the session stands.
+/// Turned red by a command carried out through the actions of a session that ended, and by a
+/// close that keeps the end.
+#[test]
+#[cfg(feature = "push")]
+fn a_command_given_to_a_stand_in_whose_session_ended_says_nothing() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        sim.rest(&engine);
+        let moves = sim.net.moves();
+        router.push("demo/late", b"heard");
+        sim.rest(&engine);
+        assert!(sim.net.moves() > moves, "CONTROL: a push moves the network");
+        assert!(!router.read_a_close(), "CONTROL: no Close was read");
+
+        SessionDrive::close(&*engine);
+        sim.turns_to_rest();
+        assert!(router.ended() && router.read_a_close());
+        let moves = sim.net.moves();
+        router.push("demo/late", b"unheard");
+        sim.turns_to_rest();
+        assert_eq!(sim.net.moves(), moves, "nothing is sent");
+        router.send(Command::Close);
         let _after = sim.stand_in(CatchAll::None);
     });
 }
