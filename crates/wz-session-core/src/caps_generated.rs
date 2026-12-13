@@ -127,6 +127,9 @@ pub(super) const MAX_MULTICAST_REPLIES: usize =
 pub(super) const MAX_TASKS: usize = limit(option_env!("WZ_LIMIT_MAX_TASKS"), 16);
 pub(super) const MAX_TIMERS: usize = limit(option_env!("WZ_LIMIT_MAX_TIMERS"), 16);
 pub(super) const MAX_TICKERS: usize = limit(option_env!("WZ_LIMIT_MAX_TICKERS"), 16);
+pub(super) const MAX_GATED_PUBLISHERS: usize =
+    limit(option_env!("WZ_LIMIT_MAX_GATED_PUBLISHERS"), 4);
+pub(super) const MAX_GATED_LINKS: usize = limit(option_env!("WZ_LIMIT_MAX_GATED_LINKS"), 8);
 pub(super) const GROUP_READS_PER_MOVE: usize =
     limit(option_env!("WZ_LIMIT_GROUP_READS_PER_MOVE"), 16);
 pub(super) const ADVANCED_CACHE_BYTES: usize =

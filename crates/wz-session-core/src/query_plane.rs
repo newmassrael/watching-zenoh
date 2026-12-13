@@ -309,7 +309,9 @@ impl<C: PlaneCalls> QueryPlane<C> {
     /// ([`FinalHolds::keeping_finals`]) for the engine to send once nothing of the session is
     /// held ([`Self::take_unsent_note`]): what a dispatch made under the session's lock does
     /// where a link may have no room for the Final, as no send there may wait for room. Whether a
-    /// Final was so left.
+    /// Final was so left. Not inlined: the engine's several read paths end their dispatches by
+    /// this one body.
+    #[inline(never)]
     pub fn end_arrivals_unsent(&self, generation: u64) -> bool {
         let mut left = false;
         while let Some((_, due)) = self

@@ -41,7 +41,21 @@ from the heaviest down, the K-th of each round counted forward in even rounds an
                                                        lists, `<part> TAB <manifest> TAB <unit>`
     python3 scripts/lib/formal_units.py product --bin BIN --out FILE
                                                        the product, as the action writes it
+    python3 scripts/lib/formal_units.py units-at --at COMMIT
+                                                       the units of a commit of the repository this
+                                                       runs in, whatever tree is checked out
     python3 scripts/lib/formal_units.py --selftest
+
+UNITS-AT is how another program reads a commit's units, and its answer is a contract: on stdout one
+line, a JSON document of schema `PRODUCT_SCHEMA`, the product of the commit's inputs (`units_at`:
+the one kept for them, else the one bx lays), and the exit status
+
+    0  answered: the line is on stdout;
+    2  refused: no commit of that name here, a product that is not of that schema, or a usage error;
+    3  unavailable: the product is not kept here and bx did not lay it (no bx, or its call failed),
+       which says nothing of the commit: another machine, or a later call, may answer.
+
+Why is on stderr, and stdout is empty unless the status is 0. Any other status is of no answer.
 """
 
 from __future__ import annotations
@@ -83,6 +97,9 @@ PRODUCT_DIR = "products/formal-units"
 PRODUCT_FILE = "units.json"
 #: The flag of bx that lays a product (bx docs/rfc/0105).
 PRODUCT_FLAG = "--product"
+#: The plan store the products are kept in by their key (`plan_store.store`), the Rust planner's too
+#: (`STORE` of tools/wz-verify/wz-plan/src/formal_units.rs).
+STORE = "lane-digest/formal-units"
 #: The lane, the directory of its models and the part of its trace checker.
 LANE = "FM"
 FORMAL_ROOT = "docs/formal/"
@@ -228,6 +245,11 @@ def product(lists: dict[str, list[object]]) -> dict:
             units.append(Unit(part_name(manifest, unit), manifest, unit, kind, weight, key, inputs))
     _distinct(units)
     units.sort(key=lambda u: (-u.weight, u.part))
+    return document(units)
+
+
+def document(units: list[Unit]) -> dict:
+    """The product whose units are `units`, in their order, as `read_product` reads it."""
     return {"schema": PRODUCT_SCHEMA,
             "units": [{"part": u.part, "manifest": u.manifest, "unit": u.unit, "kind": u.kind,
                        "weight": u.weight, "key": u.key,
@@ -451,12 +473,39 @@ def units_at(root: Path, commit: str, key: str, store: Path | None, lay: Lay) ->
 
 
 
-def main(argv: list[str], here: Path, run: Run) -> int:
-    """The command `argv` names, run from the tree at `here`, its programs by `run`."""
+def commit_of(root: Path, rev: str, run: Run) -> str:
+    """The id of the commit `rev` names in the repository at `root`; Refused when it names none."""
+    argv = ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}"]
+    try:
+        done = run(argv, root)
+    except OSError as err:
+        raise Refused(f"git cannot be run: {err}") from err
+    if done.returncode != 0:
+        raise Refused(f"{rev!r} names no commit of the repository at {root}")
+    return done.stdout.strip()
+
+
+def product_store() -> Path:
+    """Where the products are kept on this machine (`STORE`); Refused where the environment names no
+    store that can be."""
+    try:
+        return plan_store.store(STORE)
+    except ValueError as err:
+        raise Refused(str(err)) from err
+
+
+#: The statuses `main` ends with (module docstring, UNITS-AT).
+ANSWERED, REFUSED, UNAVAILABLE = 0, 2, 3
+
+
+def main(argv: list[str], here: Path, run: Run, lay: Lay | None = None, store: Path | None = None) -> int:
+    """The command `argv` names, run from the tree at `here`, its programs by `run`; a commit's
+    product laid by `lay` (`LAY`) and kept in `store` (`product_store`), each when not given."""
     import argparse
 
     ap = argparse.ArgumentParser(prog="formal_units.py", description=__doc__.split("\n\n")[0])
-    ap.add_argument("command", nargs="?", choices=("parts", "units", "product"))
+    ap.add_argument("command", nargs="?", choices=("parts", "units", "product", "units-at"))
+    ap.add_argument("--at", metavar="COMMIT")
     ap.add_argument("--bin", metavar="BIN")
     ap.add_argument("--part", metavar="PART")
     ap.add_argument("--shard", type=int, default=0)
@@ -466,7 +515,16 @@ def main(argv: list[str], here: Path, run: Run) -> int:
     args = ap.parse_args(argv)
     if args.selftest:
         return selftest()
+    if (args.command == "units-at") != (args.at is not None):
+        ap.error("units-at takes --at COMMIT, and no other command does")
     try:
+        if args.command == "units-at":
+            if args.bin or args.part or args.out or args.shard or args.shards != 1:
+                ap.error("units-at takes --at alone")
+            commit = commit_of(here, args.at, run)
+            units = units_at(here, commit, product_key(here, commit, run), store or product_store(), lay or LAY)
+            print(json.dumps(document(units), sort_keys=True))
+            return ANSWERED
         if args.command == "parts":
             laid = here / PRODUCT_DIR / PRODUCT_FILE
             try:
@@ -475,18 +533,18 @@ def main(argv: list[str], here: Path, run: Run) -> int:
                 raise Refused(f"no product of action {PRODUCT_ACTION} is laid here ({laid}): the plan uses "
                               f"it (bx.toml, plan_uses): {err}") from err
             print("\n".join(parts_of(read_product(text))))
-            return 0
+            return ANSWERED
         if args.command not in ("units", "product") or not args.bin:
-            ap.error("parts, or units or product with --bin")
+            ap.error("parts, units or product with --bin, or units-at")
         if args.command == "units" and args.part == API_TRACE_PART:
-            return 0
+            return ANSWERED
         made = list_with(args.bin, here, run)
         if args.command == "product":
             if not args.out:
                 ap.error("product takes --out")
             Path(args.out).parent.mkdir(parents=True, exist_ok=True)
             Path(args.out).write_text(json.dumps(made, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-            return 0
+            return ANSWERED
         units = read_product(json.dumps(made))
         if args.part is not None:
             if args.shards != 1 or args.shard != 0:
@@ -498,10 +556,10 @@ def main(argv: list[str], here: Path, run: Run) -> int:
             units = slice_units(units, args.shard, args.shards)
         for u in units:
             print(f"{u.part}\t{u.manifest}\t{u.unit}")
-        return 0
+        return ANSWERED
     except Refused as err:
         print(f"formal-units: {err}", file=sys.stderr)
-        return 2
+        return UNAVAILABLE if isinstance(err, Unavailable) else REFUSED
 
 
 def selftest() -> int:
@@ -784,6 +842,54 @@ def selftest() -> int:
             expect("a product not laid is refused", "is not where it is laid" in nowhere, nowhere)
         finally:
             _AT.clear()
+
+        # `units-at`, whose document and statuses another program reads. Red if the document is not the
+        # commit's product, a product that cannot be had is a refusal or a refusal one that may be had
+        # later, or a status that is no answer leaves anything on stdout.
+        def programs(argv: list[str], cwd: Path) -> subprocess.CompletedProcess:
+            if argv[3] != "rev-parse":
+                return git(argv, cwd)
+            named = argv[-1].removesuffix("^{commit}")
+            return subprocess.CompletedProcess(argv, *((0, named + "\n", "") if named in listings else (1, "", "")))
+
+        def at_command(*argv: str, by: Lay = lay, runs: Run = programs) -> tuple[int, str, str]:
+            out, err = io.StringIO(), io.StringIO()
+            _AT.clear()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    status = main(list(argv), here, runs, by, here / "units-at")
+                except SystemExit as stop:
+                    status = stop.code if isinstance(stop.code, int) else 2
+            _AT.clear()
+            return status, out.getvalue(), err.getvalue()
+
+        def no_git(argv: list[str], cwd: Path) -> subprocess.CompletedProcess:
+            raise OSError("no such file")
+
+        def lay_other(at: Path, commit: str, into: Path) -> Path:
+            path = lay(at, commit, into)
+            path.write_text(json.dumps({**made, "schema": "wz-formal-units/0"}), encoding="utf-8")
+            return path
+
+        without = at_command("units-at", "--at", "model", by=no_bx)
+        expect("a product that cannot be had is unavailable", without == (3, "", "formal-units: no bx\n"), without)
+        other = at_command("units-at", "--at", "model", by=lay_other)
+        expect("a product of another schema is refused", other[:2] == (2, "") and PRODUCT_SCHEMA in other[2], other)
+        answered = at_command("units-at", "--at", "model")
+        expect("units-at prints the commit's product on one line",
+               (answered[0], answered[2], answered[1].count("\n")) == (0, "", 1) and json.loads(answered[1]) == made
+               and made["schema"] == "wz-formal-units/1" and read_product(answered[1]) == units, answered)
+        expect("a product kept is answered where no bx is",
+               at_command("units-at", "--at", "model", by=no_bx) == answered)
+        unnamed = at_command("units-at", "--at", "f" * 40)
+        expect("a name of no commit is refused", unnamed[:2] == (2, "") and "names no commit" in unnamed[2], unnamed)
+        ungit = at_command("units-at", "--at", "model", runs=no_git)
+        expect("a git that cannot be run is refused", ungit[:2] == (2, "") and "git cannot be run" in ungit[2], ungit)
+        misused = [at_command(*argv) for argv in (
+            ("units-at",), ("parts", "--at", "model"), ("units-at", "--at", "model", "--bin", "judge"),
+            ("units-at", "--at", "model", "--shards", "2"))]
+        expect("units-at without --at, another command with it, and units-at with more are usage errors",
+               all(got[:2] == (2, "") and got[2].startswith("usage:") for got in misused), misused)
 
         # bx's product call. Red if a failed, unrunnable or absent bx is read as a tree refused
         # rather than no product to be had, a call that ends 0 is read as a failure, or the call
