@@ -1283,13 +1283,6 @@ config WZ_CAP_FACE_SEND_PLACES
 	  Each face its own send place: a put to one peer does not wait behind a send to another, a droppable one passes over a peer another send holds, and a declaration holds every peer's place before the session's (wz-own). Off, every face shares one send place, the session's lock, as zenoh-pico sends to every peer under one transmit lock: a put is one leg that writes each peer in turn, and a declaration runs under that lock alone; the multi-threaded library takes one send lock of the session's before that lock, as zenoh-pico's transmit lock, and its read task reads each link without either.
 	  Exported by: pico.
 
-config WZ_CAP_PUSH_RUNS
-	bool "push-runs"
-	default n
-	help
-	  The Pushes of one publisher on one link handed as a run: the read task of a multi-threaded peer keeps the first Push it hands to one subscriber and hands each after it that repeats its bytes before the payload under one take of the session's lock a run, not one a Push; what a subscriber hears is the same either way (wz-own). Off, as zenoh-pico reads and dispatches every message alone, every Push is read alone and the library links none of the run's bodies.
-	  Exported by: pico.
-
 config WZ_CAP_WINDOW_JOINS
 	bool "window-joins"
 	default n

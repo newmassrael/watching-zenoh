@@ -194,7 +194,6 @@ default = [
     "accept-cookie",
     "handshake-sieve",
     "face-send-places",
-    "push-runs",
     "window-joins",
     "prepared-group-puts",
     "push-runs",
@@ -931,16 +930,6 @@ handshake-sieve = [
 # Finals kept in their rows are not compiled. A build whose only face is the dial role's keeps
 # its form either way. Nothing the receive does for a message changes.
 face-send-places = []
-# `push-runs`: the Pushes of one publisher on one link handed as a run, where a read task beside
-# the program's calls reads the faces past the dial role's under the face's locks (`build.rs`,
-# `wz_push_runs`): the read keeps the first Push it hands to one subscriber and knows each after it
-# that repeats its bytes before the payload, handing it to that subscriber under one take of the
-# session's lock a run, not one a Push (`src/engine/push/repeats.rs`). What a subscriber hears is
-# the same either way. A behaviour zenoh-pico's peer does not have: it reads and dispatches every
-# message alone. On in this crate's own build and named by the pico ABI's capability of the same
-# name, which the zenoh-pico preset leaves off: without it every Push is read alone, and the
-# library links none of the run's bodies. Other builds keep no run whatever is named.
-push-runs = []
 # `window-joins`: a put sent after its take while the program's batch window is open appended to
 # the frame its face's link holds open, with nothing asked of the link (`build.rs`,
 # `wz_window_joins`), in the builds that send such a put under its face's place alone: each face's

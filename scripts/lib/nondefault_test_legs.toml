@@ -2527,21 +2527,6 @@
 "wz-capi-coop:tests::publish_fallback:::8ee2be68 listen" = ""
 "wz-capi-coop:tests::publish_fallback:::8ee2be68 publish-fallback" = ""
 
-# A link's read handing a publisher's Pushes as a run (`tests::push_runs::`, the cfg
-# `wz_push_runs`, named by `push-runs`) in the send-lock form (`wz_send_lock`), the release
-# library's: `listen` and `threads` without the default `face-send-places`, in the form of the
-# send-lock leg below. The default build reads the runs under each face's own send place.
-"wz-capi-coop:tests::push_runs:::50e0aac3" = "wz-capi-coop|hook|tests::push_runs::|"
-"wz-capi-coop:tests::push_runs:::50e0aac3 -default" = ""
-"wz-capi-coop:tests::push_runs:::50e0aac3 key-matching-listener" = ""
-"wz-capi-coop:tests::push_runs:::50e0aac3 listen" = ""
-"wz-capi-coop:tests::push_runs:::50e0aac3 push" = ""
-"wz-capi-coop:tests::push_runs:::50e0aac3 push-runs" = ""
-"wz-capi-coop:tests::push_runs:::50e0aac3 query" = ""
-"wz-capi-coop:tests::push_runs:::50e0aac3 queryable" = ""
-"wz-capi-coop:tests::push_runs:::50e0aac3 std" = ""
-"wz-capi-coop:tests::push_runs:::50e0aac3 threads" = ""
-
 # The Pushes of one publisher handed as runs (`push-runs`) where the faces share the session's send
 # lock, the form the pico library with the capability and without `face-send-places` takes.
 "wz-capi-coop:tests::push_runs:::b063026c" = "wz-capi-coop|hook|tests::push_runs::|"
