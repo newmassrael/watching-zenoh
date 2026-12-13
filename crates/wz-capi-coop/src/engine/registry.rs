@@ -925,11 +925,7 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
             .map(|place| &mut *place.row)
     }
 
-    fn split_with(
-        &mut self,
-        face: HeldFace,
-        with: &mut dyn FnMut(&mut FaceRow, &dyn OtherSets),
-    ) -> bool {
+    fn split_with(&mut self, face: HeldFace, mut with: SplitWith<'_>) -> bool {
         let Some((place, beside)) = self.split_mut(face.at()) else {
             return false;
         };
@@ -944,7 +940,7 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
             let _ = beside;
             NoOtherSets
         };
-        with(&mut place.row, &beside);
+        with.call(&mut place.row, &beside);
         true
     }
 
@@ -1029,6 +1025,13 @@ impl<Rec> OtherSets for BesideSets<'_, Rec> {
     }
 }
 
+wz_session_core::thin_fn_mut! {
+    /// What [`FaceSets::split_with`] hands the set of one face, to write, and the sets beside it,
+    /// to read: a thin callback, so a closure handed to it is one body in the image and not a
+    /// second copy behind a vtable's `call_once`.
+    pub(super) struct SplitWith: FnMut(set: &mut FaceRow, others: &dyn OtherSets);
+}
+
 /// The face table as a dispatch reaches it: each face's row at its place, found by the face's place
 /// and id ([`HeldFace`]), and the faces held beside it. A face whose place is kept for its
 /// departure untold holds no row any walk or lookup reads.
@@ -1043,11 +1046,7 @@ pub(super) trait FaceSets {
 
     /// Hand `with` the set of the face `face` names, to write, and the sets of the other faces
     /// the table holds, to read: whether that face holds its place, `with` not run where not.
-    fn split_with(
-        &mut self,
-        face: HeldFace,
-        with: &mut dyn FnMut(&mut FaceRow, &dyn OtherSets),
-    ) -> bool;
+    fn split_with(&mut self, face: HeldFace, with: SplitWith<'_>) -> bool;
 
     /// The key face `id` is found by while the table holds it: one that finds no set for a face it
     /// does not hold.
@@ -1390,7 +1389,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
     /// One body for every plane's dispatch: its work is the face table's lookup and a call through
     /// `with`, already out of line, so a copy at each caller repeated the lookup and nothing more.
     #[inline(never)]
-    fn with_face(&mut self, face: HeldFace, written: bool, with: &mut WithFace<'_, Abi>) -> bool {
+    fn with_face(&mut self, face: HeldFace, written: bool, mut with: WithFace<'_, Abi>) -> bool {
         if written {
             self.matching.wrote();
         }
@@ -1399,13 +1398,16 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
             self.delivery.counts.face_lookups += 1;
         }
         let (faces, app, delivery) = (&mut *self.faces, &mut *self.app, &mut *self.delivery);
-        faces.split_with(face, &mut |set, others| {
-            #[cfg(feature = "liveliness-get")]
-            let mut asks = SnapshotAsks;
-            #[cfg(not(feature = "liveliness-get"))]
-            let mut asks = NoRequesters;
-            with(app, delivery, set, &mut asks, others)
-        })
+        faces.split_with(
+            face,
+            SplitWith::new(&mut |set, others| {
+                #[cfg(feature = "liveliness-get")]
+                let mut asks = SnapshotAsks;
+                #[cfg(not(feature = "liveliness-get"))]
+                let mut asks = NoRequesters;
+                with.call(app, delivery, set, &mut asks, others)
+            }),
+        )
     }
 
     /// What the declaration watches are told after a dispatch of face `face`: that its peer ended
@@ -1446,17 +1448,21 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
         // read of them: a peer's declaration on a key no filter meets moves no verdict and no
         // listener, so the let-go after it publishes nothing again (`MatchingRead::written`).
         let mut moves = false;
-        self.with_face(face, false, &mut |app, delivery, set, asks, others| {
-            let others = others_of(others);
-            moves = app.dispatch_declare_record(
-                delivery,
-                &mut set.peer,
-                asks,
-                record,
-                &others,
-                READ_TAKES,
-            );
-        });
+        self.with_face(
+            face,
+            false,
+            WithFace::new(&mut |app, delivery, set, asks, others| {
+                let others = others_of(others);
+                moves = app.dispatch_declare_record(
+                    delivery,
+                    &mut set.peer,
+                    asks,
+                    record,
+                    &others,
+                    READ_TAKES,
+                );
+            }),
+        );
         if moves {
             self.matching.wrote();
         }
@@ -1581,9 +1587,13 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
     /// counting as they do.
     fn flush_declarations_on_link_loss(&mut self, id: FaceId) {
         let face = self.faces.held(id);
-        self.with_face(face, true, &mut |app, _, set, _, others| {
-            app.flush_declarations_on_link_loss_among(&mut set.peer, &others_of(others));
-        });
+        self.with_face(
+            face,
+            true,
+            WithFace::new(&mut |app, _, set, _, others| {
+                app.flush_declarations_on_link_loss_among(&mut set.peer, &others_of(others));
+            }),
+        );
     }
     /// The peer token of the Declare of face `face` that `record` lends, read over the frame and
     /// the face's peer under one lookup of the face, which marks no write of the face's tables
@@ -2053,11 +2063,18 @@ fn declarations_final(faces: &dyn FaceSets, face: HeldFace) -> bool {
         .is_some_and(|face| face.peer.remote_subscribers().initial_declarations_final())
 }
 
-/// What a dispatch of one face does with the parts [`ControlParts::with_face`] hands it: the
-/// application's part, the delivery, the face's set, what the observer's fan reads of the session's
-/// gets on that face and the sets of the faces beside it.
-type WithFace<'w, Abi> = dyn FnMut(&mut App<Abi>, &mut OwnGetDelivery<Abi>, &mut FaceRow, &mut FaceAsks, &dyn OtherSets)
-    + 'w;
+wz_session_core::thin_fn_mut! {
+    /// What a dispatch of one face does with the parts [`ControlParts::with_face`] hands it: the
+    /// application's part, the delivery, the face's set, what the observer's fan reads of the
+    /// session's gets on that face and the sets of the faces beside it.
+    struct WithFace<Abi>: FnMut(
+        app: &mut App<Abi>,
+        delivery: &mut OwnGetDelivery<Abi>,
+        set: &mut FaceRow,
+        asks: &mut FaceAsks,
+        others: &dyn OtherSets,
+    ) where [Abi: EngineCallbacks];
+}
 
 impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, Held> {
     /// The next record's dispatch is of a link whose peer's zid `peer` reads: what
@@ -3398,11 +3415,7 @@ pub(super) mod test_faces {
             held.then(|| unsafe { &mut **self.sets[face.at()].assume_init_mut() })
         }
 
-        fn split_with(
-            &mut self,
-            face: HeldFace,
-            with: &mut dyn FnMut(&mut FaceRow, &dyn OtherSets),
-        ) -> bool {
+        fn split_with(&mut self, face: HeldFace, mut with: SplitWith<'_>) -> bool {
             if self.ids.get(face.at()) != Some(&Some(face.id())) {
                 return false;
             }
@@ -3424,7 +3437,7 @@ pub(super) mod test_faces {
                 None => return false,
             };
             // SAFETY: a held place holds a whole set.
-            with(unsafe { set.assume_init_mut() }, &beside);
+            with.call(unsafe { set.assume_init_mut() }, &beside);
             true
         }
 
@@ -4288,13 +4301,16 @@ mod tests {
         let others_of_face = |held: &mut Held, face| {
             let mut seen = None;
             let mut hand = Dispatch::over(&mut held.state);
-            hand.control()
-                .with_face(face, false, &mut |_, _, _, _, others| {
+            hand.control().with_face(
+                face,
+                false,
+                WithFace::new(&mut |_, _, _, _, others| {
                     let has = |key: &str| {
                         others.any(&mut |set| set.peer.remote_subscribers().has_matching(key))
                     };
                     seen = Some([has("demo/dial"), has("demo/5"), has("demo/6")]);
-                });
+                }),
+            );
             seen
         };
         assert_eq!(others_of_face(&mut held, five), Some([true, false, true]));
@@ -4361,10 +4377,13 @@ mod tests {
         let mut handed = None;
         let mut hand = Dispatch::over(&mut held.state);
         assert!(
-            hand.control()
-                .with_face(dial, false, &mut |_, delivery, _, _, _| {
+            hand.control().with_face(
+                dial,
+                false,
+                WithFace::new(&mut |_, delivery, _, _, _| {
                     handed = Some(core::ptr::eq(&*delivery, own));
-                }),
+                })
+            ),
             "CONTROL: the dial role's face is held"
         );
         assert_eq!(handed, Some(true), "the state's own delivery");
@@ -4389,9 +4408,9 @@ mod tests {
             Dispatch::over(&mut held.state).control().with_face(
                 dial,
                 true,
-                &mut |_, delivery, _, _, _| {
+                WithFace::new(&mut |_, delivery, _, _, _| {
                     handed = Some(core::ptr::eq(&*delivery, own));
-                }
+                })
             ),
             "CONTROL: the dial role's face is held"
         );
@@ -4481,7 +4500,7 @@ mod tests {
             Dispatch::over(&mut held.state).control().with_face(
                 dial,
                 false,
-                &mut |_, _, _, _, _| {}
+                WithFace::new(&mut |_, _, _, _, _| {})
             ),
             "CONTROL: the dial role's face is held"
         );

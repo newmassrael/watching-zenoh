@@ -3978,7 +3978,8 @@ batch_build_arms() {
 # (parity_build_rust_arm: P upstream's zenoh, W the family on the tokio engine, C the family on the cooperative one),
 # then scripts/host-bench/fanin.py over TCP loopback on this host. Pairs that hold WW and CC are the engine pair:
 # the run reads the cells of the Rust API's engine swap (deploy/engine_swap_perf.json) and writes them as the table
-# holds them (swap-cells.json). With PICO_CMP_NO_BUILD=1 the programs a previous fanin built are run again.
+# holds them (swap-cells.json). The pair is NOT-MEASURED on a tree whose zenoh default names no tokio engine
+# (z8_upstream_suite.py engine-pair), where W and C are one build. With PICO_CMP_NO_BUILD=1 the programs a previous fanin built are run again.
 fanin_build() {
     local dir="$1" arm
     shift
@@ -4006,6 +4007,14 @@ fanin() {
     local dir="$out/fanin" run rc arm family=fanin arms=()
     mapfile -t arms < <(fanin_arms "$pairs")
     [[ ",$pairs," != *,WW,* || ",$pairs," != *,CC,* ]] || family=fanin-engines
+    # The engine pair compares the family's default with that default moved to the cooperative engine: on a tree
+    # whose default names no tokio engine its two arms are one build, whose reading the swap table would hold as the
+    # engines'.
+    if [ "$family" = fanin-engines ]; then
+        local why
+        why="$(python3 -I scripts/lib/z8_upstream_suite.py engine-pair 2>&1)" \
+            || parity_fail "the engine pair WW,CC is one build on this tree: ${why#z8: }"
+    fi
     if [ "${PICO_CMP_NO_BUILD:-0}" = 1 ]; then
         stamped_tree "$dir/tree-digest" "the programs under $dir"
         for arm in "${arms[@]}"; do

@@ -4252,6 +4252,14 @@ layer_c0_test_discipline() {
     # history's lock merges, then .gitattributes and [land.merge.derived] held to the derived files.
     _runci_leg derived_merge.selftest -- python3 scripts/lib/derived_merge.py --selftest
     _runci_leg derived_merge --after derived_merge.selftest -- python3 scripts/lib/derived_merge.py --check
+    # The merge of the build profiles (scripts/lib/kconfig_fragment.py): its fixtures and the replay
+    # of history's profile merges, then every profile a fragment and the driver declared.
+    _runci_leg kconfig_fragment.selftest -- python3 scripts/lib/kconfig_fragment.py --selftest
+    _runci_leg kconfig_fragment --after kconfig_fragment.selftest -- python3 scripts/lib/kconfig_fragment.py --check
+    # The merges' one declaration (scripts/lib/merge_drivers.py): its fixtures, and .gitattributes
+    # of the tree naming each merge and path as [land.merge] of bx.toml does.
+    _runci_leg merge_drivers.selftest -- python3 scripts/lib/merge_drivers.py --selftest
+    _runci_leg merge_drivers --after merge_drivers.selftest -- python3 scripts/lib/merge_drivers.py --check
     # The derive actions' outputs (scripts/lib/derive_outputs_gate.py): its fixtures, then each action
     # of bx.toml's [land] derive held to what its code writes, no wider.
     _runci_leg derive_outputs_gate.selftest -- python3 scripts/lib/derive_outputs_gate.py --selftest
@@ -4854,14 +4862,17 @@ layer_c0_test_discipline() {
     # empty population is a FAILURE.
     _runci_leg round_fed_gate_reach.selftest -- bash scripts/wz-verify.sh round_fed_gate_reach --selftest >/dev/null
     _runci_leg round_fed_gate_reach --after round_fed_gate_reach.selftest -- bash scripts/wz-verify.sh round_fed_gate_reach
-    # R2582 — the membership rule behind pre-push gate 5b, which runs a changed
-    # gate's OWN `--selftest`. Only the rule's selftest belongs here: the gate
-    # itself needs a push's diff range and hosted CI already runs every selftest
-    # it could select. Registered so this gate's logic is not graded solely on
-    # the machine that wrote it -- the exact shape of the defect it was built
-    # for, where `upstream_citation_anchor_gate`'s selftest ran only hosted and
-    # its source broke it for five pushes.
+    # R2582 — the rule by which the land preflight's gate `arms` runs the arms of the gate
+    # modules a change touches: a changed module's own `--selftest`, and each arm a module
+    # declares it reads a changed path with (`ARM_READS`). The selection itself needs a
+    # change's range and runs before a landing; here, its rule's selftest, and `--check`, which
+    # runs every declared arm under an audit of what it opens and refuses a read the
+    # declaration does not name.
     _runci_leg changed_gate_selftests.selftest -- python3 scripts/lib/changed_gate_selftests.py --selftest >/dev/null
+    _runci_leg changed_gate_selftests.check --after changed_gate_selftests.selftest -- python3 scripts/lib/changed_gate_selftests.py --check
+    # The rule of feature_gate_diagnostic.py's tables over fixture packages; its `--check` (the
+    # tables against the workspace, no probe built) is an arm the leg above audits and runs.
+    _runci_leg feature_gate_diagnostic.selftest -- python3 scripts/lib/feature_gate_diagnostic.py --selftest >/dev/null
     # R2208 (open-debt item 562) — WHAT A MACHINE MUST ALREADY HAVE for the
     # lanes this script arms, and the way to ask one.
     #
@@ -5584,6 +5595,9 @@ layer_c0_test_discipline() {
     # section 9): its generic identity, its listing reader, its copies and its cells on synthetic
     # input, with the areas of the ledger above.
     _runci_leg size_form_share.selftest -- python3 scripts/lib/size_form_share.py --selftest
+    # The text of a built library by crate, which a bisection of a profile's library reads at each
+    # commit it builds: its crate attribution, its difference and its plan on synthetic input.
+    _runci_leg package_row_text.selftest -- python3 scripts/lib/package_row_text.py --selftest
     # The inline copies gate (docs/c-abi-migration/base-sessions.md section 6), which reads the
     # same cases by inlined function: its family names, its copy reader on a synthetic
     # .debug_info, its closure rule, threshold and ratchet on synthetic frames, and the committed
@@ -13721,6 +13735,22 @@ layer_c1tw_twin_jobs() {
     # The twin's features are a registered profile's, which the pinned Kconfig interpreter resolves.
     _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
     _runci_leg size_ledger_landing --after kconfig -- python3 scripts/lib/size_ledger_gate.py --landing pico-api-coop-nostd
+    _runci_legs_close
+}
+
+# ─── Layer C1uw — the frames of the release library, read from its debug file ──────
+#
+# The C library's release form loads no unwind table: its link routes them into a section that is
+# not loaded, and the package moves that into the debug file as its `.debug_frame`
+# (scripts/lib/unwind_debug_frame.py, wz_package.strip_debug). This lane proves a debugger reads
+# what the package writes: a probe library linked in that form by GNU ld and by the toolchain's
+# lld, packaged as the library is, held to the contract the package holds the library to, and
+# walked by GDB from a stop to `main` with its debug file found by its build id, and, the
+# control, not past the stop without it.
+layer_c1uw_unwind_frames_in_the_debug_file() {
+    _runci_legs_open C1uw || return 1
+    _runci_leg unwind_debug_frame.selftest -- python3 scripts/lib/unwind_debug_frame.py --selftest
+    _runci_leg prove-debugger --after unwind_debug_frame.selftest -- python3 scripts/lib/unwind_debug_frame.py --prove-debugger
     _runci_legs_close
 }
 
@@ -30594,6 +30624,7 @@ run_layer C1cf layer_c1cf_reduced_features || overall=1
 run_layer C1ef layer_c1ef_each_feature || overall=1
 run_layer C1cs layer_c1cs_capability_cost || overall=1
 run_layer C1tw layer_c1tw_twin_jobs || overall=1
+run_layer C1uw layer_c1uw_unwind_frames_in_the_debug_file || overall=1
 run_layer C1pl layer_c1pl_pinned_library || overall=1
 run_layer Z8 layer_z8_upstream_suite || overall=1
 run_layer Zpu layer_zpu_pico_upstream_linux || overall=1

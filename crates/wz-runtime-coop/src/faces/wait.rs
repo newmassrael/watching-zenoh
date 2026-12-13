@@ -235,7 +235,9 @@ impl<
     /// that gives no wait, bounds the wait at a look. A face's next look (a dial under way or
     /// waiting at its next look, a handshake at its deadline) bounds no wait of its own: the look
     /// that answered it armed it in the face's row, whose due the caller reads `most_us` off, so
-    /// the wait reads no life. A read with time left waits for it even where the
+    /// the wait reads no life. A dial whose stack gives word of its answer is waited on for that
+    /// word ([`PendingDial::answer_wait`]), which a clock the program moves would otherwise leave
+    /// unread for as long as the clock stands. A read with time left waits for it even where the
     /// links and ports give nothing to wait for (a peer whose last link went), as zenoh-pico's read
     /// task sleeps where its list of peers is empty: a read that made no wait would be made again
     /// at once by the read task. `beside`, a wake of the stack's (the program's word that the
@@ -247,7 +249,7 @@ impl<
     /// on none leaves it there. A face of `faces` whose row is lent is passed over: its input, what
     /// its link holds and its time are the step's that holds it.
     #[allow(clippy::too_many_arguments)]
-    pub fn idle_wait<P: FacePlaces<F, N>, R: RowsLent>(
+    pub fn idle_wait<P: FacePlaces<F, N, Dial = L::Dial>, R: RowsLent>(
         &mut self,
         room: &mut WaitRoom,
         faces: WaitedFaces<'_, P, R>,
@@ -324,6 +326,16 @@ impl<
                         None => own_loop = true,
                     },
                 }
+            } else if let Some(on) = place
+                .dials
+                .as_ref()
+                .filter(|_| self.dials_name_answers())
+                .and_then(|dial| dial.pending.answer_wait())
+            {
+                // A dial whose stack gives word of its answer is waited on for it, beside its
+                // paced look: the word ends the wait, and the face's life is looked at once the
+                // wait is told (`Self::dials_answered`).
+                look_again |= !put_wait(&mut waits, LinkWait::room(on));
             }
         }
         if holds {
@@ -490,6 +502,36 @@ impl<
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let _ = wait;
+    }
+
+    /// Whether the session's dials may name their answers to a wait
+    /// ([`PendingDial::NAMES_ANSWER`]): known when compiled, so a stack whose dials never do
+    /// builds neither the entry nor the look for one.
+    #[inline(always)]
+    pub fn dials_name_answers(&self) -> bool {
+        <L::Dial as PendingDial<L::Pump, N>>::NAMES_ANSWER
+    }
+
+    /// The places of `faces` whose dial under way named an answer `wait` found ready
+    /// ([`PendingDial::answer_wait`]): the faces whose life the reader looks at now, not at its
+    /// dial's pace, which a clock the program moves need not reach while the dial's word waits.
+    pub fn dials_answered<'a, P: FacePlaces<F, N, Dial = L::Dial>>(
+        &self,
+        faces: &'a P,
+        wait: &'a IdleWait,
+    ) -> impl Iterator<Item = usize> + 'a
+    where
+        F: 'a,
+        L::Dial: 'a,
+    {
+        let found = wait.found();
+        faces.placed().filter_map(move |(at, place)| {
+            let on = place
+                .dials
+                .as_ref()
+                .and_then(|dial| dial.pending.answer_wait())?;
+            found.iter().any(|ready| ready.on == on).then_some(at)
+        })
     }
 
     /// The session's links moved: each link its owner waits on reads its stack at its next step,

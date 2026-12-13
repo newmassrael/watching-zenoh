@@ -194,13 +194,13 @@ use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::limits::SessionLimits;
 #[cfg(feature = "link-admission")]
 use wz_session_core::link_admission::{LinkAdmission, LinkBook, LinkRegistry};
-#[cfg(feature = "connectivity")]
-use wz_session_core::link_life::LinkInput;
 pub use wz_session_core::link_life::OpenRetry;
 pub use wz_session_core::link_life::PaceRule;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::link_life::RetryPace;
-use wz_session_core::link_life::{FaceLives, LinkRole, LinkTimes, UnicastLink};
+use wz_session_core::link_life::{
+    Effects, FaceLives, LifeCensus, LinkInput, LinkRole, LinkTimes, UnicastLink,
+};
 use wz_session_core::locality::Locality;
 use wz_session_core::process_limits::ProcessRows;
 use wz_session_core::transport_refusal::TransportRefusal;
@@ -445,7 +445,9 @@ type KeyStore = KeySpace;
 type KeyStore = wz_session_core::on_use::BudgetKeys;
 
 mod replay;
-use replay::{Delta, Legs, Replay, Replays, SendTo, TurnEnd};
+use replay::{Delta, Legs, Replay, Replays, ReplaysUnderWay, SendTo, TurnEnd};
+mod standing;
+use standing::{FacesStanding, HeldFacts};
 // The session's declarations under the aggregates of its plan's `aggregation/*`.
 #[cfg(feature = "open-plan")]
 mod aggregation;
@@ -1250,6 +1252,22 @@ enum Without {
     Listen(Option<usize>),
     /// The endpoints the dial role's face dials.
     Dial,
+}
+
+/// How a port the session could not listen on is retried (`LinkPlan::port_refused`): the one
+/// thing the open does with a port apart from what a read does, the judgment of the session
+/// without it being one.
+#[cfg(feature = "listen")]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PortRetry {
+    /// A refusal of the network is listened on again behind, at `now_us` on the session's clock
+    /// and the pace of the open's persistence: a port refused after the open, and one the open
+    /// tries once under the session's `listen-in-background` policy.
+    Behind { now_us: u64 },
+    /// The open retried the port in the call (`LinkPlan::listen_retrying`) and the retry is
+    /// over: the port is let go of, and the session judged with what the open still opens past
+    /// it (`ahead`: a port after it, the dial role's walk, or a group).
+    Spent { ahead: bool },
 }
 
 /// What a session its program drives (opened with [`OpenUntil::DialBegun`]) keeps of that drive:
@@ -2334,10 +2352,9 @@ pub enum KeyWireFormRefused {
 }
 
 impl From<TransportRefusal> for OpenError {
-    // Out of line where the open's ports make the refusal twice beside the end of a walk
-    // (`open_ports` under listen): one body rather than a copy of the match in each, measured
-    // 254 B less in the peer image. Without listen the walk's end alone makes it, where the call
-    // was measured 10 B more in the client image.
+    // Out of line where the open's ports make the refusal beside the end of a walk (`open_ports`
+    // under listen): one body rather than a copy of the match in each. Without listen the walk's
+    // end alone makes it, where the call costs more than the match inlined.
     #[cfg_attr(feature = "listen", inline(never))]
     fn from(refused: TransportRefusal) -> Self {
         match refused {
@@ -7225,6 +7242,15 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// lists.
     #[cfg(feature = "lookup-walk")]
     lookup: Option<crate::look_up::Lookup>,
+    /// How many faces have a replay under way: what tells the session's dues that no face waits on
+    /// a replay's turn, with no walk of the faces.
+    replays_under_way: ReplaysUnderWay,
+    /// The census of the lives of the session's faces, which each move of a face's life keeps
+    /// (`FaceLife::input`): how many handshakes run, with no walk of the faces.
+    lives: LifeCensus,
+    /// How many faces hold facts whose session stands, which each move of a face's facts keeps
+    /// (`HeldFacts`): what a step counts as its faces up, with no walk of the faces.
+    standing: FacesStanding,
 }
 
 /// The engine's state under its one lock: the session's state of the engine's parts
@@ -7428,7 +7454,7 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbac
 struct FaceUp {
     replay: Replay,
     /// What the link said of its peer when it came up, while it is up (`bring_up`).
-    facts: Option<UpFacts>,
+    facts: HeldFacts,
     /// The rate limits of the session's ingress rules as this face's link runs them, each rule's
     /// last admitted instant its own (`ingress::IngressRules::rate_admits`): made when the link
     /// hands its first record and let go of with the link, as upstream makes a downsampler for
@@ -7442,7 +7468,7 @@ impl FaceUp {
     fn new() -> Self {
         Self {
             replay: Replay::idle(),
-            facts: None,
+            facts: HeldFacts::none(),
             #[cfg(feature = "access-downsampling")]
             ingress_rate: None,
         }
@@ -7502,11 +7528,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     /// itself marks a session it saw end as it looks (`Ending::end_closed_facts`), as the session
     /// lies in a place that read may hold.
     fn facts(&self, row: &registry::RowHold) -> Option<&UpFacts> {
-        self.up
-            .facts
-            .as_ref()
-            .filter(|_| self.up(row).is_some())
-            .and_then(UpFacts::standing)
+        self.up.facts.standing().filter(|_| self.up(row).is_some())
     }
 }
 
@@ -7542,8 +7564,6 @@ struct UpFacts {
     /// The axes the link's handshake settled with its peer (`negotiated-axes`).
     #[cfg(feature = "negotiated-axes")]
     axes: wz_session_core::handshake_axes::NegotiatedAxes,
-    /// Whether a step of the link was seen to end its session: the face no longer stands.
-    ended: bool,
     /// The face's first row as its watchers are told it (`FaceLinkRow::first_of_actions`): a
     /// face of this engine holds one link, so it is the face's one row.
     #[cfg(feature = "connectivity")]
@@ -7642,7 +7662,6 @@ impl UpFacts {
             generation: 0,
             #[cfg(feature = "negotiated-axes")]
             axes: wz_session_core::handshake_axes::NegotiatedAxes::of(actions),
-            ended: false,
             #[cfg(feature = "connectivity")]
             row,
             #[cfg(feature = "connectivity")]
@@ -7682,11 +7701,6 @@ impl UpFacts {
             return wz_capi_port::LinkRole::Accepted;
         }
         wz_capi_port::LinkRole::Dialled
-    }
-
-    /// These facts, while the session they were read off stands.
-    fn standing(&self) -> Option<&Self> {
-        (!self.ended).then_some(self)
     }
 
     /// The face's row among the faces that stand: one whose link names its ends.
@@ -7733,7 +7747,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     /// message on one of its links (`io/zenoh-transport/src/unicast/universal/tx.rs` @
     /// `pub(crate) fn internal_schedule(`).
     fn up(&self, row: &registry::RowHold) -> Option<&FacePlaced<C, L, Abi>> {
-        self.established(row).filter(|_| self.up.facts.is_some())
+        self.established(row)
+            .filter(|_| self.up.facts.get().is_some())
     }
 
     fn link(&self) -> &Link<FacePlaced<C, L, Abi>, L::Dial> {
@@ -7745,11 +7760,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     }
 
     fn life<'a>(&'a self, row: &'a registry::RowHold) -> Option<&'a UnicastLink> {
-        Some(&row.life)
-    }
-
-    fn life_mut<'a>(&'a mut self, row: &'a mut registry::RowHold) -> Option<&'a mut UnicastLink> {
-        Some(&mut row.life)
+        let life: &UnicastLink = &row.life;
+        Some(life)
     }
 
     /// The made link waits in the record for its handshake.
@@ -10157,10 +10169,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
 }
 
 /// Where the lives of the session's faces lie: in each place's row of its table of faces
-/// (`SessionState::look`).
-impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> FaceLives for CoopSession<Rec, Abi, Eng, Held> {
-    fn life_mut(faces: &mut FaceTable<Rec>, at: usize) -> Option<&mut UnicastLink> {
-        faces.get_mut(at).map(|place| &mut place.row.life)
+/// (`SessionState::look`), their census in the engine's half.
+impl<
+        Rec: 'static,
+        L: CoopLinks + 'static,
+        C: ClockSource + 'static,
+        Abi: EngineCallbacks,
+        Held,
+    > FaceLives for CoopSession<Rec, Abi, EngineHalf<L, C, Abi>, Held>
+{
+    fn tell(
+        faces: &mut FaceTable<Rec>,
+        engine: &mut EngineHalf<L, C, Abi>,
+        at: usize,
+        input: LinkInput,
+        now_us: u64,
+    ) -> Option<Effects> {
+        let place = faces.get_mut(at)?;
+        Some(place.row.life.input(input, now_us, &mut engine.lives))
+    }
+
+    #[cfg(feature = "link-settings")]
+    fn bound_dial(faces: &mut FaceTable<Rec>, at: usize, open_ms: Option<u64>) {
+        if let Some(place) = faces.get_mut(at) {
+            place.row.life.bound_dial(open_ms);
+        }
     }
 
     fn up_mut(faces: &mut FaceTable<Rec>, at: usize) -> Option<&mut CoreFaceUp> {
@@ -10237,20 +10270,14 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     /// `_Z_ERROR("Failed to establish primary transport via listen or connect locators");`).
     /// A port whose open the stack answers later is kept (`LinkSupervisor::ports_listening` tells
     /// it apart). Under the session's `listen-in-background` policy a port not required is tried
-    /// once and the open goes on, nothing it is left with failing it (`Self::listen_behind`). A
-    /// build without `listen` refuses every port.
+    /// once and the open goes on, as zenoh adds a listener its open does not wait for
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `self.spawn_add_listener(endpoint, retry_config).await`): one the network refuses is
+    /// listened on again behind the open as a port refused after it is (`PortRetry::Behind`).
+    /// Each port refused is judged by the rule a port refused after the open is
+    /// (`Self::port_refused`), what the open still opens past it counted as held. A build without
+    /// `listen` refuses every port.
     fn open_ports(&mut self) -> Result<(), OpenError>;
-
-    /// Listen on the port in `row`, which the open does not require, once, and go on, as zenoh
-    /// adds a listener its open does not wait for (`zenoh/src/net/runtime/orchestrator.rs` @
-    /// `self.spawn_add_listener(endpoint, retry_config).await`): a port the network refuses is
-    /// listened on again behind the open at the pace of its persistence
-    /// (`OpenPersistence::listen_next`), and one whose retry is none, or that no retry mends (an
-    /// endpoint that does not parse), is passed over, as zenoh's open steps past a listener it
-    /// could not add (`zenoh/src/net/runtime/orchestrator.rs` @
-    /// `// try to add listener and exit immediately without retry`).
-    #[cfg(feature = "listen-in-background")]
-    fn listen_behind(&mut self, row: usize);
 
     /// Open a listen locator, a port or a group, by `open`, again at the pace of the open's
     /// persistence (`OpenPersistence::listen`) while the network refuses it (`by_network`) and
@@ -10315,28 +10342,33 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     #[cfg(feature = "listen")]
     fn listen_again(&mut self, now_us: u64) -> Result<(), TransportRefusal>;
 
-    /// Judge a port refused with `refused` at `now_us` after the session's open returned, its
-    /// open under way then or a listen again's, as the open retries a port it could not listen on
-    /// (`Self::listen_retrying`): a refusal of the network of the port in the row it names is the
-    /// port's to pace (`LinkSupervisor::port_refused`, at `OpenPersistence::listen_next`),
-    /// counted from its first such refusal, the port listened on again when the wait is over
-    /// (`Self::listen_again`); once the retry is over, and for a refusal no retry mends (an
-    /// endpoint that does not parse), the port is let go of and the session judged without it
+    /// Judge a port refused with `refused`, at the open, its open under way after it, or a listen
+    /// again's, retried as `retry` says: under [`PortRetry::Behind`] a refusal of the network of
+    /// the port in the row it names is the port's to pace (`LinkSupervisor::port_refused`, at
+    /// `OpenPersistence::listen_next`), counted from its first such refusal, the port listened on
+    /// again when the wait is over (`Self::listen_again`); once the retry is over, the open's
+    /// own retry among them ([`PortRetry::Spent`]), and for a refusal no retry mends (an endpoint
+    /// that does not parse), the port is let go of and the session judged without it
     /// (`Self::judge_ports`), as it is for a refusal that names no port.
     #[cfg(feature = "listen")]
     fn port_refused(
         &mut self,
         refused: TransportRefusal,
-        now_us: u64,
+        retry: PortRetry,
     ) -> Result<(), TransportRefusal>;
 
     /// Judge the session after a port was let go of for `refused`: a port the open requires
     /// (`OpenPersistence::listen_required`) ends it with the refusal, and so does a loss that
-    /// leaves it no port, endpoint to dial that still stands, or group. A port held is one that
-    /// listens, is under way or waits to be listened on again. Where the session goes on, the
-    /// dial role's face is judged again on what is left (`Self::rest_dial`).
+    /// leaves it no port, endpoint to dial that still stands, or group, and nothing the open opens
+    /// past it (`ahead`). A port held is one that listens, is under way or waits to be listened
+    /// on again. Where the session goes on, the dial role's face is judged again on what is left
+    /// (`Self::rest_dial`).
     #[cfg(feature = "listen")]
-    fn judge_ports(&mut self, refused: TransportRefusal) -> Result<(), TransportRefusal>;
+    fn judge_ports(
+        &mut self,
+        refused: TransportRefusal,
+        ahead: bool,
+    ) -> Result<(), TransportRefusal>;
 
     /// Whether the session goes on without what `without` names, a listen locator (a port or a
     /// group) or the endpoints to dial, which it could not open or let go of: the one judgment of
@@ -10376,58 +10408,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "listen")]
         {
-            let persistence = self.engine.config.persistence;
-            let mut kept = false;
-            let mut passed = None;
-            for row in 0..self.engine.transport.endpoints.listens() {
-                #[cfg(feature = "listen-in-background")]
-                if !persistence.listen_required && self.engine.policy.listen_in_background() {
-                    self.listen_behind(row);
+            #[cfg(feature = "listen-in-background")]
+            let behind = !self.engine.config.persistence.listen_required
+                && self.engine.policy.listen_in_background();
+            #[cfg(not(feature = "listen-in-background"))]
+            let behind = false;
+            let rows = self.engine.transport.endpoints.listens();
+            // What the open opens past its ports: the dial role's walk, over the endpoints the
+            // config lists or those of the node it looks up, and the groups.
+            let opens_else = self.dial_walks() || !self.engine.config.groups.is_empty();
+            for row in 0..rows {
+                let listened = if behind {
+                    self.engine.transport.listen_row(row)
+                } else {
+                    self.listen_retrying(
+                        |refused| {
+                            matches!(refused, TransportRefusal::Listen(why) if matches!(why.why, Refusal::Link(_)))
+                        },
+                        |core| core.engine.transport.listen_row(row),
+                    )
+                };
+                let Err(refused) = listened else {
                     continue;
-                }
-                let listened = self.listen_retrying(
-                    |refused| {
-                        matches!(refused, TransportRefusal::Listen(why) if matches!(why.why, Refusal::Link(_)))
-                    },
-                    |core| core.engine.transport.listen_row(row),
-                );
-                match listened {
-                    Ok(()) => kept = true,
-                    Err(why) if persistence.listen_required => return Err(why.into()),
-                    Err(why) => passed = Some(why),
-                }
+                };
+                let retry = if behind {
+                    PortRetry::Behind {
+                        now_us: self.now_us(),
+                    }
+                } else {
+                    PortRetry::Spent {
+                        ahead: row.saturating_add(1) < rows || opens_else,
+                    }
+                };
+                self.port_refused(refused, retry)?;
             }
-            let opens_else = self.engine.transport.endpoints.dials() > 0
-                || !self.engine.config.groups.is_empty();
-            match passed {
-                Some(why) if !self.goes_on_without(Without::Listen(None), kept || opens_else) => {
-                    Err(why.into())
-                }
-                _ => Ok(()),
-            }
+            Ok(())
         }
         #[cfg(not(feature = "listen"))]
         {
             self.engine.transport.listen_on_config()?;
             Ok(())
         }
-    }
-
-    #[cfg(feature = "listen-in-background")]
-    fn listen_behind(&mut self, row: usize) {
-        let Err(refused) = self.engine.transport.listen_row(row) else {
-            return;
-        };
-        if !matches!(&refused, TransportRefusal::Listen(why) if matches!(why.why, Refusal::Link(_)))
-        {
-            return;
-        }
-        let now_us = self.now_us();
-        let persistence = self.engine.config.persistence;
-        self.engine
-            .transport
-            .links
-            .port_refused(row, |kept| persistence.listen_next(kept, now_us));
     }
 
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -10518,7 +10539,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn listen_again(&mut self, now_us: u64) -> Result<(), TransportRefusal> {
         while let Some(row) = self.engine.transport.links.port_due_again(now_us) {
             if let Err(refused) = self.engine.transport.listen_row(row) {
-                self.port_refused(refused, now_us)?;
+                self.port_refused(refused, PortRetry::Behind { now_us })?;
             }
         }
         Ok(())
@@ -10531,31 +10552,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn port_refused(
         &mut self,
         refused: TransportRefusal,
-        now_us: u64,
+        retry: PortRetry,
     ) -> Result<(), TransportRefusal> {
         let TransportRefusal::Listen(EndpointRefusal {
             endpoint: EndpointAt::Listen(row),
             why,
         }) = &refused
         else {
-            return self.judge_ports(refused);
+            return self.judge_ports(refused, false);
         };
         let row = *row;
         let links = &mut self.engine.transport.links;
-        if matches!(why, Refusal::Link(_)) {
-            let persistence = self.engine.config.persistence;
-            if links.port_refused(row, |kept| persistence.listen_next(kept, now_us)) {
-                return Ok(());
+        let ahead = match retry {
+            PortRetry::Behind { now_us } if matches!(why, Refusal::Link(_)) => {
+                let persistence = self.engine.config.persistence;
+                if links.port_refused(row, |kept| persistence.listen_next(kept, now_us)) {
+                    return Ok(());
+                }
+                false
             }
-        } else {
-            links.let_go_port(row);
-        }
-        self.judge_ports(refused)
+            PortRetry::Behind { .. } => {
+                links.let_go_port(row);
+                false
+            }
+            PortRetry::Spent { ahead } => {
+                links.let_go_port(row);
+                ahead
+            }
+        };
+        self.judge_ports(refused, ahead)
     }
 
     #[cfg(feature = "listen")]
-    fn judge_ports(&mut self, refused: TransportRefusal) -> Result<(), TransportRefusal> {
-        if !self.goes_on_without(Without::Listen(None), false) {
+    fn judge_ports(
+        &mut self,
+        refused: TransportRefusal,
+        ahead: bool,
+    ) -> Result<(), TransportRefusal> {
+        if !self.goes_on_without(Without::Listen(None), ahead) {
             return Err(refused);
         }
         self.rest_dial();
@@ -11037,7 +11071,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             return false;
         };
         matches!(
-            (place.face.up(place.row), &place.face.up.facts),
+            (place.face.up(place.row), place.face.up.facts.get()),
             (Some(_), Some(facts)) if unsent.is_of(facts.generation)
         )
     }
@@ -11414,7 +11448,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "queryable")]
     fn answer_wire(&self, at: usize, generation: u64) -> Option<FaceLink<'_, C, L, Abi>> {
         let place = self.faces.place(at)?;
-        match &place.face.up.facts {
+        match place.face.up.facts.get() {
             Some(facts) if facts.generation == generation => place.face.up_wire(place.row),
             _ => None,
         }
@@ -12533,11 +12567,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let due_us = [
             #[cfg(feature = "query")]
             self.next_get_deadline(),
-            self.faces
-                .faces()
-                .filter_map(|face| face.up.replay.next_turn_ms())
-                .min()
-                .map(at_us),
+            self.replay_turn_ms().map(at_us),
             #[cfg(all(
                 feature = "ticker",
                 not(all(feature = "threads", any(feature = "listen", feature = "group")))
@@ -12650,7 +12680,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     // Out of line: the open's look and the read's look each settle the ledger, and each inlined
-    // carried the walk of the faces' replay turns and the ledger's settle of its own.
+    // carried the read of the replays' turns and the ledger's settle of its own.
     #[inline(never)]
     fn settle_ledger(&mut self) {
         // The tables keep the earliest deadline of a standing get, a snapshot's among them, read
@@ -12662,10 +12692,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // its peer, which only the bookkeeping takes. A face's due held here would be the one its
         // look saw before its step moved it, and would owe the bookkeeping at the next look.
         let (links_due_us, unsettled) = (
-            self.faces
-                .faces()
-                .filter_map(|face| face.up.replay.next_turn_ms())
-                .min()
+            self.replay_turn_ms()
                 .map_or(u64::MAX, |turn_ms| turn_ms.saturating_mul(1000)),
             false,
         );
@@ -12758,17 +12785,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
         if !face_ended(stands, established) {
             return;
         }
-        if let Some(facts) = self
-            .engine
-            .transport
-            .links
-            .face_mut(&mut self.faces, at)
-            .and_then(|face| face.up.facts.as_mut())
-        {
-            facts.ended = true;
+        if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
+            face.up.facts.end(&mut self.engine.standing);
             // The face's departure tells why: what the session was told its link ended for.
             #[cfg(feature = "connectivity")]
-            if let Some(row) = facts.row.as_mut() {
+            if let Some(row) = face.up.facts.get_mut().and_then(|facts| facts.row.as_mut()) {
                 row.cause = cause;
                 #[cfg(feature = "transport-closed-whole")]
                 {
@@ -13020,7 +13041,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let names = core::mem::take(&mut place.up.names);
         if let Some(face) = self.engine.transport.links.place_mut(faces, face_at) {
-            if let Some(facts) = face.face.up.facts.as_mut() {
+            if let Some(facts) = face.face.up.facts.get_mut() {
                 facts.row = Some(FaceLinkRow {
                     link: 0,
                     links: 1,
@@ -13069,7 +13090,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self
             .faces
             .face(at)
-            .is_some_and(|face| face.up.facts.is_some())
+            .is_some_and(|face| face.up.facts.get().is_some())
         {
             self.engine.links_lost = self.engine.links_lost.saturating_add(1);
         }
@@ -13079,7 +13100,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // handed on, under the session's lock.
         if let Some(place) = self.engine.transport.links.place_mut(&mut self.faces, at) {
             #[cfg(feature = "connectivity")]
-            if let Some(facts) = place.face.up.facts.as_ref() {
+            if let Some(facts) = place.face.up.facts.get() {
                 // What the caller read off the link's session, else what the read that saw its
                 // session end told the row (`Ending::end_closed_facts`).
                 let row = facts.row.as_ref();
@@ -13100,7 +13121,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
             #[cfg(not(feature = "connectivity"))]
-            if place.face.up.facts.is_some() {
+            if place.face.up.facts.get().is_some() {
                 wz_session_core::diag_warn!(
                     target: wz_session_core::diag::LINK_TARGET,
                     "a link ended: {told}"
@@ -13151,7 +13172,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .face
                     .up
                     .facts
-                    .as_mut()
+                    .get_mut()
                     .and_then(|facts| facts.row.take())
                 {
                     if told.is_stated() || !row.cause.is_stated() {
@@ -13174,7 +13195,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
-        let facts = self.faces.face(at).and_then(|face| face.up.facts.as_ref());
+        let facts = self.faces.face(at).and_then(|face| face.up.facts.get());
         // The lost peer's chains end with its link: the next link's fragments would be spliced
         // onto them.
         if let Some(zid) = facts.and_then(|facts| facts.peer) {
@@ -13189,8 +13210,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             link_sets::set_face_link(&mut place.row, unnamed);
         }
         if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
-            face.up.replay.discard();
-            face.up.facts = None;
+            face.up.replay.discard(&mut self.engine.replays_under_way);
+            face.up.facts.lose(&mut self.engine.standing);
             #[cfg(feature = "access-downsampling")]
             {
                 face.up.ingress_rate = None;
@@ -13233,7 +13254,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The names the row names are the face's from here on, kept with its place.
             #[cfg(feature = "connectivity")]
             let facts = facts.names_into(&mut place.up.names);
-            place.face.up.facts = Some(facts);
+            place
+                .face
+                .up
+                .facts
+                .bring_up(facts, &mut self.engine.standing);
         }
         // The face is named by its peer's slot before anything is told or sent over it, so no row
         // meets it under the slot of its making alone first.
@@ -13267,7 +13292,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .transport
                 .links
                 .place_mut(&mut self.faces, at)
-                .and_then(|place| place.face.up.facts.as_mut())
+                .and_then(|place| place.face.up.facts.get_mut())
                 .and_then(|facts| facts.row.as_mut())
             {
                 row.said = said;
@@ -14485,6 +14510,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "open-plan")]
             addr_of_mut!((*at).engine.aggregation).write(aggregation::Aggregation::default());
             addr_of_mut!((*at).engine.released).write(false);
+            addr_of_mut!((*at).engine.replays_under_way).write(ReplaysUnderWay::NONE);
+            addr_of_mut!((*at).engine.lives).write(LifeCensus::NONE);
+            addr_of_mut!((*at).engine.standing).write(FacesStanding::NONE);
             addr_of_mut!((*at).engine.transport_stood).write(false);
             addr_of_mut!((*at).engine.seat).write(seat::SeatMark::new());
             #[cfg(feature = "lease-beside-read")]
@@ -14678,6 +14706,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             scout_answer: _,
                         #[cfg(feature = "lookup-walk")]
                             lookup: _,
+                        replays_under_way: _,
+                        lives: _,
+                        standing: _,
                     },
                 faces: _,
                 app: _,
@@ -15533,11 +15564,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// keep-alive, lease and dial again when the task would.
     pub fn step_reported(&self, most_ms: u32) -> Result<StepReport, StepRefused> {
         Session::step_once(self, most_ms)?;
+        let (next_due_ms, faces_up) = self.report_read();
         Ok(StepReport {
-            next_due_ms: self.next_due_ms(),
-            faces_up: self.links_up(),
+            next_due_ms,
+            faces_up: faces_up.unwrap_or(0),
             writes_not_sent: self.take_writes_not_sent(),
         })
+    }
+
+    /// What a step's report reads of the session after the step: when it is next due, and how
+    /// many links are up, `None` once it is closed, under one hold.
+    pub(crate) fn report_read(&self) -> (u32, Option<usize>) {
+        self.next_due_ms_with(|core| Self::links_up_in(core))
     }
 
     /// Whether the program's close has begun ([`SessionDrive::close`]): what it refuses from
@@ -15561,8 +15599,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How many faces have a link that is up, whose handshake has completed.
     pub fn faces_up(&self) -> usize {
-        self.live()
-            .map_or(0, |core| Self::faces_up_in(&core.0.faces))
+        self.live().map_or(0, |core| Self::faces_up_in(&core.0))
     }
 
     /// What the tables of each face whose link is up read of the shared memory its peer names, in
@@ -15623,32 +15660,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(core.0.engine.transport.endpoints.dial_text(row).into())
     }
 
-    /// How many faces of `faces` have a link that is up, whose handshake has completed.
-    fn faces_up_in(faces: &FaceTable<FaceRec<C, L, Abi>>) -> usize {
-        faces
-            .placed()
-            .filter(|(_, place)| place.face.facts(place.row).is_some())
-            .count()
+    /// How many faces of the session `core` holds have a link that is up, whose handshake has
+    /// completed and whose session stands: the count of the faces whose facts stand
+    /// (`FacesStanding`), read with no walk of the faces.
+    fn faces_up_in(core: &EngineState<L, C, Abi>) -> usize {
+        let up = core.engine.standing.count();
+        // A test build holds the count to the faces it counts at each read.
+        debug_assert_eq!(
+            up,
+            core.faces
+                .placed()
+                .filter(|(_, place)| place.face.facts(place.row).is_some())
+                .count(),
+            "the count of the faces whose facts stand counts each face that is up"
+        );
+        up
     }
 
     /// How many links carry the session: each face whose link is up ([`Self::faces_up`]) and
     /// each group it joined, which is a transport of the session as a face's link is
     /// (`TransportState::holds_transport`). What a step's report counts as its links up.
     pub fn links_up(&self) -> usize {
-        self.live().map_or(0, |core| {
-            let faces = Self::faces_up_in(&core.0.faces);
-            #[cfg(feature = "group")]
-            let groups = core
-                .0
-                .engine
-                .groups
-                .joins()
-                .filter(|group| group.joined())
-                .count();
-            #[cfg(not(feature = "group"))]
-            let groups = 0;
-            faces.saturating_add(groups)
-        })
+        self.live().map_or(0, |core| Self::links_up_in(&core.0))
+    }
+
+    /// [`Self::links_up`] of the session `core` holds.
+    fn links_up_in(core: &EngineState<L, C, Abi>) -> usize {
+        let faces = Self::faces_up_in(core);
+        #[cfg(feature = "group")]
+        let groups = core
+            .engine
+            .groups
+            .joins()
+            .filter(|group| group.joined())
+            .count();
+        #[cfg(not(feature = "group"))]
+        let groups = 0;
+        faces.saturating_add(groups)
     }
 
     /// How many of the session's links owe their stack the rest of a frame it took only in part,
@@ -24753,7 +24801,6 @@ mod up_facts_tests {
                 None,
                 false,
             ),
-            ended: false,
             row: Some(row),
             names: EndNames::default(),
             #[cfg(feature = "link-accessors")]
@@ -24764,6 +24811,54 @@ mod up_facts_tests {
             priorities: None,
         };
         (facts, texts)
+    }
+
+    /// The count of the faces whose facts stand moves with each move of a face's facts alone: up
+    /// once its link comes up, down once a step sees its session end, and not again when its loss
+    /// is told by the ended facts; a face that holds none moves nothing. CONTROL: the ended facts
+    /// stay held. Turned red by a move that leaves the count behind (`HeldFacts::bring_up`,
+    /// `HeldFacts::end`, `HeldFacts::lose`).
+    #[test]
+    fn the_faces_standing_are_counted_as_their_facts_move() {
+        use super::{FacesStanding, HeldFacts};
+        let mut standing = FacesStanding::NONE;
+        let (mut first, mut second) = (HeldFacts::none(), HeldFacts::none());
+        first.end(&mut standing);
+        assert_eq!(
+            standing.count(),
+            0,
+            "a face that holds no facts ends nothing"
+        );
+
+        first.bring_up(facts(1, 1), &mut standing);
+        second.bring_up(facts(2, 1), &mut standing);
+        assert_eq!(standing.count(), 2, "each face whose link came up stands");
+
+        first.end(&mut standing);
+        assert!(first.get().is_some(), "CONTROL: the ended facts stay held");
+        assert!(first.standing().is_none(), "and do not stand");
+        assert_eq!(
+            standing.count(),
+            1,
+            "a face whose session ended no longer stands"
+        );
+        first.end(&mut standing);
+        assert_eq!(standing.count(), 1, "nor is it counted out twice");
+        first.lose(&mut standing);
+        assert_eq!(
+            standing.count(),
+            1,
+            "the loss of ended facts counts nothing more"
+        );
+
+        second.lose(&mut standing);
+        assert_eq!(
+            standing.count(),
+            0,
+            "the loss of standing facts counts them out"
+        );
+        second.bring_up(facts(2, 1), &mut standing);
+        assert_eq!(standing.count(), 1, "a link up again stands again");
     }
 
     /// A face whose row names its link stands with that row; the row of a face alone, which
@@ -24826,15 +24921,20 @@ mod up_facts_tests {
     }
 
     /// Facts whose link's session a step was seen to end stand for nothing, and are kept for the
-    /// loss to be told by. Turned red by a `standing` that reads past `ended`, under which a
-    /// face would stand after its session ended.
+    /// loss to be told by. Turned red by a `HeldFacts::standing` that reads past the end, under
+    /// which a face would stand after its session ended.
     #[test]
     fn facts_of_an_ended_session_no_longer_stand() {
-        let mut up = facts(4, 1);
+        let mut standing = super::FacesStanding::NONE;
+        let mut up = super::HeldFacts::none();
+        up.bring_up(facts(4, 1), &mut standing);
         assert!(up.standing().is_some());
-        up.ended = true;
+        up.end(&mut standing);
         assert!(up.standing().is_none(), "its session ended");
-        assert!(up.row.is_some(), "kept for the loss");
+        assert!(
+            up.get().is_some_and(|facts| facts.row.is_some()),
+            "kept for the loss"
+        );
     }
 }
 

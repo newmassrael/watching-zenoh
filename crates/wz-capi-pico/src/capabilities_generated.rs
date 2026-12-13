@@ -144,6 +144,7 @@ capabilities! {
     139 "link-dispatch"
     140 "link-tasks"
     141 "static-key-ids"
+    142 "link-history-gate"
 }
 
 retired_capabilities! {

@@ -240,7 +240,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let face = &*place.face;
                 let change = match place.told.untold.take_first()? {
                     UntoldChange::Came(went) => went
-                        .or_else(|| face.up.facts.as_ref()?.row)
+                        .or_else(|| face.up.facts.get()?.row)
                         .map(|row| (FaceEventKind::Up, row)),
                     UntoldChange::Went(row) => Some((FaceEventKind::Down, row)),
                 };

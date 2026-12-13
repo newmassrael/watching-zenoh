@@ -315,12 +315,22 @@ RUN_TEXT = "capi-run-text"
 RELEASE_FORM = (PACKED_RELOCS, DISCARD_UNWIND, RUN_TEXT)
 #: The configurations a build may add, by the name `--with-config` takes.
 EXTRA_CONFIGS = RELEASE_FORM
-#: What those configurations hand the linker (the size gate's selftest holds each file to it), and
-#: the C compiler's like of the profile's `-C force-unwind-tables=no`.
+#: What those configurations hand the linker (the size gate's selftest holds each file to it).
 GNU_LD = "-fuse-ld=bfd"
 PACKED_RELOCS_LINK = "-Wl,-z,pack-relative-relocs"
 DISCARD_UNWIND_SCRIPT = "wz-capi-pico/link/discard-unwind-tables.ld"
-NO_UNWIND_CFLAGS = ("-fno-asynchronous-unwind-tables", "-fno-unwind-tables")
+#: The C compiler's like of the profile's `-C force-unwind-tables=no`: the file wz-cdylib-build
+#: reads for the build scripts that compile C into the library (`no_unwind_c_flags`).
+NO_UNWIND_CFLAGS_FILE = CRATES / "wz-cdylib-build" / "no-unwind.cflags"
+
+
+def flags_of(text: str) -> tuple[str, ...]:
+    """The flags of a flags file: one per line, blank lines and `#` comments left out."""
+    lines = (line.strip() for line in text.splitlines())
+    return tuple(line for line in lines if line and not line.startswith("#"))
+
+
+NO_UNWIND_CFLAGS = flags_of(NO_UNWIND_CFLAGS_FILE.read_text(encoding="utf-8"))
 #: What a linked library holds that says a configuration reached it.
 PACKED_RELOCS_SECTION = ".relr.dyn"
 UNWIND_SECTION = ".eh_frame"
@@ -982,6 +992,10 @@ def selftest() -> int:
                and len(scripts) == 2 and all(pathlib.Path(s).is_absolute() and pathlib.Path(s).is_file()
                                              for s in scripts)
                and release_configs(windows, pathlib.Path(tmp)) == [NOSTD_CONFIG])
+    expect("a flags file's flags are its lines, blanks and comments left out",
+           flags_of("# a\n\n -x \n#-y\n-z\n") == ("-x", "-z"))
+    expect("the C reference drops the unwind tables by the flags the library's C is built with",
+           NO_UNWIND_CFLAGS == ("-fno-asynchronous-unwind-tables", "-fno-unwind-tables"))
     expect("a C reference is built in the same form, each part left out where the library leaves it out",
            reference_form(linux)
            == ((GNU_LD, f"-Wl,-T,{(CRATES / DISCARD_UNWIND_SCRIPT).as_posix()}", PACKED_RELOCS_LINK),

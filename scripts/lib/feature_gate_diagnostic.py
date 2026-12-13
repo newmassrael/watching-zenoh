@@ -75,6 +75,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from typing import Callable, NamedTuple
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
@@ -128,6 +129,22 @@ AXIS: dict[str, str] = {
     # (`instance_key`). The probes are read off the module tree, as the storage
     # plane's are off its root.
     "wz-app-frame": "wz_app_frame",
+}
+
+# What `--check` reads of the tree (scripts/lib/changed_gate_selftests.py): the manifests of the
+# workspace, which `cargo metadata` reads, and the source of each package on the axis, which its
+# probes are read off. A change to one of them runs `--check` before it lands; the selftest holds
+# the list to AXIS.
+ARM_READS = {
+    "--check": (
+        "crates/**/Cargo.toml",
+        "crates/wz-capture/src/**",
+        "crates/wz-runtime-tokio/src/**",
+        "crates/wz-session-core/src/**",
+        "crates/wz-storage/src/**",
+        "crates/wz-admin/src/**",
+        "crates/wz-app-frame/src/**",
+    ),
 }
 
 # package -> feature -> the probes that prove a consumer is told about it.
@@ -424,6 +441,15 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
             "gates one variant of the public `Scheme`, its element and its match arms, which "
             "the census re-derives every run"
+        ),
+        # `group-role` gates the variant `link_life::LinkRole::Group` of an enum every build has,
+        # its match arms, the private `UnicastLink::dropped` and the statements and parameter of
+        # `lost` that reach it (`link_life.rs`), and the `link.dropped` transition of the
+        # generated link machine (`sources/session/unicast_link.scxml`), an arm with no path.
+        "group-role": (
+            "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
+            "gates one variant of the public `LinkRole`, its match arms, a private function and "
+            "a transition of the generated link machine, which the census re-derives every run"
         ),
         # Which link a Close this session writes names. Its one site is a `cfg!` in the private
         # `close_scope_is_session` (`session_actions.rs`).
@@ -1814,34 +1840,55 @@ def build_probe(
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def main() -> int:
-    meta = metadata()
-    packages = {p["name"]: p for p in meta.get("packages", [])}
-    if not packages:
-        print(
-            "feature-gate-diagnostic: FAIL -- cargo reported no workspace "
-            "package at all.",
-            file=sys.stderr,
-        )
-        return 1
-    if not AXIS:
-        print(
-            "feature-gate-diagnostic: FAIL -- the axis covers no package, so "
-            "every check below would pass over an empty set.",
-            file=sys.stderr,
-        )
-        return 1
+class Tables(NamedTuple):
+    """What the tables say of the workspace's packages (`table_findings`): every finding, and
+    for each package of the axis its probes, its non-default features and what `default` turns
+    on, and how many probes were read off its source."""
 
+    findings: list[str]
+    probes: dict[str, dict[str, list[tuple[str, str, frozenset[str]]]]]
+    optional: dict[str, set[str]]
+    enabled: dict[str, set[str]]
+    derived: int
+
+
+def derive_probes(pkg: str, crate_path: str) -> dict[str, list[tuple[str, str, frozenset[str]]]]:
+    """Every probe read off the package's source: a submodule path first, then the crate root's
+    over it, since a shorter path crosses fewer gates."""
+    return {**submodule_probes(pkg, crate_path), **derived_probes(pkg, crate_path)}
+
+
+def table_findings(
+    packages: dict[str, dict],
+    axis: dict[str, str] | None = None,
+    probes: dict[str, dict] | None = None,
+    none_gated: dict[str, dict[str, str]] | None = None,
+    deferred: dict[str, dict[str, str]] | None = None,
+    derive: Callable[[str, str], dict] = derive_probes,
+) -> Tables:
+    """The tables (`AXIS`, `PROBES`, `NO_PUBLIC_PATH`, `DEFERRED`, each its module's unless
+    given) against `packages` (cargo's packages by name): a feature nobody decided about, a row
+    of a feature the package has not or has by default, a feature in two tables, a probe row
+    with no probe, and a package the axis names that the workspace has not. Builds nothing."""
+    axis = AXIS if axis is None else axis
+    probes = PROBES if probes is None else probes
+    none_gated = NO_PUBLIC_PATH if none_gated is None else none_gated
+    deferred = DEFERRED if deferred is None else deferred
     findings: list[str] = []
+    if not packages:
+        findings.append("cargo reported no workspace package at all.")
+    if not axis:
+        findings.append("the axis covers no package, so every check below would pass over an empty set.")
+
     # The tables must name the same packages: a probe for a package the axis
     # does not claim, or a claimed package with no tables, is a row nobody
     # would notice going stale.
     for name, table in (
-        ("PROBES", PROBES),
-        ("NO_PUBLIC_PATH", NO_PUBLIC_PATH),
-        ("DEFERRED", DEFERRED),
+        ("PROBES", probes),
+        ("NO_PUBLIC_PATH", none_gated),
+        ("DEFERRED", deferred),
     ):
-        for pkg in sorted(set(table) ^ set(AXIS)):
+        for pkg in sorted(set(table) ^ set(axis)):
             findings.append(
                 f"`{pkg}` appears in {name} or AXIS but not both -- the axis's "
                 f"scope and its tables have to name the same packages"
@@ -1852,12 +1899,12 @@ def main() -> int:
     # gates DEFAULT features too, and a probe for one of those would turn off a
     # feature a plain build has -- a different question from the one this axis
     # asks. Measured: six such rows, reported as stale before this filter.
-    all_probes: dict[str, dict[str, list[tuple[str, str]]]] = {}
+    all_probes: dict[str, dict[str, list[tuple[str, str, frozenset[str]]]]] = {}
     derived_count = 0
 
     optional_by_pkg: dict[str, set[str]] = {}
     default_by_pkg: dict[str, set[str]] = {}
-    for pkg in sorted(AXIS):
+    for pkg in sorted(axis):
         if pkg not in packages:
             findings.append(
                 f"`{pkg}` is not a member of this workspace any more, so this "
@@ -1874,28 +1921,14 @@ def main() -> int:
         enabled = default_closure(features)
         optional = {f for f in features if f != "default"} - enabled
         optional_by_pkg[pkg], default_by_pkg[pkg] = optional, enabled
-        # Crate-root probes first; a submodule path only fills a feature the
-        # root could not answer for, since a shorter path crosses fewer gates.
-        derived = {
-            f: v
-            for f, v in submodule_probes(pkg, AXIS[pkg]).items()
-            if f in optional
-        }
-        derived.update(
-            {
-                f: v
-                for f, v in derived_probes(pkg, AXIS[pkg]).items()
-                if f in optional
-            }
-        )
+        derived = {f: v for f, v in derive(pkg, axis[pkg]).items() if f in optional}
         derived_count += len(derived)
         # Hand-written probes merge OVER derived ones, so a deliberate probe
         # always wins.
         merged = dict(derived)
-        merged.update(PROBES.get(pkg, {}))
+        merged.update(probes.get(pkg, {}))
         all_probes[pkg] = merged
-        probes = merged
-        none_gated, deferred = NO_PUBLIC_PATH.get(pkg, {}), DEFERRED.get(pkg, {})
+        pkg_none, pkg_deferred = none_gated.get(pkg, {}), deferred.get(pkg, {})
         if not optional:
             findings.append(
                 f"`{pkg}` has no feature outside its default set, so every path "
@@ -1904,7 +1937,7 @@ def main() -> int:
                 f"compliance"
             )
         for feature in sorted(
-            optional - set(probes) - set(none_gated) - set(deferred)
+            optional - set(merged) - set(pkg_none) - set(pkg_deferred)
         ):
             findings.append(
                 f"`{pkg}` declares the non-default feature `{feature}` and its "
@@ -1919,9 +1952,9 @@ def main() -> int:
             ("probed", "deferred"),
             ("declared to gate no public path", "deferred"),
         ):
-            first = probes if a == "probed" else none_gated
+            first = merged if a == "probed" else pkg_none
             second = (
-                none_gated if b == "declared to gate no public path" else deferred
+                pkg_none if b == "declared to gate no public path" else pkg_deferred
             )
             for feature in sorted(set(first) & set(second)):
                 findings.append(
@@ -1929,25 +1962,132 @@ def main() -> int:
                     f"cannot both be true"
                 )
         for feature in sorted(
-            (set(probes) | set(none_gated) | set(deferred)) - optional
+            (set(merged) | set(pkg_none) | set(pkg_deferred)) - optional
         ):
             where = "a default feature" if feature in enabled else "no feature"
             findings.append(
                 f"the tables name `{pkg}` / `{feature}` and that package has "
                 f"{where} by that name -- the row is stale"
             )
-        for feature, entries in sorted(probes.items()):
+        for feature, entries in sorted(merged.items()):
             if not entries:
                 findings.append(
                     f"`{pkg}` / `{feature}` is listed as probed and carries no "
                     f"probe, which is a green result over nothing"
                 )
+    return Tables(findings, all_probes, optional_by_pkg, default_by_pkg, derived_count)
 
-    if findings:
-        print("feature-gate-diagnostic: FAIL", file=sys.stderr)
-        for f in findings:
-            print(f"  - {f}", file=sys.stderr)
+
+def said_findings(findings: list[str]) -> int:
+    print("feature-gate-diagnostic: FAIL", file=sys.stderr)
+    for f in findings:
+        print(f"  - {f}", file=sys.stderr)
+    return 1
+
+
+def check() -> int:
+    """The tables against the workspace as cargo reads it, with no probe built (`--check`): the
+    part of the diagnostic a change to a manifest or to the tables can turn red, in seconds."""
+    tables = table_findings({p["name"]: p for p in metadata().get("packages", [])})
+    if tables.findings:
+        return said_findings(tables.findings)
+    covered = sum(len(features) for features in tables.optional.values())
+    print(
+        f"  feature-gate-diagnostic: the tables decide each of the {covered} non-default "
+        f"feature(s) of the {len(AXIS)} package(s) on this axis; no probe was built (--check)"
+    )
+    return 0
+
+
+def selftest() -> int:
+    """The tables' rule (`table_findings`) over fixture packages, with no cargo and no probe."""
+    failures: list[str] = []
+
+    def expect(name: str, ok: bool, got: object = None) -> None:
+        print(f"  [{'ok' if ok else 'FAIL'}] {name}" + ("" if ok else f": {got!r}"))
+        if not ok:
+            failures.append(name)
+
+    packages = {"p": {"features": {"default": ["on"], "on": ["deep", "dep/x"], "deep": [], "a": [], "b": [],
+                                   "c": []}}}
+    why = "no public item"
+    decided = {"p": {"a": why, "b": why, "c": why}}
+
+    def tables(probes=None, none=None, deferred=None, derive=lambda pkg, crate: {}, pkgs=None, axis=None):
+        return table_findings(
+            packages if pkgs is None else pkgs,
+            {"p": "p"} if axis is None else axis,
+            {"p": {}} if probes is None else probes,
+            {"p": {"a": why, "b": why}} if none is None else none,
+            {"p": {}} if deferred is None else deferred,
+            derive,
+        )
+
+    got = tables()
+    # Red when a feature nobody decided about passes, which is the silence the axis refuses.
+    expect("a non-default feature no table names is one finding naming it",
+           len(got.findings) == 1 and "`c` and its tables say nothing" in got.findings[0], got.findings)
+    expect("what default turns on, transitively, is no non-default feature",
+           got.optional == {"p": {"a", "b", "c"}} and got.enabled == {"p": {"on", "deep"}},
+           (got.optional, got.enabled))
+    expect("every feature decided is no finding", tables(none=decided).findings == [])
+    expect("a feature deferred is decided too",
+           tables(deferred={"p": {"c": "waits"}}).findings == [])
+    for name, kwargs, words in (
+        ("a row of a default feature", {"none": {"p": {**decided["p"], "deep": why}}}, "a default feature"),
+        ("a row of a feature the package has not", {"none": {"p": {**decided["p"], "gone": why}}}, "no feature"),
+        ("a feature both probed and declared", {"probes": {"p": {"c": [("l", "use p::c;", frozenset())]}},
+                                                "none": decided}, "both probed and declared"),
+        ("a feature both declared and deferred", {"none": decided, "deferred": {"p": {"c": "waits"}}},
+         "both declared to gate no public path and deferred"),
+        ("a probe row with no probe", {"probes": {"p": {"c": []}}}, "carries no probe"),
+        ("a table naming a package off the axis", {"none": {**decided, "q": {}}}, "`q` appears in NO_PUBLIC_PATH"),
+        ("a package the workspace has not", {"pkgs": {"r": {"features": {}}}}, "not a member of this workspace"),
+        ("a workspace with no package", {"pkgs": {}}, "no workspace package"),
+        ("an axis of no package", {"axis": {}, "probes": {}, "none": {}, "deferred": {}}, "covers no package"),
+        ("a package with no feature", {"pkgs": {"p": {"features": {}}}}, "declares no feature"),
+    ):
+        found = tables(**kwargs).findings
+        expect(f"{name} is a finding", any(words in f for f in found), found)
+    derived = tables(none=decided, derive=lambda pkg, crate: {"c": [("l", "use p::c;", frozenset())],
+                                                              "on": [("l", "use p::on;", frozenset())]})
+    # Red when a probe read off the source for a default feature is kept, which turns off a
+    # feature a plain build has.
+    expect("a probe read off the source is kept for a non-default feature and left out for a default one",
+           set(derived.probes["p"]) == {"c"} and derived.derived == 1, (derived.probes, derived.derived))
+    hand = tables(probes={"p": {"c": [("hand", "use p::hand;", frozenset())]}},
+                  derive=lambda pkg, crate: {"c": [("read", "use p::read;", frozenset())]})
+    expect("a hand-written probe is kept over one read off the source",
+           hand.probes["p"]["c"][0][0] == "hand" and hand.findings == [], (hand.probes, hand.findings))
+    # Red when a package joins the axis and a change to its source does not run `--check`.
+    expect("the declaration of what --check reads names the source of every package on the axis",
+           all(f"crates/{pkg}/src/**" in ARM_READS["--check"] for pkg in AXIS)
+           and "crates/**/Cargo.toml" in ARM_READS["--check"], ARM_READS)
+
+    if failures:
+        print(f"feature-gate-diagnostic selftest: {len(failures)} arm(s) FAILED")
         return 1
+    print("feature-gate-diagnostic selftest: every arm passes")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if argv == ["--selftest"]:
+        return selftest()
+    if argv == ["--check"]:
+        return check()
+    if argv:
+        print(
+            "usage: feature_gate_diagnostic.py [--check | --selftest]",
+            file=sys.stderr,
+        )
+        return 2
+    tables = table_findings({p["name"]: p for p in metadata().get("packages", [])})
+    if tables.findings:
+        return said_findings(tables.findings)
+    findings: list[str] = []
+    all_probes, derived_count = tables.probes, tables.derived
+    optional_by_pkg, default_by_pkg = tables.optional, tables.enabled
 
     # The workspace's own target directory as the artifact root rule places it:
     # the probe crate shares its dependency builds, and under WZ_ARTIFACT_ROOT
@@ -1988,10 +2128,7 @@ def main() -> int:
                     )
 
     if findings:
-        print("feature-gate-diagnostic: FAIL", file=sys.stderr)
-        for f in findings:
-            print(f"  - {f}", file=sys.stderr)
-        return 1
+        return said_findings(findings)
     if not probed:
         print(
             "feature-gate-diagnostic: FAIL -- no probe was built, so nothing "
@@ -2021,4 +2158,4 @@ if __name__ == "__main__":
     import tool_memory
 
     tool_memory.hold(__file__)
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

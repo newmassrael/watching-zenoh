@@ -979,7 +979,7 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
                 let peer = named(|| {
                     face.up
                         .facts
-                        .as_ref()
+                        .get()
                         .filter(|_| up)
                         .and_then(|facts| facts.peer)
                 });

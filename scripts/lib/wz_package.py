@@ -145,6 +145,7 @@ import elf_facts  # noqa: E402
 import pico_windows_package  # noqa: E402  (zenoh-pico's headers and a build's config.h, one render for both packages)
 import run_text  # noqa: E402  (the list a C library's code is laid out by, and its checks)
 import shipped_names  # noqa: E402  (the check of what a shipped C library holds)
+import unwind_debug_frame  # noqa: E402  (the frame descriptions a release-form C library's debug file keeps)
 import wz_config  # noqa: E402
 import wz_node  # noqa: E402
 from artifact_root import ENV as ARTIFACT_ROOT_ENV  # noqa: E402  (the one rule of where products are)
@@ -1886,15 +1887,38 @@ def strip_debug(built: pathlib.Path, shipped: pathlib.Path, debug: pathlib.Path 
     (owner, 2026-12-01), and the debug file keeps one. Returns the executable sections
     `shipped` does not hold as `built` does (`code_moved`): taking debug sections off moves no
     code, and a caller refuses a file where it did, since the line tables would describe other code
-    than the file holds."""
+    than the file holds.
+
+    A library linked in the release form carries its unwind tables in a section that is not loaded
+    (`unwind_debug_frame.ROUTED_SECTION`): `shipped` goes without it, and `debug` keeps them as its
+    `.debug_frame`, ahead of the descriptions the link wrote there (`keep_frame_descriptions`)."""
+    frames = unwind_debug_frame.debug_frame_for(built.read_bytes())
+    routed = [] if frames is None else [f"--remove-section={unwind_debug_frame.ROUTED_SECTION}"]
     if debug is not None:
         subprocess.run([str(objcopy), "--only-keep-debug", str(built), str(debug)],
                        capture_output=True, check=True)
-    subprocess.run([str(objcopy), "--strip-all" if strip_all else "--strip-debug", str(built), str(shipped)],
-                   capture_output=True, check=True)
+        if frames is not None:
+            keep_frame_descriptions(debug, frames, objcopy)
+    subprocess.run([str(objcopy), "--strip-all" if strip_all else "--strip-debug", *routed, str(built),
+                    str(shipped)], capture_output=True, check=True)
     shutil.copymode(built, shipped)
     return code_moved(elf_facts.code_digests(built.read_bytes()),
                       elf_facts.code_digests(shipped.read_bytes()))
+
+
+def keep_frame_descriptions(debug: pathlib.Path, frames: bytes, objcopy: pathlib.Path) -> None:
+    """Put `frames` (`unwind_debug_frame.debug_frame_for`) into the debug file `debug` as its
+    `.debug_frame`, in place of the one the link wrote and of the routed tables, which `frames`
+    holds both of. A section added this way lies at address 0, where the routed one was linked, so
+    the pointers in it relative to their own place still name the code."""
+    with tempfile.TemporaryDirectory() as tmp:
+        content = pathlib.Path(tmp) / "debug_frame"
+        content.write_bytes(frames)
+        subprocess.run([str(objcopy), f"--remove-section={unwind_debug_frame.ROUTED_SECTION}",
+                        f"--remove-section={unwind_debug_frame.DEBUG_FRAME}", str(debug)],
+                       capture_output=True, check=True)
+        subprocess.run([str(objcopy), f"--add-section={unwind_debug_frame.DEBUG_FRAME}={content}", str(debug)],
+                       capture_output=True, check=True)
 
 
 def node_input(decl: dict, rows: list[dict], node_id: str | None, node_file: pathlib.Path | None = None,
@@ -2028,11 +2052,21 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
             if objcopy is None:
                 shutil.copyfile(built, out / sub / want)
             else:
-                moved = strip_debug(built, out / sub / want, built.with_name(built.name + DEBUG_SUFFIX),
-                                    objcopy, strip_all=row["kind"] == "shared-library")
+                debug_file = built.with_name(built.name + DEBUG_SUFFIX)
+                moved = strip_debug(built, out / sub / want, debug_file, objcopy,
+                                    strip_all=row["kind"] == "shared-library")
                 if moved:
                     raise RuntimeError(f"taking the debug information off {built.name} changed its "
                                        f"executable sections {', '.join(moved)}")
+                # A library of the release form loads no unwind table, and its debug file describes
+                # its frames instead (`unwind_debug_frame`): the package holds both to that.
+                if (row.get("cargo_profile") is not None
+                        and capi_library_build.DISCARD_UNWIND in library_form(platform, own)):
+                    broken = unwind_debug_frame.contract_findings((out / sub / want).read_bytes(),
+                                                                  debug_file.read_bytes())
+                    if broken:
+                        raise RuntimeError(f"{want} and its debug file break the unwind contract: "
+                                           + "; ".join(broken))
             # The file a tool runs or loads is the one cargo made, mode and all: an executable
             # copied without its execute bit is a package that cannot be started.
             shutil.copymode(built, out / sub / want)

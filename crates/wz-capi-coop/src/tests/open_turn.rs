@@ -8,6 +8,8 @@
 
 use wz_runtime_coop::ClockSource;
 
+#[cfg(feature = "dial-in-flight")]
+use super::sim::{answer_told_dials, DialPlan, Dials};
 use super::sim::{each_seed, Sim};
 use super::CatchAll;
 use crate::{CoopConfig, EndpointAt, OpenError};
@@ -33,6 +35,36 @@ fn an_open_returns_with_its_link_up_and_waits_for_nothing_after_it() {
             sim.clock().now_us() - start,
             0,
             "a wait of the open spent its bound of the world's clock"
+        );
+    });
+}
+
+/// An open whose dial the network answers while the open waits reads the answer as that wait
+/// ends: the dial names its answer to the wait (`PendingDial::answer_wait`), so with every wait at
+/// rest spending its bound of the world's clock, the clock stands through the open. The CONTROL is
+/// the one dial the open began. Turned red by a wait that leaves the dial's answer out
+/// (`LinkSupervisor::idle_wait`), which spends the dial's paced look of the clock before the open
+/// asks the dial again: on a clock the program moves, which stands while the program waits in its
+/// open, that open waits for good.
+#[cfg(feature = "dial-in-flight")]
+#[test]
+fn an_open_reads_a_dial_answered_inside_its_wait_with_no_time_spent() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let dials = Dials::new();
+        dials.plan(DialPlan::MadeWhenTold);
+        sim.spend_idle_waits();
+        let begun = dials.clone();
+        sim.beside_idle_wait(move || begun.count() >= 1, answer_told_dials);
+        let start = sim.clock().now_us();
+        let engine = sim.open_dialling(sim.config(), &dials);
+        assert_eq!(dials.count(), 1, "CONTROL: the open began one dial");
+        assert_eq!(engine.faces_up(), 1, "the open returns with its link up");
+        assert_eq!(
+            sim.clock().now_us() - start,
+            0,
+            "a wait of the open spent the clock before the dial's answer was read"
         );
     });
 }
