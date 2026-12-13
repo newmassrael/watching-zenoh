@@ -1173,6 +1173,22 @@ owner = "put-walk"
 estimate = [7398, 18830]
 
 [[step]]
+id = "S3-5b"
+title = "a put's face sent by one body of the session core, and the bodies section 4 lists deleted"
+design = "docs/size/steps/s3-5-one-walk-of-a-put.md"
+section = "4"
+status = "not-started"
+branch = "put-one-walk-1214"
+families = ["publish-tx", "transport", "links"]
+cases = ["*"]
+owner = "a731"
+after = ["S3-5"]
+# S3-5 landed the engine's walk for the send lock's forms alone. Read in the api image at
+# 5eaa167414: push_as 450, send_push_at 356, dispatch_asked 153 and decide_alone 277 go, and
+# TxRoute::write 452 is folded; put_on_links 2,015 and legs_after_take 2,442 become the walk.
+estimate = [1236, 1688]
+
+[[step]]
 id = "S3-1d"
 title = "a prepared put's passes after its first are the put's own"
 design = "docs/size/steps/s3-1-one-put-record.md"
@@ -1791,7 +1807,8 @@ id = "D6-left"
 title = "one raw lock and one session monitor: the steps its design's state still leaves"
 design = "docs/design/d6-one-lock.md"
 section = "13"
-status = "not-started"
+status = "withdrawn"
+reason = "every side lock has a reader outside the session's lock, read one by one on 2026-12-13"
 families = ["platform", "tasks", "admin"]
 cases = ["*"]
 owner = "sized-1210"
@@ -2295,6 +2312,26 @@ design = "docs/size/steps/step-choice.md"
 section = "3"
 status = "not-started"
 families = ["scouting", "interfaces"]
+cases = ["*"]
+owner = "unowned"
+
+[[step]]
+id = "left-read"
+title = "the read turn's, the inbound's and the transport's rows no step reaches, counted by body"
+design = "docs/size/steps/step-choice.md"
+section = "3"
+status = "not-started"
+families = ["read-turn", "inbound", "transport"]
+cases = ["*"]
+owner = "unowned"
+
+[[step]]
+id = "left-platform"
+title = "the platform's, the tasks' and the admin's rows no step reaches, counted by body"
+design = "docs/size/steps/step-choice.md"
+section = "3"
+status = "not-started"
+families = ["platform", "tasks", "admin"]
 cases = ["*"]
 owner = "unowned"
 

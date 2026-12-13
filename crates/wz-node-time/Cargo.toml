@@ -80,6 +80,10 @@ pubsub-timestamp = ["wz-session-core/pubsub-timestamp"]
 # (a simulation, paused or faster or slower than the wall clock). Off, the module is not built.
 # Its pool is the host's lock's, as the event ring's is.
 time-base = []
+# The time base is called from more than one thread at once: a watch's drop then waits until no
+# other thread wakes a clone of its waker. Off, one thread calls it at a time, and the drop waits for
+# none, as the cooperative engine's single-threaded arm calls it.
+threads = []
 # The node's supervisor and the doors of every C ABI that drive it (`observation::supervision`):
 # the machine and the supervisor are the session core's, held process-wide under the host's lock.
 supervision = ["wz-session-core/supervision", "wz-session-core/process-runtime"]

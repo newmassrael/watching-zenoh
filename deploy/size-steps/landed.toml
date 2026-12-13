@@ -552,3 +552,8 @@ unmeasured = "filed on 2026-12-13, after it landed: its design and the register 
 step = "sieve-W"
 change = "Id854b42c69e870b0ac9e192290e36efccfe01f20"
 commit = "0fd22e4b9e"
+
+[[landed]]
+step = "D1-left"
+change = "Ib9b4b1e3991f6f821ca67505998ab2ae72e5f782"
+commit = "ecd184278a"
