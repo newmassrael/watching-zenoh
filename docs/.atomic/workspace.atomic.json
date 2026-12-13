@@ -7715,6 +7715,228 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5675": {
+      "decision_summary": "Hold a build's pinned limits on the rows that grow in the heap too, so a key longer than the limit is refused there as it is in the fixed rows.",
+      "changes_bullets": [
+        "test(session-core): Offer the linked reply the hold's one door takes.",
+        "fix(session-core): Refuse a long key where the rows grow."
+      ],
+      "verification_bullets": [
+        "26 named tests in the kit's form and 26 with all features; clippy in two forms; size-verdict 0 in the three images"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the sanitizer lanes that found it read it again on main"
+      ]
+    },
+    "Round 5676": {
+      "decision_summary": "Let the performance matrix say what a session's reservation is made of, before the open, after it and after its role.",
+      "changes_bullets": [
+        "feat(perf): Say what a session's reservation is made of."
+      ],
+      "verification_bullets": [
+        "the C of the probes in three forms compiled for syntax; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the mode has not been run on a measuring machine"
+      ]
+    },
+    "Round 5677": {
+      "decision_summary": "Name the functions a get runs through today in the stage rules, so its instructions are told by stage again.",
+      "changes_bullets": [
+        "fix(host-bench): Name the get's stages by the wz functions of today."
+      ],
+      "verification_bullets": [
+        "the rules file alone; no code and no image changed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5678": {
+      "decision_summary": "Put the retraction of a token a session never held behind a switch, silent in the pico preset as zenoh-pico is and told in the others as zenoh does.",
+      "changes_bullets": [
+        "build(config): Write what the unheld token switch derives.",
+        "test(session-core): Take the dropped retraction's leg on one link.",
+        "feat(session-core): Put an unheld token's retraction under a switch."
+      ],
+      "verification_bullets": [
+        "51 named tests in two crates and two forms; clippy of four crates; size-verdict 0/-288/-368, RAM 0; on the merge, every target of wz-capi-coop with listen and of wz-capi-c checked"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5679": {
+      "decision_summary": "Give each run of the upstream programs its own ports and group, build them once for a machine-independent directory that says what it was built from, and end a wait on its event.",
+      "changes_bullets": [
+        "fix(scripts): Judge the perf pair on Windows as one its host carries.",
+        "docs(release-proof): Say how pico's programs are built once.",
+        "feat(scripts): Build pico's programs once for many Windows runs.",
+        "feat(scripts): Give each play of pico's programs its own addresses.",
+        "build(bx): Declare the memory zenoh-pico's Windows run builds in.",
+        "fix(scripts): Join zenoh-pico's groups on the adapter it sends by.",
+        "feat(scripts): List the most seconds a scenario's turn can take."
+      ],
+      "verification_bullets": [
+        "pico_upstream_programs --selftest 333, pico_upstream_windows_run --selftest 40, two runs side by side that do not hear each other, one directory run on two adapters' names, five mutants each red"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the run on Windows waits for the package to build there again"
+      ]
+    },
+    "Round 5680": {
+      "decision_summary": "Let a program name what a publication does where its group has no link, and report each link's outcome, as a capability that is off by default.",
+      "changes_bullets": [
+        "build(config): Write what the publish-fallback switch derives.",
+        "docs(tests): Name the module a write's refusal tests moved to.",
+        "test(capi-coop): Run a publish's node fallback in the simulated world.",
+        "fix(capi-coop): Name a group's member table where a fallback reads it.",
+        "refactor(capi-coop): Keep the unreported send path's code as it was.",
+        "fix(capi-coop): Leave a write's legs as they were where none reports.",
+        "fix(capi-coop): Keep a send-lock write's group legs as they were.",
+        "test(capi-coop): Name the entry of a write's test report.",
+        "docs(design): Say how a write falls back to its node's group.",
+        "feat(capi-pico): Let a write fall back to its node's group, reported.",
+        "feat(capi-coop): Report a write's sends link by link.",
+        "feat(capi-coop): Send a write to its node's group where no face is up."
+      ],
+      "verification_bullets": [
+        "45 named tests of wz-capi-coop in two forms, one of wz-capi-pico, 37 more before the rebase; clippy in four crates; size-verdict 0 in the three images; on the merge, every target of wz-capi-coop with a group and of wz-capi-pico checked"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5681": {
+      "decision_summary": "End a session's own liveliness get by the interest timeout its configuration names, ten seconds where it names none, as zenoh ends it.",
+      "changes_bullets": [
+        "chore(gates): Name the interest timeout's legs and public type.",
+        "refactor(session-core): Drop the history mark no reader has.",
+        "fix(capi-coop): End a snapshot no peer answers at the document's wait."
+      ],
+      "verification_bullets": [
+        "46 named tests in five crates, two of them red before; clippy in twelve forms; size-verdict -16/-112/-160, RAM 0; on the merge, every target of wz-capi-coop with listen and of wz-capi-c checked"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the swap branch meets it in five files and is restacked after it"
+      ]
+    },
+    "Round 5682": {
+      "decision_summary": "Play the upstream programs on Linux in two parts at once, and judge the perf pair by what it loses rather than by the host's name.",
+      "changes_bullets": [
+        "fix(scripts): Judge pico's perf pair by its cause, not by the OS.",
+        "feat(scripts): Play pico's programs on Linux in two parts at once.",
+        "fix(scripts): Judge the perf pair on Windows as one its host carries.",
+        "docs(release-proof): Say how pico's programs are built once.",
+        "feat(scripts): Build pico's programs once for many Windows runs.",
+        "feat(scripts): Give each play of pico's programs its own addresses.",
+        "build(bx): Declare the memory zenoh-pico's Windows run builds in.",
+        "fix(scripts): Join zenoh-pico's groups on the adapter it sends by.",
+        "feat(scripts): List the most seconds a scenario's turn can take."
+      ],
+      "verification_bullets": [
+        "runner selftest 380, windows_run selftest 40, four arms red before"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "no hosted run has timed the two parts"
+      ]
+    },
+    "Round 5683": {
+      "decision_summary": "Read a leg with no feature as its crate's default form, so the non-default test lane plays its legs again.",
+      "changes_bullets": [
+        "fix(legs): Run a leg that names no feature, its crate's default form."
+      ],
+      "verification_bullets": [
+        "row_table and nondefault_legs selftests; shellcheck; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the lane has not judged a leg since 2026-12-12, so its first run may show reds it hid"
+      ]
+    },
+    "Round 5684": {
+      "decision_summary": "Name the library's threads by what they serve, and judge every name a role carries by the public-name rules before it ships.",
+      "changes_bullets": [
+        "fix(abi): Hold a thread's role to the names a library may ship.",
+        "fix(platform): Name the library's threads in the zext namespace."
+      ],
+      "verification_bullets": [
+        "3 named tests; abi_register selftest 251 and check; clippy in five forms; size-verdict nostd 0, RAM 0; on the merge, every target of wz-capi-pico and wz-host-sync with thread-names checked"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "thread names set through std and tokio builders are not read by the gate yet"
+      ]
+    },
+    "Round 5685": {
+      "decision_summary": "Say what a stalled perf receiver lost and when, and play the upstream programs against the router the interop cache keeps.",
+      "changes_bullets": [
+        "feat(ci): Play pico's programs with the router interop cached.",
+        "fix(oracle-store): Keep a router a cache restored at the pin.",
+        "feat(scripts): Say what a stalled pico receiver lost, and when.",
+        "fix(scripts): Judge pico's perf pair by its cause, not by the OS.",
+        "feat(scripts): Play pico's programs on Linux in two parts at once.",
+        "fix(scripts): Judge the perf pair on Windows as one its host carries.",
+        "docs(release-proof): Say how pico's programs are built once.",
+        "feat(scripts): Build pico's programs once for many Windows runs.",
+        "feat(scripts): Give each play of pico's programs its own addresses.",
+        "build(bx): Declare the memory zenoh-pico's Windows run builds in.",
+        "fix(scripts): Join zenoh-pico's groups on the adapter it sends by.",
+        "feat(scripts): List the most seconds a scenario's turn can take."
+      ],
+      "verification_bullets": [
+        "runner selftest 387, seven arms red before; 15 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "neither cache path has run on a hosted runner"
+      ]
+    },
+    "Round 5686": {
+      "decision_summary": "Take a group's lock before the peer its record is judged by is read, so a build with groups, threads and interceptors compiles.",
+      "changes_bullets": [
+        "fix(capi-coop): Take a group's lock before its record's judge is read."
+      ],
+      "verification_bullets": [
+        "the form did not compile before; cargo check of zenoh now rc 0 on this commit, which is main and one file"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "layers E6i and E6j are played on this commit"
+      ]
     }
   },
   "inventory_entries": {

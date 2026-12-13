@@ -143,7 +143,7 @@ pub(super) const GROUP_MEMBERS: usize = caps::MAX_GROUP_MEMBERS;
 /// A group's member table: the session core's dispatcher of the group's session, its peer rows the
 /// members it admitted. One table for both forms of the session, so a holder reads either alike. What the session's watchers of its faces are told of the members is
 /// the face table's: each member is a peer row of the group's face there.
-#[cfg(any(feature = "query", test))]
+#[cfg(any(feature = "query", feature = "publish-fallback", test))]
 type MemberTable =
     wz_session_core::multicast_dispatch::MulticastDispatcher<GROUP_MEMBERS, crate::PeerGrowth>;
 
@@ -2035,8 +2035,9 @@ impl<
     }
 
     /// Whether a member of the group now is the node `node` names, by the id its JOIN gave: a get
-    /// addressed to that node that no link reaches is asked of such a group alone.
-    #[cfg(feature = "query")]
+    /// addressed to that node that no link reaches is asked of such a group alone, and a write so
+    /// addressed is sent on one such group.
+    #[cfg(any(feature = "query", feature = "publish-fallback"))]
     pub(super) fn holds_member(&self, node: &wz_session_core::session_zid::SessionZid) -> bool {
         !self.has_ended()
             && self.table().is_some_and(|table| {
@@ -2373,7 +2374,7 @@ impl<
 
     /// The group's member table, which this face holds and the group's session is stepped over by
     /// the read; `None` before a session built it.
-    #[cfg(feature = "query")]
+    #[cfg(any(feature = "query", feature = "publish-fallback"))]
     fn table(&self) -> Option<&MemberTable> {
         // SAFETY: a face of the group is read under the session's lock. The read that steps the
         // group's session holds that lock whenever it changes the table's rows, and one that hands
@@ -4774,6 +4775,10 @@ pub(super) struct GroupPut<'a> {
     /// The buffer the payload lies in, which a group of shared memory is sent the descriptor of
     /// (`GroupTx::publish`).
     pub(super) shm: super::InShm<'a>,
+    /// The caller's report of the put's sends, link by link, which each group's leg notes; `None`
+    /// for a put that states none.
+    #[cfg(wz_write_reports)]
+    pub(super) report: Option<&'a super::link_report::ReportedLegs<'a>>,
 }
 
 /// What a read does with a group between two turns of its own ([`read_awaited`]): one step of

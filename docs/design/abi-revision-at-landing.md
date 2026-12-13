@@ -230,10 +230,12 @@ verification to minutes):
    own), the reasons the baselines record and what each pending record says hold public names alone:
    no path of the repository, no file, module or type of a source tree, no option of a program, no
    commit, round or debt item, and no name of wz's that the family's shipped headers do not hold.
-   What is public is read from those headers, so no list is kept, and from the roles the library's
-   sources declare (`ThreadRole::new("<role>")`), since a thread's name is shown by a debugger and
-   the host's process tools. A filed revision that says one is
-   corrected by a correction record; the row itself never changes;
+   What is public is read from those headers, so no list is kept. A filed revision that says one is
+   corrected by a correction record; the row itself never changes. The name of each role of the
+   library's threads is read where the sources declare it (`ThreadRole::new("<role>")`) and held to
+   the rules a package holds the library's bytes to (`shipped_names.py`), since a debugger and the
+   host's process tools show it and the library that ships holds it: a role named by the core is
+   refused, and one in the extension's namespace (`zext-<what it does>`) is public;
 7. **main holds no pending record**: pre-push gate 1b (`abi_register.py --landed <sha>:`)
    refuses a push to `main` whose commit holds a file under `docs/abi/pending/`.
 

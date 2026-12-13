@@ -116,6 +116,11 @@
 //! (`get-to-peer`), a get addressed to one node that falls back to the groups holding it takes
 //! that member's replies and Final alone (`src/engine/group.rs`, `RowCells`).
 //!
+//! And of whether a write fills its caller's report of its sends, as the cfg `wz_write_reports`
+//! reads it: where the build reports sends (`link-report`) and each face's leg is sent apart
+//! (`wz_face_places`) or under the send lock (`wz_send_lock`), the take that decides a write
+//! notes its faces and each leg, a group's too, settles its own (`src/engine/link_report.rs`).
+//!
 //! And of whether the session's state owns a plane its engine reaches by a handle that counts
 //! nothing, as the cfg `wz_state_planes`: the queryables' (`queryable`), the watchers of its faces
 //! (`connectivity`) and the declaration watches (`remote-declaration-watch`,
@@ -198,6 +203,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_own_snapshot)");
     println!("cargo:rustc-check-cfg=cfg(wz_gossip_rows)");
     println!("cargo:rustc-check-cfg=cfg(wz_group_senders)");
+    println!("cargo:rustc-check-cfg=cfg(wz_write_reports)");
     // A get addressed to one node may fall back to the groups that hold it, and then takes that
     // member's replies and Final alone: the read of a group names the member each record came from
     // where the build joins groups (`group`) and addresses gets (`get-to-peer`).
@@ -293,6 +299,13 @@ fn main() {
     // A face's place is a lock of its own only where the face's locks are made: in the one-lock
     // form it is a flag the session's lock keeps, so every face shares that one place.
     let face_places = takes_faces && !one_lock && set("CARGO_FEATURE_FACE_SEND_PLACES");
+    // A write's report of its sends is filled where each face's leg is sent apart or under the
+    // send lock: the take that decides the write notes the faces it goes to by their places, and
+    // each leg settles its own once the take let the session go. The forms whose one leg holds
+    // the session send by no face's place and refuse a report.
+    if set("CARGO_FEATURE_LINK_REPORT") && (face_places || send_lock) {
+        println!("cargo:rustc-cfg=wz_write_reports");
+    }
     if takes_faces {
         if face_places {
             println!("cargo:rustc-cfg=wz_face_places");

@@ -1275,6 +1275,12 @@ def selftest() -> int:
     assert [[leg.idx for leg in k.legs] for k in split] == [[0], [8]], split
     assert split[1].spelling.dep_features == ("wz-dep/q",) and build_argv(split[1])[3:6] == [
         "--no-default-features", "--features", "default,x,y,wz-dep/q"], build_argv(split[1])
+    # Red if a record of no feature argument, a package in its own default form, is refused or is
+    # built as anything but what the defaults resolve to.
+    resolved[("a", False, ())] = ("default",)
+    (plain,) = group(parse_records(rec(9, "a:*:9", "a", "") + "\n"), resolve)
+    assert leg_argv(plain.legs[0])[:4] == ["test", "-p", "a", "--quiet"], leg_argv(plain.legs[0])
+    assert build_argv(plain)[3:6] == ["--no-default-features", "--features", "default"], build_argv(plain)
     by_first = {k.legs[0].idx: k for k in keys}
     assert [leg.idx for leg in by_first[0].legs] == [0, 1] and by_first[0].targets is None
     # Legs that each name a target build exactly the union of the targets.
