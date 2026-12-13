@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Define again the check that each C library build ends with, which its six callers could not find.
+'''
+changes = '''
+- fix(ci): Define the check each C library build ends with.
+'''
+verification = '''
+- the script sources and names the function; Layer Epico runs on this commit
+'''
+carry = '''
+- none
+'''
