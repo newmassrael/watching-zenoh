@@ -1304,6 +1304,11 @@ pub mod publish_options;
 #[cfg(feature = "alloc")]
 pub mod handed;
 
+// What a publish sent under promises keeps of its faces: each face's promise and what its egress
+// gate answered, at the face's place. Gated as the set of faces it names them by is.
+#[cfg(feature = "alloc")]
+pub mod promises;
+
 // What one query asks for, independent of the runtime that sends it (`QueryOptions`, the
 // default timeout, the consolidation a requester transmits and applies). Moved down from
 // `wz-runtime-tokio`, which re-exports it, so a session on any runtime asks with one set of
