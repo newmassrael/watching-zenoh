@@ -8357,6 +8357,77 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5712": {
+      "decision_summary": "Size the group sockets' receive buffers from the build's own limits, and send and read a group's datagrams in bursts behind switches that are off.",
+      "changes_bullets": [
+        "build(session-core): Regenerate three machines from the feature list.",
+        "docs(group): Wrap the burst and coalesce comments to the column.",
+        "fix(runtime-posix): Log a burst read's failure by call and code.",
+        "fix(engine): Wait out the session's own hold of a face's place.",
+        "fix(group): Wait out the session's own hold of a group's place.",
+        "test(group): Judge the run of puts by the wait, not the host's load.",
+        "feat(group): Read a group in bursts only under group-rx-burst.",
+        "refactor(net): Make a receive's one room a fold of the burst body.",
+        "feat(policy): Carry group-tx-coalesce as a capability, off by default.",
+        "refactor(net): Read a socket's receives and bursts by one body.",
+        "fix(group): Wait for a frame's drive, never drop a put behind it.",
+        "feat(group): Send a put's open frame at the waiting read's step."
+      ],
+      "verification_bullets": [
+        "279 and 219 tests in two forms and the conformance digest on the merge; posix, mcu and policy tests before it; clippy of nine crates; size-verdict 0/0/0, RAM 0; 14 static gates; regen-codegen"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "clippy and size were not read again on the merged tip"
+      ]
+    },
+    "Round 5713": {
+      "decision_summary": "Ask for a kept generation under the toolchain a fleet run binds, so a result another machine made is found before a landing.",
+      "changes_bullets": [
+        "fix(land): Look a generator's result up as the runs keep it."
+      ],
+      "verification_bullets": [
+        "selftest, with a red where the bound line is taken out; the real item that was refused answers 0 in 0.8 s; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5714": {
+      "decision_summary": "Send a session's messages through the lent path alone, and drop the copies that own what they send.",
+      "changes_bullets": [
+        "fix(capi-coop): Link no owned send for a promise that holds no message."
+      ],
+      "verification_bullets": [
+        "the named tests and clippy of the branch; the shipped Linux library -16,440 bytes of text; no owned send name is left in it"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the largest share left of the publication targets is the pass over the nodes, 6,104 bytes"
+      ]
+    },
+    "Round 5715": {
+      "decision_summary": "Say one warning when a liveliness query ends by the time its document gives it.",
+      "changes_bullets": [
+        "feat(capi-coop): Warn where a snapshot ends by the document's wait."
+      ],
+      "verification_bullets": [
+        "13 named tests, red where the warning is off; clippy in three forms; size 0/0/0, RAM 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the bytes of a build with its log on were not read"
+      ]
     }
   },
   "inventory_entries": {
