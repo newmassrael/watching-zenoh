@@ -6109,6 +6109,22 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5584": {
+      "decision_summary": "x",
+      "changes_bullets": [
+        "refactor(wz-session-core): Write each VLE of wz by one encoder.",
+        "test(wz-session-core): Hold every VLE write to the codec's bytes."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -432/-208/-224; x"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
