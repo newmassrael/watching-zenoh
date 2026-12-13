@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Hold by a test that a frame a stream took in part is finished before the next, and record zenoh-pico's torn batch as a defect not followed.
+'''
+changes = '''
+- docs(census): Exclude the short-write tests from the logic census.
+- docs(parity): Record pico's peer send that tears a short-written batch.
+- test(coop): Finish a frame the stream took in part before the next.
+'''
+verification = '''
+- coop short_writes named tests; citation gate --check pass; tests and docs only
+'''
+carry = '''
+- none
+'''
