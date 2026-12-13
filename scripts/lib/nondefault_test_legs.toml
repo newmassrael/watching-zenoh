@@ -405,13 +405,12 @@
 "wz-capi-c:session::coop_engine::tests::a_build_without_vsock_refuses_a_vsock_endpoint:abcec67a os-host" = ""
 "wz-capi-c:session::coop_engine::tests::a_build_without_vsock_refuses_a_vsock_endpoint:abcec67a peer" = ""
 
-# A peer on the cooperative engine answers the Scouts of its scouting group (`peer`, which
-# turns the engine's `scout-answer` on): a client's lookup opens to it, and a build that
-# scouts without `peer` opens a peer nobody finds.
+# A peer on the cooperative engine answers the Scouts of its scouting group (`peer-scouting`,
+# which turns the engine's `scout-answer` on): a client's lookup opens to it.
 "wz-capi-c:session::coop_engine::tests::a_client_finds_a_peer_that_answers_its_scouting_group:105a79fa" = "wz-capi-c|hook|session::coop_engine::tests::a_client_finds_a_peer_that_answers_its_scouting_group|"
 "wz-capi-c:session::coop_engine::tests::a_client_finds_a_peer_that_answers_its_scouting_group:105a79fa -default" = ""
 "wz-capi-c:session::coop_engine::tests::a_client_finds_a_peer_that_answers_its_scouting_group:105a79fa os-host" = ""
-"wz-capi-c:session::coop_engine::tests::a_client_finds_a_peer_that_answers_its_scouting_group:105a79fa peer" = ""
+"wz-capi-c:session::coop_engine::tests::a_client_finds_a_peer_that_answers_its_scouting_group:105a79fa peer-scouting" = ""
 
 # The answer to a peer's Interest on the cooperative engine: a client's liveliness get is
 # answered by its peer's token under the session's `interest-answer` policy and by none with
@@ -461,6 +460,14 @@
 "wz-capi-c:session::coop_engine::tests::a_peer_that_dials_twice_holds_one_transport_over_two_links:74155bca os-host" = ""
 "wz-capi-c:session::coop_engine::tests::a_peer_that_dials_twice_holds_one_transport_over_two_links:74155bca peer" = ""
 "wz-capi-c:session::coop_engine::tests::a_peer_that_dials_twice_holds_one_transport_over_two_links:74155bca transport_multilink" = ""
+
+# A peer of a build without `peer-scouting` is a peer still: it listens, dials and holds its start
+# window, and uses its scouting group for nothing, beside a build's own scout (`scout`).
+"wz-capi-c:session::coop_engine::tests::a_peer_without_its_scouting_:49f86ec1" = "wz-capi-c|hook|session::coop_engine::tests::a_peer_without_its_scouting_|"
+"wz-capi-c:session::coop_engine::tests::a_peer_without_its_scouting_:49f86ec1 -default" = ""
+"wz-capi-c:session::coop_engine::tests::a_peer_without_its_scouting_:49f86ec1 os-host" = ""
+"wz-capi-c:session::coop_engine::tests::a_peer_without_its_scouting_:49f86ec1 peer" = ""
+"wz-capi-c:session::coop_engine::tests::a_peer_without_its_scouting_:49f86ec1 scout" = ""
 
 # A peer's listener of the cooperative engine takes the buffers its config states for `tcp/`
 # links, under its endpoint's own, read back from the kernel.
@@ -4971,6 +4978,14 @@
 "wz-capi-pico:session::preset_open_tests::an_open_over_both_stacks_reads_a_region_of_its_own:8944161a" = "wz-capi-pico|hook|session::preset_open_tests::an_open_over_both_stacks_reads_a_region_of_its_own|"
 "wz-capi-pico:session::preset_open_tests::an_open_over_both_stacks_reads_a_region_of_its_own:8944161a app-transport" = ""
 "wz-capi-pico:session::preset_open_tests::an_open_over_both_stacks_reads_a_region_of_its_own:8944161a link-settings" = ""
+
+# A peer of a build that does not scout (`session::read_open_tests::`, no `scout` and no
+# `scout-mcu` beside `peer`): it listens and dials, and is refused where it names no locator.
+"wz-capi-pico:session::read_open_tests::a_peer_that_does_not_scout_listens_and_dials:4782d19a" = "wz-capi-pico|hook|session::read_open_tests::a_peer_that_does_not_scout_listens_and_dials|"
+"wz-capi-pico:session::read_open_tests::a_peer_that_does_not_scout_listens_and_dials:4782d19a -default" = ""
+"wz-capi-pico:session::read_open_tests::a_peer_that_does_not_scout_listens_and_dials:4782d19a link-tcp" = ""
+"wz-capi-pico:session::read_open_tests::a_peer_that_does_not_scout_listens_and_dials:4782d19a os-host" = ""
+"wz-capi-pico:session::read_open_tests::a_peer_that_does_not_scout_listens_and_dials:4782d19a peer" = ""
 
 # The cooperative engine's dispatch in a build with the program's transport: the host's links
 # and the program's are one type of links, so the engine is built once
