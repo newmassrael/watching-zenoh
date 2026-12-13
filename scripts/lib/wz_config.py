@@ -2233,7 +2233,7 @@ LIMIT_KEYS = {"id", "kconfig", "default", "help",
               "storage", "scope", "binding_heap", "binding_fixed", "read", "read_by",
               "read_by_feature", "wire",
               "kind", "driven", "range", "most", "on_heap", "zero_unbounded", "upstream",
-              "pico_preset", "zenoh_preset", "crate", "open_count", "process_open_count",
+              "pico", "pico_preset", "zenoh_preset", "crate", "open_count", "process_open_count",
               "derived", "opening", "no_os", "default_from"}
 # Where the machines of a limit's scope read it (deploy/wz-config.toml, "Limits"): from the
 # snapshot their creator hands them, or still from the build's value. A statement of a limit read
@@ -2288,6 +2288,13 @@ LIMIT_UPSTREAM_NONE = "none"
 # and the defconfig of every other original turns it off, so a build of another preset keeps the
 # declared defaults.
 LIMIT_PRESET_KEYS = {"value", "derived", "reason"}
+# What zenoh-pico bounds a limit by where neither a value switch of its own anchors to it nor a
+# preset states another bound (`[limit.pico]`): `bound` is `same` where a constant of its source is
+# the limit's default, which `reason` cites, or `none` where it has no such bound, `reason` saying
+# what it does instead. A limit that states none of the three is one nobody held to zenoh-pico
+# (`pico_statement_findings`).
+LIMIT_PICO_KEYS = {"bound", "reason"}
+LIMIT_PICO_BOUNDS = ("none", "same")
 LIMIT_PRESET_SWITCH = "WZ_LIMITS_ZENOH_PICO"
 # The zenoh preset (`[limit.zenoh_preset]`) raises a bound upstream zenoh has none of, where the
 # declared default would bind a zenoh preset's program before upstream's does: `value`, over the
@@ -2673,6 +2680,51 @@ def validate_limit_presets(data: dict) -> list[str]:
         if lid in anchored:
             out.append(f"{where}: a zenoh-pico value switch anchors to it, so its default is "
                        f"pico's own constant and it has no preset")
+    return out
+
+
+def limit_pico_problems(lid: str, lim: dict) -> list[str]:
+    """What is wrong with a limit's `[limit.pico]` (`LIMIT_PICO_KEYS`): its form, and a `same` that
+    cites no line of zenoh-pico. Whether a limit states one is `pico_statement_findings`'."""
+    import upstream_citation_anchor_gate as anchors
+
+    if "pico" not in lim:
+        return []
+    where, stated = f"limit `{lid}`", lim["pico"]
+    if not isinstance(stated, dict) or set(stated) != LIMIT_PICO_KEYS:
+        return [f"{where}: `pico` is a table of `bound` and `reason`"]
+    out: list[str] = []
+    if stated["bound"] not in LIMIT_PICO_BOUNDS:
+        out.append(f"{where}: `pico.bound` is one of {', '.join(LIMIT_PICO_BOUNDS)}")
+    reason = stated["reason"]
+    if not isinstance(reason, str) or not reason.strip():
+        out.append(f"{where}: its `pico` states no reason")
+    elif stated["bound"] == "same" and not anchors.PICO_ANCHOR_CITE.search(reason):
+        out.append(f"{where}: its `pico` says zenoh-pico has its default as a bound and cites no line of "
+                   f"it (`{anchors.PICO_ROOT}/<path>` @ `<needle>`)")
+    return out
+
+
+def pico_statement_findings(decl: dict) -> list[str]:
+    """Each default of the declaration that says nothing of zenoh-pico's, which wz's defaults are
+    held to (owner, 2026-12-14): a policy with no value of zenoh-pico's in its `original_default`,
+    and a limit that has not exactly one of a zenoh-pico value switch that anchors to it, a
+    `pico_preset` and a `pico`. A capability's is `validate_upstream_defaults`', and that zenoh-pico
+    has no switch of a capability declared to have none is `upstream_switch_map.py`'s."""
+    out = [f"policy `{pol['id']}`: it does not say what zenoh-pico does; state `zenoh-pico` in its "
+           f"`[policy.{ORIGINAL_DEFAULT_KEY}]`, the `default` where that is its value"
+           for pol in decl["policies"] if "zenoh-pico" not in (pol.get(ORIGINAL_DEFAULT_KEY) or {})]
+    anchored = {lid for _, lid in limit_rows(decl)}
+    for lim in decl["limits"]:
+        stated = [what for what, there in (("a value switch that anchors to it", lim["id"] in anchored),
+                                           ("a `pico_preset`", "pico_preset" in lim),
+                                           ("a `pico`", "pico" in lim)) if there]
+        if not stated:
+            out.append(f"limit `{lim['id']}`: it does not say what zenoh-pico bounds it by; state "
+                       "`[limit.pico]`, with `none` where zenoh-pico has no such bound")
+        elif len(stated) > 1:
+            out.append(f"limit `{lim['id']}`: {' and '.join(stated)} each say what zenoh-pico bounds it "
+                       "by; state it once")
     return out
 
 
@@ -3298,6 +3350,7 @@ def validate_limits(limits: list[dict]) -> list[str]:
         out += limit_read_problems(lid, lim)
         out += limit_kind_problems(lid, lim)
         out += limit_upstream_problems(lid, lim, config_paths)
+        out += limit_pico_problems(lid, lim)
         out += limit_zenoh_build_problems(lid, lim, members)
         if not re.fullmatch(r"[A-Z][A-Z0-9_]*", str(lid)):
             out.append(f"limit `{lid}`: an id is a Rust constant name, SCREAMING_SNAKE_CASE")
@@ -3397,8 +3450,8 @@ POLICY_RUN_TIME_SELECTION = "WZ_POLICY_RUN_TIME_SELECTION"
 # generated domain of the policy reads it, so a build without the code allows upstream's value
 # alone; a feature of its own, because the capability's code is the ABI's, not the session core's.
 CARRIER_FEATURE_PREFIX = "carries-"
-# The table of a policy that states an original's own value where it is not the policy's
-# `default`, keyed by the original (`BASE_ABI`): a policy read by more than one ABI is declared at
+# The table of a policy that states an original's own value, keyed by the original (`BASE_ABI`):
+# zenoh-pico's in every policy, and another's where it is not the policy's `default`. A policy read by more than one ABI is declared at
 # one original's behaviour, and each other original's own build (its defconfig, its statement, the
 # session an ABI that stands in for it opens, `SessionPolicy::of_original`) has its own.
 ORIGINAL_DEFAULT_KEY = "original_default"
@@ -3653,8 +3706,8 @@ def wire_code_problems(pid: str, pol: dict, choices: list) -> list[str]:
 
 def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) -> list[str]:
     """What is wrong with a policy's `original_default`: a table of an original (`BASE_ABI`) to
-    the value its own build gives the policy, one of the policy's values and not its `default`;
-    `on` of a carried policy only for an original whose ABI the capability reaches
+    the value its own build gives the policy, one of the policy's values, and zenoh's or zenoh-c's
+    not its `default` (zenoh-pico's is stated in every policy, `pico_statement_findings`); `on` of a carried policy only for an original whose ABI the capability reaches
     (`cap_abis`, each capability's `abis`)."""
     if ORIGINAL_DEFAULT_KEY not in pol:
         return []
@@ -3671,7 +3724,7 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
                        f"original ({', '.join(BASE_ABI)})")
         elif value not in values:
             out.append(f"{where}: {original}'s value {value!r} is not one of its values")
-        elif value == pol.get("default"):
+        elif value == pol.get("default") and original != "zenoh-pico":
             out.append(f"{where}: {original}'s value is its `default`; state it only where "
                        f"{original}'s own build differs")
         elif ("capability" in pol and value == "on"
@@ -7494,7 +7547,8 @@ def own_defaults(pol: dict) -> dict[str, str]:
     """The originals whose own build gives `pol` a value other than its declared default, and that
     value (`ORIGINAL_DEFAULT_KEY`), in the order of `BASE_ABI`."""
     own = pol.get(ORIGINAL_DEFAULT_KEY) or {}
-    return {original: own[original] for original in BASE_ABI if original in own}
+    return {original: own[original] for original in BASE_ABI
+            if own.get(original, pol["default"]) != pol["default"]}
 
 
 def rust_of_original_init(field: str, name: str) -> list[str]:
@@ -10179,6 +10233,7 @@ def cmd_check() -> int:
     if "kconfig-policies" not in files and KCONFIG_POLICIES.exists():
         findings.append(f"{KCONFIG_POLICIES.relative_to(ROOT)} exists, but the declaration has no "
                         "policy: remove it")
+    findings += pico_statement_findings(decl)
     findings += check_policy_reads(CRATES_ROOT)
     for image in decl["images"]:
         findings += image_route_findings(decl, image, image_policy_env(decl, image))
@@ -12343,6 +12398,48 @@ Close early.
            validate_decl(with_own(with_policy, "wire-mode", {"zenoh-pico": "off"})) == [])
     expect("an original's own value that is the policy's default is refused",
            own_refused("wire-mode", {"zenoh-c": "os-default"}, "zenoh-c's value is its `default`"))
+    expect("zenoh-pico's own value is stated where it is the default too, and gives no original a value "
+           "of its own",
+           validate_decl(with_own(with_policy, "wire-mode", {"zenoh-pico": "os-default"})) == []
+           and own_defaults({"default": "os-default", ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "os-default"}}) == {}
+           and own_defaults({"default": "os-default", ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off"}})
+           == {"zenoh-pico": "off"})
+    # Every default says what zenoh-pico's is.
+    declared = load_decl()
+
+    def said_of_pico(**change: list) -> list[str]:
+        return pico_statement_findings({**declared, **change})
+
+    def without(rows: list[dict], key: str, at: int) -> list[dict]:
+        return [{k: v for k, v in row.items() if i != at or k != key} for i, row in enumerate(rows)]
+
+    pols, lims = declared["policies"], declared["limits"]
+    bounded = next(i for i, lim in enumerate(lims) if "pico" in lim)
+    preset_at = next(i for i, lim in enumerate(lims) if "pico_preset" in lim)
+    anchored_at = next(i for i, lim in enumerate(lims) if lim["id"] in {lid for _, lid in limit_rows(declared)})
+    none_said = {"bound": "none", "reason": "zenoh-pico has none."}
+    expect("every policy and limit of the declaration says what zenoh-pico's is", said_of_pico() == [])
+    expect("a new policy that says nothing of zenoh-pico is a finding",
+           any(f.startswith(f"policy `{pols[0]['id']}`") for f in
+               said_of_pico(policies=without(pols, ORIGINAL_DEFAULT_KEY, 0)))
+           and len(said_of_pico(policies=[{**pols[0], ORIGINAL_DEFAULT_KEY: {"zenoh": "on"}}])) == 1)
+    expect("a new limit that says nothing of zenoh-pico is a finding",
+           any(f.startswith(f"limit `{lims[bounded]['id']}`: it does not say") for f in
+               said_of_pico(limits=without(lims, "pico", bounded)))
+           and any(f.startswith(f"limit `{lims[preset_at]['id']}`: it does not say") for f in
+                   said_of_pico(limits=without(lims, "pico_preset", preset_at))))
+    expect("a limit that says it twice is a finding",
+           all(any(f.startswith(f"limit `{lims[at]['id']}`: ") and f.endswith("state it once") for f in
+                   said_of_pico(limits=[{**lim, "pico": none_said} if i == at else lim
+                                        for i, lim in enumerate(lims)]))
+               for at in (preset_at, anchored_at)))
+    expect("a limit's `pico` has its bound and a reason, and cites the line where it is zenoh-pico's",
+           limit_pico_problems("L", {"pico": none_said}) == []
+           and limit_pico_problems("L", {}) == []
+           and limit_pico_problems("L", {"pico": {"bound": "same", "reason": "`vendor/zenoh-pico/a.h` @ `#define A 1`"}}) == []
+           and all(limit_pico_problems("L", {"pico": stated}) != [] for stated in (
+               "none", {"bound": "none"}, {**none_said, "value": 1}, {**none_said, "bound": "most"},
+               {**none_said, "reason": " "}, {**none_said, "bound": "same"})))
     expect("an original's own value that is no value of the policy is refused",
            own_refused("wire-mode", {"zenoh-pico": "loud"},
                        "zenoh-pico's value 'loud' is not one of its values"))
