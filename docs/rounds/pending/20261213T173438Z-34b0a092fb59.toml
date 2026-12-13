@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Step a group by one turn and one stop.
+'''
+changes = '''
+- refactor(group): Step a group by one turn and one stop.
+- test(capi-coop): Hold the order a group's session sends in.
+'''
+verification = '''
+- session-core group 151, coop group 163 in two forms, posix host-multicast 35; six mutations red; host-group over real sockets; clippy in ten forms; 14 static gates; size 0, -1,296, -1,616 and no RAM
+'''
+carry = '''
+- the group's put and receive instructions are counted after the landing
+'''
