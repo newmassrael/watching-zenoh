@@ -10248,6 +10248,47 @@
       "carry_forward_bullets": [
         "completeness of the store is the one C0 red left; the retired scripts refuse their judging mode on c0-retired-1218."
       ]
+    },
+    "Round 5821": {
+      "decision_summary": "Build a Windows package with a Rust release the caller names.",
+      "changes_bullets": [
+        "feat(package): Build a Windows package with a Rust release it names."
+      ],
+      "verification_bullets": [
+        "selftests of the packager and the library build green, five of them red without the change; 14 gates green; python and docs only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A build on Windows with a named release is run after the landing."
+      ]
+    },
+    "Round 5822": {
+      "decision_summary": "Start the pico library with the default behaviours zenoh-pico has.",
+      "changes_bullets": [
+        "test(capi-pico): Read the wire defaults in the simulated world.",
+        "refactor(capi-pico): Keep the walk for the opened group out of line.",
+        "refactor(capi-pico): Read the group a session joins in one walk.",
+        "refactor(capi-pico): Read no group a build's policy never joins.",
+        "refactor(session): Read a link's handshake deadline in one path.",
+        "test(session): Judge how long a silent end of a link is held.",
+        "test(capi-pico): Read the pico defaults off a listener's sockets.",
+        "feat(config): Say what zenoh-pico does in every default.",
+        "fix(capi-pico): State no receive cache, as no session keeps one.",
+        "feat(capi-pico): Read the interface policy of a listened group.",
+        "feat(limits): Build the pico library at zenoh-pico's own bounds.",
+        "feat(session): Let a failed establishment end with no Close."
+      ],
+      "verification_bullets": [
+        "nostd -96, pdef -64, api -96 against 8a5155b219; ship -1032 against main; RAM 0. 151 named tests green, the two wire tests in the simulated world with a red control."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The core presets (option C) follow on core-default-pico-1216."
+      ]
     }
   },
   "inventory_entries": {
