@@ -4,13 +4,14 @@
 //! `upstream-citation-anchor`: a claim about upstream must still mean something after upstream
 //! moves.
 //!
-//! The gate every hook and lane runs, as `scripts/wz-verify.sh upstream_citation_anchor_gate`:
-//! gate 2f of the pre-push hook, the C0 form leg and the Layer Z resolution leg of
-//! `scripts/run-ci.sh`, and the prose check of `scripts/append-round.sh`. It is the port of the
-//! script of the same name, whose output it gave byte for byte on a tree where the two readers
-//! agreed. That script now keeps only the resolver of the pinned checkout and the citation forms
-//! its importers use; the rule, the ratchets and every budget are this file's. The functions other
-//! gates imported from the script are `pub` here under the same names, so their ports call
+//! The gate three callers run, as `scripts/wz-verify.sh upstream_citation_anchor_gate`: the C0
+//! form leg and the Layer Z resolution leg of `scripts/run-ci.sh`, and the prose check of
+//! `scripts/append-round.sh`. No hook runs it, so those legs judge a landing after it is on main
+//! (the deferred row of `hook_default_region_gate`). It is the port of the script of the same
+//! name, whose output it gave byte for byte on a tree where the two readers agreed.
+//! That script now keeps only the resolver of the pinned checkout and the citation forms its
+//! importers use; the rule, the ratchets and every budget are this file's. The functions other gates
+//! imported from the script are `pub` here under the same names, so their ports call
 //! `crate::gates::upstream_citation_anchor_gate::scan` and the rest the way the Python did.
 //!
 //! # The rule
@@ -1842,7 +1843,7 @@ impl Budgets {
                 .map(|(seg, n)| (seg.to_string(), *n))
                 .collect(),
             rootless_total: 442,
-            pico_line: 296,
+            pico_line: 295,
             pico_bare: 117,
             basename_line: 1002,
         }

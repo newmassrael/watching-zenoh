@@ -55,8 +55,10 @@ use wz_session_core::callbacks::QueryableCallback;
 use super::CoopLinks;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::keyexpr_match::KeyFacts;
-use wz_session_core::query::QueryResponder;
-use wz_session_core::query_sink::{QueryRef, ReplyError, ReplyOut};
+use wz_session_core::query::{stage_answer, AnswerOf, HeldResponder};
+use wz_session_core::query_sink::{
+    AnswerParts, ErrParts, QueryAnswer, QueryRef, ReplyError, ReplyOut,
+};
 use wz_session_core::reply_acceptance::ReplyKeyExpr;
 use wz_session_core::reply_stage::{ReplyParts, StagesReplies};
 #[cfg(any(feature = "router", feature = "local-queryable"))]
@@ -178,20 +180,87 @@ impl<Abi: EngineCallbacks> QueryableCall<Abi> {
 /// the payload bound the session states (`MAX_REPLY_PAYLOAD_BYTES`) still refuses a longer one.
 /// The query's Final follows when its hold is let go of ([`Session::answer`]). The first reply
 /// holds the link's replies in that frame, through the record's `raised`, so the rest and the
-/// Final leave with it in one send at the end of the turn. The session core's one responder builds
-/// each reply and writes it through this ([`StagesReplies`]): the responder serves every engine,
-/// and the write is this engine's, over its links.
+/// Final leave with it in one send at the end of the turn. This is the responder a queryable's
+/// answer is written into ([`ReplyOut`]): each reply is built by the session core's one staging
+/// body ([`stage_answer`]) from the answer's record, which every engine shares, and written by
+/// this engine, over its links ([`ReplyTo`]).
 struct Replying<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
 {
+    to: ReplyTo<'a, L, C, Abi>,
+    /// The query's key, which a reply that names no key of its own goes under.
+    key: &'a str,
+    /// The responder identity each reply carries from the call that named it on.
+    responder: HeldResponder,
+    /// The timestamp stack each reply goes out with, from the call that gave it on.
+    #[cfg(feature = "pubsub-ts-stack")]
+    ts_stack: Option<wz_session_core::ts_stack::TsStack>,
+}
+
+/// Where a reply of one answer is written: by the engine, where the answer's record says.
+struct ReplyTo<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> {
     engine: &'a Session<L, C, Abi>,
     answer: &'a answering::Answer,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> StagesReplies
-    for Replying<'_, L, C, Abi>
+    for ReplyTo<'_, L, C, Abi>
 {
     fn stage_reply(&mut self, parts: ReplyParts<'_>) -> Result<(), ReplyError> {
         self.engine.send_reply(self.answer, parts)
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Replying<'_, L, C, Abi>
+{
+    /// Stage `answer` by the session core's one staging body, from the record of the answer, and
+    /// write the reply it makes where the record says: the one body of the engine's replies, which
+    /// `send` and `send_err` call.
+    #[inline(never)]
+    fn stage(&mut self, answer: QueryAnswer<'_>) -> Result<(), ReplyError> {
+        let record = self.to.answer;
+        let of = AnswerOf {
+            responder: self.responder.parts(),
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: self.ts_stack.as_ref(),
+            ..AnswerOf::new(
+                record.rid,
+                self.key,
+                record.facts,
+                record.accept,
+                record.qos,
+            )
+        };
+        stage_answer(&of, answer, &mut self.to)
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> ReplyOut
+    for Replying<'_, L, C, Abi>
+{
+    fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
+        self.stage(parts.into())
+    }
+
+    fn send_err(&mut self, parts: ErrParts<'_>) -> Result<(), ReplyError> {
+        self.stage(parts.into())
+    }
+
+    fn with_responder(&mut self, zid: &[u8], eid: u32) {
+        self.responder.set(zid, eid);
+    }
+
+    #[cfg(feature = "pubsub-ts-stack")]
+    fn with_ts_stack(&mut self, stack: &wz_session_core::ts_stack::TsStack) {
+        self.ts_stack = Some(stack.clone());
+    }
+
+    fn clear_responder(&mut self) {
+        self.responder.clear();
+    }
+
+    fn responder(&self) -> Option<(&[u8], u32)> {
+        self.responder.parts()
     }
 }
 
@@ -447,18 +516,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         write: impl FnOnce(&mut dyn ReplyOut) -> R,
     ) -> R {
         let mut replying = Replying {
-            engine: self,
-            answer,
-        };
-        let mut responder = QueryResponder::of_facts(
-            answer.rid,
+            to: ReplyTo {
+                engine: self,
+                answer,
+            },
             key,
-            answer.facts,
-            answer.accept,
-            answer.qos,
-            &mut replying,
-        );
-        write(&mut responder)
+            responder: HeldResponder::default(),
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: None,
+        };
+        write(&mut replying)
     }
 
     /// The record of the answer to `query`, which came in on the link of `generation`: what each
