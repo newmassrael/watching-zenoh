@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Serve a configuration file's metadata on the cooperative storage host.
+'''
+changes = '''
+- fix(wz-ap-demo): Serve a file's metadata on the coop engine.
+- fix(capi-coop): Take a group's lock before its record's judge is read.
+- test(wz-ap-demo): Hold a file's metadata to the coop storage host.
+'''
+verification = '''
+- the new test red before; 65 and 62 tests of wz-ap-demo; clippy in two forms; 14 static gates
+'''
+carry = '''
+- the layer E6h leg is played after this landing
+'''
