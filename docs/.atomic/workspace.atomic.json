@@ -9157,6 +9157,115 @@
       "carry_forward_bullets": [
         "lane_digest --check and the perf_matrix selftest are run beside the landing"
       ]
+    },
+    "Round 5758": {
+      "decision_summary": "Forget what a key was called by once a second link has come and gone.",
+      "changes_bullets": [
+        "fix(capi-coop): Forget a peer's kept naming once a link joined its face.",
+        "test(capi-coop): Compile a test's hold of a place where its test is."
+      ],
+      "verification_bullets": [
+        "the new test was red before; multilink tests 16; clippy in three forms; static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "size not read: the code is built only with read-team, which no judged image has"
+      ]
+    },
+    "Round 5759": {
+      "decision_summary": "Send a get that has room in its one pass.",
+      "changes_bullets": [
+        "refactor(capi-coop): Send a get with room in its one pass.",
+        "fix(capi-coop): Build a threaded session that makes no put.",
+        "test(capi-coop): Hold a get with room to its one pass."
+      ],
+      "verification_bullets": [
+        "coop 131, 103, 51; session-core 45; clippy in four forms; 14 static gates; size 0, -1184, -1056, ship -1296"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "put and get instruction counts are read beside the landing"
+      ]
+    },
+    "Round 5760": {
+      "decision_summary": "Read an array filled after its empty declaration, and resolve each leg's arguments beside it.",
+      "changes_bullets": [
+        "fix(run-ci): Resolve each leg's test arguments beside it.",
+        "fix(lane-digest): Read an array filled after its empty declaration."
+      ],
+      "verification_bullets": [
+        "lane_digest selftest 507; two repository judgements; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the form coverage gate and the lane C0s were not run"
+      ]
+    },
+    "Round 5761": {
+      "decision_summary": "Fail an undeclared lane input whatever tier its lane is of.",
+      "changes_bullets": [
+        "fix(lanes): Refuse a declaration the tree does not hold in any tier."
+      ],
+      "verification_bullets": [
+        "lane_digest 505, lane_decl 79, lanes_gate 55; lanes_gate --check over 212 lanes; wz-plan 9; clippy"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5762": {
+      "decision_summary": "Hold each group member's rejoin buffers in its table row.",
+      "changes_bullets": [
+        "refactor(group): Hold each member's rejoin buffers in its table row."
+      ],
+      "verification_bullets": [
+        "session-core group 148, coop group 166 in two forms; clippy in eight forms; size 0, -296, -208 and no RAM"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the watcher-row fix it stood on is on main from another item; no mutation run; no thumbv7em reading"
+      ]
+    },
+    "Round 5763": {
+      "decision_summary": "Judge a control message's extensions in a build without the handshake codecs.",
+      "changes_bullets": [
+        "fix(session-core): Judge a JOIN's and an OAM's chain in every build."
+      ],
+      "verification_bullets": [
+        "two tests red before in that form; 66, 80, 10 after; clippy in five forms; 18 static gates; size 0/0/0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5764": {
+      "decision_summary": "Reach a test's binary through a constant that holds it.",
+      "changes_bullets": [
+        "fix(gates): Reach a binary through a constant that holds it."
+      ],
+      "verification_bullets": [
+        "crossimpl_corpus selftest and 7 tests; repository judgements; 16 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the lane A4 is run on main after the landing"
+      ]
     }
   },
   "inventory_entries": {

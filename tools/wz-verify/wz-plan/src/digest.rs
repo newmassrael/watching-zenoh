@@ -5606,8 +5606,29 @@ pub fn tier_findings(
         .collect()
 }
 
-/// `check`: every declared lane of HEAD has a digest, read with a fixed machine, and no
-/// presubmit lane is opaque.
+/// `declaration_findings`: what an entry of any tier names that the tree does not hold. A package no
+/// workspace has makes its lane opaque, which a postsubmit lane may be for a command this reader
+/// cannot read; a name that went stale is no such debt.
+pub fn declaration_findings(
+    decls: &IndexMap<String, LaneDecl>,
+    tree: &Corpus,
+    spaces: &IndexMap<String, Workspace>,
+) -> Result<Vec<String>, Error> {
+    let mut out = vec![];
+    for (lane, entry) in decls {
+        let is_package = |spec: &str| !lane_graph::resolve(spaces, spec).is_empty();
+        for why in lane_decl::unresolved(entry, tree, &is_package)? {
+            out.push(format!(
+                "lane {lane}: {why}; its key does not hold what that stood for: correct it in {}",
+                lane_decl::DECL_PATH
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// `check`: every declared lane of HEAD has a digest, read with a fixed machine, every entry names
+/// what HEAD holds, and no presubmit lane is opaque.
 pub fn check(root: &Path) -> Result<i32, Error> {
     let fixed = |_: Option<&str>| -> Machine {
         ["rustc", "cargo", "cc", "python", "machine"]
@@ -5648,7 +5669,9 @@ pub fn check(root: &Path) -> Result<i32, Error> {
             Err(err) => return Err(err),
         }
     }
-    for finding in tier_findings(&ctx.decls, &opaque) {
+    let mut findings = declaration_findings(&ctx.decls, &ctx.base.tree, &ctx.base.spaces)?;
+    findings.extend(tier_findings(&ctx.decls, &opaque));
+    for finding in findings {
         eprintln!("lane_digest: FAIL -- {finding}");
         failed += 1;
     }
