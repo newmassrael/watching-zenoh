@@ -247,6 +247,35 @@ mod tests {
         assert_eq!(mailbox.waiting(), 0, "an asked query leaves its row");
     }
 
+    /// A posted query is offered at the QoS it states: the request QoS, which blocks, and a stated
+    /// `Drop` (the wire's default) kept as `Drop`, not read as unstated. Turned red by a row that
+    /// keeps no QoS of its own, or one that writes the request QoS over a stated `Drop`.
+    #[test]
+    fn a_posted_query_is_offered_at_the_qos_it_states() {
+        use wz_session_core::qos::CongestionControl;
+        let mailbox: GetMailbox<Sink, 2> = GetMailbox::new();
+        let blocking = GetRequest {
+            qos: GetRequest::request_qos(),
+            ..request("demo/a", b"")
+        };
+        assert_eq!(blocking.qos.congestion(), CongestionControl::Block);
+        mailbox.post(&blocking, Sink(1)).unwrap();
+        mailbox.post(&request("demo/b", b""), Sink(2)).unwrap();
+        let mut seen = Vec::new();
+        mailbox.drain(|request, sink| {
+            seen.push((sink, request.qos));
+            Disposition::Asked
+        });
+        assert_eq!(
+            seen,
+            [
+                (Sink(1), GetRequest::request_qos()),
+                (Sink(2), QosLevel::DEFAULT)
+            ]
+        );
+        assert_eq!(QosLevel::DEFAULT.congestion(), CongestionControl::Drop);
+    }
+
     #[test]
     fn a_query_that_cannot_be_asked_now_stays_whole_for_the_next_offer() {
         let mailbox: GetMailbox<Sink, 1> = GetMailbox::new();

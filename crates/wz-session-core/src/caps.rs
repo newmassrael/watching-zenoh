@@ -316,11 +316,6 @@ pub const CALLBACK_THREADS: usize = generated::CALLBACK_THREADS;
 /// row of the heap when none is vacant, and the table keeps it for the next open.
 pub const ENGINE_ROWS: usize = generated::ENGINE_ROWS;
 
-/// The threads a host process runs at once through the library: the records of the host's pool of
-/// threads (`wz-host-sync`'s `THREADS`, which reads this limit from the same declaration), a
-/// session's read task among them. A thread past them is refused, and the open that asked for it.
-pub const HOST_THREADS: usize = generated::HOST_THREADS;
-
 /// The owned samples a program holds through the C ABI at once: the slots of the process's pool of
 /// samples, reserved as [`HELD_SESSIONS`]'s is.
 pub const HELD_SAMPLES: usize = generated::HELD_SAMPLES;
@@ -596,6 +591,16 @@ pub const MAX_TIMERS: usize = generated::MAX_TIMERS;
 /// `MAX_TICKERS` limit): the rows of the table the session reserves when it opens. One more is
 /// refused.
 pub const MAX_TICKERS: usize = generated::MAX_TICKERS;
+
+/// The publishers of a session of the C ABI's cooperative engine gated on each link by their
+/// history at once (the deploy `MAX_GATED_PUBLISHERS` limit, `link-history-gate`): the rows of the
+/// table the session keeps beside its write filters'. One more is refused as the table full.
+pub const MAX_GATED_PUBLISHERS: usize = generated::MAX_GATED_PUBLISHERS;
+
+/// The links each gated publisher of a session of the C ABI's cooperative engine holds closed at
+/// once (the deploy `MAX_GATED_LINKS` limit, `link-history-gate`): each row's table is the fewer
+/// of this and the face sets the session holds. A link that comes up past them is not gated.
+pub const MAX_GATED_LINKS: usize = generated::MAX_GATED_LINKS;
 
 /// How many datagrams of a multicast group in a row a read of the C ABI's cooperative engine
 /// takes before it moves the session's links, timers and sweeps again (the deploy
