@@ -32,9 +32,7 @@
     },
     "wz-capi-c": {
       "activate": [],
-      "forward": [
-        "peer-scouting"
-      ]
+      "forward": []
     },
     "zenoh": {
       "activate": [
