@@ -3450,7 +3450,8 @@ def _selftest_artifact_root(decl: dict, expect, refuses) -> None:
         expect("a refused package left nothing in the checkout", not inside.exists())
         probe = subprocess.run(
             [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import wz_package; "
-             "print(sys.modules['build_normalization'].__cached__)", str(pathlib.Path(__file__).resolve().parent)],
+             "import build_normalization; print(build_normalization.__cached__)",
+             str(pathlib.Path(__file__).resolve().parent)],
             capture_output=True, text=True, check=False,
             env={**{k: v for k, v in os.environ.items() if k != "PYTHONPYCACHEPREFIX"}, ARTIFACT_ROOT_ENV: str(root)})
         expect("under an artifact root the bytecode of the modules the entry imports is kept under the root "
