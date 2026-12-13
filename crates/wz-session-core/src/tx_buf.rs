@@ -585,6 +585,71 @@ mod tests {
         );
     }
 
+    /// Every VLE write a sink offers writes the bytes the codec's slice sink writes at the same
+    /// width: each width form, the write that takes the width, and the codec's out-of-line write
+    /// over a sink of no known type, at each length boundary of the width and at the ninth byte.
+    /// Turned red by one of them encoding apart from the others and differing at a boundary, or
+    /// by the write that takes the width writing part of a VLE the buffer has no room for.
+    #[test]
+    fn every_vle_write_of_a_sink_writes_the_codec_bytes_at_its_width() {
+        use sce_forge_runtime::codec::SliceSink;
+        let widths: [(u32, &[u64]); 3] = [
+            (16, &[0, 0x7F, 0x80, 0x3FFF, 0x4000, 0xFFFF]),
+            (
+                32,
+                &[
+                    0,
+                    0x7F,
+                    0x80,
+                    0x1F_FFFF,
+                    0x20_0000,
+                    0x0FFF_FFFF,
+                    0x1000_0000,
+                    0xFFFF_FFFF,
+                ],
+            ),
+            (64, &[0, 0x80, (1 << 56) - 1, 1 << 56, 1 << 63, u64::MAX]),
+        ];
+        let mut compared = 0usize;
+        for (width, values) in widths {
+            for &v in values {
+                let mut reference = [0u8; 16];
+                let mut codec = SliceSink::new(&mut reference);
+                codec.write_vle_inner(v, width).unwrap();
+                let len = codec.position();
+                for form in 0..3 {
+                    let mut storage = [0u8; 16];
+                    let mut buf = SliceTxBuf::new(&mut storage);
+                    let mut sink = TxSink::over(&mut buf);
+                    let written = match (form, width) {
+                        (0, 16) => sink.write_vle_u16(u16::try_from(v).unwrap()),
+                        (0, 32) => sink.write_vle_u32(u32::try_from(v).unwrap()),
+                        (0, _) => sink.write_vle_u64(v),
+                        (1, _) => sink.write_vle_inner(v, width),
+                        _ => sce_forge_runtime::cold::put_vle(&mut sink, v, width),
+                    };
+                    written.unwrap();
+                    assert_eq!(
+                        buf.as_slice(),
+                        &reference[..len],
+                        "form {form} of {v:#x} at {width} bits"
+                    );
+                    compared += 1;
+                }
+            }
+        }
+        assert_eq!(compared, 3 * (6 + 8 + 6));
+        let mut storage = [0u8; 3];
+        let mut buf = SliceTxBuf::new(&mut storage);
+        assert!(TxSink::over(&mut buf)
+            .write_vle_inner(0x1000_0005, 32)
+            .is_err());
+        assert!(
+            buf.as_slice().is_empty(),
+            "nothing of a refused VLE is written"
+        );
+    }
+
     /// The rest of a slice buffer is one window, up to its hold, which a sink counts as written
     /// until it gives back what it did not fill. Turned red by a `reserve_rest` that leaves the
     /// length where it was, or by a `rewind_to` that counts from the buffer's start and not the

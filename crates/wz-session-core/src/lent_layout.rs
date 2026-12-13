@@ -492,6 +492,56 @@ mod tests {
         assert_eq!(compared, 9);
     }
 
+    /// A VLE a codec writer writes through the layout at each width is laid out as the codec
+    /// writes it at that width, in each of the three places; and one that finds no room, in a
+    /// window or in a sink in turn, counts as laid whole and leaves the layout refused. Turned red
+    /// by a width form of the layout's sink that encodes apart, or by a VLE past the window
+    /// counted short of its length.
+    #[test]
+    fn a_vle_at_each_width_is_laid_out_as_the_codec_writes_it() {
+        let mut compared = 0usize;
+        for (width, value) in [
+            (16u32, 0x80u64),
+            (16, 0xFFFF),
+            (32, 0x0FFF_FFFF),
+            (32, 0xFFFF_FFFF),
+            (64, 1 << 56),
+            (64, u64::MAX),
+        ] {
+            let mut expected = [0u8; 16];
+            let mut codec = SliceSink::new(&mut expected);
+            codec.write_vle_inner(value, width).expect("room");
+            let len = codec.position();
+            let (written, counted) = each_way(|out| {
+                let Ok(()) = out.write_vle_inner(value, width);
+            });
+            assert_eq!(
+                counted, len,
+                "{value:#x} at {width} bits: the codec's length"
+            );
+            assert_eq!(
+                written[..len],
+                expected[..len],
+                "{value:#x} at {width} bits"
+            );
+            compared += 1;
+        }
+        assert_eq!(compared, 6);
+
+        let mut short = [0u8; 2];
+        let mut out = Layout::window(&mut short);
+        out.vle(0x1000_0005);
+        assert_eq!(out.left(), None, "a VLE past the window");
+        assert_eq!(out.position(), 5, "counted whole");
+
+        let mut room = [0u8; 2];
+        let mut sink = SliceSink::new(&mut room);
+        let mut out = Layout::in_turn(&mut sink);
+        out.vle(0x1000_0005);
+        assert_eq!(out.counted(), 5, "counted whole");
+        assert_eq!(out.finish(), Err(CodecError::BufferOverflow));
+    }
+
     /// A sink that refuses is answered with its first refusal and is written nothing after it,
     /// while the layout goes on counting. Turned red by a layout that hands the sink the stores
     /// after its refusal, or forgets the refusal.
