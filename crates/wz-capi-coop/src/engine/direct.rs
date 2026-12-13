@@ -5034,6 +5034,12 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// ends no wait.
     #[cfg(any(feature = "listen", feature = "group"))]
     due_word: RowWord,
+    /// The word the room the row's links promise is counted in, lent to each link as it is placed
+    /// (`Session::place_link_session`, `wz_session_core::promise_word`): the row owns it, as the
+    /// table outlives each link it holds, so a permit a publish holds across the faces it asks,
+    /// with no face's place held, gives its room back here after the link it was promised on went.
+    #[cfg(wz_runtime_room_promises)]
+    promises: wz_session_core::promise_word::PromiseWord,
     /// The gate every send of the face's link resolves the link through (`FaceGate`): in the face,
     /// which stays where it lies for the engine's life. Declared last, so it is dropped after
     /// every part of the face whose drop may resolve a handle on it (the slot's, the send
@@ -5638,6 +5644,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).told_owed).write(AtomicBool::new(false));
             #[cfg(wz_plans)]
             super::plan::FaceLegs::init_at(addr_of_mut!((*at).legs));
+            #[cfg(wz_runtime_room_promises)]
+            addr_of_mut!((*at).promises).write(wz_session_core::promise_word::PromiseWord::new());
             #[cfg(any(feature = "listen", feature = "group"))]
             {
                 addr_of_mut!((*at).due_word).write(RowWord(
@@ -12970,6 +12978,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }),
                 #[cfg(not(any(feature = "listen", feature = "group")))]
                 due: None,
+                // SAFETY: the row lies where it was made for the engine's life
+                // (`DirectFace::init_at`), longer than any link it holds and than any permit of
+                // their promises, each held within a call on the engine; the word is made with the
+                // row and not made again while the row lives.
+                #[cfg(wz_runtime_room_promises)]
+                promises: Some(unsafe {
+                    wz_session_core::promise_word::PromiseLend::new(&face.promises)
+                }),
                 // Every send of the link's session resolves it through the face's gate, which the
                 // drop of the last link retired.
                 gate: &face.gate.0,

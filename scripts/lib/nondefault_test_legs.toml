@@ -1217,6 +1217,15 @@
 "wz-capi-coop:link_sets:::e25902b5" = "wz-capi-coop|hook|link_sets::|"
 "wz-capi-coop:link_sets:::e25902b5 set-reads" = ""
 
+# A listening peer's heap after the open where its links promise room, as the C library's
+# publish to a set of nodes builds them (`publish-targets`, in the shipped `c-library-form`):
+# a face accepted counts its promises in its row's word, so its making takes nothing of the heap
+# (`listener_heap::`).
+"wz-capi-coop:listener_heap:::9e662599" = "wz-capi-coop|hook|listener_heap::|"
+"wz-capi-coop:listener_heap:::9e662599 c-library-form" = ""
+"wz-capi-coop:listener_heap:::9e662599 listen" = ""
+"wz-capi-coop:listener_heap:::9e662599 publish-targets" = ""
+
 # A session's lookup as the first dial of its walk (`lookup-walk`): the look over a platform's
 # sockets in their arena place, opened as it begins and let go of as it ends (`look_up::tests`).
 "wz-capi-coop:look_up::tests:::f7c60ffa" = "wz-capi-coop|hook|look_up::tests::|"
@@ -7085,6 +7094,13 @@
 "wz-session-core:process_limits::snapshot:::bbbe4bea" = "wz-session-core|hook|process_limits::snapshot::|"
 "wz-session-core:process_limits::snapshot:::bbbe4bea process-runtime" = ""
 
+# The word a row counts its links' promises of room in (`room-promises`, on the storage profile
+# the link's trait is built on): counted until each permit drops, nothing held where no word is
+# lent, and a permit that outlives its word caught by a debug build (`promise_word::tests::`).
+"wz-session-core:promise_word::tests:::b94c5a78" = "wz-session-core|hook|promise_word::tests::|"
+"wz-session-core:promise_word::tests:::b94c5a78 room-promises" = ""
+"wz-session-core:promise_word::tests:::b94c5a78 storage-profile" = ""
+
 # A publish addressed to a set of nodes (`publish-targets`): the options carry the set for their
 # call, and no copy kept past it holds one.
 "wz-session-core:publish_options:::a443a241" = "wz-session-core|hook|publish_options::|"
@@ -7886,11 +7902,12 @@
 "wz-session-core:slot_map:::fb0f64a2 heap-tables-refused" = ""
 
 # A build that refuses the growable policy's tables (`heap-tables-refused`, which the C library on
-# the cooperative engine names): where a column's rows lie is one place, with no chunk flag, and
-# the constant a crate of that policy's tables refuses the selector by reads it. With the default
-# `alloc`, so the policy exists and its chunked column is what the selector takes out; on the
-# fixed backing (`bounded-heapless`), so no table of the build's own policy is of the refused one.
-"wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2" = "wz-session-core|hook|slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns|"
+# the cooperative engine names): a table's rows are found by its columns' layout, the growable
+# policy's one place where the build refuses its tables, and the constant a crate of that policy's
+# tables refuses the selector by reads it. With the default `alloc`, so the policy exists and its
+# paged column is what the selector takes out; on the fixed backing (`bounded-heapless`), so no
+# table of the build's own policy is of the refused one.
+"wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2" = "wz-session-core|hook|slot_map::tests::a_tables_rows_are_found_by_its_columns_layout|"
 "wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2 bounded-heapless" = ""
 "wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2 heap-tables-refused" = ""
 

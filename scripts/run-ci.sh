@@ -5278,6 +5278,10 @@ layer_c0_test_discipline() {
     # Windows runner; what a round can move under it, scripts/fuzz.sh's coverage and input bound,
     # the harness, the ledger's row and the adoption's refusals, is held here by its selftest.
     _runci_leg pico_windows_fuzz.selftest -- python3 scripts/lib/pico_windows_fuzz.py --selftest
+    # The size verdict of a tip (scripts/size-verdict.sh) runs on a session's own two trees and in
+    # no lane; its judgement of the receipts, by section and by the tools that built them, is held
+    # here by its selftest.
+    _runci_leg size_verdict.selftest -- python3 scripts/lib/size_verdict.py --selftest
     # A shipped C library holds no path of its build and no internal name (scripts/lib/shipped_names.py,
     # over the ship rule of build_normalization.py), and a repository that pins wz builds the library
     # by reference to wz's build alone (scripts/lib/capi_library_build.py, the fixture
