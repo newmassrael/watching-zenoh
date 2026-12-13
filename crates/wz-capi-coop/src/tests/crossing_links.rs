@@ -165,9 +165,21 @@ fn a_link_kept_in_place_of_another_ends_it_without_a_wait_on_its_peer() {
         let sim = Sim::new(seed);
         let a = node(&sim, 3, 0x11, crossing(CrossingLinks::TieByZid), |_| {});
         let b = node(&sim, 4, 0x99, crossing(CrossingLinks::TieByZid), |_| {});
-        a.attach_face(&port_of(4)).expect("the low node dials");
         b.attach_face(&port_of(3)).expect("the high node dials");
+        sim.turns_until("the high node's link", || {
+            a.faces_up() == 1 && b.faces_up() == 1
+        });
+        // The low node's link is the one the pair keeps, and comes up second.
+        let downs = counting_downs(&a);
+        a.attach_face(&port_of(4)).expect("the low node dials");
         watch_a_while(&sim);
+        if let Some(downs) = downs {
+            assert_eq!(
+                *downs.lock().unwrap(),
+                1,
+                "CONTROL, seed {seed:#x}: the first link was ended for the second"
+            );
+        }
         assert_eq!(
             (a.faces_up(), b.faces_up()),
             (1, 1),
