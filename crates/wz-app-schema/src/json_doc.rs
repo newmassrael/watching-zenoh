@@ -114,10 +114,16 @@ pub fn read_json(text: &str) -> Result<Json5Value, Refused> {
             expected: e.expected,
         })
     };
+    read_tree(text, MAX_JSON_DEPTH).map_err(syntax)
+}
+
+/// The tree of `text`, which nests no deeper than `depth`.
+#[inline(never)]
+pub(crate) fn read_tree(text: &str, depth: usize) -> Result<Json5Value, Json5Error> {
     let mut lexer = Lexer::new(text);
-    lexer.skip_trivia().map_err(syntax)?;
-    lexer.skip_value(MAX_JSON_DEPTH).map_err(syntax)?;
-    json5::parse(text).map_err(syntax)
+    lexer.skip_trivia()?;
+    lexer.skip_value(depth)?;
+    json5::parse(text)
 }
 
 /// Where a reader stands in a document: an RFC 6901 JSON pointer that is
@@ -370,27 +376,13 @@ impl<'a> Pointer<'a> {
     /// plain decimal JSON number, or a string of decimal or `0x` hex digits.
     #[inline(never)]
     pub fn read_uint(&self, value: &Json5Value) -> Result<u64, Refused> {
-        let result = match value {
-            Json5Value::Number(text) => {
-                if is_plain_decimal(text) {
-                    uint_from_text(text)
-                } else {
-                    Err(sentence![
-                        "`",
-                        text,
-                        "` is not a plain unsigned decimal number: write hexadecimal \
-                         as a string such as \"0x1f\""
-                    ])
-                }
-            }
-            Json5Value::String(text) => uint_from_text(text),
-            other => Err(sentence![
-                "expected an unsigned integer (a number, or a string of decimal or 0x hex \
-                 digits), found ",
-                describe(other)
-            ]),
-        };
-        result.map_err(|reason| self.refuse_for(reason))
+        uint_of(value).map_err(|not| {
+            self.refuse_for(not.reason(
+                "` is not hexadecimal digits after `0x`",
+                "` is not an unsigned integer: write decimal digits with no sign or leading \
+                 zero, or `0x` and hex digits",
+            ))
+        })
     }
 
     /// The boolean this points at.
@@ -553,27 +545,69 @@ fn is_plain_decimal(text: &str) -> bool {
         && (text.len() == 1 || !text.starts_with('0'))
 }
 
-fn uint_from_text(text: &str) -> Result<u64, String> {
-    let does_not_fit = || sentence!["`", text, "` does not fit in 64 bits"];
-    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-        if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(sentence![
-                "`",
+/// Why a value is no unsigned integer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum NotUint<'v> {
+    /// It is neither a number nor a string.
+    Type(&'v Json5Value),
+    /// A number not written in plain decimal digits.
+    Number(&'v str),
+    /// A string that starts as hexadecimal and does not go on so.
+    Hex(&'v str),
+    /// A string of no decimal digits.
+    Digits(&'v str),
+    /// It has more than 64 bits.
+    TooLarge(&'v str),
+}
+
+impl NotUint<'_> {
+    /// The reason as a sentence, what a string is not said as the document says it: `hex` of one
+    /// that starts so, and `digits` of another.
+    #[inline(never)]
+    pub(crate) fn reason(&self, hex: &str, digits: &str) -> String {
+        let (text, why) = match *self {
+            Self::Type(found) => {
+                return sentence![
+                    "expected an unsigned integer (a number, or a string of decimal or 0x hex \
+                     digits), found ",
+                    describe(found)
+                ]
+            }
+            Self::Number(text) => (
                 text,
-                "` is not hexadecimal digits after `0x`"
-            ]);
+                "` is not a plain unsigned decimal number: write hexadecimal as a string such as \
+                 \"0x1f\"",
+            ),
+            Self::Hex(text) => (text, hex),
+            Self::Digits(text) => (text, digits),
+            Self::TooLarge(text) => (text, "` does not fit in 64 bits"),
+        };
+        sentence!["`", text, why]
+    }
+}
+
+/// The unsigned integer `value` is: a plain decimal number, or a string of decimal or `0x` hex
+/// digits.
+#[inline(never)]
+pub(crate) fn uint_of(value: &Json5Value) -> Result<u64, NotUint<'_>> {
+    let (text, not) = match value {
+        Json5Value::Number(text) => (text, NotUint::Number(text)),
+        Json5Value::String(text) => (text, NotUint::Digits(text)),
+        other => return Err(NotUint::Type(other)),
+    };
+    let hex = match value {
+        Json5Value::String(text) => text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")),
+        _ => None,
+    };
+    let read = match hex {
+        Some(hex) if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            return Err(NotUint::Hex(text))
         }
-        return u64::from_str_radix(hex, 16).map_err(|_| does_not_fit());
-    }
-    if !is_plain_decimal(text) {
-        return Err(sentence![
-            "`",
-            text,
-            "` is not an unsigned integer: write decimal digits with no sign or \
-             leading zero, or `0x` and hex digits"
-        ]);
-    }
-    text.parse().map_err(|_| does_not_fit())
+        Some(hex) => u64::from_str_radix(hex, 16),
+        None if is_plain_decimal(text) => text.parse(),
+        None => return Err(not),
+    };
+    read.map_err(|_| NotUint::TooLarge(text))
 }
 
 /// [`Pointer::read_uint`] at a pointer already written out.
