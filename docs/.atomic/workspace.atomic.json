@@ -7448,6 +7448,42 @@
       "carry_forward_bullets": [
         "the 34 size rows of the Windows record are filled by the next run on pc3-win"
       ]
+    },
+    "Round 5660": {
+      "decision_summary": "Declare a row from the order it was asked with, in place, with one body that counts and one that takes back.",
+      "changes_bullets": [
+        "refactor(capi-coop): Read a declaration's order where its caller has it.",
+        "refactor(session-core): Count every kind's rows against its bound alike.",
+        "test(capi-coop): Take back a subscriber its aggregate leaves without id."
+      ],
+      "verification_bullets": [
+        "40 named tests in two crates, clippy in four forms, fourteen static gates; size-verdict -124/-748/-1200, RAM 0; on the merge, every target of wz-capi-coop with listen and of wz-capi-pico checked"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5661": {
+      "decision_summary": "Answer an advanced put and declaration that fail with the code of what refused them, and run the pico harness's contract tests in a lane.",
+      "changes_bullets": [
+        "refactor(capi-pico): Keep refusal codes off the path that succeeds.",
+        "docs(census): Place the advanced refusals' test file.",
+        "build(ci): Run the pico fuzz package's library tests in C2.",
+        "fix(fuzz): Hold the advanced put and declarations to their answers.",
+        "fix(capi-pico): Answer an advanced call as its plain door does."
+      ],
+      "verification_bullets": [
+        "52 named tests and the 3 contract tests, clippy in five forms, sixteen static gates; size-verdict 0/0/+216, RAM 0: the causes the fix tells apart, two attempts to lower it kept in the notes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

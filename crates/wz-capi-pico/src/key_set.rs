@@ -464,6 +464,92 @@ mod tests {
             }
         }
 
+        /// What `ze_declare_advanced_publisher` answers on `text`, its detection token asked for
+        /// where `detected`, the publisher dropped when declared.
+        #[cfg(feature = "advanced")]
+        unsafe fn advanced_publisher_on(
+            session: &z_owned_session_t,
+            text: &'static str,
+            detected: bool,
+        ) -> ZResult {
+            use crate::advanced::*;
+            let mut options: ze_advanced_publisher_options_t = core::mem::zeroed();
+            ze_advanced_publisher_options_default(&mut options);
+            options.publisher_detection = detected;
+            let mut publisher: ze_owned_advanced_publisher_t = core::mem::zeroed();
+            let code = ze_declare_advanced_publisher(
+                z_session_loan(session),
+                &mut publisher,
+                &key(text),
+                &options,
+            );
+            ze_advanced_publisher_drop(ze_advanced_publisher_move(&mut publisher));
+            code
+        }
+
+        /// What `ze_declare_advanced_subscriber` answers on `text` for default options, the
+        /// subscriber dropped when declared.
+        #[cfg(feature = "advanced")]
+        unsafe fn advanced_subscriber_on(
+            session: &z_owned_session_t,
+            text: &'static str,
+        ) -> ZResult {
+            use crate::advanced::*;
+            let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_sample(&mut closure, None, None, core::ptr::null_mut()),
+                Z_OK
+            );
+            let mut subscriber: ze_owned_advanced_subscriber_t = core::mem::zeroed();
+            let code = ze_declare_advanced_subscriber(
+                z_session_loan(session),
+                &mut subscriber,
+                &key(text),
+                z_closure_sample_move(&mut closure),
+                core::ptr::null_mut(),
+            );
+            ze_advanced_subscriber_drop(ze_advanced_subscriber_move(&mut subscriber));
+            code
+        }
+
+        /// An advanced entity is made of plain ones, and its declaration answers the code of the
+        /// one the closed session refused: the publisher's and the subscriber's own key outside the
+        /// set or in a role it does not declare, and the publisher's detection token on its
+        /// `@adv` key, which the set does not hold. The CONTROL is the publisher the set declares,
+        /// with no token. Turned red by a declaration that answers one code for every refusal
+        /// (`Block::begin`, `Block::declare_rest`, `declare_subscriber_state`).
+        #[cfg(feature = "advanced")]
+        #[test]
+        fn an_advanced_entity_the_set_refuses_answers_the_sets_code() {
+            // SAFETY: every pointer is to a live value of this frame; each owned block starts
+            // null and is dropped once.
+            unsafe {
+                let (world, opened) = open(c"closed", true);
+                let session = opened.expect("a closed session opens with its set");
+                let publisher = |text, detected| advanced_publisher_on(&session, text, detected);
+                assert_eq!(publisher("lab/ks/pub", false), Z_OK, "CONTROL");
+                assert_eq!(
+                    publisher("lab/ks/elsewhere", false),
+                    ZEXT_ERR_KEY_OUTSIDE_SET
+                );
+                assert_eq!(publisher("lab/ks/out", false), ZEXT_ERR_KEY_ROLE_UNDECLARED);
+                assert_eq!(
+                    publisher("lab/ks/pub", true),
+                    ZEXT_ERR_KEY_OUTSIDE_SET,
+                    "the token's key is no key of the set"
+                );
+                assert_eq!(
+                    advanced_subscriber_on(&session, "lab/ks/elsewhere"),
+                    ZEXT_ERR_KEY_OUTSIDE_SET
+                );
+                assert_eq!(
+                    advanced_subscriber_on(&session, "lab/ks/pub"),
+                    ZEXT_ERR_KEY_ROLE_UNDECLARED
+                );
+                world.end([session]);
+            }
+        }
+
         /// A set stated on a session whose `key-set` is open is refused at `z_open` with
         /// `Z_ERR_CONFIG_INVALID_VALUE`; the CONTROL, the same config with no set, opens and
         /// admits every key. Turned red by an open that takes a set it would not ask.
