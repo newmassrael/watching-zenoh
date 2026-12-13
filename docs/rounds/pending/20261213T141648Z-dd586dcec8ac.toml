@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Take this repository's own paths and module names out of the dissector and replay headers, and hold both headers to that rule.
+'''
+changes = '''
+- feat(abi-register): Read the headers no register numbers.
+- docs(dissect): Say the dissection and replay headers in public names.
+'''
+verification = '''
+- 11 and 6 findings before the change and none after; 15, 1 and 7 named tests; abi_register selftest 293; clippy of wz-verify; 16 static gates
+'''
+carry = '''
+- none
+'''
