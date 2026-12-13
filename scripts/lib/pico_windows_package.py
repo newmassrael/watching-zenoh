@@ -102,8 +102,11 @@ the preset itself has no `udp/` listener, as zenoh-pico's peer has none.
 extensions a shipped library turns on is the input of the repository that ships it, as the
 library's name is (below), and `configs/profiles` holds only the combinations wz's own lanes
 build. A stem that names a registered profile or is a preset's word is refused, so a package's
-name says one build. `--release` holds a release to the profiles registered here
-(`RELEASE_PROFILES`), so it carries no package of a profile file.
+name says one build. Its manifest names the file and the digest of its bytes (`profile_file`). The
+reading is `profile_input.py`'s, the one `wz_package.py`, `ship_image.py` and the bench's package arm
+take it by, and its docstring says how a run on another machine is given the file. `--release` holds
+a release to the profiles registered here (`RELEASE_PROFILES`), so it carries no package of a
+profile file.
 
 `--library`, `--crate`, `--manifest-path` and `--ext-header` name the package (`Naming`): the
 library, which is the cdylib target of `--crate` in the cargo workspace of `--manifest-path` (a
@@ -386,6 +389,8 @@ from dataclasses import dataclass
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import wz_config  # noqa: E402
+import profile_input  # noqa: E402  (the one reading of a profile, registered or kept outside this tree)
+from profile_input import PRESETS, PROFILE_ID_RE, preset_word  # noqa: E402
 import pico_host_ceiling as ceiling  # noqa: E402  (the rule of a row of the ceiling table)
 import build_normalization  # noqa: E402  (the ship rule: no path of the build in a shipped file)
 import shipped_names  # noqa: E402  (the check of a shipped file's paths and names)
@@ -800,10 +805,6 @@ X86_WIDENED = {"fmodf": "fmod"}
 # The members of a static library that hold the toolchain's builtins: on Linux they define the math
 # functions (weakly), on the MSVC targets they do not, so no definition of theirs is one the DLL has.
 BUILTINS_MEMBER = "compiler_builtins-"
-PROFILE_ID_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
-# The originals a package is made as the own default build in wz of (`--preset`): those built
-# through the pico ABI.
-PRESETS = tuple(original for original, abi in wz_config.BASE_ABI.items() if abi == "pico")
 # The options of `--build` that name its build: a registered profile, a profile kept outside this
 # tree (a file), or an original's preset.
 BUILD_OPTIONS = ("--profile", "--profile-file", "--preset")
@@ -955,8 +956,9 @@ CRATES_IO_SOURCES = ("registry+https://github.com/rust-lang/crates.io-index", "s
 ZIP_EPOCH_FLOOR = 315532800  # 1980-01-01T00:00:00Z
 
 
-class Refusal(Exception):
-    """The package will not be made as asked."""
+# The package will not be made as asked: one class with the profile's, so a profile no build is made
+# from is refused where every other refusal is said.
+Refusal = profile_input.Refusal
 
 
 # ---------------------------------------------------------------------------
@@ -997,12 +999,6 @@ def package_name(version: str, build: str, arch: str, commit: str, form: str = "
     return f"{package_stem(library)}-{version}-{build}-windows-{arch}{shape}-{STDLIBS[0]}-{commit[:10]}"
 
 
-def preset_word(original: str, with_features: tuple[str, ...] | list[str] = ()) -> str:
-    """The word a package's name gives the own default build in wz of `original`, with the features
-    `--with` added to it (`manifest_with`) named after it."""
-    return f"{original}-preset" + "".join(f"-with-{feature}" for feature in with_features)
-
-
 def manifest_with(manifest: dict) -> list[str]:
     """The features a package's manifest states were added to its preset (`with`, absent when none).
     A value that is no list of feature names, one with a name twice, and one on a manifest that states
@@ -1017,17 +1013,24 @@ def manifest_with(manifest: dict) -> list[str]:
 
 def manifest_preset(manifest: dict) -> str | None:
     """The original whose own default build in wz a package's manifest states it is (`preset`),
-    or None for a package of a registered profile (`profile`). A manifest that states both, or
-    neither, or the preset of an original not built through the pico ABI, is refused."""
+    or None for a package of a profile (`profile`), whose file it names (`profile_file`) when that is
+    one kept outside this tree. A manifest that states both, or neither, the file of another profile,
+    or the preset of an original not built through the pico ABI, is refused."""
     preset, profile = manifest.get("preset"), manifest.get("profile")
     if preset is None:
         if not isinstance(profile, str) or not PROFILE_ID_RE.match(profile):
-            raise Refusal(f"the manifest states neither a registered profile nor a preset ({profile!r})")
+            raise Refusal(f"the manifest states neither a profile nor a preset ({profile!r})")
+        kept = manifest.get("profile_file")
+        if kept is not None and not (isinstance(kept, dict) and set(kept) == {"name", "sha256"}
+                                     and kept["name"] == f"{profile}.conf"
+                                     and re.fullmatch(r"[0-9a-f]{64}", str(kept["sha256"]))):
+            raise Refusal(f"the manifest's `profile_file` is not the file of its profile {profile} ({kept!r})")
         return None
     if preset not in PRESETS:
         raise Refusal(f"`{preset}` is no original built through the pico ABI ({', '.join(PRESETS)})")
-    if profile is not None:
-        raise Refusal(f"the manifest states the preset {preset} and the profile {profile}; a build is one")
+    if profile is not None or manifest.get("profile_file") is not None:
+        raise Refusal(f"the manifest states the preset {preset} and the profile "
+                      f"{profile or manifest['profile_file']}; a build is one")
     return preset
 
 
@@ -3309,44 +3312,11 @@ def members_metadata_command(manifest: pathlib.Path) -> list[str]:
     return ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked", "--manifest-path", str(manifest)]
 
 
-def profile_name_refusal(profile: str) -> str | None:
-    """Why `profile` cannot name a profile's build, or None: a name that is no word list, or that a
-    preset package's name gives its build (`preset_word`), is refused, so a package's name tells the
-    two apart."""
-    if not PROFILE_ID_RE.match(profile):
-        return f"`{profile}` is not the name of a profile (lower-case words joined by single dashes)"
-    if profile in {preset_word(original) for original in PRESETS}:
-        return f"`{profile}` is the word of a preset package's name, not a profile's"
-    return None
-
-
 def resolve_profile(decl: dict, profile: str, extra: tuple[pathlib.Path, ...] = ()) -> dict:
     """The build of the registered profile `profile` (`resolve_build`), with the fragments `extra`
     merged after it, each overriding what it states (a run's own values of the build's limits). A
-    name `profile_name_refusal` refuses is refused."""
-    refused = profile_name_refusal(profile)
-    if refused:
-        raise Refusal(refused)
-    path = wz_config.PROFILES / f"{profile}.conf"
-    if not path.is_file():
-        known = sorted(p.stem for p in wz_config.PROFILES.glob("*.conf"))
-        raise Refusal(f"no registered profile `{profile}` (known: {', '.join(known)})")
-    return resolve_profile_at(decl, profile, path, extra)
-
-
-def profile_file_refusal(path: pathlib.Path) -> str | None:
-    """Why the file `path` cannot be `--profile-file`'s profile, or None: it is a profile
-    (`<ID>.conf`, a file), its stem a name `profile_name_refusal` takes, and that name is no
-    registered profile's, so one package name never says two builds."""
-    if path.suffix != ".conf" or not path.is_file():
-        return f"`{path}` is no profile file (a file `<ID>.conf`)"
-    refused = profile_name_refusal(path.stem)
-    if refused:
-        return refused
-    if (wz_config.PROFILES / path.name).is_file():
-        return (f"`{path.stem}` is the name of a registered profile (configs/profiles/{path.name}); "
-                "a profile kept outside this tree takes a name of its own")
-    return None
+    name `profile_input.registered` refuses is refused."""
+    return resolve_profile_at(decl, profile_input.registered(profile), extra)
 
 
 def resolve_profile_file(decl: dict, path: pathlib.Path) -> dict:
@@ -3354,28 +3324,13 @@ def resolve_profile_file(decl: dict, path: pathlib.Path) -> dict:
     stem and read as a registered profile is (`resolve_profile_at`). Which extensions a shipped
     library turns on is the input of the repository that ships it, as its library's name is
     (`Naming`): wz registers only the combinations its own lanes build. A file
-    `profile_file_refusal` refuses is refused."""
-    refused = profile_file_refusal(path)
-    if refused:
-        raise Refusal(refused)
-    plan = resolve_profile_at(decl, path.stem, path)
-    findings = shipped_build_findings(path.stem, plan["features"],
-                                      wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
-    if findings:
-        raise Refusal("; ".join(findings))
+    `profile_input.kept_outside` refuses is refused, and so is one whose library may not ship
+    (`profile_input.refuse_unshippable`)."""
+    profile = profile_input.kept_outside(path)
+    plan = resolve_profile_at(decl, profile)
+    profile_input.refuse_unshippable(profile, plan["features"],
+                                     wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
     return plan
-
-
-def shipped_build_findings(profile: str, features: list[str], table: dict) -> list[str]:
-    """What a profile kept outside this tree may not put into a library that ships, held as
-    `wz_config.py --check` holds the release profiles registered here: a feature that links `std`
-    (`wz_config.release_std_only_findings`) and wz's test doors (`wz_config.TEST_DOORS`), named or
-    reached through another feature of `features` (`table` is the ABI crate's)."""
-    out = wz_config.release_std_only_findings({profile: features}, table)
-    if wz_config.TEST_DOORS in wz_config.enabled_features(table, features):
-        out.append(f"profile {profile} builds the pico library with `{wz_config.TEST_DOORS}`, wz's "
-                   "test doors, which no library that ships carries")
-    return out
 
 
 def ext_environment(decl: dict, kconf, env_lines: list[str], features: list[str]) -> dict[str, str]:
@@ -3400,11 +3355,12 @@ def ext_environment(decl: dict, kconf, env_lines: list[str], features: list[str]
     return env
 
 
-def resolve_profile_at(decl: dict, profile: str, path: pathlib.Path,
-                       extra: tuple[pathlib.Path, ...] = ()) -> dict:
-    """The build of the profile `profile` read from `path`, with the fragments `extra` merged
-    after it (`resolve_profile`): its features, the environment of its limits and policies and
-    its conformance statement, which names the file it was derived from."""
+def resolve_profile_at(decl: dict, given: profile_input.Profile, extra: tuple[pathlib.Path, ...] = ()) -> dict:
+    """The build of the profile `given`, with the fragments `extra` merged after it
+    (`resolve_profile`): its features, the environment of its limits and policies, its conformance
+    statement, which names the file it was derived from, and what its manifest says of a profile kept
+    outside this tree (`profile_file`: `profile_input.record`)."""
+    profile, path = given.id, given.path
     base = wz_config.preset_header(path.read_text(encoding="utf-8")).get("base")
     if wz_config.BASE_ABI.get(base) != "pico":
         raise Refusal(f"profile {profile} is built through the {wz_config.BASE_ABI.get(base)} ABI; "
@@ -3421,7 +3377,8 @@ def resolve_profile_at(decl: dict, profile: str, path: pathlib.Path,
                                              {"kind": "presets", "inputs": [path.name, *(p.name for p in extra)]})
     return {"features": features, "env": parse_env_lines(env_lines),
             "ext_env": ext_environment(decl, kconf, env_lines, features), "statement": statement,
-            "profile": profile, "preset": None, "with": [], "word": profile, "said": f"profile `{profile}`"}
+            "profile": profile, "profile_file": profile_input.record(given), "preset": None, "with": [],
+            "word": profile, "said": f"profile `{profile}`"}
 
 
 def resolve_preset(decl: dict, original: str, with_features: tuple[str, ...] = ()) -> dict:
@@ -3452,7 +3409,8 @@ def resolve_preset(decl: dict, original: str, with_features: tuple[str, ...] = (
     said = f"the library's default build for the preset `{original}`"
     return {"features": [*features, *added], "env": parse_env_lines(env_lines),
             "ext_env": ext_environment(decl, kconf, env_lines, [*features, *added]), "statement": statement,
-            "profile": None, "preset": original, "with": added, "word": preset_word(original, added),
+            "profile": None, "profile_file": None, "preset": original, "with": added,
+            "word": preset_word(original, added),
             "said": said + (f" with {', '.join(added)}" if added else "")}
 
 
@@ -4673,6 +4631,9 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         "crate": built_by,
         "core": {"abi_revision": revision, "abi_major": abi, "commit": commit},
         "profile": plan["profile"],
+        # The file of a profile kept outside this tree, by its name and the digest of its bytes, stated
+        # only for one: a registered profile's content is the commit's.
+        **({"profile_file": plan["profile_file"]} if plan["profile_file"] is not None else {}),
         "preset": plan["preset"],
         "target": target,
         "form": form,
@@ -7247,7 +7208,13 @@ def selftest() -> int:
             pass
     for manifest, word in (({}, "neither"), ({"profile": "../x"}, "neither"),
                            ({"profile": "host-peer-ext-admin", "preset": "zenoh-pico"}, "a build is one"),
-                           ({"profile": None, "preset": "zenoh-c"}, "zenoh-c")):
+                           ({"profile": None, "preset": "zenoh-c"}, "zenoh-c"),
+                           ({"profile": "mine", "profile_file": {"name": "other.conf", "sha256": "0" * 64}},
+                            "profile_file"),
+                           ({"profile": "mine", "profile_file": {"name": "mine.conf", "sha256": "0"}},
+                            "profile_file"),
+                           ({"profile": None, "profile_file": {"name": "mine.conf", "sha256": "0" * 64},
+                             "preset": "zenoh-pico"}, "a build is one")):
         try:
             manifest_preset(manifest)
             expect(f"a manifest {manifest} is refused", False)
@@ -7266,30 +7233,14 @@ def selftest() -> int:
         registered = wz_config.PACKAGE_PICO_PROFILE
         kept = outside / "pkg-release.conf"
         kept.write_text(registered.read_text(encoding="utf-8"), encoding="utf-8")
-        (outside / "not-a-profile.txt").write_text("", encoding="utf-8")
-        (outside / "Bad_Name.conf").write_text("", encoding="utf-8")
-        (outside / f"{preset_word('zenoh-pico')}.conf").write_text("", encoding="utf-8")
         (outside / registered.name).write_text("", encoding="utf-8")
-        expect("a profile file outside this tree with a name of its own is taken",
-               profile_file_refusal(kept) is None)
-        for path, word in ((outside / "not-a-profile.txt", "no profile file"),
-                           (outside / "absent.conf", "no profile file"),
-                           (outside / "Bad_Name.conf", "not the name of a profile"),
-                           (outside / f"{preset_word('zenoh-pico')}.conf", "preset package"),
+        for path, word in ((outside / "absent.conf", "no profile file"),
                            (outside / registered.name, "registered profile")):
-            refused = profile_file_refusal(path)
-            expect(f"the profile file {path.name} is refused, naming {word} ({refused})",
-                   refused is not None and word in refused)
             try:
                 resolve_build({}, "--profile-file", str(path))
                 expect(f"a build of the profile file {path.name} is refused before anything is resolved", False)
             except Refusal as err:
                 expect(f"the build's refusal of {path.name} names {word} ({err})", word in str(err))
-        pico_table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
-        expect("a shipped build takes neither wz's test doors nor a feature that links std",
-               shipped_build_findings("p", ["query"], pico_table) == []
-               and "test doors" in " ".join(shipped_build_findings("p", [wz_config.TEST_DOORS], pico_table))
-               and "std" in " ".join(shipped_build_findings("p", ["host-std"], pico_table)))
         try:
             resolve_build({}, "--profile-file", str(kept), ("udp-listen",))
             expect("--with beside a profile file is refused", False)
