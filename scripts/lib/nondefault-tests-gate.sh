@@ -680,7 +680,7 @@ fi
 # ─── --records: what every leg is planned and run from, with no cargo asked ───
 #
 # The row checks and the spelling of the whole table's legs (`emit_leg_records`), printed.
-# `nondefault_legs.py --check` holds it to the table, so a row this script refuses is found by the
+# `nondefault_records.py --check` holds it to the table, so a row this script refuses is found by the
 # commit that adds it, where the lane would meet it first and run no leg.
 if [[ "${1:-}" == "--records" ]]; then
     deferred=()
