@@ -400,6 +400,29 @@ impl RawRows {
         }
     }
 
+    /// The row of `id` in the space the session's directory names for `slot` through `keys`, its
+    /// owner's handle: the read of the space (`lent_raw_space`) and [`Self::find_id`] in one
+    /// body, so a read of one id through a peer's table is one call where it is made, not the two
+    /// and the lent table's fields between them. A table holding no row reads no directory.
+    ///
+    /// # Safety
+    /// As [`Self::find_id`]'s, and `keys` and `slot` name the space this table's rows lie in.
+    #[inline(never)]
+    unsafe fn find_lent_id(
+        &self,
+        keys: &crate::key_arena::LentKeys,
+        slot: PeerSlot,
+        shape: &RowShape,
+        id: u64,
+    ) -> Option<NonNull<u8>> {
+        if self.len == 0 {
+            return None;
+        }
+        let space = lent_raw_space(keys, slot, shape);
+        // SAFETY: the caller's.
+        unsafe { self.find_id(space, shape, id) }.map(|(_, row)| row)
+    }
+
     /// Take the row at `place` out of the table, the order of the rest kept, and where the walk
     /// goes next. With `drop` its item is dropped here; a drop that panics leaks the row rather than
     /// dropping it twice.
@@ -860,6 +883,31 @@ impl<K: RowKind, const N: usize> PooledRows<K, N> {
             space: space.raw,
             _kind: PhantomData,
         }
+    }
+}
+
+impl<V, const N: usize> PooledRows<Keyed<V>, N> {
+    /// The value of `id`, the table lent the space `keys` names for `slot` for this read alone:
+    /// what [`LentRowsRef::get_id`] of the table lent that space answers, in one call.
+    ///
+    /// # Safety
+    /// `keys` is the handle of the owner that holds this table, and `slot` the one its rows lie
+    /// in, as [`Self::lend`]'s space is.
+    #[inline]
+    pub(crate) unsafe fn get_lent_id<'a>(
+        &'a self,
+        keys: &crate::key_arena::LentKeys,
+        slot: PeerSlot,
+        id: u64,
+    ) -> Option<&'a V> {
+        // SAFETY: the caller's contract; the shape is a keyed kind's.
+        let row = unsafe {
+            self.raw
+                .find_lent_id(keys, slot, <Keyed<V> as RowKind>::SHAPE, id)
+        }?;
+        // SAFETY: the row is one the table holds, holding an item, and the table is borrowed for
+        // `'a`, so the row is not written or given back meanwhile.
+        Some(unsafe { <Keyed<V> as RowKind>::get(row) }.1)
     }
 }
 

@@ -103,7 +103,7 @@ fn declare(engine: &Engine) -> Ping {
             interest: InterestRule::Aggregated,
             destination: Locality::Remote,
             schema: None,
-            links: LinkRestriction::Any,
+            links: LinkRestriction::Any.into(),
             node: None,
         })
         .expect("the publisher is declared");
@@ -125,7 +125,7 @@ fn declare(engine: &Engine) -> Ping {
             held: None,
             announced_on: Some(WireKey::literal()),
             retracts_naming_key: false,
-            links: LinkRestriction::Any,
+            links: LinkRestriction::Any.into(),
             order: EntityOrder::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
@@ -365,7 +365,7 @@ fn declare_pong(engine: &EngineHold<Engine>, count: usize) -> Pong {
             interest: InterestRule::Aggregated,
             destination: Locality::Remote,
             schema: None,
-            links: LinkRestriction::Any,
+            links: LinkRestriction::Any.into(),
             node: None,
         })
         .expect("the publisher is declared");
@@ -386,7 +386,7 @@ fn declare_pong(engine: &EngineHold<Engine>, count: usize) -> Pong {
             held: None,
             announced_on: Some(WireKey::literal()),
             retracts_naming_key: false,
-            links: LinkRestriction::Any,
+            links: LinkRestriction::Any.into(),
             order: EntityOrder::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {

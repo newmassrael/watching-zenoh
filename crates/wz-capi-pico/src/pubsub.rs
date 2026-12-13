@@ -2059,7 +2059,7 @@ impl PlainPublisher {
             None,
             declared.destination(),
             declared.schema(),
-            links,
+            wz_session_core::link_restriction::EntityLinks::of(links),
             None,
         )?;
         Ok(Self::of_filtered(
@@ -5272,7 +5272,7 @@ unsafe fn declare_publisher_into(
     // First, before any refusal: the moved encoding, which a refusal then lets go of.
     // SAFETY: the caller's: `options` is null or valid publisher options.
     let declared = unsafe { PublisherQos::declared_by(options.cast()) };
-    let links = stated.links.admitted()?;
+    let links = stated.links.admitted_links()?;
     let node = stated.node.admitted()?;
     let declared = match node {
         Some(_) => declared.addressed()?,

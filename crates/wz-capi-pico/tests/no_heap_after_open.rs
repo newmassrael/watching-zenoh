@@ -7042,71 +7042,83 @@ static REGION_BYTES: AtomicUsize = AtomicUsize::new(0);
 #[cfg(feature = "object-pool-region")]
 static NEXT_REGION: AtomicUsize = AtomicUsize::new(0);
 
-/// A block of a region, aligned as a region's base is.
+/// The alignment every region of the region pair is made on: a page, past any the arena's block
+/// asks, so the padding after a region's head is the same in each and an open over a region sized
+/// by the probe's asks no more than the probe's did.
 #[cfg(feature = "object-pool-region")]
-#[derive(Clone, Copy)]
-#[repr(C, align(16))]
-struct Block([u8; 16]);
+const REGION_ALIGN: usize = 4096;
 
-/// A region of at least `bytes`, zero, leaked.
+/// A region of at least `bytes`, zero, on `REGION_ALIGN`, leaked.
 #[cfg(feature = "object-pool-region")]
 fn leaked_region(bytes: usize) -> *mut u8 {
-    vec![Block([0; 16]); bytes.div_ceil(16)]
-        .leak()
-        .as_mut_ptr()
-        .cast()
+    let layout = Layout::from_size_align(bytes, REGION_ALIGN).expect("a region's layout");
+    // SAFETY: the layout has a size, its region's head at least.
+    let region = unsafe { std::alloc::alloc_zeroed(layout) };
+    if region.is_null() {
+        std::alloc::handle_alloc_error(layout);
+    }
+    region
 }
 
-/// What a session's arena asks of its region, read from an open refused for a region too short,
-/// twice over and with room to spare: the probe listens on a socket and carries no pipe, whose
-/// link may ask more of the arena.
+/// The short region the probe of `region_bytes` hands each open it reads.
+#[cfg(feature = "object-pool-region")]
+#[cfg(feature = "link-tcp")]
+static SHORT_REGION: AtomicUsize = AtomicUsize::new(0);
+
+/// The bytes of the probe's short region: its head and a little arena no session fits in.
+#[cfg(feature = "object-pool-region")]
+#[cfg(feature = "link-tcp")]
+const SHORT_REGION_BYTES: usize =
+    wz_capi_pico::session_region::ZEXT_SESSION_REGION_HEAD_BYTES + 1024;
+
+/// Hand a config the probe's short region.
+#[cfg(feature = "object-pool-region")]
+#[cfg(feature = "link-tcp")]
+unsafe fn in_the_short_region(config: &mut wz_capi_pico::z_owned_config_t) {
+    use wz_capi_pico::session_region::zext_config_set_session_region;
+    assert_eq!(
+        zext_config_set_session_region(
+            wz_capi_pico::z_config_loan_mut(config),
+            SHORT_REGION.load(Ordering::SeqCst) as *mut std::ffi::c_void,
+            SHORT_REGION_BYTES
+        ),
+        Z_OK,
+        "the config holds the short region"
+    );
+}
+
+/// What a session of the region pair asks of its region: the most an open of either side over the
+/// pipe asked of a region too short, which refuses it having bound and dialled nothing. Read over
+/// the pipe, as the pair opens: an arena over the program's transport holds the queues of each link
+/// it may take, so one that listens there asks many times what one over the system's sockets does.
 #[cfg(feature = "object-pool-region")]
 #[cfg(feature = "link-tcp")]
 unsafe fn region_bytes() -> usize {
     use wz_capi_pico::session_region::{
-        zext_config_set_session_region, zext_session_region_get_state, zext_session_region_state_t,
-        ZEXT_SESSION_REGION_HEAD_BYTES,
+        zext_session_region_get_state, zext_session_region_state_t,
     };
-    use wz_capi_pico::{
-        z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
-        zp_config_insert, Z_CONFIG_LISTEN_KEY,
-    };
-    let short_len = ZEXT_SESSION_REGION_HEAD_BYTES + 1024;
-    let short = leaked_region(short_len);
-    let endpoint = std::ffi::CString::new(format!(
-        "tcp/127.0.0.1:{}",
-        wz_host_test_support::free_port()
-    ))
-    .expect("no NUL in an endpoint");
-    let mut config: z_owned_config_t = std::mem::zeroed();
-    assert_eq!(z_config_default(&mut config), Z_OK);
-    assert_eq!(
-        zp_config_insert(
-            z_config_loan_mut(&mut config),
-            Z_CONFIG_LISTEN_KEY,
-            endpoint.as_ptr()
-        ),
-        Z_OK
-    );
-    assert_eq!(
-        zext_config_set_session_region(z_config_loan_mut(&mut config), short.cast(), short_len),
-        Z_OK
-    );
-    let mut session: wz_capi_pico::z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(&mut session, z_config_move(&mut config), std::ptr::null()),
-        wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
-        "an arena asks more than a short region holds"
-    );
-    let mut state = zext_session_region_state_t {
-        struct_size: std::mem::size_of::<zext_session_region_state_t>(),
-        ..Default::default()
-    };
-    assert_eq!(
-        zext_session_region_get_state(short.cast(), &mut state),
-        Z_OK
-    );
-    2 * state.asked_bytes + (16 << 20)
+    let short = leaked_region(SHORT_REGION_BYTES);
+    SHORT_REGION.store(short as usize, Ordering::SeqCst);
+    [pipe_pair::Side::Listening, pipe_pair::Side::Dialling]
+        .into_iter()
+        .map(|side| {
+            assert_eq!(
+                pipe_pair::open_answer(side, in_the_short_region),
+                wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+                "the {side:?} session's arena asks more than a short region holds"
+            );
+            let mut state = zext_session_region_state_t {
+                struct_size: std::mem::size_of::<zext_session_region_state_t>(),
+                ..Default::default()
+            };
+            assert_eq!(
+                zext_session_region_get_state(short.cast(), &mut state),
+                Z_OK
+            );
+            state.asked_bytes
+        })
+        .max()
+        .expect("two sides")
 }
 
 /// Hand a config of the region pair the next of the regions.

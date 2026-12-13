@@ -1243,7 +1243,6 @@ impl WriteStatements {
 #[cfg(any(
     feature = "publication-options",
     feature = "publish-retry",
-    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 unsafe fn links_on(
@@ -1589,6 +1588,11 @@ pub struct zext_publisher_options_t {
     pub matching_listeners: u32,
     /// Zero.
     pub reserved_end: u32,
+    /// How `links` is read (`ZEXT_LINK_RULE_*`, `entity-link-rules`); zero for the reading with
+    /// no rule, which a struct of a program built before the member reads.
+    pub link_rule: u8,
+    /// Zero.
+    pub reserved_rule: [u8; 7],
 }
 
 #[cfg(any(
@@ -1609,13 +1613,15 @@ impl Default for zext_publisher_options_t {
             attachment_capacity: 0,
             matching_listeners: 0,
             reserved_end: 0,
+            link_rule: 0,
+            reserved_rule: [0; 7],
         }
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values: no slot,
-// a null destination, no room for metadata and no listener reserved. The members from `schema_capacity` on were added
-// past the struct as it was made.
+// a null destination, no room for metadata, no listener reserved and no rule. The members
+// from `schema_capacity` on were added past the struct as it was made.
 #[cfg(any(
     feature = "publication-options",
     feature = "publisher-metadata",
@@ -1716,9 +1722,11 @@ unsafe fn declared_on(
         .reserved_size
         .iter()
         .chain(&read.reserved_tail)
+        .chain(&read.reserved_rule)
         .any(|byte| *byte != 0)
         || read.reserved_end != 0;
-    let lacking = (cfg!(not(feature = "switch-doors")) && read.links.slots != 0)
+    let lacking = (cfg!(not(feature = "switch-doors"))
+        && (read.links.slots != 0 || read.link_rule != 0))
         || (cfg!(not(feature = "publication-options")) && !read.destination.is_null())
         || (cfg!(not(feature = "publisher-metadata"))
             && (
@@ -1732,7 +1740,7 @@ unsafe fn declared_on(
     // SAFETY: the caller's.
     unsafe {
         Stated {
-            links: links_on(zs, read.links),
+            links: stated_links(zs, read.links, read.link_rule),
             node: DoorNode::of(node_on(zs, read.destination)),
             #[cfg(feature = "publisher-metadata")]
             metadata: crate::publisher_record::MetadataRoom {
@@ -1742,6 +1750,34 @@ unsafe fn declared_on(
             #[cfg(feature = "publisher-metadata")]
             matching_listeners: read.matching_listeners,
         }
+    }
+}
+
+/// The set `links` read by the rule of `rule`, admitted on the session `zs` names, as a
+/// declaring door admits them (`crate::link_sets::ruled_on`), for an entity that hears nothing. A
+/// build without `switch-doors` refused both before it is handed here.
+///
+/// # Safety
+/// `zs` is null or a live loaned session.
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publisher-metadata",
+    feature = "switch-doors"
+))]
+unsafe fn stated_links(
+    zs: *const crate::session::z_loaned_session_t,
+    links: zext_link_set_t,
+    rule: u8,
+) -> crate::door_links::DoorLinks {
+    #[cfg(feature = "switch-doors")]
+    {
+        // SAFETY: the caller's.
+        unsafe { crate::link_sets::ruled_on(zs, links, rule, false) }
+    }
+    #[cfg(not(feature = "switch-doors"))]
+    {
+        let _ = (zs, links, rule);
+        crate::door_links::DoorLinks::NONE
     }
 }
 
@@ -1896,6 +1932,7 @@ mod publisher_options {
                         == (b.schema_capacity, b.attachment_capacity)
                     && (a.matching_listeners, a.reserved_end)
                         == (b.matching_listeners, b.reserved_end)
+                    && (a.link_rule, a.reserved_rule) == (b.link_rule, b.reserved_rule)
             },
             |at| {
                 // SAFETY: the check's buffers hold their `struct_size` bytes.
@@ -1962,6 +1999,48 @@ mod publisher_options {
         }
     }
 
+    /// A program built before `link_rule` hands a struct of 40 bytes and is read with no rule,
+    /// whatever lies past its `struct_size`; a reserved byte of the member is refused by name; a
+    /// rule is refused by name in a build without its capability and read on the session where it
+    /// has it, which a null one is not. Turned red by a rule read past `struct_size`, or a
+    /// `reserved_rule` read as nothing.
+    #[test]
+    fn an_old_publisher_struct_reads_no_rule() {
+        let full = zext_publisher_options_t {
+            link_rule: 0xFF,
+            ..zext_publisher_options_t::default()
+        };
+        let older = zext_publisher_options_t {
+            struct_size: core::mem::offset_of!(zext_publisher_options_t, link_rule),
+            ..full
+        };
+        // SAFETY: a live struct of its `struct_size` bytes, no session.
+        let stated = unsafe { declared_on(core::ptr::null(), &older) };
+        assert_eq!(
+            stated.links.admitted(),
+            Ok(wz_session_core::link_restriction::LinkRestriction::Any)
+        );
+        assert_eq!(stated.node.admitted(), Ok(None));
+        let reserved = zext_publisher_options_t {
+            reserved_rule: [0, 0, 0, 0, 0, 0, 1],
+            ..zext_publisher_options_t::default()
+        };
+        assert_eq!(declared(&reserved), crate::result::ZEXT_ERR_UNSUPPORTED);
+        let ruled = zext_publisher_options_t {
+            // `ZEXT_LINK_RULE_PATH_AND_PEERS`, spelled so a build without rules reads it too.
+            link_rule: 1,
+            ..zext_publisher_options_t::default()
+        };
+        assert_eq!(
+            declared(&ruled),
+            where_built(
+                cfg!(feature = "entity-link-rules"),
+                crate::result::Z_ERR_NULL
+            ),
+            "a rule is read on its session"
+        );
+    }
+
     /// The struct has no padding on the target, and the members it was made with end where they
     /// did, so a program built before the others hands a struct this build reads. Turned red by a
     /// member whose width leaves a hole, or one moved into the base.
@@ -1976,7 +2055,9 @@ mod publisher_options {
             28
         );
         assert_eq!(offset_of!(zext_publisher_options_t, matching_listeners), 32);
-        assert_eq!(size_of::<zext_publisher_options_t>(), 40);
+        assert_eq!(offset_of!(zext_publisher_options_t, link_rule), 40);
+        assert_eq!(offset_of!(zext_publisher_options_t, reserved_rule), 41);
+        assert_eq!(size_of::<zext_publisher_options_t>(), 48);
         assert_eq!(
             <zext_publisher_options_t as crate::sized_in::SizedIn>::BASE,
             24

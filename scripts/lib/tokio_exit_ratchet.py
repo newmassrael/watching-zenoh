@@ -125,10 +125,10 @@ kept that the merged manifests no longer write, or one they write that neither s
 there, where review reads it.
 
 `--merge` is a git merge driver (`%O %A %B`), declared for the table in `.gitattributes` as
-`merge=wz-ratchet-table`. git config keeps a driver's command, so each clone registers it once:
-
-    git config merge.wz-ratchet-table.driver \
-      'python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B --marker-size=%L || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }'
+`merge=wz-ratchet-table`. git config keeps a driver's command, so each clone registers it once
+with `python3 scripts/lib/merge_drivers.py --install`, which registers each merge bx.toml
+declares: its command, then
+`|| { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }`.
 
 %L is the size of the conflict markers git asks the merge for: two more than the outer merge's
 where git first merges a history's two merge bases into one, so that inner merge's conflicts stay

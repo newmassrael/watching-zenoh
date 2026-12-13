@@ -176,19 +176,25 @@ fn tell_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
     let mut left = most;
     loop {
         let mut past = from;
-        let next = tables(&core.app).next_declared::<Delta<'_>>(&mut past, link, |_, _| true);
-        let Some((row, change)) = next.filter(|_| past <= rows.end) else {
+        // The walk writes each change here, where it is made, and the send reads it in place.
+        let mut change: Option<Delta<'_>> = None;
+        let next = tables(&core.app).next_declared(&mut past, link, |_, _| true, &mut change);
+        let Some(row) = next.filter(|_| past <= rows.end) else {
             return (rows.end, Walked::Whole);
         };
         #[cfg(not(feature = "liveliness"))]
         let _ = row;
         #[cfg(feature = "liveliness")]
-        let change = change.filter(|_| asks || row.table != DeclaredTable::LivelinessSubscribers);
+        let change = change
+            .as_ref()
+            .filter(|_| asks || row.table != DeclaredTable::LivelinessSubscribers);
+        #[cfg(not(feature = "liveliness"))]
+        let change = change.as_ref();
         if let Some(change) = change.filter(|change| !matches!(change, Delta::Unnamed)) {
             if left == 0 {
                 return (from, Walked::Spent);
             }
-            match send(core, tx, &change) {
+            match send(core, tx, change) {
                 Sent::Took => left = left.saturating_sub(1),
                 Sent::Refused => return (from, Walked::Refused),
                 Sent::SendsEnded => return (from, Walked::SendsEnded),
