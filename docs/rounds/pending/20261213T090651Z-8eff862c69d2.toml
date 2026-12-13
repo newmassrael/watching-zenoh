@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Count what a query and a declaration of a group cost each library.
+'''
+changes = '''
+- feat(pico-compare): Count a query and a declaration a group sends.
+'''
+verification = '''
+- pico-compare selftest 73 of 73; opcount over multicast and over tcp, both arms, declarations 2.00 an operation as expected
+'''
+carry = '''
+- read at its first run: group get 1.43 and declare-recv 1.54 of pico; tcp get 1.28 and 1.34, declare-recv 1.46; each has a lane
+'''
