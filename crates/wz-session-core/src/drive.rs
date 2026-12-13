@@ -1502,7 +1502,7 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
     resume: &mut DatagramResume,
     kept: bool,
     on_event: &mut F,
-    mut unit_at: impl FnMut(&[u8], Option<usize>, &mut F) -> (DatagramPath, usize, bool),
+    unit_at: impl FnMut(&[u8], Option<usize>, &mut F) -> (DatagramPath, usize, bool),
 ) -> DatagramPath {
     // Only a kept datagram has a step to go on from, and only a build with an allocator keeps one.
     #[cfg(feature = "alloc")]
