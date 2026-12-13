@@ -335,6 +335,11 @@ before any design:
   landed (`perf_matrix.py wz-arm --first-link`, `--run-text`, `lay-out`); the list stays while
   `PICO_CMP_RUN_TEXT=committed` reads the baseline and the release package has no plan of its own.
 - **L4-3** (Windows): the package build links the order file.
+- **Before the release's half is built**: the release DLL is laid out by the committed list
+  (`pico_windows_package.py` `RUN_TEXT_LIST`). The working set of the DLL laid out by that list and
+  of the same DLL laid out by a list of its own profile (arm X of `pico-compare.sh perf` traces one
+  on Linux, and `pico_windows_package.py --build ... --run-text LIST` takes it) are read on Windows
+  first. The release traces each profile only where the two differ.
 - **Reading** (the main session): the run of 6.5 with `PERF_SMAPS=1` on link B, tcp and
   multicast, Linux and Windows; then P1. The debt is paid when no `rss_kib` row reads LOSS on
   either.
