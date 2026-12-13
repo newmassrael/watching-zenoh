@@ -231,14 +231,15 @@ impl<T> ReaderSeat<T> {
     /// callbacks' among them, may not wait for a link's room, as the read that makes the room on
     /// the other side of a link pair may be waiting for this reader's own. Read with no lock: only
     /// the sitter writes its own word here, so a thread that does not sit never finds its word.
-    #[cfg(any(test, wz_behind_waiters))]
+    #[cfg(any(all(test, feature = "std"), wz_behind_waiters))]
     pub(crate) fn sits_here(&self) -> bool {
-        self.sits(this_thread())
+        self.sitter.load(Ordering::Relaxed) == this_thread()
     }
 
     /// [`Self::sits_here`] for the thread whose word (`this_thread`) its caller read already, to
     /// ask more than the seat of it.
     #[inline(always)]
+    #[cfg(wz_room_asks)]
     pub(crate) fn sits(&self, me: usize) -> bool {
         self.sitter.load(Ordering::Relaxed) == me
     }

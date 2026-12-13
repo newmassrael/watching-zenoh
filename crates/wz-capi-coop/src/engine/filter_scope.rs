@@ -20,7 +20,9 @@ use wz_session_core::link_restriction::FaceLink;
 use wz_session_core::link_restriction::RowLinks;
 #[cfg(feature = "publish-targets")]
 use wz_session_core::peer_target::{Target, TargetNodes};
+#[cfg(wz_filter_matches)]
 use wz_session_core::policy::WriteFilterScope;
+#[cfg(feature = "push")]
 use wz_session_core::publish_options::PublishOptions;
 #[cfg(feature = "query")]
 use wz_session_core::query_parts::QueryAsk;
@@ -46,6 +48,7 @@ pub(super) struct FilterMatch<'k> {
 impl<'k> FilterMatch<'k> {
     /// What a filter on `plane` counts on `keyexpr`, when the session's scope is `link`; `None`
     /// under `session` and `off`, which send to every face and group.
+    #[cfg(wz_filter_matches)]
     pub(super) fn under(scope: WriteFilterScope, plane: Plane, keyexpr: &'k str) -> Option<Self> {
         (scope == WriteFilterScope::Link).then_some(Self { plane, keyexpr })
     }
@@ -120,6 +123,7 @@ impl<'k> Reach<'k> {
     }
 
     /// The faces and groups `links` reaches, narrowed by `matching` where it is `Some`.
+    #[cfg(wz_row_reaches)]
     pub(super) const fn new(links: RowLinks, matching: Option<FilterMatch<'k>>) -> Self {
         Self {
             links,
@@ -137,6 +141,7 @@ impl<'k> Reach<'k> {
     /// to no group, since no group is one node's link, where they address one; to the faces of the
     /// nodes of the set they address, and to no group, where they address a set; as it is
     /// otherwise, and in a build that sends no addressed write.
+    #[cfg(feature = "push")]
     pub(super) fn of_publish(self, opts: &'k PublishOptions<'_>) -> Self {
         #[cfg(feature = "publish-target")]
         {
@@ -159,6 +164,7 @@ impl<'k> Reach<'k> {
     /// addressed to it, unless the write names a node of its own, which it goes to instead. As it
     /// is for a row addressed to no node, and in a build that sends no addressed write, whose rows
     /// are addressed to none.
+    #[cfg(feature = "push")]
     pub(super) fn of_row(self, node: Option<SessionZid>) -> Self {
         #[cfg(feature = "publish-target")]
         {
@@ -303,7 +309,7 @@ impl<'k> Reach<'k> {
     }
 }
 
-#[cfg(all(test, feature = "publish-target"))]
+#[cfg(all(test, feature = "publish-target", feature = "push"))]
 mod tests {
     use super::*;
 
@@ -368,7 +374,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "publish-targets"))]
+#[cfg(all(test, feature = "publish-targets", feature = "push"))]
 mod nodes_tests {
     use super::*;
 

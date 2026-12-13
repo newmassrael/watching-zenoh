@@ -810,7 +810,7 @@ fn subscriber_request<'a>(
         held,
         announced_on: Some(WireKey::literal()),
         retracts_naming_key: true,
-        links: wz_session_core::link_restriction::LinkRestriction::Any,
+        links: wz_session_core::link_restriction::EntityLinks::ANY,
         order: EntityOrder::subscriber(Locality::Any, sink(dropped)),
     }
 }
@@ -1122,7 +1122,7 @@ fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
                 held: None,
                 announced_on: None,
                 retracts_naming_key: true,
-                links: wz_session_core::link_restriction::LinkRestriction::Any,
+                links: wz_session_core::link_restriction::EntityLinks::ANY,
                 order: EntityOrder::token(),
             })
             .expect("the engine has liveliness");
@@ -1134,7 +1134,7 @@ fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
                 held: None,
                 announced_on: None,
                 retracts_naming_key: false,
-                links: wz_session_core::link_restriction::LinkRestriction::Any,
+                links: wz_session_core::link_restriction::EntityLinks::ANY,
                 order: EntityOrder::liveliness_subscriber(
                     false,
                     LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
@@ -1181,7 +1181,7 @@ fn a_queryables_request_declares_its_non_wild_prefix() {
                 held: None,
                 announced_on: None,
                 retracts_naming_key: true,
-                links: wz_session_core::link_restriction::LinkRestriction::Any,
+                links: wz_session_core::link_restriction::EntityLinks::ANY,
                 order: EntityOrder::queryable(
                     Locality::Any,
                     false,
@@ -1467,7 +1467,7 @@ fn publisher_request(keyexpr: &str, held: Option<HeldDeclaration>) -> FilteredRe
         interest: InterestRule::Aggregated,
         destination: Locality::Remote,
         schema: None,
-        links: wz_session_core::link_restriction::LinkRestriction::Any,
+        links: wz_session_core::link_restriction::EntityLinks::ANY,
         node: None,
     }
 }

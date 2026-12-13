@@ -57,54 +57,16 @@ use crate::wireexpr_resolve::{
 };
 
 /// The reply a Response read in place is delivered as: every field a range of
-/// the frame or a value read off it, valid for the delivery call.
+/// the frame, of the caller's room, or a value read off them, valid for the delivery call.
 ///
-/// `'r` is the delivery's borrow of the decoded record; `'f` is the frame's, in
-/// which the codec's lent timestamp is invariant.
-pub struct LentReply<'r, 'f> {
-    rid: crate::wire_id::RequestId,
-    keyexpr: &'r str,
-    /// The key of the session's key arena `keyexpr` is the whole text of, when it is one.
-    held: Option<&'r crate::key_arena::KeyRef>,
-    kind: ReplyKind,
-    payload: &'r [u8],
-    err_encoding: Option<(u32, Option<&'r [u8]>)>,
-    put_encoding: Option<(u32, Option<&'r [u8]>)>,
-    attachment: Option<&'r [u8]>,
-    source_info: Option<SourceInfo>,
-    timestamp: Option<&'r Timestamp<'f>>,
-    // The node and the entity the Response names as its responder, and the quality of
-    // service it was sent at, both read off the Response's own chain.
-    responder: Option<(&'r [u8], u32)>,
-    qos: Option<crate::sample::QosLevel>,
-}
+/// `'r` is the delivery's borrow of the decoded record and of the room. The record a get's
+/// sink is handed is made as the reply is read, and kept as it is: the reply is laid out once.
+pub struct LentReply<'r>(ReplyRef<'r>);
 
-impl LentReply<'_, '_> {
-    /// The reply as the record a get's sink is handed, every field a range of the frame or a value
-    /// read off it. A Response is read in place only off a link, so it was routed to this node; its
-    /// bytes are the link's, lent for the call, so the record names no storage to share and a sink
-    /// that keeps them copies them.
+impl LentReply<'_> {
+    /// The reply as the record a get's sink is handed.
     pub fn record(&self) -> ReplyRef<'_> {
-        ReplyRef {
-            held: self.held,
-            encoding: match self.kind {
-                ReplyKind::Put => self.put_encoding,
-                ReplyKind::Err => self.err_encoding,
-                ReplyKind::Del => None,
-            }
-            .map(|(id, schema)| (id, schema.map(crate::byte_run::RunRef::of))),
-            attachment: self.attachment.map(crate::byte_run::RunRef::of),
-            source_info: self.source_info.as_ref(),
-            timestamp: self.timestamp.map(|ts| crate::reply_stage::TimestampParts {
-                time: ts.time,
-                zid: ts.zid.into_inner().as_slice(),
-            }),
-            qos: self.qos,
-            responder: self.responder,
-            #[cfg(feature = "pubsub-ts-stack")]
-            routed: true,
-            ..ReplyRef::new(self.rid, self.keyexpr, self.kind, self.payload)
-        }
+        self.0
     }
 }
 
@@ -114,8 +76,8 @@ impl LentReply<'_, '_> {
 struct LentBody<'r, 'f> {
     kind: ReplyKind,
     payload: &'r [u8],
-    err_encoding: Option<(u32, Option<&'r [u8]>)>,
-    put_encoding: Option<(u32, Option<&'r [u8]>)>,
+    /// The value's encoding for a Put, the error's for an Err, none for a Del.
+    encoding: Option<(u32, Option<&'r [u8]>)>,
     attachment: Option<&'r [u8]>,
     source_info: Option<SourceInfo>,
     timestamp: Option<&'r Timestamp<'f>>,
@@ -175,52 +137,80 @@ fn encoding_parts<'r>(encoding: &wz_codecs::encoding::Encoding<'r>) -> (u32, Opt
 /// again, and the bytes they hand out stay in the frame.
 fn lent_body<'r, 'f>(response: &'r ResponseRead<'f>) -> Result<Option<LentBody<'r, 'f>>, Fallback> {
     match &response.view.body {
-        ResponseViewVariant::CodecZenohReply(reply) => match &reply.body {
-            #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
-            ReplyViewVariant::CodecZenohMsgPut(put) => {
-                let wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } =
-                    &put.extensions_has_0x12
-                else {
-                    return Err(Fallback::Sliced);
-                };
-                Ok(Some(LentBody {
-                    kind: ReplyKind::Put,
-                    payload: payload.into_inner().as_slice(),
-                    err_encoding: None,
-                    #[cfg(feature = "pubsub-encoding")]
-                    put_encoding: put.encoding.as_option().map(encoding_parts),
-                    #[cfg(not(feature = "pubsub-encoding"))]
-                    put_encoding: None,
-                    attachment: kept_attachment(response, false),
-                    source_info: kept_source_info(response),
-                    timestamp: lent_timestamp(put.timestamp.as_option()),
-                }))
-            }
-            #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
-            ReplyViewVariant::CodecZenohMsgDel(del) => Ok(Some(LentBody {
-                kind: ReplyKind::Del,
-                payload: &[],
-                err_encoding: None,
-                put_encoding: None,
-                attachment: kept_attachment(response, true),
-                source_info: kept_source_info(response),
-                timestamp: lent_timestamp(del.timestamp.as_option()),
-            })),
-            // An unknown inner body tag, or a kind this build does not deliver:
-            // dropped, as the owned path drops it.
-            _ => Ok(None),
-        },
+        #[cfg(any(
+            feature = "pubsub-put",
+            feature = "pubsub-delete",
+            feature = "query-reply"
+        ))]
+        ResponseViewVariant::CodecZenohReply(reply) => lent_reply_body(response, &reply.body),
+        // A build that delivers no kind of reply drops each, as the owned path drops it.
+        #[cfg(not(any(
+            feature = "pubsub-put",
+            feature = "pubsub-delete",
+            feature = "query-reply"
+        )))]
+        ResponseViewVariant::CodecZenohReply(_) => Ok(None),
         ResponseViewVariant::CodecZenohErr(err) => Ok(Some(LentBody {
             kind: ReplyKind::Err,
             payload: err.payload.into_inner().as_slice(),
-            err_encoding: err.encoding.as_option().map(encoding_parts),
-            put_encoding: None,
+            encoding: err.encoding.as_option().map(encoding_parts),
             attachment: None,
             source_info: None,
             timestamp: None,
         })),
         ResponseViewVariant::Default { .. } => Ok(None),
     }
+}
+
+/// The body of a Reply as a lent reply delivers it: a Put's payload and encoding, or a Del's
+/// none, by its arm, and what the two arms share (the attachment, the source info, the timestamp)
+/// read once after it, so the receive holds one reading of a reply's chain whichever its kind.
+/// `Ok(None)` for an unknown inner body tag or a kind this build does not deliver, which the
+/// owned path drops too, and the fallback for a Put whose payload is sliced.
+#[cfg(any(
+    feature = "pubsub-put",
+    feature = "pubsub-delete",
+    feature = "query-reply"
+))]
+fn lent_reply_body<'r, 'f>(
+    response: &'r ResponseRead<'f>,
+    body: &'r ReplyViewVariant<'f>,
+) -> Result<Option<LentBody<'r, 'f>>, Fallback> {
+    let (kind, payload, encoding, timestamp) = match body {
+        #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
+        ReplyViewVariant::CodecZenohMsgPut(put) => {
+            let wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } =
+                &put.extensions_has_0x12
+            else {
+                return Err(Fallback::Sliced);
+            };
+            #[cfg(feature = "pubsub-encoding")]
+            let encoding = put.encoding.as_option().map(encoding_parts);
+            #[cfg(not(feature = "pubsub-encoding"))]
+            let encoding = None;
+            (
+                ReplyKind::Put,
+                payload.into_inner().as_slice(),
+                encoding,
+                put.timestamp.as_option(),
+            )
+        }
+        #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
+        ReplyViewVariant::CodecZenohMsgDel(del) => {
+            (ReplyKind::Del, &[][..], None, del.timestamp.as_option())
+        }
+        // An unknown inner body tag, or a kind this build does not deliver: dropped, as the owned
+        // path drops it.
+        _ => return Ok(None),
+    };
+    Ok(Some(LentBody {
+        kind,
+        payload,
+        encoding,
+        attachment: kept_attachment(response, kind == ReplyKind::Del),
+        source_info: kept_source_info(response),
+        timestamp: lent_timestamp(timestamp),
+    }))
 }
 
 /// The attachment of a reply body's chain, under the gate the owned path reads it under
@@ -370,14 +360,17 @@ impl super::ReplyReceive {
 
 /// Where a lent reply's key is composed when it is not one text of the peer's tables: the
 /// caller's, held for as long as it holds the reply ([`lend_response`]).
+/// The reply's source info is kept here too, decoded off its chain, for the reply to borrow.
 pub struct ReplyRoom {
     composed: KeyexprBuf,
+    source_info: Option<SourceInfo>,
 }
 
 impl Default for ReplyRoom {
     fn default() -> Self {
         Self {
             composed: KeyexprBuf::new(),
+            source_info: None,
         }
     }
 }
@@ -388,7 +381,7 @@ impl Default for ReplyRoom {
 /// build does not deliver, a key no space holds) and, in a build with no owned projection to fall
 /// back on, for one the lent form does not represent; [`OwedToProjection`] for one the lent form
 /// does not represent, which its owned projection delivers (`ReplyReceive::project_response`).
-pub type LentResponse<'r, 'f> = Result<Option<LentReply<'r, 'f>>, OwedToProjection>;
+pub type LentResponse<'r> = Result<Option<LentReply<'r>>, OwedToProjection>;
 
 /// Read `response` into the reply its pending gets are handed, over its frame, the peer's tables
 /// `spaces` names and `room`, for a caller that hands it to them itself: what
@@ -398,7 +391,7 @@ pub fn lend_response<'r, 'f, PS: Storage, OS: Storage>(
     response: &'r ResponseRead<'f>,
     spaces: MappingSpaces<'r, PS, OS>,
     room: &'r mut ReplyRoom,
-) -> LentResponse<'r, 'f> {
+) -> LentResponse<'r> {
     match lent_reply(response, spaces, room) {
         Ok(reply) => Ok(reply),
         #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
@@ -417,7 +410,7 @@ fn lent_reply<'r, 'f, PS: Storage, OS: Storage>(
     response: &'r ResponseRead<'f>,
     spaces: MappingSpaces<'r, PS, OS>,
     room: &'r mut ReplyRoom,
-) -> Result<Option<LentReply<'r, 'f>>, Fallback> {
+) -> Result<Option<LentReply<'r>>, Fallback> {
     let Some(body) = lent_body(response)? else {
         return Ok(None);
     };
@@ -429,34 +422,45 @@ fn lent_reply<'r, 'f, PS: Storage, OS: Storage>(
         return Err(Fallback::Instrumented);
     }
     let view = &response.view;
-    let (keyexpr, held) =
-        match resolve_wireexpr_viewed_held(&view.keyexpr.body, spaces, &mut room.composed) {
-            Ok(Some(resolved)) => resolved,
-            // An error reply is not about a key: a node that expires a query it forwarded
-            // (upstream's routing does) sends its `Timeout` with no key expression at all, and
-            // the error is what the asker is waiting on. It is delivered with none, as the owned
-            // path delivers it.
-            Ok(None) if body.kind == crate::reply_sink::ReplyKind::Err => ("", None),
-            // An id the space does not hold: dropped, as the owned path drops
-            // it. A sliced Put never reaches here, so there are no shared-memory
-            // slices to settle.
-            Ok(None) => return Ok(None),
-            Err(KeyexprPastBound) => return Err(Fallback::KeyexprPastBound),
-        };
-    Ok(Some(LentReply {
-        rid: view.request_id,
-        keyexpr,
+    let ReplyRoom {
+        composed,
+        source_info,
+    } = room;
+    let (keyexpr, held) = match resolve_wireexpr_viewed_held(&view.keyexpr.body, spaces, composed) {
+        Ok(Some(resolved)) => resolved,
+        // An error reply is not about a key: a node that expires a query it forwarded
+        // (upstream's routing does) sends its `Timeout` with no key expression at all, and
+        // the error is what the asker is waiting on. It is delivered with none, as the owned
+        // path delivers it.
+        Ok(None) if body.kind == crate::reply_sink::ReplyKind::Err => ("", None),
+        // An id the space does not hold: dropped, as the owned path drops
+        // it. A sliced Put never reaches here, so there are no shared-memory
+        // slices to settle.
+        Ok(None) => return Ok(None),
+        Err(KeyexprPastBound) => return Err(Fallback::KeyexprPastBound),
+    };
+    *source_info = body.source_info;
+    let source_info: &'r Option<SourceInfo> = source_info;
+    // A Response is read in place only off a link, so it was routed to this node; its bytes are
+    // the link's, lent for the call, so the record names no storage to share and a sink that
+    // keeps them copies them.
+    Ok(Some(LentReply(ReplyRef {
         held,
-        kind: body.kind,
-        payload: body.payload,
-        err_encoding: body.err_encoding,
-        put_encoding: body.put_encoding,
-        attachment: body.attachment,
-        source_info: body.source_info,
-        timestamp: body.timestamp,
+        encoding: body
+            .encoding
+            .map(|(id, schema)| (id, schema.map(crate::byte_run::RunRef::of))),
+        attachment: body.attachment.map(crate::byte_run::RunRef::of),
+        source_info: source_info.as_ref(),
+        timestamp: body.timestamp.map(|ts| crate::reply_stage::TimestampParts {
+            time: ts.time,
+            zid: ts.zid.into_inner().as_slice(),
+        }),
         responder: super::response_responder(exts.responder.as_ref()),
         qos: crate::sample::extract_qos_in(exts.qos.as_ref()),
-    }))
+        #[cfg(feature = "pubsub-ts-stack")]
+        routed: true,
+        ..ReplyRef::new(view.request_id, keyexpr, body.kind, body.payload)
+    })))
 }
 
 // The lent delivery against the owned one on the same wire record: every field

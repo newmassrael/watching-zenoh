@@ -1605,7 +1605,7 @@ impl PlainQueryable {
                 history,
                 sink,
             ),
-            links,
+            wz_session_core::link_restriction::EntityLinks::of(links),
         )?
         .id;
         Ok(Self { row })

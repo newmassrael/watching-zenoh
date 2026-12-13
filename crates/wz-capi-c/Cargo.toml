@@ -167,6 +167,8 @@ engine-tokio = ["dep:wz-capi-core", "dep:wz-runtime-tokio", "wz-open-plan/zenoh-
 # (`wz-session-core/limits-zenoh`), so the default document's batch opens.
 os-host = [
     "dep:wz-capi-coop",
+    # zenoh-c's put, delete and publisher write the Push.
+    "wz-capi-coop/push",
     "wz-capi-coop/open-plan",
     "wz-capi-coop/runtime-plan",
     # zenoh's keep-alives go from each link's transmit task, apart from the task that calls the

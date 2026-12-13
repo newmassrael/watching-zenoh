@@ -20,10 +20,16 @@
 //!   is the one that did not: the replies the gets were handed are the replies made, exactly, and
 //!   the callbacks were handed the replies made and refused;
 //! - no call stops for good: a run in which no thread makes a call for [`STALL`] fails with what
-//!   each was doing;
-//! - the listener reads each of its links in its turn: no dialler goes unheard for longer than
-//!   [`LINK_SILENCE`] while the threads put, and no put that blocks waits as long as
-//!   [`WAIT_BEFORE_CLOSE`], the wait that ends its link.
+//!   each was doing.
+//!
+//! How long the listener went without hearing each dialler, and how long each put that blocks
+//! waited, are printed as measures, not judged: each is the time a turn of the other links takes,
+//! the host's to give, which grows with its load. A put whose wait for room ran out would end its
+//! link, and its thread's puts that block would then be refused or miss the peer, which the
+//! answers and the order of what each peer heard judge.
+//! That the listener reads each of its links in its turn is judged in its reads, where what each
+//! link holds is known (`wz-capi-coop`,
+//! `tests::listen::a_listeners_read_steps_each_face_that_holds_input_in_its_turn`).
 //!
 //! ```text
 //! cargo test -p wz-capi-pico --features object-pool,shared-key-ids --test it files::coop_sends_overlap::
@@ -120,22 +126,14 @@ const LARGEST_PAYLOAD: usize = 3000;
 const SLOW_EVERY: u64 = 64;
 const SLOW_FOR: Duration = Duration::from_millis(20);
 
-/// The longest a listener may go without a sample from one dialler while the threads put: each
-/// of its links is read in its turn whatever the others hold, so one is never left unread for
-/// longer than a few of the subscriber's slow stretches ([`SLOW_FOR`]).
-const LINK_SILENCE: Duration = Duration::from_secs(1);
-
-/// How long a put that blocks waits for room before its session closes the link, the config's
-/// default (`transport/link/tx/queue/congestion_control/block/wait_before_close`).
-const WAIT_BEFORE_CLOSE: Duration =
-    Duration::from_micros(wz_session_core::session_init_params::WAIT_BEFORE_CLOSE_US);
-
 /// The bytes each end of the run's streams buffers, where the host's kernel would choose it and
 /// grow it to megabytes: at a slow subscriber's pace ([`SLOW_EVERY`]
 /// samples a [`SLOW_FOR`], which the listener's links share) a stream so deep holds many seconds
 /// of reading, and how long a put waits for room is then as much the kernel's doing, which says
 /// when some of it was read, as the session's. Both buffers of this size hold less reading than
-/// [`WAIT_BEFORE_CLOSE`] at that pace, so a put that waits it out is the session's doing.
+/// the wait that ends a link at that pace (the config's
+/// `transport/link/tx/queue/congestion_control/block/wait_before_close`), so a put that waits it
+/// out is the session's doing.
 #[cfg(unix)]
 const STREAM_BUFFER: i32 = 64 * 1024;
 
@@ -973,23 +971,6 @@ fn sends_that_overlap_on_a_sessions_faces_each_reach_their_peer() {
     eprintln!("each node's putters' longest put that blocks: {longest:?}");
     if let Some(panic) = panicked {
         std::panic::resume_unwind(panic);
-    }
-    // Every link of the listener is read in its turn: no dialler goes unheard for long while the
-    // diallers put, whatever the listener's other links hold.
-    for (dialler, &silence) in silences[0].iter().enumerate().skip(1) {
-        assert!(
-            Duration::from_millis(silence) <= LINK_SILENCE,
-            "the listener hears dialler {dialler} within {LINK_SILENCE:?} while it puts; each node's longest silence of each sender, ms: {silences:?}"
-        );
-    }
-    // A put that blocks finds room before its wait ends the link.
-    for (node, putters) in longest.iter().enumerate() {
-        for (at, &took) in putters.iter().enumerate() {
-            assert!(
-                took < WAIT_BEFORE_CLOSE,
-                "node {node} putter {at}: a put that blocks finds room within {WAIT_BEFORE_CLOSE:?}; each node's putters' longest: {longest:?}"
-            );
-        }
     }
     let mut received = 0u64;
     let mut gets = Vec::new();
