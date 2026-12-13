@@ -86,9 +86,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session); a group the session joined is sent it the general way, which no plan counts.
     ///
     /// A publish to a set of nodes is judged here, once, by its target over the faces up that its
-    /// links and its destination admit (`wz_session_core::peer_target::Target::faces`), `own` the
-    /// session's own node: a set unreached is sent to none (`Answer::NodesUnreached`), so no face
-    /// is sent it before every node is found.
+    /// links and its destination admit (`wz_session_core::peer_target::Target::unreached`), `own`
+    /// the session's own node: a set unreached is sent to none (`Answer::NodesUnreached`), so no
+    /// face is sent it before every node is found.
     // Out of line in every build: each take that decides a put calls it, and a call is nothing
     // beside the take of the session it is made under. Where each face's leg is sent apart the
     // four legs that decide a put (a face's, the take of its own and the groups' two) would each
@@ -148,33 +148,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 PutBy::Options(opts) => {
                     #[cfg(feature = "publish-targets")]
                     if opts.target_nodes().is_some() {
-                        let reach = Reach::new(statements::of_put(put.links(), key.links), None);
+                        // A group is no one node's link, and reaches none. A node whose link's gate is
+                        // closed is not reached now.
+                        let reach = key
+                            .reach_of(Reach::new(statements::of_put(put.links(), key.links), None));
                         let remote = opts.allowed_destination.allows_remote();
-                        // A group is no one node's link, and reaches none.
-                        // A node whose link's gate is closed is not reached now.
-                        #[cfg(feature = "link-history-gate")]
-                        let gate = key.gate;
-                        let up = || {
-                            let up = core
-                                .faces
-                                .placed()
-                                .filter(move |(_, place)| {
-                                    remote
-                                        && reach.face(place.row)
-                                        && place.face.up_wire(place.row).is_some()
-                                })
-                                .map(|(at, place)| {
-                                    let facts = place.face.facts(place.row);
-                                    (at, facts.and_then(|facts| facts.peer.as_ref()))
-                                });
-                            #[cfg(feature = "link-history-gate")]
-                            let up = up.filter(move |(_, peer)| {
-                                core.engine.history_gates.passes(gate, *peer)
-                            });
-                            up.map(|(at, peer)| (at, peer.map(SessionZid::as_slice)))
-                        };
                         let own = own.under(opts.allowed_destination);
-                        if opts.target().faces(own, up, |_| {}).unreached() {
+                        if opts.target().unreached(own, |node| {
+                            remote && core.up_wires_on(reach.to_nodes(node)).next().is_some()
+                        }) {
                             return PutGoes::Unsent(Answer::NodesUnreached);
                         }
                     }

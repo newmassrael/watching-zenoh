@@ -319,8 +319,8 @@ pub(in crate::engine) enum Answer<'p> {
     #[cfg(not(wz_one_link))]
     Dropped,
     /// Addressed to a set of nodes one of which no face it may use reached when its take decided
-    /// it (`wz_session_core::peer_target::Target::faces`): sent to no face and handed to none of the session's own
-    /// subscribers, answered as `StatementNotHonoured::NodesUnreached`.
+    /// it (`wz_session_core::peer_target::Target::unreached`): sent to no face and handed to none
+    /// of the session's own subscribers, answered as `StatementNotHonoured::NodesUnreached`.
     #[cfg(feature = "publish-targets")]
     NodesUnreached,
 }
@@ -1465,11 +1465,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "publish-targets")]
         if let PutBy::Options(opts) = put.by {
             let own = self.own_node().under(opts.allowed_destination);
-            if opts
-                .target()
-                .faces(own, core::iter::empty, |_| {})
-                .unreached()
-            {
+            if opts.target().unreached(own, |_| false) {
                 return Answer::NodesUnreached;
             }
         }
