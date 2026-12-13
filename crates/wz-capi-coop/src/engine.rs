@@ -1240,6 +1240,22 @@ enum Without {
     Dial,
 }
 
+/// How a port the session could not listen on is retried (`LinkPlan::port_refused`): the one
+/// thing the open does with a port apart from what a read does, the judgment of the session
+/// without it being one.
+#[cfg(feature = "listen")]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PortRetry {
+    /// A refusal of the network is listened on again behind, at `now_us` on the session's clock
+    /// and the pace of the open's persistence: a port refused after the open, and one the open
+    /// tries once under the session's `listen-in-background` policy.
+    Behind { now_us: u64 },
+    /// The open retried the port in the call (`LinkPlan::listen_retrying`) and the retry is
+    /// over: the port is let go of, and the session judged with what the open still opens past
+    /// it (`ahead`: a port after it, the dial role's walk, or a group).
+    Spent { ahead: bool },
+}
+
 /// What a session its program drives (opened with [`OpenUntil::DialBegun`]) keeps of that drive:
 /// that the program drives it, so a write made while no link is up is refused and, over the
 /// program's own transport, no call of it waits for room on its links
@@ -2322,10 +2338,9 @@ pub enum KeyWireFormRefused {
 }
 
 impl From<TransportRefusal> for OpenError {
-    // Out of line where the open's ports make the refusal twice beside the end of a walk
-    // (`open_ports` under listen): one body rather than a copy of the match in each, measured
-    // 254 B less in the peer image. Without listen the walk's end alone makes it, where the call
-    // was measured 10 B more in the client image.
+    // Out of line where the open's ports make the refusal beside the end of a walk (`open_ports`
+    // under listen): one body rather than a copy of the match in each. Without listen the walk's
+    // end alone makes it, where the call costs more than the match inlined.
     #[cfg_attr(feature = "listen", inline(never))]
     fn from(refused: TransportRefusal) -> Self {
         match refused {
@@ -10211,20 +10226,14 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     /// `_Z_ERROR("Failed to establish primary transport via listen or connect locators");`).
     /// A port whose open the stack answers later is kept (`LinkSupervisor::ports_listening` tells
     /// it apart). Under the session's `listen-in-background` policy a port not required is tried
-    /// once and the open goes on, nothing it is left with failing it (`Self::listen_behind`). A
-    /// build without `listen` refuses every port.
+    /// once and the open goes on, as zenoh adds a listener its open does not wait for
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `self.spawn_add_listener(endpoint, retry_config).await`): one the network refuses is
+    /// listened on again behind the open as a port refused after it is (`PortRetry::Behind`).
+    /// Each port refused is judged by the rule a port refused after the open is
+    /// (`Self::port_refused`), what the open still opens past it counted as held. A build without
+    /// `listen` refuses every port.
     fn open_ports(&mut self) -> Result<(), OpenError>;
-
-    /// Listen on the port in `row`, which the open does not require, once, and go on, as zenoh
-    /// adds a listener its open does not wait for (`zenoh/src/net/runtime/orchestrator.rs` @
-    /// `self.spawn_add_listener(endpoint, retry_config).await`): a port the network refuses is
-    /// listened on again behind the open at the pace of its persistence
-    /// (`OpenPersistence::listen_next`), and one whose retry is none, or that no retry mends (an
-    /// endpoint that does not parse), is passed over, as zenoh's open steps past a listener it
-    /// could not add (`zenoh/src/net/runtime/orchestrator.rs` @
-    /// `// try to add listener and exit immediately without retry`).
-    #[cfg(feature = "listen-in-background")]
-    fn listen_behind(&mut self, row: usize);
 
     /// Open a listen locator, a port or a group, by `open`, again at the pace of the open's
     /// persistence (`OpenPersistence::listen`) while the network refuses it (`by_network`) and
@@ -10289,28 +10298,33 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     #[cfg(feature = "listen")]
     fn listen_again(&mut self, now_us: u64) -> Result<(), TransportRefusal>;
 
-    /// Judge a port refused with `refused` at `now_us` after the session's open returned, its
-    /// open under way then or a listen again's, as the open retries a port it could not listen on
-    /// (`Self::listen_retrying`): a refusal of the network of the port in the row it names is the
-    /// port's to pace (`LinkSupervisor::port_refused`, at `OpenPersistence::listen_next`),
-    /// counted from its first such refusal, the port listened on again when the wait is over
-    /// (`Self::listen_again`); once the retry is over, and for a refusal no retry mends (an
-    /// endpoint that does not parse), the port is let go of and the session judged without it
+    /// Judge a port refused with `refused`, at the open, its open under way after it, or a listen
+    /// again's, retried as `retry` says: under [`PortRetry::Behind`] a refusal of the network of
+    /// the port in the row it names is the port's to pace (`LinkSupervisor::port_refused`, at
+    /// `OpenPersistence::listen_next`), counted from its first such refusal, the port listened on
+    /// again when the wait is over (`Self::listen_again`); once the retry is over, the open's
+    /// own retry among them ([`PortRetry::Spent`]), and for a refusal no retry mends (an endpoint
+    /// that does not parse), the port is let go of and the session judged without it
     /// (`Self::judge_ports`), as it is for a refusal that names no port.
     #[cfg(feature = "listen")]
     fn port_refused(
         &mut self,
         refused: TransportRefusal,
-        now_us: u64,
+        retry: PortRetry,
     ) -> Result<(), TransportRefusal>;
 
     /// Judge the session after a port was let go of for `refused`: a port the open requires
     /// (`OpenPersistence::listen_required`) ends it with the refusal, and so does a loss that
-    /// leaves it no port, endpoint to dial that still stands, or group. A port held is one that
-    /// listens, is under way or waits to be listened on again. Where the session goes on, the
-    /// dial role's face is judged again on what is left (`Self::rest_dial`).
+    /// leaves it no port, endpoint to dial that still stands, or group, and nothing the open opens
+    /// past it (`ahead`). A port held is one that listens, is under way or waits to be listened
+    /// on again. Where the session goes on, the dial role's face is judged again on what is left
+    /// (`Self::rest_dial`).
     #[cfg(feature = "listen")]
-    fn judge_ports(&mut self, refused: TransportRefusal) -> Result<(), TransportRefusal>;
+    fn judge_ports(
+        &mut self,
+        refused: TransportRefusal,
+        ahead: bool,
+    ) -> Result<(), TransportRefusal>;
 
     /// Whether the session goes on without what `without` names, a listen locator (a port or a
     /// group) or the endpoints to dial, which it could not open or let go of: the one judgment of
@@ -10350,58 +10364,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "listen")]
         {
-            let persistence = self.engine.config.persistence;
-            let mut kept = false;
-            let mut passed = None;
-            for row in 0..self.engine.transport.endpoints.listens() {
-                #[cfg(feature = "listen-in-background")]
-                if !persistence.listen_required && self.engine.policy.listen_in_background() {
-                    self.listen_behind(row);
+            #[cfg(feature = "listen-in-background")]
+            let behind = !self.engine.config.persistence.listen_required
+                && self.engine.policy.listen_in_background();
+            #[cfg(not(feature = "listen-in-background"))]
+            let behind = false;
+            let rows = self.engine.transport.endpoints.listens();
+            // What the open opens past its ports: the dial role's walk, over the endpoints the
+            // config lists or those of the node it looks up, and the groups.
+            let opens_else = self.dial_walks() || !self.engine.config.groups.is_empty();
+            for row in 0..rows {
+                let listened = if behind {
+                    self.engine.transport.listen_row(row)
+                } else {
+                    self.listen_retrying(
+                        |refused| {
+                            matches!(refused, TransportRefusal::Listen(why) if matches!(why.why, Refusal::Link(_)))
+                        },
+                        |core| core.engine.transport.listen_row(row),
+                    )
+                };
+                let Err(refused) = listened else {
                     continue;
-                }
-                let listened = self.listen_retrying(
-                    |refused| {
-                        matches!(refused, TransportRefusal::Listen(why) if matches!(why.why, Refusal::Link(_)))
-                    },
-                    |core| core.engine.transport.listen_row(row),
-                );
-                match listened {
-                    Ok(()) => kept = true,
-                    Err(why) if persistence.listen_required => return Err(why.into()),
-                    Err(why) => passed = Some(why),
-                }
+                };
+                let retry = if behind {
+                    PortRetry::Behind {
+                        now_us: self.now_us(),
+                    }
+                } else {
+                    PortRetry::Spent {
+                        ahead: row.saturating_add(1) < rows || opens_else,
+                    }
+                };
+                self.port_refused(refused, retry)?;
             }
-            let opens_else = self.engine.transport.endpoints.dials() > 0
-                || !self.engine.config.groups.is_empty();
-            match passed {
-                Some(why) if !self.goes_on_without(Without::Listen(None), kept || opens_else) => {
-                    Err(why.into())
-                }
-                _ => Ok(()),
-            }
+            Ok(())
         }
         #[cfg(not(feature = "listen"))]
         {
             self.engine.transport.listen_on_config()?;
             Ok(())
         }
-    }
-
-    #[cfg(feature = "listen-in-background")]
-    fn listen_behind(&mut self, row: usize) {
-        let Err(refused) = self.engine.transport.listen_row(row) else {
-            return;
-        };
-        if !matches!(&refused, TransportRefusal::Listen(why) if matches!(why.why, Refusal::Link(_)))
-        {
-            return;
-        }
-        let now_us = self.now_us();
-        let persistence = self.engine.config.persistence;
-        self.engine
-            .transport
-            .links
-            .port_refused(row, |kept| persistence.listen_next(kept, now_us));
     }
 
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -10492,7 +10495,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn listen_again(&mut self, now_us: u64) -> Result<(), TransportRefusal> {
         while let Some(row) = self.engine.transport.links.port_due_again(now_us) {
             if let Err(refused) = self.engine.transport.listen_row(row) {
-                self.port_refused(refused, now_us)?;
+                self.port_refused(refused, PortRetry::Behind { now_us })?;
             }
         }
         Ok(())
@@ -10505,31 +10508,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn port_refused(
         &mut self,
         refused: TransportRefusal,
-        now_us: u64,
+        retry: PortRetry,
     ) -> Result<(), TransportRefusal> {
         let TransportRefusal::Listen(EndpointRefusal {
             endpoint: EndpointAt::Listen(row),
             why,
         }) = &refused
         else {
-            return self.judge_ports(refused);
+            return self.judge_ports(refused, false);
         };
         let row = *row;
         let links = &mut self.engine.transport.links;
-        if matches!(why, Refusal::Link(_)) {
-            let persistence = self.engine.config.persistence;
-            if links.port_refused(row, |kept| persistence.listen_next(kept, now_us)) {
-                return Ok(());
+        let ahead = match retry {
+            PortRetry::Behind { now_us } if matches!(why, Refusal::Link(_)) => {
+                let persistence = self.engine.config.persistence;
+                if links.port_refused(row, |kept| persistence.listen_next(kept, now_us)) {
+                    return Ok(());
+                }
+                false
             }
-        } else {
-            links.let_go_port(row);
-        }
-        self.judge_ports(refused)
+            PortRetry::Behind { .. } => {
+                links.let_go_port(row);
+                false
+            }
+            PortRetry::Spent { ahead } => {
+                links.let_go_port(row);
+                ahead
+            }
+        };
+        self.judge_ports(refused, ahead)
     }
 
     #[cfg(feature = "listen")]
-    fn judge_ports(&mut self, refused: TransportRefusal) -> Result<(), TransportRefusal> {
-        if !self.goes_on_without(Without::Listen(None), false) {
+    fn judge_ports(
+        &mut self,
+        refused: TransportRefusal,
+        ahead: bool,
+    ) -> Result<(), TransportRefusal> {
+        if !self.goes_on_without(Without::Listen(None), ahead) {
             return Err(refused);
         }
         self.rest_dial();
@@ -10653,7 +10669,8 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// Judge the join of the group of the config's row `at` (`joined`) as the open judges a port
     /// it could not listen on: a group the stack did not join, or whose link did not open, is
     /// passed over where the session goes on without it (`Self::goes_on_without`), what the open
-    /// still dials or joins past it counted as ahead; any other refusal is the open's.
+    /// still dials (`LinkPlan::dial_walks`) or joins past it counted as ahead; any other refusal
+    /// is the open's.
     #[cfg(feature = "group")]
     fn group_judged(&self, at: usize, joined: Result<(), OpenError>) -> Result<(), OpenError>
     where
@@ -10914,8 +10931,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         let Err(refused) = joined else {
             return Ok(());
         };
-        let ahead = self.engine.transport.endpoints.dials() > 0
-            || at.saturating_add(1) < self.engine.config.groups.len();
+        // The dial role's walk is ahead of a group whatever it walks: the endpoints the config
+        // lists, or those of the node it looks up, which the open has written none of yet.
+        let ahead = self.dial_walks() || at.saturating_add(1) < self.engine.config.groups.len();
         if matches!(refused, OpenError::Group(_))
             && self.goes_on_without(Without::Listen(None), ahead)
         {

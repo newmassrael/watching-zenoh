@@ -19,15 +19,15 @@
 use std::ffi::CString;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{channel, Sender};
 use std::time::Duration;
 
 use wz_capi_pico::config_policy::zext_config_apply_document;
-use wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE;
+use wz_capi_pico::result::{Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN};
 use wz_capi_pico::{
     z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
-    z_owned_session_t, z_session_drop, z_session_move, zp_config_insert, Z_CONFIG_CONNECT_KEY,
-    Z_OK,
+    z_owned_session_t, z_session_drop, z_session_move, zp_config_insert, ZResult,
+    Z_CONFIG_CONNECT_KEY, Z_OK,
 };
 use wz_session_core::caps::PICO_LEASE_MS;
 use wz_session_core::limits::SessionLimits;
@@ -136,18 +136,46 @@ fn admits(lease: usize) -> bool {
         .is_ok()
 }
 
-/// The lease the OpenSyn of a session carries whose config is handed `stated`, a document, with
-/// what the document door answered it.
-fn advertised(stated: Option<&CString>) -> (Option<i8>, u64) {
+/// The end of the thread that opens the session, however it ends: what its open answered, or
+/// none for a thread that panicked before, told to the listening side, and then a connection to
+/// the listener of its own, so an accept still waiting for the session's dial returns and reads
+/// that the open ended rather than waiting on a dial that never comes.
+struct OpenerEnd {
+    told: Sender<Option<ZResult>>,
+    port: u16,
+    answer: Option<ZResult>,
+}
+
+impl Drop for OpenerEnd {
+    fn drop(&mut self) {
+        let _ = self.told.send(self.answer);
+        // Refused once the listener is gone, after it read the handshake: nothing waits then.
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
+    }
+}
+
+/// What the session whose config connects to `connect` (`{port}` the listener's port) and is
+/// handed `stated`, a document, put on the wire: what the document door answered and the lease
+/// its OpenSyn carries; or, for an open that ended before its handshake was read, what it
+/// answered (none for one that panicked first).
+fn handshake(
+    connect: &str,
+    stated: Option<&CString>,
+) -> Result<(Option<ZResult>, u64), Option<ZResult>> {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
     let port = listener.local_addr().expect("its port").port();
+    let endpoint = CString::new(connect.replace("{port}", &port.to_string())).unwrap();
     let stated = stated.cloned();
     let (door_tx, door_rx) = channel();
     let (done_tx, done_rx) = channel();
     let opener = std::thread::spawn(move || unsafe {
+        let mut end = OpenerEnd {
+            told: done_tx,
+            port,
+            answer: None,
+        };
         let mut config: z_owned_config_t = std::mem::zeroed();
         assert_eq!(z_config_default(&mut config), Z_OK);
-        let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
         assert_eq!(
             zp_config_insert(
                 z_config_loan_mut(&mut config),
@@ -161,16 +189,23 @@ fn advertised(stated: Option<&CString>) -> (Option<i8>, u64) {
         let _ = door_tx.send(door);
         let mut session: z_owned_session_t = std::mem::zeroed();
         // The listener goes after the OpenSyn, so the open fails: what it sent is the subject.
-        if z_open(&mut session, z_config_move(&mut config), std::ptr::null()) == Z_OK {
+        let answer = z_open(&mut session, z_config_move(&mut config), std::ptr::null());
+        if answer == Z_OK {
             z_session_drop(z_session_move(&mut session));
         }
-        let _ = done_tx.send(());
+        end.answer = Some(answer);
     });
 
-    let door = door_rx
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the document door answers");
-    let (mut stream, _) = listener.accept().expect("the session dials");
+    // None when the opener panicked before the door answered.
+    let door = door_rx.recv().unwrap_or(None);
+    let (mut stream, _) = listener.accept().expect("an accept");
+    // The session's dial and the opener's end each reach this accept, and the end is told before
+    // its connection: an open that ended by now dialled nothing this side reads.
+    if let Ok(answer) = done_rx.try_recv() {
+        drop((stream, listener));
+        let _ = opener.join();
+        return Err(answer);
+    }
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("a read timeout");
@@ -183,7 +218,31 @@ fn advertised(stated: Option<&CString>) -> (Option<i8>, u64) {
         .recv_timeout(Duration::from_secs(30))
         .expect("the open returns once its peer is gone");
     opener.join().expect("the opener thread");
-    (door, lease)
+    Ok((door, lease))
+}
+
+/// The lease the OpenSyn of a session carries whose config is handed `stated`, a document, with
+/// what the document door answered it.
+fn advertised(stated: Option<&CString>) -> (Option<ZResult>, u64) {
+    handshake("tcp/127.0.0.1:{port}", stated)
+        .unwrap_or_else(|answer| panic!("the open ended ({answer:?}) before it dialled"))
+}
+
+/// An open that ends without dialling is read as ended, with what it answered, and not waited
+/// for: the accept that would wait for its dial returns on the opener's end. Turned red by an
+/// opener whose end does not reach the listener, which leaves the accept waiting for good.
+#[test]
+fn an_open_that_dials_nothing_is_read_as_ended_and_not_waited_for() {
+    let _program = crate::programs::admit();
+    // CONTROL: the same handshake over a locator the session dials is read whole.
+    assert!(handshake("tcp/127.0.0.1:{port}", None).is_ok());
+    let answer = handshake("nolink/127.0.0.1:{port}", None)
+        .expect_err("a locator of no link the build has is dialled by none");
+    assert_eq!(
+        answer,
+        Some(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+        "the open refused it before it dialled"
+    );
 }
 
 #[test]
