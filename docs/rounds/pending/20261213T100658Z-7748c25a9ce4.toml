@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Declare the arrays the shell lanes fill, and let the lint follow the files a script names, so Layer 0 reads every tracked shell script without a finding.
+'''
+changes = '''
+- build(ci): Clear the shell lint of Layer 0.
+'''
+verification = '''
+- shellcheck -x over every tracked shell script and hook, no finding; fourteen static gates
+'''
+carry = '''
+- the leg ledger's own test in run-ci.sh is the lane's
+'''
