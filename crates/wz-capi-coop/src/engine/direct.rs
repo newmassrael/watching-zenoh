@@ -11876,15 +11876,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A session whose transport is its group waits in the group's receive where the group's
         // half waits there, its bound read off the session's dues with no wait over the rows
-        // gathered: the reactor with one handle (`Timing::group_receive_us`).
+        // gathered: the reactor with one handle (`Timing::group_receive_most_us`).
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-        if self.joins_groups {
-            if let Some(us) = held.0.group_receive_us(due_us, most_us, lent) {
-                *awaits = (us > 0).then_some(us);
-                return Some(IdleWait::None);
-            }
+        let in_group = if self.joins_groups {
+            held.0.group_receive_most_us(most_us, lent)
+        } else {
+            None
+        };
+        #[cfg(all(
+            feature = "listen",
+            not(all(feature = "group", not(feature = "multicast-beside-unicast")))
+        ))]
+        let in_group = None::<u64>;
+        // The ports are waited on only while the session takes a connection off them: a handshake
+        // that ended since the last take lets them go for this wait, before what is due is read,
+        // which they are part of.
+        #[cfg(feature = "listen")]
+        if in_group.is_none() {
+            held.0.hold_ports_while_handshaking();
         }
-        let wait = held.0.idle_wait(room, due_us, lent, most_us);
+        let dues = held.0.dues(
+            due_us,
+            #[cfg(feature = "group")]
+            lent,
+        );
+        #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+        if let Some(bound) = in_group {
+            // No time where the group took a datagram its next step reads.
+            let us = if dues.group_took {
+                0
+            } else {
+                held.0.until_due_us(bound, dues.due_us)
+            };
+            *awaits = (us > 0).then_some(us);
+            return Some(IdleWait::None);
+        }
+        let wait = held.0.idle_wait(room, dues, lent, most_us);
         // A wait on one group's input, with the session's wake beside it or not, is made in the
         // group's receive, one system call a datagram and no turn of the session between them.
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
