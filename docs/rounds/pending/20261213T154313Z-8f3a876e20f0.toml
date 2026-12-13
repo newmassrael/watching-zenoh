@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Carry push runs, key plans and face send places in the release library.
+'''
+changes = '''
+- build(configs): Turn face-send-places on in the release DLL's profiles.
+- build(configs): Turn rx-key-plans on in the release DLL's profiles.
+- build(configs): Turn push-runs on in the release DLL's profiles.
+'''
+verification = '''
+- a run of eight 8 B samples is received in 417 instructions a message for 2506; coop 19; 16 static gates; ship +13840 flash, 0 RAM
+'''
+carry = '''
+- not run on Windows; the instruction count with all three on is being read
+'''
