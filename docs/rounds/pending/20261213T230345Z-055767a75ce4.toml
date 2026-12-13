@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Write a session end behind a frame taken in part, where the close tells its peers.
+'''
+changes = '''
+- fix(runtime-coop): Write a Close behind the rest of a one-record frame.
+'''
+verification = '''
+- nostd, pdef, api and RAM all 0; 1+6+6+94 named tests and six clippy forms green.
+'''
+carry = '''
+- The two new legs (wz-runtime-coop beed2781, wz-capi-coop 65d3fe41) run first in the C1bnl lane.
+'''
