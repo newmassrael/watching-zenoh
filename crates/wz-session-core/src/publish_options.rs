@@ -103,6 +103,18 @@ pub struct PublishOptions<'a> {
     /// call keep no set ([`Self::lend_apart`]).
     #[cfg(feature = "publish-targets")]
     pub target_nodes: Option<TargetNodes<'a>>,
+    /// How the publish reaches its one node ([`Self::target_peer`]) where no link it may use
+    /// reaches it: [`NodeFallback::Nothing`] (the default, and upstream's behaviour) sends it
+    /// nowhere; [`NodeFallback::Groups`] sends it on one multicast group whose members include the
+    /// node ([`crate::peer_target::fallback_leg`]), whose other members take it too. Read only with
+    /// a node named. Held by value, so options kept past their call keep it.
+    #[cfg(feature = "publish-fallback")]
+    pub node_fallback: crate::peer_target::NodeFallback,
+    /// The caller's report of what became of each send of the publish, link by link
+    /// ([`crate::link_report`]): `None` (the default, and upstream's behaviour) reports nothing.
+    /// Lent for the call: options kept past it hold none.
+    #[cfg(feature = "link-report")]
+    pub link_report: Option<&'a dyn crate::link_report::LinkReport>,
     /// Link-layer reliability hint propagated to (a) the wire frame's reliable-flag (zenoh-pico
     /// `FLAG_T_FRAME_R`) and (b) the loopback `Sample.reliability` field.
     pub reliability: Reliability,
@@ -237,6 +249,10 @@ impl<'a> PublishOptions<'a> {
             target_peer: self.target_peer,
             #[cfg(feature = "publish-targets")]
             target_nodes: None,
+            #[cfg(feature = "publish-fallback")]
+            node_fallback: self.node_fallback,
+            #[cfg(feature = "link-report")]
+            link_report: None,
             reliability: self.reliability,
             kind: self.kind,
             timestamp: self.timestamp.clone(),
@@ -275,6 +291,10 @@ impl<'a> PublishOptions<'a> {
             target_peer,
             #[cfg(feature = "publish-targets")]
                 target_nodes: _,
+            #[cfg(feature = "publish-fallback")]
+            node_fallback,
+            #[cfg(feature = "link-report")]
+                link_report: _,
             reliability,
             kind,
             timestamp,
@@ -301,6 +321,10 @@ impl<'a> PublishOptions<'a> {
                 target_peer,
                 #[cfg(feature = "publish-targets")]
                 target_nodes: None,
+                #[cfg(feature = "publish-fallback")]
+                node_fallback,
+                #[cfg(feature = "link-report")]
+                link_report: None,
                 reliability,
                 kind,
                 timestamp,
@@ -443,6 +467,52 @@ impl<'a> PublishOptions<'a> {
         #[cfg(not(feature = "publish-statements"))]
         {
             None
+        }
+    }
+
+    /// Have the publish, addressed to one node, reach that node as `fallback` says where no link it
+    /// may use reaches it ([`Self::node_fallback()`]). The entry point admits it with the node, by
+    /// the session's `targeted-publication` policy, and an engine that cannot send it so refuses it
+    /// by name.
+    #[cfg(feature = "publish-fallback")]
+    pub fn with_node_fallback(mut self, fallback: crate::peer_target::NodeFallback) -> Self {
+        self.node_fallback = fallback;
+        self
+    }
+
+    /// How the publish reaches its one node where no link it may use does: what
+    /// [`Self::with_node_fallback`] stated for a publish addressed to one node, and
+    /// [`NodeFallback::Nothing`](crate::peer_target::NodeFallback::Nothing) for one addressed to
+    /// every node or to a set of nodes, and in a build without `publish-fallback`, whose options hold
+    /// no fallback, so an engine reads it whatever the build.
+    #[inline]
+    pub fn node_fallback(&self) -> crate::peer_target::NodeFallback {
+        #[cfg(feature = "publish-fallback")]
+        if self.target_nodes().is_none() && self.target_peer.is_some() {
+            return self.node_fallback;
+        }
+        crate::peer_target::NodeFallback::Nothing
+    }
+
+    /// Have the engine note in `report` what became of each send of the publish, link by link.
+    #[cfg(feature = "link-report")]
+    pub fn with_link_report(mut self, report: &'a dyn crate::link_report::LinkReport) -> Self {
+        self.link_report = Some(report);
+        self
+    }
+
+    /// Whether the publish states a report of its sends, link by link: never in a build without
+    /// `link-report`, whose options hold none. What an engine that cannot say what became of a
+    /// send link by link refuses by name.
+    #[inline]
+    pub fn states_link_report(&self) -> bool {
+        #[cfg(feature = "link-report")]
+        {
+            self.link_report.is_some()
+        }
+        #[cfg(not(feature = "link-report"))]
+        {
+            false
         }
     }
 
@@ -831,8 +901,12 @@ impl<'a> PublishOptions<'a> {
         {
             // The plain lane sends each frame with a wait for room and knows neither a retry nor
             // a reservation, and it writes to every face without reading which link a face is, so
-            // a publish limited to some links would reach the others.
-            if self.kind != SampleKind::Put || self.statement().is_some() {
+            // a publish limited to some links would reach the others. It tells its caller nothing of
+            // a link apart, so a publish that asks for a report of its sends takes the general one.
+            if self.kind != SampleKind::Put
+                || self.statement().is_some()
+                || self.states_link_report()
+            {
                 return None;
             }
             let meta = self.push_metadata();
@@ -1717,6 +1791,79 @@ mod plain_put_tests {
             Some(PublishStatement::TargetPeer),
             "a set is named after a target node"
         );
+    }
+
+    /// A publish addressed to one node keeps the fallback it states, through a clone and the
+    /// copies kept past its call, as it keeps its node; one addressed to every node, or to a set of
+    /// nodes, reads no fallback whatever it stated. Turned red by `node_fallback()` answering a
+    /// fallback with no one node named, or by a kept copy that drops it.
+    #[cfg(feature = "publish-fallback")]
+    #[test]
+    fn a_publishs_fallback_is_read_with_its_one_node_alone() {
+        use crate::peer_target::NodeFallback;
+        let node = SessionZid::new(&[0xc7, 0xd1]).expect("a zid");
+        assert_eq!(PublishOptions::put().node_fallback(), NodeFallback::Nothing);
+        assert_eq!(
+            PublishOptions::put()
+                .with_node_fallback(NodeFallback::Groups)
+                .node_fallback(),
+            NodeFallback::Nothing,
+            "no node to fall back from"
+        );
+        let addressed = PublishOptions::put()
+            .with_target_peer(node)
+            .with_node_fallback(NodeFallback::Groups);
+        assert_eq!(addressed.node_fallback(), NodeFallback::Groups);
+        assert_eq!(addressed.statement(), Some(PublishStatement::TargetPeer));
+        assert_eq!(addressed.clone().node_fallback(), NodeFallback::Groups);
+        let (kept, _, _) = addressed.lend_apart();
+        assert_eq!(kept.node_fallback(), NodeFallback::Groups, "a kept copy");
+        let (owned, _) = addressed.clone().into_owned_parts();
+        assert_eq!(owned.node_fallback(), NodeFallback::Groups, "an owned copy");
+        #[cfg(feature = "publish-targets")]
+        {
+            let ids = [[0xc1; 16]];
+            let nodes = TargetNodes::new(&ids).expect("one node");
+            assert_eq!(
+                addressed.with_target_nodes(nodes).node_fallback(),
+                NodeFallback::Nothing,
+                "a set of nodes falls back to nothing"
+            );
+        }
+    }
+
+    /// A report of the sends is the call's: options state one while they hold one, a clone is the
+    /// same call's, the plain lane takes none, and every copy kept past the call holds none.
+    /// Turned red by a kept copy that keeps the field, or by a plain Put that takes a report it
+    /// cannot fill.
+    #[cfg(feature = "link-report")]
+    #[test]
+    fn a_publishs_link_report_is_stated_for_the_call_and_never_kept_past_it() {
+        use crate::link_report::{LinkOutcome, LinkReport};
+        use crate::link_restriction::LinkSlot;
+        #[derive(Debug)]
+        struct Nothing;
+        impl LinkReport for Nothing {
+            fn note(
+                &self,
+                _: Option<LinkSlot>,
+                _: Option<&crate::session_zid::SessionZid>,
+                _: LinkOutcome,
+            ) -> Option<usize> {
+                None
+            }
+            fn settle(&self, _: usize, _: LinkOutcome) {}
+        }
+        let report = Nothing;
+        assert!(!PublishOptions::put().states_link_report(), "CONTROL");
+        let stated = PublishOptions::put().with_link_report(&report);
+        assert!(stated.states_link_report());
+        assert!(stated.clone().states_link_report(), "a clone is the call's");
+        assert!(stated.plain_put_params().is_none(), "no plain lane");
+        let (kept, _, _) = stated.lend_apart();
+        assert!(!kept.states_link_report(), "a kept copy holds none");
+        let (owned, _) = stated.into_owned_parts();
+        assert!(!owned.states_link_report(), "an owned copy holds none");
     }
 
     /// A build without sets of nodes holds none: no publish is addressed to one. Turned red by an

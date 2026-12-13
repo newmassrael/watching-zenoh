@@ -133,9 +133,42 @@ void wz_tls_no_free(void *ptr);
  * tables the first AES operation computes into zeroed static memory: the library's own trade
  * (`MBEDTLS_AES_ROM_TABLES` in `vendor/tf-psa-crypto/include/psa/crypto_config.h`), about 8 KiB
  * of RAM for the same bytes of flash and no table generation before the first record. The kit
- * states it in Kconfig (`CONFIG_MBEDTLS_AES_ROM_TABLES`), where Zephyr also keeps one table of
- * four (`MBEDTLS_AES_FEWER_TABLES`); a host keeps all four, a lookup each in place of a rotation
- * on every round. */
+ * states it in Kconfig (`CONFIG_MBEDTLS_AES_ROM_TABLES`). */
 #define MBEDTLS_AES_ROM_TABLES
+
+/* AES and GCM's multiplication by the processor's own instructions on a host that has them: AES-NI
+ * and PCLMULQDQ on x86, the cryptographic extension on 64-bit Arm. The library asks the processor
+ * as it runs and takes the tables where the answer is no. The tables are looked up by secrets, so
+ * the time a lookup takes in the cache tells of the key and the data; the instructions take the same
+ * time for every value, and are faster. The library's own default configuration has them
+ * (`MBEDTLS_AESNI_C`, `MBEDTLS_AESCE_C`), which this file replaces whole, so they are named here;
+ * `build.rs` refuses a library built for one of these processors without them. `MBEDTLS_HAVE_ASM`
+ * is what GCC and Clang build AES-NI by on 64-bit x86, and what a comparison in constant time and
+ * RSA's multiplication take on any of these.
+ *
+ * On Arm only where the library can ask: elsewhere it takes the extension as there
+ * (`drivers/builtin/src/aesce.h`), which every processor of Apple's has and others may lack.
+ *
+ * `WZ_TLS_AES_TABLE_PATH` builds the tables alone, for the test that holds them to the standard's
+ * answers on a processor that never takes them (`csrc/aes_paths.c`). */
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#define MBEDTLS_HAVE_ASM
+#define MBEDTLS_AESNI_C
+#elif defined(__aarch64__) && (defined(__linux__) || defined(__APPLE__))
+#define MBEDTLS_HAVE_ASM
+#define MBEDTLS_AESCE_C
+#endif
+
+/* One round table in four where the instructions are there: the other three are its rotations, so
+ * the tables, kept for a processor without the instructions, cost 6 KiB less of read-only data and
+ * a rotation a lookup. A target whose only AES is the tables keeps all four. */
+#if defined(MBEDTLS_AESNI_C) || defined(MBEDTLS_AESCE_C)
+#define MBEDTLS_AES_FEWER_TABLES
+#endif
+
+#if defined(WZ_TLS_AES_TABLE_PATH)
+#undef MBEDTLS_AESNI_C
+#undef MBEDTLS_AESCE_C
+#endif
 
 #endif /* WZ_TLS_CRYPTO_CONFIG_H */

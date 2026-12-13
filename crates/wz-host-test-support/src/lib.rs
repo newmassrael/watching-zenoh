@@ -19,6 +19,27 @@ pub mod stream_relay;
 #[cfg(unix)]
 pub mod socket_buffers;
 
+/// A command that runs one test of the running test binary, named by its whole path, as a process
+/// of its own: the test runs whether it is ignored or not, alone, with what it prints shown. The
+/// path is a literal at every call: it is how the records tell that a run of the caller is a run
+/// of the child too (`scripts/lib/test_sets.py`, `CHILD_HELPER`), so a child run another way is
+/// a test no leg runs.
+pub fn child_test(path: &str) -> std::process::Command {
+    let mut command = std::process::Command::new(
+        std::env::current_exe().expect("the running test binary has a path"),
+    );
+    command
+        .args([
+            path,
+            "--exact",
+            "--include-ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .stdin(std::process::Stdio::null());
+    command
+}
+
 /// Ports this process has already handed out. See [`free_port`].
 static HANDED_OUT_PORTS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
 
@@ -1598,5 +1619,35 @@ mod port_tests {
                  and `free_port_never_repeats` stands on its own"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod child_tests {
+    use super::child_test;
+
+    /// The child is this binary, asked for the one test named and no other, ignored or not, on one
+    /// thread. Turned red by a word the helper drops or changes: `--ignored` in place of
+    /// `--include-ignored` would run nothing of a child that is not ignored.
+    #[test]
+    fn a_child_test_is_this_binary_asked_for_the_one_test_it_names() {
+        let command = child_test("a::b");
+        assert_eq!(
+            command.get_program(),
+            std::env::current_exe()
+                .expect("the test binary has a path")
+                .as_os_str()
+        );
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                "a::b",
+                "--exact",
+                "--include-ignored",
+                "--nocapture",
+                "--test-threads=1"
+            ]
+        );
     }
 }

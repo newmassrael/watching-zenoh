@@ -107,7 +107,7 @@ struct Dialer {
     /// The prefix the node's keys carry on the wire, installed on every session this dialer opens
     /// before its first wire byte.
     #[cfg(feature = "routing-namespace")]
-    namespace: Option<wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr>,
+    namespace: Option<wz_session_core::namespace::Namespace>,
     /// The node's admission of a second link to a node it holds, taken by every link this dialer
     /// opens before its first wire byte, as the accept loop's links take it, so the handshake
     /// asks it at the InitAck and again before the OpenAck is taken. `None` for a client, which
@@ -4978,13 +4978,23 @@ pub fn open_blocking(
     // The prefix as the decorator takes it. The plan validated the text, so a text that does not
     // convert here came from a caller that built its stance by hand; the open fails with it, and
     // so does a build that has no decorator to install one with, and neither is run unprefixed.
+    // Its keys are drawn here, once for the node, of the source its sessions draw of; a source
+    // that gives none fails the open as a zid it cannot draw does.
     #[cfg(feature = "routing-namespace")]
     let namespace = match namespace
         .as_deref()
         .map(wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr::new)
     {
         None => None,
-        Some(Ok(prefix)) => Some(prefix),
+        Some(Ok(prefix)) => {
+            match wz_session_core::namespace::Namespace::draw(prefix, &mut OsEntropy) {
+                Ok(namespace) => Some(namespace),
+                Err(error) => {
+                    log_open_failure("namespace", &error);
+                    return Err(OpenError::DriveFailed);
+                }
+            }
+        }
         Some(Err(error)) => {
             log_open_failure("namespace", &error);
             return Err(OpenError::DriveFailed);

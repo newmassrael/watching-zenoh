@@ -246,6 +246,7 @@ os-host = [
     "wz-capi-coop/scouting-ext-read-past",
     "wz-capi-coop/outbound-key-canon",
     "wz-capi-coop/declaration-refusal-excludes",
+    "wz-capi-coop/unheld-token-retraction",
     "wz-capi-coop/multicast-locator-keys",
     "wz-capi-coop/query-replies-with-final",
     "wz-capi-coop/multicast-send-hold",
@@ -1155,3 +1156,10 @@ says = "lets the application drive a session on the cooperative engine"
 [[package.metadata.wz.each-feature.excludes]]
 together = ["session-step", "engine-tokio"]
 says = "steps a session on the cooperative engine (`os-host`) alone"
+
+# The integration tests as one executable (`scripts/lib/merge_tests.py`), named after the crate:
+# a run of several packages prints a test by its executable's name alone, which must say whose
+# test it is (`scripts/lib/test_sets.py`, `--check`).
+[[test]]
+name = "wz_capi_c_it"
+path = "tests/it/main.rs"

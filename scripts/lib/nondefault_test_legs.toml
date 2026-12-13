@@ -25,6 +25,9 @@
 # decides and no feature does, as a policy's domain (`WZ_POLICY_*_ALLOWS_*`) is. NAME is a `WZ_`
 # word; the census lists such a leg in the same environment.
 #
+# A leg with no token row builds the package in its own default form, the build that names it
+# alone: what code under a `not(feature)` needs where the workspace's unified features turn it on.
+#
 # `filter` may be EMPTY, which means the whole crate at that feature set. An empty filter cannot
 # hide a defect -- it runs MORE, not less -- and the ran-count guard of the gate still refuses a
 # leg that ended up running nothing.
@@ -40,6 +43,12 @@
 "lwip-sys:tcp_smoke:::7c44ebf4" = "lwip-sys|hook|tcp_smoke::|"
 "lwip-sys:tcp_smoke:::7c44ebf4 tcp" = ""
 
+# The metrics leg of a build whose host counts nothing: the legs below render the registry
+# (`adminspace-stats`), and this one links no encoder of it.
+"wz-admin:*:76dbd8ec" = "wz-admin|hook||"
+"wz-admin:*:76dbd8ec adminspace-core" = ""
+"wz-admin:*:76dbd8ec adminspace-metrics" = ""
+
 # The admin space is the wz-admin crate's (server-layer split, steps 6 and 7), and its
 # tests went with it; the core's wide leg ran them before under these same feature names.
 # No filter, so a test added there later is claimed without touching the row.
@@ -50,6 +59,7 @@
 "wz-admin:*:cbabfdf7 adminspace-metrics" = ""
 "wz-admin:*:cbabfdf7 adminspace-plugins-handlers" = ""
 "wz-admin:*:cbabfdf7 adminspace-router-linkstate" = ""
+"wz-admin:*:cbabfdf7 adminspace-stats" = ""
 "wz-admin:*:cbabfdf7 adminspace-write" = ""
 "wz-admin:*:cbabfdf7 session-unicast" = ""
 "wz-admin:*:d473a624" = "wz-admin|hook||"
@@ -59,6 +69,7 @@
 "wz-admin:*:d473a624 adminspace-metrics" = ""
 "wz-admin:*:d473a624 adminspace-plugins-handlers" = ""
 "wz-admin:*:d473a624 adminspace-router-linkstate" = ""
+"wz-admin:*:d473a624 adminspace-stats" = ""
 "wz-admin:*:d473a624 adminspace-write" = ""
 "wz-admin:*:d473a624 metrics-gzip" = ""
 "wz-admin:*:d473a624 session-unicast" = ""
@@ -151,6 +162,13 @@
 "wz-ap-demo:*:c1ddd554 vsock" = ""
 "wz-ap-demo:*:c1ddd554 ws" = ""
 "wz-ap-demo:*:c1ddd554 zenoh-config" = ""
+
+# The same module in the build whose storage host and admin space are the cooperative engine's
+# alone: which keys of a file that build has a sink for, none of the tokio engine's hosts being in
+# it.
+"wz-ap-demo:args::stock_config_tests:::dbf99876" = "wz-ap-demo|lane|args::stock_config_tests::|"
+"wz-ap-demo:args::stock_config_tests:::dbf99876 engine-coop" = ""
+"wz-ap-demo:args::stock_config_tests:::dbf99876 zenoh-config" = ""
 
 # The demo's half of the same surface. Its
 # `a_key_that_is_read_while_reaching_nothing_is_not_reported_as_applied` is a
@@ -902,12 +920,16 @@
 # is the shipped one), with the release profile's listening (`udp-listen`,
 # `listen-in-background`) and the program's transport (`app-transport`): a port listened on
 # again, over the host's stack or the program's, a face accepted and a link dialled again after
-# the open each take nothing of the heap (`tests::*_heap`). Layer C1nh's concern, read here on
+# the open, and a put sent under promises of its faces' room (to a set of nodes, as the release
+# profile's `publication-targets` sends one, `publish-targets`, and to all of its faces or none,
+# `atomic-tx`) each take nothing of the heap (`tests::*_heap`). Layer C1nh's concern, read here on
 # the engine's own sessions.
 "wz-capi-coop:_heap:::977d9828" = "wz-capi-coop|hook|_heap::|"
 "wz-capi-coop:_heap:::977d9828 app-transport" = ""
+"wz-capi-coop:_heap:::977d9828 atomic-tx" = ""
 "wz-capi-coop:_heap:::977d9828 c-library-form" = ""
 "wz-capi-coop:_heap:::977d9828 listen-in-background" = ""
+"wz-capi-coop:_heap:::977d9828 publish-targets" = ""
 "wz-capi-coop:_heap:::977d9828 udp-listen" = ""
 
 # The open plan with the runtime admin space carried (`admin-space`): the statement reaches the
@@ -1148,6 +1170,14 @@
 "wz-capi-coop:engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone:65bc6508" = "wz-capi-coop|hook|engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone|"
 "wz-capi-coop:engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone:65bc6508 app-transport" = ""
 "wz-capi-coop:engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone:65bc6508 group" = ""
+
+# A write that falls back to its node's groups and reports its sends (`publish-fallback`,
+# `link-report`): its reach names its node and walks the groups, and what this engine refuses of
+# either statement by its name (`engine::filter_scope::fallback_tests::`,
+# `engine::push::statements::fallback_tests::`).
+"wz-capi-coop:fallback_tests:::29f8f58a" = "wz-capi-coop|hook|fallback_tests::|"
+"wz-capi-coop:fallback_tests:::29f8f58a link-report" = ""
+"wz-capi-coop:fallback_tests:::29f8f58a publish-fallback" = ""
 "wz-capi-coop:form::tests::a_stack_of_the_session_locks_count_is_an_engines_stack:400d993a" = "wz-capi-coop|hook|form::tests::a_stack_of_the_session_locks_count_is_an_engines_stack|"
 "wz-capi-coop:form::tests::a_stack_of_the_session_locks_count_is_an_engines_stack:400d993a app-transport" = ""
 "wz-capi-coop:form::tests::a_stack_of_the_session_locks_count_is_an_engines_stack:400d993a listen" = ""
@@ -1283,6 +1313,12 @@
 "wz-capi-coop:open_plan::tests:::f280ee3f access-quota" = ""
 "wz-capi-coop:open_plan::tests:::f280ee3f open-plan" = ""
 
+# The wait a document gives the current interests of a session that is no node, in the plan of a
+# build that asks one (`liveliness-get`).
+"wz-capi-coop:open_plan::tests::a_clients_plan_bounds_its_own_current_interests:51c766f8" = "wz-capi-coop|hook|open_plan::tests::a_clients_plan_bounds_its_own_current_interests|"
+"wz-capi-coop:open_plan::tests::a_clients_plan_bounds_its_own_current_interests:51c766f8 liveliness-get" = ""
+"wz-capi-coop:open_plan::tests::a_clients_plan_bounds_its_own_current_interests:51c766f8 open-plan" = ""
+
 # A document's `timestamping` made into the config's clock ask by the plan read for this engine
 # (`timestamping`, which turns on the clock that stamps; `open-plan` reads the document): the
 # roles it enables and the limits the plan resolved, and zenoh's default map when it states none.
@@ -1393,6 +1429,14 @@
 "wz-capi-coop:tests::access_rules_host:::5eda4f99 router" = ""
 "wz-capi-coop:tests::an_open_whose_clock_bound_is_refused_opens_nothing:d6a3fc7b" = "wz-capi-coop|hook|tests::an_open_whose_clock_bound_is_refused_opens_nothing|"
 "wz-capi-coop:tests::an_open_whose_clock_bound_is_refused_opens_nothing:d6a3fc7b node-clock" = ""
+
+# A router without the stateless acceptor (`router` with no `accept-cookie`, which the defaults
+# carry): its open draws the router's keys of the session's source, so a source that gives
+# nothing is refused at the open there, where a build that draws nothing opens. No other leg
+# builds the router without the defaults.
+"wz-capi-coop:tests::an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn:289c1306" = "wz-capi-coop|hook|tests::an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn|"
+"wz-capi-coop:tests::an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn:289c1306 -default" = ""
+"wz-capi-coop:tests::an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn:289c1306 router" = ""
 
 # A listener over the program's transport opened at the build's limits (`tests::app_listen::`,
 # compiled with `app-transport` and `listen`), and the program's links of the count the
@@ -1964,6 +2008,19 @@
 "wz-capi-coop:tests::host_app::beside_a_group:::0755ec76 listen" = ""
 "wz-capi-coop:tests::host_app::beside_a_group:::0755ec76 transport-shm" = ""
 
+# A publisher that joins a group and listens, its faces and groups under one send lock, sends its
+# puts as kept for the groups while no peer is up, and takes each put once one is
+# (`tests::host_app::puts_beside_a_group`).
+"wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790" = "wz-capi-coop|hook|tests::host_app::puts_beside_a_group::|"
+"wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 -default" = ""
+"wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 app-transport" = ""
+"wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 group" = ""
+"wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 listen" = ""
+"wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 prepared-group-puts" = ""
+"wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 std" = ""
+"wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 threads" = ""
+
 # Several joined groups bundled under one path (`link-tasks`, two groups beside the unicast
 # links): the path's task holds both groups' rows.
 "wz-capi-coop:tests::host_group::a_path_holds:171274a2" = "wz-capi-coop|hook|tests::host_group::a_path_holds|"
@@ -2375,6 +2432,28 @@
 "wz-capi-coop:tests::path_lease:::714e0762" = "wz-capi-coop|hook|tests::path_lease::|"
 "wz-capi-coop:tests::path_lease:::714e0762 link-tasks" = ""
 
+# The same in the send-lock form (zenoh-pico's three locks, the multi-threaded library's
+# default): its group legs sent after the take, each noting its group in the write's report.
+"wz-capi-coop:tests::publish_fallback:::88fb8192" = "wz-capi-coop|hook|tests::publish_fallback::|"
+"wz-capi-coop:tests::publish_fallback:::88fb8192 -default" = ""
+"wz-capi-coop:tests::publish_fallback:::88fb8192 app-transport" = ""
+"wz-capi-coop:tests::publish_fallback:::88fb8192 key-matching-listener" = ""
+"wz-capi-coop:tests::publish_fallback:::88fb8192 link-report" = ""
+"wz-capi-coop:tests::publish_fallback:::88fb8192 listen" = ""
+"wz-capi-coop:tests::publish_fallback:::88fb8192 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::publish_fallback:::88fb8192 publish-fallback" = ""
+"wz-capi-coop:tests::publish_fallback:::88fb8192 std" = ""
+"wz-capi-coop:tests::publish_fallback:::88fb8192 threads" = ""
+
+# A write to one node over a program that carries both a stream to the node and the groups it
+# joined (`publish-fallback`): its face while it is up, else one group, the node taking each write
+# once and in order, and the report of the one send it made.
+"wz-capi-coop:tests::publish_fallback:::8ee2be68" = "wz-capi-coop|hook|tests::publish_fallback::|"
+"wz-capi-coop:tests::publish_fallback:::8ee2be68 app-transport" = ""
+"wz-capi-coop:tests::publish_fallback:::8ee2be68 link-report" = ""
+"wz-capi-coop:tests::publish_fallback:::8ee2be68 listen" = ""
+"wz-capi-coop:tests::publish_fallback:::8ee2be68 publish-fallback" = ""
+
 # A publish addressed to a set of nodes on a build whose session hands its own subscribers
 # nothing (`local-subscriber` off): a set that names the session's own node is refused whole.
 "wz-capi-coop:tests::put_targets:::4276d381" = "wz-capi-coop|hook|tests::put_targets::|"
@@ -2616,6 +2695,12 @@
 "wz-capi-coop:tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it:58d13d28 query" = ""
 "wz-capi-coop:tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it:58d13d28 queryable" = ""
 "wz-capi-coop:tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it:58d13d28 transport-shm" = ""
+
+# A snapshot of a session opened from zenoh's document (`open-plan`), which the document's wait
+# for a current interest ends where no peer has.
+"wz-capi-coop:tests::snapshot::under_a_document:::51c766f8" = "wz-capi-coop|hook|tests::snapshot::under_a_document::|"
+"wz-capi-coop:tests::snapshot::under_a_document:::51c766f8 liveliness-get" = ""
+"wz-capi-coop:tests::snapshot::under_a_document:::51c766f8 open-plan" = ""
 
 # A router node in a build without `south-bound`, whose links announce no bound; and the bound its
 # links announce with it for a client it places south (`south-bound`), read at the client.
@@ -2915,6 +3000,7 @@
 "wz-capi-pico:*:24b1f6a5 tx-fragment-credit" = ""
 "wz-capi-pico:*:24b1f6a5 tx-held-wait" = ""
 "wz-capi-pico:*:24b1f6a5 udp-listen" = ""
+"wz-capi-pico:*:24b1f6a5 unheld-token-retraction" = ""
 "wz-capi-pico:*:24b1f6a5 unstable-api" = ""
 
 # Reception supervision per stream driven from C (`zext_stream_supervisor_*`): the unit
@@ -3040,7 +3126,7 @@
 
 # The merged test executable `it` with the pools' door and the extension list of the whole-crate
 # leg above (`wz-capi-pico:*:24b1f6a5`), so its files run in that form as well.
-"wz-capi-pico:--test-target=it:80ccec16" = "wz-capi-pico|hook|--test-target=it|"
+"wz-capi-pico:--test-target=it:80ccec16" = "wz-capi-pico|hook|--test-target=wz_capi_pico_it|"
 "wz-capi-pico:--test-target=it:80ccec16 accept-cookie" = ""
 "wz-capi-pico:--test-target=it:80ccec16 accept-pending-close" = ""
 "wz-capi-pico:--test-target=it:80ccec16 advanced" = ""
@@ -3090,6 +3176,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 tx-fragment-credit" = ""
 "wz-capi-pico:--test-target=it:80ccec16 tx-held-wait" = ""
 "wz-capi-pico:--test-target=it:80ccec16 udp-listen" = ""
+"wz-capi-pico:--test-target=it:80ccec16 unheld-token-retraction" = ""
 "wz-capi-pico:--test-target=it:80ccec16 unstable-api" = ""
 
 # The merged test executable `it` requires the pools' door (`object-pool`), its harness
@@ -3097,9 +3184,9 @@
 # `Cargo.toml`), so a whole-crate leg leaves it out and tests the library in the form that
 # ships. These legs run it whole with the door, over the default list and over the list of the
 # row above; a leg that names a file of it names the door too.
-"wz-capi-pico:--test-target=it:a031b592" = "wz-capi-pico|hook|--test-target=it|"
+"wz-capi-pico:--test-target=it:a031b592" = "wz-capi-pico|hook|--test-target=wz_capi_pico_it|"
 "wz-capi-pico:--test-target=it:a031b592 object-pool" = ""
-"wz-capi-pico:--test-target=it:a33780ce" = "wz-capi-pico|hook|--test-target=it|"
+"wz-capi-pico:--test-target=it:a33780ce" = "wz-capi-pico|hook|--test-target=wz_capi_pico_it|"
 "wz-capi-pico:--test-target=it:a33780ce -default" = ""
 "wz-capi-pico:--test-target=it:a33780ce admin-space" = ""
 "wz-capi-pico:--test-target=it:a33780ce advanced" = ""
@@ -4617,6 +4704,11 @@
 # it states none.
 "wz-capi-pico:publication::publisher_options:::731e8679" = "wz-capi-pico|hook|publication::publisher_options::|"
 "wz-capi-pico:publication::publisher_options:::731e8679 entity-link-rules" = ""
+
+# The fallback and report members of a write's options (`publication-fallback`): read only with
+# the node, refused otherwise, the report lent for the call and its counts written back.
+"wz-capi-pico:publication::tests::a_writes_fallback_is_read_only_with_its_node_and_its_report_is_lent_for_the_call:3b9251b7" = "wz-capi-pico|hook|publication::tests::a_writes_fallback_is_read_only_with_its_node_and_its_report_is_lent_for_the_call|"
+"wz-capi-pico:publication::tests::a_writes_fallback_is_read_only_with_its_node_and_its_report_is_lent_for_the_call:3b9251b7 publication-fallback" = ""
 "wz-capi-pico:publish_retry:::3fa26c23" = "wz-capi-pico|hook|publish_retry::|"
 "wz-capi-pico:publish_retry:::3fa26c23 publish-retry" = ""
 
@@ -5315,6 +5407,14 @@
 "wz-router-core:router_forward::routing_spans:::c5eaab5b tracing-spans" = ""
 "wz-router-core:router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other:240be29a" = "wz-router-core|hook|router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other|"
 "wz-router-core:router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other:240be29a router" = ""
+
+# A node's own session under a namespace in a router that reads no Put (`router`,
+# `routing-namespace`, no `pubsub-put`): its queries and replies are relative to the
+# namespace there too, and its samples' half is not compiled. The wide leg reads a Put, so no
+# other leg builds this form.
+"wz-router-core:router_forward::tests::the_nodes_own_session_:2c42d97c" = "wz-router-core|hook|router_forward::tests::the_nodes_own_session_|"
+"wz-router-core:router_forward::tests::the_nodes_own_session_:2c42d97c router" = ""
+"wz-router-core:router_forward::tests::the_nodes_own_session_:2c42d97c routing-namespace" = ""
 
 # Fixed-memory step S6 -- the same crate under the SESSION-SLOT profile, a row of
 # its own because the selector swaps the task pool, the join handles, the local
@@ -6671,6 +6771,17 @@
 "wz-session-core:decl_sink:::30a94b8c" = "wz-session-core|hook|decl_sink::|"
 "wz-session-core:decl_sink:::30a94b8c declarations-synced-event" = ""
 
+# A build that drops a retraction of a token it does not hold, as zenoh-pico's session does: the
+# session core without `unheld-token-retraction`, which its defaults turn on.
+"wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758" = "wz-session-core|hook|declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it|"
+"wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758 -default" = ""
+"wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758 alloc" = ""
+"wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758 codec-declare" = ""
+"wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758 declare-undeclare" = ""
+"wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758 liveliness-subscriber" = ""
+"wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758 session-unicast" = ""
+"wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758 storage-profile" = ""
+
 # The key expressions a session declared, kept on the session for every link
 # (`session-keeps-keyexprs`, a selector the C library's cooperative engine names): a link of such
 # a build has no room for a table and records nothing it is told, where the default build's link
@@ -7099,6 +7210,11 @@
 "wz-session-core:on_use::tests::a_budget_counts_room_of_zero_bytes_past_any_keys_length:9b365678" = "wz-session-core|hook|on_use::tests::a_budget_counts_room_of_zero_bytes_past_any_keys_length|"
 "wz-session-core:on_use::tests::a_budget_counts_room_of_zero_bytes_past_any_keys_length:9b365678 filter-room" = ""
 
+# The one leg a write to one node falls back to (`publish-fallback`): its face, else the lowest
+# group whose members include it, else nowhere.
+"wz-session-core:peer_target::tests::a_write_that_falls_back_takes_its_face_else_the_lowest_group_holding_its_node:f78f564a" = "wz-session-core|hook|peer_target::tests::a_write_that_falls_back_takes_its_face_else_the_lowest_group_holding_its_node|"
+"wz-session-core:peer_target::tests::a_write_that_falls_back_takes_its_face_else_the_lowest_group_holding_its_node:f78f564a publish-fallback" = ""
+
 # A build that serves each original holds its own values in a domain that keeps only the defaults
 # (`WZ_POLICY_DOMAINS=defaults`), which the session core's default and its dev-dependency on
 # itself would otherwise widen: the one build in which only `Domain::keeping` holds the value.
@@ -7214,6 +7330,12 @@
 # call, and no copy kept past it holds one.
 "wz-session-core:publish_options:::a443a241" = "wz-session-core|hook|publish_options::|"
 "wz-session-core:publish_options:::a443a241 publish-targets" = ""
+
+# A publish's fallback and its report of its sends (`publish-fallback`, `link-report`): the
+# fallback kept with its one node, the report lent for the call and never kept past it.
+"wz-session-core:publish_options::plain_put_tests:::29f8f58a" = "wz-session-core|hook|publish_options::plain_put_tests::|"
+"wz-session-core:publish_options::plain_put_tests:::29f8f58a link-report" = ""
+"wz-session-core:publish_options::plain_put_tests:::29f8f58a publish-fallback" = ""
 
 # The in-place receive that delivers only what it can lend (`rx-lent-only`, a selector): a
 # Push or a Response the lent form cannot carry is refused where it lies and counted, which the

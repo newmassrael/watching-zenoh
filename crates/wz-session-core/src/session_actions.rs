@@ -198,7 +198,7 @@ use crate::declaration_sync::DeclarationSync;
 #[cfg(feature = "routing-namespace")]
 use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
 #[cfg(feature = "routing-namespace")]
-use crate::namespace::NamespaceIngress;
+use crate::namespace::{Namespace, NamespaceIngress};
 #[cfg(feature = "alloc")]
 use crate::reconnect::{CachedDeclaration, ReplayDeclarationsError, ReplayTurn};
 #[cfg(feature = "session-reconnect")]
@@ -238,7 +238,7 @@ use crate::metadata::{PushMetadata, QueryMetadata};
 
 // handshake encoders consumed by the wire-emit action bodies
 // (`encode_close` is the heap form the lend-only profile replaces with
-// `encode_close_into` over a lent slot, so it is named only where it is called.)
+// `write_close` over a lent slot, so it is named only where it is called.)
 #[cfg(all(feature = "codec-close", not(feature = "tx-lend-only")))]
 use crate::handshake_encode::encode_close;
 #[cfg(all(feature = "alloc", feature = "codec-init-body"))]
@@ -2944,6 +2944,56 @@ pub enum WireRoom {
     Expired,
 }
 
+/// Room a link promised for every frame of a Push its sender writes from its parts
+/// ([`SessionLinkActions::promise_push`]): the permit, and how the Push leaves under it
+/// ([`SessionLinkActions::send_promised_push`]) as the link's egress gate left it. It holds
+/// nothing of the Push, whose parts its sender still has; dropped unsent, it gives the room back.
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+#[derive(Debug)]
+#[must_use = "the room is given back as it drops: send the Push under it"]
+pub struct PushRoom {
+    /// The band and the express flag the gate left the Push, and its channel.
+    send: SendAs,
+    /// The QoS the gate left the Push.
+    #[cfg(wz_egress_qos)]
+    qos: Option<crate::sample::QosLevel>,
+    permit: crate::link::RoomPermit,
+}
+
+/// What a link answers a Push it is asked room for before any of it is sent
+/// ([`SessionLinkActions::promise_push`]).
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+#[derive(Debug)]
+pub enum PushPromise {
+    /// Room for every frame of it, to be sent under.
+    Held(PushRoom),
+    /// The link has too little room for it now, and holds none of it.
+    NoRoom,
+    /// The link's egress gate refuses the Push, and was asked no room.
+    Refused,
+}
+
+/// Write the Push of `value` in the form `form` on the key of `mapping_id` and `suffix`: what its
+/// send writes into the slot its link lends, and what its length is measured over.
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+#[inline(always)]
+fn write_push_form(
+    sink: &mut crate::tx_buf::TxSink<'_>,
+    (mapping_id, suffix): (crate::wire_id::ExprId, Option<&str>),
+    value: &[u8],
+    qos: crate::sample::QosLevel,
+    form: PushForm<'_>,
+) -> Result<(), sce_forge_runtime::codec::CodecError> {
+    match form {
+        PushForm::Head(head) => head.write(sink, value),
+        PushForm::Plain => crate::lent_push::write_plain_put(sink, mapping_id, suffix, value, qos),
+        #[cfg(feature = "transport-tx-lend")]
+        PushForm::Publication(kind, meta) => {
+            crate::lent_push::write_publication(sink, mapping_id, suffix, kind, value, meta)
+        }
+    }
+}
+
 /// How a message's encoder reaches [`SessionLinkActions::dispatch_network_message_at`]: a trait
 /// object, so the dispatch (some 7 KB on a host, 1.3 KB on the slot profile) is one copy and not
 /// one per kind of message sent, at the cost of one call through a pointer per message. The object
@@ -5284,10 +5334,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return Ok(true);
         }
         let mut body = Vec::with_capacity(worst_case_payload);
-        let encoded = {
-            let mut sink = crate::tx_buf::TxSink::new(&mut body);
-            encode_body.write_body(&mut sink)
-        };
+        let encoded = crate::tx_buf::over_vec(&mut body, |buf| {
+            encode_body.write_body(&mut crate::tx_buf::TxSink::new(buf))
+        });
         if let Err(refused) = encoded {
             // The body refused its message: the slot taken for it goes back, and the caller
             // answers the refusal as a send it made itself would.
@@ -5425,10 +5474,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let sends = &self.deferred_sends;
         if sends.defers_here() {
             let mut body = Vec::with_capacity(worst_case_payload);
-            {
-                let mut sink = crate::tx_buf::TxSink::new(&mut body);
-                encode_body.write_body(&mut sink)?;
-            }
+            crate::tx_buf::over_vec(&mut body, |buf| {
+                encode_body.write_body(&mut crate::tx_buf::TxSink::new(buf))
+            })?;
             sends.defer(send_deferral::DeferredSend {
                 conduit,
                 qos,
@@ -5593,7 +5641,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 role,
             } => {
                 #[cfg(wz_held_answer)]
-                let start = buf.len();
+                let start = crate::tx_buf::TxBuf::len(buf);
                 #[cfg(wz_ext_chains)]
                 R::with_mutex_mut(self.ext_chain_slot(role), |chain| {
                     crate::handshake_encode::encode_init_into(
@@ -5637,7 +5685,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 use crate::handshake_encode::encode_open_head_into;
                 #[cfg(wz_held_answer)]
-                let start = buf.len();
+                let start = crate::tx_buf::TxBuf::len(buf);
                 #[cfg(all(not(wz_ext_chains), feature = "handshake-regions"))]
                 let has_ext = bound.is_some();
                 #[cfg(all(not(wz_ext_chains), not(feature = "handshake-regions")))]
@@ -5711,7 +5759,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     if held.is_empty() {
                         return Err(sce_forge_runtime::codec::CodecError::BufferOverflow);
                     }
-                    buf.append(&held[..])
+                    crate::tx_buf::TxBuf::append(buf, &held[..])
                 })?;
             }
         }
@@ -5725,7 +5773,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(all(feature = "tx-lend-only", wz_held_answer))]
     fn hold_if_answer(&self, role: ExtChainRole, buf: &crate::tx_buf::EncodeBuf<'_>, start: usize) {
         if holds_answer(role) {
-            self.hold_handshake_answer(buf.as_slice().get(start..).unwrap_or_default());
+            self.hold_handshake_answer(
+                crate::tx_buf::TxBuf::as_slice(buf)
+                    .get(start..)
+                    .unwrap_or_default(),
+            );
         }
     }
 
@@ -5878,8 +5930,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             let mut wire = [0u8; 1 + wz_codecs::close::Close::MAX_ENCODED_BYTES];
             let mut buf = crate::tx_buf::SliceTxBuf::new(&mut wire);
-            if crate::handshake_encode::encode_close_into(
-                &mut buf,
+            if crate::handshake_encode::write_close(
+                &mut crate::tx_buf::TxSink::new(&mut buf),
                 reason,
                 self.close_scope_is_session(),
             )
@@ -8868,12 +8920,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// halves can never disagree on the prefix. zenoh installs the
     /// `Namespace`/`ENamespace` pair on the session's own face at open
     /// (`api/session.rs`).
+    ///
+    /// The ingress's tables hash the ids the peer chooses under the namespace's keys, which the
+    /// caller drew of the session's source ([`Namespace::draw`]).
     #[cfg(feature = "routing-namespace")]
-    pub fn set_namespace(&self, namespace: OwnedNonWildKeyExpr) {
+    pub fn set_namespace(&self, namespace: Namespace) {
         self.fact_namespace_ingress(|s| {
             *s = Some(NamespaceIngress::new(namespace.clone()));
         });
-        self.fact_namespace_egress(|s| *s = Some(namespace));
+        self.fact_namespace_egress(|s| *s = Some(namespace.into_prefix()));
     }
 
     /// §5.21 routing-namespace — run `ingress` on the session's INGRESS decorator, under the facts'
@@ -12606,34 +12661,153 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let crate::network_message::NetworkMessage::Push(push) = msg else {
                 return Ok(1);
             };
-            let encode_body = crate::frame_encode::push_body(push);
-            #[cfg(feature = "transport-tx-lend")]
-            let body_len = crate::tx_buf::try_encoded_len(as_encoder(&encode_body));
-            #[cfg(not(feature = "transport-tx-lend"))]
-            let body_len = {
-                let mut buf = alloc::vec::Vec::new();
-                let written = {
-                    let mut sink = crate::tx_buf::TxSink::new(&mut buf);
-                    encode_body(&mut sink)
-                };
-                written.map(|()| buf.len())
-            };
-            // A body the codec cannot write is refused by the send itself; one frame is asked.
-            let Ok(body_len) = body_len else {
-                return Ok(1);
-            };
-            let (mtu, _) = self
-                .negotiated_tx_limits_for(crate::reliability::Reliability::from_reliable_bool(
-                    reliable,
-                ))
-                .ok_or(SendWireError::TransportUnavailable)?;
-            Ok(crate::frame_encode::chain_frames(body_len, mtu))
+            let body = crate::frame_encode::push_body(push);
+            match self.frames_of_body(as_encoder(&body), reliable) {
+                // A body the codec cannot write is refused by the send itself; one frame is asked.
+                Err(SendWireError::Codec(_)) => Ok(1),
+                frames => frames,
+            }
         }
         #[cfg(not(feature = "transport-fragmentation"))]
         {
             let _ = (msg, reliable);
             Ok(1)
         }
+    }
+
+    /// How many frames the message `body` writes takes on the link a message of `reliable` leaves
+    /// on ([`Self::wire_frames_of`]), or the refusal of one the codec cannot write.
+    #[cfg(all(
+        feature = "codec-push",
+        feature = "alloc",
+        feature = "transport-fragmentation"
+    ))]
+    fn frames_of_body(
+        &self,
+        body: &dyn crate::tx_buf::WireWrite,
+        reliable: bool,
+    ) -> Result<usize, SendWireError> {
+        #[cfg(feature = "transport-tx-lend")]
+        let body_len = crate::tx_buf::try_encoded_len(body);
+        #[cfg(not(feature = "transport-tx-lend"))]
+        let body_len = {
+            let mut buf = alloc::vec::Vec::new();
+            let written = body.write_body(&mut crate::tx_buf::TxSink::new(&mut buf));
+            written.map(|()| buf.len())
+        };
+        let body_len = body_len.map_err(SendWireError::Codec)?;
+        let (mtu, _) = self
+            .negotiated_tx_limits_for(crate::reliability::Reliability::from_reliable_bool(
+                reliable,
+            ))
+            .ok_or(SendWireError::TransportUnavailable)?;
+        Ok(crate::frame_encode::chain_frames(body_len, mtu))
+    }
+
+    /// Ask the link, without waiting, to promise room for every frame of the Push `parts` hold on
+    /// `key`, sent as `send` says, before any of it is sent: the link's egress gate is asked of it
+    /// as `ask` says, and the room is asked for the Push as the gate leaves it, on the band it
+    /// names. The Push is then sent under that room ([`Self::send_promised_push`]) from the same
+    /// key and parts, so a sender that asks several links before it sends to any keeps a permit
+    /// for each and no copy of the message.
+    ///
+    /// `None`, with neither the gate nor the link asked, where the owned message is what goes out
+    /// ([`crate::lent_push::LENT_PUBLICATION_MAY_DECLINE`]), which the caller then asks for
+    /// ([`Self::egress_judged_for_room`]). An error where the link cannot send at all, or the codec
+    /// cannot write the Push.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    pub fn promise_push(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: PushParts<'_>,
+        send: SendAs,
+        ask: EgressAsk,
+    ) -> Option<Result<PushPromise, SendWireError>> {
+        if self.rewrites_originated_keys() {
+            return None;
+        }
+        let form = parts.form(key)?;
+        // The network counters classify a publication by its owned message.
+        #[cfg(all(feature = "transport-stats", feature = "transport-tx-lend"))]
+        if matches!(form, PushForm::Publication(..)) {
+            return None;
+        }
+        #[cfg(wz_egress_gate)]
+        let mut overwritten = None;
+        #[cfg(wz_egress_gate)]
+        let Some((parts, send)) = self.egress_judged_push(key, parts, send, ask, &mut overwritten) else {
+            return Some(Ok(PushPromise::Refused));
+        };
+        #[cfg(wz_egress_gate)]
+        let form = parts.form(key).unwrap_or(form);
+        #[cfg(not(wz_egress_gate))]
+        let _ = ask;
+        #[cfg(feature = "transport-fragmentation")]
+        let frames = {
+            let qos = push_qos(parts.meta.qos);
+            let named = (key.wire().id(), key.wire().suffix());
+            let write = |sink: &mut crate::tx_buf::TxSink<'_>| {
+                write_push_form(sink, named, parts.value, qos, form)
+            };
+            self.frames_of_body(as_encoder(&write), send.reliable)
+        };
+        // Without the fragmentation no message is cut.
+        #[cfg(not(feature = "transport-fragmentation"))]
+        let frames = {
+            let _ = form;
+            Ok(1)
+        };
+        let promised = frames
+            .and_then(|frames| self.try_reserve_wire_frames(send.reliable, send.priority, frames));
+        Some(promised.map(|permit| match permit {
+            Some(permit) => PushPromise::Held(PushRoom {
+                send,
+                #[cfg(wz_egress_qos)]
+                qos: parts.meta.qos,
+                permit,
+            }),
+            None => PushPromise::NoRoom,
+        }))
+    }
+
+    /// Send the Push `parts` hold on `key` under `room`, which the link promised for it
+    /// ([`Self::promise_push`] of the same key and parts): as the link's egress gate left it when
+    /// the room was asked, the gate asked nothing again, and no frame of it asking for room
+    /// ([`Self::send_network_message_reserved_chain`]). The permit is held, as there, until the
+    /// last frame and its flush are on the link. `None`, with nothing sent and the room given
+    /// back, where the owned message is what goes out, as no link that promised the room answers.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    pub fn send_promised_push(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: PushParts<'_>,
+        room: PushRoom,
+    ) -> Option<Result<(), SendWireError>> {
+        #[cfg(wz_egress_qos)]
+        let mut overwritten = None;
+        #[cfg(wz_egress_qos)]
+        let parts = if room.qos == parts.meta.qos {
+            parts
+        } else {
+            let meta = overwritten.insert(crate::metadata::PushMetadata {
+                qos: room.qos,
+                ..parts.meta.clone()
+            });
+            PushParts { meta, ..parts }
+        };
+        let form = parts.form(key)?;
+        let sent = self.send_push_at(
+            DispatchStage::ReservedChain,
+            key,
+            parts.value,
+            parts.meta.qos,
+            form,
+            room.send,
+        );
+        // Held to here, so that the room stays promised until the frames and their flush are on
+        // the link.
+        drop(room.permit);
+        sent.map(|sent| sent.map(|_| ()))
     }
 
     /// [`Self::try_reserve_wire_room`] for `frames` frames at once, on the same link
@@ -13670,15 +13844,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         };
         #[cfg(not(feature = "transport-stats"))]
         let class = crate::stats::NetworkStatsClass::unread();
-        let write = |sink: &mut crate::tx_buf::TxSink<'_>| match form {
-            PushForm::Head(head) => head.write(sink, value),
-            PushForm::Plain => {
-                crate::lent_push::write_plain_put(sink, mapping_id, suffix, value, qos)
-            }
-            #[cfg(feature = "transport-tx-lend")]
-            PushForm::Publication(kind, meta) => {
-                crate::lent_push::write_publication(sink, mapping_id, suffix, kind, value, meta)
-            }
+        let write = |sink: &mut crate::tx_buf::TxSink<'_>| {
+            write_push_form(sink, (mapping_id, suffix), value, qos, form)
         };
         let encode = as_encoder(&write);
         // The Push's own size, worked out from its parts where they say it: a Push has no size
@@ -17349,14 +17516,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(not(feature = "transport-stats"))]
         let class = crate::stats::NetworkStatsClass::unread();
         let mut buf = crate::tx_buf::SliceTxBuf::new(out);
-        // Stored through the buffer type every other send stores a reply through, so the store is
-        // one body in the image rather than a second for this buffer.
-        let stored: &mut dyn crate::tx_buf::TxBuf<Error = sce_forge_runtime::codec::CodecError> =
-            &mut buf;
-        if writer
-            .encode_tx(&mut crate::tx_buf::TxSink::over(stored))
-            .is_err()
-        {
+        // A build that lends a slot writes it through the encoders' one handle, so the reply's
+        // writer is the one every other sender calls, not a copy of it over the slot's own type.
+        #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
+        let written = writer.encode_tx(&mut crate::tx_buf::TxSink::new(&mut buf));
+        #[cfg(all(not(feature = "transport-tx-lend"), feature = "alloc"))]
+        let written = writer.encode_tx(&mut crate::tx_buf::TxSink::over(&mut buf));
+        if written.is_err() {
             return Ok(None);
         }
         Ok(Some(WrittenReply {

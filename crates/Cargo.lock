@@ -4627,6 +4627,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wz-host-sync",
+ "wz-host-test-support",
 ]
 
 [[package]]
