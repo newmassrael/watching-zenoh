@@ -1305,8 +1305,9 @@ pub mod publish_options;
 pub mod handed;
 
 // What a publish sent under promises keeps of its faces: each face's promise and what its egress
-// gate answered, at the face's place. Gated as the set of faces it names them by is.
-#[cfg(feature = "alloc")]
+// gate answered, at the face's place. Gated as the set of faces it names them by is, and as the
+// session it sends over, whose word a gate is asked by (`EgressAsk`).
+#[cfg(all(feature = "alloc", feature = "session-unicast"))]
 pub mod promises;
 
 // What one query asks for, independent of the runtime that sends it (`QueryOptions`, the
