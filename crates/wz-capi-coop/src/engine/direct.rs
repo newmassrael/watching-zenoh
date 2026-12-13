@@ -3813,11 +3813,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dro
     }
 }
 
-#[cfg(all(feature = "group", wz_send_lock))]
+#[cfg(feature = "group")]
 impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
     GroupRowHold<'a, L, C, Abi>
 {
+    /// The hold of the row's place `send` holds, taken after no send lock.
+    fn of(send: DirectSend<'a, L, C, Abi>) -> Self {
+        Self {
+            send: ManuallyDrop::new(send),
+            #[cfg(wz_send_lock)]
+            lock: ManuallyDrop::new(None),
+        }
+    }
+
     /// The hold, keeping `lock`, the session's send lock it was taken after, until it drops.
+    #[cfg(wz_send_lock)]
     pub(super) fn keeping(mut self, lock: super::SendHeld<'a>) -> Self {
         self.lock = ManuallyDrop::new(Some(lock));
         self
@@ -5094,11 +5104,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         // SAFETY: the hold reaches the group's send part only shared, through
         // `GroupRowHold::tx`, and puts nothing into the parts.
         let send = unsafe { self.site.hold_send_under(key) }?;
-        Some(GroupRowHold {
-            send: ManuallyDrop::new(send),
-            #[cfg(wz_send_lock)]
-            lock: ManuallyDrop::new(None),
-        })
+        Some(GroupRowHold::of(send))
     }
 
     /// [`Self::group_place`] by a try of the place, which waits for nothing: `None` too while
@@ -5106,11 +5112,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     fn try_group_place<'h>(&'h self, key: PlaceKey<'h>) -> Option<GroupRowHold<'h, L, C, Abi>> {
         // SAFETY: as [`Self::group_place`]'s.
         match unsafe { self.site.try_hold_send_under(key) } {
-            Lend::Lent(send) => Some(GroupRowHold {
-                send,
-                #[cfg(wz_send_lock)]
-                _lock: None,
-            }),
+            Lend::Lent(send) => Some(GroupRowHold::of(send)),
             Lend::Empty | Lend::Held => None,
         }
     }
