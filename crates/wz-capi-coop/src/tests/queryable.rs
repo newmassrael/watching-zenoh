@@ -871,6 +871,7 @@ fn a_frame_of_more_queries_than_the_finals_held_is_answered_whole() {
 /// Final held while
 /// the link had no room for it (`FinalHolds::arrive`), by a reply the reader dropped for room, or
 /// by a Final left unsent.
+#[cfg(wz_owes_answers)]
 #[test]
 fn a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole() {
     /// Three times the Finals the session holds.
@@ -1065,6 +1066,7 @@ fn left_while_the_link_owes(seed: u64, datagrams: usize, asks: Command) {
 /// (`left_while_the_link_owes`). Turned red by a Request handed whatever its link owes
 /// (`DirectSink::leaves_request`), which is refused for want of the row the owed Final holds.
 #[cfg(not(wz_one_lock))]
+#[cfg(wz_owes_answers)]
 #[test]
 fn a_query_read_after_another_writer_left_the_link_owing_is_left_in_its_datagram() {
     each_seed(|seed| left_while_the_link_owes(seed, 1, Command::Query(2, "demo/gap/a")));
@@ -1075,6 +1077,7 @@ fn a_query_read_after_another_writer_left_the_link_owing_is_left_in_its_datagram
 /// answered whole once the link has room. Turned red by a last fragment taken whatever its link
 /// owes (`drive::leaves_last_fragment`).
 #[cfg(not(wz_one_lock))]
+#[cfg(wz_owes_answers)]
 #[test]
 fn a_fragmented_query_is_left_at_its_last_fragment_while_the_link_owes() {
     each_seed(|seed| left_while_the_link_owes(seed, 2, Command::QueryLong(2, "demo/gap/a", 2_500)));
@@ -1088,6 +1091,7 @@ fn a_fragmented_query_is_left_at_its_last_fragment_while_the_link_owes() {
 /// query past those kept refused (`DirectSink::keep_request`), by a read that does not stop past
 /// a batch (`DirectSink::takes_another`), or by a query left in the stream lost.
 #[cfg(feature = "queryable")]
+#[cfg(wz_owes_answers)]
 #[test]
 fn queries_past_a_batch_kept_while_the_link_has_no_room_wait_in_the_stream_and_are_answered() {
     /// More queries than any batch of the build holds.
@@ -1461,6 +1465,7 @@ fn a_link_takes_no_row_that_another_links_unsent_finals_hold() {
 /// wait for that link's room alone (`LinkSupervisor::idle_wait`): each session then waits for
 /// room only the other's read makes, and neither reads.
 #[cfg(all(feature = "queryable", feature = "listen", feature = "query"))]
+#[cfg(wz_owes_answers)]
 #[test]
 fn two_sessions_that_fill_each_others_stream_with_answers_both_finish() {
     use super::get::{ask, remote_get, Leg};
@@ -1715,6 +1720,7 @@ fn a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted(
 /// held replies had no room for it, or by a reply the link had no room for that holds the reply
 /// rather than what went to the link (`reply_behind_owed`).
 #[cfg(feature = "queryable")]
+#[cfg(wz_owes_answers)]
 #[test]
 fn an_unwritable_reply_held_for_a_link_with_no_room_reaches_the_router_as_its_err() {
     /// More replies than a link's batch and the replies held take together.

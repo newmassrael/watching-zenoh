@@ -114,7 +114,9 @@ fn a_peer_that_reads_nothing_holds_the_read_no_longer_than_a_blocking_sends_wait
             }
             let before = sim.clock().now_us();
             if keeps {
-                sim.rest(&client);
+                sim.steps_until(&client, 0, "every query to be handed", || {
+                    u32::from(*asked.lock().unwrap()) == QUERIES
+                });
             } else {
                 sim.steps_until_closed(&client, "the expiry to close the session");
             }
@@ -129,7 +131,6 @@ fn a_peer_that_reads_nothing_holds_the_read_no_longer_than_a_blocking_sends_wait
                 return;
             }
             assert!(!SessionDrive::is_closed(&*client), "the session is kept");
-            assert_eq!(u32::from(*asked.lock().unwrap()), QUERIES, "all are handed");
             sim.give_room(STAND_IN_AT);
             sim.rest(&client);
             let before = router.seen(|s| s.answers.len());
@@ -181,6 +182,89 @@ fn a_put_that_waits_for_room_holds_no_reader_from_the_session() {
             free.get(),
             Some(true),
             "a put waited with the session's lock free (seed {seed:#x})"
+        );
+    });
+}
+
+/// Two sessions that each ask the other gets whose replies fill the stream between them, each
+/// stream end holding a few kilobytes unread: each read waits for room only the other's read
+/// makes, and the cycle ends once a wait is spent, by the expiry policy that closes the link. No
+/// get is left waiting: each ends with its link. CONTROL: each callback answers, and the clock
+/// stood until a wait was spent. Turned red by a wait with no bound, or by a get whose link went
+/// unsaid. `reader-never-waits` is the build in which both finish
+/// (`two_sessions_that_fill_each_others_stream_with_answers_both_finish`).
+#[cfg(all(feature = "listen", feature = "query"))]
+#[test]
+fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound() {
+    use super::get::{ask, remote_get, Leg};
+    use std::net::{IpAddr, Ipv4Addr};
+    use wz_session_core::query_mode::ConsolidationMode;
+    use wz_session_core::WhatAmI;
+    /// The most a stream end holds unread: a few of the sessions' batches.
+    const WINDOW: usize = 4096;
+    /// The gets each session asks of the other at once.
+    const GETS: usize = 6;
+    /// The replies each query is answered with, and the payload of each: together past the window.
+    const REPLIES: usize = 4;
+    const PAYLOAD: usize = 768;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.bound_streams(WINDOW);
+        let made: [Arc<Mutex<usize>>; 2] = Default::default();
+        let open = |last: u8, id: u8, dial: Option<String>, key: &str, made: &Arc<Mutex<usize>>| {
+            let at = IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+            let base = super::client_config();
+            let engine = sim.open_ip_on(
+                at,
+                CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(id),
+                    listen: vec![format!("tcp/{at}:0")],
+                    endpoints: dial.into_iter().collect(),
+                    tx_queue: TxQueueConf {
+                        wait_before_close_us: WAIT_US,
+                        expiry_keeps_session: false,
+                        ..base.tx_queue
+                    },
+                    ..base
+                },
+            );
+            let made = made.clone();
+            declare(&engine, key, move |engine, query, row| {
+                for _ in 0..REPLIES {
+                    if reply_own(engine, query, row, &[0x5a; PAYLOAD]).is_ok() {
+                        *made.lock().unwrap() += 1;
+                    }
+                }
+            });
+            sim.hand(engine)
+        };
+        let a = open(2, 0xa1, None, "demo/mutual/a/**", &made[0]);
+        let a_at = a.listening().pop().expect("one port is bound");
+        let b = open(3, 0xb2, Some(a_at), "demo/mutual/b/**", &made[1]);
+        sim.turns_until("each session to hold its face to the other", || {
+            a.faces_up() == 1 && b.faces_up() == 1
+        });
+        sim.turns_to_rest();
+        let opts = remote_get().with_consolidation(ConsolidationMode::None);
+        let mut legs: Vec<Arc<Mutex<Leg>>> = Vec::new();
+        for _ in 0..GETS {
+            legs.push(ask(&*a, "demo/mutual/b/x", &opts, None).1);
+            legs.push(ask(&*b, "demo/mutual/a/x", &opts, None).1);
+        }
+        let before = sim.clock().now_us();
+        sim.turns_until("every get to end", || {
+            legs.iter().all(|leg| leg.lock().unwrap().ended)
+        });
+        let spent = sim.clock().now_us() - before;
+        assert_eq!((a.faces_up(), b.faces_up()), (0, 0), "the link is closed");
+        assert!(
+            made.iter().any(|made| *made.lock().unwrap() > 0),
+            "CONTROL: a callback answers"
+        );
+        assert!(
+            (WAIT_US..=2 * WAIT_US).contains(&spent),
+            "one wait of each session at most ends it: {spent} us (seed {seed:#x})"
         );
     });
 }
