@@ -717,6 +717,20 @@ config WZ_LIMIT_GROUP_READS_PER_MOVE
 	  to the session meanwhile are late by the time this many datagrams take to read,
 	  at most. At least 1, which moves the links after each datagram.
 
+config WZ_LIMIT_GROUP_RECEIVE_BURST
+	int "GROUP_RECEIVE_BURST"
+	range 1 1024
+	default 16
+	help
+	  How many datagrams of a multicast group the C ABI's cooperative engine takes
+	  off the group's joined socket in one call, in a build with the group-rx-burst
+	  capability on a host whose sockets take several at once (recvmmsg on Linux and
+	  Android), and the slots of the group's batch each group's receive buffer holds
+	  for them: a session lays out this many batches for each group it may join. A
+	  burst costs the reader one call where each datagram cost one. Elsewhere a
+	  datagram is read a call and a buffer holds one batch. From 1, which reads a
+	  datagram a call, to 1024, the most one call takes.
+
 config WZ_LIMIT_ADVANCED_CACHE_BYTES
 	int "ADVANCED_CACHE_BYTES"
 	default 1712

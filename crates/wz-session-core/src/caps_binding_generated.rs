@@ -814,6 +814,18 @@ pub const GROUP_READS_PER_MOVE: LimitBinding = LimitBinding {
     wire: Wire::Timing,
 };
 
+/// Where [`super::GROUP_RECEIVE_BURST`] is bound.
+pub const GROUP_RECEIVE_BURST: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((1, 1024)),
+    storage: Storage::Capacity,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
 /// Where [`super::ADVANCED_CACHE_BYTES`] is bound.
 pub const ADVANCED_CACHE_BYTES: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,

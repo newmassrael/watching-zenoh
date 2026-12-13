@@ -14,7 +14,8 @@
 # Every lock and condition variable here is one word, made in a `const` context and movable while
 # no thread holds it, so a value that is one can live in a `static` and in a value that moves; a
 # thread that must wait sleeps on that word, and a release wakes a thread only when one waits on
-# it. No `std` and nothing exported; nothing allocated but what `spawn_fn` asks (`alloc`):
+# it. No `std` and nothing exported; nothing allocated but what `spawn_fn` and a file read whole
+# (`file`) ask (`alloc`):
 # `spawn_on` moves a thread's body into a record its owner keeps. Also the typed forms (`Mutex`, `Condvar`, `RwLock`,
 # `Instant`, `OnceLock`), in the shape of `std`'s: the one lock every crate of a C ABI's graph holds for a value
 # it makes while a session is open, on every host, with `std` or without.
@@ -38,7 +39,8 @@ path = "src/lib.rs"
 [features]
 # `alloc`: `spawn_fn`, which lays a thread's record in a block of the heap that the record's last
 # end gives back, for a thread whose owner cannot keep its record until it ends (`spawn_on` takes
-# the owner's). A library with a global allocator turns it on; the rest of the crate allocates
+# the owner's), and `file`, which reads a file of the host whole into the heap and answers its
+# refusal. A library with a global allocator turns it on; the rest of the crate allocates
 # nothing with it.
 alloc = []
 
@@ -87,7 +89,8 @@ libc = { version = "0.2", default-features = false }
 # the environment block `env_var` reads (`System_Environment`), the process's random number
 # generator `random_fill` reads (`Security_Cryptography`: `ProcessPrng`), the fresh pages a block is
 # mapped in (`System_Memory`: `VirtualAlloc`, `VirtualFree`), and which of them the working
-# set holds (`System_ProcessStatus`: `K32QueryWorkingSetEx`, `pages::resident_bytes`).
+# set holds (`System_ProcessStatus`: `K32QueryWorkingSetEx`, `pages::resident_bytes`), and the
+# opening and reading of a file (`Storage_FileSystem` and `System_IO`: `file`).
 # Already in this workspace's graph at this version.
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.61"
@@ -95,7 +98,9 @@ features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
     "Win32_System_Environment",
+    "Win32_System_IO",
     "Win32_System_Memory",
     "Win32_System_Performance",
     "Win32_System_ProcessStatus",

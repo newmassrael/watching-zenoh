@@ -2986,6 +2986,8 @@
 "wz-capi-pico:*:24b1f6a5 ext-body-rules" = ""
 "wz-capi-pico:*:24b1f6a5 face-send-places" = ""
 "wz-capi-pico:*:24b1f6a5 get-to-peer" = ""
+"wz-capi-pico:*:24b1f6a5 group-rx-burst" = ""
+"wz-capi-pico:*:24b1f6a5 group-tx-coalesce" = ""
 "wz-capi-pico:*:24b1f6a5 handshake-regions" = ""
 "wz-capi-pico:*:24b1f6a5 handshake-sieve" = ""
 "wz-capi-pico:*:24b1f6a5 interest-answer" = ""
@@ -5996,6 +5998,14 @@
 # no lane.
 "wz-runtime-core:*:ffffffff" = "wz-runtime-core|lane||"
 
+# A group's joined socket read in bursts (`group-rx-burst`), on the host's multicast sockets: one
+# `recvmmsg` of several rooms (`net::tests`), and a half that takes a burst in one call and lends
+# it one a receive, a waiting one keeping its datagrams one a wait (`multicast::tests`), which
+# only it compiles.
+"wz-runtime-posix:*:0d4e2cc3" = "wz-runtime-posix|hook||"
+"wz-runtime-posix:*:0d4e2cc3 group-rx-burst" = ""
+"wz-runtime-posix:*:0d4e2cc3 host-multicast" = ""
+
 # The host's raw packet sockets (`raweth`): a name no interface has refused before the socket,
 # and the open answering as the kernel answers a bare `socket(AF_PACKET)`.
 "wz-runtime-posix:*:3861fcfd" = "wz-runtime-posix|hook||"
@@ -6032,6 +6042,12 @@
 "wz-runtime-posix:interfaces::tests::posix:::5290b278" = "wz-runtime-posix|hook|interfaces::tests::posix::|"
 "wz-runtime-posix:interfaces::tests::posix:::5290b278 host-multicast" = ""
 "wz-runtime-posix:interfaces::tests::posix:::5290b278 interface-list-no-heap" = ""
+
+# The burst of a group's reads with destinations read (`group-destinations`), whose burst is
+# `wz-dgram-dest`'s: the half's burst and its wait (`multicast::tests::a_`).
+"wz-runtime-posix:multicast::tests::a_:20b2b541" = "wz-runtime-posix|hook|multicast::tests::a_|"
+"wz-runtime-posix:multicast::tests::a_:20b2b541 group-destinations" = ""
+"wz-runtime-posix:multicast::tests::a_:20b2b541 group-rx-burst" = ""
 
 # Each group link's datagrams read with where they were sent (`group-destinations`), which a
 # build that lets groups share a port turns on: a link keeps its own group's datagram and
@@ -7276,6 +7292,7 @@
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-address-reader" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-in-flight" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-ext-body-rules" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-group-tx-coalesce" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-handshake-regions" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-handshake-sieve" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-interest-answer" = ""
@@ -8650,6 +8667,13 @@
 "wz-session-mcu:group_drive:::fd0b0502 codec-push" = ""
 "wz-session-mcu:group_drive:::fd0b0502 multicast-send-hold" = ""
 "wz-session-mcu:group_drive:::fd0b0502 transport-multicast" = ""
+
+# And with `group-tx-coalesce`: a message that coalesces leaves its frame open for the next, and
+# the holder's next step sends that frame (`group_drive::stage::tests::`).
+"wz-session-mcu:group_drive::stage:::514eb56a" = "wz-session-mcu|hook|group_drive::stage::|"
+"wz-session-mcu:group_drive::stage:::514eb56a codec-push" = ""
+"wz-session-mcu:group_drive::stage:::514eb56a group-tx-coalesce" = ""
+"wz-session-mcu:group_drive::stage:::514eb56a transport-multicast" = ""
 
 # The messages a group's link lost in the join's life (`link-loss-count`): each message of a
 # datagram the stack failed and each dropped before a frame took it, and the group's counts kept

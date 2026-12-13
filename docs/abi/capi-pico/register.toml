@@ -1350,6 +1350,16 @@ the liveliness subscribers as a delete under the key it carries, as zenoh's sess
 as in the zenoh-pico preset, such a retraction tells nothing, as zenoh-pico's session drops it.
 '''
 
+[[revision]]
+revision = 84
+major = 1
+records = ["group-rx-burst", "group-tx-coalesce"]
+summary = '''
+A multicast group's joined socket read in bursts, one call of a host that can (recvmmsg on Linux and Android) taking up to the GROUP_RECEIVE_BURST limit's datagrams, in a build with group-rx-burst (off by default).
+
+A session's messages on a multicast group that leave their frame open for the messages sent after it, the frame sent at the next step of the session's waiting reader, under the group-tx-coalesce policy, in a build with group-tx-coalesce (off by default).
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -2793,3 +2803,13 @@ since = 83
 id = 150
 name = "unheld-token-retraction"
 since = 83
+
+[[capability]]
+id = 151
+name = "group-rx-burst"
+since = 84
+
+[[capability]]
+id = 152
+name = "group-tx-coalesce"
+since = 84
