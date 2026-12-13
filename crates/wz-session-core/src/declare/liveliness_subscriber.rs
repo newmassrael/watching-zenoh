@@ -1349,7 +1349,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         if !self.quota.admits(self.slots.len().saturating_add(1)) {
             return Err(RegisterError::TableFull);
         }
-        if !self.key_quota.admits(keyexpr.len()) {
+        if !self.key_quota.admits_in::<P>(keyexpr.len()) {
             return Err(RegisterError::KeyexprTooLong);
         }
         let pattern = self.keys.key(keyexpr).map_err(|unkept| match unkept {

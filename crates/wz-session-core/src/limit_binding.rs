@@ -48,6 +48,7 @@ use core::fmt;
 use core::marker::PhantomData;
 use core::ptr;
 
+use crate::bounded::Storage;
 use crate::policy_binding::{Driven, LimitKind};
 
 /// The quota of a bound: the most the running code admits, or no bound at all.
@@ -867,6 +868,17 @@ impl<L: LimitSpec<Value = Quota>, const HELD: usize> Limited<L, HELD> {
     pub const fn admits(&self, count: usize) -> bool {
         if const { L::DOMAIN.is_singleton() && storage_is_the_bound::<L>() } {
             true
+        } else {
+            self.get().admits(count)
+        }
+    }
+
+    /// [`Self::admits`] of a table of the storage policy `P`, for a bound whose capacity is a
+    /// row's own room (a key's bytes): a row of a policy that grows has no room of its own to refuse
+    /// by, so there the value is compared whatever the build fixes.
+    pub const fn admits_in<P: Storage>(&self, count: usize) -> bool {
+        if const { P::ENFORCES_CAPACITY } {
+            self.admits(count)
         } else {
             self.get().admits(count)
         }
@@ -1995,6 +2007,35 @@ mod tests {
         LimitDomain::parameter(1, 16, None).keeping(LimitValue::Integer(17), false);
     }
 
+    /// A bound of a row's own bytes the build fixes at that room is left to the rows of a policy
+    /// that refuses past it, and compared in a table whose rows grow, which would keep any length.
+    /// Turned red by `admits_in` asking `admits` alone, which compares nothing there.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_bound_the_build_fixes_is_compared_where_the_rows_grow() {
+        use crate::bounded::{Heap, Static};
+
+        struct Fixed8;
+        impl LimitSpec for Fixed8 {
+            type Value = Quota;
+            const LIMIT: &'static str = "TEST_FIXED";
+            const DRIVEN: Option<Driven> = Some(Driven::Remote);
+            const READ_FROM_SNAPSHOT: bool = true;
+            const CAPACITY: Option<usize> = Some(8);
+            const DOMAIN: LimitDomain =
+                LimitDomain::bound(Self::CAPACITY).keeping(LimitValue::Integer(8), true);
+            const DEFAULT: Quota = Quota::at_most(8);
+        }
+
+        let fixed = Limited::<Fixed8, { Fixed8::HELD }>::build_default();
+        assert_eq!(core::mem::size_of_val(&fixed), 0, "held in no byte");
+        assert!(fixed.admits_in::<Heap>(8));
+        assert!(!fixed.admits_in::<Heap>(9));
+        assert!(fixed.admits_in::<Static>(9), "left to the row's own room");
+        let open = Limited::<Sized8, 1>::select(Quota::at_most(2)).expect("inside");
+        assert!(!open.admits_in::<Static>(3), "a stated bound is compared");
+    }
+
     #[test]
     fn a_quota_is_held_in_one_word_and_a_selection_outside_the_domain_is_refused() {
         assert_eq!(core::mem::size_of::<Quota>(), core::mem::size_of::<usize>());
@@ -2223,7 +2264,13 @@ mod tests {
     fn an_unset_rule_keeps_every_value_on_a_target_with_an_operating_system() {
         assert!(!limit_defaults_only(Some("full")));
         assert!(limit_defaults_only(Some("defaults")));
-        assert_eq!(limit_defaults_only(None), cfg!(target_os = "none"));
+        // Nothing after a build whose engine lends at the open and that has no door for a limit
+        // states one, on any target.
+        let doorless = cfg!(feature = "limits-lent-at-open") && !cfg!(feature = "limit-selection");
+        assert_eq!(
+            limit_defaults_only(None),
+            cfg!(target_os = "none") || doorless
+        );
     }
 
     /// A value the open selects at or under the build's is lent as selected, `0` included: a
