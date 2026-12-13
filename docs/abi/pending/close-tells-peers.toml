@@ -1,0 +1,3 @@
+summary = '''The close-tells-peers capability: a session's close tells the peer of each of its links with a Close before it lets the link go, as zenoh's close does, in a build with close-tells-peers (off by default, where the close writes nothing on its links, as zenoh-pico's does).'''
+change = "addition"
+adds = ["close-tells-peers"]
