@@ -4748,37 +4748,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[inline(never)]
     pub fn carry_link_intents(&self) {
         for intent in self.link.intents.take().in_order() {
-            match intent {
-                // A link retired under the session is neither opened nor closed through it.
-                crate::link_intent::LinkIntent::Open => {
-                    if let Some(link) = self.link.tx.hold() {
-                        link.open_blocking();
-                    }
-                }
-                crate::link_intent::LinkIntent::Close => self.close_link(false),
+            // The batches the send places keep for the link are offered to it once more before it
+            // closes, behind what it owes and ahead of its Close, as upstream's transmit task,
+            // cancelled, drains its pipeline and writes every batch left
+            // (`io/zenoh-transport/src/unicast/universal/link.rs` @
+            // `// Drain the transmission pipeline and write remaining bytes on the wire`). The link
+            // takes what
+            // its stream takes without waiting, as it writes what it owes.
+            #[cfg(wz_link_keeps)]
+            if matches!(intent, crate::link_intent::LinkIntent::Close) {
+                self.route().offer_kept();
             }
-        }
-    }
-
-    /// Close this session's link, waiting for its peer's end where `lingers`
-    /// ([`BoxedLinkDriver::close_lingering`]).
-    fn close_link(&self, lingers: bool) {
-        // The batches the send places keep for the link are offered to it once more before it
-        // closes, behind what it owes and ahead of its Close, as upstream's transmit task,
-        // cancelled, drains its pipeline and writes every batch left
-        // (`io/zenoh-transport/src/unicast/universal/link.rs` @
-        // `// Drain the transmission pipeline and write remaining bytes on the wire`). The link
-        // takes what its stream takes without waiting, as it writes what it owes.
-        #[cfg(wz_link_keeps)]
-        self.route().offer_kept();
-        // A link retired under the session is not closed through it.
-        let Some(link) = self.link.tx.hold() else {
-            return;
-        };
-        if lingers {
-            link.close_lingering();
-        } else {
-            link.close_blocking();
+            // A link retired under the session is neither opened nor closed through it.
+            let Some(link) = self.link.tx.hold() else {
+                continue;
+            };
+            match intent {
+                crate::link_intent::LinkIntent::Open => link.open_blocking(),
+                crate::link_intent::LinkIntent::Close => link.close_blocking(),
+            }
         }
     }
 
@@ -18049,16 +18037,34 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.link.tx.transport_available.close();
     }
 
-    /// End this link from outside the session machine: the peer is told ([`Self::tell_link_end`]),
-    /// and the link then writes what it holds, ends its stream behind it and reads its peer to its
-    /// end ([`BoxedLinkDriver::close_lingering`]), which the machine's own close, made on the thread
-    /// that reads the session's links, does not wait for ([`Self::carry_link_intents`]).
-    /// Upstream's link drains its pipeline onto the wire before it goes
-    /// (`io/zenoh-transport/src/unicast/universal/link.rs` @
+    /// End this link from outside the session machine, on a thread that reads no other link of the
+    /// session: the peer is told ([`Self::tell_link_end`]), and the link then writes what it holds,
+    /// ends its stream behind it and reads its peer to its end within its linger
+    /// ([`BoxedLinkDriver::close_lingering`]). Upstream's link drains its pipeline onto the wire
+    /// before it goes (`io/zenoh-transport/src/unicast/universal/link.rs` @
     /// `// Drain the transmission pipeline and write remaining bytes on the wire`).
     pub fn end_link(&self, reason: CloseReason) {
         self.tell_link_end(reason);
-        self.close_link(true);
+        // What the send places keep goes ahead of the end, as at the machine's own close
+        // (`Self::carry_link_intents`).
+        #[cfg(wz_link_keeps)]
+        self.route().offer_kept();
+        if let Some(link) = self.link.tx.hold() {
+            link.close_lingering();
+        }
+    }
+
+    /// [`Self::end_link`] for one link among others of its session, whose thread may be the one
+    /// that reads them: the link is closed as the machine's own close closes it
+    /// ([`BoxedLinkDriver::close_blocking`], carried as the machine's close intent is), so its
+    /// peer's end is not waited for. Whoever ends every link of the session drains their closes
+    /// side by side before.
+    pub fn end_link_beside_others(&self, reason: CloseReason) {
+        self.tell_link_end(reason);
+        self.link
+            .intents
+            .record(crate::link_intent::LinkIntent::Close);
+        self.carry_link_intents();
     }
 
     /// R311kx — emit one KeepAlive transport message (the bare MID 0x04

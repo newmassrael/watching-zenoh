@@ -154,6 +154,33 @@ fn three_nodes_that_dial_each_other_hold_three_links_by_zid() {
     });
 }
 
+/// A node that keeps the second link to a node in place of the first ends the first on the thread
+/// that reads its other links, so it waits there for nothing that link's peer does. The CONTROL is the crossing pair, of which
+/// one link is kept. Turned red by an end of one link among others that
+/// lingers for its peer's end (`LinkSession::end` in `engine.rs`), which leaves every other link of
+/// the node unread for the linger.
+#[test]
+fn a_link_kept_in_place_of_another_ends_it_without_a_wait_on_its_peer() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let a = node(&sim, 3, 0x11, crossing(CrossingLinks::TieByZid), |_| {});
+        let b = node(&sim, 4, 0x99, crossing(CrossingLinks::TieByZid), |_| {});
+        a.attach_face(&port_of(4)).expect("the low node dials");
+        b.attach_face(&port_of(3)).expect("the high node dials");
+        watch_a_while(&sim);
+        assert_eq!(
+            (a.faces_up(), b.faces_up()),
+            (1, 1),
+            "CONTROL, seed {seed:#x}: one link of the crossing pair is kept"
+        );
+        assert_eq!(
+            sim.waits_on_one_stream(),
+            0,
+            "seed {seed:#x}: no link was waited on alone"
+        );
+    });
+}
+
 /// Under `keep-each` a peer whose dial role crossed the node it dialled and lost it does not dial
 /// that node again where its session redials nothing (`redial_ms` none): its dial role never
 /// stood by, so no other face freeing the node dials it, and its own lost link rests. The CONTROL
