@@ -4600,6 +4600,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> MessageCount for KernelCount
         wz_runtime_coop::faces::LinkLoss {
             frames: tx.lost_frames(),
             messages_this_life: tx.messages_lost_this_life(),
+            framed_data_this_life: tx.framed_data_lost_this_life(),
         }
     }
 

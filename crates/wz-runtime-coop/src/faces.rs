@@ -244,8 +244,8 @@ impl LinkTotals {
     }
 }
 
-/// What a session handed one link and the link did not carry (`link-loss-count`), both counts
-/// read at once.
+/// What a session handed one link and the link did not carry (`link-loss-count`), the counts read
+/// at once.
 #[cfg(feature = "link-loss-count")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LinkLoss {
@@ -256,6 +256,10 @@ pub struct LinkLoss {
     /// link's current life, for any cause on the session's side, a message sent in fragments
     /// counted once.
     pub messages_this_life: u64,
+    /// Of the data messages among them, those lost after a frame had taken them
+    /// (`wz_session_core::transport_tx::LinkTx::framed_data_lost_this_life`), a message whose chain
+    /// of fragments was cut with some of it gone counted here too.
+    pub framed_data_this_life: u64,
 }
 
 /// What the session's record of a face keeps of what the link placed at the face counts
@@ -8224,6 +8228,7 @@ mod tests {
             LinkLoss {
                 frames: counted,
                 messages_this_life: counted * 2,
+                framed_data_this_life: counted,
             }
         }
 
@@ -8258,6 +8263,7 @@ mod tests {
         let lost = |frames: u64| LinkLoss {
             frames,
             messages_this_life: frames * 2,
+            framed_data_this_life: frames,
         };
         assert_eq!(bare.link_loss(), None, "CONTROL: no count kept");
         assert_eq!(at.link_loss(), Some(lost(3)), "the place free");

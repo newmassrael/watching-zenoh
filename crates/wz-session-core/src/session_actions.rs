@@ -5032,6 +5032,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         (at == 0).then(|| self.link.tx.messages_lost_this_life())
     }
 
+    /// The data messages the session's link `at` lost after a frame took them, in that link's
+    /// current life ([`crate::transport_tx::LinkTx::framed_data_lost_this_life`]), the links taken
+    /// in the order [`Self::visit_link_ends`] walks them; `None` past the last.
+    #[cfg(feature = "link-loss-count")]
+    pub fn link_framed_data_lost_at(&self, at: usize) -> Option<u64> {
+        #[cfg(feature = "transport-multilink")]
+        {
+            let links = self
+                .links
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !links.is_empty() {
+                return links
+                    .get(at)
+                    .map(|link| link.tx.framed_data_lost_this_life());
+            }
+        }
+        (at == 0).then(|| self.link.tx.framed_data_lost_this_life())
+    }
+
     /// `resource-snapshot` — what this session's receive path has counted: the
     /// messages and the spacing of the ones that made an interval. Cumulative, so
     /// a reader takes a window by subtracting two readings.
@@ -11561,6 +11581,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 priority,
                 held,
                 reserved,
+                #[cfg(feature = "link-loss-count")]
+                control: message_priority == Priority::Control,
                 #[cfg(feature = "transport-lowlatency")]
                 lean,
             },

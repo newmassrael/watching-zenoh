@@ -827,6 +827,19 @@ typedef struct zext_session_links_t {
                           session opened, each departure counted, listener or
                           none; the session's scope, reset by no link's life;
                           saturating; ZEXT_LINKS_LOST_UNREAD where not kept */
+  uint64_t framed_data_lost_this_life; /* the data messages (a put, a delete, a
+                                          query, a reply, the end of a query's
+                                          replies) those links and groups lost
+                                          in their current lives after a frame
+                                          had taken them, summed likewise: of a
+                                          batch that did not reach the wire
+                                          each, of a chain of fragments one
+                                          once a fragment was lost or the chain
+                                          was cut with some of it gone; a
+                                          message dropped for want of room
+                                          before a frame took any of it, and a
+                                          declaration, are none; since revision
+                                          @abi-revision(session-links-framed-data-lost) */
 } zext_session_links_t;
 
 #if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1 && \

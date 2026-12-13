@@ -137,10 +137,16 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
 
     /// Counted on the link the conduit routes to, the one its frames were handed to.
     #[cfg(feature = "link-loss-count")]
-    fn lost_messages(&self, messages: u32, priority: Priority, reliable: bool) {
+    fn lost_messages(
+        &self,
+        messages: crate::send_place::LostMessages,
+        priority: Priority,
+        reliable: bool,
+    ) {
         self.route
             .with_conduit_link(channel(reliable), priority, |link| {
-                link.count_lost_messages(u64::from(messages));
+                link.count_lost_messages(u64::from(messages.all));
+                link.count_framed_data_lost(u64::from(messages.framed_data));
             });
     }
 

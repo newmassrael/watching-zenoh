@@ -1299,14 +1299,14 @@ mod tests {
 
     /// A group's counts keep the width of what they count, a `u32` for each conduit's drops, the
     /// replies dropped and the replies their codec refused, the datagrams the stack lost and the
-    /// messages those held, and flags for its JOIN and its kept datagram,
+    /// messages those held, of every kind and of data, and flags for its JOIN and its kept datagram,
     /// so the counts take the room they took before they were read by holders that send nothing.
     /// Turned red by counts held in 64-bit words (`GroupTxCounts`, `SessionRuntime::Count`).
     #[test]
     fn a_groups_counts_keep_the_width_of_what_they_count() {
         let counts = crate::group_drive::GroupTxCounts::<Rt>::default();
         let replies = 2;
-        let lost = 1 + usize::from(cfg!(feature = "link-loss-count"));
+        let lost = 1 + 2 * usize::from(cfg!(feature = "link-loss-count"));
         let flags = 1;
         let kept = Priority::NUM + replies + lost + flags;
         assert!(
@@ -1364,6 +1364,11 @@ mod tests {
             (1, 1),
             "one datagram failed, holding one message"
         );
+        assert_eq!(
+            stage.counts().framed_data_lost_this_life(),
+            1,
+            "a put a frame had taken"
+        );
         wire.borrow_mut().fail = false;
         stage.counts().count_drop(Priority::DEFAULT);
         assert_eq!(push_put(stage, "third"), PushOutcome::Pushed);
@@ -1371,6 +1376,11 @@ mod tests {
             stage.counts().messages_lost_this_life(),
             2,
             "the dropped message too, and nothing for the one taken"
+        );
+        assert_eq!(
+            stage.counts().framed_data_lost_this_life(),
+            1,
+            "a message dropped before a frame took it is none of these"
         );
     }
 

@@ -8581,6 +8581,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
         Some(wz_runtime_coop::faces::LinkLoss {
             frames: self.actions.link_lost_frames_at(0)?,
             messages_this_life: self.actions.link_messages_lost_at(0)?,
+            framed_data_this_life: self.actions.link_framed_data_lost_at(0)?,
         })
     }
 

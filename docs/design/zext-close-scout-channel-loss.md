@@ -177,7 +177,7 @@ across a reconnect, read for unicast links only: a group's member reads
 `ZEXT_LINK_LOST_FRAMES_UNREAD` (`crates/wz-capi-core/include/zext/links.h` @
 `/* lost_frames of a link whose count the session could not read: a group's`).
 
-**The mechanism.** One member appended to `zext_link_facts_t` and two to
+**The mechanism.** One member appended to `zext_link_facts_t` and four to
 `zext_session_links_t`:
 
 - `messages_lost_this_life` (both): the network messages the session accepted for the link and
@@ -187,6 +187,15 @@ across a reconnect, read for unicast links only: a group's member reads
   message sent in fragments counts once, at the first of its fragments lost. The summary sums it
   over every link the session sends on, its groups' links included, saturating. `lost_frames`
   keeps its meaning, so a program compiled before either member reads what it read.
+- `framed_data_lost_this_life` (summary only): the part of that loss a program cannot read off its
+  own writes. A message dropped for want of room was refused by the queue settings the program
+  chose, and a declaration is none of its data; what is left is data the session had taken into a
+  frame and the link then did not carry: each data message of a batch given up, and the one message
+  of a chain of fragments once any of them was lost, or once the chain was cut with some of it gone.
+  A chain a sender that waits for nothing cut is not counted: its message is still that sender's. The
+  send place tells the two counts apart (`crates/wz-session-core/src/send_place.rs` @
+  `pub struct LostMessages {`), by whether the message was a control message when it was handed
+  over, since a build or a link of one conduit frames data and control messages together.
 - `links_lost` (summary only): the unicast links of the session that went since it opened, each
   departure counted (a link that comes back and goes again counts again), saturating. Its scope is
   the session's, not a link's: no link's life resets it. It is counted where the engine records a

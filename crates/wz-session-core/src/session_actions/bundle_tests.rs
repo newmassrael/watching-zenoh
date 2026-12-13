@@ -949,6 +949,12 @@ fn lost_messages_the_link_did_not_carry_are_counted_for_its_life() {
         Some(1),
         "the message of the frame the driver dropped"
     );
+    assert_eq!(
+        actions.link_framed_data_lost_at(0),
+        Some(1),
+        "a put a frame had taken"
+    );
+    assert_eq!(actions.link_framed_data_lost_at(1), None, "one link");
 
     link.oversize.store(false, Ordering::SeqCst);
     link.full.store(true, Ordering::SeqCst);
@@ -963,6 +969,11 @@ fn lost_messages_the_link_did_not_carry_are_counted_for_its_life() {
         Some(2),
         "the message dropped for want of room"
     );
+    assert_eq!(
+        actions.link_framed_data_lost_at(0),
+        Some(1),
+        "which no frame had taken"
+    );
 
     let next = Arc::new(CountingLink::default());
     place_next(&actions, &next);
@@ -970,6 +981,11 @@ fn lost_messages_the_link_did_not_carry_are_counted_for_its_life() {
         actions.link_messages_lost_at(0),
         Some(0),
         "the next life counts from zero"
+    );
+    assert_eq!(
+        actions.link_framed_data_lost_at(0),
+        Some(0),
+        "for the data a frame had taken too"
     );
     assert_eq!(
         actions.link_lost_frames_at(0),
@@ -11032,6 +11048,8 @@ mod group_tx_tests {
                     priority: Priority::DEFAULT,
                     held: false,
                     reserved: false,
+                    #[cfg(feature = "link-loss-count")]
+                    control: false,
                     #[cfg(feature = "transport-lowlatency")]
                     lean: false,
                 },

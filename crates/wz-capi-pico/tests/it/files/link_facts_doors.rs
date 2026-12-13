@@ -65,6 +65,7 @@ fn counts(session: &z_owned_session_t) -> (ZResult, zext_session_links_t) {
         lost_frames: u64::MAX,
         messages_lost_this_life: u64::MAX,
         links_lost: u64::MAX,
+        framed_data_lost_this_life: u64::MAX,
     };
     // SAFETY: a session of this test's and a local struct.
     let code = unsafe { zext_session_get_links(z_session_loan(session), &mut out) };
@@ -187,8 +188,10 @@ fn each_end_reads_which_side_opened_their_link_and_counts_it() {
             dialled[0].1.messages_lost_this_life,
             counts(&listener).1.messages_lost_this_life,
             counts(&client).1.messages_lost_this_life,
+            counts(&listener).1.framed_data_lost_this_life,
+            counts(&client).1.framed_data_lost_this_life,
         ),
-        (0, 0, 0, 0),
+        (0, 0, 0, 0, 0, 0),
         "nor any message"
     );
 
