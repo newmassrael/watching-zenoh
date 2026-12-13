@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Judge the role of a Hello that a scout window ignored.
+'''
+changes = '''
+- fix(session-core): Judge the role of a Hello a scout window ignored.
+'''
+verification = '''
+- the named tests of the branch; clippy; static gates (the item first returned for a machine's toolchain, not for its content)
+'''
+carry = '''
+- none
+'''
